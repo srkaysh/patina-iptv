@@ -60,15 +60,38 @@ impl PresentedHooks {
 }
 
 #[derive(Clone)]
-pub(crate) struct PresentedPick {
-    hooks: Rc<PresentedHooks>,
-    token: PresentedToken,
-    touch_zap: bool,
+pub(crate) enum PresentedPick {
+    Action {
+        hooks: Rc<PresentedHooks>,
+        token: PresentedToken,
+        touch_zap: bool,
+    },
+    Cast {
+        session: Rc<()>,
+        value: String,
+    },
 }
 
 impl PartialEq for PresentedPick {
     fn eq(&self, other: &Self) -> bool {
-        Rc::ptr_eq(&self.hooks, &other.hooks) && Rc::ptr_eq(&self.token, &other.token)
+        match (self, other) {
+            (
+                Self::Action { hooks, token, .. },
+                Self::Action {
+                    hooks: other_hooks,
+                    token: other_token,
+                    ..
+                },
+            ) => Rc::ptr_eq(hooks, other_hooks) && Rc::ptr_eq(token, other_token),
+            (
+                Self::Cast { session, value },
+                Self::Cast {
+                    session: other_session,
+                    value: other_value,
+                },
+            ) => Rc::ptr_eq(session, other_session) && value == other_value,
+            _ => false,
+        }
     }
 }
 
@@ -217,6 +240,7 @@ pub(crate) struct ChooserStore {
     owner: Owner,
     open: Signal<Option<Open>>,
     discovery: Signal<Discovery>,
+    cast_session: Stored<Rc<()>>,
     remove_missing: Signal<Option<PendingMissingRemoval>>,
     port: Stored<Rc<dyn ChooserPort>>,
     tasks: Stored<Rc<dyn TaskPort>>,
@@ -233,6 +257,7 @@ impl ChooserStore {
             owner: Owner::current(),
             open: signal(None),
             discovery: signal(Discovery::Idle),
+            cast_session: stored(Rc::new(())),
             remove_missing: signal(None),
             port: stored(Rc::new(port) as Rc<dyn ChooserPort>),
             tasks: stored(Rc::new(tasks) as Rc<dyn TaskPort>),
@@ -540,6 +565,9 @@ impl ChooserStore {
                 list.replace_actions(&open.values, &values);
                 list
             } else {
+                // Discovery updates preserve the session. Reopening the picker
+                // invalidates every cached press, even for the same receiver.
+                self.cast_session.set(Rc::new(()));
                 Chooser::new(labels.len(), 0)
             }
         });
@@ -607,9 +635,16 @@ impl ChooserStore {
 
     pub(crate) fn presented_pick(&self, index: usize) -> Option<PresentedPick> {
         self.open.with(|open| {
-            let presented = open.as_ref()?.presented.as_ref()?;
+            let open = open.as_ref()?;
+            if open.kind == Kind::Cast {
+                return Some(PresentedPick::Cast {
+                    session: self.cast_session.with(Rc::clone),
+                    value: open.values.get(index)?.clone(),
+                });
+            }
+            let presented = open.presented.as_ref()?;
             let row = presented.rows.get(index)?;
-            Some(PresentedPick {
+            Some(PresentedPick::Action {
                 hooks: Rc::clone(&presented.hooks),
                 token: Rc::clone(&row.token),
                 touch_zap: row.touch_zap,
@@ -632,7 +667,13 @@ impl ChooserStore {
         let pick = presented
             .filter(|_| !stale)
             .or_else(|| untracked(|| self.presented_pick(index)));
-        if pick.as_ref().is_some_and(|pick| pick.touch_zap) {
+        if matches!(
+            pick.as_ref(),
+            Some(PresentedPick::Action {
+                touch_zap: true,
+                ..
+            })
+        ) {
             (self.hooks().touch_zap)();
         } else {
             notify_touch();
@@ -648,25 +689,49 @@ impl ChooserStore {
     }
 
     fn is_current_pick(&self, pick: &PresentedPick) -> bool {
-        self.open.with_untracked(|open| {
-            open.as_ref()
+        self.open.with_untracked(|open| match pick {
+            PresentedPick::Action { hooks, .. } => open
+                .as_ref()
                 .and_then(|open| open.presented.as_ref())
-                .is_some_and(|presented| Rc::ptr_eq(&presented.hooks, &pick.hooks))
+                .is_some_and(|presented| Rc::ptr_eq(&presented.hooks, hooks)),
+            PresentedPick::Cast { session, .. } => {
+                open.as_ref().is_some_and(|open| open.kind == Kind::Cast)
+                    && self
+                        .cast_session
+                        .with(|current| Rc::ptr_eq(current, session))
+            }
         })
     }
 
     fn choose_presented(&self, pick: PresentedPick) {
-        if self.is_current_pick(&pick) {
-            self.close();
-            (pick.hooks.pick)(pick.token);
+        if !self.is_current_pick(&pick) {
+            return;
+        }
+        match pick {
+            PresentedPick::Action { hooks, token, .. } => {
+                self.close();
+                (hooks.pick)(token);
+            }
+            PresentedPick::Cast { value, .. } => {
+                let row = self
+                    .open
+                    .with_untracked(|open| open.as_ref()?.values.iter().position(|v| *v == value));
+                if let Some(row) = row {
+                    self.pick_current(row);
+                }
+            }
         }
     }
 
     pub(crate) fn pick(&self, index: usize) {
         if let Some(pick) = untracked(|| self.presented_pick(index)) {
             self.choose_presented(pick);
-            return;
+        } else {
+            self.pick_current(index);
         }
+    }
+
+    fn pick_current(&self, index: usize) {
         let Some(open) = self.open.get_untracked() else {
             return;
         };
@@ -779,6 +844,60 @@ impl ChooserStore {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn receiver_presses_follow_the_id_only_in_the_original_picker() {
+        use crate::stores::fakes::{NoTasks, chooser};
+        use nsh_core::element::{Runtime, create_root};
+        let runtime = Runtime::default();
+        let _entered = runtime.enter();
+        let selected = Rc::new(std::cell::RefCell::new(Vec::new()));
+        let (owner, store) = create_root(|| {
+            let mut hooks = chooser::hooks();
+            let events = Rc::clone(&selected);
+            hooks.cast_action = Rc::new(move |action| events.borrow_mut().push(action));
+            ChooserStore::new(chooser::FakeChooserPort::default(), NoTasks, hooks)
+        });
+        let show = |ids: &[&str]| {
+            store.show_receivers(
+                ids.iter()
+                    .map(|id| Receiver {
+                        id: (*id).into(),
+                        name: (*id).into(),
+                        protocol: NetworkProtocol::GoogleCast,
+                    })
+                    .collect(),
+                Discovery::Complete,
+            )
+        };
+        show(&["one", "two"]);
+        store.press_row(1, None, || show(&["two", "one"]));
+        assert!(matches!(selected.borrow().as_slice(), [CastAction::Select(r)] if r.id=="one"));
+        selected.borrow_mut().clear();
+        show(&["one", "two"]);
+        let removed = store.presented_pick(1);
+        show(&["two"]);
+        store.press_row(1, removed, || {});
+        assert!(store.is_any_open());
+        let retired = store.presented_pick(1);
+        store.close_silent();
+        show(&["two"]);
+        store.press_row(1, retired, || {});
+        assert!(store.is_any_open() && selected.borrow().is_empty());
+        show(&[]);
+        store.pick_focused();
+        assert!(matches!(
+            selected.borrow().as_slice(),
+            [CastAction::PlayHere]
+        ));
+        show(&[]);
+        store.press_row(1, store.presented_pick(1), || {});
+        assert!(matches!(
+            selected.borrow().as_slice(),
+            [CastAction::PlayHere, CastAction::Retry]
+        ));
+        owner.dispose();
+    }
 
     #[test]
     fn inserting_a_discovered_route_preserves_the_existing_actions() {
