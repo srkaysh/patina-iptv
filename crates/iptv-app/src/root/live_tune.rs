@@ -884,11 +884,14 @@ fn prompt_for_tune(
         let resolve = live_channel.clone();
         let current = move || {
             still_current()
-                && resolve().is_some()
-                && match window {
-                    Some(id) => crate::root::player_windows::awaiting_pin(ui, id),
+                && resolve().is_some_and(|channel| match window {
+                    Some(id) => {
+                        crate::root::player_windows::awaiting_pin(ui, id)
+                            && crate::playback::player_windows::new_window_key(ui, channel)
+                                .is_some()
+                    }
                     None => crate::root::multiview::awaiting_pin(ui, surface),
-                }
+                })
         };
         parental.request_grant_if(target, current, move |grant| {
             let Some(channel) = live_channel() else {

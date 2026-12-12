@@ -1231,7 +1231,7 @@ mod hidden_window {
             Duration::from_secs(20),
         ));
         // Advance past the 1s periodic parental enforcement tick.
-        app.idle(Duration::from_secs(2)).unwrap();
+        step(app.run_for(Duration::from_secs(2)));
         assert!(
             iptv_app::player_has_source(0),
             "cancelling or retiring a second window's PIN must not lock the first window"
@@ -1292,7 +1292,7 @@ mod hidden_window {
             "id:auxiliary-player-2 >> id:parental-layer >> text:Enter parental PIN",
             Duration::from_secs(20),
         ));
-        app.idle(Duration::from_secs(2)).unwrap();
+        step(app.run_for(Duration::from_secs(2)));
         assert!(
             iptv_app::player_has_source(0),
             "closing a secondary window during PIN verification must not lock the main window"
