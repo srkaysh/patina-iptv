@@ -62,7 +62,9 @@ struct Trace {
     timing: frame_timing::Trace,
     renderer: Option<&'static str>,
     /// Draws whose presentation GTK has not reported yet.
-    pending: VecDeque<(gdk::FrameTimings, i64)>,
+    pending: VecDeque<(gdk::FrameTimings, i64, u64)>,
+    draw_id: u64,
+    last_feedback: u64,
 }
 
 impl Trace {
@@ -90,11 +92,12 @@ impl Trace {
             .drew(start, now_us(), requested_at, [width, height]);
         self.renderer
             .get_or_insert_with(|| frame_timing::current_gpu(super::gl::address(c"glGetString")));
+        self.draw_id += 1;
         if let Some(timing) = area.frame_clock().and_then(|clock| clock.current_timings())
             && self
                 .pending
                 .back()
-                .is_none_or(|(previous, _)| previous.frame_counter() != timing.frame_counter())
+                .is_none_or(|(previous, ..)| previous.frame_counter() != timing.frame_counter())
         {
             if self.pending.len() == MAX_PENDING {
                 self.collect();
@@ -102,17 +105,26 @@ impl Trace {
             if self.pending.len() == MAX_PENDING {
                 self.pending.pop_front();
             }
-            self.pending.push_back((timing, start));
+            self.pending.push_back((timing, start, self.draw_id));
         }
     }
 
     /// Takes the presentation times GTK has by now.
     fn collect(&mut self) {
         let timing = &mut self.timing;
-        self.pending.retain(|(feedback, start)| {
+        self.pending.retain(|(feedback, start, draw)| {
             let complete = feedback.is_complete();
             if complete {
-                timing.presented(*start, feedback.presentation_time());
+                // Missing, evicted or late feedback breaks continuity.
+                if *draw != self.last_feedback + 1 {
+                    timing.break_cadence();
+                }
+                self.last_feedback = *draw;
+                timing.presented(
+                    *start,
+                    feedback.presentation_time(),
+                    feedback.refresh_interval(),
+                );
             }
             !complete
         });

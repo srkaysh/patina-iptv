@@ -3035,6 +3035,7 @@ mod native_pacing_tests {
             decoded: fps,
             rendered: fps,
             presented: None,
+            uneven_share: None,
             gate_skips: 0,
             forced: 0,
         })

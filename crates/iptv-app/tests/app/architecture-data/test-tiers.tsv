@@ -567,6 +567,8 @@ scenario	tests/app/pointer.rs	desktop_back_controls
 scenario	tests/app/pointer.rs	tablet_back_controls
 scenario	tests/app/pointer.rs	tablet_overlay_back_controls
 scenario	tests/app/pointer.rs	tv_keeps_remote_navigation
+scenario	tests/app/rate_match.rs	a_rejected_4k_mode_offers_an_hd_trial_on_the_same_stream
+scenario	tests/app/rate_match.rs	a_reported_4k50_mode_with_uneven_25p_holds_gets_an_hd_trial
 scenario	tests/app/rate_match.rs	a_screen_reader_follows_the_prompts_focus
 scenario	tests/app/rate_match.rs	a_stored_setting_on_an_android_tablet_does_nothing
 scenario	tests/app/rate_match.rs	a_switch_after_the_dwell_and_its_trial

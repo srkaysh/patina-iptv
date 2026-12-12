@@ -224,11 +224,13 @@ fn log_note(note: &Note) {
     match note {
         Note::Requested {
             mode,
+            width,
+            height,
             hz,
             near,
             trial,
         } => log::info!(
-            "iptv rate match: request mode {mode} ({hz:.3} Hz) near={near} trial={trial}"
+            "iptv rate match: request mode {mode} ({width}x{height} at {hz:.3} Hz) near={near} trial={trial}"
         ),
         Note::Rechecked { mode } => {
             log::info!("iptv rate match: mode {mode} not active yet, looking again")
@@ -239,7 +241,7 @@ fn log_note(note: &Note) {
             log::info!("iptv rate match: reverting to mode {to} ({why:?})")
         }
         Note::Released => log::info!("iptv rate match: released"),
-        Note::Failed { why } => log::info!("iptv rate match: failed ({why:?})"),
+        Note::Failed { mode, why } => log::info!("iptv rate match: mode {mode} failed ({why:?})"),
         Note::Canceled => log::info!("iptv rate match: canceled for this channel"),
         Note::SelfCheck { outcome, measured } => {
             log::info!("iptv rate match: self-check {outcome:?} at {measured:.2} frames/s");

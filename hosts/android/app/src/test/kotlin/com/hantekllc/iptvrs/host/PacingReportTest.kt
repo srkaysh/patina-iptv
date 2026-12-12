@@ -212,4 +212,35 @@ class PacingReportTest {
         repeat(150) { counted.onPresented(it.toLong()) }
         assertEquals(30.0, withCallbacks.tick(playing)!!.presented!!, 0.001)
     }
+
+    @Test fun codecTimestampsRevealUnevenHoldsEvenAtFullThroughput() {
+        val counted = FramePacing(stock = false, countPresented = true) { 20_000_000L }
+        val windows = PacingReport(counted) { now }
+        windows.open(1L, playing)
+        counted.onPositionReset()
+        var rendered = 1_000_000_000L
+
+        fun sample(vararg intervals: Long): PlayerEvent.Pacing {
+            repeat(125) {
+                pts += 40_000L
+                counted.onProcessed(pts)
+                rendered += intervals[it % intervals.size]
+                counted.onPresented(rendered)
+            }
+            now += 5_000L
+            return windows.tick(playing)!!
+        }
+
+        assertNull(sample(40_000_000L).unevenShare)
+        sample(40_000_000L) // Establish the exact rate.
+        val smooth = sample(40_000_000L)
+        assertEquals(0.0, smooth.unevenShare!!, 0.001)
+        val uneven = sample(33_333_333L, 33_333_333L, 33_333_333L, 33_333_333L, 66_666_667L)
+        assertEquals(25.0, uneven.presented!!, 0.001)
+        assertEquals(1.0, uneven.unevenShare!!, 0.001)
+        assertEquals(1.0, uneven.data()["unevenShare"])
+        assertNull(sample(0L).unevenShare)
+        windows.dirty()
+        assertNull(sample(33_333_333L).unevenShare)
+    }
 }

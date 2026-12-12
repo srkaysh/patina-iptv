@@ -424,6 +424,8 @@ internal sealed class PlayerEvent(
         val presented: Double?,
         val gateSkips: Long,
         val forced: Long,
+        /** Share of measured picture holds outside the expected duration. */
+        val unevenShare: Double? = null,
     ) : PlayerEvent("pacing") {
         override fun data(): Map<String, Any?> {
             val data =
@@ -440,6 +442,7 @@ internal sealed class PlayerEvent(
             fps?.let { data["fps"] = it }
             measured?.let { data["measured"] = it }
             presented?.let { data["presented"] = it }
+            unevenShare?.let { data["unevenShare"] = it }
             return data
         }
     }

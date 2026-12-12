@@ -19,15 +19,15 @@
 //! | Notifying | 2 s more | Requesting (trial unless the mode was accepted on this display or is the system's own) |
 //! | Measuring | back in the app, the target the one kept last | Requesting at once |
 //! | Requesting | the mode is active | Trial, or Confirming |
-//! | Requesting | 5 s without it | Requesting, the active mode read again for 5 s more (asking for the same mode again changes nothing on Android), then Failed and released |
-//! | Requesting | rejected | Failed; released |
+//! | Requesting | 5 s without it | Requesting, the active mode read again for 5 s more, then the mode fails |
+//! | Requesting | rejected, or still inactive | The request is released and the next eligible mode gets a notice, or the target is Failed |
 //! | Requesting / Trial / Confirming | Back within 10 s of the request | Reverting; the target is suppressed and its mode forgotten until restart |
 //! | Trial | Keep | Confirming (accepted, remembered) |
 //! | Trial | Revert | Reverting, as Back |
 //! | Trial | the countdown ends in the foreground, or the app returns with it unanswered | Reverting; the mode's unanswered count rises (two: unusable) |
 //! | Requesting / Trial / Reverting | the display goes, its identity changes, or (not within 5 s of a request) its mode list changes | Idle; released, remembered modes dropped |
-//! | Confirming | a clean window of the same source from 10 s after confirmation presents ≥ 0.9 × min(measured, display at confirmation) frames/s | Matched |
-//! | Confirming | two such windows in a row present less (and no presented deficit existed before) | Reverting; the target fails until restart |
+//! | Confirming | a clean window of the same source from 10 s after confirmation presents ≥ 0.9 × min(measured, display at confirmation) frames/s with good or unknown spacing | Matched |
+//! | Confirming | two consecutive clean windows with too few pictures (no prior deficit) or mostly uneven holds on an exact mode | Reverting; after rollback the next eligible mode can be tried |
 //! | Confirming | the window has no presented count (before Android 14) | Matched; inconclusive, never reverted on rendered frames alone |
 //! | Reverting | the prior mode is active | Matched (a mode was held before) or Idle (the request cleared) |
 //! | Reverting | 5 s without it | Idle; the request cleared |
@@ -35,6 +35,10 @@
 //! | Matched | a channel with another target dwells | Dwelling → Notifying → Requesting |
 //! | Matched | the stream's HDR type is one the mode lacks | Idle; released |
 //! | Matched | a non-live source opens; no source for 10 s; destroyed | Idle; released |
+//!
+//! A failed mode is skipped for this display setup. Each tune gets at most
+//! one alternative after a failure for a given target. An explicit revert
+//! suppresses the target refresh rate until restart.
 
 mod matcher;
 mod memory;

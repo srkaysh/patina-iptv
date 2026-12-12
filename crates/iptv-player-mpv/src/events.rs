@@ -69,6 +69,8 @@ pub struct Pacing {
     pub rendered: f64,
     /// Frames the codec reported rendered (API 34+ only, when trusted).
     pub presented: Option<f64>,
+    /// Fraction of sampled codec intervals outside the source cadence.
+    pub uneven_share: Option<f64>,
     /// Releases the frame gate withheld in the window.
     pub gate_skips: u64,
     /// Releases Media3 forced past the gate in the window.
@@ -381,6 +383,7 @@ impl Pacing {
             ("fps", self.fps),
             ("measured", self.measured),
             ("presented", self.presented),
+            ("unevenShare", self.uneven_share),
         ] {
             if let Some(value) = value {
                 data[key] = json!(value);
@@ -431,6 +434,9 @@ impl Pacing {
             presented: data["presented"]
                 .as_f64()
                 .filter(|value| value.is_finite() && *value >= 0.0),
+            uneven_share: data["unevenShare"]
+                .as_f64()
+                .filter(|value| (0.0..=1.0).contains(value)),
             gate_skips: count("gateSkips")?,
             forced: count("forced")?,
         })
@@ -541,6 +547,7 @@ mod tests {
                 decoded: 50.0,
                 rendered: 29.8,
                 presented: None,
+                uneven_share: None,
                 gate_skips: 101,
                 forced: 0,
             }),
@@ -555,6 +562,7 @@ mod tests {
                 decoded: 25.0,
                 rendered: 25.0,
                 presented: Some(25.0),
+                uneven_share: None,
                 gate_skips: 0,
                 forced: 0,
             }),
@@ -583,6 +591,7 @@ mod tests {
             decoded: 59.94,
             rendered: 29.97,
             presented: Some(29.95),
+            uneven_share: None,
             gate_skips: 150,
             forced: 1,
         })
@@ -600,6 +609,7 @@ mod tests {
             decoded: 0.0,
             rendered: 0.0,
             presented: None,
+            uneven_share: None,
             gate_skips: 0,
             forced,
         })
@@ -873,6 +883,11 @@ mod pacing_tests {
         assert_eq!(pacing.fps, None);
         assert_eq!(pacing.measured, None);
         assert_eq!(pacing.hdr, Hdr::Unknown);
+        assert_eq!(pacing.uneven_share, None);
+        data["unevenShare"] = json!(0.86);
+        assert_eq!(decode(&data).unwrap().uneven_share, Some(0.86));
+        data["unevenShare"] = json!(1.1);
+        assert_eq!(decode(&data).unwrap().uneven_share, None);
         let mut fast = full();
         fast["speed"] = json!(1.05);
         assert!(!decode(&fast).unwrap().clean, "never clean off speed 1.0");

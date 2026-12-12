@@ -229,6 +229,30 @@ fn near_matches_where_no_exact_mode_exists() {
 }
 
 #[test]
+fn a_higher_multiple_at_the_current_size_beats_a_resolution_change_or_near_match() {
+    for (fps, output, target) in [
+        (25.0, 100.0, 50.0),
+        (50.0, 100.0, 50.0),
+        (30.0, 120.0, 60.0),
+        (HZ_5994, 2.0 * HZ_5994, HZ_5994),
+    ] {
+        let mut display = uniform();
+        display.active = display.mode(2).unwrap().clone();
+        display
+            .modes
+            .retain(|m| m.height != 2160 || m.rate() != Some(rate(target)));
+        display.modes.push(mode(40, 3840, 2160, output));
+        assert_eq!(
+            switch_to(&chosen(fps, Hdr::Sdr, &display)),
+            Some((40, false)),
+            "{fps} fps at {output} Hz"
+        );
+        display.active = display.mode(40).unwrap().clone();
+        assert_eq!(chosen(fps, Hdr::Sdr, &display), Choice::Stay);
+    }
+}
+
+#[test]
 fn hdr_rules() {
     let display = uniform();
     // Unknown never switches.
@@ -448,6 +472,7 @@ impl Rig {
                 clean,
                 rendered,
                 presented,
+                uneven_share: None,
             },
             self.now,
         );
@@ -511,6 +536,7 @@ fn nothing_happens_while_disabled_or_on_a_device_that_does_not_offer_it() {
             clean: true,
             rendered: 50.0,
             presented: None,
+            uneven_share: None,
         },
         0,
     );
@@ -661,6 +687,7 @@ fn the_notice_waits_for_a_focused_overlay_and_full_screen() {
             clean: false,
             rendered: 50.0,
             presented: None,
+            uneven_share: None,
         },
         0,
     );
@@ -818,13 +845,14 @@ fn a_trial_reverted_suppresses_its_target_for_good() {
     r.apply();
     assert_eq!(r.requested(), None, "cleared once active");
     assert_eq!(r.m.phase(), Phase::Measuring);
+    let reverted = r.m.request().serial;
     // However long the channel plays, and on other 50p channels.
     r.wait(3_600_000);
     assert_eq!(r.requested(), None);
     r.play(2, "fifty-two");
     r.pacing(2, Some(50.0), Hdr::Sdr);
     r.wait(60_000);
-    assert_eq!(r.requested(), None);
+    assert_eq!(r.m.request().serial, reverted, "no alternate 50 Hz request");
     // 59.94 is still matched.
     r.play(3, "sixty");
     r.pacing(3, Some(HZ_5994), Hdr::Sdr);
@@ -917,7 +945,7 @@ fn a_trial_found_unanswered_on_return_asks_again_after_a_fresh_dwell() {
 }
 
 #[test]
-fn a_settled_target_does_not_hold_back_another_target_of_the_same_source() {
+fn a_reverted_target_does_not_hold_back_another_target_of_the_same_source() {
     let mut r = Rig::uniform();
     r.switch_to_50(1);
     r.apply();
@@ -1091,7 +1119,7 @@ fn the_non_live_source_and_no_source_release() {
 }
 
 #[test]
-fn not_active_is_reasserted_once_then_the_rate_fails() {
+fn an_inactive_mode_is_checked_twice_and_matching_stops_after_all_modes_fail() {
     let mut r = Rig::uniform();
     r.switch_to_50(1);
     let first = r.m.request().serial;
@@ -1104,17 +1132,32 @@ fn not_active_is_reasserted_once_then_the_rate_fails() {
     assert_eq!(r.requested(), Some(6));
     r.wait(5_000);
     assert_eq!(r.requested(), None, "released");
+    r.wait(NOTICE_MS);
+    assert_eq!(r.requested(), Some(16), "try the remaining 1080p50 mode");
+    r.wait(2 * matcher::STEP_MS);
+    assert_eq!(r.requested(), None, "both 50 Hz modes failed");
     assert_eq!(r.m.phase(), Phase::Failed);
-    // Until restart, no 50p channel asks again.
+    let exhausted = r.m.request().serial;
     r.play(2, "fifty-two");
     r.pacing(2, Some(50.0), Hdr::Sdr);
     r.wait(60_000);
-    assert_eq!(r.requested(), None);
+    assert_eq!(
+        r.m.request().serial,
+        exhausted,
+        "skip both on the next channel"
+    );
+
+    r.display.identity = Some("SYN:0005:2024".into());
+    r.m.set_display(Some(r.display.clone()), r.now);
+    r.wait(NOTICE_MS);
+    assert_eq!(r.requested(), Some(6), "try the new display's mode");
 }
 
 #[test]
 fn a_rejected_request_fails_at_once() {
-    let mut r = Rig::uniform();
+    let mut display = uniform();
+    display.modes.retain(|mode| mode.id != 16);
+    let mut r = Rig::on(display);
     r.switch_to_50(1);
     let serial = r.m.request().serial;
     r.m.acknowledged(serial - 1, Ack::Rejected, None, r.now);
@@ -1130,6 +1173,234 @@ fn a_rejected_request_fails_at_once() {
     let serial = r.m.request().serial;
     r.m.acknowledged(serial, Ack::Applied, Some(6), r.now);
     assert_eq!(r.m.phase(), Phase::Trial);
+}
+
+#[test]
+fn a_720p_output_can_still_use_1080p_for_a_missing_rate() {
+    let mut display = uniform();
+    display.active = mode(42, 1280, 720, 60.0);
+    display.modes.push(display.active.clone());
+    assert_eq!(
+        switch_to(&choose(rate(25.0), Hdr::Sdr, Some(720), &display, |_| true)),
+        Some((16, false))
+    );
+}
+
+#[test]
+fn a_large_mode_table_cannot_cause_a_series_of_blackouts() {
+    let mut display = uniform();
+    display.modes.push(mode(40, 3840, 2160, 100.0));
+    let mut r = Rig::on(display);
+    r.switch_to_50(1);
+    // A reconnect while the first request is pending keeps its budget.
+    r.play(3, "fifty-1");
+    r.pacing(3, Some(50.0), Hdr::Sdr);
+    for expected in [6, 40] {
+        assert_eq!(r.requested(), Some(expected));
+        let request = r.m.request().serial;
+        r.m.acknowledged(request, Ack::Rejected, Some(4), r.now);
+        r.wait(NOTICE_MS);
+    }
+    assert_eq!(r.m.phase(), Phase::Failed);
+    let released = r.m.request();
+    r.wait(60_000);
+    assert_eq!(r.m.request(), released, "at most one alternative per tune");
+    r.play(2, "generated-fifty");
+    r.pacing(2, Some(50.0), Hdr::Sdr);
+    r.wait(DWELL_MS);
+    assert_eq!(
+        r.requested(),
+        Some(16),
+        "skip the two failed modes on the next tune"
+    );
+}
+
+#[test]
+fn unanswered_alternates_do_not_walk_the_mode_table() {
+    let mut display = uniform();
+    display.modes.push(mode(40, 3840, 2160, 100.0));
+    let mut r = Rig::on(display);
+    r.switch_to_50(1);
+    r.m.acknowledged(r.m.request().serial, Ack::Rejected, Some(4), r.now);
+    r.wait(NOTICE_MS);
+    for _ in 0..UNANSWERED_LIMIT {
+        assert_eq!(r.requested(), Some(40));
+        r.apply();
+        r.wait(TRIAL_MS);
+        assert_eq!(r.requested(), Some(4));
+        r.apply();
+        r.wait(DWELL_MS);
+    }
+    assert_eq!(r.requested(), None, "no third mode on this tune");
+}
+
+#[test]
+fn full_throughput_can_hide_uneven_holds_on_a_reported_50_hz_mode() {
+    let mut r = Rig::uniform();
+    r.play(1, "generated-twenty-five");
+    r.pacing(1, Some(25.0), Hdr::Sdr);
+    r.wait(DWELL_MS);
+    r.apply();
+    r.answer(Answer::Keep);
+    r.wait(matcher::CHECK_AFTER_MS);
+    let uneven = Pacing {
+        token: 1,
+        measured: Some(25.0),
+        hdr: Hdr::Sdr,
+        speed: 1.0,
+        clean: true,
+        rendered: 25.0,
+        presented: Some(25.0),
+        uneven_share: Some(0.99),
+    };
+    r.m.pacing(uneven, r.now);
+    r.m.pacing(
+        Pacing {
+            clean: false,
+            ..uneven
+        },
+        r.now,
+    );
+    r.wait(5_000);
+    r.m.pacing(uneven, r.now);
+    assert_eq!(r.requested(), Some(6), "buffering interrupts the evidence");
+    r.wait(5_000);
+    r.m.pacing(uneven, r.now);
+    assert_eq!(r.requested(), Some(4));
+    assert!(!r.m.memory().accepted(key(50.0)));
+    r.apply();
+    r.wait(NOTICE_MS);
+    assert_eq!(r.requested(), Some(16));
+    r.apply();
+    r.answer(Answer::Keep);
+    r.wait(matcher::CHECK_AFTER_MS);
+    r.m.pacing(
+        Pacing {
+            uneven_share: Some(0.01),
+            ..uneven
+        },
+        r.now,
+    );
+    assert_eq!(r.m.phase(), Phase::Matched);
+}
+
+#[test]
+fn a_changed_stream_rate_cannot_fail_the_old_self_check() {
+    let mut r = Rig::uniform();
+    r.switch_to_50(1);
+    r.apply();
+    r.answer(Answer::Keep);
+    r.wait(matcher::CHECK_AFTER_MS);
+    for _ in 0..2 {
+        r.window(1, Some(25.0), Hdr::Sdr, true, 25.0, Some(25.0));
+        r.wait(5_000);
+    }
+    assert_eq!(r.requested(), Some(6));
+    assert!(r.m.memory().accepted(key(50.0)));
+}
+
+#[test]
+fn a_failed_4k50_mode_can_fall_back_to_1080p50() {
+    for (fps, failure) in [
+        (25.0, Failure::Rejected),
+        (25.0, Failure::NotActive),
+        (50.0, Failure::SelfCheck),
+    ] {
+        let mut display = uniform();
+        display.active = display.mode(7).unwrap().clone();
+        let mut r = Rig::on(display);
+        r.play(1, "generated-sports");
+        r.pacing(1, Some(fps), Hdr::Sdr);
+        r.wait(DWELL_MS);
+        assert_eq!(r.requested(), Some(6), "try 4K50 first");
+
+        let failed_serial = r.m.request().serial;
+        match failure {
+            Failure::Rejected => {
+                r.m.acknowledged(failed_serial, Ack::Rejected, Some(7), r.now);
+            }
+            Failure::NotActive => r.wait(2 * matcher::STEP_MS),
+            Failure::SelfCheck => {
+                r.apply();
+                r.answer(Answer::Keep);
+                r.wait(matcher::CHECK_AFTER_MS);
+                r.window(1, Some(fps), Hdr::Sdr, true, fps, Some(25.0));
+                r.wait(1_000);
+                r.window(1, Some(fps), Hdr::Sdr, true, fps, Some(25.0));
+                assert_eq!(r.requested(), Some(7), "restore the original mode");
+                r.apply();
+            }
+        }
+        assert!(
+            r.m.notice(),
+            "give notice for the fallback after {failure:?}"
+        );
+        r.wait(NOTICE_MS);
+        assert_eq!(r.requested(), Some(16), "1080p50 after {failure:?}");
+        r.m.acknowledged(failed_serial, Ack::Applied, Some(6), r.now);
+        assert_eq!(
+            r.m.prompt(),
+            None,
+            "ignore the old request's acknowledgment"
+        );
+        r.apply();
+        let prompt = r.m.prompt().expect("confirm the fallback independently");
+        assert_eq!((prompt.lines, prompt.hz), (1080, 50.0));
+        r.answer(Answer::Keep);
+        r.wait(matcher::CHECK_AFTER_MS);
+        r.window(1, Some(fps), Hdr::Sdr, true, fps, Some(fps));
+        r.play(2, "generated-sports-two");
+        r.pacing(2, Some(fps), Hdr::Sdr);
+        r.wait(DWELL_MS);
+        assert_eq!(r.requested(), Some(16), "keep it across a same-rate zap");
+        assert_eq!(r.m.phase(), Phase::Matched);
+
+        let mut display = r.display.clone();
+        display.active = display.mode(7).unwrap().clone();
+        let mut restarted = Rig::on(display);
+        r.play(4, "generated-sixty");
+        r.pacing(4, Some(60.0), Hdr::Sdr);
+        r.wait(DWELL_MS);
+        assert_eq!(
+            r.requested(),
+            Some(8),
+            "use the original size for a new target"
+        );
+        restarted.m.restore(r.m.memory().clone());
+        restarted.play(3, "generated-sports-three");
+        restarted.pacing(3, Some(fps), Hdr::Sdr);
+        restarted.wait(DWELL_MS);
+        assert_eq!(
+            restarted.requested(),
+            Some(16),
+            "reuse the kept exact match after restarting",
+        );
+        restarted.apply();
+        assert_eq!(restarted.m.prompt(), None);
+        restarted.m.set_source(
+            Some(Source {
+                token: 4,
+                channel: "generated-uhd".into(),
+                live: true,
+                height: Some(2160),
+            }),
+            restarted.now,
+        );
+        assert_eq!(
+            restarted.requested(),
+            None,
+            "release the HD override for UHD"
+        );
+        restarted.apply();
+        restarted.play(4, "generated-uhd");
+        restarted.pacing(4, Some(fps), Hdr::Sdr);
+        restarted.wait(DWELL_MS);
+        assert_eq!(
+            restarted.requested(),
+            Some(6),
+            "match at 4K even if the rendition temporarily drops to HD"
+        );
+    }
 }
 
 #[test]
@@ -1220,7 +1491,7 @@ fn the_self_check() {
     assert_eq!(r.m.phase(), Phase::Matched);
     assert_eq!(r.requested(), Some(6));
 
-    // Failed: reverted, the rate failed until restart.
+    // Failed: reverted and another compatible mode gets a trial.
     let mut r = Rig::uniform();
     r.switch_to_50(1);
     r.apply();
@@ -1232,10 +1503,22 @@ fn the_self_check() {
     r.window(1, Some(50.0), Hdr::Sdr, true, 50.0, Some(25.0));
     assert_eq!(r.requested(), Some(4), "two in a row are a loss");
     r.apply();
-    r.play(2, "fifty-two");
-    r.pacing(2, Some(50.0), Hdr::Sdr);
-    r.wait(60_000);
-    assert_eq!(r.requested(), None);
+    r.wait(NOTICE_MS);
+    assert_eq!(r.requested(), Some(16), "try 1080p50 after rolling back");
+
+    // With no new sample since rollback the failed mode's short
+    // window must not excuse the same deficit on the alternate.
+    r.apply();
+    r.answer(Answer::Keep);
+    r.wait(matcher::CHECK_AFTER_MS);
+    for _ in 0..2 {
+        r.window(1, Some(50.0), Hdr::Sdr, true, 50.0, Some(25.0));
+        r.wait(1_000);
+    }
+    assert_eq!(r.requested(), Some(4), "roll back the alternate too");
+    r.apply();
+    r.wait(DWELL_MS);
+    assert_eq!(r.m.phase(), Phase::Failed);
 
     // Inconclusive: the codec under-reported before the switch already.
     let mut r = Rig::uniform();
@@ -1245,7 +1528,21 @@ fn the_self_check() {
     r.apply();
     r.answer(Answer::Keep);
     r.wait(10_000);
-    r.window(1, Some(50.0), Hdr::Sdr, true, 50.0, Some(33.0));
+    // At half throughput every callback can be two pictures apart.
+    // Interval evidence cannot override the pre-existing deficit.
+    r.m.pacing(
+        Pacing {
+            token: 1,
+            measured: Some(50.0),
+            hdr: Hdr::Sdr,
+            speed: 1.0,
+            clean: true,
+            rendered: 50.0,
+            presented: Some(25.0),
+            uneven_share: Some(1.0),
+        },
+        r.now,
+    );
     assert_eq!(r.requested(), Some(6), "kept");
     assert_eq!(r.m.phase(), Phase::Matched);
 
@@ -1289,10 +1586,8 @@ fn a_mode_reported_applied_but_not_shown_is_reverted() {
         measured: 29.97
     }));
     r.apply();
-    r.play(2, "sixty-two");
-    r.pacing(2, Some(HZ_5994), Hdr::Sdr);
-    r.wait(60_000);
-    assert_eq!(r.requested(), None, "59.94 failed until restart");
+    r.wait(NOTICE_MS);
+    assert_eq!(r.requested(), Some(17), "try exact 1080p59.94 next");
 }
 
 /// Without a presented count (before Android 14) the check concludes
@@ -1550,6 +1845,8 @@ fn notes_name_what_happened() {
     let notes = r.m.take_notes();
     assert!(notes.contains(&Note::Requested {
         mode: 6,
+        width: 3840,
+        height: 2160,
         hz: 50.0,
         near: false,
         trial: true
