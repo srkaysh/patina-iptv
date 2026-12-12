@@ -2208,14 +2208,15 @@ fn load_authorized(
             }
             if let Some(pending) = replay {
                 let schedule = owner.schedule();
-                let Some((channel, playback)) = pending.remap(&*schedule) else {
+                let Some((channel, playback)) = pending.remap(&*schedule).filter(|(row, _)| {
+                    pending.confirmed(&*schedule, *row, crate::kit::clock::wall_unix())
+                }) else {
                     stop_surface(ui, surface);
+                    crate::kit::toast::notify(crate::kit::i18n::tr(
+                        "Guide time changed. Choose the program again.",
+                    ));
                     return;
                 };
-                if !pending.confirmed(&*schedule, channel, crate::kit::clock::wall_unix()) {
-                    stop_surface(ui, surface);
-                    return;
-                }
                 if target(ui, surface) != Some((channel, playback)) {
                     apply_open_target(ui, stream, surface, channel, playback);
                 }
