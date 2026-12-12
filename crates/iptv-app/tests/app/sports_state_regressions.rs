@@ -19,6 +19,132 @@ fn open_recent_strip(app: &mut Headless) {
     step(app.wait_for("id:recent-strip-guide"));
 }
 
+const SCORED_HISTORY_FEED: &str = "Meridian Sport · Thornwick United 2-1 Calderby Rovers";
+
+fn relaunch_with_watched_channels(home: crate::isolated::Home, idiom: nsh_core::platform::Idiom) {
+    use iptv_providers::model::ContentKind;
+    use nsh_core::element::Root;
+
+    let server = streams();
+    let playlist = home.path().join("synthetic.m3u");
+    let mut sports_channel = None;
+    let Fixture {
+        mut app,
+        path,
+        source,
+        home: _home,
+    } = launch_prepared(
+        home,
+        &server,
+        false,
+        iptv_app::generated_sports_guide(crate::support::now()),
+        |path, source| {
+            let parsed =
+                iptv_providers::m3u::parse_m3u(&std::fs::read_to_string(playlist).unwrap());
+            let channel = &parsed.channels.items[1].id;
+            crate::isolated::open_database(path)
+                .unwrap()
+                .rename_channel(source, channel, Some(SCORED_HISTORY_FEED))
+                .unwrap();
+            sports_channel = Some(channel.clone());
+        },
+        |config| config.environment.idiom = idiom,
+    );
+    let opens = iptv_app::player_opens(0);
+    step(app.press("id:guide-row >> label:Local C"));
+    step(app.run_for(DELAY));
+    wait_open(&mut app, opens);
+    watch_from_the_hub(&mut app);
+    let sports_channel = sports_channel.expect("the renamed sports channel");
+    step(
+        app.wait_outside("both plays were committed to SQLite", WAIT, || {
+            crate::isolated::open_database(&path)
+                .and_then(|store| store.recent(Some(source), Some(ContentKind::Live), 2))
+                .is_ok_and(|rows| rows.len() == 2 && rows[0].item_id == sports_channel)
+        }),
+    );
+    drop(app);
+
+    let mut config = nsh_engine::EngineConfig::new(Root::of::<iptv_app::App>());
+    config.environment.idiom = idiom;
+    let mut app = Headless::start_controlled(config).unwrap();
+    watch_from_guide(&mut app, "Local A");
+
+    let (surface, scored_row, ordinary_text, ordinary_label) =
+        if idiom == nsh_core::platform::Idiom::Tv {
+            open_recent_strip(&mut app);
+            (
+                "id:recent-strip",
+                "id:recent-strip-channel >> nth=0",
+                "text:Local C",
+                "label:/Local C$/",
+            )
+        } else {
+            step(app.press_key("shift+right"));
+            step(app.wait_for("text:Recently watched"));
+            (
+                "id:chooser-items",
+                "id:chooser-items >> role:option[/Northport vs Lake City/]",
+                "text:/Local C/",
+                "role:option[/Local C/]",
+            )
+        };
+    step(app.wait_for(scored_row));
+    step(app.wait_for(&format!("{surface} >> {ordinary_text}")));
+    step(app.wait_for(&format!("{surface} >> {ordinary_label}")));
+    let screen = app.screen();
+    let entry = screen.accessibility(Some(scored_row)).unwrap().unwrap();
+    let label = entry.label.as_deref().unwrap_or(&entry.name);
+    assert_eq!(
+        (
+            screen.matches(&format!("{surface} >> text:/2-1/")).unwrap(),
+            label.contains("2-1"),
+        ),
+        (false, false),
+        "after relaunch, history on {idiom:?} printed or announced a score: {label}",
+    );
+    assert!(label.contains("Channel"), "show a score-safe channel label");
+
+    if idiom == nsh_core::platform::Idiom::Tv {
+        step(app.back());
+        step(app.wait_for_gone("id:recent-strip", WAIT));
+        step(app.remote_tap(RemoteKey::Left));
+        step(app.wait_for("id:channel-list >> role:row >> text:/Local A.*▶/"));
+        step(app.remote_tap(RemoteKey::Left));
+        step(app.press("id:channel-list-groups >> role:tab[Recently watched]"));
+        step(app.wait_for("id:channel-list >> role:row >> text:/Channel [0-9]+/"));
+        step(app.wait_for("id:channel-list >> role:row >> text:/Local C/"));
+        assert_history_has_no_score(&app, "id:channel-list");
+        step(app.back());
+        step(app.wait_for("id:guide-row >> label:Channel"));
+        step(app.wait_for("id:guide-row >> label:Local C"));
+        assert_history_has_no_score(&app, "id:guide-ui");
+    }
+}
+
+fn assert_history_has_no_score(app: &Headless, surface: &str) {
+    for selector in ["text:/2-1/", "label:/2-1/"] {
+        assert!(
+            !app.screen()
+                .matches(&format!("{surface} >> {selector}"))
+                .unwrap(),
+            "history on {surface} contains {selector}",
+        );
+    }
+}
+
+#[test]
+fn tv_recent_history_masks_channel_scores_after_relaunch() {
+    let Some(home) = sports_home!() else { return };
+    relaunch_with_watched_channels(home, nsh_core::platform::Idiom::Tv);
+}
+
+#[test]
+fn desktop_recent_history_masks_channel_scores_after_relaunch() {
+    let Some(home) = sports_home!() else { return };
+    relaunch_with_watched_channels(home, nsh_core::platform::Idiom::Desktop);
+}
+
 const GUIDE_BANNER_HINT: &str = "id:player-banner-hint";
 
 fn watch_from_guide(app: &mut Headless, channel: &str) {
@@ -809,7 +935,7 @@ fn assert_previous_stays_unchanged(app: &mut Headless) {
 }
 
 #[test]
-fn the_recent_strip_hides_a_relocked_game_in_the_cached_snapshot() {
+fn the_strip_and_live_panel_hide_relocked_channels_in_the_cached_snapshot() {
     let Some(home) = sports_home!() else { return };
     let server = streams();
     let mut fixture = launch(&server, home, false, &["Local B", "Local C"]);
@@ -832,6 +958,18 @@ fn the_recent_strip_hides_a_relocked_game_in_the_cached_snapshot() {
         !app.screen()
             .matches("id:recent-strip-games-summary")
             .unwrap()
+    );
+    step(app.press("id:recent-strip-guide"));
+    step(app.wait_for_gone("id:recent-strip", WAIT));
+    open_rail_item(app, "Sports hub");
+    wait_text(app, "sports-focused-event", CURRENT_GAME);
+    step(app.remote_tap(RemoteKey::Menu));
+    wait_panel_title(app, CURRENT_GAME);
+    assert!(
+        !app.screen()
+            .matches("id:menu-panel >> role:menuitem[/Local B/]")
+            .unwrap(),
+        "the cached verified feed is protected again"
     );
     drop(release);
 }

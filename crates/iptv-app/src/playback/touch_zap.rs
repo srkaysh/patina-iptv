@@ -183,6 +183,7 @@ pub(crate) fn layer(store: PanelsStore, kit: Kit) -> impl IntoElement {
     let preview = computed(move || store.swipe_preview().filter(|_| takes_swipes()));
     let channel_number = hooks.channel_number.clone();
     let channel_name = hooks.channel_name.clone();
+    let score_privacy = hooks.score_privacy.clone();
     let guide_data = hooks.guide_data.clone();
     let catalog = hooks.catalog.clone();
     let focus_now = hooks.focus_now.clone();
@@ -192,6 +193,8 @@ pub(crate) fn layer(store: PanelsStore, kit: Kit) -> impl IntoElement {
             let channel = move || preview.get().map_or(0, |p| p.channel);
             let channel_number = channel_number.clone();
             let channel_name = channel_name.clone();
+            let channel_privacy = score_privacy.clone();
+            let listing_privacy = score_privacy.clone();
             let guide_data = guide_data.clone();
             let catalog = catalog.clone();
             let focus_now = focus_now.clone();
@@ -234,9 +237,10 @@ pub(crate) fn layer(store: PanelsStore, kit: Kit) -> impl IntoElement {
                         .child(
                             text(move || {
                                 let channel = channel();
-                                crate::kit::listing_labels::numbered(
-                                    channel_number(channel),
+                                crate::kit::listing_labels::channel_with_score_privacy(
                                     &channel_name(channel),
+                                    channel_number(channel),
+                                    channel_privacy(),
                                 )
                             })
                             .test_id("swipe-preview-channel")
@@ -251,8 +255,9 @@ pub(crate) fn layer(store: PanelsStore, kit: Kit) -> impl IntoElement {
                                 let channel = channel();
                                 let catalog = catalog();
                                 let now = focus_now();
-                                crate::kit::listing_labels::listing(
+                                crate::kit::listing_labels::listing_with_score_privacy(
                                     catalog.listing(channel, catalog.program_at(channel, now)),
+                                    listing_privacy(),
                                 )
                             })
                             .number_of_lines(1)

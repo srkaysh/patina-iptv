@@ -308,6 +308,21 @@ impl Request {
         }
     }
 
+    async fn revalidate(&self) -> iptv_runtime::inspection::InspectionResult<SportsAdmission> {
+        let choice = self.choice.clone();
+        let control = self.control.clone();
+        match self.action {
+            SportsPlaybackAction::WatchLive => {
+                self.owner.revalidate_sports(choice, now(), control).await
+            }
+            SportsPlaybackAction::StartOver => {
+                self.owner
+                    .revalidate_sports_archive(choice, now(), control)
+                    .await
+            }
+        }
+    }
+
     fn selection(&self, admission: &SportsAdmission) -> Option<(usize, Playback)> {
         if !self.current() {
             return None;
@@ -322,7 +337,10 @@ impl Request {
                 .owner
                 .sports_archive_row(admission, now())
                 .ok()
-                .map(|(row, start)| (row, Playback::CatchUp { start, offset: 0 })),
+                .map(|(row, start)| {
+                    let offset = self.choice.replay_offset(now());
+                    (row, Playback::CatchUp { start, offset })
+                }),
         }
     }
 }
@@ -496,12 +514,8 @@ fn verify(
     if !request.current() {
         return;
     }
-    let lookup =
-        request
-            .owner
-            .revalidate_sports(request.choice.clone(), now(), request.control.clone());
     crate::wiring::tasks::spawn_in_app(async move {
-        let result = lookup.await;
+        let result = request.revalidate().await;
         if !request.current() {
             return;
         }
@@ -782,10 +796,7 @@ fn prepare(
             request.reject();
             return;
         };
-        let admission = request
-            .owner
-            .revalidate_sports(request.choice.clone(), now(), request.control.clone())
-            .await;
+        let admission = request.revalidate().await;
         if !request.current() {
             request.finish();
             stage.abandon(request.ui, &request.owner);

@@ -204,6 +204,7 @@ fn record(game: &Game, now: i64, status: EventStatus, scores: Option<[u16; 2]>) 
         broadcasts: Vec::new(),
         logos: Vec::new(),
         directory_logos: Vec::new(),
+        completed_at: None,
     }
 }
 

@@ -10,6 +10,24 @@ use iptv_runtime::sports::fixtures::{FixtureCoverage, FixtureRecord, Role, Synth
 
 pub(crate) fn install(runtime: &Runtime) {
     let fixtures = std::env::var("PATINA_TEST_SPORTS_FIXTURES").unwrap_or_default();
+    if let Some((league, cutoff)) = fixtures
+        .strip_prefix("d11:")
+        .and_then(|value| value.split_once(':'))
+    {
+        runtime.set_synthetic_sports_provider(Some(Arc::new(d11_provider(league, cutoff))));
+        return;
+    }
+    if let Some(scenario) =
+        super::sports_premier_league_fixture::PremierLeagueScenario::from_fixture_name(&fixtures)
+    {
+        runtime.set_synthetic_sports_provider(Some(
+            super::sports_premier_league_fixture::fixture_provider(
+                scenario,
+                crate::kit::clock::wall_unix(),
+            ),
+        ));
+        return;
+    }
     match fixtures.as_str() {
         "unavailable" => {
             runtime.set_synthetic_sports_provider(Some(Arc::new(
@@ -111,6 +129,66 @@ pub(crate) fn install(runtime: &Runtime) {
     ))));
 }
 
+fn d11_provider(league: &str, cutoff: &str) -> SyntheticProvider {
+    use iptv_runtime::sports::fixtures::{FixtureWindow, parse_scoreboard};
+    use serde_json::json;
+
+    const DAY: i64 = 86_400;
+    let day = crate::kit::clock::wall_unix().div_euclid(DAY) * DAY;
+    let nominal_end = day - DAY + 22 * 3600;
+    let length = iptv_core::sports::leagues::league(league)
+        .unwrap()
+        .typical_minutes
+        * 60;
+    let kickoff_hour = if cutoff == "kickoff" { 14 } else { 23 };
+    let date = |stamp| {
+        let xmltv = iptv_epg::format_xmltv_time(stamp);
+        format!(
+            "{}-{}-{}T{}:{}:{}Z",
+            &xmltv[..4],
+            &xmltv[4..6],
+            &xmltv[6..8],
+            &xmltv[8..10],
+            &xmltv[10..12],
+            &xmltv[12..14],
+        )
+    };
+    let event = |id, start, final_time: Option<i64>, opponent, opponent_name| {
+        let final_game = final_time.is_some();
+        json!({
+            "id": id,
+            "competitions": [{
+                "id": id,
+                "date": date(start),
+                "endDate": final_time.map(date),
+                "status": { "type": {
+                    "name": if final_game { "STATUS_FINAL" } else { "STATUS_SCHEDULED" },
+                    "state": if final_game { "post" } else { "pre" },
+                    "completed": final_game
+                } },
+                "competitors": [
+                    { "homeAway": "home", "score": 2,
+                      "team": { "id": "991201", "displayName": "Cedar Borough" } },
+                    { "homeAway": "away", "score": 1,
+                      "team": { "id": opponent, "displayName": opponent_name } }
+                ]
+            }]
+        })
+    };
+    let body = json!({"events": [
+        event("990010", nominal_end - length, Some(nominal_end + 14 * 60), "990002", "Birch Athletic"),
+        event("990011", day + kickoff_hour * 3600 + 2 * 60, None, "990003", "Elm Rovers"),
+    ]});
+    let window = FixtureWindow::new(
+        LeagueKey(league.to_owned()),
+        Interval::new(day - DAY, day + DAY).unwrap(),
+    )
+    .unwrap();
+    let batch = parse_scoreboard(body.to_string().as_bytes(), &window).unwrap();
+    assert_eq!(batch.records.len(), 2);
+    SyntheticProvider::new(batch.records, FixtureCoverage::Complete)
+}
+
 fn fixture(
     sport: &str,
     league: &str,
@@ -150,5 +228,6 @@ fn fixture(
         broadcasts: Vec::new(),
         logos: Vec::new(),
         directory_logos: Vec::new(),
+        completed_at: None,
     }
 }

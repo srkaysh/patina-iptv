@@ -75,6 +75,7 @@ pub(crate) enum MainHealthFact {
         attempts: u32,
         retrying: bool,
         account_limit: Option<u32>,
+        try_channel: Option<String>,
         startup_channel: Option<String>,
     },
     Over,
@@ -89,7 +90,7 @@ pub(crate) struct PanelsHooks {
     pub(crate) live_games_hold: Rc<dyn Fn() -> bool>,
     pub(crate) verified_live_listing: Rc<dyn Fn() -> bool>,
     pub(crate) any_overlay_open: Rc<dyn Fn() -> bool>,
-    pub(crate) unverified_badge: Rc<dyn Fn() -> bool>,
+    pub(crate) unverified_badge: Rc<dyn Fn() -> Option<String>>,
     pub(crate) seek_keys_choice: Rc<dyn Fn() -> &'static str>,
     pub(crate) multiview_open: Rc<dyn Fn() -> bool>,
     pub(crate) multiview_detour: Rc<dyn Fn() -> bool>,
@@ -129,14 +130,22 @@ pub(crate) struct PanelsHooks {
     /// The number before a channel's name; none while numbers are hidden.
     pub(crate) channel_number: Rc<dyn Fn(usize) -> Option<u32>>,
     pub(crate) channel_name: Rc<dyn Fn(usize) -> String>,
+    pub(crate) score_privacy: Rc<dyn Fn() -> bool>,
     pub(crate) takes_swipes: Rc<dyn Fn() -> bool>,
     pub(crate) touch_zap_apply: Rc<dyn Fn(SwipeOutcome, f32)>,
     /// The game on screen (Sports), for the card and the banner.
-    pub(crate) game: Rc<dyn Fn() -> Option<iptv_presentation::sports::watching::GameOnScreen>>,
+    pub(crate) game: Rc<dyn Fn() -> Option<PanelGame>>,
     /// Score-free fallbacks for a Sports replay.
     pub(crate) replay_labels: Rc<dyn Fn() -> Option<crate::kit::listing_labels::ReplayLabels>>,
     /// The scheduled start of the current Sports replay.
     pub(crate) replay_kickoff: Rc<dyn Fn() -> Option<i64>>,
+}
+
+/// The player overlay's fixture and the league resolved for that same event.
+#[derive(Clone, PartialEq, Eq)]
+pub(crate) struct PanelGame {
+    pub(crate) fixture: iptv_presentation::sports::watching::GameOnScreen,
+    pub(crate) league: Option<iptv_core::sports::LeagueKey>,
 }
 
 /// Per-window store for OSD panels, swipe preview, and channel-number digits.
@@ -389,7 +398,7 @@ mod tests {
             live_games_hold: Rc::new(|| false),
             verified_live_listing: Rc::new(|| false),
             any_overlay_open: Rc::new(|| false),
-            unverified_badge: Rc::new(|| false),
+            unverified_badge: Rc::new(|| None),
             seek_keys_choice: Rc::new(|| ""),
             multiview_open: Rc::new(|| false),
             multiview_detour: Rc::new(|| false),
@@ -434,6 +443,7 @@ mod tests {
             }),
             channel_number: Rc::new(|_| None),
             channel_name: Rc::new(|_| String::new()),
+            score_privacy: Rc::new(|| false),
             takes_swipes: Rc::new(|| false),
             touch_zap_apply: Rc::new(|_, _| {}),
             game: Rc::new(|| None),

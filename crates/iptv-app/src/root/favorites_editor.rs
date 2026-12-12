@@ -16,6 +16,9 @@ pub(crate) fn build_favorites_editor_store(
     let hooks = FavoritesEditorHooks {
         current_guide_list: Rc::new(move || crate::root::guide::list_rc_untracked(ui)),
         with_favorites: Rc::new(move |f| crate::root::shared::with_favorites(ui, f)),
+        history_scores_hidden: Rc::new(move || {
+            crate::root::sports_watch::history_scores_hidden(ui)
+        }),
     };
     FavoritesEditorStore::new(LiveFavoritesEditorPort::new(rt), hooks)
 }

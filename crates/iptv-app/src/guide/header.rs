@@ -225,7 +225,10 @@ fn details(
             || (String::new(), String::new()),
             |channel| {
                 single_playlist.with(|playlist| {
-                    channel_labels(&*(store.hooks().catalog)(), channel, playlist.as_deref())
+                    let hooks = store.hooks();
+                    let (name, source) =
+                        channel_labels(&*(hooks.catalog)(), channel, playlist.as_deref());
+                    ((hooks.channel_label)(name), source)
                 })
             },
         )
@@ -258,7 +261,8 @@ fn details(
                         .unwrap_or_default()
                 })
                 .test_id("guide-game-title")
-                .number_of_lines(1)
+                .number_of_lines(3)
+                .flex_shrink_0()
                 .role(AccessibilityRole::Header)
             },
         ))
@@ -563,11 +567,17 @@ fn corner_back(store: GuideStore, kit: Kit, touch: TouchHook) -> impl IntoElemen
             0.0,
             move || crate::tint(kit.with_theme(|t| t.background.panel), 0xE0),
             move || {
-                if groups() { tr("Groups") } else { tr("Menu") }
+                if store.facts().game_guide.is_some() {
+                    tr("Back")
+                } else if groups() {
+                    tr("Groups")
+                } else {
+                    tr("Menu")
+                }
             },
             move || {
                 touch.notify();
-                if groups() {
+                if groups() || store.facts().game_guide.is_some() {
                     (store.hooks().open_groups)();
                 } else {
                     (store.hooks().open_rail)();

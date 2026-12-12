@@ -1,0 +1,19 @@
+id	target	scenario	league	away	home	channel	title	description	offset_min	xmltv_mark	known_failure	category	kickoff	stop_offset_min	candidate
+league-only	abstain	ordinary	premier-league	Calderby Rovers	Thornwick United	Matchday Extra 2	Live Premier League Football		0	live	-	-	-	-	league-only
+league-only-shared-slot	abstain	simultaneous-description	premier-league	Calderby Rovers	Thornwick United	Matchday Extra 2	Live Premier League Football		0	live	-	-	-	-	league-only
+league-only-clock-description	abstain	ordinary	premier-league	Calderby Rovers	Thornwick United	Matchday Extra 2	Live Premier League Football	Coverage starts at 7:30 AM.	0	live	-	-	-	-	league-only
+league-only-off-kickoff	abstain	ordinary	premier-league	Calderby Rovers	Thornwick United	Matchday Extra 2	Live Premier League Football		-1	live	-	-	-	-	none
+league-only-single-club	abstain	ordinary	premier-league	Calderby Rovers	Thornwick United	Matchday Extra 2	Live Premier League Football	Featuring Thornwick United.	0	live	-	-	-	-	none
+league-only-ambiguous-description	abstain	simultaneous-description	premier-league	Calderby Rovers	Thornwick United	Matchday Extra 2	Live Premier League Football	Thornwick United v Calderby Rovers, plus Eastmere v Wrens	0	live	-	-	-	-	none
+league-only-rescheduled	abstain	rescheduled	premier-league	Calderby Rovers	Thornwick United	Matchday Extra 2	Live Premier League Football		0	live	-	-	-	-	none
+league-only-shifted	abstain	ordinary	premier-league	Calderby Rovers	Thornwick United	Matchday Extra 2 +1	Live Premier League Football		0	live	-	-	-	-	none
+league-only-replay	abstain	ordinary	premier-league	Calderby Rovers	Thornwick United	Matchday Extra 2	Live Premier League Football		0	replay	-	-	-	-	none
+named-early	abstain	ordinary	premier-league	Calderby Rovers	Thornwick United	Crown Sports Main Event	Premier League: Thornwick United v Calderby Rovers		-75	live	-	-	-	-	too-early
+named-long-lead	abstain	ordinary	premier-league	Calderby Rovers	Thornwick United	Crown Sports Main Event	Premier League: Thornwick United v Calderby Rovers		-120	live	-	-	-	105	too-early
+named-early-ends-before-kickoff	abstain	ordinary	premier-league	Calderby Rovers	Thornwick United	Crown Sports Main Event	Premier League: Thornwick United v Calderby Rovers		-75	live	-	-	-	-1	none
+named-early-in-window	confirmed	ordinary	premier-league	Calderby Rovers	Thornwick United	Crown Sports Main Event	Premier League: Thornwick United v Calderby Rovers		-60	live	-	-	-	-	confirmed
+named-replay	abstain	ordinary	premier-league	Calderby Rovers	Thornwick United	Crown Sports Main Event	Premier League: Thornwick United v Calderby Rovers		-75	replay	-	-	-	-	none
+named-without-first-run	abstain	ordinary	premier-league	Calderby Rovers	Thornwick United	Matchday Extra 2	Premier League Football	Thornwick United v Calderby Rovers	0	none	-	-	-	-	unverified
+named-missing-stop	abstain	missing-stop	premier-league	Calderby Rovers	Thornwick United	Crown Sports Main Event	Premier League: Thornwick United v Calderby Rovers		-45	live	-	-	-	-	unverified
+final-league-only	abstain	final-draw	premier-league	Calderby Rovers	Thornwick United	Matchday Extra 2	Live Premier League Football		0	live	-	-	-	-	league-only
+final-named-early	abstain	final-draw	premier-league	Calderby Rovers	Thornwick United	Crown Sports Main Event	Premier League: Thornwick United v Calderby Rovers		-75	live	-	-	-	-	too-early

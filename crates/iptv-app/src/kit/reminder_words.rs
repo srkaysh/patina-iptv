@@ -1,6 +1,9 @@
 //! Wording for saved Sports reminders and their advance notices.
 
-use iptv_core::sports::{Event, LeagueKey, VenueRole};
+use iptv_core::sports::{
+    Event, LeagueKey, VenueRole,
+    leagues::{ReminderNotice, ReminderPolicy},
+};
 use iptv_runtime::sports::ReminderTime;
 
 use super::{
@@ -58,7 +61,9 @@ pub(crate) fn matchup(event: &Event, roles: &[VenueRole]) -> String {
     let fits = |names: [&str; 2]| {
         names.iter().map(|name| name.chars().count()).sum::<usize>() <= NAME_BUDGET
     };
-    if fits(full) {
+    if ReminderPolicy::for_league(&event.league.0).advance_notice == ReminderNotice::PassiveToast
+        || fits(full)
+    {
         return full.join(" – ");
     }
     if short[0] != short[1] && fits(short) {

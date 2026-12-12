@@ -142,6 +142,7 @@ fn tile(store: MultiviewStore, kit: Kit, touch: TouchHook, index: usize) -> impl
     let rect = move || (store.hooks().tile_rect)(index).unwrap_or((0.0, 0.0, 0.0, 0.0));
     let surface = move || with_state(store, |m| m.tiles().get(index).map(|t| t.surface)).flatten();
     let channel = move || with_state(store, |m| m.tiles().get(index).map(|t| t.channel)).flatten();
+    let protect = move || (store.hooks().score_privacy)();
     let active = move || with_state(store, |m| m.active_index() == index).unwrap_or(false);
     let paused = move || {
         with_state(store, |m| m.tiles().get(index).is_some_and(|t| t.paused)).unwrap_or(false)
@@ -162,7 +163,13 @@ fn tile(store: MultiviewStore, kit: Kit, touch: TouchHook, index: usize) -> impl
         .label(move || {
             let name = channel().map_or_else(
                 || tr("Channels").to_owned(),
-                |ch| (store.hooks().channel_name)(ch),
+                |ch| {
+                    crate::kit::listing_labels::channel_with_score_privacy(
+                        &(store.hooks().channel_name)(ch),
+                        None,
+                        protect(),
+                    )
+                },
             );
             let silent = !heard() || (store.hooks().is_local_muted)();
             if several() && silent {
@@ -273,9 +280,10 @@ fn tile(store: MultiviewStore, kit: Kit, touch: TouchHook, index: usize) -> impl
                     text(move || {
                         (store.hooks().guide_data)();
                         channel().map_or(String::new(), |ch| {
-                            crate::kit::listing_labels::numbered(
-                                (store.hooks().channel_number)(ch),
+                            crate::kit::listing_labels::channel_with_score_privacy(
                                 &(store.hooks().channel_name)(ch),
+                                (store.hooks().channel_number)(ch),
+                                protect(),
                             )
                         })
                     })

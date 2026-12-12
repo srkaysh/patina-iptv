@@ -333,6 +333,7 @@ pub(crate) fn go_back(ui: nsh_core::prelude::Owner) -> bool {
                 true
             }
             (ViewMode::Fullscreen, _, false) if crate::root::sports::restore_preview(ui) => true,
+            (ViewMode::Overlay, _, _) if lists::back_from_game_guide(ui) => true,
             // Hint, past program → now, guide → groups → rail → leave.
             (ViewMode::Overlay, _, _)
                 if nsh_core::prelude::untracked(|| crate::root::player::can_return(ui)) =>

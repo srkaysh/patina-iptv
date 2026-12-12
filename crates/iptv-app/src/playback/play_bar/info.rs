@@ -51,6 +51,7 @@ fn program_info(
     let (channel, program) = progress::program(store);
     let catalog = (hooks.catalog)();
     let replay = (hooks.replay_labels)();
+    let protect = game.is_some() || replay.is_some() || (hooks.score_privacy)();
     let channel_label = game
         .map(|game| game.channel.as_str())
         .or_else(|| replay.as_ref().map(|replay| replay.channel.as_str()));
@@ -60,7 +61,7 @@ fn program_info(
             Some(Listing::Title(title) | Listing::Live(title))
                 if next.start >= program.end
                     && !title.trim().is_empty()
-                    && (game.is_none() || !looks_scored(&title)) =>
+                    && (!protect || crate::kit::listing_labels::sports_next_visible(&title)) =>
             {
                 Some((clock(next.start), title))
             }
@@ -78,10 +79,15 @@ fn program_info(
             name
         };
         (number, name)
-    } else {
+    } else if channel_label.is_some() {
         (
             None,
             crate::kit::listing_labels::playback_channel(number, &name, channel_label),
+        )
+    } else {
+        (
+            None,
+            crate::kit::listing_labels::channel_with_score_privacy(&name, number, protect),
         )
     };
     Some(ProgramInfo {
@@ -89,10 +95,12 @@ fn program_info(
         channel: display_channel,
         title: game.map_or_else(
             || {
-                let title = crate::kit::listing_labels::listing(catalog.listing(channel, program));
+                let listing = catalog.listing(channel, program);
                 match &replay {
-                    Some(replay) => replay.listing(title),
-                    None => title,
+                    Some(replay) => replay.listing(listing),
+                    None => {
+                        crate::kit::listing_labels::listing_with_score_privacy(listing, protect)
+                    }
                 }
             },
             |game| game.title.clone(),
@@ -157,6 +165,7 @@ pub(super) fn header(store: PlayBarStore) -> impl IntoElement {
     let on_demand_active = hooks.on_demand_active.clone();
     let playing_channel = hooks.playing_channel.clone();
     let channel_name = hooks.channel_name.clone();
+    let score_privacy = hooks.score_privacy.clone();
     let title_size = if idiom() == Idiom::Tv {
         OSD_COMPACT_TV_TITLE
     } else {
@@ -174,7 +183,15 @@ pub(super) fn header(store: PlayBarStore) -> impl IntoElement {
             .filter(|title| !title.trim().is_empty())
             .or_else(|| {
                 (!on_demand_active() && program.with(Option::is_none))
-                    .then(|| playing_channel().map(|ch| channel_name(ch)))
+                    .then(|| {
+                        playing_channel().map(|ch| {
+                            crate::kit::listing_labels::channel_with_score_privacy(
+                                &channel_name(ch),
+                                None,
+                                score_privacy(),
+                            )
+                        })
+                    })
                     .flatten()
             })
             .unwrap_or_default()
@@ -204,6 +221,7 @@ pub(super) fn header(store: PlayBarStore) -> impl IntoElement {
             })
         })
         .test_id("bar-next")
+        .role(AccessibilityRole::Text)
         .number_of_lines(1)
         .text_right()
         .text_size(px(detail_size))

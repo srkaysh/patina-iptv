@@ -323,13 +323,31 @@ followed team with a live game, a next game or a covered empty schedule gets
 focus. A kickoff outside Today opens in Favorites. Game and empty-row panels
 use the guide's context menu.
 
-- **Now:** OK on a live game you can watch previews it first, and a second OK
-  goes full screen, as in the guide. If OK opens the late-join choice,
-  **Watch live** and **Start from beginning** go full screen when their feed
-  opens. The playing panel appears when the feed is ready. Back closes the
-  playing panel, and a second Back returns to the game in the hub while playback
-  continues. OK on an unsure, unavailable, upcoming or finished game opens
-  its panel. OK on a covered empty row opens its panel too. Menu, Hold OK,
+- With fixture data enabled, leagues configured for on-demand discovery
+  fetch when a team or the league is saved, or when the league opens.
+  After fixture-data consent, the app warms supported schedules for every
+  league with a saved team once per launch. Closing Sports does not restart
+  a warm-up canceled by opening it.
+  Its row holds focus while fixtures load and through guide and fixture
+  refreshes. If a fixture request fails and there is no usable row,
+  **Try again** takes focus. Live TV stays available.
+- Matchday ordering puts saved clubs first, then live, upcoming and
+  finished fixtures in kickoff order, with team names breaking ties.
+  Scores do not affect row order. The league tab keeps idle clubs only
+  when they are saved.
+- The hub header gives the local start time, adding the date when the
+  start falls outside today. A single OK hint describes the focused
+  cell's preview, full-screen, channels, reminder or replay action.
+  The preview label tells the viewer when a second OK fills the screen.
+- OK on a live game previews it, and a second OK goes full screen, as in the
+  guide. From ten minutes after the fixture starts, when scores are hidden
+  and a verified feed has catch-up, OK opens **How would you like to watch?**
+  and uses that feed for either choice. **Watch live** has focus in every
+  league, including the NFL. Left reaches **Watch from kickoff** (**Watch
+  from tip-off** for NBA). With scores shown, OK previews live playback.
+  Either named choice opens full screen. Back returns to the game in the hub
+  while playback continues. OK on an unsure, unavailable, upcoming or finished
+  game opens its panel. OK on a covered empty row opens its panel too. Menu, Hold OK,
   right-click, long press and **⋯** open the panel on any game. Back closes
   the game panel. Touch and pointer get a visible **‹ Back**, and a remote
   gets a one-line hint that says what OK does
@@ -346,9 +364,10 @@ use the guide's context menu.
   shows the next page and focuses its first channel. Each page shows at
   most three channels. **Previous channels** goes back one page. Closing
   the panel resets the list.
-- **Watch from kickoff** (**Watch from tip-off** for NBA) offers the
-  highest-ranked channel with catch-up and names it when a different
-  channel ranks first. An upcoming game's reminder and a finished game's
+- The replay action offers the highest-ranked channel with catch-up and names
+  it when a different channel ranks first. **Watch from kick-off** appears
+  when a match replay opens at kick-off. **Start from beginning** opens the
+  programme start. An upcoming game's reminder and a finished game's
   replay keep their usual initial focus.
   **More** offers **Record now** when the top channel can record, one
   **Add to Favorites** or **Remove from Favorites** action, and **Team
@@ -358,18 +377,41 @@ use the guide's context menu.
 - When no channel lists the game, the panel explains why and focuses
   **Look for it: <sport> on your channels at <time>**. It opens the guide
   at kickoff, or at the current time for a live game. The header names
-  the game, and the guide shows still-available listings for its sport.
+  the game and shows the guide's time. The guide shows still-available
+  listings for its sport, and Back reopens the game's Sports panel.
   If none match, the header explains when the guide shows all sports or
   when no sports listings are available. Playing a listing goes through the **Is this…?**
   question before it can count as confirmed. A covered empty row’s panel
   focuses the next game’s reminder when available.
   The agenda shows **Not sure which channel** for a possible airing.
+- **Premier League guide evidence:** when no channel verifies a fixture,
+  Sports can offer a league-only listing that starts at kick-off or a listing
+  naming the match with insufficient evidence for verification. It keeps the
+  guide's title and programme start for the manual choice. Channels verified
+  for an overlapping match are excluded. After full time the guide title is
+  withheld and the programme interval is still available for replay lookup.
+  The runtime also makes first-run cup listings naming followed clubs
+  available to the hub as guide-only entries. These sit outside the league
+  schedule and carry no scores.
+- After a game is final, **Where to watch** contains replays only, and the
+  first verified replay is focused. A candidate replay shows its channel and
+  time, asks **Is this…?**, and keeps the guide title hidden. **Show the
+  score** stays last. In the Premier League, it puts the revealed home and
+  away scores on their own line, or shows **Score not available**. Leaving
+  Sports, including opening full-screen playback, clears either score reveal.
+- A Premier League replay requests the fixture start within the archive.
+  If that time is outside the programme, it starts at the programme's start.
+  The playback banner identifies the replay and says scores are hidden.
+  At the end the player shows **The replay has ended** and stays on the
+  archive until the viewer leaves.
 - **Now:** a game that is still live after its guide listing ends shows **Live**
   and **The guide listing has ended** when there is no other current listing.
 - **Now:** a postponed game keeps one occurrence in Sports. Its status reads
   **Postponed · New date pending**, with the old kickoff labeled **Originally**
   and no channel availability. A replacement airing belongs to the fixture
-  at its new kickoff.
+  at its new kickoff. A saved club with no replacement date shows the same
+  postponed status on its next-fixture row. The reminder is cancelled even
+  when the original kickoff is still available for display.
 - **Now:** with no followed teams or leagues, Favorites offers **Find a team
   or league**. It opens Sports Search, where a game's options let you add a
   team or league to Favorites. Coverage notices appear here when there are
@@ -378,9 +420,10 @@ use the guide's context menu.
   as needed. **Add a playlist** is available in Today and the league views.
 - **Now:** removing a team or league from Favorites asks first, and says
   "The hub order and reminders change for everyone who uses this TV."
-- **Now:** a channel locked by parental controls never appears in the hub,
-  so no panel row offers it; elsewhere, playing a locked channel asks for the
-  PIN as Live TV does.
+- Fresh Sports results omit channels locked by parental controls from the
+  game panel and the saved club’s guide-only cup line. A cached game channel
+  that needs a PIN shows a lock and withholds the guide title. Starting
+  playback uses Live TV admission.
 - **Now:** a score shown for one game, and **Show scores** in the header,
   stay on only until the fan leaves Sports.
 - **Now:** rows run the fan's teams first, then live games, then by kickoff,
@@ -388,18 +431,43 @@ use the guide's context menu.
   order (`iptv_presentation::sports::order_rows`). With complete schedule
   coverage, each NFL team keeps a row from the built-in team list. A team
   without a game this week shows **Bye week** in an outlined cell, with
-  **Next game …** when known. The fan's own team on a bye keeps its row in
+  **Next …** with an opponent and time when known. The fan's own team on a bye keeps its row in
   Today and Favorites.
-  In Today, a followed NBA team gets **No game tonight** when the complete
+  In Today and in the compact agenda, a followed NBA team gets **No game tonight** when the complete
   local day's schedule shows no game for it. The row appends
   **Next: Sat 7:05 PM vs Lake City** when a next game is known within the
   look-ahead. Its panel focuses that game's reminder when available.
   Other leagues use **No games scheduled in this window** where their row
   policy and complete coverage permit an empty row. The compact agenda also
-  shows these rows. A group containing only covered empty rows starts with the
+  shows these rows, with following teams first and status and next fixture on
+  separate lines. A group containing only covered empty rows starts with the
   first one focused. OK or a press opens the same panel. It can show the next game
   beyond the displayed range, up to the league's look-ahead bound. Partial
   coverage leaves a team's absence unknown.
+- **Saved club rows:** a fresh fixture gives the club's next date and home
+  or away opponent. Only a schedule that covers the full week can establish
+  that there is no league game that week. If the entire league week is empty
+  and the next fixtures are known, OK on the next date opens that day in the
+  timeline. The club panel explains the two-week horizon when there is no
+  known next fixture. A first-run cup listing can have its own guide-only
+  line. Right focuses it and OK plays its channel through Live TV's PIN and
+  capacity checks. If a channel becomes locked, its cached listing no longer
+  appears. A saved club whose fixture request fails keeps its row and offers
+  **Try again**.
+- **Club reminders:** the club panel explains that delivery happens while
+  Patina is open. A fresh fixture with partial coverage can support a
+  reminder when one of its teams is saved. Other fixtures need certified
+  coverage or a verified guide listing. Saving closes the panel. On reopening,
+  OK on the saved status leaves the reminder set and Down reaches Cancel.
+  The lead follows the fixture when its time changes. A fresh observation
+  that removes the time cancels the reminder and updates the club row. The running app rebuilds the reminder
+  from saved preferences and shows its message at the bottom without
+  interrupting playback or moving focus.
+- A saved team’s latest final takes entry focus and keeps its row until that
+  team’s next start or 24 hours after the fixture ends, whichever comes first.
+  The row shows the replay expiry, with scores hidden until revealed.
+  After the final, **Where to watch** offers replays and shows **No replay
+  kept** when none are available.
 - **Now:** a game outside the visible hours, or clipped narrower than about
   150 points, becomes an edge chip with **‹** or **›**. Choosing it jumps to
   the game. The accessible name includes the matchup and time. The focused
@@ -610,6 +678,9 @@ VERIFIED** while nothing verifies that the channel shows the game.
 
 ### Games over the video (Sports)
 
+In Live games, home-first matchups show the home team first. Screen readers
+announce the full team names in the same order with a localized connector.
+
 A game started from the Sports hub, from Live games, from Right or from the
 kickoff message keeps its channel's entry in the player's history, so the
 player shows it as a game (`root::sports_watch`). There is one way to play
@@ -622,16 +693,22 @@ each kind of game, and each asks for the PIN the same way:
 - A channel nobody verified plays as any channel does (`live_tune`, with its
   PIN), full screen, and asks **Is this <game>?**.
 
-A game on a locked channel is in neither the hub nor Live games until the
-channel is unlocked. Live games also removes cached options when the channel
-locks again.
+Sports inspection reads guide evidence for locked channels after an unlock.
+Live games rechecks parental access before offering cached options.
 
 The banner and the info card show the matchup, then its state (Live, Final,
 Upcoming, Postponed or Canceled), the channel and how sure Patina is: **On your channels** (verified),
 **Confirmed on this TV** (the viewer said so) or **Not verified**. Sports
 playback and announcements keep scores hidden even when the hub shows them.
-A channel name containing a score uses a channel label, and the info card and
-play bar skip a score-bearing Next listing. With the default TV bindings the
+Back from a replay started in Sports returns to its game. Back from the same
+programme opened through Live TV returns to the guide.
+A replay banner names kickoff when the archive opens there. If the archive
+opens at the programme start, the banner says **Watching from the start**.
+A channel name containing a score uses a channel label. When scores are hidden,
+the info card and play bar skip a Next title that names a team in the current
+Sports snapshot and contains a number or result wording. Explicit scores such
+as “FT: Alderwick 2 Brackenford 1” are also hidden. Ordinary titles such as
+“How to Draw Animals” and “News at 10-30” still show. With the default TV bindings the
 banner says **Hold OK for Live games**. After a switch from another game it
 adds **Right: back to <game>**. Right is the previous channel, unchanged.
 During the switch delay, the banner and info card show the destination's guide
@@ -701,6 +778,24 @@ The game panel's headings are read as text and taking focus skips them.
   **Live games** button opens the strip for touch and pointer. It never takes
   TV focus.
 
+When a Premier League live feed fails, **Try <channel>** on the standard
+playback error card tries the highest-ranked other verified airing available
+on the current guide. The choice goes through the same admission as the
+original feed.
+
+Premier League candidate rows show the possible-channel count, the guide
+title and its start time before the game ends. **Look for it** is focused
+when there is no verified channel.
+The verification card explains an early listing or a league-only title.
+**No, try <channel>** tries the remaining candidate channels, ranking channels
+that currently require a PIN last. Choosing one uses the guide's PIN path.
+The last **No** opens the shared menu with **Look for it** focused and
+**Live games** alongside it. Opening the guide closes the rejected feed.
+**Not sure yet** keeps the game name in the verification tag. On the remote,
+OK shows the banner's verification shortcut for live games and replays. The
+next OK brings the card back. After **Yes**, the toast names the channel and
+how to forget the answer.
+
 The answers live in the runtime (`Runtime::confirm_sports_channel`,
 `unconfirm_sports_channel`, `sports_channel_confirmed`), for this session; the
 game panel reads and sets them through `root::sports_watch::{confirm,
@@ -709,9 +804,13 @@ unconfirm, is_confirmed}`.
 When a reminded game has started on a verified channel, an action toast names
 the game and channel and offers **Watch** for touch and pointer. The NFL toast
 says **Kickoff**, and the NBA toast, reminder and game panel use **Tip-off**.
+Premier League starts use **Kick-off** in the hub, reminder, replay and guide.
 The toast leaves focus where it was; on a remote the game is one press away
 in Live games. Watch plays it through the game's path, full screen. The advance
-reminder is a system notification. Once saved, the game panel and notice
+reminder uses the official fixture start when known and the guide airing
+time otherwise. If the lead time has passed, an upcoming reminder can send
+immediately. Native delivery falls back to a toast while Patina is open.
+Once saved, the game panel and notice
 report the reminder time when system notifications are allowed. With
 notifications off, the panel keeps the saved reminder and offers **Enable
 notifications**. That action
@@ -728,6 +827,21 @@ Temporary retries keep the new choice pending, and a terminal failure clears
 it. A channel played another way (the guide, a number) plays as a channel. A
 game is forgotten three hours after its listing ends.
 
+#### League wording
+
+Search, the details heading, and the player use the fixture's finished
+label. The Premier League uses **Full time**. Its verification copy and guide
+return hint call the fixture a **match**. Other leagues use **Final** and
+**game**. The strip is called **Live games**.
+
+### Sports wording
+
+League-scoped Sports text follows the fixture’s league. The Premier League
+uses **match**, **matches** and **Full time**. The NFL, NBA and college
+leagues use **game**, **games** and **Final**. **Live games** is the shared
+strip name. Its count uses **match** or **matches** when every unavailable
+fixture counted uses that noun. Mixed counts use the shared wording.
+
 ### Recently watched strip
 
 On a TV, Hold OK over full-screen live video opens a strip where the play bar
@@ -735,9 +849,9 @@ shows (#770); the play bar's **Live games** opens it on any device while a game
 plays. From left to right it holds **TV guide**, the live channels
 watched before, and **Clear**. While any game is live (Sports), a live games
 section comes first: **Sports hub**, then the live games a channel of the
-viewer's lists shows, the viewer's teams first. The focused card spells out
-the matchup in the league's display order on one line, with an ellipsis for
-long names. Other cards show the teams' codes. Each shows its channel and
+viewer's lists shows, the viewer's teams first. Each tile fits both teams in
+the league's display order using stacked names or a pair of codes. Each
+shows its channel and
 **Playing**, **Your team**, **Not verified** (the channel
 reads "Local C?") or **Live**. Native channel labels in live games and
 recent tiles use a middle ellipsis when space is tight so the end of the
@@ -759,6 +873,10 @@ the name when a logo takes the number's place. The accessible name carries
 the number only while **Channel numbers** is on. Clear is an icon whose
 accessible name is "Clear recently watched". There is no History item, because
 Right held is that list.
+
+While Sports scores are hidden, a saved channel whose name contains an
+explicit score uses a score-safe channel label in Recently watched, including
+after a restart. The label is used both on screen and by screen readers.
 
 | Key | Tap | Hold |
 |---|---|---|

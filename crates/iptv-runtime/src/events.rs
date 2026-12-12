@@ -63,6 +63,8 @@ pub enum RuntimeEvent<Kickoff> {
     GuideChanged,
     /// A current kickoff reminder claimed by this foreground owner.
     SportsReminderDue(iptv_core::sports::reminders::Alarm),
+    /// Saved reminders removed after a fresh fixture lost its time.
+    SportsRemindersUnscheduled(Vec<iptv_core::sports::reminders::Reminder>),
     /// A saved game reached kickoff with a verified live option.
     SportsReminderKickoff(Box<Kickoff>),
     LibraryChanged,

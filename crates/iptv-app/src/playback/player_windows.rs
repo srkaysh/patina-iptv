@@ -328,10 +328,14 @@ fn player_window(
                 .stream(surface)
                 .channel
                 .get()
-                .map(crate::channel_name)
             else {
                 return "Patina".to_owned();
             };
+            let channel = crate::kit::listing_labels::channel_with_score_privacy(
+                &crate::channel_name(channel),
+                None,
+                crate::root::sports_watch::protects_playback_labels(ui),
+            );
             // Which window has the sound shows in its title, where the
             // taskbar and window switcher show it too (`docs/interaction.md`).
             if audible(ui, id) {

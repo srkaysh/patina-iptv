@@ -450,6 +450,25 @@ mod tests {
     }
 
     #[test]
+    fn matchday_orders_finished_rows_by_kickoff_and_ignores_scores() {
+        let league = LeagueKey("premier-league".into());
+        let mut events = [
+            game("final-later", &["alder"], 500, EventStatus::Final),
+            game("final-earlier", &["cedar"], 100, EventStatus::Final),
+            game("upcoming", &["birch"], 900, EventStatus::Scheduled),
+            game("live", &["dogwood"], 700, EventStatus::Live),
+        ];
+        for event in &mut events {
+            event.league = league.clone();
+        }
+        let expected = ["dogwood", "birch", "cedar", "alder"];
+        assert_eq!(order(&events, &[], &[], 750), expected);
+        events[0].scores = Some([8, 0]);
+        events[1].scores = Some([0, 1]);
+        assert_eq!(order(&events, &[], &[], 750), expected);
+    }
+
+    #[test]
     fn two_saved_teams_playing_now_both_come_first_in_kickoff_order() {
         let events = [
             game("second", &["alder", "birch"], 80, EventStatus::Live),

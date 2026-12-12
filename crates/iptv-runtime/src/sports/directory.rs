@@ -82,9 +82,48 @@ mod synthetic {
             aliases: "mossgate",
             ..team!("990002", "Mossgate City", "MGC")
         },
-        team!("991001", "Thornwick United", "THU"),
-        team!("991005", "Calderby Rovers", "CAL"),
-        team!("991003", "West Halden United", "WHU"),
+        team!(
+            "991001",
+            "Thornwick United",
+            "THU",
+            "thornwick utd|thorn utd"
+        ),
+        team!("thornwick-city", "Thornwick City", "THC", "thorn city"),
+        team!("991003", "West Halden United", "WHU", "west halden"),
+        team!("northaven-city", "Northaven City", "NOR", "northaven"),
+        team!("991005", "Calderby Rovers", "CAL", "calderby"),
+        team!("eastmere-athletic", "Eastmere Athletic", "EAS", "eastmere"),
+        team!("wrenfield-wanderers", "Wrenfield Wanderers", "WRE", "wrens"),
+        team!("dunmoor-forest", "Dunmoor Forest", "DUN", "d moor forest"),
+        team!(
+            "fenwick-holme-albion",
+            "Fenwick & Holme Albion",
+            "FHA",
+            "fenwick"
+        ),
+        team!("saltmarsh-town", "Saltmarsh Town", "SAL", "saltmarsh"),
+        team!("kestrel-park-rangers", "Kestrel Park Rangers", "KPR"),
+        team!("abbotsleigh", "Abbotsleigh", "ABB"),
+        team!(
+            "saint-aldwyn-s-international-athletic",
+            "Saint Aldwyn's International Athletic",
+            "SAA"
+        ),
+        team!(
+            "saint-aldwyn-s-international-rovers",
+            "Saint Aldwyn's International Rovers",
+            "SAR"
+        ),
+        team!("riverhall-borough", "Riverhall Borough", "RIV"),
+        team!("barrowfen-mariners", "Barrowfen Mariners", "BAR"),
+        team!(
+            "castleford-heath-borough",
+            "Castleford Heath Borough",
+            "CAS"
+        ),
+        team!("lantern-vale-wanderers", "Lantern Vale Wanderers", "LAN"),
+        team!("waterside-victoria", "Waterside Victoria", "WAT"),
+        team!("mewbridge-albion", "Mewbridge Albion", "MEW"),
     ];
 
     const SYNTHETIC_NCAAF_TEAMS: &[TeamEntry] = &[
@@ -311,6 +350,19 @@ pub(super) fn participant_entry(league: &str, participant: &Team) -> Option<Team
         return exact_entry(scope, &iptv_search::fold(&participant.name));
     }
     None
+}
+
+/// Registry spellings of a participant, looked up by its identity in this league.
+pub fn participant_roster_names(
+    league: &LeagueKey,
+    participant: &Team,
+) -> impl Iterator<Item = &'static str> {
+    participant_entry(&league.0, participant)
+        .into_iter()
+        .flat_map(|entry| {
+            std::iter::once(entry.name)
+                .chain(entry.aliases.split('|').filter(|name| !name.is_empty()))
+        })
 }
 
 /// Resolve a fixture participant for roster comparisons. Saved keys and
@@ -903,7 +955,7 @@ pub(super) fn fold_matchup(text: &str, grammar: &GuideGrammar) -> String {
     fold_body(text)
 }
 
-fn strip_leading_word<'a>(text: &'a str, word: &str) -> Option<&'a str> {
+pub(super) fn strip_leading_word<'a>(text: &'a str, word: &str) -> Option<&'a str> {
     text.strip_prefix(word)?.strip_prefix(' ')
 }
 

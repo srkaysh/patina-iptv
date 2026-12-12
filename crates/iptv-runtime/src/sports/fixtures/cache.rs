@@ -435,12 +435,13 @@ impl State {
         }
         let existing = self.cache.get(window);
         let mut records = BTreeMap::new();
-        for record in batch
+        for mut record in batch
             .records
             .into_iter()
             .filter(|record| relevant(record, window))
         {
             let key = record.identity.clone();
+            record.completed_at = self.completion_time(&record, now);
             if records
                 .insert(
                     key,
@@ -488,6 +489,36 @@ impl State {
         );
         self.failures = 0;
         Ok(self.snapshot(window, now))
+    }
+
+    fn completion_time(&self, record: &FixtureRecord, now: i64) -> Option<i64> {
+        let game = record
+            .event
+            .interval
+            .filter(|_| record.event.status == EventStatus::Final)?;
+        let valid = |end: &i64| (game.start() < *end) && (*end <= now);
+        if let Some(end) = record.completed_at.filter(valid) {
+            return Some(end);
+        }
+        // The same fixture can be refreshed in a new local-day window.
+        let previous = self
+            .cache
+            .values()
+            .filter_map(|entry| entry.records.get(&record.identity))
+            .filter(|cached| (game.start()..=now).contains(&cached.observed_at))
+            .filter(|cached| {
+                cached
+                    .record
+                    .event
+                    .interval
+                    .is_some_and(|old| old.start() == game.start())
+            })
+            .max_by_key(|cached| (cached.observed_at, cached.record.completed_at))?;
+        // Seeing a known live fixture go final provides a useful observation.
+        // A historical result seen for the first time keeps its nominal end.
+        previous.record.completed_at.filter(valid).or_else(|| {
+            (previous.record.event.status == EventStatus::Live && valid(&now)).then_some(now)
+        })
     }
 
     fn insert(&mut self, window: FixtureWindow, entry: Entry) {

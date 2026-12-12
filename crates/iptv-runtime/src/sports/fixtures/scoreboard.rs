@@ -313,6 +313,14 @@ fn normalize(
         let end = start.checked_add(namespace.league.typical_minutes * 60)?;
         Some(Interval::new(start, end)?)
     };
+    let completed_at = interval
+        .filter(|_| status == EventStatus::Final)
+        .and_then(|game| {
+            kickoff(&competition["completedAt"])
+                .or_else(|| kickoff(&competition["endDate"]))
+                .or_else(|| kickoff(&row["endDate"]))
+                .filter(|end| *end > game.start())
+        });
     let (mut participants, event_label) = if team_match {
         let [first, second] = competition["competitors"].as_array()?.as_slice() else {
             return None;
@@ -415,6 +423,7 @@ fn normalize(
         broadcasts: broadcasts(competition),
         logos,
         directory_logos: Vec::new(),
+        completed_at,
     })
 }
 
@@ -666,7 +675,7 @@ fn artwork(team: &TeamKey, value: &Value, variant: Option<&str>) -> Option<LogoC
 fn status(kind: &Value) -> EventStatus {
     match kind["name"].as_str() {
         Some("STATUS_POSTPONED") => EventStatus::Postponed,
-        Some("STATUS_CANCELED") => EventStatus::Canceled,
+        Some("STATUS_CANCELED" | "STATUS_ABANDONED") => EventStatus::Canceled,
         Some("STATUS_TBD") => EventStatus::Unknown,
         _ => match kind["state"].as_str() {
             Some("pre") => EventStatus::Scheduled,
