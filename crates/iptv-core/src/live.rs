@@ -10,6 +10,14 @@ pub struct Identity {
     pub channel: String,
 }
 
+/// A live choice across a delay. The guide key locates a row, while the
+/// stored identity guards against key reuse. Synthetic guides have no authority.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ChannelTarget {
+    pub key: String,
+    pub identity: Option<Identity>,
+}
+
 /// One connection per independent consumer; consumers retaining the same actual
 /// input count once. IDs are process-local host capabilities, never source IDs.
 pub fn upstream_count(inputs: impl IntoIterator<Item = Option<u64>>) -> usize {

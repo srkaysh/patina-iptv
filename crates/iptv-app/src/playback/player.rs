@@ -2748,7 +2748,10 @@ mod admitted_start_tests {
             );
             assert!(player.resumes_after_interruption());
             let target = Target {
-                key: "test-channel".to_owned(),
+                channel: iptv_core::live::ChannelTarget {
+                    key: "test-channel".to_owned(),
+                    identity: None,
+                },
                 source: None,
                 surface: Surface::Guide,
             };

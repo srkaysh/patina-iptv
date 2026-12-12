@@ -10,6 +10,7 @@ use std::num::NonZeroU64;
 
 use iptv_core::guide::Schedule;
 use iptv_core::parental::Target;
+use iptv_guide::combined::{capture_live, resolve_live};
 use iptv_presentation::playback::{LiveHistoryTiming, Reopen};
 use iptv_runtime::Runtime;
 use iptv_runtime::model::{LiveViewingCapacity, SourceId};
@@ -391,7 +392,9 @@ pub(crate) fn watch_focused(ui: nsh_core::prelude::Owner) {
             );
             crate::root::panels::show_playing(ui);
         }
-        crate::guide::ProgramSelection::Live => crate::playback::browse_playback::select(ui),
+        crate::guide::ProgramSelection::Live => {
+            crate::playback::browse_playback::select(ui, channel)
+        }
         crate::guide::ProgramSelection::Replay => {
             let list = {
                 let list = crate::root::guide::list_rc_untracked(ui);
@@ -740,8 +743,8 @@ fn admit_and_reserve_for_play(
     // Do not grant parental access to a secondary window unless it has capacity.
     if secondary {
         let schedule = owner.schedule();
-        if let Some(channel_key) = schedule.channel_key(channel)
-            && let Some((source, key)) = crate::wiring::data::combined::owner(&owner, &channel_key)
+        if let Some(choice) = capture_live(&*schedule, channel)
+            && let Some((source, key)) = crate::wiring::data::combined::owner(&owner, &choice.key)
         {
             match owner.live_viewing_capacity(Some(surface), source, &key) {
                 LiveViewingCapacity::Available => {}
@@ -754,10 +757,12 @@ fn admit_and_reserve_for_play(
                     let wait = owner.wait_for_live_viewing_capacity(Some(surface), source, key);
                     crate::wiring::tasks::spawn_in_app(async move {
                         wait.await;
-                        if tune_epoch.is_some_and(|epoch| epoch.is_current(ticket))
-                            && let Some(channel) = owner.schedule().find_channel(&channel_key)
-                        {
-                            ui.run(|| tune.dispatch(ui, channel, playback, grant, false));
+                        if tune_epoch.is_some_and(|epoch| epoch.is_current(ticket)) {
+                            if let Some(channel) = resolve_live(&*owner.schedule(), &choice) {
+                                ui.run(|| tune.dispatch(ui, channel, playback, grant, false));
+                            } else {
+                                ui.run(|| retire(ui, tune.request.id));
+                            }
                         }
                     });
                     return PlayAdmission::Pending;
@@ -841,11 +846,9 @@ fn prompt_for_tune(
     let schedule = crate::wiring::runtime_owner::schedule();
     // Resolve by identity again after a PIN, even when a guide refresh
     // moved another channel into the old row.
-    let key = schedule.channel_key(channel);
-    let live_channel = move || match &key {
-        Some(key) => crate::wiring::runtime_owner::schedule().find_channel(key),
-        None => Some(channel),
-    };
+    let choice = capture_live(&*schedule, channel);
+    let live_channel =
+        move || resolve_live(&*crate::wiring::runtime_owner::schedule(), choice.as_ref()?);
     let Some(tune) = tune.cloned() else {
         parental.request_grant_if(target, still_current, move |grant| {
             if let Some(channel) = live_channel() {

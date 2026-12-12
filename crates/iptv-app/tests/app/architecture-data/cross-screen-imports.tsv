@@ -1,5 +1,4 @@
 playback/archive_playback.rs	guide::favorites
-playback/browse_playback.rs	guide::favorites
 playback/browse_playback.rs	guide::lists
 playback/multiview.rs	guide::lists
 playback/player.rs	guide::favorites

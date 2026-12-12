@@ -156,7 +156,7 @@ pub(crate) fn build_channels_list_store(
         preview_group: Rc::new(move |entry| crate::guide::lists::preview(ui, entry)),
         play_channel: Rc::new(move |channel| {
             crate::guide::lists::show_channel(ui, channel);
-            crate::playback::browse_playback::select(ui);
+            crate::playback::browse_playback::select(ui, channel);
         }),
         zap: Rc::new(move |by| crate::playback::player_keys::zap(ui, by)),
         toggle_pause: Rc::new(move || {

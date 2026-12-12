@@ -5,7 +5,6 @@ use iptv_presentation::{
     playback::{LiveHistoryTiming, Outcome},
     playback_health::Phase,
 };
-use iptv_runtime::Runtime;
 use nsh_core::prelude::{Owner, batch, untracked};
 
 use super::{LiveTuneEpoch, TuneId};
@@ -26,12 +25,7 @@ pub(crate) fn channel_identity(ui: Owner, key: &str) -> Option<Identity> {
     crate::root::shared::data_version(ui);
     let schedule = crate::wiring::runtime_owner::schedule();
     let row = schedule.find_channel(key)?;
-    let authority = Runtime::playback_authority(&*schedule, row)?;
-    Some(Identity {
-        source: authority.source(),
-        incarnation: authority.incarnation().to_owned(),
-        channel: authority.channel().id.as_str().to_owned(),
-    })
+    iptv_guide::combined::live_identity(&*schedule, row)
 }
 
 fn current_key(ui: Owner) -> Option<String> {

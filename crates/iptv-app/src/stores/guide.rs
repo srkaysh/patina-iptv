@@ -966,13 +966,19 @@ mod tests {
                         .as_ref()
                         .is_some_and(|a| a.holds(&effect_key, &focus));
                     held.then(|| Target {
-                        key: effect_key.clone(),
+                        channel: iptv_core::live::ChannelTarget {
+                            key: effect_key.clone(),
+                            identity: None,
+                        },
                         source: None,
                         surface: Surface::Guide,
                     })
                 } else {
                     Some(Target {
-                        key: effect_key.clone(),
+                        channel: iptv_core::live::ChannelTarget {
+                            key: effect_key.clone(),
+                            identity: None,
+                        },
                         source: None,
                         surface: Surface::Guide,
                     })
