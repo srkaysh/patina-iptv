@@ -937,6 +937,17 @@ impl MenuStore {
         group_target(self.channel_scope(&list).as_ref()).map(|_| list)
     }
 
+    fn timed_listing(&self, menu: &Menu, title: String, program: Program) -> String {
+        let title = crate::kit::listing_labels::history_title(title, menu.list == ListId::Recent);
+        let clock = self.hooks().clock_text;
+        let times = format!("{}–{}", clock(program.start), clock(program.end));
+        if title.is_empty() {
+            times
+        } else {
+            format!("{title} · {times}")
+        }
+    }
+
     fn heading_text(&self, menu: &Menu, heading: Heading) -> String {
         let port = self.port();
         if let Some(offset) = menu.group_offset {
@@ -948,11 +959,10 @@ impl MenuStore {
                 self.program_origin(&menu.target)
                     .map_or_else(String::new, |origin| {
                         let p = origin_program(&*schedule, origin);
-                        format!(
-                            "{} · {}–{}",
+                        self.timed_listing(
+                            menu,
                             port.listing_text(&*schedule, origin.channel, p),
-                            (self.hooks().clock_text)(p.start),
-                            (self.hooks().clock_text)(p.end),
+                            p,
                         )
                     })
             }
@@ -1589,11 +1599,10 @@ impl MenuStore {
                             )
                             && let Some(ch) = channel
                         {
-                            format!(
-                                "{} · {}–{}",
+                            self.timed_listing(
+                                menu,
                                 port.listing_text(&*schedule, ch, program),
-                                (hooks.clock_text)(program.start),
-                                (hooks.clock_text)(program.end),
+                                program,
                             )
                         } else {
                             String::new()
@@ -1710,10 +1719,13 @@ impl MenuStore {
         let hooks = self.hooks();
         let schedule = port.schedule();
         let program = origin_program(&*schedule, origin);
-        let (now, _, _, _, _) = (hooks.guide_context)();
+        let (now, _, entry, _, _) = (hooks.guide_context)();
         let can_record = self.surface == 0 && (hooks.recording_details_can_record)(origin, now);
         Some(DescriptionView {
-            title: port.listing_text(&*schedule, origin.channel, program),
+            title: crate::kit::listing_labels::history_title(
+                port.listing_text(&*schedule, origin.channel, program),
+                entry == iptv_presentation::lists::RECENT,
+            ),
             subtitle: format!(
                 "{} · {}–{}",
                 schedule.channel_name(origin.channel),

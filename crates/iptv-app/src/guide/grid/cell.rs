@@ -112,7 +112,10 @@ pub(super) fn cell(
         (Some(ch), Some(p)) => format!(
             "{}{}",
             (store.hooks().recording_badge)(ch, p),
-            crate::kit::listing_labels::listing(title.get())
+            crate::kit::listing_labels::history_title(
+                crate::kit::listing_labels::listing(title.get()),
+                store.list_entry() == iptv_presentation::lists::RECENT,
+            )
         ),
         _ => String::new(),
     };

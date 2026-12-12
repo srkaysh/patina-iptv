@@ -829,27 +829,37 @@ fn assert_following_results_hidden(home: crate::isolated::Home, first: &str, sec
     step(app.wait_for("role:button[Show scores]"));
 }
 
+fn accessibility_contains(app: &Headless, result: &str) -> bool {
+    let screen = app.screen();
+    let mut pending = vec![
+        screen
+            .accessibility(None)
+            .unwrap()
+            .expect("accessibility tree"),
+    ];
+    let mut accessible = false;
+    while let Some(node) = pending.pop() {
+        accessible |= [
+            Some(node.name.as_str()),
+            node.label.as_deref(),
+            node.description.as_deref(),
+            node.value.as_deref(),
+        ]
+        .into_iter()
+        .flatten()
+        .any(|label| label.contains(result));
+        pending.extend(node.children);
+    }
+    accessible
+}
+
 pub(super) fn next_title_on_player_surfaces(
     app: &mut Headless,
     game: &str,
     result: &str,
 ) -> [bool; 4] {
     fn contains_result(app: &Headless, scope: &str, result: &str) -> [bool; 2] {
-        let screen = app.screen();
-        let mut pending = vec![screen.accessibility(None).unwrap().expect("player tree")];
-        let mut accessible = false;
-        while let Some(node) = pending.pop() {
-            accessible |= [
-                Some(node.name.as_str()),
-                node.label.as_deref(),
-                node.description.as_deref(),
-                node.value.as_deref(),
-            ]
-            .into_iter()
-            .flatten()
-            .any(|label| label.contains(result));
-            pending.extend(node.children);
-        }
+        let accessible = accessibility_contains(app, result);
         let text = texts(app, scope).iter().any(|label| label.contains(result));
         [text, accessible]
     }

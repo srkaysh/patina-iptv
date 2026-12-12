@@ -115,7 +115,16 @@ pub(crate) fn programme_title_looks_scored(title: &str) -> bool {
     }
 }
 
-/// Applies the current Sports score preference to a following programme.
+/// A guide listing can appear in Recently watched long after the tune that put it there.
+pub(crate) fn history_title(title: String, in_history: bool) -> String {
+    if in_history && !sports_next_visible(&title) {
+        String::new()
+    } else {
+        title
+    }
+}
+
+/// Applies the current Sports score preference to a programme title.
 pub(crate) fn sports_next_visible(title: &str) -> bool {
     use_context::<SportsScores>().is_some_and(|context| context.scores.get() == Scores::Visible)
         || !programme_title_looks_scored(title)

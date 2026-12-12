@@ -877,7 +877,9 @@ Right held is that list.
 
 While Sports scores are hidden, a saved channel whose name contains an
 explicit score uses a score-safe channel label in Recently watched, including
-after a restart. The label is used both on screen and by screen readers.
+after a restart. Recently watched also withholds programme titles that reveal
+a result, even on channels played outside Sports. Both rules apply to visible
+text and screen readers.
 
 | Key | Tap | Hold |
 |---|---|---|
