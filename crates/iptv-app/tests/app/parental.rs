@@ -1120,6 +1120,9 @@ mod hidden_window {
         settings
             .set("guide.stay_on_guide", Value::Bool(false))
             .unwrap();
+        // These cases exercise PIN delivery, not the Guide switch timer.
+        // The controlled clock stays paused while the store verifies access.
+        settings.set("guide.switch_delay", Value::ms(0)).unwrap();
         settings.set("guide.autoplay", Value::Bool(false)).unwrap();
         settings
             .set("general.resume_last_channel", Value::Bool(false))
