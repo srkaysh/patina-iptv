@@ -324,22 +324,27 @@ def body(state, now):
     for entry in state["entries"]:
         if entry["at"] >= since:
             groups[entry["name"]].append(entry)
-    rows = sorted(groups.items(), key=lambda item: (-len(item[1]), item[0]))
+    # A matrix failure or rerun can produce many entries for a single broken merge.
+    commits = {name: len({entry["sha"] for entry in items}) for name, items in groups.items()}
+    rows = sorted(groups.items(), key=lambda item: (-commits[item[0]], -len(item[1]), item[0]))
     lines = [MARKER, "Managed by the master Validation observer (`tools/ci/flaky-ledger.py`, docs/ci.md).", "",
              f"What failed in master Validation runs in the last {WINDOW_DAYS} days, by test (or by step when no "
-             "test failed), most frequent first. **Passed on PR** counts failures whose job passed on the merged "
-             "pull request's own Validation run: the usual sign of a flaky test or a merge interaction. Each "
+             "test failed), ranked by distinct master commits affected. Multiple jobs or retries on one commit "
+             "count as separate failures but only one affected commit. **Passed on PR** counts failures whose "
+             "job passed on the merged pull request's own Validation run. This can indicate a flaky test or "
+             "an interaction between merges. Each "
              "failed run also gets a comment below.", ""]
     if not rows:
         lines.append("Nothing has failed on master in this window.")
     else:
-        lines += ["| Failures | Passed on PR | Test or step | Jobs | Last failure | Recent seeds |",
-                  "|---:|---:|---|---|---|---|"]
+        lines += ["| Commits | Failures | Passed on PR | Test or step | Jobs | Last failure | Recent seeds |",
+                  "|---:|---:|---:|---|---|---|---|"]
         for name, items in rows[:TABLE_ROWS]:
             newest = sorted(items, key=lambda entry: entry["at"], reverse=True)
             seeds = list(dict.fromkeys(entry["seed"] for entry in newest if entry["seed"]))[:3]
             jobs = sorted({entry["job"] for entry in items})
-            lines.append(f"| {len(items)} | {sum(entry['on_pr'] == 'passed' for entry in items)} | {_code(name)} | "
+            passed = sum(entry["on_pr"] == "passed" for entry in items)
+            lines.append(f"| {commits[name]} | {len(items)} | {passed} | {_code(name)} | "
                          f"{_cell(', '.join(jobs))} | [{newest[0]['at'][:10]}]({_job_link(newest[0])}) | "
                          f"{' '.join(_code(seed) for seed in seeds)} |")
         if len(rows) > TABLE_ROWS:

@@ -894,8 +894,10 @@ otherwise the gate that failed on its own. It records:
 **A test that passed on its PR and then failed on master is usually flaky**,
 or it interacts badly with another merge. Each failed attempt gets one comment,
 posted before the journal records it and marked so that a retry never repeats
-it. The issue body ranks the last 30 days by count, with the PR result, jobs,
-last failure and recent seeds, and is refreshed after green runs so old rows
+it. The issue body ranks failures over the last 30 days by the number of
+distinct master commits affected, breaking ties by total failures. A retry
+or another platform failing on the same commit adds to the failure count
+without increasing the commit count. Green runs refresh the table so old rows
 age out. The journal in the body keeps 60 days, at most 200 failures and 100
 attempts, cut further if needed to stay under GitHub's body limit. One job
 keeps at most 20 failures, so a broken merge cannot push out the rest of the

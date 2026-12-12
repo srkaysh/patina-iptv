@@ -384,6 +384,15 @@ class LedgerTest(unittest.TestCase):
         self.assertIn("Nothing has failed on master", table)
         self.assertEqual(len(client.posted), 1)
 
+    def test_recurring_failures_rank_above_one_broken_matrix(self):
+        entry = {"run": 1, "attempt": 1, "job": "linux", "job_id": 1, "sha": "a", "seed": None,
+                 "at": "2026-12-05T00:00:00Z", "name": "one_merge", "on_pr": "passed"}
+        repeated = entry | {"name": "recurring"}
+        entries = [entry, entry | {"attempt": 2}, entry | {"job": "windows"}, repeated,
+                   repeated | {"run": 2, "sha": "b"}, entry | {"at": "2026-09-01T00:00:00Z", "sha": "c"}]
+        table = ledger.body({"runs": [], "entries": entries}, NOW).split("<!-- patina-flaky-ledger-state")[0]
+        self.assertLess(table.index("| 2 | 2 | 2 | `recurring` |"), table.index("| 1 | 3 | 3 | `one_merge` |"))
+
     def test_journal_limits_and_the_window(self):
         old = {"run": 1, "attempt": 1, "job": "j", "job_id": 1, "sha": "c", "at": "2026-09-01T00:00:00Z",
                "pr": None, "on_pr": "no pull request", "kind": "test", "name": "old::test", "seed": None}
