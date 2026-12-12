@@ -4,7 +4,7 @@
 //! Renders [`SearchStore`] state and dispatches typed [`SearchAction`]s; no
 //! `Ui`, no `WindowSet`, and no direct runtime/settings access.
 
-use iptv_core::guide::Airing;
+use iptv_core::{guide::Airing, sports::leagues::GameNoun};
 use iptv_presentation::search::{Focus, Phase, ResultId, SearchAction, SportsWatch, Tab};
 use iptv_search::ProgramHit;
 use nsh_base::input;
@@ -106,10 +106,11 @@ fn screen(
 }
 
 fn hint(store: SearchStore, kit: Kit) -> &'static str {
-    let Some((phase, editing)) = store.read_screen(|s| {
+    let Some((phase, editing, tab)) = store.read_screen(|s| {
         (
             s.state.phase(),
             s.state.keyboard_visible() && *s.state.focus() == Focus::Input,
+            s.state.tab(),
         )
     }) else {
         return "";
@@ -122,10 +123,19 @@ fn hint(store: SearchStore, kit: Kit) -> &'static str {
             (false, false) => tr("Tap the search field to edit, or choose Clear"),
         };
     }
-    if store.sports_only()
-        || store.read_screen(|screen| screen.state.tab() == Tab::Sports) == Some(true)
-    {
-        return tr("Open a fixture for game details and local watch options");
+    if store.sports_only() || tab == Tab::Sports {
+        let matches_only = store.read_screen(|screen| {
+            let results = screen.state.sports();
+            !results.is_empty()
+                && results
+                    .iter()
+                    .all(|hit| GameNoun::for_league(&hit.event.league.0) == GameNoun::Match)
+        }) == Some(true);
+        return if matches_only {
+            tr("Open a fixture for match details and local watch options")
+        } else {
+            tr("Open a fixture for game details and local watch options")
+        };
     }
     let idle = phase == Phase::Idle;
     let add = store.picking();
@@ -524,11 +534,14 @@ fn result_row(
         Some((ResultId::Sports(_), _)) => sports()
             .map(|hit| {
                 let league = crate::kit::sports_words::league_name(&hit.event.league);
-                let time = crate::kit::sports_words::event_time(
+                let time = crate::kit::sports_words::event_time_for_league(
                     &hit.event,
                     iptv_presentation::sports::Scores::Hidden,
                 );
                 match sports_watch_label(hit.watch) {
+                    Some(watch) if hit.event.status == iptv_core::sports::EventStatus::Final => {
+                        format!("{league} · {time} · {watch}")
+                    }
                     Some(watch) => format!("{watch} · {league} · {time}"),
                     None => format!("{league} · {time}"),
                 }

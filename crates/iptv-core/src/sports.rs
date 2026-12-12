@@ -7,12 +7,15 @@ pub mod identity;
 pub mod leagues;
 pub mod profile;
 pub mod reminders;
+mod spoilers;
 
 pub use evidence::{
     Access, AiringIdentity, AiringKind, Evidence, FIXTURE_AIRING_TOLERANCE_SECONDS, StationTrust,
     TimingTrust, classify, classify_fixture_airing, classify_fixture_airing_with_timing,
     kickoff_aligned,
 };
+
+pub use spoilers::{looks_scored, programme_title_looks_scored};
 
 /// Patina's identity for one fixture, stable across verified corrections.
 #[derive(

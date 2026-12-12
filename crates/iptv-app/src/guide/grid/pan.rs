@@ -22,7 +22,7 @@ use std::time::Duration;
 use crate::kit::facts::TouchHook;
 use crate::stores::guide::{GuideCommand, GuideStore};
 use iptv_presentation::guide::timeline::{Band, MARGIN, SLOP, Threshold, Timeline};
-use iptv_presentation::guide::view_range;
+use iptv_presentation::guide::{Focus, view_range};
 use nsh_core::prelude::*;
 
 /// One display frame, for the first step of a fling.
@@ -56,6 +56,16 @@ pub(crate) struct Pan {
     wheeling: Stored<bool>,
 }
 
+fn timeline_bounds(store: GuideStore, focus: &Focus) -> (i32, i32) {
+    if store.facts().game_guide.is_some() {
+        // The kept guide shows the chosen time even when there are no
+        // schedule pages for it.
+        (focus.window, focus.window.saturating_add(focus.visible))
+    } else {
+        untracked(|| view_range(&(store.hooks().list_view)(), focus.now))
+    }
+}
+
 impl Pan {
     /// The guide store this pan belongs to.
     pub(super) fn store(&self) -> GuideStore {
@@ -64,9 +74,8 @@ impl Pan {
 
     pub(crate) fn new(store: GuideStore, touch: TouchHook, width: Signal<f32>) -> Pan {
         let focus = store.focus_untracked();
-        let (window, now) = (focus.window, focus.now);
-        let bounds = view_range(&(store.hooks().list_view)(), now);
-        let model = Timeline::new(window, bounds);
+        let bounds = untracked(|| timeline_bounds(store, &focus));
+        let model = Timeline::new(focus.window, bounds);
         let band = Band::around(model.view());
         let pan = Pan {
             store,
@@ -75,7 +84,7 @@ impl Pan {
             width,
             span: computed(move || store.focus().visible),
             band: signal(band),
-            clip: signal(window),
+            clip: signal(focus.window),
             offset: animated_value(0.0),
             slid: stored(0.0),
             away: signal(false),
@@ -132,8 +141,8 @@ impl Pan {
         effect(move || {
             (store.hooks().guide_data)();
             let focus = store.focus();
-            let (window, now, span) = (focus.window, focus.now, focus.visible);
-            let bounds = untracked(|| view_range(&(store.hooks().list_view)(), now));
+            let (window, span) = (focus.window, focus.visible);
+            let bounds = timeline_bounds(store, &focus);
             let target = (window, store.navigation_revision());
             let changed = followed.with(|prior| std::mem::replace(prior, target) != target);
             let follow = self.wheeling.with(|wheeling| {

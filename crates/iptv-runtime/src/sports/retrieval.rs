@@ -109,6 +109,40 @@ pub(super) enum Match<'a> {
     Unique(&'a FixtureRecord, NameEvidence),
 }
 
+#[derive(Clone, Copy)]
+enum SearchTime {
+    Start(i64),
+    Airing(Interval),
+    Delayed(i64),
+}
+
+impl SearchTime {
+    fn start(self) -> i64 {
+        match self {
+            Self::Start(start) | Self::Delayed(start) => start,
+            Self::Airing(interval) => interval.start(),
+        }
+    }
+
+    fn includes(self, game: &Scheduled<'_>) -> bool {
+        match self {
+            Self::Start(start) => game.near(start),
+            Self::Airing(interval) => {
+                game.near(interval.start()) || Self::long_lead(game, interval)
+            }
+            Self::Delayed(start) => (game.kickoff.saturating_sub(EARLY_SECONDS)
+                ..=game.kickoff.saturating_add(3_600))
+                .contains(&start),
+        }
+    }
+
+    fn long_lead(game: &Scheduled<'_>, interval: Interval) -> bool {
+        !game.near(interval.start())
+            && interval.contains(game.kickoff)
+            && matchup_for(&game.record.event.league.0).allow_named_guide_candidates
+    }
+}
+
 enum TitleSearch<'r, 'a, 't> {
     Resolved(Vec<&'r Scheduled<'a>>),
     Missing(Vec<Vec<&'t str>>),
@@ -120,6 +154,7 @@ pub(super) enum NameEvidence {
     Subtitle,
     Description,
     ScopedDescription,
+    LeagueOnly,
 }
 
 impl NameEvidence {
@@ -322,6 +357,7 @@ impl<'a> Retrieval<'a> {
         start: i64,
     ) -> bool {
         directory::is_sports_listing(title, category)
+            || super::local::guide_cups::Competition::find(title, category).is_some()
             || self.may_retain(title, subtitle, category, description, start)
     }
 
@@ -361,7 +397,55 @@ impl<'a> Retrieval<'a> {
             })
     }
 
+    pub(super) fn league_only_games(
+        &self,
+        title: &str,
+        subtitle: Option<&str>,
+        category: &str,
+        description: Option<&str>,
+        start: i64,
+    ) -> Vec<&'a FixtureRecord> {
+        if self.kickoffs.binary_search(&start).is_err() {
+            return Vec::new();
+        }
+        let title = self.guide_title(title, category);
+        let Some(scope) = league_only_scope(&title) else {
+            return Vec::new();
+        };
+        if subtitle.is_some_and(|text| !subtitle_matchup(text, title.grammar).allows(scope, None))
+            || subtitle.into_iter().chain(description).any(|text| {
+                if text.len() > MAX_DESCRIPTION_BYTES
+                    || has_explicit_matchup_separator(text, title.grammar)
+                {
+                    return true;
+                }
+                let text = iptv_search::fold(text);
+                name_spans(&text, &word_starts(&text))
+                    .any(|(_, _, name)| self.name_in_scope(scope, name))
+            })
+        {
+            return Vec::new();
+        }
+        self.description_games(scope, start)
+            .filter(|game| {
+                game.kickoff == start
+                    && !game.conflicting_team_id
+                    && matches!(
+                        game.record.event.status,
+                        EventStatus::Scheduled | EventStatus::Live | EventStatus::Final
+                    )
+            })
+            .map(|game| game.record)
+            .collect()
+    }
+
     pub(super) fn wants_description(&self, listing: &SportsDescriptionInput<'_>) -> bool {
+        if let Some(cup) =
+            super::local::guide_cups::Competition::find(listing.title, listing.category)
+        {
+            return cup.first_run(listing.title, listing.category, listing.broadcast);
+        }
+
         if !self.has_near_kickoff(listing.start) {
             return false;
         }
@@ -381,6 +465,7 @@ impl<'a> Retrieval<'a> {
         {
             return false;
         }
+        let league_only = league_only_scope(&title);
         let has_delimiter = title.has_delimiter();
         let subtitle = listing
             .sub_title
@@ -400,7 +485,8 @@ impl<'a> Retrieval<'a> {
             return false;
         }
         if let Some(scope) = self.description_scope(&matchup) {
-            return kind == AiringKind::FirstRun
+            let for_candidate = league_only == Some(scope);
+            return (kind == AiringKind::FirstRun || for_candidate)
                 && !directory::lists_multiple_games(listing.title, listing.sub_title)
                 && allows(scope)
                 && !listing
@@ -423,14 +509,17 @@ impl<'a> Retrieval<'a> {
                                 EventStatus::Canceled
                                     | EventStatus::Postponed
                                     | EventStatus::Unknown
-                            ) && game.record.event.interval.is_some_and(|fixture| {
-                                fixture.overlaps(interval)
-                                    && self.timing(scope).aligns_airing(
-                                        game.kickoff,
-                                        interval.start(),
-                                        Some(interval),
-                                    )
-                            }) && self.unique_description_slot(scope, game)
+                            ) && ((for_candidate && game.kickoff == listing.start)
+                                || (kind == AiringKind::FirstRun
+                                    && self.unique_description_slot(scope, game)
+                                    && game.record.event.interval.is_some_and(|fixture| {
+                                        fixture.overlaps(interval)
+                                            && self.timing(scope).aligns_airing(
+                                                game.kickoff,
+                                                interval.start(),
+                                                Some(interval),
+                                            )
+                                    })))
                         })
                     });
         }
@@ -483,26 +572,55 @@ impl<'a> Retrieval<'a> {
         description: Option<&str>,
         start: i64,
     ) -> Match<'a> {
-        self.find_in_window(
+        self.find_for(
             title,
             sub_title,
             category,
             station,
             description,
-            (start, LATE_SECONDS),
+            SearchTime::Start(start),
         )
     }
 
-    fn find_in_window(
+    pub(super) fn find_listing(
         &self,
         title: &str,
         sub_title: Option<&str>,
         category: &str,
         station: &str,
         description: Option<&str>,
-        window: (i64, i64),
+        airing: Interval,
     ) -> Match<'a> {
-        let (start, late_seconds) = window;
+        let start = airing.start();
+        let found = self.find(title, sub_title, category, station, description, start);
+        if matches!(found, Match::Unique(..) | Match::Postponed)
+            || !self
+                .schedule
+                .iter()
+                .any(|game| SearchTime::long_lead(game, airing))
+        {
+            return found;
+        }
+        self.find_for(
+            title,
+            sub_title,
+            category,
+            station,
+            description,
+            SearchTime::Airing(airing),
+        )
+    }
+
+    fn find_for(
+        &self,
+        title: &str,
+        sub_title: Option<&str>,
+        category: &str,
+        station: &str,
+        description: Option<&str>,
+        search: SearchTime,
+    ) -> Match<'a> {
+        let start = search.start();
         let title = self.guide_title(title, category);
         if description.is_none()
             && !title.has_delimiter()
@@ -610,12 +728,8 @@ impl<'a> Retrieval<'a> {
         if candidates.is_empty() {
             return Match::Unknown;
         }
-        candidates.retain(|game| {
-            in_scope(game)
-                && (game.kickoff.saturating_sub(EARLY_SECONDS)
-                    ..=game.kickoff.saturating_add(late_seconds))
-                    .contains(&start)
-        });
+        candidates.retain(|game| in_scope(game) && search.includes(game));
+
         if evidence == NameEvidence::Title
             && let Some(subtitle) = sub_matchup
         {
@@ -684,9 +798,14 @@ impl<'a> Retrieval<'a> {
         if matchup.competition()? != league {
             return None;
         }
-        let Match::Unique(record, NameEvidence::Title) =
-            self.find_in_window(title, sub_title, category, station, None, (start, 3_600))
-        else {
+        let Match::Unique(record, NameEvidence::Title) = self.find_for(
+            title,
+            sub_title,
+            category,
+            station,
+            None,
+            SearchTime::Delayed(start),
+        ) else {
             return None;
         };
         let kickoff = record.event.interval?.start();
@@ -1333,6 +1452,26 @@ impl GuideTitle<'_> {
     }
 }
 
+fn league_only_scope(title: &GuideTitle<'_>) -> Option<&'static str> {
+    let unmarked = directory::strip_new_league_prefix(
+        directory::strip_title_markers(&title.folded, title.grammar),
+        title.grammar,
+    );
+    let (GuideLeague::Competition(league), suffix) = directory::title_league(unmarked)? else {
+        return None;
+    };
+    (league.matchup.guide_candidate_suffixes.contains(&suffix)
+        && LeagueHint::for_category(&title.context).accepts(league.key)
+        && [
+            directory::gender(title.raw, &title.folded),
+            directory::gender(title.category, &title.context),
+        ]
+        .into_iter()
+        .flatten()
+        .all(|gender| gender.allows_league(league.key)))
+    .then_some(league.key)
+}
+
 fn subtitle_matchup(raw: &str, grammar: &'static GuideGrammar) -> Matchup {
     // Use the listing dialect without inheriting its category as subtitle evidence.
     Matchup::from_folded(raw, directory::fold_matchup(raw, grammar), "", "", grammar)
@@ -1727,6 +1866,7 @@ mod tests {
             broadcasts: Vec::new(),
             logos: Vec::new(),
             directory_logos: Vec::new(),
+            completed_at: None,
         }
     }
 

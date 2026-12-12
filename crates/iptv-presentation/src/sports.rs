@@ -12,7 +12,7 @@ pub use watching::looks_scored;
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use iptv_core::sports::{Event, Interval, LeagueKey, Matchup, Team, TeamKey};
+use iptv_core::sports::{Event, EventStatus, Interval, LeagueKey, Matchup, Team, TeamKey};
 
 pub use focus::Focus;
 pub use panel::{
@@ -149,7 +149,18 @@ pub fn rows_with_absences<'a>(events: &'a [Event], absences: &'a [Absence]) -> V
 pub fn order_rows(rows: &mut [Row<'_>], favorites: &BTreeSet<TeamKey>, now: i64) {
     rows.sort_by_cached_key(|row| {
         let favorite = row.key.team().is_some_and(|team| favorites.contains(team));
+        let matchday = row.events.first().is_some_and(|event| {
+            iptv_core::sports::leagues::Schedule::for_league(&event.league.0).followed_matchday
+        });
         let live = row.events.iter().find(|event| {
+            if matchday
+                && matches!(
+                    event.status,
+                    EventStatus::Live | EventStatus::Postponed | EventStatus::Canceled
+                )
+            {
+                return event.status == EventStatus::Live;
+            }
             event.status != iptv_core::sports::EventStatus::Final
                 && event
                     .interval
@@ -158,6 +169,9 @@ pub fn order_rows(rows: &mut [Row<'_>], favorites: &BTreeSet<TeamKey>, now: i64)
         let next = row
             .events
             .iter()
+            .filter(|event| {
+                !matchday || matches!(event.status, EventStatus::Scheduled | EventStatus::Unknown)
+            })
             .filter_map(|event| event.interval)
             .filter(|interval| interval.start() >= now)
             .map(|interval| interval.start())
@@ -166,7 +180,15 @@ pub fn order_rows(rows: &mut [Row<'_>], favorites: &BTreeSet<TeamKey>, now: i64)
             (Some(event), _) => (0, event.interval.map_or(i64::MAX, |i| i.start())),
             (None, Some(kickoff)) => (1, kickoff),
             (None, None) if row.events.is_empty() => (3, i64::MAX),
-            (None, None) => (2, i64::MAX),
+            (None, None) => {
+                let finished = row
+                    .events
+                    .iter()
+                    .filter(|event| matchday && event.status == EventStatus::Final)
+                    .filter_map(|event| event.interval.map(Interval::start))
+                    .min();
+                (2, finished.unwrap_or(i64::MAX))
+            }
         };
         (row.team.is_none(), !favorite, standing, kickoff)
     });

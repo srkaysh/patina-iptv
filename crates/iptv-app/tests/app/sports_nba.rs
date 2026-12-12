@@ -39,6 +39,15 @@ fn home(here: &str, coverage: &str) -> Option<Home> {
 }
 
 fn launch(home: Home, server: &Server, follow: &[&str]) -> (Fixture, i64) {
+    launch_configured(home, server, follow, |_| {})
+}
+
+fn launch_configured(
+    home: Home,
+    server: &Server,
+    follow: &[&str],
+    configure: impl FnOnce(&mut nsh_engine::EngineConfig),
+) -> (Fixture, i64) {
     // The guide's fetch time is stamped from the real clock, and Sports trusts
     // a guide only when it was fetched at or before the app's own time. Pin the
     // app to the next 19:15 UTC, so its clock is never behind the real one.
@@ -95,6 +104,7 @@ fn launch(home: Home, server: &Server, follow: &[&str]) -> (Fixture, i64) {
         },
         |config| {
             config.environment.idiom = Idiom::Tv;
+            configure(config);
             config.clock = nsh_core::time::Clock::manual(
                 UNIX_EPOCH + Duration::from_secs(u64::try_from(now).unwrap()),
             );
@@ -359,7 +369,7 @@ fn a_followed_live_game_opens_full_screen_before_tomorrows_game() {
     step(app.back());
     step(app.back());
     wait_text(app, "sports-focused-event", CURRENT_GAME);
-    step(app.wait_for("id:sports-preview >> text:Current preview"));
+    step(app.wait_for("id:sports-preview >> text:Preview · OK for full screen"));
     step(app.set_viewport(Size::new(px(580.0), px(2200.0))));
     step(app.press("id:sports-agenda-groups >> role:tab[Favorites]"));
     step(app.wait_for(&format!("{AGENDA} >> role:button[{CURRENT_GAME}]")));
@@ -375,4 +385,99 @@ fn a_followed_live_game_opens_full_screen_before_tomorrows_game() {
             })
         }),
     );
+}
+
+#[test]
+fn native_idle_reminders_keep_permission_recovery() {
+    use nsh_core::{
+        Command, EventKind, EventPayload, MountItem, PayloadValue, ROOT_ID,
+        notifications::{NotificationCommand, NotificationEvent},
+        platform::Os,
+    };
+
+    fn here() {}
+    let Some(home) = home(std::any::type_name_of_val(&here), "nba-journey") else {
+        return;
+    };
+    let server = streams();
+    let (mut fixture, _) = launch_configured(home, &server, &["bayview"], |config| {
+        config.environment.notifications = true;
+        config.environment.os = Os::Android;
+    });
+    let app = &mut fixture.app;
+    let commands = crate::recorded::Recorded::<Vec<(u32, bool)>>::default();
+    let recorded = commands.clone();
+    app.observe(move |_, batch| {
+        for item in &batch.items {
+            if let MountItem::Command {
+                command: Command::Notification(NotificationCommand::Permission { id, ask }),
+                ..
+            } = item
+            {
+                recorded.record(|commands| commands.push((*id, *ask)));
+            }
+        }
+    });
+    open_rail_item(app, "Sports hub");
+    today(app);
+    step(app.set_viewport(Size::new(px(580.0), px(2200.0))));
+    step(app.wait_for("id:sports-agenda-absence >> text:No game tonight"));
+    step(app.press(&format!("{AGENDA} >> role:button[Bayview]")));
+    step(app.press("id:menu-panel >> role:menuitem[Remind me 10 minutes before tip-off]"));
+    let permission = commands.wait(app, "a reminder permission check", WAIT, |items| {
+        items.iter().any(|(_, ask)| !ask)
+    });
+    let publish_permission = |app: &Headless, id: u32, status: &str| {
+        app.engine().control().dispatch_event(
+            ROOT_ID,
+            EventKind::Notification,
+            EventPayload::Map(vec![
+                (NotificationEvent::ID, PayloadValue::Number(f64::from(id))),
+                (
+                    NotificationEvent::PERMISSION,
+                    PayloadValue::Str(status.to_owned()),
+                ),
+            ]),
+        );
+    };
+    let mut last = 0;
+    for (id, _) in permission {
+        publish_permission(app, id, "default");
+        last = last.max(id);
+    }
+    let enable = "id:menu-panel >> role:menuitem[/^Enable notifications/]";
+    step(app.wait_for("id:menu-panel >> text:Android notifications are off"));
+    step(app.press(enable));
+    let checked = commands.wait(
+        app,
+        "idle panel checks notification permission",
+        WAIT,
+        |items| items.iter().any(|(id, ask)| *id > last && !ask),
+    );
+    let (id, _) = checked
+        .into_iter()
+        .rfind(|(id, ask)| *id > last && !ask)
+        .unwrap();
+    publish_permission(app, id, "default");
+    let permission = commands.wait(
+        app,
+        "idle panel requests notification permission",
+        WAIT,
+        |items| items.iter().any(|(_, ask)| *ask),
+    );
+    let (id, _) = permission.into_iter().find(|(_, ask)| *ask).unwrap();
+    publish_permission(app, id, "denied");
+    let refreshed = commands.wait(
+        app,
+        "the idle panel rechecks after the permission prompt",
+        WAIT,
+        |items| items.iter().any(|(next, ask)| *next > id && !ask),
+    );
+    let (id, _) = refreshed
+        .into_iter()
+        .find(|(next, ask)| *next > id && !ask)
+        .unwrap();
+    publish_permission(app, id, "denied");
+    step(app.wait_for(enable));
+    step(app.wait_for("id:menu-panel >> role:menuitem[Cancel reminder]"));
 }

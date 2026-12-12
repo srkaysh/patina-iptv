@@ -30,6 +30,13 @@ pub use test_support::sports_fixture::generated_sports_guide;
 /// Synthetic dense NBA lineup and guide for native app scenarios.
 #[cfg(feature = "test-support")]
 pub use test_support::sports_nba_fixture::generated_nba_lineup;
+/// Synthetic Premier League scenario controls and matching lineup data.
+#[cfg(feature = "test-support")]
+pub use test_support::sports_premier_league_fixture::{
+    PremierLeagueScenario, generated_premier_league_lineup, move_generated_club_fixture,
+    postpone_generated_club_fixture, premier_league_fixture_requests, premier_league_team_key,
+    release_premier_league_fixtures,
+};
 
 pub mod theme;
 mod ui;

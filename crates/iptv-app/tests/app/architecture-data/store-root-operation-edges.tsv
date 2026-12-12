@@ -59,6 +59,7 @@ guide/lists.rs	root::shared::has_vod_untracked
 guide/lists.rs	root::shared::library_version
 guide/lists.rs	root::sports::offered
 guide/lists.rs	root::sports::open
+guide/lists.rs	root::sports::return_from_game_guide
 guide/lists.rs	root::vod::open
 guide/lists.rs	root::vod::open_shelf
 guide/lists.rs	stores::guide::GameGuide
@@ -172,10 +173,12 @@ playback/external_player.rs	root::live_tune::live_target
 playback/external_player.rs	root::player::playback_untracked
 playback/external_player.rs	root::player::playing_untracked
 playback/external_player.rs	root::player::surface
+playback/game_check.rs	root::sports::store
 playback/game_check.rs	root::sports_watch::Answer
 playback/game_check.rs	root::sports_watch::Question
 playback/game_check.rs	root::sports_watch::answer
 playback/game_check.rs	root::sports_watch::answer_button
+playback/game_check.rs	root::sports_watch::details_event
 playback/game_check.rs	root::sports_watch::question
 playback/interruption.rs	root::multiview::MultiviewCommand
 playback/interruption.rs	root::multiview::command
@@ -367,6 +370,7 @@ playback/player.rs	root::wizard::is_open_untracked
 playback/player/airing.rs	root::player::playback
 playback/player/airing.rs	root::player::try_player
 playback/player/airing.rs	root::sports_tune::now
+playback/player/recover.rs	root::chrome::mode
 playback/player/recover.rs	root::player::PlayerCommand
 playback/player/recover.rs	root::player::command
 playback/player/recover.rs	root::player::playback_untracked
@@ -375,8 +379,13 @@ playback/player/recover.rs	root::player::playing_untracked
 playback/player/recover.rs	root::player::surface
 playback/player/recover.rs	root::player::try_player
 playback/player/recover.rs	root::shared::now_ms
+playback/player/recover.rs	root::sports_tune::SportsPlaybackAction
 playback/player/recover.rs	root::sports_tune::retry
 playback/player/recover.rs	root::sports_tune::staged_on_main
+playback/player/recover.rs	root::sports_watch::From
+playback/player/recover.rs	root::sports_watch::channel_name
+playback/player/recover.rs	root::sports_watch::verified_alternative
+playback/player/recover.rs	root::sports_watch::watch
 playback/player/resume.rs	root::chrome::ChromeCommand
 playback/player/resume.rs	root::chrome::apply
 playback/player/resume.rs	root::chrome::mode_untracked
@@ -424,6 +433,7 @@ playback/player_keys.rs	root::recordings::open
 playback/player_keys.rs	root::search::open
 playback/player_panels.rs	stores::panels::PanelCommand
 playback/player_panels.rs	stores::panels::PanelsStore
+playback/player_panels/card.rs	stores::panels::PanelGame
 playback/player_panels/card.rs	stores::panels::PanelsStore
 playback/player_panels/status.rs	stores::panels::MainHealthFact
 playback/player_panels/status.rs	stores::panels::PanelsStore
@@ -471,6 +481,7 @@ playback/player_windows.rs	root::player_windows::sessions_untracked
 playback/player_windows.rs	root::shared::data_version
 playback/player_windows.rs	root::shared::guide_data
 playback/player_windows.rs	root::shared::list_version
+playback/player_windows.rs	root::sports_watch::protects_playback_labels
 playback/player_windows.rs	stores::window::SecondaryStores
 playback/rate_match.rs	stores::rate_match::RateMatchStore
 playback/seek.rs	root::chrome::keys_shown
@@ -488,6 +499,7 @@ playback/seek.rs	root::player::seek_target
 playback/seek.rs	root::player::seek_target_untracked
 playback/seek.rs	root::player::try_player
 playback/seek.rs	root::shared::now_ms
+playback/seek.rs	root::sports_watch::seek_replay
 playback/touch_zap.rs	stores::panels::PanelsStore
 playback/video.rs	stores::player::PlayerStore
 root/backup.rs	stores::backup::BackupStore
@@ -535,6 +547,8 @@ root/channels_list.rs	root::player::command
 root/channels_list.rs	root::player::playing
 root/channels_list.rs	root::player::playing_untracked
 root/channels_list.rs	root::shared::data_version
+root/channels_list.rs	root::sports_watch::history_scores_hidden
+root/channels_list.rs	root::sports_watch::protects_playback_labels
 root/channels_list.rs	stores::channels_list::ChannelRowFact
 root/channels_list.rs	stores::channels_list::ChannelsListHooks
 root/channels_list.rs	stores::channels_list::ChannelsListPort
@@ -551,6 +565,8 @@ root/chooser.rs	root::live_tune::play_recent
 root/chooser.rs	root::panels::touch_zap_touched
 root/chooser.rs	root::player::playing_untracked
 root/chooser.rs	root::shared::data_version
+root/chooser.rs	root::sports_watch::history_scores_hidden
+root/chooser.rs	root::sports_watch::protects_history_listing
 root/chooser.rs	stores::cast::LocalAction
 root/chooser.rs	stores::chooser::CastAction
 root/chooser.rs	stores::chooser::CastQuery
@@ -577,6 +593,7 @@ root/external_player.rs	stores::window::WindowSet
 root/external_player.rs	stores::window::WindowSet.external_player
 root/favorites_editor.rs	root::guide::list_rc_untracked
 root/favorites_editor.rs	root::shared::with_favorites
+root/favorites_editor.rs	root::sports_watch::history_scores_hidden
 root/favorites_editor.rs	stores::favorites_editor::FavoritesEditorHooks
 root/favorites_editor.rs	stores::favorites_editor::FavoritesEditorStore
 root/favorites_editor.rs	stores::window::WindowSet
@@ -610,6 +627,7 @@ root/guide.rs	root::shared::guide_pages
 root/guide.rs	root::shared::library_shown
 root/guide.rs	root::shared::library_version
 root/guide.rs	root::shared::now_ms
+root/guide.rs	root::sports_watch::history_scores_hidden
 root/guide.rs	stores::guide::FocusStep
 root/guide.rs	stores::guide::GuideCommand
 root/guide.rs	stores::guide::GuideFacts
@@ -683,6 +701,7 @@ root/menu.rs	root::organization::open_sort
 root/menu.rs	root::organization::rename_channel
 root/menu.rs	root::organization::rename_group
 root/menu.rs	root::organization::set_block
+root/menu.rs	root::play_bar::open_live_games
 root/menu.rs	root::player::playing_untracked
 root/menu.rs	root::player_windows::subscribe
 root/menu.rs	root::playlists::open_only
@@ -702,6 +721,7 @@ root/menu.rs	root::shared::library_version
 root/menu.rs	root::shared::settings_version
 root/menu.rs	root::shared::with_favorites
 root/menu.rs	root::sports::store
+root/menu.rs	root::sports_watch::stop_rejected_candidate
 root/menu.rs	root::sports_watch::watch_guide_listing
 root/menu.rs	stores::menu::MenuActivation
 root/menu.rs	stores::menu::MenuHooks
@@ -725,6 +745,8 @@ root/multiview.rs	root::shared::data_version
 root/multiview.rs	root::shared::guide_data
 root/multiview.rs	root::shared::list_version
 root/multiview.rs	root::shared::now_ms
+root/multiview.rs	root::sports_watch::history_scores_hidden
+root/multiview.rs	root::sports_watch::protects_playback_labels
 root/multiview.rs	stores::multiview::MultiviewCommand
 root/multiview.rs	stores::multiview::MultiviewHooks
 root/multiview.rs	stores::multiview::MultiviewStep
@@ -792,13 +814,16 @@ root/panels.rs	root::shared::favorites_contains
 root/panels.rs	root::shared::guide_data
 root/panels.rs	root::shared::now_ms
 root/panels.rs	root::shared::settings_version
+root/panels.rs	root::sports::store
 root/panels.rs	root::sports::verified_live_listing
 root/panels.rs	root::sports_watch::live_game_playing_or_starting
 root/panels.rs	root::sports_watch::on_screen
+root/panels.rs	root::sports_watch::protects_playback_labels
 root/panels.rs	root::sports_watch::replay_labels
 root/panels.rs	root::sports_watch::unverified_badge
 root/panels.rs	stores::panels::MainHealthFact
 root/panels.rs	stores::panels::PanelCommand
+root/panels.rs	stores::panels::PanelGame
 root/panels.rs	stores::panels::PanelsHooks
 root/panels.rs	stores::panels::PanelsStore
 root/panels.rs	stores::panels::SwipePreview
@@ -873,11 +898,13 @@ root/play_bar.rs	root::shared::list_version
 root/play_bar.rs	root::sports::open_game_panel
 root/play_bar.rs	root::sports_watch::asking
 root/play_bar.rs	root::sports_watch::details_event
+root/play_bar.rs	root::sports_watch::history_scores_hidden
 root/play_bar.rs	root::sports_watch::live_games
 root/play_bar.rs	root::sports_watch::on_screen
 root/play_bar.rs	root::sports_watch::open_hub
 root/play_bar.rs	root::sports_watch::pick
 root/play_bar.rs	root::sports_watch::playing
+root/play_bar.rs	root::sports_watch::protects_playback_labels
 root/play_bar.rs	root::sports_watch::replay_labels
 root/play_bar.rs	root::vod::returns_to
 root/play_bar.rs	stores::play_bar::BackDestination
@@ -1002,6 +1029,7 @@ root/sports.rs	root::player::can_return
 root/sports.rs	root::player::playback
 root/sports.rs	root::player::playing
 root/sports.rs	root::player::surface
+root/sports.rs	root::player::try_player
 root/sports.rs	root::recordings::record_sports
 root/sports.rs	root::recordings::sports_recordable
 root/sports.rs	root::search::close
@@ -1034,9 +1062,11 @@ root/sports.rs	root::sports_watch::provide
 root/sports.rs	root::sports_watch::returns_to_hub
 root/sports.rs	root::sports_watch::unconfirm
 root/sports.rs	root::sports_watch::watch
+root/sports.rs	root::sports_watch::watch_club_listing
 root/sports.rs	root::sports_watch::watch_guide_listing
 root/sports.rs	root::sports_watch::watch_possible
 root/sports.rs	stores::sports::Choice
+root/sports.rs	stores::sports::FixtureRequests
 root/sports.rs	stores::sports::Hooks
 root/sports.rs	stores::sports::OpenEventFrom
 root/sports.rs	stores::sports::Pane
@@ -1076,13 +1106,13 @@ root/sports_watch.rs	root::live_tune::TuneId
 root/sports_watch.rs	root::live_tune::cancel
 root/sports_watch.rs	root::live_tune::channel_identity
 root/sports_watch.rs	root::live_tune::current_channel
-root/sports_watch.rs	root::live_tune::live_target
 root/sports_watch.rs	root::live_tune::played_live_key
 root/sports_watch.rs	root::live_tune::previous_key
 root/sports_watch.rs	root::live_tune::ready_replay_key
 root/sports_watch.rs	root::live_tune::reuse_guide
 root/sports_watch.rs	root::live_tune::starting
-root/sports_watch.rs	root::live_tune::tune_with_deferred_history
+root/sports_watch.rs	root::live_tune::tune_registered
+root/sports_watch.rs	root::menu::open_sports
 root/sports_watch.rs	root::multiview::is_open
 root/sports_watch.rs	root::panels::PanelCommand
 root/sports_watch.rs	root::panels::channel_number_active
@@ -1090,6 +1120,7 @@ root/sports_watch.rs	root::panels::command
 root/sports_watch.rs	root::panels::show_playing
 root/sports_watch.rs	root::panels::shown
 root/sports_watch.rs	root::panels::shown_untracked
+root/sports_watch.rs	root::play_bar::captures
 root/sports_watch.rs	root::play_bar::hide
 root/sports_watch.rs	root::play_bar::open_live_games
 root/sports_watch.rs	root::play_bar::shows
@@ -1105,8 +1136,8 @@ root/sports_watch.rs	root::sports_tune::SportsPlaybackAction
 root/sports_watch.rs	root::sports_tune::fullscreen
 root/sports_watch.rs	root::sports_tune::now
 root/sports_watch.rs	root::sports_tune::select
+root/sports_watch.rs	stores::panels::PanelCommand
 root/sports_watch.rs	stores::sports::ChoiceOrder
-root/sports_watch.rs	stores::sports::SportsStore
 root/updates.rs	root::chrome::back_controls
 root/updates.rs	stores::updates::UpdatesHooks
 root/updates.rs	stores::updates::UpdatesStore
@@ -1150,14 +1181,18 @@ screens/settings_view/view.rs	stores::settings_screen::SettingsStore
 screens/sports_view.rs	stores::sports::ChannelNotice
 screens/sports_view.rs	stores::sports::FixtureCoverage
 screens/sports_view.rs	stores::sports::GuideCoverage
+screens/sports_view.rs	stores::sports::HubHint
 screens/sports_view.rs	stores::sports::Pane
 screens/sports_view.rs	stores::sports::PlaybackIntent
 screens/sports_view.rs	stores::sports::SportsControl
 screens/sports_view.rs	stores::sports::SportsStore
 screens/sports_view/agenda.rs	stores::sports::AgendaAction
+screens/sports_view/agenda.rs	stores::sports::ChannelNotice
+screens/sports_view/agenda.rs	stores::sports::ChoiceOrder
 screens/sports_view/agenda.rs	stores::sports::OpenEventFrom
 screens/sports_view/agenda.rs	stores::sports::Pane
 screens/sports_view/agenda.rs	stores::sports::SportsStore
+screens/sports_view/timeline.rs	stores::sports::ChoiceOrder
 screens/sports_view/timeline.rs	stores::sports::Pane
 screens/sports_view/timeline.rs	stores::sports::SportsControl
 screens/sports_view/timeline.rs	stores::sports::SportsStore
@@ -1494,6 +1529,7 @@ shell/input/player_actions.rs	root::play_bar::key
 shell/input/player_actions.rs	root::play_bar::remote
 shell/input/player_actions.rs	root::player::can_return
 shell/input/player_actions.rs	root::player::surface
+shell/input/player_actions.rs	root::sports_watch::verification_shortcut
 shell/menu_view.rs	stores::menu::MenuActivation
 shell/menu_view.rs	stores::menu::MenuPanelView
 shell/menu_view.rs	stores::menu::MenuStore
@@ -1798,6 +1834,7 @@ wiring/runtime_events.rs	root::wizard::open_first_run
 wiring/runtime_events/sports_reminders.rs	root::shared::data_version
 wiring/runtime_events/sports_reminders.rs	root::shared::library_catalog_shown
 wiring/runtime_events/sports_reminders.rs	root::sports::open_reminder
+wiring/runtime_events/sports_reminders.rs	root::sports::store
 wiring/runtime_events/sports_reminders.rs	root::sports_watch::channel_name
 wiring/runtime_events/sports_reminders.rs	root::sports_watch::kickoff
 wiring/runtime_wiring.rs	root::live_tune::bind

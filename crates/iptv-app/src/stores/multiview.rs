@@ -164,6 +164,8 @@ pub(crate) struct MultiviewHooks {
     /// The number before a channel's name; none while numbers are hidden.
     pub(crate) channel_number: Rc<dyn Fn(usize) -> Option<u32>>,
     pub(crate) channel_name: Rc<dyn Fn(usize) -> String>,
+    pub(crate) score_privacy: Rc<dyn Fn() -> bool>,
+    pub(crate) history_scores_hidden: Rc<dyn Fn() -> bool>,
     pub(crate) surface_status: Rc<dyn Fn(usize) -> SurfaceStatusFact>,
     pub(crate) retry_surface: Rc<dyn Fn(usize)>,
     pub(crate) play_bar_hover: Rc<dyn Fn(bool)>,
@@ -672,6 +674,8 @@ mod tests {
                 is_local_muted: Rc::new(|| false),
                 channel_number: Rc::new(|ch| Some(ch as u32)),
                 channel_name: Rc::new(|ch| format!("Ch {ch}")),
+                score_privacy: Rc::new(|| false),
+                history_scores_hidden: Rc::new(|| false),
                 surface_status: Rc::new(|_| SurfaceStatusFact::Playing),
                 retry_surface: Rc::new(|_| {}),
                 play_bar_hover: Rc::new(|_| {}),

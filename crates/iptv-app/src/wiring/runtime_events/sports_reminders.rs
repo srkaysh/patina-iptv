@@ -5,8 +5,8 @@
 use std::{cell::RefCell, rc::Rc};
 
 use iptv_core::sports::{
-    Event, Interval,
-    leagues::Schedule,
+    Event, Interval, LeagueKey,
+    leagues::{ReminderNotice, ReminderPolicy, Schedule},
     reminders::{Alarm, Delivery, ReminderKey},
 };
 use iptv_import::CancelToken;
@@ -150,6 +150,15 @@ pub(crate) fn close(key: &ReminderKey) {
     }
 }
 
+pub(super) fn unscheduled(ui: Owner, reminders: Vec<iptv_core::sports::reminders::Reminder>) {
+    if let Some(store) = crate::root::sports::store(ui) {
+        for reminder in reminders {
+            ui.run(|| close(&reminder.key));
+            store.reminder_unscheduled(reminder);
+        }
+    }
+}
+
 fn game_title(event: &Event) -> String {
     let title = iptv_presentation::sports::event_title(event);
     if title.is_empty() {
@@ -157,6 +166,18 @@ fn game_title(event: &Event) -> String {
     } else {
         title
     }
+}
+
+/// Shows the confirmation for a reminder delivered within the app.
+pub(crate) fn saved_in_app(league: &LeagueKey, time: ReminderTime, lead: u32) -> bool {
+    if ReminderPolicy::for_league(&league.0).advance_notice != ReminderNotice::PassiveToast {
+        return false;
+    }
+    let now = crate::kit::clock::wall_unix();
+    let status = crate::kit::reminder_words::saved(time, league, lead, now, true);
+    let limit = crate::kit::i18n::tr("The message appears if Patina is open then.");
+    crate::kit::toast::notify(&format!("{status} · {limit}"));
+    true
 }
 
 fn foreground(ui: Owner) -> bool {
@@ -238,6 +259,12 @@ pub(super) fn due(ui: Owner, alarm: Alarm) {
         }
         let title = crate::kit::reminder_words::matchup(&notice.event, &notice.roles);
         let kickoff = crate::kit::reminder_words::start(notice.time, &notice.event.league, now);
+        if ReminderPolicy::for_league(&notice.event.league.0).advance_notice
+            == ReminderNotice::PassiveToast
+        {
+            ui.run(|| crate::kit::toast::notify(&format!("{title} · {kickoff}")));
+            return;
+        }
         let id = notification_id(&alarm.key);
         let notification = Notification::new(&id, &title, &kickoff);
         let shown = show_notification(notification).await;

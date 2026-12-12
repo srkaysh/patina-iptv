@@ -30,6 +30,10 @@ pub(crate) fn build_multiview_store(owner: Owner) -> MultiviewStore {
             crate::root::shared::data_version(owner);
             crate::channel_name(ch)
         }),
+        score_privacy: Rc::new(move || crate::root::sports_watch::protects_playback_labels(owner)),
+        history_scores_hidden: Rc::new(move || {
+            crate::root::sports_watch::history_scores_hidden(owner)
+        }),
         surface_status: Rc::new(move |surface| {
             let now = crate::root::shared::now_ms(owner);
             crate::root::player::try_player(owner).map_or(SurfaceStatusFact::Playing, |p| {

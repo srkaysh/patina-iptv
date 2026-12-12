@@ -446,15 +446,15 @@ fn begin(ui: Owner, history: LiveHistoryTiming) -> Option<TuneRequest> {
     LiveTuneEpoch::of(ui)?.begin(history)
 }
 
-/// Use ordinary admission for a registered selection. Live history waits for
-/// Ready and a replay never writes live history.
-pub(super) fn tune_with_deferred_history(
+/// Use ordinary admission and report the selection's outcome to its registrant.
+pub(super) fn tune_registered(
     ui: Owner,
     channel: usize,
     playback: Playback,
+    history: LiveHistoryTiming,
     register: impl FnOnce(TuneId),
 ) {
-    let Some(request) = begin(ui, LiveHistoryTiming::OnFirstReady) else {
+    let Some(request) = begin(ui, history) else {
         return;
     };
     register(request.id);

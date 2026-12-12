@@ -462,20 +462,20 @@ fn scores_toggle_shows_scores_in_the_timeline_and_hides_them_again() {
 }
 
 #[test]
-fn hidden_scores_offer_start_over_before_preview() {
+fn late_join_choice_keeps_scores_hidden_and_focuses_live() {
     let Some(_home) = isolated!() else { return };
     let mut app = open(Idiom::Desktop);
     assert!(!app.screen().matches("text:/68–64/").unwrap());
     step(app.press_key("enter"));
     let start_over = "id:sports-start-over >> role:button[Start from beginning]";
     step(app.wait_for(start_over));
+    step(app.wait_for("id:sports-start-over >> role:button[Watch live]"));
     assert!(
         app.screen()
-            .accessibility_state(start_over)
+            .accessibility_state("id:sports-start-over >> role:button[Watch live]")
             .unwrap()
             .selected
     );
-    step(app.wait_for("id:sports-start-over >> role:button[Watch live]"));
     let title = app
         .screen()
         .layout_nodes()

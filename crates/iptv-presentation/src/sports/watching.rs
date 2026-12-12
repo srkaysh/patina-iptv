@@ -49,6 +49,8 @@ pub struct GameOnScreen {
     /// The matchup Right (the previous channel) returns to, after a switch
     /// from another game.
     pub back_to: Option<String>,
+    /// The viewer can bring back verification over this unverified airing.
+    pub can_verify: bool,
 }
 
 /// A tile of the strip's live games section.
@@ -79,83 +81,88 @@ pub struct LiveGames {
     pub games: Vec<LiveGame>,
     /// Live games no channel of the viewer's lists.
     pub elsewhere: usize,
+    /// Wording for the unavailable games, using the shared noun for a mixed slate.
+    pub elsewhere_noun: iptv_core::sports::leagues::GameNoun,
 }
 
-/// Whether free-form text carries a score. Ambiguous clock and date forms are kept.
-pub fn looks_scored(text: &str) -> bool {
-    text.char_indices()
-        .filter(|&(_, separator)| matches!(separator, '-' | '–' | '—' | ':'))
-        .any(|(at, separator)| {
-            let (before, after) = (&text[..at], &text[at + separator.len_utf8()..]);
-            let (start, end) = (before.trim_end(), after.trim_start());
-            let left_len = start.bytes().rev().take_while(u8::is_ascii_digit).count();
-            let right_len = end.bytes().take_while(u8::is_ascii_digit).count();
-            if !(1..=3).contains(&left_len) || !(1..=3).contains(&right_len) {
-                return false;
-            }
-            let (prefix, left) = start.split_at(start.len() - left_len);
-            let (right, suffix) = end.split_at(right_len);
-            if start.len() != before.len() || end.len() != after.len() {
-                return true;
-            }
-            match separator {
-                ':' => explicit_score(prefix) || !clock_like(prefix, left, right),
-                '-' => !date_like(prefix, left, right, suffix),
-                _ => true,
-            }
-        })
-}
-
-fn clock_like(prefix: &str, left: &str, right: &str) -> bool {
-    if right.len() != 2 || !right.parse::<u8>().is_ok_and(|seconds| seconds < 60) {
-        return false;
-    }
-    (left.len() <= 2 && left.parse::<u8>().is_ok_and(|hours| hours < 24))
-        || (left.len() == 2
-            && left.parse::<u8>().is_ok_and(|minutes| minutes < 60)
-            && prefix.strip_suffix(':').is_some_and(|before| {
-                let hours = trailing_digits(before);
-                hours.len() <= 2 && hours.parse::<u8>().is_ok_and(|hours| hours < 24)
-            }))
-}
-
-fn date_like(prefix: &str, left: &str, right: &str, suffix: &str) -> bool {
-    let (Ok(a), Ok(b)) = (left.parse::<u8>(), right.parse::<u8>()) else {
-        return false;
-    };
-    let month_day = |month, day| (1..=12).contains(&month) && (1..=31).contains(&day);
-    if !(month_day(a, b) || month_day(b, a)) {
-        return false;
-    }
-    let year_before = prefix
-        .strip_suffix('-')
-        .is_some_and(|before| trailing_digits(before).len() == 4);
-    let year_after = suffix
-        .strip_prefix('-')
-        .is_some_and(|after| after.bytes().take_while(u8::is_ascii_digit).count() == 4);
-    year_before || year_after || (left.len() == 2 && right.len() == 2 && !explicit_score(prefix))
-}
-
-fn explicit_score(prefix: &str) -> bool {
-    let cue =
-        prefix.trim_end_matches(|ch: char| ch.is_ascii_whitespace() || matches!(ch, ':' | '='));
-    let word = cue
-        .rsplit(|ch: char| !ch.is_ascii_alphabetic())
-        .next()
-        .unwrap_or_default();
-    ["score", "final", "result", "ft"]
-        .iter()
-        .any(|cue| word.eq_ignore_ascii_case(cue))
-}
-
-fn trailing_digits(text: &str) -> &str {
-    let len = text.bytes().rev().take_while(u8::is_ascii_digit).count();
-    &text[text.len() - len..]
-}
+pub use iptv_core::sports::looks_scored;
 
 #[cfg(test)]
 mod tests {
     use super::looks_scored;
+
+    #[test]
+    fn keeps_programme_titles_with_clock_and_classic_labels() {
+        for title in ["News at 10-30", "News at 9-30", "Darts: 6-4 Classic"] {
+            assert!(!looks_scored(title), "{title}");
+        }
+    }
+
+    #[test]
+    fn keeps_numbered_programmes_with_an_archive_word_after_the_pair() {
+        for title in [
+            "Generated Curling Episode: 6-4 Classic",
+            "Season 6–4 Classics",
+            "Series 6 — 4 Archive",
+            "Generated Curling Episode 6:4 · (Archives)",
+        ] {
+            assert!(!looks_scored(title), "{title}");
+        }
+    }
+
+    #[test]
+    fn masks_scores_followed_by_replay_words() {
+        let unmasked: Vec<_> = [
+            "Generated Football 24-17 Replay",
+            "2-1 (Replay)",
+            "3-2 Delayed",
+            "6:4 Rerun",
+            "Generated Curling 6 — 4 RERUN",
+            "Generated Curling 6:4 · (Replay)",
+            "Generated Football 24–17 Repeat",
+            "Generated Football 24 — 17 Encore",
+            "Generated Football 24-17 Tape",
+        ]
+        .into_iter()
+        .filter(|title| !looks_scored(title))
+        .collect();
+        assert!(unmasked.is_empty(), "scores exposed in {unmasked:?}");
+    }
+
+    #[test]
+    fn masks_number_pairs_without_an_immediate_archive_word() {
+        for title in [
+            "Generated Football 24-17",
+            "Generated Football 24-17 Tonight",
+            "Generated Football 24-17 Tonight Replay",
+            "Classic: Alderwick 3-2 Brackenford",
+        ] {
+            assert!(looks_scored(title), "{title}");
+        }
+    }
+
+    #[test]
+    fn masks_full_time_results_with_clubs_between_the_scores() {
+        for title in [
+            "FT: Alderwick 2 Brackenford 1",
+            "Full time: Ashwick County 0 Fenbridge United 0",
+        ] {
+            assert!(looks_scored(title), "{title}");
+        }
+        assert!(!looks_scored("FT: Which club hosts Week 2?"));
+    }
+
+    #[test]
+    fn still_masks_football_and_basketball_scores() {
+        for title in [
+            "Generated Football 24-17",
+            "Generated Football Final 17-10",
+            "Generated Basketball 112-108",
+            "Generated Basketball 98 – 103",
+        ] {
+            assert!(looks_scored(title), "{title}");
+        }
+    }
 
     #[test]
     fn distinguishes_colon_scores_from_clocks() {

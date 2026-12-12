@@ -73,18 +73,39 @@ iptv-core/src/sports/leagues.rs	league 2
 iptv-core/src/sports/leagues.rs	league cup
 iptv-core/src/sports/leagues.rs	league one
 iptv-core/src/sports/leagues.rs	league two
+# Competition proper names carried by guide-only cup entries.
+iptv-core/src/sports/leagues.rs	Champions League
+iptv-core/src/sports/leagues.rs	Conference League
+iptv-core/src/sports/leagues.rs	Europa Conference League
+iptv-core/src/sports/leagues.rs	Europa League
+iptv-core/src/sports/leagues.rs	European Cup
+iptv-core/src/sports/leagues.rs	FA Cup
+iptv-core/src/sports/leagues.rs	Football Association Cup
+iptv-core/src/sports/leagues.rs	League Cup
+iptv-core/src/sports/leagues.rs	UEFA Champions League
+iptv-core/src/sports/leagues.rs	UEFA Conference League
+iptv-core/src/sports/leagues.rs	UEFA Europa Conference League
+iptv-core/src/sports/leagues.rs	UEFA Europa League
+# Guide result cues used to withhold score-bearing copy.
 # Folded guide phrase used to abstain on round-ups.
 iptv-runtime/src/sports/retrieval.rs	matches include
 # Folded guide prefixes used to abstain on placeholders.
 # Fixture JSON field used to learn team aliases.
 iptv-runtime/src/sports/fixtures/scoreboard.rs	location
 # Folded guide terms used only to match input listings.
+iptv-core/src/sports/profile/grammar.rs	after extra time
 iptv-core/src/sports/profile/grammar.rs	american football
 iptv-core/src/sports/profile/grammar.rs	association football
 iptv-core/src/sports/profile/grammar.rs	college basketball
+iptv-core/src/sports/profile/grammar.rs	final score
+iptv-core/src/sports/profile/grammar.rs	full time
 iptv-core/src/sports/profile/grammar.rs	goals show
 iptv-core/src/sports/profile/grammar.rs	ice hockey
 iptv-core/src/sports/profile/grammar.rs	in game
+iptv-core/src/sports/profile/grammar.rs	knock out
+iptv-core/src/sports/profile/grammar.rs	knocked out
+iptv-core/src/sports/profile/grammar.rs	knocking out
+iptv-core/src/sports/profile/grammar.rs	knocks out
 iptv-core/src/sports/profile/grammar.rs	ncaa basketball
 iptv-core/src/sports/profile/grammar.rs	next event
 iptv-core/src/sports/profile/grammar.rs	next game
@@ -93,6 +114,8 @@ iptv-core/src/sports/profile/grammar.rs	no game
 iptv-core/src/sports/profile/grammar.rs	no information
 iptv-core/src/sports/profile/grammar.rs	no program
 iptv-core/src/sports/profile/grammar.rs	off air
+iptv-core/src/sports/profile/grammar.rs	on aggregate
+iptv-core/src/sports/profile/grammar.rs	on penalties
 iptv-core/src/sports/profile/grammar.rs	post game
 iptv-core/src/sports/profile/grammar.rs	post match
 iptv-core/src/sports/profile/grammar.rs	pre game
@@ -100,6 +123,7 @@ iptv-core/src/sports/profile/grammar.rs	pre match
 iptv-core/src/sports/profile/grammar.rs	press conference
 iptv-core/src/sports/profile/grammar.rs	signing off
 iptv-core/src/sports/profile/grammar.rs	sporting event
+iptv-core/src/sports/profile/grammar.rs	through to
 iptv-core/src/sports/profile/grammar.rs	to be announced
 iptv-core/src/sports/profile/grammar.rs	today s event has ended
 iptv-core/src/sports/profile/grammar.rs	todays event has ended
@@ -563,6 +587,9 @@ iptv-runtime/src/sports/fixtures/scoreboard.rs	shortDisplayName
 iptv-runtime/src/sports/fixtures/scoreboard.rs	shortName
 iptv-runtime/src/sports/fixtures/scoreboard.rs	slug
 iptv-runtime/src/sports/fixtures/scoreboard.rs	type
+# Fictional competition named by the isolated Sports fixture.
+iptv-runtime/src/sports/local/guide_cups.rs	County Shield
+iptv-runtime/src/sports/local/guide_cups.rs	county shield
 iptv-runtime/src/sports/reminders.rs	could not assign Sports reminder identity
 
 # Standalone coverage diagnostic output and failures, never used in the app UI.

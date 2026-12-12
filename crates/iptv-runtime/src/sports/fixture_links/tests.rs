@@ -72,11 +72,38 @@ fn option(channel: &str, event: Event) -> SportsOption {
             fixture: None,
             fresh_until: Some(25_000),
             initially_confirmed: true,
+            listing_hidden: false,
             overlap_trimmed: false,
         }),
         option,
         source_name: "Generated lineup".into(),
         canonical: None,
+    }
+}
+
+#[test]
+fn fixture_replay_uses_the_known_kickoff_only_inside_the_available_programme() {
+    let kickoff = 10_000;
+    for (league, from, to, now, expected) in [
+        ("premier-league", 6_400, 17_200, 16_000, 3_600),
+        ("premier-league", 10_300, 18_000, 16_000, 0),
+        ("premier-league", 6_400, 10_000, 16_000, 0),
+        ("premier-league", 6_400, 17_200, 9_999, 0),
+        ("nfl", 6_400, 17_200, 16_000, 0),
+    ] {
+        let mut fixture = game("generated-archive", ["team-a", "team-b"]);
+        fixture.league = LeagueKey(league.into());
+        let mut choice = option("Generated archive station", fixture);
+        let airing = Interval::new(from, to).unwrap();
+        let proof = choice.proof.as_mut().unwrap();
+        assert_eq!(proof.event.interval.unwrap().start(), kickoff);
+        proof.airing = airing;
+        choice.option.airing = airing;
+        assert_eq!(
+            choice.replay_offset(now),
+            expected,
+            "{league} {from} {to} {now}"
+        );
     }
 }
 
@@ -146,6 +173,7 @@ fn replay_kickoff_prefers_the_fixture_to_the_listing_start() {
         names: NameEvidence::Title,
         direct: true,
         guide_event: None,
+        candidate: None,
     });
 
     assert_eq!(choice.option.airing.start(), 10_000);
@@ -178,6 +206,7 @@ fn reversed_local_feeds_keep_scores_bound_to_team_identity() {
         broadcasts: Vec::new(),
         logos: vec![logo("fixture-a", "first.png", None)],
         directory_logos: Vec::new(),
+        completed_at: None,
     };
     let reviewed = |local, remote: [&str; 2]| {
         FixtureLinkApproval::new(
@@ -298,6 +327,7 @@ fn artwork_fixture(
         broadcasts: Vec::new(),
         logos,
         directory_logos,
+        completed_at: None,
     }
 }
 
@@ -515,6 +545,84 @@ fn reobserving_a_retained_logo_at_capacity_preserves_other_fallbacks() {
 }
 
 #[test]
+fn reviewed_home_first_matchups_reorder_roles_scores_and_logos_together() {
+    let league = LeagueKey("premier-league".into());
+    let mut listed = game("generated-listing", ["calderby", "thornwick"]);
+    listed.league = league.clone();
+    let channel = option("generated-channel", listed.clone());
+    let identity = FixtureRef {
+        provider: "generated-scoreboard".into(),
+        sport: "soccer".into(),
+        league: league.0.clone(),
+        event: "generated-result".into(),
+    };
+    let approval = FixtureLinkApproval::new(
+        identity.clone(),
+        &channel,
+        [
+            TeamKey("generated-away".into()),
+            TeamKey("generated-home".into()),
+        ],
+        "generated-review".into(),
+    )
+    .unwrap();
+    let mut result = game("generated-result", ["generated-home", "generated-away"]);
+    result.league = league.clone();
+    result.scores = Some([3, 0]);
+    let fixture = fixtures::FixtureRecord {
+        identity,
+        event: result,
+        roles: vec![VenueRole::Home, VenueRole::Away],
+        matchup_names: Vec::new(),
+        matchup_abbreviations: Vec::new(),
+        event_label: None,
+        season: None,
+        edition: None,
+        broadcasts: Vec::new(),
+        logos: vec![logo("generated-home", "home.png", None)],
+        directory_logos: Vec::new(),
+        completed_at: None,
+    };
+    let mut snapshot = SportsSnapshot {
+        events: vec![listed.clone()],
+        options: vec![channel],
+        fixture_approvals: vec![approval.row],
+        ..SportsSnapshot::default()
+    };
+    project(
+        &mut snapshot,
+        fixtures::Observations::collect([(
+            league,
+            fixtures::FixtureSnapshot {
+                records: vec![fixture],
+                coverage: fixtures::FixtureCoverage::Complete,
+                covered_interval: listed.interval,
+                observed_at: Some(11_000),
+            },
+        )]),
+        11_000,
+    );
+    let [event] = snapshot.events.as_slice() else {
+        panic!("expected one reviewed event");
+    };
+    let [home, away] = event
+        .matchup(snapshot.venue_roles(&event.key))
+        .pair()
+        .unwrap();
+    assert_eq!(event.key, listed.key);
+    assert_eq!(
+        (home.team.name.as_str(), home.role, home.score),
+        ("thornwick", VenueRole::Home, Some(3))
+    );
+    assert_eq!(
+        (away.team.name.as_str(), away.role, away.score),
+        ("calderby", VenueRole::Away, Some(0))
+    );
+    assert_eq!(snapshot.team_logos(&home.team.key, true).count(), 1);
+    assert_eq!(snapshot.team_logos(&away.team.key, true).count(), 0);
+}
+
+#[test]
 fn reviewed_matchups_keep_roles_scores_and_logos_in_the_display_pair() {
     check_reviewed_order("premier-league", "soccer", ["calderby", "thornwick"], 0);
     check_reviewed_order("nba", "basketball", ["thornwick", "calderby"], 1);
@@ -563,6 +671,7 @@ fn check_reviewed_order(league: &str, sport: &str, names: [&str; 2], home_index:
         broadcasts: Vec::new(),
         logos: vec![logo("generated-home", "home.png", None)],
         directory_logos: Vec::new(),
+        completed_at: None,
     };
     let mut snapshot = SportsSnapshot {
         events: vec![listed.clone()],
@@ -634,6 +743,7 @@ fn a_display_order_change_does_not_invalidate_a_fixture_airing() {
         ],
         names: NameEvidence::Title,
         direct: true,
+        candidate: None,
         guide_event: None,
     });
     let refreshed = fixtures::FixtureRecord {
@@ -648,6 +758,7 @@ fn a_display_order_change_does_not_invalidate_a_fixture_airing() {
         broadcasts: Vec::new(),
         logos: Vec::new(),
         directory_logos: Vec::new(),
+        completed_at: None,
     };
     assert!(fixture_current(proof, &Retrieval::new([&refreshed])));
 }
