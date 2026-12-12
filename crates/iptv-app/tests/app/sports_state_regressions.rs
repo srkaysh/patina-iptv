@@ -1023,9 +1023,9 @@ fn switching_playlists_does_not_reuse_a_game_on_a_matching_local_key() {
         |_| {},
     );
     let app: &mut Headless = &mut fixture.app;
-    step(app.open_playlist_actions("Synthetic personalization"));
-    step(app.press("id:playlist-actions-list >> text:Show this playlist"));
-    step(app.press("id:settings-content >> role:button[Close]"));
+    // The fixture already selected the first playlist. Requesting it again
+    // can publish a second schedule during the game's switch delay, since
+    // the visible header cannot tell us when that reload finishes.
     step(app.wait_for("id:guide-header-details >> text:/Synthetic personalization/"));
     watch_from_the_hub(app);
     wait_text(app, "player-banner-game", CURRENT_GAME);
