@@ -458,6 +458,7 @@ fn match_offer(channel: &Channel<'_>, alias: &Label, offer: &Offer) -> Option<Ra
 
 pub(in crate::sports) fn collect<'a>(
     games: Vec<Game>,
+    guide_window: Interval,
     rows: &[SportsChannel],
     choices: impl IntoIterator<Item = &'a SportsOption>,
 ) -> Vec<Suggestions> {
@@ -557,18 +558,16 @@ pub(in crate::sports) fn collect<'a>(
         for team in game.teams.iter().flatten() {
             for &index in by_team.get(team).into_iter().flatten() {
                 let channel = &channels[index];
-                matches.insert(
-                    index,
-                    Rank {
-                        matchup: false,
-                        team: true,
-                        affiliate: false,
-                        audio: false,
-                        market: false,
-                        direct: true,
-                        quality: channel.label.quality,
-                    },
-                );
+                // Independent broadcaster evidence retains its own rank and rules.
+                matches.entry(index).or_insert(Rank {
+                    matchup: false,
+                    team: true,
+                    affiliate: false,
+                    audio: false,
+                    market: false,
+                    direct: true,
+                    quality: channel.label.quality,
+                });
             }
         }
         for index in slots {
@@ -616,9 +615,11 @@ pub(in crate::sports) fn collect<'a>(
                 // Keep occupied rows through the confirmed-station pass above
                 // so unlisted quality variants cannot duplicate a proven feed.
                 if rank.team
-                    && entry.row.occupied.iter().any(|span| {
-                        span.from < game.interval.end() && game.interval.start() < span.to
-                    })
+                    && (game.interval.start() < guide_window.start()
+                        || game.interval.end() > guide_window.end()
+                        || entry.row.occupied.iter().any(|span| {
+                            span.from < game.interval.end() && game.interval.start() < span.to
+                        }))
                 {
                     return false;
                 }

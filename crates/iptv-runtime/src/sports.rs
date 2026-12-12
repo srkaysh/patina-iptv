@@ -659,6 +659,7 @@ fn project_guide<E>(
         local::project_with_fixtures(evidence, window, now, retrieval, league_enabled, dismissed)?;
     let hints = broadcasters::collect(
         broadcasts,
+        window,
         &channels,
         snapshot.options.iter().chain(&paused_choices),
     );
