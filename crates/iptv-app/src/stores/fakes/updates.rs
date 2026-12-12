@@ -402,7 +402,15 @@ fn check_notice_respects_other_overlays_and_accept_opens_dialog() {
     let other_flag = Rc::clone(&other_overlay);
     h.no_other_overlay_open = Rc::new(move || !other_flag.get());
 
-    port.state.snapshot.borrow_mut().notice = Some(available_release("0.3.0"));
+    let pending = Rc::new(RefCell::new(None));
+    let gate = Rc::clone(&pending);
+    h.settings_guarded = Rc::new(move |then| *gate.borrow_mut() = Some(then));
+    let offer = |version: &str| {
+        let mut snapshot = port.state.snapshot.borrow_mut();
+        snapshot.notice = Some(available_release(version));
+        snapshot.cached = snapshot.notice.clone();
+    };
+    offer("0.3.0");
     let store = UpdatesStore::new(
         port.clone(),
         FakeTasks::default(),
@@ -418,8 +426,18 @@ fn check_notice_respects_other_overlays_and_accept_opens_dialog() {
     other_overlay.set(false);
     assert!(store.notice_open());
 
-    // Accepting the notice acknowledges it and opens the update dialog.
+    // A new check replaced the package while the PIN prompt was open.
     store.accept_notice();
+    offer("0.4.0");
+    pending.borrow_mut().take().unwrap()();
+    assert_eq!(port.state.acknowledged.get(), 0);
+    assert!(port.state.installs_started.borrow().is_empty());
+    assert!(!store.is_open());
+    assert!(store.notice_open());
+
+    store.accept_notice();
+    pending.borrow_mut().take().unwrap()();
+    assert_eq!(port.state.installs_started.borrow().as_slice(), &["0.4.0"]);
     assert!(store.is_open());
     assert_eq!(port.state.acknowledged.get(), 1);
     assert!(!store.notice_open());
@@ -486,7 +504,10 @@ fn check_install_prompt_and_skip_flow_through_fake_port() {
     *port.state.install_prompt.borrow_mut() = Some(Prompt {
         title: "Install update",
         description: "Ready to install 0.4.0".to_owned(),
-        actions: vec![PromptAction::from(("install", "Install"))],
+        actions: vec![
+            PromptAction::from(("install", "Install")),
+            PromptAction::CopyCommand("generated install".into()),
+        ],
         dismiss: "Cancel",
     });
 
@@ -514,8 +535,15 @@ fn check_install_prompt_and_skip_flow_through_fake_port() {
     assert!(store.prompt_open());
 
     // Responding to the prompt resumes and completes the install task.
+    store.activate_prompt(&active, 1);
     store.activate_prompt(&active, 0);
+    store.activate_prompt(&active, 1);
     tasks.poll_all();
+    store.activate_prompt(&active, 1);
+    assert_eq!(
+        port.state.copied.borrow().as_slice(),
+        &["generated install"]
+    );
     assert_eq!(
         *port.state.install_prompt_answer.borrow(),
         Some(Some("install"))

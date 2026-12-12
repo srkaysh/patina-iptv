@@ -64,6 +64,7 @@ fn same(s: &Editor, b: &KeyBinding) -> bool {
 #[derive(Clone, Copy)]
 pub(crate) struct RemoteEditorStore {
     editor: Signal<Option<Editor>>,
+    confirmed_bindings: Signal<Vec<KeyBinding>>,
     revision: Signal<u64>,
     port: Stored<Rc<dyn RemoteEditorPort>>,
 }
@@ -72,6 +73,7 @@ impl RemoteEditorStore {
     pub(crate) fn new(port: impl RemoteEditorPort + 'static) -> Self {
         Self {
             editor: signal(None),
+            confirmed_bindings: signal(Vec::new()),
             revision: signal(0),
             port: stored(Rc::new(port) as Rc<dyn RemoteEditorPort>),
         }
@@ -278,6 +280,16 @@ impl RemoteEditorStore {
         self.on_settings_changed();
     }
 
+    // Replace only needs consent for the conflicting shortcut. Reset covers
+    // every binding, including ones added by a settings restore.
+    fn confirmation_scope(&self, editor: &Editor, confirm: Confirm) -> Vec<KeyBinding> {
+        let mut bindings = self.port().saved_bindings();
+        if confirm == Confirm::Replace {
+            bindings.retain(|binding| same(editor, binding));
+        }
+        bindings
+    }
+
     pub(crate) fn activate(&self, field: Field) {
         self.editor.update(|s| {
             if let Some(s) = s {
@@ -288,7 +300,9 @@ impl RemoteEditorStore {
             return;
         };
         if let Some(confirm) = s.confirm {
-            if s.accept {
+            if s.accept
+                && self.confirmed_bindings.get_untracked() == self.confirmation_scope(&s, confirm)
+            {
                 match confirm {
                     Confirm::Replace => self.save(),
                     Confirm::Reset => {
@@ -314,7 +328,9 @@ impl RemoteEditorStore {
                 if s.binding().is_none() {
                     return;
                 }
-                if self.port().saved_bindings().iter().any(|b| same(&s, b)) {
+                let conflicts = self.confirmation_scope(&s, Confirm::Replace);
+                if !conflicts.is_empty() {
+                    self.confirmed_bindings.set(conflicts);
                     self.editor.update(|e| {
                         if let Some(e) = e {
                             e.confirm = Some(Confirm::Replace);
@@ -332,12 +348,16 @@ impl RemoteEditorStore {
                 port.save_bindings(b);
                 self.on_settings_changed();
             }
-            Field::Reset => self.editor.update(|e| {
-                if let Some(e) = e {
-                    e.confirm = Some(Confirm::Reset);
-                    e.accept = false;
-                }
-            }),
+            Field::Reset => {
+                self.confirmed_bindings
+                    .set(self.confirmation_scope(&s, Confirm::Reset));
+                self.editor.update(|e| {
+                    if let Some(e) = e {
+                        e.confirm = Some(Confirm::Reset);
+                        e.accept = false;
+                    }
+                });
+            }
             _ => self.change(1),
         }
     }
@@ -351,6 +371,9 @@ impl RemoteEditorStore {
     }
 
     pub(crate) fn confirm_accept(&self) {
+        if self.confirm().is_none() {
+            return;
+        }
         let focus = self.editor.with_untracked(|s| s.as_ref().map(|s| s.focus));
         self.editor.update(|s| {
             if let Some(s) = s {
@@ -491,6 +514,46 @@ mod tests {
             );
             store.activate(Field::Clear);
             assert!(bindings.borrow().is_empty());
+        });
+        owner.dispose();
+    }
+
+    #[test]
+    fn confirmation_only_covers_the_bindings_offered_for_replacement_or_reset() {
+        let rt = nsh_core::element::Runtime::default();
+        let _entered = rt.enter();
+        let (owner, ()) = create_root(|| {
+            let bindings = Rc::new(RefCell::new(Vec::new()));
+            let store = RemoteEditorStore::new(FakePort {
+                bindings: Rc::clone(&bindings),
+                holds_supported: true,
+                strip_supported: true,
+            });
+            store.open();
+            store.activate(Field::Save);
+            let original = bindings.borrow().clone();
+            assert_eq!(original.len(), 1);
+            store.activate(Field::Save);
+            let changed = KeyBinding::new(Some("guide"), "red", PressKind::Short, "ignore");
+            bindings.borrow_mut()[0] = changed.clone();
+            store.confirm_accept();
+            assert_eq!(bindings.borrow()[0], changed);
+            assert_eq!(store.confirm(), None);
+
+            // Unrelated additions survive and do not invalidate Replace.
+            store.activate(Field::Save);
+            let other = KeyBinding::new(Some("guide"), "green", PressKind::Short, "ignore");
+            bindings.borrow_mut().push(other.clone());
+            store.confirm_accept();
+            assert_eq!(*bindings.borrow(), vec![other, original[0].clone()]);
+
+            store.activate(Field::Reset);
+            *bindings.borrow_mut() = original.clone();
+            store.confirm_accept();
+            assert_eq!(*bindings.borrow(), original);
+            assert_eq!(store.confirm(), None);
+            store.confirm_accept();
+            assert_eq!(store.confirm(), None);
         });
         owner.dispose();
     }
