@@ -21,6 +21,7 @@ use iptv_search::ChannelId;
 use nsh_core::prelude::*;
 
 use crate::kit::i18n::{group_label, tr, trf};
+use crate::kit::listing_labels::history_channel;
 use crate::kit::organization_words::sort_label;
 use crate::kit::ui_kit::FocusScroll;
 use crate::stores::ports::{BoxFuture, NoticePort, StoreNotice, TaskPort};
@@ -968,7 +969,9 @@ impl MenuStore {
             }
             Heading::Channel => self
                 .menu_channel(&menu.target)
-                .map_or_else(String::new, |ch| schedule.channel_name(ch)),
+                .map_or_else(String::new, |ch| {
+                    history_channel(schedule.channel_name(ch), menu.list == ListId::Recent)
+                }),
             Heading::PlaylistOrder => tr("Playlist order").to_owned(),
             Heading::WhereToWatch | Heading::NotSure | Heading::More => {
                 sports_heading(heading).to_owned()
@@ -1720,15 +1723,16 @@ impl MenuStore {
         let schedule = port.schedule();
         let program = origin_program(&*schedule, origin);
         let (now, _, entry, _, _) = (hooks.guide_context)();
+        let in_history = entry == iptv_presentation::lists::RECENT;
         let can_record = self.surface == 0 && (hooks.recording_details_can_record)(origin, now);
         Some(DescriptionView {
             title: crate::kit::listing_labels::history_title(
                 port.listing_text(&*schedule, origin.channel, program),
-                entry == iptv_presentation::lists::RECENT,
+                in_history,
             ),
             subtitle: format!(
                 "{} · {}–{}",
-                schedule.channel_name(origin.channel),
+                history_channel(schedule.channel_name(origin.channel), in_history),
                 (hooks.clock_text)(program.start),
                 (hooks.clock_text)(program.end),
             ),
@@ -2124,7 +2128,10 @@ impl MenuStore {
                 {
                     (hooks.organization_action)(MenuOrgAction::RenameChannel {
                         channel: id,
-                        name: port.schedule().channel_name(channel),
+                        name: history_channel(
+                            port.schedule().channel_name(channel),
+                            list == ListId::Recent,
+                        ),
                     });
                 }
             }

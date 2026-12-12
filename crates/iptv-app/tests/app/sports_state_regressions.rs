@@ -86,6 +86,15 @@ fn relaunch_with_watched_channels(home: crate::isolated::Home, idiom: nsh_core::
         nsh_core::Size::new(nsh_core::prelude::px(1920.0), nsh_core::prelude::px(1080.0));
     let mut app = Headless::start_controlled(config).unwrap();
     step(app.wait_for("id:guide-row >> text:/Northport 2-1 Lake City/"));
+    let mut leaks = Vec::new();
+    if idiom == nsh_core::platform::Idiom::Desktop {
+        step(app.open_guide_groups());
+        step(app.press("id:guide-groups >> role:tab[Recently watched]"));
+        check_scored_channel_menu(&mut app, &mut leaks);
+        step(app.open_guide_groups());
+        step(app.press("id:guide-groups >> role:tab[All channels]"));
+        step(app.wait_for(&format!("id:guide-row >> label:{SCORED_HISTORY_FEED}")));
+    }
     watch_from_guide(&mut app, "Local A");
 
     let (surface, scored_row, ordinary_text, ordinary_label) =
@@ -114,7 +123,6 @@ fn relaunch_with_watched_channels(home: crate::isolated::Home, idiom: nsh_core::
     let entry = screen.accessibility(Some(scored_row)).unwrap().unwrap();
     let label = entry.label.as_deref().unwrap_or(&entry.name);
     assert!(!label.contains("2-1"), "scored channel name: {label}");
-    let mut leaks = Vec::new();
     check_history(&app, surface, &mut leaks);
     assert!(label.contains("Channel"), "show a score-safe channel label");
 
@@ -131,7 +139,7 @@ fn relaunch_with_watched_channels(home: crate::isolated::Home, idiom: nsh_core::
         check_history(&app, "id:channel-list", &mut leaks);
         step(app.back());
         step(app.remote_tap(RemoteKey::Guide));
-        step(app.wait_for("id:guide-row >> label:Channel"));
+        check_scored_channel_menu(&mut app, &mut leaks);
         step(app.wait_for("id:guide-row >> label:Local C"));
         step(app.wait_for("id:guide-row >> text:/Northport vs Lake City/"));
         check_history(&app, "id:guide-ui", &mut leaks);
@@ -166,6 +174,46 @@ fn relaunch_with_watched_channels(home: crate::isolated::Home, idiom: nsh_core::
         leaks.is_empty(),
         "history revealed a score on {idiom:?}: {leaks:?}"
     );
+}
+
+fn check_scored_channel_menu(app: &mut Headless, leaks: &mut Vec<String>) {
+    step(app.long_press("id:guide-row >> label:Channel"));
+    step(app.wait_for("id:menu-panel >> text:More options"));
+    check_history(app, "id:menu-panel", leaks);
+    for selector in ["text:Channel", "role:header[Channel]"] {
+        if !app
+            .screen()
+            .matches(&format!("id:menu-panel >> {selector}"))
+            .unwrap()
+        {
+            leaks.push(format!("missing masked heading {selector}"));
+        }
+    }
+    step(app.press("id:menu-panel >> text:More options"));
+    step(app.press("id:menu-panel >> text:Details"));
+    let title = "id:description-layer >> text:Northport vs Lake City";
+    step(app.wait_for(title));
+    check_history(app, "id:description-layer", leaks);
+    let subtitle = "id:description-layer >> text:/ · /";
+    let accessible = app.screen().accessibility(Some(subtitle)).unwrap().unwrap();
+    if !accessible.name.starts_with("Channel · ")
+        || !app
+            .screen()
+            .matches("id:description-layer >> text:/^Channel · /")
+            .unwrap()
+    {
+        leaks.push("missing masked Details subtitle".into());
+    }
+    step(app.back());
+    step(app.wait_for_gone(title, WAIT));
+
+    step(app.long_press("id:guide-row >> label:Channel"));
+    step(app.press("id:menu-panel >> role:menuitem[Rename channel name]"));
+    let done = "id:organization-name-sheet >> text:Done";
+    step(app.wait_for(done));
+    check_history(app, "id:organization-name-sheet", leaks);
+    step(app.press(done));
+    step(app.wait_for_gone(done, WAIT));
 }
 
 fn check_history(app: &Headless, surface: &str, leaks: &mut Vec<String>) {
