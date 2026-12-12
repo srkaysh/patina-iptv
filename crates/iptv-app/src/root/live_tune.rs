@@ -681,14 +681,19 @@ pub(crate) fn admitted(
                 )
             };
             let at_prompt = browser();
+            let Some(choice) = capture_live(&*owner.schedule(), channel) else {
+                return;
+            };
+            // request_if grants access before invoking start. Reject a reused
+            // key before the grant as well as at the playback handoff.
+            let grant_choice = choice.clone();
+            let grant_owner = owner.clone();
             let still_current = move || {
                 ui.is_live()
                     && player.resume_pending()
                     && browser() == at_prompt
                     && tune_epoch.is_none_or(|epoch| epoch.is_current(ticket))
-            };
-            let Some(choice) = capture_live(&*owner.schedule(), channel) else {
-                return;
+                    && resolve_live(&*grant_owner.schedule(), &grant_choice).is_some()
             };
             parental.request_if(target, still_current, move || {
                 let schedule = owner.schedule();
