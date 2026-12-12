@@ -1160,6 +1160,10 @@ mod hidden_window {
             Duration::from_secs(20),
         ));
         press_window_pin(&mut app, "id:app-ui", "2468");
+        step(app.wait_for_gone(
+            "id:app-ui >> id:parental-layer >> text:Enter parental PIN",
+            Duration::from_secs(20),
+        ));
         step(app.wait_outside(
             "main window plays unlocked Local A",
             Duration::from_secs(10),
@@ -1220,6 +1224,10 @@ mod hidden_window {
             Duration::from_secs(20),
         ));
         press_window_pin(&mut app, "id:app-ui", "2468");
+        step(app.wait_for_gone(
+            "id:app-ui >> id:parental-layer >> text:Enter parental PIN",
+            Duration::from_secs(20),
+        ));
         step(app.wait_outside(
             "main window plays unlocked Local A",
             Duration::from_secs(10),
@@ -1249,8 +1257,8 @@ mod hidden_window {
             Duration::from_secs(5),
         ));
         assert!(app.window_state("player-window-1").unwrap().is_none());
-        step(app.hover("id:app-ui >> label:Video"));
-        step(app.play_bar_option("New window"));
+        // Reopen while the PIN reply is held, even if the main play bar has hidden.
+        step(app.press_key("mod+n"));
         step(app.wait_for("id:auxiliary-player-2 >> id:guide-ui"));
         writer.execute_batch("ROLLBACK").unwrap();
         // Picking Local B in the new window queues behind the retired verify_pin
