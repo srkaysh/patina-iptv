@@ -375,7 +375,7 @@ impl DeviceSyncPort for FixtureSyncPort {
     }
     fn set_scope(&self, _scope: SyncScope) {}
     fn show_code(&self, _role: SyncRole) {}
-    fn answer(&self, _approve: bool) {}
+    fn answer(&self, _id: u64, _approve: bool) {}
     fn find_devices(&self, _role: SyncRole) {}
     fn use_code(&self, _role: SyncRole, _code: &str) {}
     fn connect(&self, _id: &str, _number: Option<String>) {}

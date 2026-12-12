@@ -350,6 +350,8 @@ pub enum SyncFailure {
 /// A nearby device asking for this one's library.
 #[derive(Clone, PartialEq, Eq)]
 pub struct SyncRequest {
+    /// Identifies this attempt, even if the same device asks again.
+    pub id: u64,
     pub device_name: String,
     /// The six digits the asking device shows too.
     pub code: String,

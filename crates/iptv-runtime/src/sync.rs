@@ -51,6 +51,9 @@ struct Inner {
     listener: Option<Rc<dyn Fn(SyncStatus)>>,
     #[cfg(feature = "native")]
     cancel: Option<SyncCancel>,
+    /// Counts requests across sessions, independently of the pairing code.
+    #[cfg(feature = "native")]
+    request_id: u64,
     /// The answer a nearby device waits for.
     #[cfg(feature = "native")]
     answer: Option<tokio::sync::oneshot::Sender<bool>>,
@@ -168,7 +171,7 @@ impl Runtime {
 #[cfg(not(feature = "native"))]
 impl Runtime {
     pub fn share_library(self: &Rc<Self>, _device_name: String) {}
-    pub fn answer_sync_request(&self, _approve: bool) {}
+    pub fn answer_sync_request(&self, _id: u64, _approve: bool) {}
     pub fn find_sync_devices(self: &Rc<Self>, _purpose: TicketPurpose) {}
     pub fn import_with_code(self: &Rc<Self>, _code: &str, _device_name: String) {}
     pub fn receive_library(self: &Rc<Self>, _device_name: String) {}
@@ -343,10 +346,12 @@ impl Runtime {
                     inner.answer = None;
                     inner.status.phase = match event {
                         ShareEvent::Request(asked) => {
+                            inner.request_id = inner.request_id.wrapping_add(1);
                             inner.answer = Some(asked.answer);
                             with_request(
                                 &sharing,
                                 SyncRequest {
+                                    id: inner.request_id,
                                     device_name: asked.device_name,
                                     code: asked.code,
                                 },
@@ -372,14 +377,18 @@ impl Runtime {
     }
 
     /// Answers the nearby device in [`SyncPhase::Sharing`]'s request.
-    pub fn answer_sync_request(&self, approve: bool) {
+    pub fn answer_sync_request(&self, id: u64, approve: bool) {
         let approve = approve && (!self.parental_has_pin() || self.parental_settings_allowed());
         self.update_sync(|inner| {
+            let SyncPhase::Sharing { request, .. } = &mut inner.status.phase else {
+                return;
+            };
+            if request.as_ref().map(|asked| asked.id) != Some(id) {
+                return;
+            }
+            *request = None;
             if let Some(answer) = inner.answer.take() {
                 let _ = answer.send(approve);
-            }
-            if let SyncPhase::Sharing { request, .. } = &mut inner.status.phase {
-                *request = None;
             }
         });
     }

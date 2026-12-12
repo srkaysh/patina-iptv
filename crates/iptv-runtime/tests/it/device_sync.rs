@@ -405,17 +405,23 @@ fn a_nearby_device_is_found_approved_against_one_number_and_imported() {
         let request = request.unwrap();
         assert_eq!(request.device_name, "Office PC");
         assert_eq!(code, Some(request.code));
+        request.id
     };
 
-    ask();
-    sharer.answer_sync_request(false);
+    let first = ask();
+    sharer.answer_sync_request(first, false);
     tasks.run_until(WAIT, || {
         phase(&importer) == SyncPhase::Failed(SyncFailure::Declined)
     });
     assert!(playlists(office.path()).is_empty());
 
-    ask();
-    sharer.answer_sync_request(true);
+    let second = ask();
+    assert_ne!(first, second);
+    sharer.answer_sync_request(first, true);
+    assert!(
+        matches!(phase(&sharer), SyncPhase::Sharing { request: Some(request), .. } if request.id == second)
+    );
+    sharer.answer_sync_request(second, true);
     tasks.run_until(WAIT, || {
         matches!(phase(&sharer), SyncPhase::Shared { .. })
             && matches!(phase(&importer), SyncPhase::Imported { .. })

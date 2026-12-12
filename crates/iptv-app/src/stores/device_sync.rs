@@ -84,7 +84,7 @@ pub(crate) enum SyncStage {
     /// Share: the code is on screen.
     Code,
     /// Share: a nearby device waits for the user's answer.
-    Asked,
+    Asked(u64),
     /// Share: the camera looks for the other device's code.
     Scan,
     /// Share: the user types the number the chosen device shows.
@@ -155,8 +155,8 @@ pub(crate) enum SyncNotice {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum SyncFocus {
     Toggle(SyncCategory),
-    Decline,
-    Approve,
+    Decline(u64),
+    Approve(u64),
     /// Hand the code over as text.
     SendCode,
     /// Start this side again: a new code, or looking for a device.
@@ -179,7 +179,7 @@ pub(crate) trait DeviceSyncPort {
     fn set_scope(&self, scope: SyncScope);
     /// Shows this side's code: to get this library, or to bring one here.
     fn show_code(&self, role: SyncRole);
-    fn answer(&self, approve: bool);
+    fn answer(&self, id: u64, approve: bool);
     /// Looks for the devices `role` can deal with.
     fn find_devices(&self, role: SyncRole);
     /// Sends to the device showing `code` on Share, imports from it on Import.
@@ -227,8 +227,8 @@ impl DeviceSyncPort for LiveDeviceSyncPort {
         }
     }
 
-    fn answer(&self, approve: bool) {
-        self.runtime.answer_sync_request(approve);
+    fn answer(&self, id: u64, approve: bool) {
+        self.runtime.answer_sync_request(id, approve);
     }
 
     fn find_devices(&self, role: SyncRole) {
@@ -649,7 +649,7 @@ impl DeviceSyncStore {
             });
             self.phase.set(status.phase);
             let now = untracked(|| self.stage());
-            if now != before || rotated || now == SyncStage::Asked {
+            if now != before || rotated {
                 self.end_choice();
                 self.copied.set(false);
                 self.notice.set(None);
@@ -745,6 +745,11 @@ impl DeviceSyncStore {
         if !self.owner.is_live() || self.role.get_untracked().is_none() {
             return;
         }
+        if let SyncFocus::Approve(id) | SyncFocus::Decline(id) = target
+            && untracked(|| self.stage()) != SyncStage::Asked(*id)
+        {
+            return;
+        }
         self.end_choice();
         self.notice.set(None);
         let port = self.port();
@@ -755,11 +760,8 @@ impl DeviceSyncStore {
                 port.set_scope(scope);
                 port.show_code(SyncRole::Share);
             }
-            SyncFocus::Decline | SyncFocus::Approve => {
-                if untracked(|| self.stage()) == SyncStage::Asked {
-                    port.answer(*target == SyncFocus::Approve);
-                }
-            }
+            SyncFocus::Decline(id) => port.answer(*id, false),
+            SyncFocus::Approve(id) => port.answer(*id, true),
             SyncFocus::SendCode => self.send_code(),
             SyncFocus::Again => match self.role.get_untracked() {
                 Some(SyncRole::Share) => port.show_code(SyncRole::Share),
@@ -911,7 +913,7 @@ impl DeviceSyncStore {
                 }
                 order.push(SyncFocus::Cancel);
             }
-            SyncStage::Asked => return vec![SyncFocus::Decline, SyncFocus::Approve],
+            SyncStage::Asked(id) => return vec![SyncFocus::Decline(id), SyncFocus::Approve(id)],
             SyncStage::Importing => return vec![SyncFocus::Cancel],
             SyncStage::Finder => {
                 order.extend(devices);
@@ -940,7 +942,7 @@ impl DeviceSyncStore {
     /// trigger.
     fn resting_focus(self) -> SyncFocus {
         match untracked(|| self.stage()) {
-            SyncStage::Asked => SyncFocus::Decline,
+            SyncStage::Asked(id) => SyncFocus::Decline(id),
             SyncStage::Importing => SyncFocus::Cancel,
             SyncStage::Failed(SyncFailure::EmptyScope) => {
                 SyncFocus::Toggle(SyncCategory::Playlists)
@@ -1025,8 +1027,9 @@ fn stage(role: SyncRole, phase: &SyncPhase, loading: bool) -> SyncStage {
         SyncPhase::StartingReceive | SyncPhase::Receiving { .. } => SyncStage::Finder,
         SyncPhase::Sharing { request: None, .. } => SyncStage::Code,
         SyncPhase::Sharing {
-            request: Some(_), ..
-        } => SyncStage::Asked,
+            request: Some(request),
+            ..
+        } => SyncStage::Asked(request.id),
         SyncPhase::Sending { .. } => SyncStage::Sending,
         SyncPhase::Shared { .. } => SyncStage::Shared,
         SyncPhase::Importing { .. } => SyncStage::Importing,
@@ -1142,8 +1145,8 @@ mod tests {
                 SyncRole::Import => "receive",
             });
         }
-        fn answer(&self, approve: bool) {
-            self.note(format!("answer {approve}"));
+        fn answer(&self, id: u64, approve: bool) {
+            self.note(format!("answer {id} {approve}"));
         }
         fn find_devices(&self, _role: SyncRole) {
             self.note("find");
@@ -1223,11 +1226,12 @@ mod tests {
         });
     }
 
-    fn sharing(request: Option<&str>) -> SyncPhase {
+    fn sharing(request: Option<(u64, &str)>) -> SyncPhase {
         SyncPhase::Sharing {
             ticket: "PATINA-SYNC:2:ABC".to_owned(),
             device_name: Some("Study PC".to_owned()),
-            request: request.map(|name| SyncRequest {
+            request: request.map(|(id, name)| SyncRequest {
+                id,
                 device_name: name.to_owned(),
                 code: "482913".to_owned(),
             }),
@@ -1306,8 +1310,8 @@ mod tests {
             store.press(&SyncFocus::ScanCode);
             store.on_scanner(ScannerEvent::Code("tv".to_owned()));
             assert_eq!(port.calls(), ["send to code tv"]);
-            report(store, sharing(Some("Kitchen")));
-            assert_eq!(store.stage(), SyncStage::Asked, "a request comes first");
+            report(store, sharing(Some((2, "Kitchen"))));
+            assert_eq!(store.stage(), SyncStage::Asked(2), "a request comes first");
         });
     }
 
@@ -1506,19 +1510,19 @@ mod tests {
         with_store(CameraKind::None, |store, port| {
             store.open_share();
             report(store, sharing(None));
-            report(store, sharing(Some("Living Room")));
-            assert_eq!(store.stage(), SyncStage::Asked);
+            report(store, sharing(Some((1, "Living Room"))));
+            assert_eq!(store.stage(), SyncStage::Asked(1));
             let peer = store.peer();
             assert_eq!(peer.number.as_deref(), Some("482 913"));
             assert_eq!(peer.name, "Living Room");
-            assert_eq!(store.focus(), SyncFocus::Decline);
+            assert_eq!(store.focus(), SyncFocus::Decline(1));
             port.calls();
             store.key(Action::MoveRight);
             store.key(Action::Select);
-            assert_eq!(port.calls(), ["answer true"]);
+            assert_eq!(port.calls(), ["answer 1 true"]);
             report(store, sharing(None));
-            report(store, sharing(Some("Kitchen")));
-            assert_eq!(store.focus(), SyncFocus::Decline, "asked anew");
+            report(store, sharing(Some((2, "Kitchen"))));
+            assert_eq!(store.focus(), SyncFocus::Decline(2), "asked anew");
         });
     }
 
@@ -1655,17 +1659,27 @@ mod tests {
     fn replacing_the_request_resets_approval_focus() {
         with_store(CameraKind::None, |store, port| {
             store.open_share();
-            report(store, sharing(Some("Office")));
+            report(store, sharing(Some((1, "Office"))));
             store.key(Action::MoveRight);
-            assert_eq!(store.focus(), SyncFocus::Approve);
-            report(store, sharing(Some("Kitchen")));
-            assert_eq!(store.focus(), SyncFocus::Decline);
+            let old_approve = store.focus();
+            assert_eq!(old_approve, SyncFocus::Approve(1));
+            report(store, sharing(Some((2, "Kitchen"))));
+            assert_eq!(store.focus(), SyncFocus::Decline(2));
             port.calls();
-            store.key(Action::Select);
-            assert_eq!(port.calls(), ["answer false"]);
-            report(store, sharing(None));
-            store.press(&SyncFocus::Approve);
+            store.press(&old_approve);
+            store.press(&SyncFocus::Decline(1));
             assert!(port.calls().is_empty());
+            store.key(Action::Select);
+            assert_eq!(port.calls(), ["answer 2 false"]);
+            report(store, sharing(None));
+            store.press(&old_approve);
+            assert!(port.calls().is_empty());
+            // After Waiting, even the same device and number are a new attempt.
+            report(store, sharing(Some((3, "Office"))));
+            store.press(&old_approve);
+            assert!(port.calls().is_empty());
+            store.press(&SyncFocus::Approve(3));
+            assert_eq!(port.calls(), ["answer 3 true"]);
         });
     }
 
