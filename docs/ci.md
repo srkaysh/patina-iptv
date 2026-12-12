@@ -604,6 +604,14 @@ not steady-state measurements.
 
 ## Measuring CI changes
 
+Run `python3 tools/ci/stability-report.py --days 2 --runner-timing` to see
+median and P90 waits by platform and the runner minutes spent on cancelled
+Validation runs. This option fetches jobs even for successful and cancelled
+runs. Timing covers single-attempt runs only. It excludes unassigned jobs
+and measures wait from job creation to start, so it includes scheduling
+delay and misses any wait before GitHub creates the job. Cancelled minutes
+include work completed before cancellation and can overlap across runners.
+
 `tools/ci/validation-timeline.py report` analyzes downloaded run, job and log
 snapshots of successful PR runs offline, and `compare` compares two reports (see
 `--help`). A speedup claim needs actual before and after cohorts of at least 20
