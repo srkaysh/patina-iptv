@@ -136,14 +136,16 @@ pub(crate) fn guide_snapshot(guide: &StoredGuide) -> iptv_library::GuideSnapshot
 }
 
 fn snapshot_in(store: &Store) -> Result<LibrarySnapshot, StoreError> {
-    let playlists = playlists_in(store)?;
+    // Rows and connection details must describe the same source incarnation.
+    store.read_snapshot(snapshot_rows)
+}
+
+fn snapshot_rows(store: &Store) -> Result<LibrarySnapshot, StoreError> {
     let mut details = BTreeMap::new();
+    let playlists = playlists_in(store, &mut details)?;
     let mut imports = BTreeMap::new();
     for playlist in &playlists {
         imports.insert(playlist.id, store.import_status(playlist.id)?);
-        if let Some(source) = store.source(playlist.id)? {
-            details.insert(playlist.id, source);
-        }
     }
     Ok(LibrarySnapshot {
         playlists,
@@ -167,7 +169,10 @@ fn startup_source_in(store: &Store) -> Result<Option<StoredSource>, StoreError> 
     Ok(None)
 }
 
-fn playlists_in(store: &Store) -> Result<Vec<Playlist>, StoreError> {
+fn playlists_in(
+    store: &Store,
+    details: &mut BTreeMap<SourceId, StoredSource>,
+) -> Result<Vec<Playlist>, StoreError> {
     store
         .sources()?
         .into_iter()
@@ -180,17 +185,22 @@ fn playlists_in(store: &Store) -> Result<Vec<Playlist>, StoreError> {
                 (false, false)
             };
             let guides = store.guide_sources(summary.id)?;
-            let config = store.source(summary.id)?.map(|stored| stored.source.config);
-            let (user_agent, from_file, linked) = match &config {
-                Some(SourceConfig::M3u(config)) => (
+            let stored = store
+                .source(summary.id)?
+                .ok_or(StoreError::SourceNotFound(summary.id))?;
+            let (user_agent, from_file, linked) = match &stored.source.config {
+                SourceConfig::M3u(config) => (
                     config.user_agent.clone(),
                     !config.location.expose().contains("://"),
                     config.origin.is_some(),
                 ),
-                Some(SourceConfig::Xtream(config)) => (config.user_agent.clone(), false, false),
+                SourceConfig::Xtream(config) => (config.user_agent.clone(), false, false),
                 _ => (None, false, false),
             };
+            let incarnation = stored.incarnation.clone();
+            details.insert(summary.id, stored);
             Ok(Playlist {
+                incarnation,
                 policy,
                 id: summary.id,
                 name: summary.name,
@@ -385,7 +395,7 @@ impl CatalogRepo {
         let services = self.services.clone();
         self.services.call(move |store| {
             ParentalRepo::require_settings_write(store, &access, &services.settings())?;
-            if let Some(expected) = incarnation
+            if let Some(expected) = incarnation.as_deref()
                 && store.source_incarnation(id)? != expected
             {
                 return Err(StoreError::SourceNotFound(id));
@@ -393,7 +403,7 @@ impl CatalogRepo {
             let mut policy = store.source_policy(id)?;
             let was_enabled = policy.enabled;
             edit(&mut policy);
-            store.set_source_policy(id, policy)?;
+            store.set_source_policy_if_current(id, incarnation.as_deref(), policy)?;
             Ok((policy, was_enabled != policy.enabled))
         })
     }
@@ -519,20 +529,22 @@ impl CatalogRepo {
     pub(crate) fn rename_source(
         self,
         id: SourceId,
+        expected: String,
         name: String,
     ) -> impl Future<Output = Result<(), StoreError>> + use<> {
         self.services
-            .call(move |store| store.rename_source(id, &name))
+            .call(move |store| store.rename_source_if_current(id, &expected, &name))
     }
 
     pub(crate) fn delete_source(
         self,
         id: SourceId,
+        expected: String,
         access: Snapshot,
     ) -> impl Future<Output = Result<bool, StoreError>> + use<> {
         self.services.call(move |store| {
             ParentalRepo::require_admin(store, &access)?;
-            store.delete_source(id)
+            store.delete_source_if_current(id, &expected)
         })
     }
 

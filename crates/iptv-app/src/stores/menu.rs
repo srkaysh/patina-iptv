@@ -23,7 +23,7 @@ use nsh_core::prelude::*;
 use crate::kit::i18n::{group_label, tr, trf};
 use crate::kit::organization_words::sort_label;
 use crate::kit::ui_kit::FocusScroll;
-use crate::stores::ports::{BoxFuture, NoticePort, StoreNotice, TaskPort};
+use crate::stores::ports::{BoxFuture, NoticePort, StoreNotice, TaskPort, guard_playlist_action};
 
 /// Key identifying a row in the menu's virtual list for stable recycling.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -875,12 +875,13 @@ impl MenuStore {
         let port = self.port();
         let hooks = self.hooks();
         if let Some(id) = heading_playlist(&list) {
-            if !port.playlists().iter().any(|p| p.id == id) {
-                return false;
-            }
             let open_actions = Rc::clone(&hooks.open_playlist_guide_actions);
-            (hooks.settings_guarded)(Box::new(move || open_actions(id)));
-            return true;
+            return guard_playlist_action(
+                id,
+                move || port.playlists(),
+                &*hooks.settings_guarded,
+                move || open_actions(id),
+            );
         }
         let Some(rows) = self.group_option_rows(&list, entry) else {
             return false;
@@ -1778,11 +1779,14 @@ impl MenuStore {
                     menu.focus_on(item);
                 }
             });
-            if port.playlists().iter().any(|p| p.id == id) {
-                let port_save = Rc::clone(&port);
-                let tasks = self.tasks();
-                let notices = self.notices();
-                (hooks.settings_guarded)(Box::new(move || {
+            let port_save = Rc::clone(&port);
+            let tasks = self.tasks();
+            let notices = self.notices();
+            guard_playlist_action(
+                id,
+                move || port.playlists(),
+                &*hooks.settings_guarded,
+                move || {
                     let fut = port_save.toggle_playlist_enabled(id);
                     tasks.spawn(Box::pin(async move {
                         if let Err(locked) = fut.await {
@@ -1796,8 +1800,8 @@ impl MenuStore {
                             }
                         }
                     }));
-                }));
-            }
+                },
+            );
             return;
         }
         if offset.is_some() && item != MenuItem::SaveEpgOffset {

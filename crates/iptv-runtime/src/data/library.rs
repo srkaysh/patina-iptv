@@ -255,6 +255,36 @@ pub(super) fn prepare_import(
 /// details form only, never shown or logged).
 pub use crate::library::source_details;
 
+/// Capture at dispatch, before the import task or writer can be delayed. Only
+/// a headless caller without a snapshot may resolve the identity from disk.
+/// An absent row in an installed snapshot must stay absent for this request.
+pub(super) fn mutation_incarnation(
+    owner: &crate::Runtime,
+    id: SourceId,
+) -> impl Future<Output = Result<String, crate::error::AdapterError>> + use<> {
+    let displayed = owner.catalog.library_snapshot().with(|snapshot| {
+        snapshot.borrow().as_ref().map(|library| {
+            library
+                .details
+                .get(&id)
+                .map(|source| source.incarnation.clone())
+        })
+    });
+    let lookup = displayed.is_none().then(|| {
+        owner
+            .services()
+            .read(move |store| store.source_incarnation(id))
+    });
+    async move {
+        match lookup {
+            Some(read) => read.await,
+            None => displayed
+                .flatten()
+                .ok_or(crate::error::AdapterError::SourceNotFound(id)),
+        }
+    }
+}
+
 pub(super) async fn rename(
     owner: &Rc<crate::Runtime>,
     id: SourceId,
@@ -262,8 +292,16 @@ pub(super) async fn rename(
 ) -> Result<(), StoreError> {
     let name = name.to_owned();
     let saved_name = name.clone();
-    crate::library::rename_source(owner, id, name).await?;
+    let expected = mutation_incarnation(owner, id).await?;
+    crate::library::rename_source(owner, id, expected.clone(), name).await?;
     refresh_after_commit(owner, |snapshot| {
+        if snapshot
+            .details
+            .get(&id)
+            .is_none_or(|s| s.incarnation != expected)
+        {
+            return;
+        }
         if let Some(playlist) = snapshot.playlists.iter_mut().find(|p| p.id == id) {
             playlist.name = saved_name.clone();
         }
@@ -346,7 +384,8 @@ impl Drop for GuideSourceWrite<'_> {
     }
 }
 
-pub(super) async fn delete(owner: &Rc<crate::Runtime>, id: SourceId) -> Result<(), StoreError> {
+pub(super) async fn delete(owner: &Rc<crate::Runtime>, id: SourceId) -> Result<String, StoreError> {
+    let expected = mutation_incarnation(owner, id).await?;
     cancel_running(owner, id);
     // Every favorite edit made before the delete reaches the store before
     // the playlist's favorites go with it; meanwhile they show nowhere.
@@ -356,10 +395,26 @@ pub(super) async fn delete(owner: &Rc<crate::Runtime>, id: SourceId) -> Result<(
             crate::error::AdapterError::Unavailable(crate::favorites::DELETE_NOT_DONE).into(),
         );
     }
-    let deleted = crate::library::delete_source(owner, id).await;
+    let deleted = crate::library::delete_source(owner, id, expected.clone()).await;
     crate::favorites::end_leaving(owner, id, deleted.is_ok());
     deleted?;
+    // Clear the old overrides before LibraryChanged can install a new
+    // playlist under this ID. Its own later edits must survive the reload.
+    if owner
+        .playlist_incarnation(id)
+        .is_none_or(|current| current == expected)
+        && let Err(error) = crate::settings::forget_playlist(owner, id)
+    {
+        log::warn!("iptv data: the deleted playlist's settings stay: {error}");
+    }
     refresh_after_commit(owner, |snapshot| {
+        if snapshot
+            .details
+            .get(&id)
+            .is_some_and(|s| s.incarnation != expected)
+        {
+            return;
+        }
         snapshot.playlists.retain(|p| p.id != id);
         snapshot.details.remove(&id);
         snapshot.imports.remove(&id);
@@ -368,15 +423,14 @@ pub(super) async fn delete(owner: &Rc<crate::Runtime>, id: SourceId) -> Result<(
         }
     })
     .await;
-    // Source ids can be given again: a later playlist must not inherit
-    // this one's own settings (its movie and series import, for one).
-    if let Err(error) = crate::settings::forget_playlist(owner, id) {
-        log::warn!("iptv data: the deleted playlist's settings stay: {error}");
-    }
     crate::favorites::refresh_vod_availability(owner).await;
     log::info!("iptv data: deleted source {}", id.0);
-    owner.emit(crate::RuntimeEvent::ForgetSource(id));
-    crate::library::set_activity(owner, id, None);
+    if owner.playlist_incarnation(id).is_none() {
+        owner.emit(crate::RuntimeEvent::ForgetSource(id));
+    }
+    if owner.playlist_incarnation(id).is_none() {
+        crate::library::set_activity(owner, id, None);
+    }
     changed(owner);
-    Ok(())
+    Ok(expected)
 }

@@ -24,7 +24,7 @@ use crate::{
     root,
     stores::{
         chooser::ChooserStore,
-        menu::{MenuPort, MenuStore},
+        menu::{MenuActivation, MenuPort, MenuStore},
         ports::{BoxFuture, KeyboardPort, NoticePort, StoreNotice, TaskPort},
         search::{SearchRegistry, SearchStore},
         window::{FixtureStores, SecondaryStores, WindowSet},
@@ -160,6 +160,7 @@ fn secondary_fixture(
 
 fn playlist(id: i64, name: &str) -> Playlist {
     Playlist {
+        incarnation: "generated".into(),
         policy: Default::default(),
         id: SourceId(id),
         name: name.to_owned(),
@@ -187,6 +188,7 @@ struct WindowStoreFixtureProps {
 #[component]
 fn WindowStoreFixture(props: WindowStoreFixtureProps) -> impl IntoElement {
     match props.case.as_str() {
+        "playlist-pin" => playlist_pin_follows_reordering_and_rejects_id_reuse(),
         "menu" => secondary_menu_shares_playlist_visibility_without_sharing_its_overlay(),
         "search" => search_history_is_shared_but_open_screens_are_window_local(),
         "disposed" => window_entry_points_discard_calls_after_the_owner_is_disposed(),
@@ -320,10 +322,50 @@ fn run_window_store_fixture(case: &'static str) {
     let root = Root::new::<WindowStoreFixture>(move || WindowStoreFixtureProps {
         case: case.to_owned(),
     });
-    let mut app =
-        crate::test_support::headless::Headless::start(nsh_engine::EngineConfig::new(root))
-            .unwrap();
+    let mut app = crate::test_support::headless::Headless::start_controlled(
+        nsh_engine::EngineConfig::new(root),
+    )
+    .unwrap();
     app.wait_for("text:Window store checks finished").unwrap();
+}
+
+#[test]
+fn w_playlist_pin_follows_reordering_and_rejects_id_reuse() {
+    run_window_store_fixture("playlist-pin");
+}
+
+fn playlist_pin_follows_reordering_and_rejects_id_reuse() {
+    let (owner, ()) = create_root(|| {
+        let first = playlist(1, "First");
+        let second = playlist(2, "Second");
+        let port = menu::FakeMenuPort::new(vec![first.clone(), second.clone()]);
+        let mut hooks = menu::hooks();
+        let pending = Rc::new(Cell::new(None));
+        let waiting = pending.clone();
+        hooks.settings_guarded = Rc::new(move |run| waiting.set(Some(run)));
+        let store = MenuStore::new(0, port.clone(), ReadyTasks, NoUi, hooks);
+        assert!(store.open_group_options(ALL));
+        let request = || {
+            store.perform(
+                MenuItem::TogglePlaylist(SourceId(1)),
+                MenuActivation::SELECT,
+            );
+            pending.take().expect("pending settings approval")
+        };
+        let resume = request();
+        let mut replacement = first;
+        replacement.incarnation = "replacement".into();
+        port.replace_playlists(vec![replacement.clone(), second.clone()]);
+        resume();
+        assert!(port.playlists()[0].policy.enabled);
+
+        let resume = request();
+        port.replace_playlists(vec![second, replacement]);
+        resume();
+        assert!(!port.playlists()[1].policy.enabled);
+        assert!(port.playlists()[0].policy.enabled);
+    });
+    owner.dispose();
 }
 
 #[test]

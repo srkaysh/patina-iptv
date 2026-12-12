@@ -22,6 +22,11 @@ pub(crate) struct FakeMenuPort {
 
 impl FakeMenuPort {
     #[cfg(test)]
+    pub(super) fn replace_playlists(&self, rows: Vec<Playlist>) {
+        self.playlists.replace(rows);
+    }
+
+    #[cfg(test)]
     pub(crate) fn new(playlists: Vec<Playlist>) -> Self {
         Self {
             playlists: Rc::new(RefCell::new(playlists)),

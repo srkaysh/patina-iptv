@@ -41,6 +41,10 @@ impl PlaylistsPort for LivePlaylistsPort {
         })
     }
 
+    fn is_current(&self, id: SourceId, incarnation: &str) -> bool {
+        self.runtime.playlist_incarnation(id).as_deref() == Some(incarnation)
+    }
+
     fn now_unix(&self) -> i64 {
         crate::time::wall_unix()
     }
@@ -107,6 +111,9 @@ impl PlaylistsPort for LivePlaylistsPort {
     fn choose_file(&self, id: SourceId) -> BoxFuture<()> {
         let runtime = Rc::clone(&self.runtime);
         Box::pin(async move {
+            let Some(incarnation) = runtime.playlist_incarnation(id) else {
+                return;
+            };
             let Some(mut source) = runtime.source_details(id) else {
                 return;
             };
@@ -118,7 +125,7 @@ impl PlaylistsPort for LivePlaylistsPort {
             };
             config.location = iptv_providers::SecretUrl::new(chosen.path);
             config.origin = chosen.origin.map(iptv_providers::SecretUrl::new);
-            data::try_details(&runtime, id, source);
+            data::try_details_if_current(&runtime, id, &incarnation, source);
         })
     }
 

@@ -694,6 +694,18 @@ impl Runtime {
         crate::library::source_details(self, id)
     }
 
+    /// Identity of the current stored source for a delayed playlist edit.
+    pub fn playlist_incarnation(&self, id: SourceId) -> Option<String> {
+        self.catalog.library_snapshot().with(|snapshot| {
+            snapshot
+                .borrow()
+                .as_ref()?
+                .details
+                .get(&id)
+                .map(|s| s.incarnation.clone())
+        })
+    }
+
     pub fn is_browsing_all(&self) -> bool {
         self.catalog.combined()
     }

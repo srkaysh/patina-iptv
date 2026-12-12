@@ -548,10 +548,17 @@ pub(super) async fn show_combined(
 }
 
 /// Prune a committed deletion even if the next rebuild cannot read favorites.
-pub(super) fn remove_combined_source(owner: &Rc<Runtime>, source: SourceId) {
+pub(super) fn remove_combined_source(owner: &Rc<Runtime>, source: SourceId, deleted: &str) {
+    let belongs_to_deleted = |schedule: &EpgSchedule| {
+        schedule
+            .source_authority()
+            .is_none_or(|authority| authority.incarnation() == deleted)
+    };
     let revision = combined::invalidate_rebuild(owner);
-    owner.catalog.schedule_parts().borrow_mut().remove(&source);
-    owner.catalog.provider_limits().borrow_mut().remove(&source);
+    if combined::part(owner, source).is_none_or(|part| belongs_to_deleted(&part)) {
+        owner.catalog.schedule_parts().borrow_mut().remove(&source);
+        owner.catalog.provider_limits().borrow_mut().remove(&source);
+    }
     let current = owner.schedule();
     let Some(current) = current
         .as_any()
@@ -559,7 +566,11 @@ pub(super) fn remove_combined_source(owner: &Rc<Runtime>, source: SourceId) {
     else {
         return;
     };
-    if !current.sources().iter().any(|part| part.id == source.0) {
+    if !current
+        .sources()
+        .iter()
+        .any(|part| part.id == source.0 && belongs_to_deleted(&part.schedule))
+    {
         return;
     }
     commit_schedule(

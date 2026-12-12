@@ -20,11 +20,15 @@ pub async fn update_policy(
     id: SourceId,
     edit: impl FnOnce(&mut crate::model::SourcePolicy) + Send + 'static,
 ) -> Result<(), StoreError> {
+    let access = owner.parental_snapshot();
+    let expected = library::mutation_incarnation(owner, id).await?;
     let (policy, visibility_changed) =
-        library::update_policy(owner, id, None, owner.parental_snapshot(), edit).await?;
+        library::update_policy(owner, id, Some(&expected), access, edit).await?;
     if visibility_changed {
         crate::favorites::refresh_vod_availability(owner).await;
-        apply_visibility(owner, id, policy.enabled)?;
+        if same_incarnation(owner, id, &expected) {
+            apply_visibility(owner, id, policy.enabled)?;
+        }
     }
     Ok(())
 }
@@ -150,7 +154,7 @@ pub fn playlist_visibility_rows(owner: &Rc<Runtime>) -> Vec<Playlist> {
 }
 
 fn same_incarnation(owner: &Runtime, id: SourceId, expected: &str) -> bool {
-    crate::library::load(owner, id).is_some_and(|source| source.incarnation == expected)
+    owner.playlist_incarnation(id).as_deref() == Some(expected)
 }
 
 /// Flip the latest requested visibility, even during a pending save.
@@ -414,6 +418,23 @@ pub(crate) fn activate_after_sync(
     }
 }
 
+/// A document picker can return after the original source was replaced.
+pub fn try_details_if_current(
+    owner: &Rc<Runtime>,
+    id: SourceId,
+    incarnation: &str,
+    source: Source,
+) {
+    if !same_incarnation(owner, id, incarnation) {
+        crate::picked_files::release_unused(
+            owner,
+            [crate::picked_files::origin_of(&source.config)],
+        );
+        return;
+    }
+    try_details(owner, id, source);
+}
+
 pub fn try_details(owner: &Rc<crate::Runtime>, id: SourceId, source: Source) {
     let Some(mut stored) = crate::library::load(owner, id) else {
         return;
@@ -493,13 +514,16 @@ pub async fn delete(owner: &Rc<crate::Runtime>, id: SourceId) -> Result<(), Stor
     let generation = generation(owner);
     let origin = crate::library::load(owner, id)
         .and_then(|stored| crate::picked_files::origin_of(&stored.source.config));
-    if let Err(error) = library::delete(owner, id).await {
-        keep_guide_check(owner, id, generation, None);
-        return Err(error);
-    }
+    let deleted = match library::delete(owner, id).await {
+        Ok(incarnation) => incarnation,
+        Err(error) => {
+            keep_guide_check(owner, id, generation, None);
+            return Err(error);
+        }
+    };
     crate::picked_files::release_unused(owner, [origin]);
     if combined::active(owner) {
-        remove_combined_source(owner, id);
+        remove_combined_source(owner, id, &deleted);
         let remaining = playlists(owner)?;
         if let [only] = remaining.as_slice()
             && only.policy.enabled
@@ -520,6 +544,16 @@ pub async fn delete(owner: &Rc<crate::Runtime>, id: SourceId) -> Result<(), Stor
         return Ok(());
     }
     if owner.catalog.shown_source() != Some(id) {
+        return Ok(());
+    }
+    if combined::single(owner).is_some_and(|shown| {
+        shown.source == id
+            && shown
+                .schedule
+                .source_authority()
+                .is_some_and(|authority| authority.incarnation() != deleted)
+    }) {
+        // A replacement is already on screen.
         return Ok(());
     }
     // The deleted catalog cannot remain the fallback while a switch loads,

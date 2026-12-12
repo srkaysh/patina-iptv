@@ -297,19 +297,21 @@ pub fn remember_shown(
 pub fn rename_source(
     owner: &super::Runtime,
     id: SourceId,
+    expected: String,
     name: String,
 ) -> impl std::future::Future<Output = Result<(), StoreError>> + use<> {
-    owner.services().catalog().rename_source(id, name)
+    owner.services().catalog().rename_source(id, expected, name)
 }
 
 pub fn delete_source(
     owner: &super::Runtime,
     id: SourceId,
+    expected: String,
 ) -> impl std::future::Future<Output = Result<bool, StoreError>> + use<> {
     owner
         .services()
         .catalog()
-        .delete_source(id, owner.parental_snapshot())
+        .delete_source(id, expected, owner.parental_snapshot())
 }
 
 pub fn edit_guides(
@@ -416,6 +418,7 @@ mod order_tests {
 
     fn named(id: i64, name: &str) -> Playlist {
         Playlist {
+            incarnation: "generated".into(),
             id: SourceId(id),
             name: name.into(),
             kind: iptv_providers::model::SourceKind::M3u,

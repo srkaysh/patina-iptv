@@ -403,6 +403,66 @@ fn stage_of(store: &Store, catalog: &Catalog) -> CatalogStage {
 }
 
 #[test]
+fn a_staged_edit_checks_its_source_under_the_write_reservation() {
+    #[cfg(not(target_family = "wasm"))]
+    let (_directory, path, mut store) = {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("generated.sqlite");
+        let store = Store::open(&path).unwrap();
+        (directory, path, store)
+    };
+    #[cfg(target_family = "wasm")]
+    let mut store = Store::open_in_memory().unwrap();
+    let original = Source {
+        name: "Original".into(),
+        config: SourceConfig::M3u(M3uSourceConfig {
+            location: SecretUrl::new("https://playlist.example.test/original.m3u"),
+            user_agent: None,
+            referrer: None,
+            origin: None,
+        }),
+    };
+    let id = store.add_source(&original).unwrap();
+    let incarnation = store.source_incarnation(id).unwrap();
+    let mut edited = original.clone();
+    let SourceConfig::M3u(config) = &mut edited.config else {
+        unreachable!()
+    };
+    config.user_agent = Some("Generated/2".into());
+    let publication = StagePublication::new()
+        .expect_source(&incarnation, &original.name)
+        .details(edited)
+        .guides(guide_sources());
+    let stage = stage_of(&store, &full_catalog(10, "Incoming"));
+    let reuse_id = |other: &mut Store| {
+        assert!(other.delete_source(id).unwrap());
+        assert_eq!(other.add_source(&original).unwrap(), id);
+        assert_ne!(other.source_incarnation(id).unwrap(), incarnation);
+        let (groups, channels) = catalog(3, "Retained");
+        other
+            .replace_catalog(id, &groups, &channels, &[], &[])
+            .unwrap();
+        dump(other)
+    };
+
+    // The browser has a single connection. Replace after staging but
+    // before lending that connection to the publication.
+    #[cfg(target_family = "wasm")]
+    let retained = reuse_id(&mut store);
+    let job = CatalogReplacement::from_stage(&mut store, id, stage, publication).unwrap();
+    // On disk another writer can commit even after job construction.
+    #[cfg(not(target_family = "wasm"))]
+    let retained = reuse_id(&mut Store::open(&path).unwrap());
+
+    assert!(matches!(
+        job.finish(),
+        Err(crate::StoreError::SourceNotFound(stale)) if stale == id
+    ));
+    assert!(store.conn.is_autocommit());
+    assert_same(&dump(&store), &retained, "replacement left intact");
+}
+
+#[test]
 fn a_stage_publication_writes_what_master_wrote() {
     let new = full_catalog(700, "New");
     let urls = vec![SecretUrl::new("https://guide.example.test/provider.xml")];

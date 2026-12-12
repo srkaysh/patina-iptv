@@ -1544,6 +1544,7 @@ mod tests {
 
     fn sample_playlist(id: i64, name: &str) -> Playlist {
         Playlist {
+            incarnation: "generated".into(),
             id: SourceId(id),
             name: name.into(),
             kind: SourceKind::M3u,

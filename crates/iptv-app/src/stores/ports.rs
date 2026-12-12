@@ -6,6 +6,8 @@
 use std::future::Future;
 use std::pin::Pin;
 
+use iptv_library::{Playlist, SourceId};
+
 pub(crate) type BoxFuture<T> = Pin<Box<dyn Future<Output = T>>>;
 
 /// Typed user-facing notice emitted by feature stores; the live shell port
@@ -76,4 +78,27 @@ pub(crate) trait KeyboardPort {
 /// Reads plain text from the platform clipboard.
 pub(crate) trait ClipboardPort {
     fn read_text(&self) -> BoxFuture<String>;
+}
+
+/// Bind a settings prompt to the playlist that was selected. A later
+/// approval can follow a reordered row, but never an ID reused by a new source.
+pub(crate) fn guard_playlist_action(
+    id: SourceId,
+    rows: impl Fn() -> Vec<Playlist> + 'static,
+    guard: &dyn Fn(Box<dyn FnOnce()>),
+    action: impl FnOnce() + 'static,
+) -> bool {
+    let Some(selected) = rows().into_iter().find(|row| row.id == id) else {
+        return false;
+    };
+    let incarnation = selected.incarnation;
+    guard(Box::new(move || {
+        if rows()
+            .iter()
+            .any(|row| row.id == id && row.incarnation == incarnation)
+        {
+            action();
+        }
+    }));
+    true
 }

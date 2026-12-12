@@ -439,6 +439,12 @@ impl Screen {
     /// it, else "Add playlist").
     pub fn set_rows(&mut self, rows: Vec<Playlist>) {
         let at = self.items().iter().position(|i| *i == self.focus);
+        let previous = match self.layer {
+            Layer::Actions { id, .. } | Layer::Confirm { id, .. } | Layer::Details { id } => {
+                self.row(id).map(|row| row.incarnation.clone())
+            }
+            Layer::List => None,
+        };
         self.rows = rows;
         if !self.items().contains(&self.focus) {
             self.focus = match (self.focus, self.rows.len()) {
@@ -448,7 +454,10 @@ impl Screen {
                 _ => Item::Add,
             };
         }
-        let gone = |id| !self.rows.iter().any(|r| r.id == id);
+        let gone = |id| {
+            self.row(id)
+                .is_none_or(|row| Some(&row.incarnation) != previous.as_ref())
+        };
         match self.layer {
             Layer::Actions { id, .. } | Layer::Confirm { id, .. } | Layer::Details { id }
                 if gone(id) =>
@@ -456,6 +465,7 @@ impl Screen {
                 self.layer = Layer::List;
                 self.editing = None;
                 self.details = None;
+                self.notice = None;
             }
             _ => self.keep_act_focus(),
         }
@@ -790,6 +800,7 @@ mod tests {
 
     fn row(id: SourceId, name: &str) -> Playlist {
         Playlist {
+            incarnation: "generated".into(),
             id,
             name: name.to_owned(),
             kind: SourceKind::M3u,
@@ -811,6 +822,31 @@ mod tests {
 
     fn rows() -> Vec<Playlist> {
         vec![row(A, "First"), row(B, "Second"), row(C, "Third")]
+    }
+
+    #[test]
+    fn a_reused_playlist_id_cannot_inherit_rename_or_delete() {
+        for action in [Act::Rename, Act::Delete] {
+            let mut screen = Screen::new(rows(), Some(B));
+            screen.act(B, action);
+            let layer = screen.layer();
+            let mut changed = rows();
+            changed.rotate_left(1);
+            screen.set_rows(changed.clone());
+            assert_eq!(screen.layer(), layer);
+            assert_ne!(layer, Layer::List);
+            assert_eq!(screen.editing().is_some(), action == Act::Rename);
+            changed
+                .iter_mut()
+                .find(|row| row.id == B)
+                .unwrap()
+                .incarnation = "replacement".into();
+            screen.set_rows(changed);
+            assert_eq!(screen.layer(), Layer::List);
+            assert!(screen.editing().is_none());
+            assert_eq!(screen.confirm(B, true), None);
+            assert_eq!(screen.commit(), None);
+        }
     }
 
     #[test]

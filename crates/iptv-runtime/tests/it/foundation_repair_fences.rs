@@ -815,6 +815,195 @@ fn a_failed_visibility_save_keeps_the_last_saved_choice_in_the_guide() {
 }
 
 #[test]
+fn a_reused_playlist_id_cannot_receive_queued_rename_or_delete() {
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_secs() as i64;
+    let server = Server::new(now);
+    let host = Host::new();
+    let owner = &host.owner;
+    let (_, channel) = import_fixture(&host, &server, now);
+    let id = channel.source;
+    let expected = owner.playlist_incarnation(id).unwrap();
+    let writer = owner.host_handle().hold_writer().unwrap();
+    assert!(writer.wait_entered(Duration::from_secs(5)));
+    let mut rename = std::pin::pin!(data::rename(owner, id, "Generated stale name"));
+    host.drive(poll_fn(|cx| {
+        assert!(rename.as_mut().poll(cx).is_pending());
+        Poll::Ready(())
+    }));
+    let mut store = iptv_store_sqlite::Store::open_encrypted(
+        host._directory.path().join("iptv.sqlite"),
+        &DatabaseKey::from_bytes(KEY),
+    )
+    .unwrap();
+    assert!(store.delete_source(id).unwrap());
+    let replacement = crate::common::m3u_source("Generated replacement");
+    assert_eq!(store.add_source(&replacement).unwrap(), id);
+    assert_ne!(store.source_incarnation(id).unwrap(), expected);
+    writer.release();
+    assert!(host.drive(rename).is_err());
+    // The displayed snapshot still refers to the deleted source.
+    assert_eq!(owner.playlist_incarnation(id), Some(expected.clone()));
+    assert!(host.drive(data::delete(owner, id)).is_err());
+    assert!(
+        host.drive(data::update_policy(owner, id, |policy| policy.enabled = false))
+            .is_err()
+    );
+    assert!(store.source_policy(id).unwrap().enabled);
+    let original = owner.source_details(id).unwrap();
+    assert_stale_edit_canceled(&host, id, original.clone());
+    assert_eq!(store.source(id).unwrap().unwrap().source, replacement);
+    data::refresh_guide_status(owner);
+    host.until(|| {
+        owner
+            .playlist_incarnation(id)
+            .is_some_and(|current| current != expected)
+    });
+    assert_eq!(owner.source_details(id).unwrap(), replacement);
+    data::try_details_if_current(owner, id, &expected, original);
+    assert!(owner.pending_import_completion(id).is_none());
+    host.drive(data::rename(owner, id, "Generated fresh name"))
+        .unwrap();
+    assert_eq!(
+        store.source(id).unwrap().unwrap().source.name,
+        "Generated fresh name"
+    );
+}
+
+fn assert_stale_edit_canceled(host: &Host, id: iptv_library::SourceId, original: Source) {
+    let owner = &host.owner;
+    let result = Rc::new(Cell::new(None));
+    let reply = result.clone();
+    data::start_import(
+        owner,
+        data::Job {
+            source: original,
+            stored: Some(id),
+            purpose: data::Purpose::Background,
+            edit: true,
+            epg_url: None,
+        },
+        move |update| {
+            if let data::Update::Done(done) = update {
+                reply.set(Some(done.unwrap_err().kind));
+            }
+        },
+    );
+    host.until(|| result.get().is_some());
+    assert_eq!(
+        result.get(),
+        Some(iptv_core::add_playlist::FailureKind::Canceled)
+    );
+}
+
+#[test]
+fn a_missing_snapshot_row_cannot_adopt_a_replacement_from_disk() {
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_secs() as i64;
+    let server = Server::new(now);
+    let host = Host::new();
+    let owner = &host.owner;
+    let (original, channel) = import_fixture(&host, &server, now);
+    let id = channel.source;
+    host.drive(data::delete(owner, id)).unwrap();
+    assert!(data::playlists(owner).unwrap().is_empty());
+    let mut store = iptv_store_sqlite::Store::open_encrypted(
+        host._directory.path().join("iptv.sqlite"),
+        &DatabaseKey::from_bytes(KEY),
+    )
+    .unwrap();
+    let replacement = crate::common::m3u_source("Generated replacement");
+    assert_eq!(store.add_source(&replacement).unwrap(), id);
+    assert!(host.drive(data::rename(owner, id, "Stale name")).is_err());
+    assert!(
+        host.drive(data::update_policy(owner, id, |policy| policy.enabled = false))
+            .is_err()
+    );
+    assert!(host.drive(data::delete(owner, id)).is_err());
+    assert_stale_edit_canceled(&host, id, original);
+    assert_eq!(store.source(id).unwrap().unwrap().source, replacement);
+    assert!(store.source_policy(id).unwrap().enabled);
+}
+
+#[test]
+fn a_committed_delete_detaches_the_old_catalog_without_forgetting_a_reused_id() {
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_secs() as i64;
+    let server = Server::new(now);
+    let host = Host::new();
+    let owner = &host.owner;
+    let (_, channel) = import_fixture(&host, &server, now);
+    let id = channel.source;
+    let include_vod = move |runtime: &iptv_runtime::Runtime| {
+        runtime.settings().bool(
+            iptv_settings::keys::PLAYLISTS_INCLUDE_VOD,
+            &iptv_settings::Target::playlist(id.0.to_string()),
+        )
+    };
+    assert!(include_vod(owner));
+    owner
+        .set_playlist_setting(
+            id,
+            "playlists.include_vod",
+            iptv_settings::Value::Bool(false),
+        )
+        .unwrap();
+    assert!(!include_vod(owner));
+    let replacement = crate::common::m3u_source("Generated replacement");
+    let store = RefCell::new(
+        iptv_store_sqlite::Store::open_encrypted(
+            host._directory.path().join("iptv.sqlite"),
+            &DatabaseKey::from_bytes(KEY),
+        )
+        .unwrap(),
+    );
+    let weak = Rc::downgrade(owner);
+    let inserted = Cell::new(false);
+    let source = replacement.clone();
+    owner.bind(move |event| match event {
+        // The patch notifies observers after commit but before the next read.
+        RuntimeEvent::LibraryChanged
+            if weak.upgrade().unwrap().playlist_incarnation(id).is_none()
+                && !inserted.replace(true) =>
+        {
+            let owner = weak.upgrade().unwrap();
+            assert!(include_vod(&owner));
+            let mut store = store.borrow_mut();
+            assert_eq!(store.add_source(&source).unwrap(), id);
+            owner
+                .set_playlist_setting(
+                    id,
+                    "playlists.include_vod",
+                    iptv_settings::Value::Bool(false),
+                )
+                .unwrap();
+            store
+                .set_source_policy(
+                    id,
+                    iptv_library::SourcePolicy {
+                        enabled: false,
+                        ..Default::default()
+                    },
+                )
+                .unwrap();
+        }
+        RuntimeEvent::ForgetSource(source) if source == id => panic!("forgot replacement"),
+        _ => {}
+    });
+    host.drive(data::delete(owner, id)).unwrap();
+    assert_eq!(owner.source_details(id).unwrap(), replacement);
+    assert!(!include_vod(owner));
+    assert_eq!(owner.shown_source(), None);
+    assert_eq!(owner.schedule().channel_count(), 0);
+}
+
+#[test]
 fn a_queued_visibility_save_cannot_change_a_replacement_playlist() {
     run_with_boundary_holds(
         "a_queued_visibility_save_cannot_change_a_replacement_playlist",

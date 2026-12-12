@@ -1678,6 +1678,7 @@ stores/menu.rs	stores::ports::BoxFuture
 stores/menu.rs	stores::ports::NoticePort
 stores/menu.rs	stores::ports::StoreNotice
 stores/menu.rs	stores::ports::TaskPort
+stores/menu.rs	stores::ports::guard_playlist_action
 stores/organization.rs	stores::ports::BoxFuture
 stores/organization.rs	stores::ports::KeyboardPort
 stores/organization.rs	stores::ports::NoticePort
@@ -1705,6 +1706,7 @@ stores/settings_screen.rs	stores::ports::KeyboardPort
 stores/settings_screen.rs	stores::ports::NoticePort
 stores/settings_screen.rs	stores::ports::StoreNotice
 stores/settings_screen.rs	stores::ports::TaskPort
+stores/settings_screen.rs	stores::ports::guard_playlist_action
 stores/sports.rs	stores::ports::BoxFuture
 stores/updates.rs	stores::ports::BoxFuture
 stores/updates.rs	stores::ports::NoticePort

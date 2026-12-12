@@ -141,7 +141,7 @@ fn start_with_revocation(
     let revoked = revoked.clone();
     let (sender, receiver) = unbounded_channel();
     host.spawn(Box::pin(async move {
-        pipeline(&services, job, &sender, &cancel, &revoked, &authority).await;
+        pipeline(&services, job, &sender, &cancel, &revoked, &authority, None).await;
     }));
     receiver
 }

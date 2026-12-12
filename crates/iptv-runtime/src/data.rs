@@ -60,7 +60,7 @@ pub use admission::{
     PlaylistVisibilityError, PlaylistVisibilityOutcome, delete, edit_guides, hide_playlist,
     next_playlist_after_deletion, order_changed, playlist_visibility_rows, refresh, refresh_all,
     rename, reorder, retry_startup, set_policy, set_user_agent, start, switch_to,
-    toggle_playlist_visibility, try_details, update_policy,
+    toggle_playlist_visibility, try_details, try_details_if_current, update_policy,
 };
 #[cfg(test)]
 use iptv_core::add_playlist::FailureKind;

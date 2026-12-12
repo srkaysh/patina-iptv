@@ -29,8 +29,16 @@ mod recovery_tests;
 #[derive(Clone)]
 pub(crate) struct Publication {
     cancel: CancelToken,
-    source: Option<(SourceId, String, iptv_providers::model::SourceConfig)>,
+    source: Option<StoredPublication>,
     authorization: crate::parental::Snapshot,
+}
+
+#[derive(Clone)]
+struct StoredPublication {
+    id: SourceId,
+    incarnation: String,
+    config: iptv_providers::model::SourceConfig,
+    expected_name: String,
 }
 
 #[derive(Debug)]
@@ -69,6 +77,7 @@ impl Publication {
         job: &Job,
         cancel: &CancelToken,
         authorization: &crate::parental::Snapshot,
+        expected: Option<String>,
     ) -> Result<Self, PublicationError> {
         if cancel.is_canceled() {
             return Err(PublicationError::Superseded);
@@ -91,10 +100,25 @@ impl Publication {
                     // A refresh can wait in the bounded pool while source details
                     // change. It must not adopt the newer incarnation and then
                     // fetch using the older job's connection configuration.
-                    if !job.edit && stored.source.config != job.source.config {
+                    if expected
+                        .as_ref()
+                        .is_some_and(|incarnation| *incarnation != stored.incarnation)
+                        || (!job.edit && stored.source.config != job.source.config)
+                    {
                         return Ok(Err(PublicationError::Superseded));
                     }
-                    Some((id, store.source_incarnation(id)?, stored.source.config))
+                    Some(StoredPublication {
+                        id,
+                        incarnation: stored.incarnation,
+                        config: stored.source.config,
+                        // The playlist editor captured the name before queueing.
+                        // Direct imports can also request an explicit rename.
+                        expected_name: if expected.is_some() {
+                            job.source.name
+                        } else {
+                            stored.source.name
+                        },
+                    })
                 }
                 None => None,
             };
@@ -107,15 +131,34 @@ impl Publication {
         })
     }
 
+    fn stage_publication(
+        &self,
+        job: &Job,
+        guide_urls: Vec<SecretUrl>,
+        planned: Vec<GuideSource>,
+    ) -> iptv_store_sqlite::StagePublication {
+        let mut publication = iptv_store_sqlite::StagePublication::new()
+            .provider_guides(guide_urls, job.stored.is_none().then_some(planned));
+        if let Some(source) = &self.source {
+            publication = publication.expect_source(&source.incarnation, &source.expected_name);
+        }
+        if job.edit {
+            publication = publication.details(job.source.clone());
+        }
+        publication
+    }
+
     fn current(&self, store: &Store) -> Result<bool, StoreError> {
         if self.cancel.is_canceled() {
             return Ok(false);
         }
-        if let Some((id, incarnation, config)) = &self.source {
-            let Some(current) = store.source(*id)? else {
+        if let Some(expected) = &self.source {
+            let Some(current) = store.source(expected.id)? else {
                 return Ok(false);
             };
-            if store.source_incarnation(*id)? != *incarnation || current.source.config != *config {
+            if current.incarnation != expected.incarnation
+                || current.source.config != expected.config
+            {
                 return Ok(false);
             }
         }
@@ -290,7 +333,15 @@ pub(crate) fn run(
     revoked: &CancelToken,
     authorization: crate::parental::Snapshot,
 ) {
-    services.block_on(pipeline(services, job, tx, cancel, revoked, &authorization));
+    services.block_on(pipeline(
+        services,
+        job,
+        tx,
+        cancel,
+        revoked,
+        &authorization,
+        None,
+    ));
 }
 
 /// The timer's guide check: the stored feeds for the stored channels.
@@ -454,8 +505,9 @@ pub(crate) async fn pipeline(
     cancel: &CancelToken,
     revoked: &CancelToken,
     authorization: &crate::parental::Snapshot,
+    expected: Option<String>,
 ) {
-    let publication = match Publication::capture(services, &job, cancel, authorization) {
+    let publication = match Publication::capture(services, &job, cancel, authorization, expected) {
         Ok(publication) => publication,
         Err(error) => {
             if !services.is_current() {
@@ -546,12 +598,11 @@ impl CatalogPipeline<'_> {
         };
         let guide = stored::load_guide(services, id, now).unwrap_or_default();
         let context = super::playback::stored_context(&job.source.config);
-        let (source, incarnation, config) =
-            publication.source.as_ref().expect("stored publication");
+        let source = publication.source.as_ref().expect("stored publication");
         let authority = std::sync::Arc::new(iptv_guide::playback::SourceAuthority::new(
-            source.0,
-            incarnation.clone(),
-            config.clone(),
+            source.id.0,
+            source.incarnation.clone(),
+            source.config.clone(),
         ));
         let _ = tx.send(Msg::Playlist(Ok((
             counts,
@@ -1312,7 +1363,8 @@ pub(crate) fn save(
         }
         let mut stage = stage;
         stage.set_on_demand_errors(on_demand.0, on_demand.1);
-        let (id, counts, sources) = save_in(store, &job, guide_urls, planned, stage)?;
+        let changes = publication.stage_publication(&job, guide_urls, planned);
+        let (id, counts, sources) = save_in(store, &job, changes, stage)?;
         let stored = store.source(id)?.ok_or(StoreError::SourceNotFound(id))?;
         if stored.source.config != job.source.config {
             return Ok(Err(PublicationError::Superseded));
@@ -1468,16 +1520,11 @@ impl crate::publish::Publish for CatalogPublish {
             .take()
             .ok_or(StoreError::Unavailable("the catalog publish started twice"))?;
         stage.set_on_demand_errors(self.on_demand.0, self.on_demand.1);
-        let mut publication = iptv_store_sqlite::StagePublication::new().provider_guides(
+        let publication = self.publication.stage_publication(
+            &self.job,
             std::mem::take(&mut self.guide_urls),
-            self.job
-                .stored
-                .is_none()
-                .then(|| std::mem::take(&mut self.planned)),
+            std::mem::take(&mut self.planned),
         );
-        if self.job.edit {
-            publication = publication.details(self.job.source.clone());
-        }
         self.running = crate::publish::Replacing::Stepping(
             iptv_store_sqlite::CatalogReplacement::from_stage(copy, id, stage, publication)?,
         );
@@ -1583,29 +1630,25 @@ impl crate::publish::Publish for CatalogPublish {
     }
 }
 
-pub(crate) fn save_in(
+fn save_in(
     store: &mut Store,
     job: &Job,
-    guide_urls: Vec<SecretUrl>,
-    planned: Vec<GuideSource>,
+    publication: iptv_store_sqlite::StagePublication,
     stage: CatalogStage,
 ) -> Result<(SourceId, CatalogCounts, Vec<GuideSource>), StoreError> {
     let (id, added) = match job.stored {
         Some(id) => (id, false),
         None => (store.add_source(&job.source)?, true),
     };
-    let details = job.edit.then_some(&job.source);
-    let written = store.publish_catalog_stage_with_provider_guides(
-        id,
-        stage,
-        details,
-        &guide_urls,
-        added.then_some(planned.as_slice()),
-    );
+    let written =
+        iptv_store_sqlite::CatalogReplacement::from_stage(&mut *store, id, stage, publication)
+            .and_then(iptv_store_sqlite::CatalogReplacement::finish);
     if written.is_err() && added {
         let _ = store.delete_source(id);
     }
-    let (counts, sources) = written?;
+    let published = written?;
+    let counts = published.counts;
+    let sources = published.guides.unwrap_or_default();
     log::info!(
         "iptv data: saved {} channels for source {}",
         counts.channels,
