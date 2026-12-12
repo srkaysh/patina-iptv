@@ -39,7 +39,12 @@ fn home(here: &str, coverage: &str) -> Option<Home> {
 }
 
 fn launch(home: Home, server: &Server, follow: &[&str]) -> (Fixture, i64) {
-    let now = crate::support::now().div_euclid(DAY) * DAY + 19 * 3600 + 15 * 60;
+    // The guide's fetch time is stamped from the real clock, and Sports trusts
+    // a guide only when it was fetched at or before the app's own time. Pin the
+    // app to the next 19:15 UTC, so its clock is never behind the real one.
+    let evening = 19 * 3600 + 15 * 60;
+    let earliest = crate::support::now() + 300;
+    let now = (earliest - evening + DAY - 1).div_euclid(DAY) * DAY + evening;
     let (playlist, xml) = iptv_app::generated_nba_lineup(now, |channel| {
         let path = match channel {
             0 => "/a.m3u8",
