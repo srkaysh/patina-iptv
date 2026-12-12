@@ -135,6 +135,14 @@ pub(crate) struct VodHeroView {
     pub(crate) backdrop: Option<(Key, String)>,
 }
 
+/// A rendered episode belongs to one series in one playlist incarnation.
+#[derive(Clone, PartialEq, Eq)]
+pub(crate) struct EpisodeRow {
+    series: Key,
+    incarnation: String,
+    pub(crate) episode: Episode,
+}
+
 /// Details-screen and episode-list facts.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct VodDetailsView {
@@ -495,17 +503,19 @@ impl VodStore {
         self.screen.with(|s| s.cards.get(index).cloned())
     }
 
-    pub(crate) fn episode_at(self, index: usize) -> Option<Episode> {
+    pub(crate) fn episode_at(self, index: usize) -> Option<EpisodeRow> {
         self.screen.with(|s| {
-            s.details
-                .as_ref()
-                .and_then(|d| {
-                    d.episodes
-                        .iter()
-                        .filter(|e| Some(e.season) == s.season)
-                        .nth(index)
-                })
-                .cloned()
+            let details = s.details.as_ref()?;
+            let episode = details
+                .episodes
+                .iter()
+                .filter(|e| Some(e.season) == s.season)
+                .nth(index)?;
+            Some(EpisodeRow {
+                series: details.item.key.clone(),
+                incarnation: details.incarnation.clone(),
+                episode: episode.clone(),
+            })
         })
     }
 
@@ -745,12 +755,18 @@ impl VodStore {
         }
     }
 
-    pub(crate) fn select_and_play_episode(self, key: Key) {
+    pub(crate) fn select_and_play_episode(self, row: &EpisodeRow) {
         if !self.is_live() {
             return;
         }
-        if self.edit(|s| s.select_episode(key.clone())) {
-            self.play_key(key, false);
+        let key = &row.episode.key;
+        if self.edit(|s| {
+            s.details
+                .as_ref()
+                .is_some_and(|d| d.item.key == row.series && d.incarnation == row.incarnation)
+                && s.select_episode(key.clone())
+        }) {
+            self.play_key(key.clone(), false);
         }
     }
 
@@ -1881,6 +1897,52 @@ mod tests {
     }
 
     #[test]
+    fn episode_tap_follows_the_rendered_key_only_in_its_original_series_and_playlist() {
+        let rt = nsh_core::element::Runtime::default();
+        let _entered = rt.enter();
+        let queue = Rc::new(TestQueue::default());
+        let state = Rc::new(RefCell::new(FakeVodState::default()));
+        let (owner, store) = create_root(|| {
+            VodStore::new(
+                FakeVodPort(Rc::clone(&state)),
+                QueuePort(Rc::clone(&queue)),
+                VodHooks::default(),
+            )
+        });
+        store.screen.update(|s| {
+            s.begin(Kind::Series);
+            s.show_details(show());
+        });
+        let rendered = store.episode_at(1).unwrap();
+        let tap = || store.select_and_play_episode(&rendered);
+        let mut changed_series = show();
+        changed_series.item.key.id = "another-series".into();
+        let mut changed_playlist = show();
+        changed_playlist.incarnation = "another-incarnation".into();
+        for replacement in [changed_series, changed_playlist] {
+            store.screen.update(|s| s.show_details(replacement));
+            tap();
+            queue.pump();
+            assert!(state.borrow().plays.is_empty());
+        }
+        let mut moved = show();
+        moved.episodes.swap(1, 2);
+        store.screen.update(|s| s.show_details(moved));
+        tap();
+        queue.pump();
+        assert_eq!(
+            state.borrow().plays,
+            [(rendered.episode.key.clone(), false)]
+        );
+        let fresh = store.episode_at(1).unwrap();
+        assert_ne!(fresh.episode.key, rendered.episode.key);
+        store.select_and_play_episode(&fresh);
+        queue.pump();
+        assert_eq!(state.borrow().plays[1], (fresh.episode.key, false));
+        owner.dispose();
+    }
+
+    #[test]
     fn next_episode_pin_keeps_a_moved_choice_and_rejects_a_removed_choice() {
         let rt = nsh_core::element::Runtime::default();
         let _entered = rt.enter();
@@ -1907,6 +1969,7 @@ mod tests {
                 s.begin(Kind::Series);
                 s.show_details(details.clone());
             });
+            let rendered = store.episode_at(1).unwrap();
             store.next_episode();
             let (current, allow_series) = held.borrow_mut().take().unwrap();
             assert!(current());
@@ -1927,10 +1990,10 @@ mod tests {
                 done();
             };
             if removed {
-                store.select_and_play_episode(chosen);
+                store.select_and_play_episode(&rendered);
                 assert!(held.borrow().is_none());
                 assert!(state.borrow().plays.is_empty());
-                store.select_and_play_episode(replacement.clone());
+                store.select_and_play_episode(&store.episode_at(1).unwrap());
                 grant();
                 grant();
                 queue.pump();

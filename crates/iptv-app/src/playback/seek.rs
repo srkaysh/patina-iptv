@@ -260,29 +260,22 @@ fn commit(ui: nsh_core::prelude::Owner) {
     let Some(target) = crate::root::player::seek_target_untracked(ui) else {
         return;
     };
-    let (Some(channel), Playback::CatchUp { start, window, .. }) = (
-        crate::root::player::playing_untracked(ui),
-        crate::root::player::playback_untracked(ui),
-    ) else {
-        crate::root::player::command(ui, crate::root::player::PlayerCommand::SetSeekTarget(None));
-        return;
-    };
     let Some(player) = crate::root::player::try_player(ui) else {
         return;
     };
+    let stream = player.main();
+    let playback = crate::root::player::playback_untracked(ui);
+    let choice = crate::root::player::playing_untracked(ui).and_then(|_| {
+        stream.seek_target(&*crate::wiring::runtime_owner::schedule(), playback, target)
+    });
+    let Some((channel, playback)) = choice else {
+        crate::root::player::command(ui, crate::root::player::PlayerCommand::SetSeekTarget(None));
+        return;
+    };
     log::info!("iptv seek: catch-up to {target} s into the program");
-    player.main().position_ms.set(0);
+    stream.position_ms.set(0);
     crate::root::sports_watch::seek_replay(ui, || {
-        crate::playback::player::play(
-            ui,
-            channel,
-            Playback::CatchUp {
-                start,
-                offset: target,
-                window,
-            },
-            TuneGroup::Current,
-        );
+        crate::playback::player::play(ui, channel, playback, TuneGroup::Current);
     });
     crate::root::player::command(ui, crate::root::player::PlayerCommand::SetSeekTarget(None));
     show_info(ui);

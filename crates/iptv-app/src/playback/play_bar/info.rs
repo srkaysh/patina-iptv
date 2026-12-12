@@ -95,7 +95,7 @@ fn program_info(
         channel: display_channel,
         title: game.map_or_else(
             || {
-                let listing = catalog.listing(channel, program);
+                let listing = (hooks.playback_kind)().listing(&*catalog, channel, program);
                 match &replay {
                     Some(replay) => replay.listing(listing),
                     None => {

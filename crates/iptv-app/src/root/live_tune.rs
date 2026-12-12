@@ -460,7 +460,12 @@ pub(crate) fn tune_with_grant(
     let Some(request) = begin(ui, LiveHistoryTiming::OnStart) else {
         return;
     };
-    Tune { request, group }.dispatch(ui, channel, playback, grant, can_wait);
+    Tune {
+        request,
+        group,
+        search: None,
+    }
+    .dispatch(ui, channel, playback, grant, can_wait);
 }
 
 fn begin(ui: Owner, history: LiveHistoryTiming) -> Option<TuneRequest> {
@@ -483,12 +488,30 @@ pub(super) fn tune_registered(
     Tune {
         request,
         group: TuneGroup::Current,
+        search: None,
     }
     .dispatch(ui, channel, playback, None, true);
 }
 
+pub(super) fn search_replay(
+    ui: Owner,
+    channel: usize,
+    playback: Playback,
+    ticket: std::rc::Weak<()>,
+) {
+    if let Some(request) = begin(ui, LiveHistoryTiming::OnStart) {
+        Tune {
+            request,
+            group: TuneGroup::Current,
+            search: Some(ticket),
+        }
+        .dispatch(ui, channel, playback, None, true);
+    }
+}
+
 #[derive(Clone)]
 struct Tune {
+    search: Option<std::rc::Weak<()>>,
     request: TuneRequest,
     group: TuneGroup,
 }
@@ -503,8 +526,19 @@ impl Tune {
         can_wait: bool,
     ) {
         let id = self.request.id;
-        if let PlayAdmission::Rejected = self.start(ui, channel, playback, grant, can_wait) {
+        let search = self.search.is_some();
+        if self
+            .search
+            .as_ref()
+            .is_some_and(|ticket| ticket.upgrade().is_none())
+        {
             retire(ui, id);
+            return;
+        }
+        match self.start(ui, channel, playback, grant, can_wait) {
+            PlayAdmission::Rejected => retire(ui, id),
+            PlayAdmission::Admitted if search => super::search::replay_admitted(ui, channel),
+            _ => {}
         }
     }
 
@@ -1239,6 +1273,7 @@ mod tests {
             let tune = Tune {
                 request,
                 group: TuneGroup::Current,
+                search: None,
             };
             assert!(matches!(
                 prompt_for_tune(

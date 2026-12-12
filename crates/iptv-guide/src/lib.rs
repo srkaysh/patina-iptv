@@ -528,6 +528,45 @@ impl EpgSchedule {
         })
     }
 
+    /// An exact replay can end before the guide minute's last second.
+    pub fn archive_listing(&self, channel: usize, window: playback::Archive) -> Option<Listing> {
+        let start = self.stored_epg_time(channel, window.start);
+        let end = self.stored_epg_time(channel, window.end);
+        self.listing_at(channel, start, |p| p.start() == start && p.stop() == end)
+    }
+
+    fn listing_at(
+        &self,
+        channel: usize,
+        t: UnixTime,
+        matches: impl FnOnce(&iptv_epg::ProgramRef<'_>) -> bool,
+    ) -> Option<Listing> {
+        let key = self.key(channel)?;
+        let found = self.channel_store(Some(key), t, |s| {
+            s.program_at(key, t).filter(matches).map(|p| {
+                // A guide stored before badges were folded at import.
+                let title = iptv_epg::fold_superscripts(p.title()).into_owned();
+                if p.broadcast() == iptv_epg::Broadcast::Live {
+                    Listing::Live(title)
+                } else {
+                    Listing::Title(title)
+                }
+            })
+        });
+        Some(match found {
+            None => Listing::Loading,
+            Some(None) => Listing::Gap,
+            Some(Some(listing)) => listing,
+        })
+    }
+
+    /// Can the archive format address this listing without rounding it?
+    pub fn supports_archive(&self, channel: usize, window: playback::Archive) -> bool {
+        self.source_channel(channel).is_some_and(|c| {
+            iptv_providers::m3u::exact_archive_supported(c, window.start, window.end)
+        })
+    }
+
     /// Resolve only the original occurrence. A seek changes the requested
     /// start, never the airing against which the choice is checked.
     pub fn resolve_archive(
@@ -537,7 +576,9 @@ impl EpgSchedule {
         offset: i64,
         clock: playback::Clock,
     ) -> Option<playback::Resolution> {
-        if self.archive_at(channel, window.start)? != window {
+        if !self.supports_archive(channel, window)
+            || self.archive_at(channel, window.start)? != window
+        {
             return None;
         }
         let start = window.start.checked_add(offset.max(0))?;
@@ -1348,27 +1389,8 @@ impl Schedule for EpgSchedule {
     }
 
     fn listing(&self, channel: usize, program: Program) -> Option<Listing> {
-        let key = self.key(channel)?;
-        let t = self.probe(channel, program);
-        let found = self.channel_store(Some(key), t, |s| {
-            s.program_at(key, t)
-                .filter(|p| {
-                    self.minute(p.start()) + self.epg_offset_minutes(channel) == program.start
-                })
-                .map(|p| {
-                    // A guide stored before badges were folded at import.
-                    let title = iptv_epg::fold_superscripts(p.title()).into_owned();
-                    if p.broadcast() == iptv_epg::Broadcast::Live {
-                        Listing::Live(title)
-                    } else {
-                        Listing::Title(title)
-                    }
-                })
-        });
-        Some(match found {
-            None => Listing::Loading,
-            Some(None) => Listing::Gap,
-            Some(Some(listing)) => listing,
+        self.listing_at(channel, self.probe(channel, program), |p| {
+            self.minute(p.start()) + self.epg_offset_minutes(channel) == program.start
         })
     }
 }

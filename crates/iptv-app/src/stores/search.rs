@@ -40,6 +40,7 @@ pub(crate) struct SearchScreen {
     pub(crate) state: SearchState,
     /// The screen returns to the active result after leaving its destination.
     suspended: Option<Suspension>,
+    replay: Option<Rc<()>>,
     pub(crate) programs: ProgramSearch,
     /// Picking a channel for multiview (Search and add).
     pub(crate) pick: bool,
@@ -523,6 +524,7 @@ impl SearchStore {
                         state
                     },
                     suspended: None,
+                    replay: None,
                     programs: ProgramSearch::Building,
                     pick: false,
                     scope,
@@ -547,6 +549,7 @@ impl SearchStore {
         self.screen.set(Some(SearchScreen {
             state: SearchState::new(history),
             suspended: None,
+            replay: None,
             programs: ProgramSearch::Building,
             pick: true,
             scope: SearchScope::Library,
@@ -582,6 +585,21 @@ impl SearchStore {
                 .as_ref()
                 .is_some_and(|screen| screen.scope == SearchScope::Sports)
         })
+    }
+
+    /// A delayed replay belongs to this opening and this selection only.
+    pub(crate) fn replay_ticket(&self) -> std::rc::Weak<()> {
+        let ticket = Rc::new(());
+        self.screen.update(|s| {
+            if let Some(s) = s {
+                s.replay = Some(ticket.clone());
+            }
+        });
+        Rc::downgrade(&ticket)
+    }
+
+    pub(crate) fn replay_admitted(&self) {
+        self.set_suspension(Suspension::Fullscreen);
     }
 
     /// Resumes a suspended search screen when playback leaves fullscreen.
@@ -633,6 +651,7 @@ impl SearchStore {
         let mut effect = SearchEffect::None;
         self.screen.update(|s| {
             if let Some(s) = s {
+                s.replay = None;
                 effect = s.state.apply(action);
             }
         });
@@ -732,7 +751,9 @@ impl SearchStore {
     fn watch(&self, channel: usize, playback: Playback) {
         self.save_history();
         (self.hooks().watch)(channel, playback);
-        self.set_suspension(Suspension::Fullscreen);
+        if playback == Playback::Live {
+            self.set_suspension(Suspension::Fullscreen);
+        }
     }
 
     fn suspend(&self, destination: Suspension) {
@@ -743,6 +764,7 @@ impl SearchStore {
     fn set_suspension(&self, destination: Suspension) {
         self.screen.update(|s| {
             if let Some(s) = s {
+                s.replay = None;
                 s.suspended = Some(destination);
             }
         });

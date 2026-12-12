@@ -288,6 +288,19 @@ mod tests {
                     store.key(Action::Select);
                 }
                 assert_eq!(*actions.borrow(), [(3, expected)], "tap={tap}, now={now}");
+                if expected == Some(replay) {
+                    // A request without admission must leave the results usable.
+                    assert!(store.is_open());
+                    let original = store.replay_ticket();
+                    store.close();
+                    store.open();
+                    assert!(original.upgrade().is_none());
+                    let fresh = store.replay_ticket();
+                    assert!(fresh.upgrade().is_some());
+                    store.replay_admitted();
+                    assert!(!store.is_open());
+                    assert!(fresh.upgrade().is_none());
+                }
                 owner.dispose();
             }
         }

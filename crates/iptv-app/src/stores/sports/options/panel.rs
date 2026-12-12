@@ -495,14 +495,14 @@ impl SportsStore {
             crate::kit::clock::time_only(choice.option.airing.start())
         };
         let trusted = self.trusted(choice);
-        let title = if primary && trusted {
+        let title = if (primary || repeated) && trusted {
             wording.replay().to_owned()
         } else {
             wording.replay_on(&name)
         };
         PanelLine {
             title: label_with_lock(&choice.option, title),
-            subtitle: if primary && trusted {
+            subtitle: if (primary || repeated) && trusted {
                 format!("{name} · {time}")
             } else {
                 time

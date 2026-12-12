@@ -167,6 +167,7 @@ root/live_tune.rs	cast_stop_local	builder-or-workflow	-
 root/live_tune.rs	enforce	builder-or-workflow	-
 root/live_tune.rs	live_target	builder-or-workflow	-
 root/live_tune.rs	play_recent	builder-or-workflow	-
+root/live_tune.rs	search_replay	forwarder	-
 root/live_tune.rs	try_reserve_viewing	feature-operation	-
 root/live_tune.rs	tune	feature-operation	-
 root/live_tune.rs	tune_registered	builder-or-workflow	-
@@ -420,6 +421,7 @@ root/search.rs	open_to_pick	feature-operation	-
 root/search.rs	picking	feature-operation	-
 root/search.rs	refresh_saved_history	feature-operation	-
 root/search.rs	refresh_sports	forwarder	-
+root/search.rs	replay_admitted	builder-or-workflow	-
 root/search.rs	return_from_sports	forwarder	-
 root/settings_screen.rs	back	entry-point	-
 root/settings_screen.rs	build_settings_store	builder-or-workflow	-

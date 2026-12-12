@@ -1,10 +1,55 @@
 //! Explicit archive choices keep their list and occurrence through authorization.
 use crate::Playback;
 use crate::playback::player::TuneGroup;
-use iptv_core::guide::{Program, Schedule};
+use iptv_core::guide::{Listing, Program, Schedule};
 use iptv_guide::playback::{Archive, ResolutionAuthority};
 use iptv_presentation::lists::{ChannelList, ListId};
 use std::rc::Rc;
+
+impl Playback {
+    /// Use the selected bounds for the replay timeline even when its guide cell
+    /// now belongs to a different programme.
+    pub(super) fn program(
+        self,
+        schedule: &dyn Schedule,
+        channel: usize,
+        now: impl FnOnce() -> i32,
+    ) -> Program {
+        match self {
+            Playback::Live => schedule.program_at(channel, now()),
+            Playback::CatchUp {
+                window: Some(window),
+                ..
+            } => {
+                let start = crate::kit::clock::minute_of(schedule, window.start);
+                let end = crate::kit::clock::minute_of(schedule, window.end);
+                Program {
+                    start,
+                    end: end.max(start.saturating_add(1)),
+                }
+            }
+            Playback::CatchUp { start, .. } => schedule.program_at(channel, start),
+        }
+    }
+
+    pub(super) fn listing(
+        self,
+        schedule: &dyn Schedule,
+        channel: usize,
+        program: Program,
+    ) -> Option<Listing> {
+        let Playback::CatchUp {
+            window: Some(window),
+            ..
+        } = self
+        else {
+            return schedule.listing(channel, program);
+        };
+        iptv_guide::combined::epg_channel(schedule, channel)
+            .and_then(|(epg, local)| epg.archive_listing(local, window))
+            .or(Some(Listing::Gap))
+    }
+}
 
 pub(crate) struct Choice {
     list: ListId,
@@ -316,7 +361,11 @@ mod tests {
                     &ProgramData {
                         start,
                         stop: Some(end),
-                        title: "Generated archive",
+                        title: if start.div_euclid(60) == end.div_euclid(60) {
+                            "Generated short"
+                        } else {
+                            "Generated archive"
+                        },
                         ..Default::default()
                     },
                 );
@@ -355,6 +404,29 @@ mod tests {
                 }),
             ))),
         )
+    }
+
+    #[test]
+    fn replay_title_uses_the_exact_airing_when_the_next_listing_owns_the_minute() {
+        let start = NOW - 3600;
+        let end = start + 30;
+        let guide = with_airings(false, NOW, "original", &[(start, end), (end, NOW)], false);
+        let playback = Playback::CatchUp {
+            start: guide.minute(start),
+            offset: 0,
+            window: Some(Archive { start, end }),
+        };
+        let cell = playback.program(&guide, 0, || 0);
+        assert_eq!(
+            guide.listing(0, guide.program_at(0, cell.start)),
+            Some(Listing::Title("Generated archive".into()))
+        );
+        assert_eq!(
+            playback.listing(&guide, 0, cell),
+            Some(Listing::Title("Generated short".into()))
+        );
+        let replacement = with_airings(false, NOW, "original", &[(start, NOW)], false);
+        assert_eq!(playback.listing(&replacement, 0, cell), Some(Listing::Gap));
     }
 
     #[test]

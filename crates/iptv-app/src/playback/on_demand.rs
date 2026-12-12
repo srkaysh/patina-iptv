@@ -34,6 +34,8 @@ pub fn seek_to(ui: nsh_core::prelude::Owner, ms: u64, commit: bool) -> bool {
             return false;
         }
         crate::playback::interruption::viewer_acted(ui);
+        // Cancel automatic advance now, before the provider starts reopening.
+        native_player.clear_ended();
         let preference = if offset > 0 {
             iptv_providers::emby::StreamPreference::Transcode
         } else {
@@ -47,14 +49,7 @@ pub fn seek_to(ui: nsh_core::prelude::Owner, ms: u64, commit: bool) -> bool {
     stream.timeline.update(|t| command = t.seek_to(ms));
     if let Some(command) = command {
         crate::playback::interruption::viewer_acted(ui);
-        if stream.finished.get_untracked() {
-            stream.finished.set(false);
-            native_player.vod.update(|playing| {
-                if let Some((playing, _)) = playing {
-                    playing.ended = false;
-                }
-            });
-        }
+        native_player.clear_ended();
         stream.seek.set(Some(iptv_player_mpv::SeekProps {
             token: stream.token.get_untracked(),
             id: command.id,
@@ -66,6 +61,7 @@ pub fn seek_to(ui: nsh_core::prelude::Owner, ms: u64, commit: bool) -> bool {
         false
     }
 }
+
 pub fn step(ui: nsh_core::prelude::Owner, seconds: i32) -> bool {
     let position = crate::root::player::player(ui)
         .main()

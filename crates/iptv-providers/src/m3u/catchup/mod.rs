@@ -151,6 +151,28 @@ pub fn expand_live_url(url: &str, now: i64, local_offset_secs: i32) -> String {
     expand(url, &vars, Scope::Live).unwrap_or_else(|_| url.to_owned())
 }
 
+/// Built-in Xtream URLs encode the opening minute and a whole-minute
+/// duration. Check the original listing before applying any seek offset.
+pub fn exact_archive_supported(channel: &Channel, start: i64, end: i64) -> bool {
+    let Some(cu) = &channel.catch_up else {
+        return false;
+    };
+    if !matches!(cu.kind, CatchUpKind::Xtream) {
+        return true;
+    }
+    let shift = if matches!(channel.stream, StreamLocator::Url { .. }) {
+        if cu.source.as_deref().is_some_and(|s| is_http(s.trim())) {
+            return true;
+        }
+        i64::from(cu.correction_secs)
+    } else {
+        0
+    };
+    [start, end]
+        .into_iter()
+        .all(|t| t.saturating_add(shift).rem_euclid(60) == 0)
+}
+
 /// The replay URL for a program on `channel`. See the module docs for the
 /// rules and the checks.
 pub fn build_catchup_url(channel: &Channel, req: CatchupRequest) -> Result<String, CatchupError> {

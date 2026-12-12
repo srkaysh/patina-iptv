@@ -76,6 +76,7 @@ fake-store	stores/settings_screen.rs	tests::clearing_watch_history_refreshes_on_
 fake-store	stores/vod.rs	tests::a_late_catalog_reply_cannot_replace_the_newly_opened_shelf
 fake-store	stores/vod.rs	tests::blocking_details_refreshes_the_list_after_queued_progress_commits
 fake-store	stores/vod.rs	tests::blocking_details_reloads_continue_watching_after_playback
+fake-store	stores/vod.rs	tests::episode_tap_follows_the_rendered_key_only_in_its_original_series_and_playlist
 fake-store	stores/vod.rs	tests::failed_details_leave_the_visible_catalog_refreshed
 fake-store	stores/vod.rs	tests::failed_load_projects_typed_error_fact_and_retry_recovers
 fake-store	stores/vod.rs	tests::next_episode_pin_keeps_a_moved_choice_and_rejects_a_removed_choice
