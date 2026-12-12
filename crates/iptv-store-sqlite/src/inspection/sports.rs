@@ -27,6 +27,7 @@ struct SelectedChannel {
     station_name: Option<String>,
     epg_id: Option<String>,
     epg_name: Option<String>,
+    group_name: Option<String>,
 }
 
 impl Store {
@@ -219,9 +220,13 @@ impl Store {
             "SELECT ch.id, substr(COALESCE(o.custom_name, ch.name), 1, 512),
                     CASE WHEN length(ch.name)<=512 THEN ch.name END,
                     CASE WHEN length(ch.epg_id)<=512 THEN ch.epg_id END,
-                    CASE WHEN length(ch.epg_name)<=512 THEN ch.epg_name END
+                    CASE WHEN length(ch.epg_name)<=512 THEN ch.epg_name END,
+                    CASE WHEN length(g.name)<=128 THEN g.name END
              FROM channels ch LEFT JOIN channel_overlays o
                   ON o.source_id=ch.source_id AND o.channel_id=ch.id
+             LEFT JOIN groups g ON g.source_id=ch.source_id
+                  AND g.id=CASE WHEN json_array_length(ch.group_ids)=1
+                                THEN json_extract(ch.group_ids,'$[0]') END
              WHERE ch.source_id=?1 AND {requested}
                    AND COALESCE(o.hidden,0)=0 AND ({allowed})
              ORDER BY ch.id LIMIT ?3"
@@ -236,6 +241,7 @@ impl Store {
                 station_name: row.get(2)?,
                 epg_id: row.get(3)?,
                 epg_name: row.get(4)?,
+                group_name: row.get(5)?,
             })
         })?;
         Ok(rows.collect::<std::result::Result<_, _>>()?)
@@ -546,7 +552,8 @@ impl Collect<'_> {
             return Ok(());
         }
         *self.eligible = true;
-        let unlisted = self.collect_airings(&selected)?;
+        let mut occupied = Vec::new();
+        let unlisted = self.collect_airings(&selected, &mut occupied)?;
         self.output.channels.push(SportsChannel {
             key: selected.key,
             source_incarnation: self.incarnation.clone(),
@@ -555,12 +562,18 @@ impl Collect<'_> {
             station_name: selected.station_name,
             epg_id: selected.epg_id,
             epg_name: selected.epg_name,
+            group_name: selected.group_name,
+            occupied,
             unlisted,
         });
         Ok(())
     }
 
-    fn collect_airings(&mut self, selected: &SelectedChannel) -> crate::Result<bool> {
+    fn collect_airings(
+        &mut self,
+        selected: &SelectedChannel,
+        occupied: &mut Vec<TimeWindow>,
+    ) -> crate::Result<bool> {
         let Some(binding) = self.binding(selected)? else {
             self.output.complete = false;
             return Ok(true);
@@ -592,6 +605,7 @@ impl Collect<'_> {
             };
             if position == MAX_CHANNEL_PROGRAMS || self.output.airings.len() == MAX_AIRINGS {
                 self.output.complete = false;
+                occupied.push(self.window);
                 return Ok(false);
             }
             let start: i64 = row.get(0)?;
@@ -604,6 +618,29 @@ impl Collect<'_> {
             let broadcast = program_broadcast(flags);
             let length = row.get::<_, i64>(5)?;
             let oversized_subtitle = row.get::<_, bool>(8)?;
+            let sub_title: Option<String> = row.get(7)?;
+            let sub_title = sub_title.filter(|value| !value.trim().is_empty());
+            // A team hint must not replace a scheduled program, even when the
+            // sports filter drops it. Keep only bounded, merged time ranges.
+            if selected.group_name.is_some()
+                && (oversized_subtitle
+                    || length > MAX_TITLE as i64
+                    || broadcast == iptv_epg::Broadcast::PreviouslyShown
+                    || sub_title.is_some()
+                    || title.trim().eq_ignore_ascii_case("off air")
+                    || usable_title(&title, selected.station_name.as_deref().unwrap_or_default()))
+            {
+                if let Some(last) = occupied.last_mut()
+                    && from <= last.to
+                {
+                    last.to = last.to.max(to);
+                } else if occupied.len() >= 32 {
+                    occupied.clear();
+                    occupied.push(self.window);
+                } else {
+                    occupied.push(TimeWindow { from, to });
+                }
+            }
             self.output.complete &= explicit_end
                 && !oversized_subtitle
                 && from <= cursor
@@ -624,8 +661,6 @@ impl Collect<'_> {
             if oversized_subtitle {
                 continue;
             }
-            let sub_title: Option<String> = row.get(7)?;
-            let sub_title = sub_title.filter(|value| !value.trim().is_empty());
             let description = if (self.wants_description)(&SportsDescriptionInput {
                 title: &title,
                 sub_title: sub_title.as_deref(),

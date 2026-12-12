@@ -28,8 +28,9 @@ fn a_specific_sports_channel_is_scoped_to_its_source_with_a_broad_query() {
     use iptv_library::inspection::{ChannelRef, Query, SourceScope, TimeWindow};
 
     let (mut store, first, second) = store_with_sources();
-    let catalog = common::catalog(1, 1, "generated");
+    let mut catalog = common::catalog(1, 1, "generated");
     common::replace(&mut store, first, &catalog);
+    catalog.groups[0].name = "NFL".into();
     common::replace(&mut store, second, &catalog);
     let subject = ChannelRef {
         source: second,
@@ -57,6 +58,37 @@ fn a_specific_sports_channel_is_scoped_to_its_source_with_a_broad_query() {
         .map(|channel| &channel.key)
         .collect();
     assert_eq!(channels, [&subject]);
+    assert_eq!(
+        evidence.channels[0].group_name.as_ref(),
+        Some(&catalog.groups[0].name)
+    );
+}
+
+#[test]
+fn sports_channels_with_multiple_groups_do_not_inherit_an_arbitrary_league() {
+    use iptv_library::inspection::{Query, TimeWindow};
+
+    let (mut store, source, _) = store_with_sources();
+    let mut catalog = common::catalog(1, 2, "generated");
+    catalog.channels[0]
+        .groups
+        .push(catalog.groups[1].id.clone());
+    common::replace(&mut store, source, &catalog);
+    let evidence = store
+        .sports_evidence(
+            &Query::source(source),
+            TimeWindow {
+                from: NOW,
+                to: NOW + H,
+            },
+            NOW,
+            None,
+            |_, _, _, _| false,
+        )
+        .unwrap()
+        .unwrap();
+    assert_eq!(evidence.channels.len(), 1);
+    assert!(evidence.channels[0].group_name.is_none());
 }
 
 #[test]
@@ -103,6 +135,8 @@ fn sports_evidence_fetches_only_requested_descriptions_using_the_unshifted_start
         ),
         (2, "Generated oversized fallback", long.as_str()),
         (3, "Generated tennis studio", "Guide-only listing"),
+        (4, "TBA", "Generic filler"),
+        (5, "Off air", "No broadcast"),
     ] {
         let from = NOW + index * H;
         feed.push_program(prog(epg_id, from, from + H, title, Some(description)));
@@ -129,7 +163,7 @@ fn sports_evidence_fetches_only_requested_descriptions_using_the_unshifted_start
             &Query::source(source),
             TimeWindow {
                 from: NOW + offset,
-                to: NOW + offset + 4 * H,
+                to: NOW + offset + 6 * H,
             },
             NOW,
             None,
@@ -137,7 +171,7 @@ fn sports_evidence_fetches_only_requested_descriptions_using_the_unshifted_start
                 |listing| listing.start == NOW + offset || listing.start == NOW + offset + 2 * H,
                 |title, _, _, description, _| match title {
                     "Generated fallback" => description == Some("The fallback evidence"),
-                    "Generated tennis studio" => false,
+                    "Generated tennis studio" | "TBA" | "Off air" => false,
                     _ => true,
                 },
                 |title, _| title == "Generated tennis studio",
@@ -145,6 +179,19 @@ fn sports_evidence_fetches_only_requested_descriptions_using_the_unshifted_start
         )
         .unwrap()
         .unwrap();
+    assert_eq!(
+        evidence.channels[0].occupied,
+        [
+            TimeWindow {
+                from: NOW + offset,
+                to: NOW + offset + 4 * H
+            },
+            TimeWindow {
+                from: NOW + offset + 5 * H,
+                to: NOW + offset + 6 * H
+            }
+        ]
+    );
     let descriptions: Vec<_> = evidence
         .airings
         .iter()

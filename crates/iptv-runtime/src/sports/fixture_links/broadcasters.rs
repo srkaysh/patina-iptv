@@ -311,6 +311,38 @@ fn numbered_slot(name: &str) -> bool {
     })
 }
 
+// Only the provider's original group and station may identify a team.
+// Guide aliases and viewer renames can describe a different broadcast.
+fn dedicated_team(row: &SportsChannel) -> Option<TeamKey> {
+    fn without_country(label: &str) -> &str {
+        label
+            .split_once(' ')
+            .filter(|(prefix, _)| country(prefix).is_some())
+            .map_or(label, |(_, rest)| rest)
+    }
+    let group = iptv_search::fold(row.group_name.as_deref()?);
+    let directory::GuideLeague::Competition(league) =
+        directory::category_league(without_country(&group))?
+    else {
+        return None;
+    };
+    let station = iptv_search::fold(row.station_name.as_deref()?);
+    let mut name = without_country(&station);
+    if let Some((prefix, rest)) = directory::title_league(name) {
+        if !prefix.accepts(league.key) {
+            return None;
+        }
+        name = rest;
+    }
+    while let Some((rest, suffix)) = name.rsplit_once(' ') {
+        if quality(suffix) == 0 {
+            break;
+        }
+        name = rest;
+    }
+    Some(directory::team_from_name(league.key, name)?.key)
+}
+
 struct Offer {
     keys: Vec<String>,
     language: Option<&'static str>,
@@ -388,6 +420,7 @@ impl Offer {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 struct Rank {
     matchup: bool,
+    team: bool,
     affiliate: bool,
     audio: bool,
     market: bool,
@@ -413,6 +446,7 @@ fn match_offer(channel: &Channel<'_>, alias: &Label, offer: &Offer) -> Option<Ra
     }
     Some(Rank {
         matchup: false,
+        team: false,
         affiliate: offer.specific,
         audio: audio.is_some() && audio == offer.language,
         market: country.is_some() && country == offer.country
@@ -440,6 +474,7 @@ pub(in crate::sports) fn collect<'a>(
         .flat_map(|offer| &offer.keys)
         .collect();
     let channels: Vec<_> = rows.iter().map(Channel::new).collect();
+    let mut by_team = BTreeMap::<TeamKey, Vec<usize>>::new();
     let mut by_station = BTreeMap::<&str, Vec<(usize, &Label)>>::new();
     let mut fixtures_by_matchup = BTreeMap::<Matchup, Vec<usize>>::new();
     for (index, game) in games.iter().enumerate() {
@@ -469,6 +504,9 @@ pub(in crate::sports) fn collect<'a>(
             slots_by_fixture[*first].push(index);
         }
         if !channel.event_slot {
+            if let Some(team) = dedicated_team(channel.row) {
+                by_team.entry(team).or_default().push(index);
+            }
             for alias in std::iter::once(&channel.label).chain(&channel.aliases) {
                 if wanted.contains(&alias.station.name) {
                     by_station
@@ -514,11 +552,31 @@ pub(in crate::sports) fn collect<'a>(
                 }
             }
         }
+        // A dedicated station can carry successive fixtures for the same
+        // team. Unlike a named event slot, it is not tied to a single game.
+        for team in game.teams.iter().flatten() {
+            for &index in by_team.get(team).into_iter().flatten() {
+                let channel = &channels[index];
+                matches.insert(
+                    index,
+                    Rank {
+                        matchup: false,
+                        team: true,
+                        affiliate: false,
+                        audio: false,
+                        market: false,
+                        direct: true,
+                        quality: channel.label.quality,
+                    },
+                );
+            }
+        }
         for index in slots {
             matches.insert(
                 index,
                 Rank {
                     matchup: true,
+                    team: false,
                     affiliate: false,
                     audio: false,
                     market: false,
@@ -553,8 +611,17 @@ pub(in crate::sports) fn collect<'a>(
             .collect();
         let options: Vec<_> = ranked
             .into_iter()
-            .filter(|(index, _)| {
+            .filter(|(index, rank)| {
                 let entry = &channels[*index];
+                // Keep occupied rows through the confirmed-station pass above
+                // so unlisted quality variants cannot duplicate a proven feed.
+                if rank.team
+                    && entry.row.occupied.iter().any(|span| {
+                        span.from < game.interval.end() && game.interval.start() < span.to
+                    })
+                {
+                    return false;
+                }
                 !existing(*index)
                     .is_some_and(|choices| choices.iter().any(|choice| covers_game(choice, &game)))
                     && (entry.label.station.name.is_empty()

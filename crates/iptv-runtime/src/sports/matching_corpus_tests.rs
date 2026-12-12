@@ -162,6 +162,8 @@ impl<'a> Case<'a> {
                 source_name: "Generated Sports lineup".into(),
                 name: self.channel.into(),
                 station_name: Some(self.channel.into()),
+                group_name: None,
+                occupied: Vec::new(),
                 epg_id: Some("generated-station".into()),
                 epg_name: Some(self.channel.into()),
                 unlisted,

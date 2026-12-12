@@ -90,6 +90,10 @@ pub struct SportsChannel {
     pub station_name: Option<String>,
     pub epg_id: Option<String>,
     pub epg_name: Option<String>,
+    /// Original playlist group when membership is unambiguous and bounded.
+    pub group_name: Option<String>,
+    /// Non-placeholder guide intervals, including programs filtered out of Sports.
+    pub occupied: Vec<TimeWindow>,
     /// The read found no guide listing for this channel in the requested window.
     pub unlisted: bool,
 }
