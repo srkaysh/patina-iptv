@@ -398,6 +398,15 @@ pub(super) async fn delete(owner: &Rc<crate::Runtime>, id: SourceId) -> Result<S
     let deleted = crate::library::delete_source(owner, id, expected.clone()).await;
     crate::favorites::end_leaving(owner, id, deleted.is_ok());
     deleted?;
+    // Clear the old overrides before LibraryChanged can install a new
+    // playlist under this ID. Its own later edits must survive the reload.
+    if owner
+        .playlist_incarnation(id)
+        .is_none_or(|current| current == expected)
+        && let Err(error) = crate::settings::forget_playlist(owner, id)
+    {
+        log::warn!("iptv data: the deleted playlist's settings stay: {error}");
+    }
     refresh_after_commit(owner, |snapshot| {
         if snapshot
             .details
@@ -414,13 +423,6 @@ pub(super) async fn delete(owner: &Rc<crate::Runtime>, id: SourceId) -> Result<S
         }
     })
     .await;
-    // Deletion committed. A replacement can already own this numeric ID
-    // after either reload, so only tear down unclaimed per-ID state.
-    if owner.playlist_incarnation(id).is_none()
-        && let Err(error) = crate::settings::forget_playlist(owner, id)
-    {
-        log::warn!("iptv data: the deleted playlist's settings stay: {error}");
-    }
     crate::favorites::refresh_vod_availability(owner).await;
     log::info!("iptv data: deleted source {}", id.0);
     if owner.playlist_incarnation(id).is_none() {

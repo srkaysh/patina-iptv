@@ -940,6 +940,21 @@ fn a_committed_delete_detaches_the_old_catalog_without_forgetting_a_reused_id() 
     let owner = &host.owner;
     let (_, channel) = import_fixture(&host, &server, now);
     let id = channel.source;
+    let include_vod = move |runtime: &iptv_runtime::Runtime| {
+        runtime.settings().bool(
+            iptv_settings::keys::PLAYLISTS_INCLUDE_VOD,
+            &iptv_settings::Target::playlist(id.0.to_string()),
+        )
+    };
+    assert!(include_vod(owner));
+    owner
+        .set_playlist_setting(
+            id,
+            "playlists.include_vod",
+            iptv_settings::Value::Bool(false),
+        )
+        .unwrap();
+    assert!(!include_vod(owner));
     let replacement = crate::common::m3u_source("Generated replacement");
     let store = RefCell::new(
         iptv_store_sqlite::Store::open_encrypted(
@@ -957,8 +972,17 @@ fn a_committed_delete_detaches_the_old_catalog_without_forgetting_a_reused_id() 
             if weak.upgrade().unwrap().playlist_incarnation(id).is_none()
                 && !inserted.replace(true) =>
         {
+            let owner = weak.upgrade().unwrap();
+            assert!(include_vod(&owner));
             let mut store = store.borrow_mut();
             assert_eq!(store.add_source(&source).unwrap(), id);
+            owner
+                .set_playlist_setting(
+                    id,
+                    "playlists.include_vod",
+                    iptv_settings::Value::Bool(false),
+                )
+                .unwrap();
             store
                 .set_source_policy(
                     id,
@@ -974,6 +998,7 @@ fn a_committed_delete_detaches_the_old_catalog_without_forgetting_a_reused_id() 
     });
     host.drive(data::delete(owner, id)).unwrap();
     assert_eq!(owner.source_details(id).unwrap(), replacement);
+    assert!(!include_vod(owner));
     assert_eq!(owner.shown_source(), None);
     assert_eq!(owner.schedule().channel_count(), 0);
 }
