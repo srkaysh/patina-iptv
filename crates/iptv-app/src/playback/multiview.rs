@@ -476,7 +476,7 @@ pub fn picked(ui: Owner, channel: usize) -> bool {
                                         !owner.live_viewing_fits(pick.replacing, *source, key)
                                     })
                                     .map(|(source, _)| owner.streams_at_once(source));
-                            apply_step(ui, MultiviewStep::Picked { channel, exceeded });
+                            apply_pick(ui, channel, exceeded);
                         }
                         lifecycle::dismiss_picker(ui, true);
                     });
@@ -485,8 +485,14 @@ pub fn picked(ui: Owner, channel: usize) -> bool {
             }
         }
     }
-    apply_step(ui, MultiviewStep::Picked { channel, exceeded });
+    apply_pick(ui, channel, exceeded);
     true
+}
+
+// A PIN or capacity refusal rolls the tile back synchronously. Avoid
+// briefly unpausing the previous stream before that rollback.
+fn apply_pick(ui: Owner, channel: usize, exceeded: Option<u32>) {
+    batch(|| apply_step(ui, MultiviewStep::Picked { channel, exceeded }));
 }
 
 /// The channel list (or the search screen picking for multiview) closed,

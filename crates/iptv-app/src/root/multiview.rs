@@ -209,8 +209,10 @@ mod sports_tests {
             };
             open();
             provisional();
+            assert!(awaiting_pin(owner, 2));
             command(owner, MultiviewCommand::Clear);
             open();
+            assert!(!awaiting_pin(owner, 2));
             assert!(!restore_tile(owner, 2, 3));
             provisional();
             assert!(restore_tile(owner, 2, 3));
@@ -219,6 +221,44 @@ mod sports_tests {
                 [Some(0), None, Some(3), None]
             );
             assert!(!restore_tile(owner, 2, 4));
+
+            // A rejected replacement or a canceled PIN leaves the original
+            // tile paused. Only the approved replacement starts playing.
+            use iptv_presentation::multiview::{Dialog, TileAction};
+            command(
+                owner,
+                MultiviewCommand::SetTilePaused {
+                    index: 1,
+                    paused: true,
+                },
+            );
+            let run = |action| step(owner, false, false, [false; MAX_SURFACES], action).unwrap();
+            run(MultiviewStep::Tap(1));
+            let grid = state_untracked(owner).unwrap();
+            let Some(Dialog::Options { items, .. }) = grid.dialog() else {
+                panic!("expected tile options")
+            };
+            let replace = items
+                .iter()
+                .position(|action| *action == TileAction::Replace)
+                .unwrap();
+            run(MultiviewStep::Choose(replace));
+            run(MultiviewStep::Picked {
+                channel: 4,
+                exceeded: None,
+            });
+            command(
+                owner,
+                MultiviewCommand::RollbackSurface {
+                    surface: 2,
+                    previous: Some(3),
+                },
+            );
+            let grid = state_untracked(owner).unwrap();
+            assert_eq!(grid.tiles()[1].channel, 3);
+            assert!(grid.tiles()[1].paused);
+            assert!(restore_tile(owner, 2, 4));
+            assert!(!state_untracked(owner).unwrap().tiles()[1].paused);
         });
         owner.dispose();
     }
@@ -269,6 +309,10 @@ mod sports_tests {
         });
         owner.dispose();
     }
+}
+
+pub(crate) fn awaiting_pin(owner: Owner, surface: usize) -> bool {
+    store(owner).is_some_and(|s| s.awaiting_pin(surface))
 }
 
 pub(crate) fn restore_tile(owner: Owner, surface: usize, channel: usize) -> bool {

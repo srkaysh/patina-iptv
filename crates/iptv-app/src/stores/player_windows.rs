@@ -120,6 +120,10 @@ impl PlayerWindowsStore {
         });
     }
 
+    pub(crate) fn awaiting_pin(self, id: SessionId) -> bool {
+        self.rolled_back.with(|pending| *pending == Some(id))
+    }
+
     pub(crate) fn take_rollback(self, id: SessionId) -> bool {
         self.rolled_back
             .with(|pending| pending.take_if(|last| *last == id).is_some())
@@ -175,7 +179,9 @@ mod tests {
             id.unwrap()
         };
         let first = provisional();
+        assert!(store.awaiting_pin(first));
         store.command(WindowCommand::OpenIdle("another".into()));
+        assert!(!store.awaiting_pin(first));
         let replacement = store.on_surface_untracked(1).unwrap();
         store.command(WindowCommand::Close(replacement.id));
         assert!(!store.take_rollback(first));

@@ -879,13 +879,23 @@ fn prompt_for_tune(
     let Some(tune) = tune.cloned() else {
         // Rejection rolls back the provisional window or tile while the PIN
         // is checked. A surface number alone cannot authorize playback.
-        let window = crate::root::player_windows::on_surface_untracked(ui, surface);
-        parental.request_grant_if(target, still_current, move |grant| {
+        let window = crate::root::player_windows::on_surface_untracked(ui, surface)
+            .map(|session| session.id);
+        let resolve = live_channel.clone();
+        let current = move || {
+            still_current()
+                && resolve().is_some()
+                && match window {
+                    Some(id) => crate::root::player_windows::awaiting_pin(ui, id),
+                    None => crate::root::multiview::awaiting_pin(ui, surface),
+                }
+        };
+        parental.request_grant_if(target, current, move |grant| {
             let Some(channel) = live_channel() else {
                 return;
             };
-            if let Some(window) = window {
-                if crate::root::player_windows::take_rollback(ui, window.id) {
+            if let Some(id) = window {
+                if crate::root::player_windows::take_rollback(ui, id) {
                     crate::playback::player_windows::open_with_grant(ui, channel, grant);
                 }
             } else {
