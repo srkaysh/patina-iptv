@@ -190,6 +190,7 @@ const CARRIED_MESSAGES: &[(&str, &str)] = &[
     // Recording keys originate in the checked recording MESSAGE_FILES. Transport
     // failure keys are additionally enumerated by the recording transport test.
     ("iptv-app/src/screens/recordings_view.rs", "status_label"),
+    ("iptv-app/src/screens/recordings_view.rs", "action"),
     ("iptv-app/src/screens/recordings_view.rs", "message"),
     ("iptv-app/src/shell/ports/recordings.rs", "message"),
     ("iptv-app/src/shell/startup_recovery_view.rs", "reason"),

@@ -459,6 +459,28 @@ re-sorted, filtered or refreshed between two frames, so the state remembers
 *which* channel or search result was focused. The last played channel is
 saved the same way, by its content key.
 
+### Keeping a choice across a delay
+
+For new commands and when changing a feature, separate three decisions.
+
+1. The feature that owns selection captures the content key and the named
+   action at dispatch. A menu index can position a highlight. When Record
+   is pressed, Guide sends the source incarnation, channel key and original
+   airing window. Recordings never reads Guide focus to recover that choice.
+2. The portable presentation model supplies the actions, labels and busy
+   state. A view can pick icons and layout. It sends the chosen command
+   with its target. A destructive confirmation belongs to one opening of a
+   prompt, even if the same item is selected again.
+3. The runtime checks authorization and current facts at the accepting
+   write. Cancel applies only to a scheduled recording. Stop can signal a
+   running worker. The front end returns the result with the request ticket
+   so a late reply cannot clear another request.
+
+Exercise the presentation rules without a toolkit. In an integration test,
+hold delivery while focus or the catalog changes. Verify the original
+target or an explicit refusal. See the [recording scenarios](../crates/iptv-app/tests/app/recordings.rs)
+and [dependency checks](../crates/iptv-app/tests/app/architecture/stores.rs).
+
 [Inside the shell](#inside-the-shell) shows where each step lives in
 `iptv-app`.
 

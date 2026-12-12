@@ -127,10 +127,14 @@ impl RecordingsPort for LiveRecordingsPort {
         })
     }
 
-    fn schedule_recording(&self, request: Request) -> BoxFuture<Result<(), Option<&'static str>>> {
+    fn schedule_recording(
+        &self,
+        request: Request,
+        airing: Option<iptv_core::recording::AiringTarget>,
+    ) -> BoxFuture<Result<(), Option<&'static str>>> {
         let rt = Rc::clone(&self.runtime);
         Box::pin(async move {
-            rt.schedule_recording(request)
+            rt.schedule_capture(request, airing)
                 .await
                 .map(|_| ())
                 .map_err(|error| error_message(&error))
@@ -147,9 +151,21 @@ impl RecordingsPort for LiveRecordingsPort {
         Box::pin(async move { rt.delete_recording(id).await.map_err(|_| ()) })
     }
 
-    fn stop_recording(&self, id: JobId) -> BoxFuture<Result<(), ()>> {
+    fn stop_recording(
+        &self,
+        id: JobId,
+        intent: iptv_presentation::recording::PendingChange,
+    ) -> BoxFuture<Result<(), ()>> {
         let rt = Rc::clone(&self.runtime);
-        Box::pin(async move { rt.stop_recording(id).await.map_err(|_| ()) })
+        Box::pin(async move {
+            use iptv_presentation::recording::PendingChange;
+            match intent {
+                PendingChange::Cancel => rt.cancel_recording(id).await,
+                PendingChange::Stop => rt.stop_recording(id).await,
+                PendingChange::Delete => return Err(()),
+            }
+            .map_err(|_| ())
+        })
     }
 
     fn request_notification_permission(&self) -> BoxFuture<()> {

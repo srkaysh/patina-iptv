@@ -942,6 +942,53 @@ impl Store {
             .map(iptv_core::recording::RuleId))
     }
 
+    /// Called inside the accepting transaction. A catalog row number is never
+    /// part of the identity. A gap is invalid if a listing now covers it.
+    pub fn recording_target_current(
+        &self,
+        target: &iptv_core::recording::AiringTarget,
+        now: i64,
+    ) -> Result<bool> {
+        let r = &target.original;
+        if !(r.start..r.end).contains(&now) {
+            return Ok(false);
+        }
+        let same_channel: bool = self.conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM channels c JOIN guide_revisions g ON g.source_id=c.source_id
+             WHERE c.source_id=?1 AND c.id=?2 AND g.incarnation=?3)",
+            params![r.source, r.channel, target.incarnation],
+            |row| row.get(0),
+        )?;
+        if !same_channel {
+            return Ok(false);
+        }
+        let offset = self.channel_guide_offset_seconds(crate::SourceId(r.source), &r.channel)?;
+        let current = self
+            .conn
+            .query_row(
+                "SELECT p.start,p.stop,p.title FROM epg_programs p
+             JOIN epg_bindings b ON b.epg_channel_id=p.channel_id
+             WHERE b.source_id=?1 AND b.channel_key=?2 AND p.start<=?3 AND p.stop>?3
+             ORDER BY p.start DESC LIMIT 1",
+                params![r.source, r.channel, now - offset],
+                |row| {
+                    Ok((
+                        row.get::<_, i64>(0)?,
+                        row.get::<_, i64>(1)?,
+                        row.get::<_, String>(2)?,
+                    ))
+                },
+            )
+            .optional()?;
+        Ok(match (current, &target.listing) {
+            (Some((start, end, title)), Some(expected)) => {
+                start == r.start - offset && end == r.end - offset && title == *expected
+            }
+            (None, None) => true,
+            _ => false,
+        })
+    }
+
     /// The same primary provider group used when projecting guide timestamps.
     pub fn channel_guide_offset_seconds(
         &self,

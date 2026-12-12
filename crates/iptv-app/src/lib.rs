@@ -227,3 +227,6 @@ pub fn desktop_guide_header(width: f32, height: f32) -> crate::kit::layout::Guid
 pub fn phone_guide_header(width: f32, height: f32, text: f32) -> crate::kit::layout::GuideHeader {
     crate::kit::layout::GuideHeader::of(width, height, kit::scale::PHONE, text)
 }
+
+#[cfg(feature = "test-support")]
+pub use test_support::record_delivery::hold_record_delivery;

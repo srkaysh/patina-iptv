@@ -4,7 +4,7 @@
 //! `Ui`, no `WindowSet`, and no direct runtime/settings access.
 
 use iptv_core::recording::{Job, Status};
-use iptv_presentation::recording::{PendingChange, status_label};
+use iptv_presentation::recording::status_label;
 use nsh_core::prelude::*;
 
 use crate::kit::facts::{Kit, TouchHook};
@@ -14,15 +14,7 @@ use crate::kit::ui_kit;
 use crate::stores::recordings::{RecordingAction, RecordingsStore};
 
 fn action_label(action: RecordingAction) -> &'static str {
-    match action {
-        RecordingAction::Cancel => tr("Cancel recording"),
-        RecordingAction::Stop => tr("Stop recording"),
-        RecordingAction::Play => tr("Play recording"),
-        RecordingAction::Resume => tr("Resume recording"),
-        RecordingAction::PlayFromBeginning => tr("Play from beginning"),
-        RecordingAction::StopPlayback => tr("Stop playback"),
-        RecordingAction::Delete => tr("Delete recording"),
-    }
+    tr(action.label())
 }
 
 mod rows;
@@ -54,23 +46,8 @@ fn format_time_only(store: RecordingsStore, unix: i64) -> String {
 }
 
 fn status(store: RecordingsStore, job: &Job) -> &'static str {
-    let (change, opening) =
-        store.read_screen(|s| (s.pending_change(job.id), s.pending_play == Some(job.id)));
-    if let Some(change) = change {
-        return match change {
-            PendingChange::Stop => tr("Stopping…"),
-            PendingChange::Cancel => tr("Canceling…"),
-            PendingChange::Delete => tr("Deleting…"),
-        };
-    }
-    if opening {
-        return tr("Opening recording…");
-    }
-    if job.status == Status::Recording && job.bytes == 0 {
-        tr("Starting recording")
-    } else {
-        tr(status_label(job.status))
-    }
+    let message = store.read_screen(|s| s.row_status(job));
+    tr(message)
 }
 
 fn translated_reason(message: &str) -> &str {
@@ -119,32 +96,32 @@ fn action_view(store: RecordingsStore, touch: TouchHook, size: Scale) -> impl In
             .px(move || size.px(24.0))
             .pb(move || size.px(16.0)),
         )
-        .children((0..4).map(move |index| {
-            when(
-                move || {
-                    store.read_screen(|s| {
-                        s.focused()
-                            .is_some_and(|j| index < store.actions_for(j).len())
-                    })
-                },
-                move || {
-                    style::action(
-                        touch,
-                        size,
-                        move || {
-                            store.read_screen(|s| {
-                                s.focused()
-                                    .and_then(|j| store.actions_for(j).get(index).copied())
-                                    .map(|action| action_label(action).to_owned())
-                                    .unwrap_or_default()
-                            })
-                        },
-                        move || store.read_screen(|s| s.action == index),
-                        move || store.perform(index),
-                    )
-                },
-            )
-        }))
+        .child(each(
+            move || {
+                store.read_screen(|s| {
+                    s.focused()
+                        .map(|j| {
+                            store
+                                .actions_for(j)
+                                .into_iter()
+                                .map(|action| (j.id, action))
+                                .collect::<Vec<_>>()
+                        })
+                        .unwrap_or_default()
+                })
+            },
+            |command| *command,
+            move |command, index| {
+                let (id, action) = command.get();
+                style::action(
+                    touch,
+                    size,
+                    move || action_label(action).to_owned(),
+                    move || store.read_screen(|s| s.action == index.get()),
+                    move || store.perform(id, action),
+                )
+            },
+        ))
 }
 
 fn requirements(store: RecordingsStore) -> &'static str {
@@ -274,7 +251,7 @@ fn library(store: RecordingsStore, kit: Kit, touch: TouchHook, size: Scale) -> V
         .inset_0()
         .child(
             library_content(store, kit, touch, size).accessibility_elements_hidden(move || {
-                store.read_screen(|s| s.actions || s.confirm_delete)
+                store.read_screen(|s| s.actions || s.delete_choice().is_some())
             }),
         )
         .child(when(

@@ -428,8 +428,8 @@ playback/player_keys.rs	root::player::pending_zap_untracked
 playback/player_keys.rs	root::player::playback_untracked
 playback/player_keys.rs	root::player::playing
 playback/player_keys.rs	root::player::surface
-playback/player_keys.rs	root::recordings::current
 playback/player_keys.rs	root::recordings::open
+playback/player_keys.rs	root::recordings::toggle_current
 playback/player_keys.rs	root::search::open
 playback/player_panels.rs	stores::panels::PanelCommand
 playback/player_panels.rs	stores::panels::PanelsStore
@@ -952,7 +952,6 @@ root/rate_match.rs	stores::window::WindowSet.rate_match
 root/recordings.rs	root::chrome::ChromeCommand
 root/recordings.rs	root::chrome::apply
 root/recordings.rs	root::chrome::mode_untracked
-root/recordings.rs	root::guide::focus_untracked
 root/recordings.rs	root::menu::close_description
 root/recordings.rs	root::menu::is_sports_program_details
 root/recordings.rs	root::play_bar::tapped

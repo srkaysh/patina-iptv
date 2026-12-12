@@ -810,3 +810,62 @@ fn converted_store_detectors_catch_each_escape_hatch() {
     assert_eq!(top_level_tree("root.rs"), "root");
     assert_eq!(top_level_tree("ui.rs"), "crate");
 }
+
+#[test]
+fn recordings_cannot_reconstruct_a_guide_selection() {
+    let (root, _) = app_sources();
+    for file in [
+        "root/recordings.rs",
+        "stores/recordings.rs",
+        "shell/ports/recordings.rs",
+    ] {
+        let source = shipped(&code(&root.join(file)));
+        let tokens = rust_tokens(&source);
+        for forbidden in ["focused_channel", "focus_untracked", "focused_guide_origin"] {
+            assert!(
+                !tokens.contains(&forbidden),
+                "{file} reads {forbidden} instead of receiving the captured airing"
+            );
+        }
+    }
+}
+
+#[test]
+fn recording_views_leave_command_policy_to_presentation() {
+    let (root, _) = app_sources();
+    for file in [
+        "screens/recordings_view.rs",
+        "screens/recordings_view/rows.rs",
+    ] {
+        let source = shipped(&code(&root.join(file)));
+        let tokens = rust_tokens(&source);
+        // Icons and colors may match status. Decisions about playback,
+        // pending operations and row eligibility belong to the model.
+        for name in [
+            "resume_ms",
+            "pending_change",
+            "pending_play",
+            "PendingChange",
+        ] {
+            assert!(!tokens.contains(&name), "{file} interprets {name}");
+        }
+        for status in ["Scheduled", "Recording"] {
+            let selection = ["Status", "::", status, "=", ">", "RecordingAction"];
+            assert!(
+                !tokens.windows(selection.len()).any(|w| w == selection),
+                "{file} chooses the {status} action"
+            );
+        }
+        for condition in [
+            ["status", "=", "="],
+            ["status", ".", "active"],
+            ["bytes", ">", "0"],
+            ["bytes", "=", "="],
+        ] {
+            assert!(
+                !tokens.windows(3).any(|w| w == condition),
+                "{file} tests {condition:?}"
+            );
+        }
+    }
+}

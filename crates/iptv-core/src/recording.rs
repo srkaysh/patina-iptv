@@ -27,6 +27,7 @@ pub enum SpaceRefusal {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RequestRefusal {
+    StaleAiring,
     UnavailableChannel,
     NameTooLong,
     InvalidDuration,
@@ -75,6 +76,15 @@ pub struct Request {
     pub start: i64,
     pub end: i64,
 }
+/// Immutable Guide selection. The capture window may be adjusted separately.
+#[derive(Clone, PartialEq, Eq)]
+pub struct AiringTarget {
+    pub original: Request,
+    pub incarnation: String,
+    /// Exact stored title, absent only when the viewer chose an unlisted slot.
+    pub listing: Option<String>,
+}
+
 impl Request {
     pub fn validate(&self, now: i64) -> Result<(), RequestRefusal> {
         if self.source <= 0 || self.channel.is_empty() || self.channel.len() > 4096 {

@@ -174,6 +174,16 @@ impl Runtime {
     pub async fn schedule_recording(&self, _request: Request) -> Result<JobId, Error> {
         Err(unavailable())
     }
+    pub async fn schedule_capture(
+        &self,
+        _request: Request,
+        _airing: Option<iptv_core::recording::AiringTarget>,
+    ) -> Result<JobId, Error> {
+        Err(unavailable())
+    }
+    pub async fn cancel_recording(&self, _id: JobId) -> Result<(), Error> {
+        Err(unavailable())
+    }
     pub async fn stop_recording(&self, _id: JobId) -> Result<(), Error> {
         Err(unavailable())
     }

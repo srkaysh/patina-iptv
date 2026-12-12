@@ -6,7 +6,7 @@ use super::{Action, Move, Pane, RemoteKey, ViewMode};
 pub(super) fn apply(ui: Owner, key: RemoteKey, action: Action) {
     let mv = |m: Move| crate::guide::lists::navigate(ui, m);
     match action {
-        Action::Record => crate::root::recordings::current(ui),
+        Action::Record => record(ui),
         Action::ShowMenu if crate::root::guide::focus_pane(ui) == Pane::Groups => {
             let entry = crate::root::guide::focus_untracked(ui).group;
             let combined =
@@ -92,4 +92,33 @@ fn page(ui: Owner, dir: isize) {
             delta: dir * rows as isize,
         },
     );
+}
+
+/// Capture the focused airing before handing off to Recordings. All later
+/// checks use the source incarnation, channel key and original UTC window.
+fn record(ui: Owner) {
+    let Some(channel) = crate::guide::lists::focused_channel(ui) else {
+        crate::root::recordings::current(ui, None);
+        return;
+    };
+    let minute = crate::root::guide::focus_untracked(ui).cursor;
+    let schedule = crate::wiring::runtime_owner::runtime().schedule();
+    let target = iptv_guide::combined::epg_channel(&*schedule, channel).and_then(|(epg, local)| {
+        let local_minute = epg.minute(iptv_core::guide::unix_of(&*schedule, minute));
+        epg.recording_target(local, local_minute, crate::kit::i18n::tr("No information"))
+    });
+    let Some(target) = target else {
+        crate::kit::toast::notify(crate::kit::i18n::tr("Choose an available channel"));
+        return;
+    };
+    #[cfg(feature = "test-support")]
+    if let Some(release) = crate::test_support::record_delivery::capture(&target.original.channel) {
+        nsh_core::prelude::spawn(async move {
+            if release.await.is_ok() && ui.is_live() {
+                crate::root::recordings::current(ui, Some(target));
+            }
+        });
+        return;
+    }
+    crate::root::recordings::current(ui, Some(target));
 }

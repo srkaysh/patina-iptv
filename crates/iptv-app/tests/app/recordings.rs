@@ -102,7 +102,6 @@ fn fixture_with_seed(
         .unwrap();
     let root = crate::isolated::data_dir(home.path());
     std::fs::create_dir_all(&root).unwrap();
-    std::fs::write(root.join("settings.json"), settings.to_json_string()).unwrap();
     let path = root.join("iptv.sqlite");
     let mut store = crate::isolated::open_database(&path).unwrap();
     let source = store
@@ -163,23 +162,15 @@ fn fixture_with_seed(
             ));
         }
         xml.push_str("</tv>");
-        let guide = home.path().join("generated-guide.xml");
-        std::fs::write(&guide, xml).unwrap();
-        store
-            .set_guide_sources(
-                source,
-                &[iptv_store_sqlite::GuideSource {
-                    feed: iptv_epg::FeedId(1001),
-                    provider_index: None,
-                    url: SecretUrl::new(guide.to_string_lossy()),
-                    name: Some("Generated guide".into()),
-                    enabled: true,
-                    shift_minutes: 0,
-                }],
-            )
-            .unwrap();
+        install_guide(home, &mut store, source, xml);
     }
     seed(&mut store, source);
+    if store.parental_credential().unwrap().is_some() {
+        settings
+            .set("parental.live_enabled", Value::Bool(true))
+            .unwrap();
+    }
+    std::fs::write(root.join("settings.json"), settings.to_json_string()).unwrap();
     drop(store);
     let mut config = EngineConfig {
         viewport: Size::new(px(1920.0), px(1080.0)),
@@ -202,6 +193,29 @@ fn fixture_with_seed(
     step(app.open_guide_groups());
     step(app.press_key("right"));
     (app, path, source, expected)
+}
+
+fn install_guide(
+    home: &crate::isolated::Home,
+    store: &mut iptv_store_sqlite::Store,
+    source: iptv_library::SourceId,
+    xml: String,
+) {
+    let guide = home.path().join("generated-guide.xml");
+    std::fs::write(&guide, xml).unwrap();
+    store
+        .set_guide_sources(
+            source,
+            &[iptv_store_sqlite::GuideSource {
+                feed: iptv_epg::FeedId(1001),
+                provider_index: None,
+                url: SecretUrl::new(guide.to_string_lossy()),
+                name: Some("Generated guide".into()),
+                enabled: true,
+                shift_minutes: 0,
+            }],
+        )
+        .unwrap();
 }
 
 /// Two jobs for later, stored the way the runtime stores them, as an
@@ -1163,4 +1177,184 @@ fn channel_menu_cancels_a_job_scheduled_before_scheduling_was_retired() {
     wait_for_jobs(&mut app, &path, "the scheduled job is canceled", |jobs| {
         jobs.len() == 1 && jobs[0].status == Status::Canceled
     });
+}
+
+#[test]
+fn record_key_keeps_the_airing_when_focus_and_catalog_order_change() {
+    let Some(home) = isolated!() else { return };
+    let (url, _server) = local_capture();
+    let catalog = |order: &str| {
+        let mut playlist = String::from("#EXTM3U\n");
+        for name in order.chars() {
+            playlist.push_str(&format!("#EXTINF:-1 tvg-id=\"{name}\" group-title=\"Generated group\",{name}\n{url}?channel={name}\n"));
+        }
+        iptv_providers::m3u::parse_m3u(&playlist)
+    };
+    // A short, second-precision listing keeps the capture away from hour
+    // boundaries and avoids reserving space for the one-hour fallback.
+    let now = crate::support::now();
+    let stop = now + 240;
+    let xml = format!(
+        r#"<tv><channel id="B"><display-name>B</display-name></channel>
+        <programme channel="B" start="{}" stop="{}"><title>Generated B live</title></programme></tv>"#,
+        iptv_epg::format_xmltv_time(now - 120),
+        iptv_epg::format_xmltv_time(stop),
+    );
+    let initial = catalog("ABC");
+    let b = initial.channels.items[1].id.as_str().to_owned();
+    let (mut app, path, source, _) = fixture_with_seed(
+        &home,
+        Idiom::Pad,
+        &url,
+        None,
+        "en",
+        ClockMode::Controlled,
+        |store, source| {
+            store
+                .replace_catalog(source, &initial.groups, &initial.channels.items, &[], &[])
+                .unwrap();
+            install_guide(&home, store, source, xml);
+        },
+    );
+    step(app.wait_for("role:cell[Generated B live]"));
+    step(app.wait_for("text:A"));
+    step(app.press_key("enter"));
+    step(app.wait_outside("A playing", Duration::from_secs(10), || {
+        iptv_app::player_has_source(0)
+    }));
+    let opens = iptv_app::player_opens(0);
+    step(app.press_key("down"));
+    let held = iptv_app::hold_record_delivery();
+    step(app.press_remote(nsh_tv::RemoteKey::Record));
+    let mut command = None;
+    step(app.wait_outside(
+        "Record captured before delivery",
+        Duration::from_secs(5),
+        || {
+            command = held.try_recv().ok();
+            command.is_some()
+        },
+    ));
+    let (captured, release) = command.unwrap();
+    assert_eq!(captured, b);
+    step(app.press_key("down"));
+    step(app.wait_for("id:guide-header-details >> text:C"));
+    let replacement = catalog("ACB");
+    let mut db = crate::isolated::open_database(&path).unwrap();
+    db.replace_catalog(
+        source,
+        &replacement.groups,
+        &replacement.channels.items,
+        &[],
+        &[],
+    )
+    .unwrap();
+    drop(db);
+    assert!(jobs(&path).is_empty());
+    release.send(()).unwrap();
+    step(app.wait_outside(
+        "B writes media after moving to third slot",
+        Duration::from_secs(15),
+        || {
+            let snapshot = jobs(&path);
+            let [job] = snapshot.as_slice() else {
+                return false;
+            };
+            let spool = iptv_runtime::recordings::media_directory(&home.data_dir())
+                .join(format!("{}.part", job.id.0));
+            job.request.channel == b
+                && job.status == iptv_core::recording::Status::Recording
+                && std::fs::metadata(spool).is_ok_and(|file| file.len() >= 188)
+        },
+    ));
+    app.run_for(Duration::from_secs(1)).unwrap();
+    step(app.wait_for("role:cell[/^● /]"));
+    let snapshot = jobs(&path);
+    assert_eq!(snapshot.len(), 1);
+    assert_eq!(snapshot[0].request.title, "Generated B live");
+    assert_eq!(snapshot[0].request.end, stop);
+    assert_eq!(iptv_app::player_opens(0), opens);
+    assert!(iptv_app::player_has_source(0));
+}
+
+fn replaced_source(home: &crate::isolated::Home, pending_pin: bool) {
+    let (url, _server) = local_capture();
+    let (mut app, path, source, _) = fixture_with_seed(
+        home,
+        Idiom::Pad,
+        &url,
+        Some(GuideFixture::Listing("Generated future program")),
+        "en",
+        ClockMode::Controlled,
+        |store, source| {
+            if pending_pin {
+                crate::resume_favorites::set_pin(store);
+                let channel = store.load_channels(source, &Default::default()).unwrap()[0]
+                    .channel
+                    .id
+                    .clone();
+                store
+                    .set_parental_blocked(
+                        &iptv_core::parental::Target::live(source.0, channel.as_str()),
+                        true,
+                    )
+                    .unwrap();
+            }
+        },
+    );
+    step(app.wait_for("role:cell[Generated live program]"));
+    let held = iptv_app::hold_record_delivery();
+    step(app.press_remote(nsh_tv::RemoteKey::Record));
+    let mut command = None;
+    step(
+        app.wait_outside("captured original source", Duration::from_secs(5), || {
+            command = held.try_recv().ok();
+            command.is_some()
+        }),
+    );
+    let (channel, release) = command.unwrap();
+    let mut release = Some(release);
+    if pending_pin {
+        release.take().unwrap().send(()).unwrap();
+        step(app.wait_for_within(
+            "id:parental-layer >> text:Enter parental PIN",
+            Duration::from_secs(20),
+        ));
+    }
+    let mut store = crate::isolated::open_database(&path).unwrap();
+    let original = store.source(source).unwrap().unwrap().source;
+    let incarnation = store.source_incarnation(source).unwrap();
+    store.delete_source(source).unwrap();
+    assert_eq!(store.add_source(&original).unwrap(), source);
+    assert_ne!(store.source_incarnation(source).unwrap(), incarnation);
+    let parsed = iptv_providers::m3u::parse_m3u(&format!(
+        "#EXTM3U\n#EXTINF:-1 tvg-id=\"generated\" group-title=\"Generated group\",A\n{url}\n"
+    ));
+    assert_eq!(parsed.channels.items[0].id.as_str(), channel);
+    store
+        .replace_catalog(source, &parsed.groups, &parsed.channels.items, &[], &[])
+        .unwrap();
+    drop(store);
+    if let Some(release) = release {
+        release.send(()).unwrap();
+    } else {
+        crate::resume_favorites::unlock(&mut app);
+    }
+    step(app.wait_for_within(
+        "id:app-notice >> text:Saved guide channel is unavailable",
+        Duration::from_secs(20),
+    ));
+    assert!(jobs(&path).is_empty());
+}
+
+#[test]
+fn replacing_a_source_before_record_delivery_refuses_the_original_airing() {
+    let Some(home) = isolated!() else { return };
+    replaced_source(&home, false);
+}
+
+#[test]
+fn replacing_a_source_during_record_pin_approval_refuses_the_original_airing() {
+    let Some(home) = isolated!() else { return };
+    replaced_source(&home, true);
 }

@@ -88,7 +88,8 @@ pub(crate) fn apply(
         crate::playback::seek::key(ui, step, repeat);
     };
     match action {
-        Action::Record => crate::root::recordings::current(ui),
+        Action::Record if fullscreen => crate::root::recordings::toggle_current(ui),
+        Action::Record => return false,
         Action::MoveLeft if buttons => {
             crate::root::panels::command(ui, crate::root::panels::PanelCommand::MoveFocus(-1))
         }
@@ -315,7 +316,7 @@ pub fn press_control(ui: nsh_core::prelude::Owner, control: Control) {
     }
     match control {
         Control::Recordings => crate::root::recordings::open(ui),
-        Control::Record => crate::root::recordings::current(ui),
+        Control::Record => crate::root::recordings::toggle_current(ui),
         Control::Search => crate::root::search::open(ui),
         Control::Multiview => crate::playback::multiview::open(ui),
         Control::ChannelList => crate::root::channels_list::open(ui, ListMode::Overlay),

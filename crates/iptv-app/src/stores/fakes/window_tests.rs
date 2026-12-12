@@ -700,7 +700,7 @@ fn assert_missing_main_only_features(window: Owner) {
     root::recordings::open(window);
     root::recordings::bind(window);
     root::recordings::on_startup_recovered(window);
-    root::recordings::current(window);
+    root::recordings::current(window, None);
     root::recordings::toggle_current(window);
     root::recordings::record_details(window, origin);
     root::recordings::record_origin(window, origin);

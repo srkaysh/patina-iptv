@@ -44,9 +44,9 @@ pub(crate) fn badge(owner: Owner, channel: usize, program: Program) -> &'static 
     store(owner).map_or("", |s| s.badge(channel, program))
 }
 
-pub(crate) fn current(owner: Owner) {
+pub(crate) fn current(owner: Owner, target: Option<iptv_core::recording::AiringTarget>) {
     if let Some(s) = store(owner) {
-        s.current();
+        s.current(target);
     }
 }
 
@@ -237,18 +237,7 @@ pub(crate) fn hooks(ui: Owner, player: crate::playback::player::Player) -> Recor
             );
             crate::root::play_bar::tapped(ui);
         }),
-        focused_guide_origin: Rc::new(move || {
-            let channel = crate::guide::lists::focused_channel(ui)?;
-            let program_start = crate::root::guide::focus_untracked(ui).cursor;
-            Some(Origin {
-                channel,
-                program_start,
-            })
-        }),
         now_minute: Rc::new(crate::guide::clock::now_minute),
-        is_fullscreen: Rc::new(move || {
-            crate::root::chrome::mode_untracked(ui) == crate::ViewMode::Fullscreen
-        }),
         close_description: Rc::new(move || {
             crate::root::menu::close_description(ui);
         }),

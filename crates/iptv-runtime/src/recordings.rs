@@ -890,10 +890,38 @@ impl Runtime {
     /// start time (Record now asks for now). The app offers nothing that
     /// starts later: scheduled recording is retired.
     pub async fn schedule_recording(&self, request: Request) -> Result<JobId, Error> {
+        self.schedule_capture(request, None).await
+    }
+
+    pub async fn schedule_capture(
+        &self,
+        request: Request,
+        airing: Option<iptv_core::recording::AiringTarget>,
+    ) -> Result<JobId, Error> {
+        const STALE: &str = "Saved guide channel is unavailable";
+        let stale = || {
+            Error::from_recording_request_refusal(iptv_core::recording::RequestRefusal::StaleAiring)
+        };
+        if let Some(target) = &airing {
+            let original = &target.original;
+            if request.source != original.source
+                || request.channel != original.channel
+                || request.title != original.title
+                || !(original.start..original.end).contains(&now())
+            {
+                return Err(stale());
+            }
+        }
         request
             .validate(now())
             .map_err(Error::from_recording_request_refusal)?;
         let admission = self.recording_admission(&request).await?;
+        if airing
+            .as_ref()
+            .is_some_and(|a| a.incarnation != admission.incarnation)
+        {
+            return Err(stale());
+        }
         if self.recordings.shared().is_stopping() || !self.services().is_current() {
             return Err(Error::unavailable("Recording service unavailable"));
         }
@@ -948,14 +976,20 @@ impl Runtime {
             .services()
             .call(move |store| {
                 store.schedule_recording_checked(id, &request, now(), |store| {
+                    if let Some(target) = &airing
+                        && !store.recording_target_current(target, now())?
+                    {
+                        return Err(iptv_store_sqlite::StoreError::Unavailable(STALE));
+                    }
                     admission.authorize(store)
                 })
             })
             .await
-            .map_err(|_| {
-                Error::unavailable(
+            .map_err(|err| match err {
+                iptv_store_sqlite::StoreError::Unavailable(STALE) => stale(),
+                _ => Error::unavailable(
                     "Recording could not be scheduled; check the channel and recording times",
-                )
+                ),
             })?;
         #[cfg(feature = "test-support")]
         self.recordings
@@ -1003,6 +1037,44 @@ impl Runtime {
                 return Ok(());
             }
         }
+    }
+
+    /// Explicit Cancel competes only with the scheduler's Scheduled claim.
+    /// A reserved worker slot does not mean the worker has won that claim.
+    pub async fn cancel_recording(&self, id: JobId) -> Result<(), Error> {
+        let canceled = self
+            .services()
+            .call(move |store| {
+                let Some(mut job) = store.recording_job(id)? else {
+                    return Ok(None);
+                };
+                if job.status != Status::Scheduled {
+                    return Ok(None);
+                }
+                let (status, message) = if job.bytes == 0 {
+                    (Status::Canceled, "Canceled")
+                } else {
+                    (Status::Partial, "Stopped by you")
+                };
+                if !store.transition_recording(id, Status::Scheduled, status, job.bytes, message)? {
+                    return Ok(None);
+                }
+                job.status = status;
+                Ok(Some(job))
+            })
+            .await?
+            .ok_or_else(|| Error::unavailable("Recording unavailable"))?;
+        if canceled.status == Status::Partial
+            && matches!(
+                recover_media(&self.services(), &canceled).await,
+                completion::Transition::Failed
+            )
+        {
+            return Err(Error::unavailable(
+                "Recording media needs recovery; check storage",
+            ));
+        }
+        Ok(())
     }
 
     pub async fn stop_recording(&self, id: JobId) -> Result<(), Error> {
