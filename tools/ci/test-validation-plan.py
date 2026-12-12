@@ -678,7 +678,8 @@ class DraftReadyReuse(unittest.TestCase):
         # Every lane the draft deferred still runs, exactly as a whole-PR plan selects it.
         for lane in v.DRAFT_DEFERRED:
             self.assertEqual(plan[lane], whole[lane], lane)
-        self.assertEqual(draft["deferred"], [lane for lane in v.DRAFT_DEFERRED if whole[lane]])
+        self.assertEqual(draft["deferred"], [lane for lane in (*v.DRAFT_DEFERRED, "fuzz") if whole[lane]])
+        self.assertEqual(plan["fuzz"], whole["fuzz"])
         self.assertEqual(plan["draft_reused"], record)
         self.assertEqual(v.gate(plan, Aggregate.successful_needs(plan)), [])
         self.assertIn("Draft run 960 attempt 1 passed this commit", self.stderr.getvalue())
@@ -1333,16 +1334,19 @@ class Aggregate(unittest.TestCase):
         draft = v.select([".github/actions/setup/action.yml"], draft=True)
         self.assertFalse(ready["draft"])
         self.assertEqual(ready["deferred"], [])
-        self.assertEqual(draft["deferred"], list(v.DRAFT_DEFERRED))
+        self.assertEqual(draft["deferred"], [*v.DRAFT_DEFERRED, "macos_host", "ios", "fuzz"])
         for lane in v.DRAFT_DEFERRED:
             self.assertTrue(ready[lane], lane)
             self.assertFalse(draft[lane], lane)
         self.assertEqual(draft["package_matrix"], {"include": []})
-        # Fast lanes are unchanged, and macOS host checks move off the deferred packaging job.
-        for lane in ("host", "windows", "android", "ios", "credentials", "stress", "fuzz"):
+        for lane in ("host", "windows", "android", "credentials", "stress"):
             self.assertEqual(draft[lane], ready[lane], lane)
         self.assertEqual(ready["macos_host"], "host")
-        self.assertEqual(draft["macos_host"], "host")
+        self.assertEqual(draft["macos_host"], "skip")
+        self.assertTrue(ready["ios_on_host"])
+        self.assertFalse(draft["ios"] or draft["ios_on_host"])
+        self.assertTrue(ready["fuzz"])
+        self.assertEqual(draft["fuzz"], [])
         # Every selected lane passing still fails a draft, naming what it deferred, so a
         # draft's result can never satisfy required checks on the commit once it is ready.
         errors = v.gate(draft, self.successful_needs(draft))
@@ -1354,9 +1358,27 @@ class Aggregate(unittest.TestCase):
         needs = self.successful_needs(draft)
         needs["host"]["result"] = "failure"
         self.assertIn("selected host: failure", v.gate(draft, needs))
-        # A draft whose change selects no heavy lane still says it is a draft.
-        docs = v.select(["crates/iptv-core/src/guide.rs"], draft=True)
-        self.assertEqual(docs["deferred"], [x for x in v.DRAFT_DEFERRED if self.plan[x]])
+        self.assertEqual(v.select(["docs/ci.md"], draft=True)["deferred"], [])
+
+    def test_drafts_keep_reusable_mac_and_explicit_ios_checks(self):
+        core = v.select(["crates/iptv-core/src/guide.rs"], draft=True)
+        self.assertEqual(core["macos_host"], "host")
+        self.assertTrue(core["ios_on_host"])
+        paths = ["crates/iptv-app/src/shell/desktop.rs", ".github/workflows/ios.yml"]
+        direct = v.select(paths, draft=True)
+        self.assertEqual(direct["macos_host"], "skip")
+        self.assertTrue(direct["ios"])
+        self.assertFalse(direct["ios_on_host"])
+        self.assertNotIn("ios", direct["deferred"])
+
+    def test_deferral_switch_restores_draft_jobs_without_changing_ready(self):
+        paths = [".github/actions/setup/action.yml"]
+        draft = v.select(paths, draft=True, defer_repeated=False)
+        self.assertEqual(draft["deferred"], list(v.DRAFT_DEFERRED))
+        self.assertEqual(draft["macos_host"], "host")
+        self.assertTrue(draft["ios_on_host"])
+        self.assertEqual(draft["fuzz"], v.select(paths)["fuzz"])
+        self.assertEqual(v.select(paths), v.select(paths, defer_repeated=False))
 
     def test_draft_selection_is_validated(self):
         for tier in ("full", "release"):
@@ -1386,7 +1408,8 @@ class Aggregate(unittest.TestCase):
                 draft = v.select([path], draft=True)
                 self.assertFalse(draft["macos_app"])
                 self.assertIn("macos_app", draft["deferred"])
-                self.assertEqual(draft["macos_host"], "host")
+                self.assertEqual(draft["macos_host"], "skip")
+                self.assertIn("macos_host", draft["deferred"])
         # Documentation, portable crates and other hosts keep today's macOS work.
         for path in ("docs/ci.md", "README.md", "crates/iptv-core/src/guide.rs", "hosts/android/build.gradle.kts",
                      "crates/iptv-presentation/src/lib.rs"):

@@ -262,10 +262,11 @@ BRANCH_PR_RUNS = 100
 # Heavy lanes a draft pull request defers until it is marked ready for review.
 # `macos_app` is the macOS application harness inside the macOS host checks.
 DRAFT_DEFERRED = ("packages", "windows-package", "smoke", "macos_app")
+DRAFT_OPTIONAL = ("macos_host", "ios", "fuzz")
 
 
 def select(paths, tier="pr", root=ROOT, candidate_build=False, draft=False, reuse=None, incremental=None,
-           draft_reuse=None, version_only=False, master=None):
+           draft_reuse=None, version_only=False, master=None, defer_repeated=True):
     if tier not in ("pr", "full", "release"):
         raise ValueError(f"unknown validation tier: {tier}")
     if type(version_only) is not bool or (version_only and (tier != "pr" or incremental is not None or not all(
@@ -369,6 +370,19 @@ def select(paths, tier="pr", root=ROOT, candidate_build=False, draft=False, reus
     result["draft"] = draft
     result["deferred"] = [lane for lane in DRAFT_DEFERRED if result[lane]] if draft else []
     if draft:
+        # A ready run needs the whole macOS job when it adds the app harness.
+        # Keep the reusable host job for other changes and keep an explicitly
+        # selected standalone iOS workflow even when deferring its usual host.
+        if defer_repeated and result["macos_app"]:
+            macos_host = False
+            result["deferred"].append("macos_host")
+            if result["ios"] and "ios" not in requested:
+                result["ios"] = False
+                result["deferred"].append("ios")
+        # The jobs API does not identify which fuzz targets passed.
+        if defer_repeated and result["fuzz"]:
+            result["fuzz"] = []
+            result["deferred"].append("fuzz")
         result["package_matrix"] = {"include": []}
         for lane in DRAFT_DEFERRED:
             result[lane] = False
@@ -600,7 +614,8 @@ def gate(plan, needs):
     if tier not in ("pr", "full", "release"):
         return errors + ["validation tier is missing or invalid"]
     draft, deferred = plan.get("draft", False), plan.get("deferred", [])
-    if (type(draft) is not bool or not isinstance(deferred, list) or not set(deferred) <= set(DRAFT_DEFERRED)
+    if (type(draft) is not bool or not isinstance(deferred, list)
+            or not set(deferred) <= set(DRAFT_DEFERRED + DRAFT_OPTIONAL)
             or (draft and tier != "pr") or (deferred and not draft)):
         errors.append("draft selection is missing or invalid")
     elif draft:
@@ -1375,7 +1390,8 @@ def main():
               file=sys.stderr)
         draft_reuse = None
     plan = select(paths, tier, candidate_build=candidate_build, draft=draft, reuse=reuse, incremental=incremental,
-                  draft_reuse=draft_reuse, version_only=version_only, master=master)
+                  draft_reuse=draft_reuse, version_only=version_only, master=master,
+                  defer_repeated=os.environ.get("DEFER_REPEATED_DRAFT_JOBS") != "false")
     print("plan=" + json.dumps(plan, separators=(",", ":")))
     # Lanes whose results come from another run; ci.yml skips its Linux part for host-linux.
     print("reused_lanes=" + json.dumps(reuse["lanes"] if reuse else plan.get("draft_reused", {}).get("lanes", [])))

@@ -64,7 +64,8 @@ harnesses on macOS (`check-plan.py --app-tests`, about 15 minutes), on whichever
 runner holds the macOS host checks; the aggregate requires its
 `macos-app-verified` evidence. macOS-only paths, such as the File menu and
 `host::MACOS` branches, run nowhere else (#466 reached master untested). A draft
-defers it as `macos_app`; documentation-only and other-host changes skip it.
+defers it as `macos_app` along with the host job that will run it.
+Documentation-only and other-host changes skip it.
 When a PR also builds the macOS package, the package and the host checks run
 on two macOS runners in parallel. In one job, the host suite (about 25 minutes
 with the harness) ran after the package build (about 20). That made the job about
@@ -274,9 +275,9 @@ release/rehearsal runs always exercise the full path and requested matrix,
 including optional iOS packaging. Publication still attests the final signed
 bytes under the release workflow/tag/SHA and verifies public bytes afterwards.
 
-PR validation cancels older runs of that PR. A draft PR runs only the fast lanes;
-its packaging, Windows installer, emulator smoke and macOS application
-harness lanes wait until it is marked ready for review. That run repeats only what the
+PR validation cancels older runs of that PR. Drafts postpone packaging,
+the Windows installer, emulator smoke, fuzz and the macOS application
+harness with its host job until review. The ready run repeats only what the
 earlier run at the same commit deferred or did not pass (see "Reusing the draft run when a PR is
 marked ready"); with no such run it is a complete run. Open a PR as a draft
 while pushing fixups. A draft run always fails its gate, naming the lanes it
@@ -456,9 +457,16 @@ full-history checkout.
 
 ### Reusing the draft run when a PR is marked ready
 
-A draft PR's run runs the fast lanes and defers the heavy ones (`DRAFT_DEFERRED`:
-packages, the Windows installer, Android smoke and the macOS
-application harness). Its aggregate fails on purpose. Marking the PR ready at the
+A draft postpones work that the ready run would have to repeat. When the
+macOS application harness is selected, its entire host job waits until review,
+including any iOS compilation it would perform. Other drafts keep their
+reusable macOS host checks. Editing the standalone iOS workflow still tests
+it directly. Fuzz waits until review because the jobs API cannot prove
+which targets ran. Set the repository variable
+`VALIDATION_DEFER_REPEATED_DRAFT_JOBS` to `false` to restore draft host, iOS
+and fuzz work while still deferring the app harness, installer, packages and smoke.
+
+The draft aggregate fails on purpose. Marking the PR ready at the
 same commit used to rerun every lane, including the ones the draft run had just
 passed. Now the `ready_for_review` run reruns only what the draft deferred and
 any lane that run did not pass. Setting the repository variable
