@@ -157,6 +157,12 @@ fn emby_eof_before_the_first_sample_completes_the_title() {
             let (movie, _) = fx.player.vod.get_untracked().unwrap();
             assert!(movie.ended && movie.progress.completed);
             assert_eq!(movie.progress.position_ms, 64_000);
+
+            // Play cancels a pending automatic advance before the URL returns.
+            main.finished.set(true);
+            player::set_paused(fx.owner, false);
+            assert!(!main.finished.get_untracked());
+            assert!(!fx.player.vod.get_untracked().unwrap().0.ended);
             fx.dispose();
         })
     });

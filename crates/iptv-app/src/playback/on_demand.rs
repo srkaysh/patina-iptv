@@ -34,8 +34,6 @@ pub fn seek_to(ui: nsh_core::prelude::Owner, ms: u64, commit: bool) -> bool {
             return false;
         }
         crate::playback::interruption::viewer_acted(ui);
-        // Cancel automatic advance now, before the provider starts reopening.
-        native_player.clear_ended();
         let preference = if offset > 0 {
             iptv_providers::emby::StreamPreference::Transcode
         } else {

@@ -859,8 +859,9 @@ fn archive_current(schedule: &dyn Schedule, channel: usize, window: Archive) -> 
     let Some((epg, local)) = iptv_guide::combined::epg_channel(schedule, channel) else {
         return false;
     };
-    !epg.ensure_loaded(epg.stored_epg_time(local, window.start))
-        || epg.archive_at(local, window.start) == Some(window)
+    epg.supports_archive(local, window)
+        && (!epg.ensure_loaded(epg.stored_epg_time(local, window.start))
+            || epg.archive_at(local, window.start) == Some(window))
 }
 
 pub(crate) fn guide_offset(schedule: &dyn Schedule, channel: usize) -> i32 {
@@ -1514,6 +1515,9 @@ fn open(
                 preference,
             )
         });
+        // Read the ended position first so Play restarts at zero. Invalidate
+        // pending autoplay before yielding to the provider for a new URL.
+        native_player.clear_ended();
         let key = playing.key.clone();
         crate::wiring::tasks::spawn_in_app(async move {
             let owner = crate::wiring::runtime_owner::runtime();

@@ -590,6 +590,10 @@ impl Tune {
             };
             // Search can select an indexed listing from an older, unloaded day.
             // Verify it before consuming a PIN or replacing the active player.
+            if !epg.supports_archive(local, window) {
+                crate::kit::toast::notify(crate::kit::i18n::tr("Channel unavailable"));
+                return PlayAdmission::Rejected;
+            }
             let at = epg.stored_epg_time(local, window.start);
             if !epg.ensure_loaded(at) {
                 let Some(epoch) = LiveTuneEpoch::of(ui) else {
