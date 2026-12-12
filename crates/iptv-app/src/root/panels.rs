@@ -136,6 +136,7 @@ pub(crate) fn build_panels_store(epoch: Instant) -> PanelsStore {
                             attempts: f.attempts,
                             retrying: f.retrying,
                             account_limit: crate::playback::multiview::account_limit(),
+                            try_channel: crate::playback::player::sports_retry_channel(owner),
                             startup_channel,
                         },
                         _ => h.indicator(now).map_or(MainHealthFact::Hidden, |reason| {
@@ -154,9 +155,21 @@ pub(crate) fn build_panels_store(epoch: Instant) -> PanelsStore {
             catalog: Rc::new(crate::wiring::runtime_owner::schedule),
             channel_number: Rc::new(move |ch| crate::guide::lists::shown_number(owner, ch)),
             channel_name: Rc::new(crate::channel_name),
+            score_privacy: Rc::new(move || {
+                crate::root::sports_watch::protects_playback_labels(owner)
+            }),
             takes_swipes: Rc::new(move || touch_zap_takes_swipes(owner)),
             touch_zap_apply: Rc::new(move |outcome, y| touch_zap_apply(owner, outcome, y)),
-            game: Rc::new(move || crate::root::sports_watch::on_screen(owner)),
+            game: Rc::new(move || {
+                let game = crate::root::sports_watch::on_screen(owner)?;
+                let league = crate::root::sports::store(owner)
+                    .and_then(|store| store.event(&game.event))
+                    .map(|event| event.league);
+                Some(crate::stores::panels::PanelGame {
+                    fixture: game,
+                    league,
+                })
+            }),
             replay_labels: Rc::new(move || crate::root::sports_watch::replay_labels(owner)),
             replay_kickoff: Rc::new(move || crate::playback::player::sports_replay_kickoff(owner)),
         },

@@ -24,13 +24,17 @@ enum Status {
         message: String,
         detail: String,
         allow_downgrade: bool,
+        try_channel: Option<String>,
     },
     /// A replayed program reached its end.
-    Over,
+    Over {
+        fixture_replay: bool,
+    },
 }
 
 fn status_of(store: PanelsStore) -> Status {
     let hooks = store.hooks();
+    let protect = hooks.score_privacy.clone();
     let channel = (hooks.playing_channel)();
     let demand = (hooks.on_demand_active)();
     if (hooks.mode)() == ViewMode::Overlay {
@@ -61,14 +65,24 @@ fn status_of(store: PanelsStore) -> Status {
     }
     match health {
         MainHealthFact::Hidden => Status::Hidden,
-        MainHealthFact::Over => Status::Over,
+        MainHealthFact::Over => Status::Over {
+            fixture_replay: (hooks.replay_labels)()
+                .is_some_and(|replay| replay.fixture_replay.is_some()),
+        },
         MainHealthFact::Waiting {
             reason,
             startup_channel,
         } => {
             let waiting = waiting_text(&reason);
             Status::Waiting(match startup_channel {
-                Some(name) => format!("{name} · {waiting}"),
+                Some(name) => {
+                    let name = crate::kit::listing_labels::channel_with_score_privacy(
+                        &name,
+                        None,
+                        protect(),
+                    );
+                    format!("{name} · {waiting}")
+                }
                 None => waiting,
             })
         }
@@ -78,6 +92,7 @@ fn status_of(store: PanelsStore) -> Status {
             attempts,
             retrying,
             account_limit,
+            try_channel,
             startup_channel,
         } => {
             let emby_message = match detail.as_str() {
@@ -96,7 +111,14 @@ fn status_of(store: PanelsStore) -> Status {
                         "name",
                         (hooks.on_demand_title)()
                             .or(startup_channel)
-                            .unwrap_or_else(|| (hooks.channel_name)(channel.unwrap_or(0)))
+                            .unwrap_or_else(|| {
+                                let ch = channel.unwrap_or(0);
+                                crate::kit::listing_labels::channel_with_score_privacy(
+                                    &(hooks.channel_name)(ch),
+                                    None,
+                                    protect(),
+                                )
+                            })
                             .as_str()
                             .into(),
                     )],
@@ -121,6 +143,7 @@ fn status_of(store: PanelsStore) -> Status {
                     ),
                 },
                 allow_downgrade: kind == iptv_core::playback::ErrorKind::HttpsDowngrade,
+                try_channel,
             }
         }
     }
@@ -144,7 +167,7 @@ pub fn status(
     let compact_size = compact.clone();
     let size = move |full: f32| px(if compact_size() { full * 0.6 } else { full });
     let waiting = move || matches!(status.get(), Status::Waiting(_));
-    let card = move || matches!(status.get(), Status::Failed { .. } | Status::Over);
+    let card = move || matches!(status.get(), Status::Failed { .. } | Status::Over { .. });
     let secondary = move || tint(WHITE, TEXT_SECONDARY_ALPHA);
     let any_overlay_retry = hooks.any_overlay_open.clone();
     let play_bar_captures = hooks.play_bar_captures.clone();
@@ -243,6 +266,9 @@ pub fn status(
                 .child(
                     text(move || match status.get() {
                         Status::Failed { title, .. } => title,
+                        Status::Over {
+                            fixture_replay: true,
+                        } => tr("The replay has ended").into(),
                         _ if on_demand_title() => tr("Playback finished").into(),
                         _ => tr("The program has ended").to_owned(),
                     })
@@ -253,6 +279,9 @@ pub fn status(
                 .child(
                     text(move || match status.get() {
                         Status::Failed { message, .. } => message,
+                        Status::Over {
+                            fixture_replay: true,
+                        } => String::new(),
                         _ if on_demand_msg() => String::new(),
                         _ => tr("Next (⏭) returns to live.").to_owned(),
                     })
@@ -294,6 +323,12 @@ pub fn status(
                             } else {
                                 tr("Allow HTTPS to HTTP redirects").to_owned()
                             }
+                        } else if let Status::Failed {
+                            try_channel: Some(channel),
+                            ..
+                        } = status.get()
+                        {
+                            trf("Try {channel}", &[("channel", channel.as_str().into())])
                         } else if retry_keys_label() {
                             tr("OK  Try again").to_owned()
                         } else {

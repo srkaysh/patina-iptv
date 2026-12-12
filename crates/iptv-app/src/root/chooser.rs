@@ -52,7 +52,14 @@ pub(crate) fn build_chooser_store(ui: nsh_core::prelude::Owner, rt: Rc<Runtime>)
         }),
         touch_zap: Rc::new(move || crate::root::panels::touch_zap_touched(ui)),
     };
-    ChooserStore::new(LiveChooserPort::new(rt), LiveTaskPort, hooks)
+    let scores_hidden = move || crate::root::sports_watch::history_scores_hidden(ui);
+    let protect_listing =
+        move |key: &str| crate::root::sports_watch::protects_history_listing(ui, key);
+    ChooserStore::new(
+        LiveChooserPort::new(rt, Rc::new(scores_hidden), Rc::new(protect_listing)),
+        LiveTaskPort,
+        hooks,
+    )
 }
 
 pub(crate) fn is_open(owner: Owner, leave: bool) -> bool {

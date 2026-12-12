@@ -159,6 +159,12 @@ pub(crate) fn build_play_bar_store(owner: Owner, epoch: Instant) -> PlayBarStore
                     crate::root::shared::data_version(owner);
                     crate::channel_name(ch)
                 }),
+                score_privacy: Rc::new(move || {
+                    crate::root::sports_watch::protects_playback_labels(owner)
+                }),
+                history_scores_hidden: Rc::new(move || {
+                    crate::root::sports_watch::history_scores_hidden(owner)
+                }),
                 // The shared list version moves as any window plays a
                 // channel or history is cleared (favorites republished).
                 recent_channels: Rc::new(move || {

@@ -248,15 +248,17 @@ fn commit(ui: nsh_core::prelude::Owner) {
     };
     log::info!("iptv seek: catch-up to {target} s into the program");
     player.main().position_ms.set(0);
-    crate::playback::player::play(
-        ui,
-        channel,
-        Playback::CatchUp {
-            start,
-            offset: target,
-        },
-        TuneGroup::Current,
-    );
+    crate::root::sports_watch::seek_replay(ui, || {
+        crate::playback::player::play(
+            ui,
+            channel,
+            Playback::CatchUp {
+                start,
+                offset: target,
+            },
+            TuneGroup::Current,
+        );
+    });
     crate::root::player::command(ui, crate::root::player::PlayerCommand::SetSeekTarget(None));
     show_info(ui);
 }

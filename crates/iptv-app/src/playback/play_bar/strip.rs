@@ -9,6 +9,7 @@
 //! games come first, under a line that counts the live games no channel
 //! of the viewer's lists.
 
+use iptv_core::sports::leagues::GameNoun;
 use iptv_presentation::play_bar::strip::{Item, Row, clear_enabled};
 use nsh_core::EllipsizeMode;
 use nsh_core::prelude::*;
@@ -301,7 +302,17 @@ fn channel(
     let number = computed(move || number(channel()));
     let channel_name = hooks.channel_name.clone();
     let label_number = hooks.channel_number.clone();
-    let label_name = hooks.channel_name.clone();
+    let scores_hidden = hooks.history_scores_hidden.clone();
+    let safe_title = computed(move || {
+        let title = channel_name(channel());
+        if scores_hidden()
+            && let Some(label) =
+                crate::kit::sports_words::history_channel_label(&title, || Some(number.get()))
+        {
+            return (label, true);
+        }
+        (title, false)
+    });
     let catalog = hooks.catalog.clone();
     let logo = computed(move || crate::kit::content_image::channel_logo(&*catalog(), channel()));
     tile(
@@ -314,7 +325,12 @@ fn channel(
     )
     .test_id("recent-strip-channel")
     .label(move || {
-        crate::kit::listing_labels::numbered(label_number(channel()), &label_name(channel()))
+        safe_title.with(|(title, masked)| {
+            crate::kit::listing_labels::numbered(
+                (!*masked).then(|| label_number(channel())).flatten(),
+                title,
+            )
+        })
     })
     .child(
         // A channel without a logo shows its number in the logo's place,
@@ -345,14 +361,15 @@ fn channel(
     )
     .child(
         name(move || {
-            let title = channel_name(channel());
             // The browser renderer only supports tail ellipsis. A logo
             // occupies the number's usual place, so lead with the number.
-            if crate::host::REMOTE_ONLY && logo.with(Option::is_some) {
-                crate::kit::listing_labels::numbered(Some(number.get()), &title)
-            } else {
-                title
-            }
+            let lead_number = crate::host::REMOTE_ONLY && logo.with(Option::is_some);
+            safe_title.with(|(title, masked)| {
+                crate::kit::listing_labels::numbered(
+                    (lead_number && !*masked).then(|| number.get()),
+                    title,
+                )
+            })
         })
         .text_overflow(EllipsizeMode::Middle),
     )
@@ -368,9 +385,9 @@ fn summary(games: Option<&LiveGames>) -> String {
         format!(
             "{} · {}",
             tr("Live games, then recently watched"),
-            trf(
-                "{count, plural, one {# more live game isn't on your channels} other {# more live games aren't on your channels}}",
-                &[("count", elsewhere.into())],
+            crate::kit::sports_words::unavailable_live_count(
+                games.map(|games| games.elsewhere_noun).unwrap_or_default(),
+                elsewhere,
             )
         )
     }
@@ -393,9 +410,23 @@ fn heading_summary(games: Option<&LiveGames>, available: f32, channel_focused: b
     if measure_text(&roboto_font(size), &full).0.ceil() + channel_room <= available {
         return full;
     }
+    short_unavailable_count(
+        games.map(|games| games.elsewhere_noun).unwrap_or_default(),
+        elsewhere,
+    )
+}
+
+fn short_unavailable_count(noun: GameNoun, count: usize) -> String {
     trf(
-        "{count, plural, one {# more not on your channels} other {# more not on your channels}}",
-        &[("count", elsewhere.into())],
+        match noun {
+            GameNoun::Game => {
+                "{count, plural, one {# more not on your channels} other {# more not on your channels}}"
+            }
+            GameNoun::Match => {
+                "{count, plural, one {# more match not on your channels} other {# more matches not on your channels}}"
+            }
+        },
+        &[("count", count.into())],
     )
 }
 
@@ -554,4 +585,50 @@ fn clear(
                     tint(WHITE, if enabled() { 0xFF } else { TEXT_DISABLED_ALPHA })
                 }),
         )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::kit::i18n::in_language;
+
+    #[test]
+    fn strip_counts_use_the_shared_noun_in_both_widths_and_locales() {
+        for (language, noun, full, short) in [
+            (
+                "en",
+                GameNoun::Game,
+                "Live games, then recently watched · 2 more live games aren't on your channels",
+                "2 more not on your channels",
+            ),
+            (
+                "en",
+                GameNoun::Match,
+                "Live games, then recently watched · 2 more live matches aren't on your channels",
+                "2 more matches not on your channels",
+            ),
+            (
+                "fr",
+                GameNoun::Game,
+                "Matchs en direct, puis Regardés récemment · 2 autres matchs en direct ne sont pas disponibles sur vos chaînes",
+                "2 autres matchs absents de vos chaînes",
+            ),
+            (
+                "fr",
+                GameNoun::Match,
+                "Matchs en direct, puis Regardés récemment · 2 autres matchs en direct ne sont pas disponibles sur vos chaînes",
+                "2 autres matchs absents de vos chaînes",
+            ),
+        ] {
+            in_language(language, || {
+                let games = LiveGames {
+                    elsewhere: 2,
+                    elsewhere_noun: noun,
+                    ..LiveGames::default()
+                };
+                assert_eq!(summary(Some(&games)), full);
+                assert_eq!(short_unavailable_count(noun, games.elsewhere), short);
+            });
+        }
+    }
 }

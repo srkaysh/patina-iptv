@@ -35,7 +35,8 @@ use std::future::Future;
 use std::rc::Rc;
 use std::sync::Arc;
 
-pub use directory::{listed_teams, roster_team_key};
+pub use directory::{listed_teams, participant_roster_names, roster_team_key};
+pub use local::guide_cups::GuideCupAiring;
 pub use reminders::{Kickoff, ReminderNotice, ReminderTime};
 
 /// Whether the league participates in the current Sports Hub rollout.
@@ -148,6 +149,8 @@ pub struct SportsSnapshot {
     window: Option<Interval>,
     guide_read_error: Option<InspectionError>,
     fixture_events: BTreeSet<EventKey>,
+    fresh_fixture_events: BTreeSet<EventKey>,
+    fixture_completions: BTreeMap<EventKey, i64>,
     suppressed_fixtures: Vec<Event>,
     reminder_fixtures: BTreeMap<EventKey, (Interval, iptv_core::sports::EventStatus)>,
     complete_fixture_windows: BTreeMap<LeagueKey, Interval>,
@@ -156,6 +159,7 @@ pub struct SportsSnapshot {
     fixture_approvals: Vec<iptv_library::inspection::SportsFixtureApproval>,
     reminder_projections: Vec<(EventKey, EventKey)>,
     team_logos: HashMap<TeamKey, Vec<fixtures::TeamLogo>>,
+    guide_cups: BTreeMap<TeamKey, Vec<GuideCupAiring>>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -198,6 +202,16 @@ pub struct SportsGuideOption {
 }
 
 impl SportsSnapshot {
+    /// Returns the best known completion time of a displayed fixture.
+    pub fn fixture_completion(&self, event: &EventKey) -> Option<i64> {
+        self.fixture_completions.get(event).copied()
+    }
+
+    /// First-run cup listings from the guide for a followed club.
+    pub fn guide_cup_airings(&self, team: &TeamKey) -> &[GuideCupAiring] {
+        self.guide_cups.get(team).map_or(&[], Vec::as_slice)
+    }
+
     /// Plays from the same saved history used by Recently watched.
     pub fn channel_plays(&self, channel: &iptv_core::live::Identity) -> u32 {
         self.plays
@@ -229,6 +243,11 @@ impl SportsSnapshot {
                 same_sport: sport.is_some() && listing.sports.contains(&sport),
             })
             .collect()
+    }
+
+    /// Canonical event keys backed by fresh positive fixture observations.
+    pub fn fresh_fixture_event_keys(&self) -> &BTreeSet<EventKey> {
+        &self.fresh_fixture_events
     }
 
     /// Canonical event keys with an observed fixture record in the accepted window.
@@ -321,6 +340,7 @@ struct FixtureProof {
     names: retrieval::NameEvidence,
     direct: bool,
     guide_event: Option<EventKey>,
+    candidate: Option<GuideCandidateReason>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -339,6 +359,7 @@ struct LocalProof {
     fixture: Option<FixtureProof>,
     fresh_until: Option<i64>,
     initially_confirmed: bool,
+    listing_hidden: bool,
     overlap_trimmed: bool,
 }
 
@@ -348,14 +369,35 @@ impl LocalProof {
     }
 }
 
+/// Why this guide listing can be offered for manual inspection.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GuideCandidateReason {
+    /// The listing names the competition and starts at the fixture's kickoff.
+    LeagueOnly,
+    /// The programme starts before the league's allowed lead-in.
+    StartsTooEarly,
+    /// The listing names the matchup but lacks enough evidence for verification.
+    UnverifiedAiring,
+}
+
 /// A source-specific local option with its original evidence envelope.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct SportsOption {
     /// Current classification for display. Admission checks the sealed authority independently.
     pub option: WatchOption,
     source_name: String,
     canonical: Option<EventKey>,
     proof: Option<LocalProof>,
+}
+
+impl std::fmt::Debug for SportsOption {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct(stringify!(SportsOption))
+            .field("option", &self.option)
+            .field("candidate", &self.guide_candidate_reason())
+            .finish_non_exhaustive()
+    }
 }
 
 impl SportsOption {
@@ -372,7 +414,16 @@ impl SportsOption {
     /// The guide listing's own title for the airing, when local guide
     /// data proposed it.
     pub fn listing_title(&self) -> Option<&str> {
-        self.proof.as_ref().map(|proof| proof.title.as_str())
+        self.proof
+            .as_ref()
+            .filter(|proof| !proof.listing_hidden)
+            .map(|proof| proof.title.as_str())
+            .filter(|title| !title.is_empty())
+    }
+
+    /// The reason for offering an unverified guide listing on a scheduled fixture.
+    pub fn guide_candidate_reason(&self) -> Option<GuideCandidateReason> {
+        self.proof.as_ref()?.fixture.as_ref()?.candidate
     }
 
     /// Whether the guide cut this listing short where the next listing starts.
@@ -391,6 +442,31 @@ impl SportsOption {
             .map(|fixture| fixture.kickoff)
             .or(proof.event.interval)
             .map(Interval::start)
+    }
+
+    fn is_archive_candidate(&self) -> bool {
+        self.option.status == WatchStatus::Possible
+            && self.proof().is_ok_and(|proof| {
+                proof.event.status == iptv_core::sports::EventStatus::Final
+                    && self.guide_candidate_reason().is_some()
+            })
+    }
+
+    /// Offset within the selected programme, or zero when kickoff is outside it.
+    pub fn replay_offset(&self, now: i64) -> i32 {
+        let Ok(proof) = self.proof() else {
+            return 0;
+        };
+        if !iptv_core::sports::leagues::ReplayProfile::for_league(&proof.event.league.0)
+            .from_fixture_start
+        {
+            return 0;
+        }
+        self.kickoff()
+            .filter(|&kickoff| kickoff <= now && proof.airing.contains(kickoff))
+            .and_then(|kickoff| kickoff.checked_sub(proof.airing.start()))
+            .and_then(|offset| i32::try_from(offset).ok())
+            .unwrap_or_default()
     }
 
     fn display_under(&mut self, event: &EventKey) {
@@ -473,14 +549,33 @@ fn observe_fixtures(cache: &fixtures::Cache, window: Interval, now: i64) -> fixt
 }
 
 fn fixture_current(proof: &LocalProof, retrieval: &retrieval::Retrieval<'_>) -> bool {
-    let matching = retrieval.find(
+    let matching = retrieval.find_listing(
         &proof.title,
         proof.sub_title.as_deref(),
         &proof.category,
         &proof.station,
         proof.description.as_deref(),
-        proof.airing.start(),
+        proof.airing,
     );
+    if let Some(fixture) = &proof.fixture
+        && fixture.names == retrieval::NameEvidence::LeagueOnly
+    {
+        return matches!(matching, retrieval::Match::Unknown)
+            && retrieval
+                .league_only_games(
+                    &proof.title,
+                    proof.sub_title.as_deref(),
+                    &proof.category,
+                    proof.description.as_deref(),
+                    proof.airing.start(),
+                )
+                .into_iter()
+                .any(|record| {
+                    record.identity == fixture.identity
+                        && record.event.key == fixture.event
+                        && record.event.interval == Some(fixture.kickoff)
+                });
+    }
     match (&proof.fixture, matching) {
         (None, retrieval::Match::Unknown) => true,
         (None, retrieval::Match::Unique(record, retrieval::NameEvidence::Title)) => {
@@ -585,6 +680,7 @@ fn finish_snapshot(
     });
     let broadcast_hints = broadcasters::current(hints, &observed, now);
     fixture_links::project(snapshot, observed, now);
+    fixture_links::finish_guide_candidates(snapshot, now);
     broadcasters::attach(snapshot, broadcast_hints);
     snapshot.events.sort_by(|a, b| {
         (a.interval.is_none(), a.interval, &a.key).cmp(&(b.interval.is_none(), b.interval, &b.key))
@@ -702,11 +798,17 @@ impl Runtime {
                             .flat_map(|group| &group.options)
                             .map(|option| &option.choice),
                     )
-                    .map(|choice| ChannelRef {
-                        source: SourceId(choice.option.channel.source),
-                        content: iptv_providers::ContentId::from_stored(
-                            &choice.option.channel.channel,
-                        ),
+                    .map(|choice| &choice.option.channel)
+                    .chain(
+                        snapshot
+                            .guide_cups
+                            .values()
+                            .flatten()
+                            .map(|cup| &cup.channel),
+                    )
+                    .map(|channel| ChannelRef {
+                        source: SourceId(channel.source),
+                        content: iptv_providers::ContentId::from_stored(&channel.channel),
                     })
                     .collect();
                 channels.extend(snapshot.sports_listings.iter().map(|listing| ChannelRef {
@@ -1000,6 +1102,27 @@ impl Runtime {
         now: i64,
         control: InspectionControl,
     ) -> impl Future<Output = InspectionResult<SportsAdmission>> + use<> {
+        self.revalidate_sports_option(choice, now, control, false)
+    }
+
+    /// Rechecks a verified or explicitly selected unverified archive occurrence.
+    pub fn revalidate_sports_archive(
+        &self,
+        choice: SportsOption,
+        now: i64,
+        control: InspectionControl,
+    ) -> impl Future<Output = InspectionResult<SportsAdmission>> + use<> {
+        self.revalidate_sports_option(choice, now, control, true)
+    }
+
+    fn revalidate_sports_option(
+        &self,
+        choice: SportsOption,
+        now: i64,
+        control: InspectionControl,
+        archive: bool,
+    ) -> impl Future<Output = InspectionResult<SportsAdmission>> + use<> {
+        let candidate_archive = archive && choice.is_archive_candidate();
         let services = self.services();
         let source = SourceId(choice.option.channel.source);
         let active = self.schedule();
@@ -1013,7 +1136,9 @@ impl Runtime {
                 return Err(InspectionError::OwnerClosed);
             }
             row?;
-            if !proof.initially_confirmed || choice.option.status != WatchStatus::Confirmed {
+            if !(candidate_archive
+                || proof.initially_confirmed && choice.option.status == WatchStatus::Confirmed)
+            {
                 return Err(InspectionError::StaleEvidence);
             }
             let dismissals = &self.sports_state().dismissals;
@@ -1044,7 +1169,7 @@ impl Runtime {
                 description_at,
                 move |evidence, dismissed| {
                     let timing = league_timing(&proof.event.league.0);
-                    local::recheck(evidence, &proof, now, dismissed, timing)
+                    local::recheck(evidence, &proof, now, dismissed, timing, candidate_archive)
                 },
             );
             (read, fences)
@@ -1082,13 +1207,16 @@ impl Runtime {
 
     /// Resolves a verified live airing to its current guide row at the final handoff.
     pub fn sports_live_row(&self, approval: &SportsAdmission, now: i64) -> InspectionResult<usize> {
-        if !approval.option().airing.contains(now) {
+        if !approval
+            .option()
+            .confirms_live(&approval.option().event, now)
+        {
             return Err(InspectionError::StaleEvidence);
         }
         self.sports_approved_row(approval, now).map(|(_, row)| row)
     }
 
-    /// Resolves the verified archive occurrence and its current guide start minute.
+    /// Resolves the archive occurrence and its current guide start minute.
     pub fn sports_archive_row(
         &self,
         approval: &SportsAdmission,
@@ -1100,22 +1228,33 @@ impl Runtime {
         Ok((row, start))
     }
 
-    /// Whether the shown lineup advertises a valid archive start for the verified choice.
+    /// Whether the shown lineup advertises a valid archive start for this choice.
     /// This is an affordance only and is checked against current evidence at admission.
     pub fn sports_can_start_over(&self, choice: &SportsOption, now: i64) -> bool {
-        let Ok(proof) = choice.proof() else {
-            return false;
-        };
+        self.sports_replay_until(choice, now).is_some()
+    }
+
+    /// The last instant the lineup advertises for a currently available replay.
+    pub fn sports_replay_until(&self, choice: &SportsOption, now: i64) -> Option<i64> {
+        let proof = choice.proof().ok()?;
+        if !(choice.is_archive_candidate()
+            || proof.initially_confirmed && choice.option.status == WatchStatus::Confirmed)
+            || proof.fresh_until.is_none_or(|until| now >= until)
+        {
+            return None;
+        }
         let schedule = self.schedule();
-        proof.initially_confirmed
-            && choice.option.status == WatchStatus::Confirmed
-            && proof.fresh_until.is_some_and(|until| now < until)
-            && self
-                .sports_schedule_row(&*schedule, choice)
-                .is_ok_and(|row| {
-                    Self::sports_exact_listing(&*schedule, row, proof)
-                        && Self::sports_archive_start(&*schedule, row, proof.airing, now).is_some()
-                })
+        let row = self.sports_schedule_row(&*schedule, choice).ok()?;
+        if !Self::sports_exact_listing(&*schedule, row, proof) {
+            return None;
+        }
+        Self::sports_archive_start(&*schedule, row, proof.airing, now)?;
+        Some(
+            proof
+                .airing
+                .start()
+                .saturating_add(i64::from(schedule.catchup_days(row)) * 86_400),
+        )
     }
 
     fn sports_approved_row(

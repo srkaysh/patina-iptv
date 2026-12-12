@@ -364,7 +364,7 @@ fn heading_band(
                             .test_id("menu-game-score")
                             .font_weight(MEDIUM)
                             .text_color(rgb(LIST_TEXT))
-                            .number_of_lines(1)
+                            .number_of_lines(0)
                     },
                 )),
         )

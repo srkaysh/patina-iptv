@@ -90,6 +90,10 @@ pub(super) fn controls(
     repeat: bool,
     bar_shown: bool,
 ) -> bool {
-    crate::root::play_bar::key(ui, key, action, repeat, bar_shown)
+    (key == RemoteKey::Ok
+        && press == Press::Short
+        && !repeat
+        && crate::root::sports_watch::verification_shortcut(ui))
+        || crate::root::play_bar::key(ui, key, action, repeat, bar_shown)
         || crate::playback::player_keys::apply(ui, key, press, action, repeat)
 }

@@ -149,7 +149,14 @@ pub fn tile_buttons(store: MultiviewStore, kit: Kit, index: usize) -> impl IntoE
     let name = move || {
         data_version();
         with_state(store, |m| {
-            m.tiles().get(index).map(|t| channel_name(t.channel))
+            m.tiles().get(index).map(|t| {
+                let protect = (store.hooks().score_privacy)();
+                crate::kit::listing_labels::channel_with_score_privacy(
+                    &channel_name(t.channel),
+                    None,
+                    protect,
+                )
+            })
         })
         .flatten()
         .unwrap_or_default()

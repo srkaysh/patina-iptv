@@ -100,6 +100,20 @@ fn scoreboard_requires_positive_complete_coverage_and_preserves_zero_scores() {
 }
 
 #[test]
+fn abandoned_scoreboard_fixture_keeps_no_partial_score() {
+    let mut abandoned = fixture("abandoned", NOW + 1, Some(1));
+    abandoned["competitions"][0]["status"]["type"] = json!({
+        "name": "STATUS_ABANDONED",
+        "state": "post",
+        "completed": true,
+    });
+
+    let batch = parse_scoreboard(&json_board(vec![abandoned], true), &window()).unwrap();
+    let event = &batch.records[0].event;
+    assert_eq!((event.status, event.scores), (EventStatus::Canceled, None));
+}
+
+#[test]
 fn premier_league_team_directory_preserves_saved_follows_and_provider_ids() {
     let league = iptv_core::sports::leagues::league("premier-league").unwrap();
     let data = json!({"sports": [{"leagues": [{"teams": [{"team": {
@@ -595,6 +609,49 @@ fn partial_and_failed_refresh_keep_last_good_fixtures_then_complete_absence_repl
         FixtureSnapshot::default()
     );
     assert_eq!(fetch(NOW + 241), Err(FixtureError::Unsupported));
+}
+
+#[test]
+fn completion_survives_refreshes_and_new_windows_without_changing_kickoff() {
+    let (_directory, owner, executor) = runtime();
+    let scope = window();
+    let shifted = FixtureWindow::new(
+        scope.league().clone(),
+        Interval::new(NOW - 60, NOW + ONE_DAY - 60).unwrap(),
+    )
+    .unwrap();
+    let start = NOW + 1;
+    let mut game = fixture("generated-overtime", start, Some(1));
+    let live = parse_scoreboard(&json_board(vec![game.clone()], true), &scope).unwrap();
+    let interval = live.records[0].event.interval.unwrap();
+    let observed = interval.end() + 14 * 60;
+    game["competitions"][0]["status"]["type"] = json!({"state": "post", "completed": true});
+    let final_batch = parse_scoreboard(&json_board(vec![game.clone()], true), &scope).unwrap();
+    let provider_end = observed - 30;
+    game["competitions"][0]["endDate"] = iso(provider_end).into();
+    let provider_batch = parse_scoreboard(&json_board(vec![game], true), &scope).unwrap();
+    let responses = Arc::new(Mutex::new(VecDeque::from([
+        Ok(live),
+        Ok(final_batch.clone()),
+        Ok(final_batch.clone()),
+        Ok(provider_batch),
+        Ok(final_batch),
+    ])));
+    allow(&owner, Script(responses));
+
+    for (window, at, completed_at) in [
+        (scope.clone(), observed - 60, None),
+        (scope.clone(), observed, Some(observed)),
+        (shifted.clone(), observed + 60, Some(observed)),
+        (scope.clone(), observed + 900, Some(provider_end)),
+        (shifted, observed + 960, Some(provider_end)),
+    ] {
+        let snapshot = executor
+            .block_on(owner.refresh_sports_fixtures(window, at))
+            .unwrap();
+        assert_eq!(snapshot.records[0].event.interval, Some(interval));
+        assert_eq!(snapshot.records[0].completed_at, completed_at, "at {at}");
+    }
 }
 
 #[test]
@@ -1738,5 +1795,35 @@ fn fixture_only_reminder_requires_coverage_at_the_kickoff() {
                 .unwrap();
         assert!(snapshot.fixture_event_keys().contains(&key));
         assert_eq!(snapshot.reminder_event_keys().contains(&key), authorized);
+    }
+}
+
+#[test]
+fn startup_fixture_scope_includes_each_opted_in_saved_team_league() {
+    let (_directory, owner, _executor) = runtime();
+    let league = |key: &str| LeagueKey(key.into());
+    let interval = window().interval();
+    let keys = ["nba", "ncaaf", "nfl", "premier-league"];
+    let provider = SyntheticProvider::new(Vec::new(), FixtureCoverage::Complete)
+        .with_leagues(keys.map(league));
+    allow(&owner, provider);
+
+    for key in keys {
+        let follows = crate::sports::SportsFollows {
+            leagues: keys.map(league).into(),
+            teams: [TeamKey(format!("{key}/generated-town"))].into(),
+        };
+        assert_eq!(
+            owner.sports_fixture_windows_for(interval, FixtureScope::Startup(&follows)),
+            [FixtureWindow::new(league(key), interval).unwrap()],
+            "{key}"
+        );
+        owner.set_sports_fixture_consent(FixtureConsent::Disabled);
+        assert!(
+            owner
+                .sports_fixture_windows_for(interval, FixtureScope::Startup(&follows))
+                .is_empty()
+        );
+        owner.set_sports_fixture_consent(FixtureConsent::OptedIn);
     }
 }

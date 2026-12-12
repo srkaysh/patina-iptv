@@ -930,6 +930,123 @@ fn consolidated_matchups_pool_staggered_channels_and_keep_airing_dismissals() {
 }
 
 #[test]
+fn premier_league_guide_sources_are_manual_only() {
+    use iptv_core::sports::{Event, EventKey, EventStatus, FixtureRef, Team, VenueRole};
+    use iptv_runtime::sports::GuideCandidateReason;
+    use iptv_runtime::sports::fixtures::{
+        FixtureConsent, FixtureCoverage, FixtureRecord, FixtureWindow, SyntheticProvider,
+    };
+
+    let mut app = App::new();
+    let league = LeagueKey("premier-league".into());
+    let team = |id, name: &str, initials: &str| Team {
+        key: TeamKey::fixture("espn", "soccer", &league.0, id),
+        name: name.into(),
+        initials: initials.into(),
+        short_name: None,
+    };
+    let followed = team("991003", "West Halden United", "WHU").key;
+    let cup = "FA Cup: West Halden United v Pennyford Town";
+    let league_only = "Live Premier League Football";
+    let kickoff = NOW + HOUR / 2;
+    let end = NOW + 2 * HOUR;
+    let now = kickoff + 60;
+    app.publish_matchups(&[
+        (ARENA[0], kickoff, Some(end), league_only),
+        (ARENA[1], kickoff, Some(end), cup),
+    ]);
+    let scope = FixtureWindow::new(league.clone(), Interval::new(NOW, end).unwrap()).unwrap();
+    let event = Event {
+        key: EventKey("generated-league-fixture".into()),
+        league: league.clone(),
+        participants: vec![
+            team("991001", "Thornwick United", "THU"),
+            team("991005", "Calderby Rovers", "CAL"),
+        ],
+        interval: Interval::new(kickoff, end),
+        status: EventStatus::Live,
+        scores: None,
+    };
+    let record = FixtureRecord {
+        identity: FixtureRef {
+            provider: "generated-schedule".into(),
+            league: league.0,
+            sport: "soccer".into(),
+            event: "generated-match".into(),
+        },
+        event: event.clone(),
+        matchup_names: Vec::new(),
+        matchup_abbreviations: Vec::new(),
+        event_label: None,
+        roles: vec![VenueRole::Home, VenueRole::Away],
+        season: None,
+        edition: None,
+        broadcasts: Vec::new(),
+        logos: Vec::new(),
+        directory_logos: Vec::new(),
+        completed_at: None,
+    };
+    app.owner
+        .set_synthetic_sports_provider(Some(Arc::new(SyntheticProvider::new(
+            vec![record],
+            FixtureCoverage::Complete,
+        ))));
+    app.owner.set_sports_fixtures_visible(true);
+    app.owner
+        .set_sports_fixture_consent(FixtureConsent::OptedIn);
+    block_on(app.owner.refresh_sports_fixtures(scope, now)).unwrap();
+
+    assert!(app.query(now).guide_cup_airings(&followed).is_empty());
+    block_on(
+        app.owner
+            .set_sports_follow(SportsFollow::Team(followed.clone()), FollowState::Following),
+    )
+    .unwrap();
+    let snapshot = app.query(now);
+    assert_eq!(snapshot.events, [event]);
+    let [choice] = snapshot.options.as_slice() else {
+        panic!("expected only the league fixture's unverified candidate");
+    };
+    assert_eq!(choice.option.channel.channel, ARENA[0]);
+    assert_eq!(choice.option.status, WatchStatus::Possible);
+    assert_eq!(
+        choice.guide_candidate_reason(),
+        Some(GuideCandidateReason::LeagueOnly)
+    );
+    assert_eq!(choice.listing_title(), Some(league_only));
+    let mut unproven = choice.clone();
+    unproven.option.status = WatchStatus::Confirmed;
+    assert!(matches!(
+        block_on(
+            app.owner
+                .revalidate_sports(unproven, now, InspectionControl::default())
+        ),
+        Err(InspectionError::StaleEvidence)
+    ));
+
+    let [guide_cup] = snapshot.guide_cup_airings(&followed) else {
+        panic!("expected the followed club's guide-only cup listing");
+    };
+    assert_eq!(guide_cup.competition, "FA Cup");
+    assert_eq!(guide_cup.title, cup);
+    assert_eq!(guide_cup.channel.channel, ARENA[1]);
+    assert_eq!(guide_cup.airing.start(), kickoff);
+
+    for rejected in [
+        "FA Cup Replay: West Halden United v Pennyford Town",
+        "FA Cup: FT: West Halden United 2 Pennyford Town 1",
+    ] {
+        app.publish_matchups(&[(ARENA[1], kickoff, Some(end), rejected)]);
+        let snapshot = app.query(now);
+        assert!(
+            snapshot.guide_cup_airings(&followed).is_empty(),
+            "{rejected}"
+        );
+        assert!(snapshot.options.is_empty(), "{rejected}");
+    }
+}
+
+#[test]
 fn consolidated_matchups_keep_a_fixture_and_leave_the_conflict_in_the_guide() {
     use iptv_core::sports::{EventKey, EventStatus, FixtureRef, VenueRole};
     use iptv_runtime::sports::fixtures::{
@@ -974,6 +1091,7 @@ fn consolidated_matchups_keep_a_fixture_and_leave_the_conflict_in_the_guide() {
             broadcasts: Vec::new(),
             logos: Vec::new(),
             directory_logos: Vec::new(),
+            completed_at: None,
         };
         app.publish_matchups(&listings);
         let guide_only = app.query(now);
@@ -1462,6 +1580,7 @@ fn espn_broadcasters_suggest_eligible_lineup_feeds_without_watch_authority() {
         .into(),
         logos: Vec::new(),
         directory_logos: Vec::new(),
+        completed_at: None,
     };
     app.owner
         .set_synthetic_sports_provider(Some(Arc::new(SyntheticProvider::new(
@@ -1660,6 +1779,7 @@ fn verify_partial_espn_fixture(
         broadcasts: Vec::new(),
         logos: Vec::new(),
         directory_logos: Vec::new(),
+        completed_at: None,
     };
     let first = fixture("generated-first", 120);
     let remote_key = first.event.key.clone();
@@ -1987,6 +2107,7 @@ fn reviewed_fixture_link_is_reversible_and_never_transfers_a_local_dismissal() {
         broadcasts: Vec::new(),
         logos: Vec::new(),
         directory_logos: Vec::new(),
+        completed_at: None,
     };
     app.owner
         .set_synthetic_sports_provider(Some(Arc::new(SyntheticProvider::new(
@@ -2808,6 +2929,7 @@ fn status_fixture(
         broadcasts: Vec::new(),
         logos: Vec::new(),
         directory_logos: Vec::new(),
+        completed_at: None,
     }
 }
 

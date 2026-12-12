@@ -95,6 +95,8 @@ pub(crate) fn hooks() -> PlayBarHooks {
         channel_number: Rc::new(|i| Some((i + 1) as u32)),
         tile_number: Rc::new(|i| (i + 1) as u32),
         channel_name: Rc::new(|i| format!("Channel {i}")),
+        score_privacy: Rc::new(|| false),
+        history_scores_hidden: Rc::new(|| false),
         recent_channels: Rc::new(Vec::new),
         live_games: Rc::new(|| None),
         game: Rc::new(|| None),

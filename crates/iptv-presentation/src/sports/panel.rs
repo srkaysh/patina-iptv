@@ -15,6 +15,8 @@ pub enum Panel {
         team: Option<TeamKey>,
         channel_page: usize,
     },
+    /// The viewer rejected the last proposed channel.
+    CandidatesExhausted(EventKey),
     /// A viewer-confirmed airing in a game panel.
     ChannelAnswer { event: EventKey, channel: u64 },
     /// A team with a certified absence in the displayed window.

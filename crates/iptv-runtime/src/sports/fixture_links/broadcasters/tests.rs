@@ -43,6 +43,7 @@ fn fixture(id: &str, start: i64) -> fixtures::FixtureRecord {
         }],
         logos: Vec::new(),
         directory_logos: Vec::new(),
+        completed_at: None,
     }
 }
 

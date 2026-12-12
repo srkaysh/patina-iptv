@@ -16,7 +16,7 @@ use crate::kit::fonts::CONDENSED;
 use crate::kit::i18n::{tr, trf};
 use crate::kit::list_rows::{self, Mark, ROW, ROW_TWO};
 use crate::kit::listing_labels::{
-    browser_entry_name, entry_name, listing, playlist_arrow, playlist_expanded,
+    browser_entry_name, entry_name, playlist_arrow, playlist_expanded,
 };
 use crate::kit::scale::Scale;
 use crate::kit::ui_kit;
@@ -177,7 +177,7 @@ fn screen(
                         .child(
                             list(
                                 move || state(store, |p| p.channels().len()).unwrap_or(0),
-                                move |at| channel_row(store, touch, at, size, row),
+                                move |at| channel_row(store, touch, at, size, row, entry),
                             )
                             .test_id("multiview-picker-channels")
                             .element_ref(&rows)
@@ -312,6 +312,7 @@ fn channel_row(
     at: Position,
     size: Scale,
     row: Memo<Option<usize>>,
+    entry: Memo<usize>,
 ) -> impl IntoElement {
     let hooks = store.hooks();
     let keys_shown = hooks.keys_shown.clone();
@@ -336,8 +337,19 @@ fn channel_row(
                 channel().map_or(String::new(), |c| {
                     // Its place in the picker's list, shown where the guide
                     // shows numbers (the hook has none while they are hidden).
-                    let shown = channel_number(c.index).is_some();
-                    crate::kit::listing_labels::numbered(shown.then_some(c.number), &c.name)
+                    let number = channel_number(c.index).map(|_| c.number);
+                    if entry.get() == iptv_presentation::lists::RECENT
+                        && (store.hooks().history_scores_hidden)()
+                        && let Some(label) =
+                            crate::kit::sports_words::history_channel_label(&c.name, || number)
+                    {
+                        return label;
+                    }
+                    crate::kit::listing_labels::channel_with_score_privacy(
+                        &c.name,
+                        number,
+                        (store.hooks().score_privacy)(),
+                    )
                 })
             })
             .text_color(move || mark_name().text()),
@@ -355,7 +367,10 @@ fn channel_row(
                     format!(
                         "{}  {}",
                         clock(program.start),
-                        listing(catalog.listing(channel.index, program))
+                        crate::kit::listing_labels::listing_with_score_privacy(
+                            catalog.listing(channel.index, program),
+                            (store.hooks().score_privacy)()
+                        )
                     )
                 },
                 CONDENSED,

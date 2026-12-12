@@ -219,12 +219,8 @@ fn project_game_guide(
     snapshot: Option<&iptv_runtime::sports::SportsSnapshot>,
     now: i64,
 ) -> Option<Rc<crate::stores::guide::GameGuide>> {
-    use iptv_core::sports::{EventStatus, Interval};
-    let at = if event.status == EventStatus::Live {
-        now
-    } else {
-        event.interval?.start()
-    };
+    use iptv_core::sports::Interval;
+    let at = crate::kit::sports_words::look_for_game_at(&event, now)?;
     let runtime = crate::wiring::runtime_owner::runtime();
     let schedule = runtime.schedule();
     let window = Interval::new(at, at.saturating_add(1))?;
@@ -262,7 +258,7 @@ fn project_game_guide(
         .map(|candidate| candidate.option)
         .collect();
     Some(Rc::new(crate::stores::guide::GameGuide {
-        title: crate::kit::sports_words::sport_title(&event),
+        title: crate::kit::sports_words::game_guide_title(&event, at),
         event,
         at,
         notice,
@@ -361,6 +357,17 @@ pub(crate) fn leave_game_guide(ui: Owner) {
         rebuild_in(ui, false, None, false, None);
         crate::root::guide::command(ui, GuideCommand::JumpToNow);
     }
+}
+
+pub(crate) fn back_from_game_guide(ui: Owner) -> bool {
+    let Some(guide) = game_guide(ui) else {
+        return false;
+    };
+    batch(|| {
+        leave_game_guide(ui);
+        crate::root::sports::return_from_game_guide(ui, guide.event.key.clone());
+    });
+    true
 }
 
 /// Builds the list of the selected entry. With `keep`, the focus stays on
@@ -925,8 +932,7 @@ pub fn ok(ui: nsh_core::prelude::Owner) {
 
 /// Back on the guide screen; `false` where Back leaves the app.
 pub fn back(ui: nsh_core::prelude::Owner) -> bool {
-    if game_guide(ui).is_some() {
-        leave_game_guide(ui);
+    if back_from_game_guide(ui) {
         return true;
     }
     let o = step(ui, FocusStep::Back);

@@ -13,6 +13,7 @@ Each row passes a generated guide listing through the XMLTV parser and generated
 | [Frozen baseline](../crates/iptv-runtime/src/sports/fixture_links/matching-corpus.tsv) | Original recovery and zero-wrong-confirmation gate. |
 | [Cross-league collisions](../crates/iptv-runtime/src/sports/fixture_links/matching-collisions.tsv) | Generated abstentions. A Confirmed option on any row fails the test. |
 | [Title grammar](../crates/iptv-runtime/src/sports/fixture_links/matching-grammar.tsv) | Independently labeled match and abstain cases. Any unrecorded failure or change to a recorded failure fails the test. |
+| [Guide candidates](../crates/iptv-runtime/src/sports/fixture_links/matching-candidates.tsv) | League-only and named candidates, rejections, original airing times and title access after full time. |
 | [Core watch corpus](../crates/iptv-core/src/sports/watch-corpus.tsv) | Separate portable watch-status cases, run with `cargo test --locked -p iptv-core`. |
 
 ## Report coverage from a local profile
