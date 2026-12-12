@@ -154,18 +154,31 @@ pub fn open_window(owner: Owner) {
 }
 
 pub fn open(ui: nsh_core::prelude::Owner, channel: usize) {
-    if !can_open(ui, channel) {
-        return;
+    open_with_grant(ui, channel, None);
+}
+
+/// A pending approval still needs its own window. The menu also checks
+/// provider capacity, but only runtime admission can reserve a stream and
+/// report a connection lost to another viewer or recording during the PIN.
+pub(crate) fn new_window_key(ui: Owner, channel: usize) -> Option<String> {
+    if crate::root::player::surface(ui) != Some(0) || !untracked(|| can_open_window(ui)) {
+        return None;
     }
-    let Some(key) = crate::wiring::runtime_owner::schedule().channel_key(channel) else {
+    let key = crate::wiring::runtime_owner::schedule().channel_key(channel)?;
+    (!crate::root::player_windows::is_playing_channel_untracked(ui, &key)).then_some(key)
+}
+
+pub(crate) fn open_with_grant(
+    ui: Owner,
+    channel: usize,
+    grant: Option<iptv_runtime::parental::VerifiedGrant>,
+) {
+    let Some(key) = new_window_key(ui, channel) else {
         return;
     };
-    if crate::root::player_windows::is_playing_channel_untracked(ui, &key) {
-        return;
-    }
     opening_from(0);
     crate::root::player_windows::admit_auxiliary(ui, key, |surface| {
-        crate::playback::player::start_surface(ui, surface, channel)
+        crate::playback::player::start_surface_with_grant(ui, surface, channel, grant)
     });
 }
 

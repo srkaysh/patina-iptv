@@ -1120,6 +1120,9 @@ mod hidden_window {
         settings
             .set("guide.stay_on_guide", Value::Bool(false))
             .unwrap();
+        // These cases exercise PIN delivery, not the Guide switch timer.
+        // The controlled clock stays paused while the store verifies access.
+        settings.set("guide.switch_delay", Value::ms(0)).unwrap();
         settings.set("guide.autoplay", Value::Bool(false)).unwrap();
         settings
             .set("general.resume_last_channel", Value::Bool(false))
@@ -1137,7 +1140,7 @@ mod hidden_window {
             nsh_core::platform::Os::Linux
         };
         config.environment.idiom = nsh_core::platform::Idiom::Desktop;
-        let mut app = Headless::start(config).unwrap();
+        let mut app = Headless::start_controlled(config).unwrap();
         step(app.wait_for("id:app-ui >> text:Local A"));
         app
     }
@@ -1147,6 +1150,38 @@ mod hidden_window {
             step(app.press(&format!("{root} >> id:parental-layer >> text:{digit}")));
         }
         step(app.press(&format!("{root} >> id:parental-layer >> text:Continue")));
+    }
+
+    #[test]
+    fn protected_channel_opens_a_player_window_only_after_pin_approval() {
+        let Some(home) = isolated!() else { return };
+        let mut app = start_two_window_parental_fixture(&home);
+        step(app.right_click("id:app-ui >> id:guide-row >> text:Local B"));
+        step(app.press("id:menu-panel >> role:menuitem[Open in new window]"));
+        step(app.wait_for_within(
+            "id:app-ui >> id:parental-layer >> text:Enter parental PIN",
+            Duration::from_secs(20),
+        ));
+        assert!(app.window_state("player-window-1").unwrap().is_none());
+        assert!(!iptv_app::player_has_source(1));
+        press_window_pin(&mut app, "id:app-ui", "2468");
+        // The provisional window rolled back. A fresh session now owns surface 1.
+        step(app.wait_for_within(
+            "id:auxiliary-player-2 >> label:Video",
+            Duration::from_secs(20),
+        ));
+        step(app.wait_outside(
+            "protected channel plays in its new window",
+            Duration::from_secs(10),
+            || iptv_app::player_has_source(1),
+        ));
+        assert!(!iptv_app::player_has_source(0));
+        step(app.press_window_close("player-window-2"));
+        step(app.wait_outside(
+            "the new window released its stream",
+            Duration::from_secs(5),
+            || !iptv_app::player_has_source(1),
+        ));
     }
 
     #[test]
@@ -1199,7 +1234,7 @@ mod hidden_window {
             Duration::from_secs(20),
         ));
         // Advance past the 1s periodic parental enforcement tick.
-        app.idle(Duration::from_secs(2)).unwrap();
+        step(app.run_for(Duration::from_secs(2)));
         assert!(
             iptv_app::player_has_source(0),
             "cancelling or retiring a second window's PIN must not lock the first window"
@@ -1260,7 +1295,7 @@ mod hidden_window {
             "id:auxiliary-player-2 >> id:parental-layer >> text:Enter parental PIN",
             Duration::from_secs(20),
         ));
-        app.idle(Duration::from_secs(2)).unwrap();
+        step(app.run_for(Duration::from_secs(2)));
         assert!(
             iptv_app::player_has_source(0),
             "closing a secondary window during PIN verification must not lock the main window"

@@ -149,7 +149,23 @@ fn multiview_picked_adds_second_tile_and_close_clears_session() {
     with_fixture(|fx| {
         let ui = fx.owner;
         prime_playing_fullscreen(&fx, 0);
+        // A deferred window PIN cannot claim a channel another window
+        // has tuned, or a surface reserved for a newly opened grid.
+        let destination = || crate::playback::player_windows::new_window_key(ui, 1);
+        if crate::host::PLAYER_POPUPS {
+            use crate::root::player_windows::WindowCommand;
+            let key = destination().expect("free desktop window");
+            fx.player_windows
+                .command(WindowCommand::OpenIdle(key.clone()));
+            let id = fx.player_windows.on_surface_untracked(1).unwrap().id;
+            assert!(destination().is_some());
+            fx.player_windows.command(WindowCommand::Retarget(id, key));
+            assert!(destination().is_none());
+            fx.player_windows.command(WindowCommand::Close(id));
+            assert!(destination().is_some());
+        }
         multiview::open(ui);
+        assert!(destination().is_none());
         assert!(multiview::picking(ui));
 
         // Picking channel 1 mounts surface 1 and closes picking.

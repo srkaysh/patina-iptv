@@ -27,12 +27,16 @@ pub(crate) enum WindowCommand {
 #[derive(Clone, Copy)]
 pub(crate) struct PlayerWindowsStore {
     workspace: Signal<Workspace<String>>,
+    // An idle window opened and closed during PIN entry also supersedes
+    // the provisional session awaiting authorization.
+    rolled_back: Stored<Option<SessionId>>,
 }
 
 impl PlayerWindowsStore {
     pub(crate) fn new() -> Self {
         Self {
             workspace: signal(Workspace::default()),
+            rolled_back: stored(None),
         }
     }
 
@@ -106,19 +110,32 @@ impl PlayerWindowsStore {
                     session = w.sessions().iter().find(|s| s.id == id).cloned();
                 }
             });
-            if let Some(session) = session
-                && !start(session.surface)
-            {
-                self.workspace.update(|w| w.close(session.id));
+            if let Some(session) = session {
+                self.rolled_back.with(|pending| *pending = None);
+                if !start(session.surface) {
+                    self.workspace.update(|w| w.close(session.id));
+                    self.rolled_back.with(|pending| *pending = Some(session.id));
+                }
             }
         });
+    }
+
+    pub(crate) fn awaiting_pin(self, id: SessionId) -> bool {
+        self.rolled_back.with(|pending| *pending == Some(id))
+    }
+
+    pub(crate) fn take_rollback(self, id: SessionId) -> bool {
+        self.rolled_back
+            .with(|pending| pending.take_if(|last| *last == id).is_some())
     }
 
     pub(crate) fn command(self, cmd: WindowCommand) {
         match cmd {
             WindowCommand::OpenIdle(key) => {
                 self.workspace.update(|w| {
-                    w.open_idle(key);
+                    if w.open_idle(key).is_some() {
+                        self.rolled_back.with(|pending| *pending = None);
+                    }
                 });
             }
             WindowCommand::Listen(id) => self.workspace.update(|w| w.listen(id)),
@@ -146,6 +163,34 @@ impl PlayerWindowsStore {
 mod tests {
     use super::*;
     use nsh_core::element::create_root;
+
+    #[test]
+    fn provisional_window_pin_cannot_claim_a_reused_surface() {
+        let rt = nsh_core::element::Runtime::default();
+        let _entered = rt.enter();
+        let (owner, store) = create_root(PlayerWindowsStore::new);
+        let provisional = || {
+            let mut id = None;
+            store.admit_auxiliary("generated".into(), |surface| {
+                id = Some(store.on_surface_untracked(surface).unwrap().id);
+                false
+            });
+            assert!(!store.any_open());
+            id.unwrap()
+        };
+        let first = provisional();
+        assert!(store.awaiting_pin(first));
+        store.command(WindowCommand::OpenIdle("another".into()));
+        assert!(!store.awaiting_pin(first));
+        let replacement = store.on_surface_untracked(1).unwrap();
+        store.command(WindowCommand::Close(replacement.id));
+        assert!(!store.take_rollback(first));
+        let second = provisional();
+        assert!(!store.take_rollback(first));
+        assert!(store.take_rollback(second));
+        assert!(!store.take_rollback(second));
+        owner.dispose();
+    }
 
     #[test]
     fn admit_rollback_and_audio_ownership_stay_consistent() {

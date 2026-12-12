@@ -225,6 +225,7 @@ root/menu.rs	open_playlist_order	entry-point	Main PlaylistStore hook retains an 
 root/menu.rs	open_sports	forwarder	-
 root/menu.rs	open_timeline_context	entry-point	-
 root/multiview.rs	audible_surface	feature-operation	-
+root/multiview.rs	awaiting_pin	forwarder	-
 root/multiview.rs	begin_pick	feature-operation	-
 root/multiview.rs	bind_picker	builder-or-workflow	-
 root/multiview.rs	build_multiview_store	builder-or-workflow	-
@@ -239,6 +240,7 @@ root/multiview.rs	picker_command	feature-operation	-
 root/multiview.rs	picker_is_open	entry-point	-
 root/multiview.rs	picker_key	builder-or-workflow	-
 root/multiview.rs	picking	feature-operation	-
+root/multiview.rs	restore_tile	forwarder	-
 root/multiview.rs	retain_surfaces	feature-operation	-
 root/multiview.rs	session	feature-operation	-
 root/multiview.rs	state	feature-operation	-
@@ -359,6 +361,7 @@ root/player_windows.rs	admit_auxiliary	feature-operation	-
 root/player_windows.rs	any_open	feature-operation	-
 root/player_windows.rs	audible	feature-operation	-
 root/player_windows.rs	audible_untracked	feature-operation	-
+root/player_windows.rs	awaiting_pin	forwarder	-
 root/player_windows.rs	build_player_windows_store	builder-or-workflow	-
 root/player_windows.rs	command	feature-operation	-
 root/player_windows.rs	is_audible	feature-operation	-
@@ -371,6 +374,7 @@ root/player_windows.rs	session_count	feature-operation	-
 root/player_windows.rs	sessions	feature-operation	-
 root/player_windows.rs	sessions_untracked	feature-operation	-
 root/player_windows.rs	subscribe	entry-point	Both windows bind menu effects and hooks with their own Owner. The production entry must handle an absent or closed store.
+root/player_windows.rs	take_rollback	forwarder	-
 root/playlists.rs	choose_for_management	feature-operation	-
 root/playlists.rs	close	feature-operation	-
 root/playlists.rs	hint	builder-or-workflow	-

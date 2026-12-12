@@ -138,7 +138,7 @@ pub(crate) fn state(owner: Owner) -> Option<State> {
 }
 
 pub(crate) fn state_untracked(owner: Owner) -> Option<State> {
-    store(owner).and_then(|s| s.state_untracked())
+    store(owner).and_then(|s| untracked(|| s.state()))
 }
 
 pub(crate) fn commit_sports_state(owner: Owner, state: State) -> bool {
@@ -154,6 +154,114 @@ mod sports_tests {
     use iptv_presentation::multiview::Limits;
 
     use super::*;
+
+    #[test]
+    fn tile_pin_restores_a_moved_choice_once_and_cannot_reopen_a_closed_grid() {
+        let runtime = nsh_core::element::Runtime::default();
+        let _entered = runtime.enter();
+        let (owner, ()) = nsh_core::element::create_root(|| {
+            let owner = Owner::current();
+            crate::stores::window::FixtureStores::default()
+                .with(build_multiview_store(owner))
+                .provide();
+            let open = || {
+                command(
+                    owner,
+                    MultiviewCommand::Open {
+                        channel: 0,
+                        limits: Limits {
+                            decoders: 3,
+                            connections: None,
+                        },
+                        windows: vec![1],
+                    },
+                )
+            };
+            let provisional = || {
+                step(
+                    owner,
+                    false,
+                    false,
+                    [false; MAX_SURFACES],
+                    MultiviewStep::Add,
+                )
+                .unwrap();
+                step(
+                    owner,
+                    false,
+                    false,
+                    [false; MAX_SURFACES],
+                    MultiviewStep::Picked {
+                        channel: 1,
+                        exceeded: None,
+                    },
+                )
+                .unwrap();
+                assert_eq!(state_untracked(owner).unwrap().assignments()[2], Some(1));
+                command(
+                    owner,
+                    MultiviewCommand::RollbackSurface {
+                        surface: 2,
+                        previous: None,
+                    },
+                );
+                assert_eq!(state_untracked(owner).unwrap().assignments()[2], None);
+            };
+            open();
+            provisional();
+            assert!(awaiting_pin(owner, 2));
+            command(owner, MultiviewCommand::Clear);
+            open();
+            assert!(!awaiting_pin(owner, 2));
+            assert!(!restore_tile(owner, 2, 3));
+            provisional();
+            assert!(restore_tile(owner, 2, 3));
+            assert_eq!(
+                state_untracked(owner).unwrap().assignments(),
+                [Some(0), None, Some(3), None]
+            );
+            assert!(!restore_tile(owner, 2, 4));
+
+            // A rejected replacement or a canceled PIN leaves the original
+            // tile paused. Only the approved replacement starts playing.
+            use iptv_presentation::multiview::{Dialog, TileAction};
+            command(
+                owner,
+                MultiviewCommand::SetTilePaused {
+                    index: 1,
+                    paused: true,
+                },
+            );
+            let run = |action| step(owner, false, false, [false; MAX_SURFACES], action).unwrap();
+            run(MultiviewStep::Tap(1));
+            let grid = state_untracked(owner).unwrap();
+            let Some(Dialog::Options { items, .. }) = grid.dialog() else {
+                panic!("expected tile options")
+            };
+            let replace = items
+                .iter()
+                .position(|action| *action == TileAction::Replace)
+                .unwrap();
+            run(MultiviewStep::Choose(replace));
+            run(MultiviewStep::Picked {
+                channel: 4,
+                exceeded: None,
+            });
+            command(
+                owner,
+                MultiviewCommand::RollbackSurface {
+                    surface: 2,
+                    previous: Some(3),
+                },
+            );
+            let grid = state_untracked(owner).unwrap();
+            assert_eq!(grid.tiles()[1].channel, 3);
+            assert!(grid.tiles()[1].paused);
+            assert!(restore_tile(owner, 2, 4));
+            assert!(!state_untracked(owner).unwrap().tiles()[1].paused);
+        });
+        owner.dispose();
+    }
 
     #[test]
     fn sports_multiview_commits_without_picker_or_existing_tile_changes() {
@@ -201,6 +309,14 @@ mod sports_tests {
         });
         owner.dispose();
     }
+}
+
+pub(crate) fn awaiting_pin(owner: Owner, surface: usize) -> bool {
+    store(owner).is_some_and(|s| s.awaiting_pin(surface))
+}
+
+pub(crate) fn restore_tile(owner: Owner, surface: usize, channel: usize) -> bool {
+    store(owner).is_some_and(|s| s.restore_tile(surface, channel))
 }
 
 pub(crate) fn command(owner: Owner, cmd: MultiviewCommand) {
@@ -342,7 +458,7 @@ pub(crate) fn bind_picker(owner: Owner) {
     });
     effect(move || {
         let picking = store(owner).is_some_and(|s| s.picking_tracked());
-        let open = store(owner).is_some_and(|s| s.picker_is_open_untracked());
+        let open = store(owner).is_some_and(|s| untracked(|| s.picker_is_open()));
         if !picking && open {
             picker_command(owner, PickerCommand::CloseOnly);
         }

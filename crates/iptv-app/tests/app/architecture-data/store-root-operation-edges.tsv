@@ -646,6 +646,8 @@ root/live_tune.rs	root::guide::focus
 root/live_tune.rs	root::guide::list_rc_untracked
 root/live_tune.rs	root::guide::store
 root/live_tune.rs	root::menu::open_description
+root/live_tune.rs	root::multiview::awaiting_pin
+root/live_tune.rs	root::multiview::restore_tile
 root/live_tune.rs	root::panels::PanelCommand
 root/live_tune.rs	root::panels::command
 root/live_tune.rs	root::panels::show_playing
@@ -657,6 +659,9 @@ root/live_tune.rs	root::player::playing
 root/live_tune.rs	root::player::playing_untracked
 root/live_tune.rs	root::player::surface
 root/live_tune.rs	root::player::try_player
+root/live_tune.rs	root::player_windows::awaiting_pin
+root/live_tune.rs	root::player_windows::on_surface_untracked
+root/live_tune.rs	root::player_windows::take_rollback
 root/live_tune.rs	root::recordings::remember
 root/live_tune.rs	root::shared::library_shown_untracked
 root/live_tune.rs	root::sports_tune::provide

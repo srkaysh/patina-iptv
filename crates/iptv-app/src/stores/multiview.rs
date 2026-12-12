@@ -199,6 +199,9 @@ pub(crate) struct PickAdmission {
 #[derive(Clone, Copy)]
 pub(crate) struct MultiviewStore {
     session: Signal<Option<State>>,
+    // A PIN may restore the selected tile only until this grid changes.
+    rolled_back: Stored<Option<(usize, State)>>,
+    paused_replacement: Stored<Option<(usize, usize)>>,
     picker: Signal<Option<PickerScreen>>,
     pending_pick: Stored<Option<iptv_import::CancelToken>>,
     hooks: Stored<MultiviewHooks>,
@@ -208,6 +211,8 @@ impl MultiviewStore {
     pub(crate) fn new(hooks: MultiviewHooks) -> Self {
         Self {
             session: signal(None),
+            rolled_back: stored(None),
+            paused_replacement: stored(None),
             picker: signal(None),
             pending_pick: stored(None),
             hooks: stored(hooks),
@@ -329,11 +334,42 @@ impl MultiviewStore {
         self.session.get()
     }
 
-    pub(crate) fn state_untracked(&self) -> Option<State> {
-        self.session.get_untracked()
+    pub(crate) fn awaiting_pin(&self, surface: usize) -> bool {
+        self.rolled_back
+            .with(|pending| pending.as_ref().is_some_and(|(s, _)| *s == surface))
+    }
+
+    pub(crate) fn restore_tile(&self, surface: usize, channel: usize) -> bool {
+        let Some((_, mut state)) = self
+            .rolled_back
+            .with(|pending| pending.take_if(|(s, _)| *s == surface))
+        else {
+            return false;
+        };
+        if state
+            .tiles()
+            .iter()
+            .any(|tile| tile.surface != surface && tile.channel == channel)
+        {
+            return false;
+        }
+        state.retain(|s, row| {
+            if s == surface {
+                *row = channel;
+            }
+            true
+        });
+        self.session.set(Some(state));
+        true
     }
 
     pub(crate) fn command(&self, cmd: MultiviewCommand) {
+        if !matches!(
+            cmd,
+            MultiviewCommand::CancelPick | MultiviewCommand::DismissHint
+        ) {
+            self.rolled_back.with(|pending| *pending = None);
+        }
         if matches!(
             cmd,
             MultiviewCommand::Open { .. } | MultiviewCommand::Clear | MultiviewCommand::CancelPick
@@ -368,6 +404,11 @@ impl MultiviewStore {
                 }
             }
             MultiviewCommand::DismissHint => {
+                self.rolled_back.with(|pending| {
+                    if let Some((_, grid)) = pending {
+                        grid.dismiss_hint();
+                    }
+                });
                 if self
                     .session
                     .with_untracked(|m| m.as_ref().is_some_and(State::hint))
@@ -385,7 +426,19 @@ impl MultiviewStore {
             }
             MultiviewCommand::RollbackSurface { surface, previous } => {
                 self.session.update(|m| {
-                    if let Some(m) = m {
+                    if let Some(m) = m
+                        && m.tile_on(surface).is_some()
+                    {
+                        self.rolled_back
+                            .with(|pending| *pending = Some((surface, m.clone())));
+                        if let Some(old) = previous
+                            && self
+                                .paused_replacement
+                                .with(|paused| *paused == Some((surface, old)))
+                            && let Some(index) = m.tile_on(surface)
+                        {
+                            m.set_paused(index, true);
+                        }
                         m.retain(|s, ch| {
                             if s != surface {
                                 return true;
@@ -411,6 +464,8 @@ impl MultiviewStore {
         step: MultiviewStep,
     ) -> Option<StepResult> {
         self.cancel_pending_pick();
+        self.rolled_back.with(|pending| *pending = None);
+        self.paused_replacement.with(|paused| *paused = None);
         let mut result = None;
         let is_failed = |surface: usize| failed.get(surface).copied().unwrap_or(false);
         self.session.update(|m| {
@@ -443,6 +498,15 @@ impl MultiviewStore {
                         Outcome::Stay
                     }
                     MultiviewStep::Picked { channel, exceeded } => {
+                        // A replacement starts unpaused, but the old stream
+                        // keeps its pause if admission needs a PIN or fails.
+                        if let Some(Pick::Replace(index)) = m.pick()
+                            && let Some(tile) = m.tiles().get(index)
+                            && tile.paused
+                        {
+                            self.paused_replacement
+                                .with(|paused| *paused = Some((tile.surface, tile.channel)));
+                        }
                         m.picked_with_warning(channel, exceeded)
                     }
                 };
@@ -486,15 +550,14 @@ impl MultiviewStore {
         if !gone.is_empty() {
             self.cancel_pending_pick();
         }
+        if !moved.is_empty() || !gone.is_empty() {
+            self.rolled_back.with(|pending| *pending = None);
+        }
         RetainResult { moved, gone, any }
     }
 
     pub(crate) fn picker_is_open(&self) -> bool {
         self.picker.with(Option::is_some)
-    }
-
-    pub(crate) fn picker_is_open_untracked(&self) -> bool {
-        self.picker.with_untracked(Option::is_some)
     }
 
     pub(crate) fn picker_catalog(&self) -> Option<Rc<dyn Schedule>> {
