@@ -348,6 +348,8 @@ class UnitTests(unittest.TestCase):
         default = reporter.collect_report(*window, client=client)
         self.assertNotIn("runner_timing", default)
         self.assertEqual(default["counts"]["excluded_draft_gates"], 0)
+        self.assertEqual([lane["first_failure"] for lane in default["failed_lanes"]], ["Checkout"])
+        self.assertIn("setup_or_network", default["by_cause"])
         self.assertEqual(sum("/jobs?" in call[0] for call in client.calls), 1)
         client.calls.clear()
         report = reporter.collect_report(*window, client=client, runner_timing=True)

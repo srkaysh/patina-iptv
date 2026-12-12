@@ -480,9 +480,23 @@ def collect_report(
                         job_passes[(run_id, job["name"])] = attempt
 
             primary_jobs = [job for job in jobs if job.get("name") not in GATE_PROXIES]
+            is_draft_gate_only = (
+                event == "pull_request"
+                and attempt_conclusion == "failure"
+                and all(job.get("conclusion") in ("success", "skipped") for job in primary_jobs)
+                and any(draft_gate_failure(job) for job in jobs)
+            )
+            # A gate can fail on its own. Prefer the underlying lane when it failed too.
+            gates = [job for job in jobs if job.get("name") in ("validation", "seal-candidate")
+                     and job.get("conclusion") in FAILED_CONCLUSIONS]
+            gates.sort(key=lambda job: job["name"] != "validation")
             attempt_lanes = []
 
-            for job in primary_jobs:
+            for job in primary_jobs + gates:
+                if job.get("name") in GATE_PROXIES and (
+                    attempt_lanes or is_draft_gate_only or attempt_conclusion not in FAILED_CONCLUSIONS
+                ):
+                    continue
                 job_conclusion = job.get("conclusion")
                 if job_conclusion in ("success", "skipped", None):
                     continue
@@ -562,13 +576,6 @@ def collect_report(
                     "source": source,
                 })
 
-            is_draft_gate_only = (
-                event == "pull_request"
-                and attempt_conclusion == "failure"
-                and not attempt_lanes
-                and all(job.get("conclusion") in ("success", "skipped") for job in primary_jobs)
-                and any(draft_gate_failure(job) for job in jobs)
-            )
             is_superseded_cancelled = attempt_conclusion == "cancelled" and not attempt_lanes
 
             attempt_records.append({
