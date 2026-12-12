@@ -319,6 +319,40 @@ class UnitTests(unittest.TestCase):
         self.assertEqual(by_job["smoke / android-smoke (tablet)"]["cause"], "android_smoke")
         self.assertEqual(by_job["smoke / android-smoke (tablet)"]["platform"], "android")
 
+    def test_opt_in_timing_counts_assigned_work_once_and_keeps_gate_setup_failures(self):
+        client = MockGitHubAPI()
+        client.runs = [make_run(1), make_run(2, conclusion="cancelled"), make_run(3, conclusion="failure"),
+                       make_run(4), make_run(5, attempt=2)]
+        job = dict(make_job(1, "host / host-tests (macos-15)"), runner_id=10,
+                   created_at="2026-12-01T12:00:00Z", started_at="2026-12-01T12:01:00Z",
+                   completed_at="2026-12-01T12:07:00Z")
+        client.jobs[1, 1] = [job]
+        client.jobs[2, 1] = [
+            dict(job, id=2, started_at="2026-12-01T12:04:00Z", conclusion="cancelled"),
+            dict(job, id=3), dict(job, id=4, runner_id=None), dict(job, id=5, started_at=None),
+            dict(job, id=6, started_at="2026-12-01T12:08:00Z"),
+            dict(job, id=8, name="windows", created_at="2026-12-01T12:02:00Z"),
+            dict(job, id=9, name="windows", created_at=None),
+        ]
+        client.jobs[3, 1] = [make_job(7, "validation", "failure",
+                                      steps=[{"name": "Checkout", "conclusion": "failure"}])]
+        client.jobs[5, 2] = [job]
+        window = (datetime(2026, 12, 1, tzinfo=timezone.utc), datetime(2026, 12, 2, tzinfo=timezone.utc))
+        default = reporter.collect_report(*window, client=client)
+        self.assertNotIn("runner_timing", default)
+        self.assertEqual(default["counts"]["excluded_draft_gates"], 0)
+        self.assertEqual(sum("/jobs?" in call[0] for call in client.calls), 1)
+        client.calls.clear()
+        report = reporter.collect_report(*window, client=client, runner_timing=True)
+        self.assertEqual(sum("/jobs?" in call[0] for call in client.calls), 4)
+        self.assertEqual(report["counts"], default["counts"])
+        self.assertEqual(report["runner_timing"]["runs_without_jobs"], 1)
+        self.assertEqual(report["runner_timing"]["platforms"]["macos"], {
+            "wait_samples": 3, "wait_p50_minutes": 1, "wait_p90_minutes": 4, "cancelled_run_minutes": 9,
+        })
+        self.assertIn("| macos | 3 | 1.0 | 4.0 | 9.0 |", reporter.render_markdown(report))
+        self.assertIn("| windows | 0 | — | — | 12.0 |", reporter.render_markdown(report))
+
     def test_cli_dry_run_is_read_only_and_post_comments_on_issue_496(self):
         client = MockGitHubAPI()
         fixed_now = datetime(2026, 12, 2, 7, 15, tzinfo=timezone.utc)

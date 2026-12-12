@@ -12,13 +12,14 @@ or log contents. Only posts a summary comment to the tracking issue (#496) when
 explicitly invoked with --post (and without --dry-run).
 """
 import argparse
-from collections import Counter
+from collections import Counter, defaultdict
 from datetime import datetime, timedelta, timezone
 import io
 import json
 import os
 from pathlib import Path
 import re
+from statistics import median
 import subprocess
 import sys
 import zipfile
@@ -296,12 +297,59 @@ def _read_summary_artifact(run_id, artifact_name, artifact_cache, summary_cache,
     return parsed
 
 
+def attempt_jobs(run_id, attempt, client, repository):
+    try:
+        pages = client(f"actions/runs/{run_id}/attempts/{attempt}/jobs?per_page=100",
+                       paginate=True, repository=repository)
+        return _flatten_pages(pages, key="jobs")
+    except (subprocess.SubprocessError, OSError, ValueError):
+        return []
+
+
+def record_timing(jobs, cancelled, waits, cancelled_seconds):
+    for job in jobs:
+        # Jobs cancelled before dispatch can have synthetic start/end times.
+        if job.get("conclusion") == "skipped" or not job.get("runner_id"):
+            continue
+        try:
+            started = parse_timestamp(job["started_at"])
+            ended = parse_timestamp(job["completed_at"])
+        except (KeyError, AttributeError, ValueError):
+            continue
+        if started > ended:
+            continue
+        platform = platform_of(job)
+        if cancelled:
+            cancelled_seconds[platform] += (ended - started).total_seconds()
+        try:
+            created = parse_timestamp(job["created_at"])
+        except (KeyError, AttributeError, ValueError):
+            continue
+        if created <= started:
+            waits[platform].append((started - created).total_seconds())
+
+
+def timing_summary(waits, cancelled_seconds, missing_runs):
+    platforms = {}
+    for platform in sorted(waits.keys() | cancelled_seconds.keys()):
+        samples = waits[platform]
+        # Nearest rank, consistent with validation-timeline.py.
+        platforms[platform] = {
+            "wait_samples": len(samples),
+            "wait_p50_minutes": round(median(samples) / 60, 2) if samples else None,
+            "wait_p90_minutes": round(sorted(samples)[(9 * len(samples) - 1) // 10] / 60, 2) if samples else None,
+            "cancelled_run_minutes": round(cancelled_seconds[platform] / 60, 2),
+        }
+    return {"runs_without_jobs": missing_runs, "platforms": platforms}
+
+
 def collect_report(
     since,
     until,
     client=api,
     repository=REPOSITORY,
     max_runs=DEFAULT_MAX_RUNS,
+    runner_timing=False,
 ):
     """Collect Validation runs in [since, until] and return structured stability metrics."""
     since_utc = since.astimezone(timezone.utc)
@@ -330,6 +378,9 @@ def collect_report(
         truncated_runs = len(runs) - max_runs
         runs = runs[-max_runs:]
 
+    waits = defaultdict(list)
+    cancelled_seconds = Counter()
+    missing_runs = 0
     artifact_cache = {}
     summary_cache = {}
 
@@ -352,6 +403,14 @@ def collect_report(
         created_at = run["created_at"]
         run_completed_at = run.get("updated_at") or created_at
         run_url = run.get("html_url") or f"https://github.com/{repository}/actions/runs/{run_id}"
+
+        # Inherited jobs can have rewritten timestamps on reruns.
+        timed_jobs = None
+        if runner_timing and latest_attempt == 1 and run.get("conclusion") != "skipped":
+            timed_jobs = attempt_jobs(run_id, 1, client, repository)
+            if not timed_jobs:
+                missing_runs += 1
+            record_timing(timed_jobs, run.get("conclusion") == "cancelled", waits, cancelled_seconds)
 
         # Fast path: single-attempt runs that succeeded, were cancelled, or were skipped.
         if latest_attempt == 1:
@@ -399,15 +458,7 @@ def collect_report(
             if attempt_conclusion == "skipped":
                 continue
 
-            try:
-                job_pages = client(
-                    f"actions/runs/{run_id}/attempts/{attempt}/jobs?per_page=100",
-                    paginate=True,
-                    repository=repository,
-                )
-                jobs = _flatten_pages(job_pages, key="jobs")
-            except (subprocess.SubprocessError, OSError, ValueError):
-                jobs = []
+            jobs = timed_jobs if timed_jobs is not None else attempt_jobs(run_id, attempt, client, repository)
 
             for job in jobs:
                 if job.get("conclusion") == "success" and job.get("name"):
@@ -502,7 +553,9 @@ def collect_report(
                 event == "pull_request"
                 and attempt_conclusion == "failure"
                 and not attempt_lanes
-                and any(job.get("name") == "validation" and job.get("conclusion") == "failure" for job in jobs)
+                and all(job.get("conclusion") in ("success", "skipped") for job in primary_jobs)
+                and any(job.get("name") == "validation" and job.get("conclusion") == "failure"
+                        and first_failing_step(job) == "Require every selected lane to pass" for job in jobs)
             )
             is_superseded_cancelled = attempt_conclusion == "cancelled" and not attempt_lanes
 
@@ -643,6 +696,7 @@ def collect_report(
             "unacquired_macos_lanes": unacquired_macos_lanes,
             "unrecovered_lanes": unrecovered_lanes,
         },
+        **({"runner_timing": timing_summary(waits, cancelled_seconds, missing_runs)} if runner_timing else {}),
         "baseline": BASELINE,
         "by_cause": cause_counts,
         "by_platform": platform_counts,
@@ -673,7 +727,7 @@ def render_markdown(report, max_details=50):
         "",
         (
             f"Scanned **{counts['total_completed_runs']}** completed Validation runs "
-            f"(excluded **{counts['excluded_draft_gates']}** draft-only gates and "
+            f"(excluded **{counts['excluded_draft_gates']}** likely draft-only gates and "
             f"**{counts['excluded_superseded_cancellations']}** superseded cancellations)."
             + (f" Note: {'; '.join(coverage_notes)}." if coverage_notes else "")
         ),
@@ -704,6 +758,24 @@ def render_markdown(report, max_details=50):
             f"+ **{baseline['unacquired_macos_lanes']}** unacquired macOS lanes."
         ),
     ]
+
+    if "runner_timing" in report:
+        timing = report["runner_timing"]
+        lines += [
+            "",
+            "### Runner timing for single-attempt runs",
+            "",
+            "Wait spans job creation to start, including scheduling. Minutes on cancelled runs sum execution "
+            "across assigned jobs with valid timestamps, including jobs that finished before cancellation.",
+            f"Runs without job data: {timing['runs_without_jobs']}.",
+            "",
+            "| Platform | Wait samples | Median wait (min) | P90 wait (min) | Minutes on cancelled runs |",
+            "| --- | ---: | ---: | ---: | ---: |",
+        ]
+        for platform, stats in timing["platforms"].items():
+            p50 = stats["wait_p50_minutes"] if stats["wait_samples"] else "—"
+            p90 = stats["wait_p90_minutes"] if stats["wait_samples"] else "—"
+            lines.append(f"| {platform} | {stats['wait_samples']} | {p50} | {p90} | {stats['cancelled_run_minutes']} |")
 
     if report["by_cause"]:
         lines += [
@@ -785,6 +857,8 @@ def main(argv=None, client=api, now=None):
     parser.add_argument("--repository", default=REPOSITORY, help=f"GitHub repository (default: {REPOSITORY})")
     parser.add_argument("--issue", type=int, default=DEFAULT_ISSUE, help=f"Issue number for --post (default: {DEFAULT_ISSUE})")
     parser.add_argument("--max-runs", type=int, default=DEFAULT_MAX_RUNS, help="Maximum completed runs to inspect")
+    parser.add_argument("--runner-timing", action="store_true",
+                        help="Measure waits and cancelled work (fetches jobs even for successful and cancelled runs)")
     parser.add_argument("--post", action="store_true", help="Post the report as a comment on --issue")
     parser.add_argument("--dry-run", action="store_true", help="Print the report without posting even if --post is set")
     parser.add_argument("--json", dest="json_path", help="Optional path to write structured JSON output")
@@ -805,6 +879,7 @@ def main(argv=None, client=api, now=None):
         client=client,
         repository=args.repository,
         max_runs=args.max_runs,
+        runner_timing=args.runner_timing,
     )
     markdown = render_markdown(report)
 
