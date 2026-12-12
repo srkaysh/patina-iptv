@@ -115,10 +115,33 @@ pub(crate) fn programme_title_looks_scored(title: &str) -> bool {
     }
 }
 
-/// Applies the current Sports score preference to a following programme.
+fn sports_scores_hidden() -> bool {
+    use_context::<SportsScores>().is_none_or(|context| context.scores.get() == Scores::Hidden)
+}
+
+/// Use the guide row's unnumbered channel label in menus opened from history.
+pub(crate) fn history_channel(name: String, in_history: bool) -> String {
+    if in_history
+        && sports_scores_hidden()
+        && let Some(label) = crate::kit::sports_words::history_channel_label(&name, || None)
+    {
+        return label;
+    }
+    name
+}
+
+/// A guide listing can appear in Recently watched long after the tune that put it there.
+pub(crate) fn history_title(title: String, in_history: bool) -> String {
+    if in_history && !sports_next_visible(&title) {
+        String::new()
+    } else {
+        title
+    }
+}
+
+/// Applies the current Sports score preference to a programme title.
 pub(crate) fn sports_next_visible(title: &str) -> bool {
-    use_context::<SportsScores>().is_some_and(|context| context.scores.get() == Scores::Visible)
-        || !programme_title_looks_scored(title)
+    !sports_scores_hidden() || !programme_title_looks_scored(title)
 }
 
 /// Safe fallbacks for a replay entered from Sports.

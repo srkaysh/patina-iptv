@@ -759,14 +759,29 @@ fn desktop_history_keeps_sports_channel_scores_out_of_the_chooser() {
 #[test]
 fn entering_full_screen_hides_following_results_after_show_scores() {
     let Some(home) = sports_home!() else { return };
+    assert_following_results_hidden(
+        home,
+        "Northport 2 Lake City 1 (FT)",
+        "Red Valley wins on penalties",
+    );
+}
+
+#[test]
+fn following_results_for_teams_outside_the_snapshot_are_hidden() {
+    let Some(home) = sports_home!() else { return };
+    assert_following_results_hidden(
+        home,
+        "Thornwick United 2 v 1 Calderby Rovers (FT)",
+        "Thornwick United 2 Calderby Rovers 1 Highlights",
+    );
+}
+
+fn assert_following_results_hidden(home: crate::isolated::Home, first: &str, second: &str) {
     let server = streams();
     let now = crate::support::now().div_euclid(60) * 60;
     let start = iptv_epg::format_xmltv_time(now + 3_600);
     let stop = iptv_epg::format_xmltv_time(now + 7_200);
-    let forms = [
-        ("b", CURRENT_GAME, "Northport 2 Lake City 1 (FT)"),
-        ("c", OTHER_GAME, "Red Valley wins on penalties"),
-    ];
+    let forms = [("b", CURRENT_GAME, first), ("c", OTHER_GAME, second)];
     let mut guide = two_live_games(now, true);
     for (channel, _, result) in forms {
         guide.insert_str(
@@ -814,27 +829,37 @@ fn entering_full_screen_hides_following_results_after_show_scores() {
     step(app.wait_for("role:button[Show scores]"));
 }
 
+fn accessibility_contains(app: &Headless, result: &str) -> bool {
+    let screen = app.screen();
+    let mut pending = vec![
+        screen
+            .accessibility(None)
+            .unwrap()
+            .expect("accessibility tree"),
+    ];
+    let mut accessible = false;
+    while let Some(node) = pending.pop() {
+        accessible |= [
+            Some(node.name.as_str()),
+            node.label.as_deref(),
+            node.description.as_deref(),
+            node.value.as_deref(),
+        ]
+        .into_iter()
+        .flatten()
+        .any(|label| label.contains(result));
+        pending.extend(node.children);
+    }
+    accessible
+}
+
 pub(super) fn next_title_on_player_surfaces(
     app: &mut Headless,
     game: &str,
     result: &str,
 ) -> [bool; 4] {
     fn contains_result(app: &Headless, scope: &str, result: &str) -> [bool; 2] {
-        let screen = app.screen();
-        let mut pending = vec![screen.accessibility(None).unwrap().expect("player tree")];
-        let mut accessible = false;
-        while let Some(node) = pending.pop() {
-            accessible |= [
-                Some(node.name.as_str()),
-                node.label.as_deref(),
-                node.description.as_deref(),
-                node.value.as_deref(),
-            ]
-            .into_iter()
-            .flatten()
-            .any(|label| label.contains(result));
-            pending.extend(node.children);
-        }
+        let accessible = accessibility_contains(app, result);
         let text = texts(app, scope).iter().any(|label| label.contains(result));
         [text, accessible]
     }

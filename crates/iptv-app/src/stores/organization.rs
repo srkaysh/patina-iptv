@@ -1104,6 +1104,11 @@ impl OrganizationStore {
         let Some(text) = s.editor.text.clone() else {
             return;
         };
+        // A history editor can start with a score-safe label. Never save it as an override.
+        if matches!(s.placement, Placement::RenameChannel { .. }) && text == item.name {
+            self.close();
+            return;
+        }
         if matches!(
             s.placement,
             Placement::RenameGroup {

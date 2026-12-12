@@ -320,8 +320,11 @@ fn details(
                     text(move || {
                         program.with(|p| {
                             p.map_or_else(String::new, |(_, _, _, ch, p)| {
-                                crate::kit::listing_labels::listing(
-                                    (store.hooks().catalog)().listing(ch, p),
+                                crate::kit::listing_labels::history_title(
+                                    crate::kit::listing_labels::listing(
+                                        (store.hooks().catalog)().listing(ch, p),
+                                    ),
+                                    store.list_entry() == iptv_presentation::lists::RECENT,
                                 )
                             })
                         })

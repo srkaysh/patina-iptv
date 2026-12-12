@@ -23,9 +23,12 @@ impl LiveChannelsListPort {
         crate::root::guide::list_channel(self.ui, row)
     }
 
+    fn protect_history(&self) -> bool {
+        self.current_entry() == RECENT && crate::root::sports_watch::history_scores_hidden(self.ui)
+    }
+
     fn channel_label(&self, name: &str, number: Option<u32>, protect_playback: bool) -> String {
-        if self.current_entry() == RECENT
-            && crate::root::sports_watch::history_scores_hidden(self.ui)
+        if self.protect_history()
             && let Some(label) = crate::kit::sports_words::history_channel_label(name, || number)
         {
             return label;
@@ -109,7 +112,10 @@ impl ChannelsListPort for LiveChannelsListPort {
             detail: format!(
                 "{}  {}",
                 clock(p.start),
-                crate::guide::listing_labels::listing_with_score_privacy(s.listing(ch, p), protect)
+                crate::guide::listing_labels::listing_with_score_privacy(
+                    s.listing(ch, p),
+                    protect || self.protect_history(),
+                )
             ),
             channel_name: self.channel_label(&channel_name, None, protect),
         })
@@ -131,7 +137,7 @@ impl ChannelsListPort for LiveChannelsListPort {
             channel_line: self.channel_label(&s.channel_name(ch), number, protect),
             title: crate::guide::listing_labels::listing_with_score_privacy(
                 s.listing(ch, p),
-                protect,
+                protect || self.protect_history(),
             ),
             times: format!("{}–{}", clock(p.start), clock(p.end)),
         })
