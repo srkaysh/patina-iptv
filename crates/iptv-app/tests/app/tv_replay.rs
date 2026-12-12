@@ -52,6 +52,8 @@ fn a_replays_card_has_its_seek_bar_and_ok_seeks_then_opens_the_play_bar() {
         .duration_since(UNIX_EPOCH)
         .unwrap()
         .as_secs() as i64;
+    // Always exercise an XMLTV start that differs from its guide minute.
+    let now = now.div_euclid(60) * 60 + 45;
     let guide_path = home.path().join("guide.xml");
     std::fs::write(&guide_path, guide(now)).unwrap();
     let playlist = format!(
@@ -117,7 +119,7 @@ fn a_replays_card_has_its_seek_bar_and_ok_seeks_then_opens_the_play_bar() {
     pick_menu(&mut app, "More options");
     pick_menu(&mut app, "Play from the beginning");
     step(app.wait_for("text:CATCH-UP"));
-    let expected_start = ((now - 25 * 60).div_euclid(60) * 60).to_string();
+    let expected_start = (now - 25 * 60).to_string();
     step(app.wait_outside(
         "the native player opens the live program's archive",
         Duration::from_secs(5),
