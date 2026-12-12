@@ -156,6 +156,74 @@ mod sports_tests {
     use super::*;
 
     #[test]
+    fn tile_pin_restores_a_moved_choice_once_and_cannot_reopen_a_closed_grid() {
+        let runtime = nsh_core::element::Runtime::default();
+        let _entered = runtime.enter();
+        let (owner, ()) = nsh_core::element::create_root(|| {
+            let owner = Owner::current();
+            crate::stores::window::FixtureStores::default()
+                .with(build_multiview_store(owner))
+                .provide();
+            let open = || {
+                command(
+                    owner,
+                    MultiviewCommand::Open {
+                        channel: 0,
+                        limits: Limits {
+                            decoders: 3,
+                            connections: None,
+                        },
+                        windows: vec![1],
+                    },
+                )
+            };
+            let provisional = || {
+                step(
+                    owner,
+                    false,
+                    false,
+                    [false; MAX_SURFACES],
+                    MultiviewStep::Add,
+                )
+                .unwrap();
+                step(
+                    owner,
+                    false,
+                    false,
+                    [false; MAX_SURFACES],
+                    MultiviewStep::Picked {
+                        channel: 1,
+                        exceeded: None,
+                    },
+                )
+                .unwrap();
+                assert_eq!(state_untracked(owner).unwrap().assignments()[2], Some(1));
+                command(
+                    owner,
+                    MultiviewCommand::RollbackSurface {
+                        surface: 2,
+                        previous: None,
+                    },
+                );
+                assert_eq!(state_untracked(owner).unwrap().assignments()[2], None);
+            };
+            open();
+            provisional();
+            command(owner, MultiviewCommand::Clear);
+            open();
+            assert!(!restore_tile(owner, 2, 3));
+            provisional();
+            assert!(restore_tile(owner, 2, 3));
+            assert_eq!(
+                state_untracked(owner).unwrap().assignments(),
+                [Some(0), None, Some(3), None]
+            );
+            assert!(!restore_tile(owner, 2, 4));
+        });
+        owner.dispose();
+    }
+
+    #[test]
     fn sports_multiview_commits_without_picker_or_existing_tile_changes() {
         let runtime = nsh_core::element::Runtime::default();
         let _entered = runtime.enter();
@@ -201,6 +269,10 @@ mod sports_tests {
         });
         owner.dispose();
     }
+}
+
+pub(crate) fn restore_tile(owner: Owner, surface: usize, channel: usize) -> bool {
+    store(owner).is_some_and(|s| s.restore_tile(surface, channel))
 }
 
 pub(crate) fn command(owner: Owner, cmd: MultiviewCommand) {

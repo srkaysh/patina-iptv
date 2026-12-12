@@ -154,6 +154,14 @@ pub fn open_window(owner: Owner) {
 }
 
 pub fn open(ui: nsh_core::prelude::Owner, channel: usize) {
+    open_with_grant(ui, channel, None);
+}
+
+pub(crate) fn open_with_grant(
+    ui: Owner,
+    channel: usize,
+    grant: Option<iptv_runtime::parental::VerifiedGrant>,
+) {
     if !can_open(ui, channel) {
         return;
     }
@@ -165,7 +173,7 @@ pub fn open(ui: nsh_core::prelude::Owner, channel: usize) {
     }
     opening_from(0);
     crate::root::player_windows::admit_auxiliary(ui, key, |surface| {
-        crate::playback::player::start_surface(ui, surface, channel)
+        crate::playback::player::start_surface_with_grant(ui, surface, channel, grant)
     });
 }
 

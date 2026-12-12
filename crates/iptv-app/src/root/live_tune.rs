@@ -877,9 +877,25 @@ fn prompt_for_tune(
     let live_channel =
         move || resolve_live(&*crate::wiring::runtime_owner::schedule(), choice.as_ref()?);
     let Some(tune) = tune.cloned() else {
+        // Rejection rolls back the provisional window or tile while the PIN
+        // is checked. A surface number alone cannot authorize playback.
+        let window = crate::root::player_windows::on_surface_untracked(ui, surface);
         parental.request_grant_if(target, still_current, move |grant| {
-            if let Some(channel) = live_channel() {
-                crate::playback::player::start_surface_with_grant(ui, surface, channel, grant);
+            let Some(channel) = live_channel() else {
+                return;
+            };
+            if let Some(window) = window {
+                if crate::root::player_windows::take_rollback(ui, window.id) {
+                    crate::playback::player_windows::open_with_grant(ui, channel, grant);
+                }
+            } else {
+                nsh_core::prelude::batch(|| {
+                    if crate::root::multiview::restore_tile(ui, surface, channel) {
+                        crate::playback::player::start_surface_with_grant(
+                            ui, surface, channel, grant,
+                        );
+                    }
+                });
             }
         });
         return PlayAdmission::Rejected;

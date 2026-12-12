@@ -76,6 +76,10 @@ pub(crate) fn admit_auxiliary(owner: Owner, key: String, start: impl FnOnce(usiz
     }
 }
 
+pub(crate) fn take_rollback(owner: Owner, id: SessionId) -> bool {
+    store(owner).is_some_and(|s| s.take_rollback(id))
+}
+
 pub(crate) fn command(owner: Owner, cmd: WindowCommand) {
     if let Some(s) = store(owner) {
         s.command(cmd);
