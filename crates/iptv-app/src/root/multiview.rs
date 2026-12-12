@@ -138,7 +138,7 @@ pub(crate) fn state(owner: Owner) -> Option<State> {
 }
 
 pub(crate) fn state_untracked(owner: Owner) -> Option<State> {
-    store(owner).and_then(|s| s.state_untracked())
+    store(owner).and_then(|s| untracked(|| s.state()))
 }
 
 pub(crate) fn commit_sports_state(owner: Owner, state: State) -> bool {
@@ -458,7 +458,7 @@ pub(crate) fn bind_picker(owner: Owner) {
     });
     effect(move || {
         let picking = store(owner).is_some_and(|s| s.picking_tracked());
-        let open = store(owner).is_some_and(|s| s.picker_is_open_untracked());
+        let open = store(owner).is_some_and(|s| untracked(|| s.picker_is_open()));
         if !picking && open {
             picker_command(owner, PickerCommand::CloseOnly);
         }

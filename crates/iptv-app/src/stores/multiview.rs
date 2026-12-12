@@ -334,10 +334,6 @@ impl MultiviewStore {
         self.session.get()
     }
 
-    pub(crate) fn state_untracked(&self) -> Option<State> {
-        self.session.get_untracked()
-    }
-
     pub(crate) fn awaiting_pin(&self, surface: usize) -> bool {
         self.rolled_back
             .with(|pending| pending.as_ref().is_some_and(|(s, _)| *s == surface))
@@ -562,10 +558,6 @@ impl MultiviewStore {
 
     pub(crate) fn picker_is_open(&self) -> bool {
         self.picker.with(Option::is_some)
-    }
-
-    pub(crate) fn picker_is_open_untracked(&self) -> bool {
-        self.picker.with_untracked(Option::is_some)
     }
 
     pub(crate) fn picker_catalog(&self) -> Option<Rc<dyn Schedule>> {
