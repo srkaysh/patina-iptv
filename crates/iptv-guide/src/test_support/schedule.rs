@@ -94,6 +94,10 @@ pub fn schedule() -> EpgSchedule {
 
 pub fn mid_minute_schedule() -> EpgSchedule {
     // "Second" starts 30 s into minute 30: the minute rounds down to it.
+    consecutive_programs(30 * 60 + 30, 60 * 60)
+}
+
+pub(crate) fn consecutive_programs(change: i64, end: i64) -> EpgSchedule {
     let p = |from: i64, to: i64, title: &str| {
         format!(
             "<programme channel=\"a.test\" start=\"{}\" stop=\"{}\"><title>{title}</title></programme>",
@@ -103,8 +107,8 @@ pub fn mid_minute_schedule() -> EpgSchedule {
     };
     let xml = format!(
         "<?xml version=\"1.0\"?><tv><channel id=\"a.test\"><display-name>Alpha</display-name></channel>{}{}</tv>",
-        p(0, 30 * 60 + 30, "First"),
-        p(30 * 60 + 30, 60 * 60, "Second"),
+        p(0, change, "First"),
+        p(change, end, "Second"),
     );
     let a = ChannelKey::new("a");
     let store = store_from(&xml, &[(&a, Some("a.test"), "Alpha")], false);

@@ -31,6 +31,33 @@ fn a_program_starting_mid_minute_owns_that_minute() {
 }
 
 #[test]
+fn recording_target_matches_a_short_cell_starting_late_in_the_minute() {
+    use iptv_providers::model::{M3uSourceConfig, SourceConfig};
+    let authority = crate::playback::SourceAuthority::new(
+        1,
+        "generated".into(),
+        SourceConfig::M3u(M3uSourceConfig {
+            location: iptv_providers::SecretUrl::new("https://example.test/guide.m3u"),
+            user_agent: None,
+            referrer: None,
+            origin: None,
+        }),
+    );
+    let schedule = crate::test_support::schedule::consecutive_programs(45, 105)
+        .with_source_authority(Some(authority.into()));
+    let cell = schedule.program_at(0, 0);
+    assert_eq!(cell, Program { start: 0, end: 1 });
+    let target = schedule.recording_target(0, 0, "Gap").unwrap();
+    assert_eq!(target.listing.as_deref(), Some("Second"));
+    assert_eq!(target.original.start, NOW + 45);
+    assert_eq!(target.original.end, NOW + 105);
+    assert_eq!(
+        schedule.listing(0, cell),
+        Some(Listing::Title("Second".into()))
+    );
+}
+
+#[test]
 fn real_programs_map_to_guide_minutes_with_titles_and_descriptions() {
     let s = schedule();
     let p = s.program_at(0, 0);

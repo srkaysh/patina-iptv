@@ -670,7 +670,7 @@ impl EpgSchedule {
         }
     }
 
-    /// A time inside `program` (its first second, or its middle if short).
+    /// Match `program_at`: the last second of the first minute owns the cell.
     /// Read an overlapping program from the retained part of its slot.
     /// If it reaches the held window, that window already contains it whole.
     fn probe(&self, channel: usize, program: Program) -> UnixTime {
@@ -679,7 +679,7 @@ impl EpgSchedule {
             self.unix(program.start - offset),
             self.unix(program.end - offset),
         );
-        let t = (a + 59).min((a + b) / 2).max(a);
+        let t = (a + 59).min(b - 1).max(a);
         let held_from = self.held.map_or(UnixTime::MIN, |(from, _)| from);
         let from = self.pages.loaded_from().max(held_from);
         if b > from {

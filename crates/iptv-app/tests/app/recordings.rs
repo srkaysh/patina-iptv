@@ -162,21 +162,7 @@ fn fixture_with_seed(
             ));
         }
         xml.push_str("</tv>");
-        let guide = home.path().join("generated-guide.xml");
-        std::fs::write(&guide, xml).unwrap();
-        store
-            .set_guide_sources(
-                source,
-                &[iptv_store_sqlite::GuideSource {
-                    feed: iptv_epg::FeedId(1001),
-                    provider_index: None,
-                    url: SecretUrl::new(guide.to_string_lossy()),
-                    name: Some("Generated guide".into()),
-                    enabled: true,
-                    shift_minutes: 0,
-                }],
-            )
-            .unwrap();
+        install_guide(home, &mut store, source, xml);
     }
     seed(&mut store, source);
     if store.parental_credential().unwrap().is_some() {
@@ -207,6 +193,29 @@ fn fixture_with_seed(
     step(app.open_guide_groups());
     step(app.press_key("right"));
     (app, path, source, expected)
+}
+
+fn install_guide(
+    home: &crate::isolated::Home,
+    store: &mut iptv_store_sqlite::Store,
+    source: iptv_library::SourceId,
+    xml: String,
+) {
+    let guide = home.path().join("generated-guide.xml");
+    std::fs::write(&guide, xml).unwrap();
+    store
+        .set_guide_sources(
+            source,
+            &[iptv_store_sqlite::GuideSource {
+                feed: iptv_epg::FeedId(1001),
+                provider_index: None,
+                url: SecretUrl::new(guide.to_string_lossy()),
+                name: Some("Generated guide".into()),
+                enabled: true,
+                shift_minutes: 0,
+            }],
+        )
+        .unwrap();
 }
 
 /// Two jobs for later, stored the way the runtime stores them, as an
@@ -1181,6 +1190,16 @@ fn record_key_keeps_the_airing_when_focus_and_catalog_order_change() {
         }
         iptv_providers::m3u::parse_m3u(&playlist)
     };
+    // A short, second-precision listing keeps the capture away from hour
+    // boundaries and avoids reserving space for the one-hour fallback.
+    let now = crate::support::now();
+    let stop = now + 240;
+    let xml = format!(
+        r#"<tv><channel id="B"><display-name>B</display-name></channel>
+        <programme channel="B" start="{}" stop="{}"><title>Generated B live</title></programme></tv>"#,
+        iptv_epg::format_xmltv_time(now - 120),
+        iptv_epg::format_xmltv_time(stop),
+    );
     let initial = catalog("ABC");
     let b = initial.channels.items[1].id.as_str().to_owned();
     let (mut app, path, source, _) = fixture_with_seed(
@@ -1194,8 +1213,10 @@ fn record_key_keeps_the_airing_when_focus_and_catalog_order_change() {
             store
                 .replace_catalog(source, &initial.groups, &initial.channels.items, &[], &[])
                 .unwrap();
+            install_guide(&home, store, source, xml);
         },
     );
+    step(app.wait_for("role:cell[Generated B live]"));
     step(app.wait_for("text:A"));
     step(app.press_key("enter"));
     step(app.wait_outside("A playing", Duration::from_secs(10), || {
@@ -1248,7 +1269,10 @@ fn record_key_keeps_the_airing_when_focus_and_catalog_order_change() {
     ));
     app.run_for(Duration::from_secs(1)).unwrap();
     step(app.wait_for("role:cell[/^● /]"));
-    assert_eq!(jobs(&path).len(), 1);
+    let snapshot = jobs(&path);
+    assert_eq!(snapshot.len(), 1);
+    assert_eq!(snapshot[0].request.title, "Generated B live");
+    assert_eq!(snapshot[0].request.end, stop);
     assert_eq!(iptv_app::player_opens(0), opens);
     assert!(iptv_app::player_has_source(0));
 }
@@ -1259,7 +1283,7 @@ fn replaced_source(home: &crate::isolated::Home, pending_pin: bool) {
         home,
         Idiom::Pad,
         &url,
-        None,
+        Some(GuideFixture::Listing("Generated future program")),
         "en",
         ClockMode::Controlled,
         |store, source| {
@@ -1278,6 +1302,7 @@ fn replaced_source(home: &crate::isolated::Home, pending_pin: bool) {
             }
         },
     );
+    step(app.wait_for("role:cell[Generated live program]"));
     let held = iptv_app::hold_record_delivery();
     step(app.press_remote(nsh_tv::RemoteKey::Record));
     let mut command = None;
