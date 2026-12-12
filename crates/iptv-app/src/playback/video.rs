@@ -74,6 +74,7 @@ pub fn layer(
     store: PlayerStore,
     surface: usize,
     playback_diagnostics: Signal<bool>,
+    desktop_refresh: Signal<iptv_player_mpv::RefreshPolicy>,
 ) -> impl IntoElement {
     let hooks = store.hooks();
     let observation = SourceObservation {
@@ -123,6 +124,11 @@ pub fn layer(
     if crate::host::DESKTOP || crate::host::ANDROID {
         player = player.prop(iptv_player_mpv::PLAYBACK_DIAGNOSTICS_PROP, move || {
             serde_json::json!(playback_diagnostics.get())
+        });
+    }
+    if crate::host::DESKTOP && surface == 0 {
+        player = player.prop(iptv_player_mpv::MATCH_REFRESH_PROP, move || {
+            serde_json::json!(desktop_refresh.get())
         });
     }
     // Desktop prototype routing metadata; the shared player wire stays unchanged.

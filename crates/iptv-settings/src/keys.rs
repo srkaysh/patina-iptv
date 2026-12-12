@@ -97,7 +97,9 @@ pub const SWIPE_TO_ZAP: BoolKey = BoolKey("playback.swipe_to_zap");
 pub const PIP_ON_LEAVE: EnumKey = EnumKey("player.pip_on_leave");
 /// Multiview: focusing a tile makes it heard (#179).
 pub const SOUND_FOLLOWS_TILE: BoolKey = BoolKey("player.sound_follows_tile");
-/// Live TV switches the display to the content's frame rate (Android TV).
+/// Separate opt-in so restoring TV settings cannot change a desktop monitor.
+pub const DESKTOP_AFR: BoolKey = BoolKey("playback.desktop_afr");
+/// Android TV matches the display to full-screen content.
 pub const AFR: BoolKey = BoolKey("playback.afr");
 
 // Catch-up seeking.
@@ -155,6 +157,7 @@ pub const ALL: &[(&str, &str)] = &[
     (PIP_ON_LEAVE.0, "enum"),
     (SOUND_FOLLOWS_TILE.0, "bool"),
     (AFR.0, "bool"),
+    (DESKTOP_AFR.0, "bool"),
     (SEEK_KEYS.0, "enum"),
     (FORWARD_STEP.0, "duration"),
     (REWIND_STEP.0, "duration"),

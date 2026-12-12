@@ -330,6 +330,7 @@ fn documented() -> Vec<(&'static str, ValueType, Scope, &'static str)> {
         ),
         ("playback.buffer", choice(&c::SIZE, "small"), GL, ""),
         ("playback.afr", boolean(false), GL, ""),
+        ("playback.desktop_afr", boolean(false), GL, ""),
         ("playback.afr_refresh_rate", boolean(true), GL, ""),
         ("playback.afr_resolution", boolean(false), GL, ""),
         ("playback.afr_50_60_only", boolean(false), GL, ""),

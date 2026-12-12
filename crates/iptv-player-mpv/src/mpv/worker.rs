@@ -96,6 +96,9 @@ pub enum Cmd {
     },
     /// Answered by [`Note::Position`] when mpv knows it.
     Position,
+    /// Sample decoded timestamps only for opted-in desktop playback.
+    #[cfg(not(target_os = "ios"))]
+    Cadence(i64),
     Seek {
         id: u64,
         ms: u64,
@@ -154,6 +157,8 @@ pub enum Note {
     },
     /// `time-pos` in seconds.
     Position(f64),
+    #[cfg(not(target_os = "ios"))]
+    Cadence(i64, Option<f64>),
     Timeline {
         token: u64,
         seek_id: u64,
@@ -552,6 +557,8 @@ fn execute(mpv: &Mpv, cmd: Cmd, bridge: &mut Bridge) -> Vec<Note> {
             }
             Vec::new()
         }
+        #[cfg(not(target_os = "ios"))]
+        Cmd::Cadence(token) => vec![Note::Cadence(token, mpv.get_f64(c"estimated-vf-fps"))],
         Cmd::Position => mpv
             .get_f64(c"time-pos")
             .map(Note::Position)
@@ -594,7 +601,15 @@ fn execute(mpv: &Mpv, cmd: Cmd, bridge: &mut Bridge) -> Vec<Note> {
             let channels = mpv
                 .get_i64(c"audio-params/channel-count")
                 .map(Note::Channels);
-            fps.into_iter().chain(channels).collect()
+            // Same-size replacements do not necessarily produce new
+            // property-change events. Republish both dimensions on restart.
+            let width = mpv.get_i64(c"width").map(Note::Width);
+            let height = mpv.get_i64(c"height").map(Note::Height);
+            fps.into_iter()
+                .chain(channels)
+                .chain(width)
+                .chain(height)
+                .collect()
         }
     }
 }

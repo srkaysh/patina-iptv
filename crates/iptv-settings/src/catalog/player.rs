@@ -256,10 +256,13 @@ pub static PLAYBACK: &[Setting] = &[
         "frame_rate",
         "playback.afr",
         boolean(false),
-        key(
-            "Switches the TV to the live channel's frame rate. The screen goes black for a moment \
-             when the rate changes.",
-        ),
+        key("Matches the display refresh rate to full-screen video. The screen may briefly go black."),
+    ),
+    playback(
+        "frame_rate",
+        crate::keys::DESKTOP_AFR.as_str(),
+        boolean(false),
+        key("Matches the display refresh rate to full-screen video. The screen may briefly go black."),
     ),
     // default: ours
     playback(

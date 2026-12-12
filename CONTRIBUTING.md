@@ -185,7 +185,7 @@ pass. Restore the device's accessibility settings afterwards.
   the notice is spoken once and focus stays at the initiating control.
 - Open and close a chooser and a modal; verify focus returns to the same
   content item, including after a list reorder.
-- Frame-rate matching (Android TV only). `tv36` has one display mode and
+- The frame-rate confirmation prompt on Android TV. `tv36` has one display mode and
   never switches, so run this on a physical Android TV with several modes.
   Turn on Settings → Advanced → Match the content's frame rate. With the
   TV's own Match content frame rate setting at Never, confirm the row's

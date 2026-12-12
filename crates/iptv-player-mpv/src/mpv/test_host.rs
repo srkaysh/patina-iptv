@@ -51,6 +51,10 @@ impl ComponentContext {
 pub struct Video(pub Rc<Cell<u32>>);
 
 impl Video {
+    pub(super) fn refresh_output(&self) -> Option<String> {
+        None
+    }
+
     pub fn redraw(&self) {
         self.0.set(self.0.get() + 1);
     }

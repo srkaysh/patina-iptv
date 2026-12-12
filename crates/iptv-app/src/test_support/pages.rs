@@ -57,6 +57,7 @@ enum State {
     SportsDetails,
     SportsBye,
     SettingsGeneral,
+    SettingsAdvanced,
     SettingsSports,
     SettingsFontSize,
     SettingsClearHistory,
@@ -89,6 +90,7 @@ const STATES: &[(&str, State)] = &[
     ("sports-guide-details", State::SportsDetails),
     ("sports-guide-bye", State::SportsBye),
     ("settings-general", State::SettingsGeneral),
+    ("settings-advanced", State::SettingsAdvanced),
     ("settings-sports", State::SettingsSports),
     ("settings-font-size", State::SettingsFontSize),
     ("settings-clear-history", State::SettingsClearHistory),
@@ -200,6 +202,7 @@ fn PageFixture(props: PageFixtureProps) -> impl IntoElement {
                 | State::SportsDetails
                 | State::SportsBye => sports_page::mount(kit, touch, state).into_element(),
                 State::SettingsGeneral
+                | State::SettingsAdvanced
                 | State::SettingsSports
                 | State::SettingsFontSize
                 | State::SettingsClearHistory
@@ -323,8 +326,10 @@ fn mount_settings(
     kit: Kit,
     touch: TouchHook,
 ) -> impl IntoElement {
+    let mut port = settings::FakeSettingsPort::new(values);
+    port.advanced = matches!(state, State::SettingsAdvanced);
     let store = SettingsStore::new(
-        settings::FakeSettingsPort::new(values),
+        port,
         tasks,
         LiveNoticePort,
         LiveKeyboardPort,
@@ -332,13 +337,18 @@ fn mount_settings(
     );
     store.open();
     match state {
-        State::SettingsSports => {
-            let sports = store
+        State::SettingsAdvanced | State::SettingsSports => {
+            let key = if matches!(state, State::SettingsAdvanced) {
+                "advanced"
+            } else {
+                "sports"
+            };
+            let index = store
                 .shown_pages()
                 .iter()
-                .position(|page| *page == "sports")
-                .expect("the fixture offers Sports");
-            store.tap_page(sports);
+                .position(|page| *page == key)
+                .expect("the fixture offers this page");
+            store.tap_page(index);
         }
         State::SettingsFontSize => {
             let appearance = store

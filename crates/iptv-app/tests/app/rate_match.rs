@@ -1,4 +1,4 @@
-//! Frame-rate matching for live TV, run headless with Android's observer
+//! Frame-rate matching, run headless with the desktop prop or Android's observer
 //! and player simulated (`playback/rate_match.rs`): the host's `display`
 //! report, the player's `size` and `pacing` reports, and the request the
 //! app sends back as the device observer's `displayMode` prop. The headless
@@ -12,6 +12,7 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use crate::isolated::Home;
 use iptv_settings::{Settings, Value as Setting};
 use nsh_core::{EventKind, EventPayload, MountItem, NodeId};
 use serde_json::{Value, json};
@@ -107,6 +108,30 @@ fn start_on(here: &str, form: &str) -> Option<Rig> {
     )?;
     let mut settings = Settings::new();
     settings.set("playback.afr", Setting::Bool(true)).unwrap();
+    let mut rig = launch(home, settings);
+    let app = &mut rig.fixture.app;
+    crate::device_settings::report(app, form, false, true);
+    send(app, "device-signals", "display", display(1));
+    // OK plays the channel in the preview, OK again goes full screen.
+    step(app.press_key("enter"));
+    step(app.run_for(Duration::from_millis(600)));
+    step(app.press_key("enter"));
+    step(app.run_for(Duration::from_millis(100)));
+    assert_eq!(requested(app, &rig.props), None);
+    let token = rig.token();
+    let app = &mut rig.fixture.app;
+    send(app, "video-player", "state", json!({ "state": "ready" }));
+    send(
+        app,
+        "video-player",
+        "size",
+        json!({ "width": 1920, "height": 1080 }),
+    );
+    send(app, "video-player", "pacing", pacing(token, 50.0, 29.97));
+    Some(rig)
+}
+
+fn launch(home: Home, mut settings: Settings) -> Rig {
     settings
         .set("guide.autoplay", Setting::Bool(false))
         .unwrap();
@@ -131,27 +156,39 @@ fn start_on(here: &str, form: &str) -> Option<Rig> {
             }
         });
     });
-    let mut rig = Rig { fixture, props };
+    Rig { fixture, props }
+}
+
+#[test]
+fn desktop_only_requests_refresh_matching_in_fullscreen_playback() {
+    fn here() {}
+    let Some(home) = crate::isolated::run_with_env(std::any::type_name_of_val(&here), &[]) else {
+        return;
+    };
+    let mut settings = Settings::new();
+    settings
+        .set("playback.desktop_afr", Setting::Bool(true))
+        .unwrap();
+    let mut rig = launch(home, settings);
+    let props = rig.props.clone();
+    let requested = |app: &Headless| prop(app, &props, "video-player", "matchRefresh");
     let app = &mut rig.fixture.app;
-    crate::device_settings::report(app, form, false, true);
-    send(app, "device-signals", "display", display(1));
-    // OK plays the channel in the preview, OK again goes full screen.
     step(app.press_key("enter"));
     step(app.run_for(Duration::from_millis(600)));
+    assert_eq!(requested(app), "off");
     step(app.press_key("enter"));
     step(app.run_for(Duration::from_millis(100)));
-    assert_eq!(requested(app, &rig.props), None);
-    let token = rig.token();
-    let app = &mut rig.fixture.app;
-    send(app, "video-player", "state", json!({ "state": "ready" }));
-    send(
-        app,
-        "video-player",
-        "size",
-        json!({ "width": 1920, "height": 1080 }),
-    );
-    send(app, "video-player", "pacing", pacing(token, 50.0, 29.97));
-    Some(rig)
+    assert!(full_screen(app));
+    assert_eq!(requested(app), "match");
+    step(app.press_key("space"));
+    app.settle();
+    assert_eq!(requested(app), "hold");
+    step(app.press_key("space"));
+    // Let the automatic channel banner expire so Back leaves playback.
+    step(app.run_for(Duration::from_secs(8)));
+    step(app.back());
+    step(app.run_for(Duration::from_millis(100)));
+    assert_eq!(requested(app), "off");
 }
 
 /// Surface 0 fills the window: full-screen playback, not the preview.
@@ -261,6 +298,77 @@ fn a_reported_4k50_mode_with_uneven_25p_holds_gets_an_hd_trial() {
     send(app, "device-signals", "display", facts);
     step(app.wait_for(PROMPT));
     assert_eq!(rig.token(), token);
+}
+
+#[test]
+fn an_initially_matching_display_with_persistent_judder_offers_an_hd_trial() {
+    fn here() {}
+    let Some(mut rig) = start(std::any::type_name_of_val(&here)) else {
+        return;
+    };
+    let token = rig.token();
+    let app = &mut rig.fixture.app;
+    let mut facts = display(2);
+    let hd = json!({"id": 4, "width": 1920, "height": 1080, "hz": 50.0});
+    facts["modes"].as_array_mut().unwrap().push(hd.clone());
+    send(app, "device-signals", "display", facts.clone());
+    let mut sample = pacing(token, 25.0, 25.0);
+    send(app, "video-player", "pacing", sample.clone());
+    step(app.run_for(Duration::from_secs(10)));
+    sample["unevenShare"] = json!(0.99);
+    send(app, "video-player", "pacing", sample.clone());
+    assert_eq!(requested(app, &rig.props), None);
+    assert!(!app.screen().matches(NOTICE).unwrap());
+    step(app.run_for(Duration::from_secs(5)));
+    send(app, "video-player", "pacing", sample);
+    step(app.wait_for(NOTICE));
+    assert_eq!(requested(app, &rig.props), None);
+    step(app.run_for(Duration::from_secs(2)));
+    assert_eq!(requested(app, &rig.props), Some(4));
+    facts["active"] = hd;
+    send(app, "device-signals", "display", facts);
+    step(app.wait_for(PROMPT));
+    assert_eq!(rig.token(), token);
+}
+
+#[test]
+fn pausing_during_the_notice_prevents_a_tv_mode_change() {
+    fn here() {}
+    let Some(mut rig) = start(std::any::type_name_of_val(&here)) else {
+        return;
+    };
+    let app = &mut rig.fixture.app;
+    step(app.run_for(Duration::from_millis(5500)));
+    assert!(app.screen().matches(NOTICE).unwrap());
+    step(app.press_key("space"));
+    app.settle();
+    assert_eq!(prop(app, &rig.props, "video-player", "paused"), true);
+    step(app.run_for(Duration::from_secs(10)));
+    assert_eq!(requested(app, &rig.props), None);
+    step(app.press_key("space"));
+    step(app.run_for(Duration::from_secs(10)));
+    assert_eq!(requested(app, &rig.props), Some(2));
+}
+
+#[test]
+fn fractional_film_uses_the_fractional_display_mode() {
+    fn here() {}
+    let Some(mut rig) = start(std::any::type_name_of_val(&here)) else {
+        return;
+    };
+    let token = rig.token();
+    let app = &mut rig.fixture.app;
+    let mut facts = display(3);
+    for (id, hz) in [(4, 24.0), (5, 23.976)] {
+        facts["modes"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"id":id, "width":3840, "height":2160, "hz":hz}));
+    }
+    send(app, "device-signals", "display", facts);
+    send(app, "video-player", "pacing", pacing(token, 23.976, 23.976));
+    step(app.run_for(Duration::from_secs(10)));
+    assert_eq!(requested(app, &rig.props), Some(5));
 }
 
 #[test]

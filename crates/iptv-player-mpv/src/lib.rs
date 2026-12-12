@@ -22,6 +22,22 @@ pub use tracks::parse_tracks;
 /// Native player preference for periodic local playback measurements.
 pub const PLAYBACK_DIAGNOSTICS_PROP: &str = "playbackDiagnostics";
 
+/// Desktop only. Opted-in main surface in a fullscreen playback scene.
+pub const MATCH_REFRESH_PROP: &str = "matchRefresh";
+
+/// Whether desktop fullscreen playback can start a new mode change.
+#[derive(Clone, Copy, Default, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum RefreshPolicy {
+    /// Release an outstanding request.
+    #[default]
+    Off,
+    /// Keep the current mode while the viewer uses playback controls.
+    Hold,
+    /// Consider a switch after stable playback.
+    Match,
+}
+
 /// The player component, registered by each host.
 pub const PLAYER_VIEW: &str = "tv.player";
 

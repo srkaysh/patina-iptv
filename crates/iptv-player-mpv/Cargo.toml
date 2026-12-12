@@ -24,21 +24,25 @@ libc = "0.2"
 
 [target.'cfg(target_os = "linux")'.dependencies]
 nsh-platform-linux.workspace = true
+wayland-client = "0.31.14"
+wayland-protocols-wlr = { version = "0.3.12", features = ["client"] }
+x11rb = { version = "0.13.2", default-features = false, features = ["randr"] }
 
 [target.'cfg(windows)'.dependencies]
 nsh-platform-windows.workspace = true
-# Used through NSH's re-export; named here only for the feature that adds
-# `ID3D11Fence::CreateSharedHandle`.
-windows = { version = "0.62", default-features = false, features = ["Win32_Security"] }
+# Used through NSH's re-export; named here to enable the fence
+# and display-configuration APIs.
+windows = { version = "0.62", default-features = false, features = ["Win32_Security", "Win32_Devices_Display"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 nsh-platform-macos.workspace = true
 dispatch2 = "0.3.1"
 objc2 = "0.6.5"
-objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSGeometry", "NSObject"] }
+objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSGeometry", "NSObject", "NSString", "NSValue"] }
 objc2-app-kit = { version = "0.3.2", default-features = false, features = [
   "std",
   "objc2-quartz-core",
+  "NSGraphics",
   "NSResponder",
   "NSScreen",
   "NSView",
@@ -56,6 +60,14 @@ objc2-open-gl = { version = "0.3.2", default-features = false, features = [
   "CGLCurrent",
   "CGLTypes",
 ] }
+objc2-core-foundation = { version = "0.3.2", default-features = false, features = ["std", "CFArray"] }
+objc2-core-graphics = { version = "0.3.2", default-features = false, features = [
+  "std",
+  "libc",
+  "CGDirectDisplay",
+  "CGDisplayConfiguration",
+  "CGError",
+] }
 objc2-core-video = { version = "0.3.2", default-features = false, features = ["std", "CVBase"] }
 
 # iOS and iPadOS: NSH's UIKit backend, and `tv.player` on MPVKit's libmpv
@@ -70,15 +82,22 @@ objc2-foundation = { version = "0.3.2", default-features = false, features = [
   "NSGeometry",
   "NSObject",
   "NSString",
+  "NSRunLoop",
   "NSURL",
   "NSValue",
   "NSError",
   "objc2-core-foundation",
 ] }
 objc2-core-foundation = { version = "0.3.2", default-features = false, features = ["std", "CFCGTypes"] }
+objc2-quartz-core = { version = "0.3.2", default-features = false, features = [
+  "std",
+  "CADisplayLink",
+  "CAFrameRateRange",
+] }
 objc2-ui-kit = { version = "0.3.2", default-features = false, features = [
   "std",
   "objc2-core-foundation",
+  "objc2-quartz-core",
   "UIEvent",
   "UIResponder",
   "UIScreen",

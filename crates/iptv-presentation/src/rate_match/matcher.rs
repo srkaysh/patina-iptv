@@ -1,4 +1,4 @@
-//! The matcher: when a live channel's display mode is requested, held,
+//! The matcher: when a stream's display mode is requested, held,
 //! tried, reverted and released. Timed by the caller's monotonic clock
 //! ([`Matcher::deadline`], [`Matcher::tick`]); every input may come at any
 //! time and stale ones (another source's token, an old request's answer)
@@ -48,8 +48,9 @@ pub struct Source {
     pub token: u64,
     /// The channel's identity (its key), for a canceled notice.
     pub channel: String,
-    /// A live channel (not catch-up, a recording or on-demand).
-    pub live: bool,
+    /// The caller enables matching for this source, including
+    /// catch-up and on-demand video.
+    pub eligible: bool,
     /// The picture's height in lines, once the player reports its size.
     pub height: Option<u32>,
 }
@@ -57,7 +58,7 @@ pub struct Source {
 /// Where the main player is shown and what is over it.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Scene {
-    /// Surface 0 shows its live channel full screen (with or without an
+    /// Surface 0 shows its source full screen (with or without an
     /// overlay on top); not the guide's preview.
     pub full_screen: bool,
     /// Multiview is open: it keeps a mode and starts nothing.
@@ -132,7 +133,7 @@ pub enum Phase {
     Idle,
     /// The system says Never: nothing is requested.
     Blocked,
-    /// A live channel plays; its exact rate or HDR type is not known yet,
+    /// An eligible source plays; its exact rate or HDR type is not known yet,
     /// or its mode needs no switch.
     Measuring,
     /// A switch is due once the channel has been full screen long enough.
@@ -237,6 +238,19 @@ struct SelfCheck {
 /// self-check fails: one dip is not a loss.
 const BAD_WINDOWS: u8 = 2;
 
+/// Android normally reports every five seconds. Discard duplicates and
+/// runs that skip a reporting interval.
+const MIN_WINDOW_MS: u64 = 2_000;
+const MAX_GAP_MS: u64 = 10_000;
+
+/// Evidence against the current output, pending the usual switch notice.
+#[derive(Clone, Copy, Debug)]
+struct Judder {
+    mode: ModeKey,
+    at: u64,
+    confirmed: bool,
+}
+
 /// A clean window before a switch, the self-check's baseline.
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct Window {
@@ -246,6 +260,18 @@ struct Window {
 }
 
 impl Window {
+    /// Only exact output should have even holds. Missing callbacks and
+    /// separate fields distort intervals, so require full frame counts.
+    fn uneven(self, measured: Rate, display: Option<Rate>) -> bool {
+        display.is_some_and(|hz| measured.divides(hz))
+            && self
+                .presented
+                .is_some_and(|fps| (CHECK_SHARE..=1.1).contains(&(fps / measured.hz())))
+            && self
+                .uneven_share
+                .is_some_and(|share| share > 0.5 && share <= 1.0)
+    }
+
     /// The codec reported fewer frames than were rendered already.
     fn presented_deficit(self) -> bool {
         self.presented
@@ -253,12 +279,12 @@ impl Window {
     }
 }
 
-/// The main player's live source and how far it got.
+/// The main player's source and how far it got.
 #[derive(Clone, Debug)]
 struct Session {
     token: u64,
     channel: String,
-    live: bool,
+    eligible: bool,
     /// Tallest rendition seen on this tune. A temporary quality drop
     /// must not keep switching a UHD channel down to HD and back.
     height: Option<u32>,
@@ -360,6 +386,7 @@ pub struct Matcher {
     no_source: Option<u64>,
     scene: Scene,
     hold: Hold,
+    judder: Option<Judder>,
     request: Request,
     /// The system's own mode, before the first request.
     own: Option<Mode>,
@@ -400,6 +427,7 @@ impl Matcher {
             no_source: None,
             scene: Scene::default(),
             hold: Hold::None,
+            judder: None,
             request: Request::default(),
             own: None,
             prompt_ms: TRIAL_MS,
@@ -479,7 +507,7 @@ impl Matcher {
             Hold::Active { check: Some(_), .. } => return Phase::Confirming,
             _ => {}
         }
-        let Some(session) = self.session.as_ref().filter(|s| s.live) else {
+        let Some(session) = self.session.as_ref().filter(|s| s.eligible) else {
             return if matches!(self.hold, Hold::Active { .. }) {
                 Phase::Matched
             } else {
@@ -505,6 +533,7 @@ impl Matcher {
         if enabled == self.enabled {
             return;
         }
+        self.judder = None;
         self.enabled = enabled;
         if !enabled {
             self.stored = None;
@@ -547,6 +576,7 @@ impl Matcher {
             }
             return;
         }
+        self.judder = None;
         self.display = display;
         self.check_setup(now);
         self.check_held_listed(now);
@@ -569,9 +599,14 @@ impl Matcher {
             }
             Some(source) => {
                 self.no_source = None;
-                if let Some(session) = self.session.as_mut().filter(|s| s.token == source.token) {
+                if let Some(session) = self
+                    .session
+                    .as_mut()
+                    .filter(|s| s.token == source.token && s.eligible == source.eligible)
+                {
                     // The same open: its picture's size came, or changed.
                     if source.height > session.height {
+                        self.judder = None;
                         session.height = source.height;
                         self.advance(now);
                     }
@@ -581,14 +616,14 @@ impl Matcher {
                 let (dwell, tried, height) = self
                     .session
                     .as_ref()
-                    .filter(|s| s.channel == source.channel && s.live == source.live)
+                    .filter(|s| s.channel == source.channel && s.eligible == source.eligible)
                     .map(|s| (s.dwell(now), s.tried.clone(), s.height))
                     .unwrap_or_default();
                 let eligible = self.dwelling_scene();
                 self.session = Some(Session {
                     token: source.token,
                     channel: source.channel,
-                    live: source.live,
+                    eligible: source.eligible,
                     height: height.max(source.height),
                     measured: None,
                     rate_since: now,
@@ -603,6 +638,7 @@ impl Matcher {
                 });
             }
         }
+        self.judder = None;
         self.advance(now);
     }
 
@@ -612,6 +648,7 @@ impl Matcher {
             return;
         }
         let back = scene.foreground && !self.scene.foreground;
+        self.judder = None;
         self.scene = scene;
         let eligible = self.dwelling_scene();
         if let Some(session) = &mut self.session {
@@ -680,7 +717,10 @@ impl Matcher {
             self.self_check(pacing.token, window, now);
         }
         if hdr_changed {
+            self.judder = None;
             self.recheck_hdr();
+        } else {
+            self.judder = self.check_spacing(pacing, window, now);
         }
         self.advance(now);
     }
@@ -703,6 +743,7 @@ impl Matcher {
             (Ack::Pending, Hold::Active { switch, trial, .. })
                 if active != Some(switch.mode.id) =>
             {
+                self.judder = None;
                 // A trial whose mode was lost is asked about again once it
                 // is back (its prompt closes meanwhile: Keep cannot keep a
                 // mode not shown); a kept mode is not.
@@ -730,6 +771,9 @@ impl Matcher {
                 if let (Some(active), Some(display)) = (active, &mut self.display)
                     && let Some(mode) = display.mode(active).cloned()
                 {
+                    if display.active.id != mode.id {
+                        self.judder = None;
+                    }
                     display.active = mode;
                 }
             }
@@ -881,7 +925,7 @@ impl Matcher {
     /// The mode the current session asks for, when it asks for a switch
     /// that may be made.
     fn wanted(&self) -> Option<(Mode, Rate)> {
-        let session = self.session.as_ref().filter(|s| s.live)?;
+        let session = self.session.as_ref().filter(|s| s.eligible)?;
         let display = self.display.as_ref()?;
         if !self.enabled || !display.preference.allows() || self.canceled.contains(&session.channel)
         {
@@ -889,11 +933,22 @@ impl Matcher {
         }
         let (rate, hdr) = (session.measured?, session.hdr?);
         let tried = session.tried.get(&super::rate::target(rate)?);
+        let judder = self.judder.filter(|j| j.confirmed).map(|j| j.mode);
+        // Count the original output even when the system chose it. Only
+        // one alternative may be tried for a target on this tune.
+        let used = tried.map_or(0, BTreeSet::len)
+            + usize::from(judder.is_some_and(|key| tried.is_none_or(|m| !m.contains(&key))));
         let usable = |mode: &Mode| {
             mode.key().is_some_and(|key| {
+                if judder == Some(key) {
+                    return false;
+                }
+                if mode.id == display.active.id {
+                    return true;
+                }
                 !self.memory.unusable(key)
                     && !self.failed.contains(&key)
-                    && tried.is_none_or(|modes| modes.len() < MODE_LIMIT || modes.contains(&key))
+                    && (used < MODE_LIMIT || tried.is_some_and(|modes| modes.contains(&key)))
             })
         };
         let choice = choose_preferred(
@@ -918,7 +973,9 @@ impl Matcher {
         else {
             return false;
         };
-        let failed = |mode: &Mode| mode.key().is_some_and(|key| self.failed.contains(&key));
+        let failed = |mode: &Mode| {
+            mode.id == display.active.id || mode.key().is_some_and(|key| self.failed.contains(&key))
+        };
         matches!(
             choose_preferred(rate, hdr, session.height, display, self.own.as_ref(), failed, |_| false),
             Choice::Switch { target, .. } if !self.reverted.contains(&target)
@@ -952,8 +1009,8 @@ impl Matcher {
             }
             return;
         }
-        // Released: a non-live source opens, or no source for a while.
-        if self.session.as_ref().is_some_and(|s| !s.live)
+        // Released: an ineligible source opens, or no source for a while.
+        if self.session.as_ref().is_some_and(|s| !s.eligible)
             || self
                 .no_source
                 .is_some_and(|since| now >= since + NO_SOURCE_MS)
@@ -1066,6 +1123,12 @@ impl Matcher {
     }
 
     fn step_session(&mut self, now: u64) {
+        if self
+            .judder
+            .is_some_and(|j| now.saturating_sub(j.at) >= MAX_GAP_MS)
+        {
+            self.judder = None;
+        }
         if let Some(session) = &mut self.session
             && session.rate_changed
             && now >= session.rate_since + RATE_HOLD_MS
@@ -1139,6 +1202,15 @@ impl Matcher {
             session.tried.entry(target).or_default().insert(key);
         }
         let (token, pre, measured) = (session.token, session.last_clean, session.measured);
+        // Only mark the active mode failed when actually leaving it.
+        // Recovery during the notice or Back must leave it untouched.
+        if let Some(judder) = self.judder.take().filter(|j| j.confirmed)
+            && let Some(active) = self.display.as_ref().map(|d| d.active.clone())
+            && active.key() == Some(judder.mode)
+        {
+            session.tried.entry(target).or_default().insert(judder.mode);
+            self.note_failure(&active, Failure::SelfCheck);
+        }
         let prior = match &self.hold {
             Hold::Active { switch, .. } => Prior::Held(Box::new(switch.clone())),
             _ => match self.display.as_ref() {
@@ -1208,16 +1280,7 @@ impl Matcher {
         let expected = check
             .display
             .map_or(measured.hz(), |d| d.hz().min(measured.hz()));
-        // A TV can acknowledge 50 Hz and still present every 25p picture
-        // with uneven holds. Require a majority of mistimed intervals in
-        // two clean windows, and only expect even holds on an exact match.
-        // Missing callbacks or separate fields also distort intervals.
-        // Leave those to the throughput check and its baseline safeguard.
-        let uneven = check.display.is_some_and(|hz| measured.divides(hz))
-            && window
-                .presented
-                .is_some_and(|fps| (0.9..=1.1).contains(&(fps / expected)))
-            && window.uneven_share.is_some_and(|share| share > 0.5);
+        let uneven = window.uneven(measured, check.display);
         let outcome = match window.presented {
             None => Some(Check::Inconclusive),
             Some(presented) if !uneven && presented >= CHECK_SHARE * expected => {
@@ -1248,6 +1311,51 @@ impl Matcher {
             self.note_failure(&mode, Failure::SelfCheck);
             self.revert(Revert::SelfCheck, now);
         }
+    }
+
+    /// Keep watching an already matching mode or a switch that passed.
+    /// Low throughput alone could be a stream problem. Only act on
+    /// repeated, trusted spacing evidence at a stable measured rate.
+    fn check_spacing(&self, pacing: Pacing, window: Window, now: u64) -> Option<Judder> {
+        if !pacing.clean
+            || !self.allowed()
+            || !self.may_start()
+            || self.returning
+            || now < self.quiet_until
+            || matches!(self.hold, Hold::Active { check: Some(_), .. })
+        {
+            return None;
+        }
+        let display = self.display.as_ref()?;
+        let active = display.mode(display.active.id)?;
+        if matches!(&self.hold, Hold::Active { switch, .. } if switch.mode.id != active.id) {
+            return None;
+        }
+        let mode = active.key()?;
+        let measured = Rate::from_hz(pacing.measured?)?;
+        let target = super::rate::target(measured)?;
+        let session = self.session.as_ref().filter(|s| s.eligible)?;
+        if now.saturating_sub(session.rate_since.max(session.dwell_from?)) < CHECK_AFTER_MS
+            || !active.shows(pacing.hdr)
+            || !window.uneven(measured, Some(mode.rate))
+            || self.reverted.contains(&target)
+            || self.canceled.contains(&session.channel)
+        {
+            return None;
+        }
+        let mut confirmed = false;
+        if let Some(prev) = self.judder.filter(|j| j.mode == mode) {
+            let elapsed = now.saturating_sub(prev.at);
+            if elapsed < MIN_WINDOW_MS {
+                return Some(prev);
+            }
+            confirmed = elapsed < MAX_GAP_MS;
+        }
+        Some(Judder {
+            mode,
+            at: now,
+            confirmed,
+        })
     }
 
     /// The held mode lacks the stream's new HDR type: it is released.
@@ -1482,6 +1590,7 @@ impl Matcher {
     }
 
     fn clear_request(&mut self) {
+        self.judder = None;
         self.hold = Hold::None;
         if self.request.mode.is_some() {
             self.request = Request {
