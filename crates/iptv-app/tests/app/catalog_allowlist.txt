@@ -129,6 +129,8 @@ iptv-core/src/sports/profile/grammar.rs	today s event has ended
 iptv-core/src/sports/profile/grammar.rs	todays event has ended
 iptv-core/src/sports/profile/grammar.rs	warm up
 iptv-core/src/sports/profile/grammar.rs	watch along
+iptv-core/src/sports/profile/grammar.rs	wins on penalties
+iptv-core/src/sports/profile/grammar.rs	won on penalties
 # Internal diagnostics for profile validation before any settings UI is connected.
 iptv-core/src/sports/profile/validate.rs	action.pattern captures
 iptv-core/src/sports/profile/validate.rs	invalid local source incarnation

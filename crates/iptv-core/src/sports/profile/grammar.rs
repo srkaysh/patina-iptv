@@ -92,6 +92,10 @@ pub struct GuideGrammar {
     pub result_markers: &'static [&'static str],
     pub result_headings: &'static [&'static str],
     pub result_end_markers: &'static [&'static str],
+    /// Programme suffixes that identify a recap after two named scores.
+    pub highlight_words: &'static [&'static str],
+    /// Outcomes explicit enough to mask without recognizing a team.
+    pub programme_outcomes: &'static [&'static str],
     /// Verbs that state a result after a competitor's name.
     pub result_verbs: &'static [&'static str],
     pub result_outcome_phrases: &'static [&'static str],
@@ -205,6 +209,8 @@ pub const COMPATIBILITY_GRAMMAR: GuideGrammar = GuideGrammar {
     result_markers: &["ft", "full time", "result", "results", "final score"],
     result_headings: &["ft", "full time", "score", "final", "result"],
     result_end_markers: &["ft", "full time", "final", "aet", "pens"],
+    highlight_words: &["highlight", "highlights"],
+    programme_outcomes: &["wins on penalties", "won on penalties", "after extra time"],
     result_verbs: &[
         "wins", "won", "beat", "beats", "defeats", "defeated", "loses", "lost", "draw", "draws",
         "drew",

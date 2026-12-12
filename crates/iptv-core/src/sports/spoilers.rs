@@ -55,28 +55,72 @@ fn separated_score(text: &str, has_end_marker: bool) -> bool {
 ///
 /// Explicit numeric results are masked even when the snapshot has no matching team.
 pub fn programme_title_looks_scored(text: &str, names_hidden_team: impl FnOnce() -> bool) -> bool {
-    separated_score(text, false)
+    let grammar = &COMPATIBILITY_GRAMMAR;
+    if separated_score(text, false)
         || (text
             .split_once(':')
             .is_some_and(|(cue, _)| result_heading(cue))
             && named_result(text))
-        || ((text.chars().any(char::is_numeric) || contains_outcome(text)) && names_hidden_team())
-}
+    {
+        return true;
+    }
 
-fn contains_outcome(text: &str) -> bool {
-    let words: Vec<_> = text
+    let recap = strip_result_suffix(text, grammar.highlight_words)
+        .or_else(|| strip_result_suffix(text, grammar.replay_words));
+    if recap
+        .or_else(|| strip_result_suffix(text, grammar.result_markers))
+        .is_some_and(named_result)
+    {
+        return true;
+    }
+
+    let words: Vec<_> = recap
+        .unwrap_or(text)
         .split(|ch: char| !ch.is_alphanumeric())
         .filter(|word| !word.is_empty())
         .collect();
-    COMPATIBILITY_GRAMMAR.outcome_terms().any(|term| {
-        let term = term.split_ascii_whitespace();
-        words.windows(term.clone().count()).any(|window| {
-            window
-                .iter()
-                .zip(term.clone())
-                .all(|(word, result)| word.eq_ignore_ascii_case(result))
+    let mut numbers = words.iter().filter(|word| score_number(word));
+    if numbers.nth(1).is_some()
+        && grammar.result_end_markers.iter().any(|marker| {
+            phrase_in(&words, marker, |before, after| {
+                after.is_empty()
+                    || before.last().is_some_and(|word| score_number(word))
+                    || after.first().is_some_and(|word| score_number(word))
+            })
         })
+    {
+        return true;
+    }
+    if grammar.programme_outcomes.iter().any(|phrase| {
+        phrase_in(&words, phrase, |before, _| {
+            before
+                .iter()
+                .any(|word| word.chars().any(char::is_alphabetic))
+        })
+    }) {
+        return true;
+    }
+    (text.chars().any(char::is_numeric)
+        || grammar
+            .outcome_terms()
+            .any(|term| phrase_in(&words, term, |_, _| true)))
+        && names_hidden_team()
+}
+
+fn phrase_in(words: &[&str], phrase: &str, context: impl Fn(&[&str], &[&str]) -> bool) -> bool {
+    let parts = phrase.split_ascii_whitespace();
+    let len = parts.clone().count();
+    words.windows(len).enumerate().any(|(i, window)| {
+        window
+            .iter()
+            .zip(parts.clone())
+            .all(|(word, part)| word.eq_ignore_ascii_case(part))
+            && context(&words[..i], &words[i + len..])
     })
+}
+
+fn score_number(word: &str) -> bool {
+    (1..=3).contains(&word.len()) && word.bytes().all(|ch| ch.is_ascii_digit())
 }
 
 fn named_result(text: &str) -> bool {
@@ -92,8 +136,7 @@ fn named_result(text: &str) -> bool {
             return false;
         }
         let word = word.trim_matches(|ch: char| !ch.is_alphanumeric());
-        if name_seen && (1..=3).contains(&word.len()) && word.bytes().all(|ch| ch.is_ascii_digit())
-        {
+        if name_seen && score_number(word) {
             if headed.is_some()
                 || (!matches_word(previous, grammar.programme_number_words)
                     && !matches_word(previous, grammar.programme_number_headings))
@@ -208,6 +251,47 @@ fn trailing_digits(text: &str) -> &str {
 #[cfg(test)]
 mod tests {
     use super::{looks_scored, programme_title_looks_scored};
+
+    #[test]
+    fn explicit_programme_results_need_no_snapshot() {
+        let exposed: Vec<_> = [
+            "Thornwick United 2 v 1 Calderby Rovers (FT)",
+            "Thornwick United 2 v 1 Calderby Rovers full time",
+            "Thornwick United 2 v 1 (AET) Calderby Rovers",
+            "Thornwick United 4 v 3 pens Calderby Rovers",
+            "Thornwick United 2 v 1 Calderby Rovers Final",
+            "Thornwick United 2 Calderby Rovers 1 Highlights",
+            "Thornwick United 2 Calderby Rovers 1 Replay",
+            "Thornwick United 2 Calderby Rovers 1 Result",
+            "Thornwick United 2 v 1 Calderby Rovers (FT) Highlights",
+            "Thornwick United 2 Calderby Rovers 1 (Encore)",
+            "Thornwick United wins on penalties",
+            "Calderby Rovers won on penalties",
+            "Thornwick United after extra time — highlights",
+        ]
+        .into_iter()
+        .filter(|title| !programme_title_looks_scored(title, || false))
+        .collect();
+        assert!(exposed.is_empty(), "results exposed in {exposed:?}");
+    }
+
+    #[test]
+    fn ordinary_programme_titles_stay_visible_without_a_snapshot() {
+        for title in [
+            "How to Draw Animals",
+            "Art Class",
+            "Thornwick United Preview",
+            "Season 2026-27 Archive",
+            "Episode 6 — 4",
+            "News at 10-30",
+            "Top 10 Goals of 2026",
+            "Match of the Day 2",
+            "Formula 1 Highlights",
+            "Thornwick United v Calderby Rovers",
+        ] {
+            assert!(!programme_title_looks_scored(title, || false), "{title}");
+        }
+    }
 
     #[test]
     fn programme_results_use_the_hidden_teams() {

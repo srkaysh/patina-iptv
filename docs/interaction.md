@@ -706,8 +706,9 @@ A replay banner names kickoff when the archive opens there. If the archive
 opens at the programme start, the banner says **Watching from the start**.
 A channel name containing a score uses a channel label. When scores are hidden,
 the info card and play bar skip a Next title that names a team in the current
-Sports snapshot and contains a number or result wording. Explicit scores such
-as “FT: Alderwick 2 Brackenford 1” are also hidden. Ordinary titles such as
+Sports snapshot and contains a number or result wording. Even for other teams,
+they hide explicit scores, named scores in highlights and replays, and results
+decided on penalties or after extra time. Ordinary titles such as
 “How to Draw Animals” and “News at 10-30” still show. With the default TV bindings the
 banner says **Hold OK for Live games**. After a switch from another game it
 adds **Right: back to <game>**. Right is the previous channel, unchanged.
