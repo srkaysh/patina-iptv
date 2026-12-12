@@ -601,6 +601,14 @@ impl Tune {
                         return;
                     }
                     ui.run(|| {
+                        if self
+                            .search
+                            .as_ref()
+                            .is_some_and(|ticket| ticket.upgrade().is_none())
+                        {
+                            retire(ui, self.request.id);
+                            return;
+                        }
                         let schedule = crate::wiring::runtime_owner::schedule();
                         if let Some((row, playback)) =
                             result.ok().and_then(|_| pending.remap(&*schedule))
@@ -925,7 +933,16 @@ fn admit_and_reserve_for_play(
             PlayAdmission::Rejected
         }
         ViewingAdmission::ParentalRequired(required) => {
+            let search = tune.and_then(|t| t.search.clone().map(|ticket| (ticket, t.request.id)));
             let still_current = move || {
+                if let Some((ticket, id)) = &search
+                    && ticket.upgrade().is_none()
+                {
+                    if ui.is_live() {
+                        retire(ui, *id);
+                    }
+                    return false;
+                }
                 tune_epoch.is_none_or(|epoch| {
                     if auxiliary {
                         epoch.auxiliary_current(ticket)
