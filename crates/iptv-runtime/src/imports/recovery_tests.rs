@@ -354,6 +354,49 @@ async fn an_old_staged_completion_cannot_replace_a_recreated_source_with_the_sam
 }
 
 #[tokio::test]
+async fn a_staged_connection_edit_keeps_a_concurrent_playlist_rename() {
+    let directory = tempfile::tempdir().unwrap();
+    let (url, _, _, server) = server(false);
+    let (owner, mut job) = fixture(directory.path(), &url).await;
+    let id = job.stored.unwrap();
+    job.edit = true;
+    let SourceConfig::M3u(config) = &mut job.source.config else {
+        unreachable!()
+    };
+    config.user_agent = Some("Generated/2".into());
+    let expected = job.source.config.clone();
+    let gate = owner.host_handle().hold_import_publication().unwrap();
+    let (task, mut messages) = start(&owner, job, &CancelToken::new());
+    assert!(gate.wait_entered(LIMIT));
+    owner
+        .services()
+        .call(move |store| store.rename_source(id, "Generated renamed source"))
+        .await
+        .unwrap();
+    gate.release();
+    tokio::time::timeout(LIMIT, task).await.unwrap().unwrap();
+    let mut completed = false;
+    while let Ok(message) = messages.try_recv() {
+        if let Msg::Playlist(result) = message {
+            assert_eq!(result.unwrap().1.source, id);
+            completed = true;
+        }
+    }
+    assert!(completed);
+    let stored = owner
+        .services()
+        .read(move |store| store.source(id))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(stored.source.name, "Generated renamed source");
+    assert_eq!(stored.source.config, expected);
+    assert_clean_stage(directory.path());
+    server.join().unwrap();
+    assert!(owner.drain_services());
+}
+
+#[tokio::test]
 async fn a_failed_catalog_transaction_preserves_source_details_and_survives_restart() {
     let directory = tempfile::tempdir().unwrap();
     let (url, _, _, server) = server(false);

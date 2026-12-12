@@ -403,6 +403,53 @@ fn stage_of(store: &Store, catalog: &Catalog) -> CatalogStage {
 }
 
 #[test]
+fn a_staged_edit_checks_its_source_under_the_write_reservation() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("generated.sqlite");
+    let mut store = Store::open(&path).unwrap();
+    let original = Source {
+        name: "Original".into(),
+        config: SourceConfig::M3u(M3uSourceConfig {
+            location: SecretUrl::new("https://playlist.example.test/original.m3u"),
+            user_agent: None,
+            referrer: None,
+            origin: None,
+        }),
+    };
+    let id = store.add_source(&original).unwrap();
+    let incarnation = store.source_incarnation(id).unwrap();
+    let mut edited = original.clone();
+    let SourceConfig::M3u(config) = &mut edited.config else {
+        unreachable!()
+    };
+    config.user_agent = Some("Generated/2".into());
+    let publication = StagePublication::new()
+        .expect_source(&incarnation, &original.name)
+        .details(edited)
+        .guides(guide_sources());
+    let stage = stage_of(&store, &full_catalog(10, "Incoming"));
+    let job = CatalogReplacement::from_stage(&mut store, id, stage, publication).unwrap();
+
+    // Another writer can reuse the id after the runtime's last check.
+    let mut other = Store::open(&path).unwrap();
+    assert!(other.delete_source(id).unwrap());
+    assert_eq!(other.add_source(&original).unwrap(), id);
+    assert_ne!(other.source_incarnation(id).unwrap(), incarnation);
+    let (groups, channels) = catalog(3, "Retained");
+    other
+        .replace_catalog(id, &groups, &channels, &[], &[])
+        .unwrap();
+    let retained = dump(&other);
+
+    assert!(matches!(
+        job.finish(),
+        Err(crate::StoreError::SourceNotFound(stale)) if stale == id
+    ));
+    assert!(store.conn.is_autocommit());
+    assert_same(&dump(&store), &retained, "replacement left intact");
+}
+
+#[test]
 fn a_stage_publication_writes_what_master_wrote() {
     let new = full_catalog(700, "New");
     let urls = vec![SecretUrl::new("https://guide.example.test/provider.xml")];

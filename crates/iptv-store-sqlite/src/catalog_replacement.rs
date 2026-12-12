@@ -43,6 +43,7 @@ pub struct CatalogPublished {
 /// commit: the source's edited details and its guide sources.
 #[derive(Clone, Debug, Default)]
 pub struct StagePublication {
+    expected_source: Option<(String, String)>,
     details: Option<Source>,
     guides: Option<Vec<GuideSource>>,
     provider_urls: Option<Vec<SecretUrl>>,
@@ -52,6 +53,13 @@ impl StagePublication {
     /// Only the catalog ([`Store::replace_catalog_stage`]).
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Recheck the selected playlist under the catalog writer lock. A rename
+    /// since selection wins over the name carried by a pending details edit.
+    pub fn expect_source(mut self, incarnation: &str, name: &str) -> Self {
+        self.expected_source = Some((incarnation.to_owned(), name.to_owned()));
+        self
     }
 
     /// Also the source's edited details.
@@ -392,7 +400,22 @@ impl<'a, S: BorrowMut<Store>> CatalogReplacement<'a, S> {
         }
         replacement::begin(&store.conn)?;
         sources::ensure_source(&store.conn, source)?;
-        if let Input::Stage { publication, .. } = &self.input {
+        if let Input::Stage { publication, .. } = &mut self.input {
+            if let Some((incarnation, name)) = &publication.expected_source {
+                if store.source_incarnation(source)? != *incarnation {
+                    return Err(StoreError::SourceNotFound(source));
+                }
+                if let Some(details) = &mut publication.details {
+                    let current: String = store.conn.query_row(
+                        "SELECT name FROM sources WHERE id = ?1",
+                        [source.0],
+                        |row| row.get(0),
+                    )?;
+                    if current != *name {
+                        details.name = current;
+                    }
+                }
+            }
             let now = self.now;
             let replanned = publication
                 .provider_urls
