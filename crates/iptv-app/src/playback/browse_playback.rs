@@ -458,7 +458,7 @@ pub fn zap_by(ui: nsh_core::prelude::Owner, channel: usize, touch: bool) {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use iptv_guide::{EpgSchedule, playback::SourceAuthority};
     use iptv_presentation::browse_playback::BrowsePlayback;
@@ -468,7 +468,7 @@ mod tests {
     };
     use iptv_settings::Value;
 
-    fn catalog(id: i64, incarnation: &str, reverse: bool) -> EpgSchedule {
+    pub(crate) fn catalog(id: i64, incarnation: &str, reverse: bool) -> EpgSchedule {
         let parsed = iptv_providers::m3u::parse_m3u(concat!(
             "#EXTM3U\n",
             "#EXTINF:-1,One\nhttps://example.test/one.ts\n",

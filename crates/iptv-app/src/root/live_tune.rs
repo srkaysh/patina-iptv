@@ -1117,6 +1117,66 @@ mod tests {
         ui.dispose();
     }
 
+    #[cfg(feature = "test-support")]
+    #[test]
+    fn delayed_parental_reply_retires_a_replaced_source_before_retry() {
+        use crate::playback::browse_playback::tests::catalog;
+        use crate::wiring::runtime_owner;
+        let rt = nsh_core::element::Runtime::default();
+        let _entered = rt.enter();
+        let directory = tempfile::tempdir().unwrap();
+        let runtime = Rc::new(runtime_owner::new_runtime(directory.path().to_owned()));
+        let queue = Rc::new(TestQueue::default());
+        runtime_owner::with_runtime(runtime.clone(), || {
+            let (ui, (epoch, player)) = create_root(|| {
+                let epoch = LiveTuneEpoch::new(0);
+                epoch.provide();
+                let (store, player) = crate::root::player::build_player_store();
+                let parental = ParentalStore::new(
+                    StubParental { locked: false },
+                    QueuePort(Rc::clone(&queue)),
+                    NoopNotice,
+                    NoopKeyboard,
+                    ParentalHooks::default(),
+                );
+                crate::stores::window::FixtureStores::default()
+                    .with(store)
+                    .with(parental)
+                    .provide();
+                (epoch, player)
+            });
+            let before = catalog(7, "original", false);
+            let key = before.channel_key(0).unwrap();
+            runtime.set_test_schedule(Rc::new(before));
+            let request = epoch.begin(LiveHistoryTiming::OnFirstReady).unwrap();
+            let id = request.id;
+            let tune = Tune {
+                request,
+                group: TuneGroup::Current,
+            };
+            assert!(matches!(
+                prompt_for_tune(
+                    ui,
+                    0,
+                    Target::live(7, key.clone()),
+                    0,
+                    Playback::Live,
+                    Some(&tune),
+                    move || epoch.is_original(id)
+                ),
+                PlayAdmission::Pending
+            ));
+            let replacement = catalog(7, "replacement", false);
+            assert_eq!(replacement.find_channel(&key), Some(0));
+            runtime.set_test_schedule(Rc::new(replacement));
+            assert!(epoch.continues(id) && player.waiting_for_admission());
+            queue.pump();
+            assert!(!epoch.continues(id));
+            assert!(!player.waiting_for_admission());
+            ui.dispose();
+        });
+    }
+
     #[test]
     fn tile_admission_and_recovery_leave_main_selection_current() {
         let rt = nsh_core::element::Runtime::default();

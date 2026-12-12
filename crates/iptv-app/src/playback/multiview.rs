@@ -451,8 +451,8 @@ pub fn picked(ui: Owner, channel: usize) -> bool {
     let owner = crate::wiring::runtime_owner::runtime();
     let mut exceeded = None;
     if !pick.already_open
-        && let Some(channel_key) = owner.schedule().channel_key(channel)
-        && let Some((source, key)) = crate::wiring::data::combined::owner(&owner, &channel_key)
+        && let Some(choice) = iptv_guide::combined::capture_live(&*owner.schedule(), channel)
+        && let Some((source, key)) = crate::wiring::data::combined::owner(&owner, &choice.key)
     {
         match owner.live_viewing_capacity(pick.replacing, source, &key) {
             LiveViewingCapacity::Available => {}
@@ -466,11 +466,12 @@ pub fn picked(ui: Owner, channel: usize) -> bool {
                         return;
                     }
                     ui.run(|| {
-                        if let Some(channel) = owner.schedule().find_channel(&channel_key)
+                        if let Some(channel) =
+                            iptv_guide::combined::resolve_live(&*owner.schedule(), &choice)
                             && crate::playback::player::allow_guide_channel(channel)
                         {
                             let exceeded =
-                                crate::wiring::data::combined::owner(&owner, &channel_key)
+                                crate::wiring::data::combined::owner(&owner, &choice.key)
                                     .filter(|(source, key)| {
                                         !owner.live_viewing_fits(pick.replacing, *source, key)
                                     })
