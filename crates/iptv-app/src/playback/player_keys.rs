@@ -256,7 +256,7 @@ pub(crate) fn zap_target(ui: nsh_core::prelude::Owner, step: isize) -> Option<us
         crate::guide::lists::focused_channel(ui)
     } else {
         crate::root::player::pending_zap_untracked(ui)
-            .and_then(|t| crate::guide::favorites::channel_of(&t.key))
+            .and_then(|t| super::browse_playback::resolve(&t))
             .or(crate::root::player::playing(ui))
     };
     let from = ZapOrigin::from_channel(

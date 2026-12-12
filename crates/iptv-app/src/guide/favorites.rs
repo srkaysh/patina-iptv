@@ -54,10 +54,6 @@ pub fn clear_recent(ui: nsh_core::prelude::Owner) {
         });
     });
 }
-/// The catalog channel with `key`.
-pub fn channel_of(key: &str) -> Option<usize> {
-    crate::wiring::runtime_owner::runtime().favorites_channel_of(key)
-}
 /// A live channel started playing (by key).
 pub fn played(key: &str) {
     crate::wiring::runtime_owner::runtime().record_played(key);

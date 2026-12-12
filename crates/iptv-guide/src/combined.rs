@@ -2,6 +2,7 @@
 //! remain local; UI identities are qualified by the owning source.
 use crate::EpgSchedule;
 use iptv_core::guide::{GroupName, Listing, Program, Schedule};
+use iptv_core::live::ChannelTarget;
 use std::{
     collections::{BTreeSet, HashMap},
     rc::Rc,
@@ -409,6 +410,32 @@ impl Schedule for CombinedSchedule {
     fn as_any(&self) -> Option<&dyn std::any::Any> {
         Some(self)
     }
+}
+
+/// Snapshot the channel without retaining the schedule or stream.
+pub fn capture_live(schedule: &dyn Schedule, channel: usize) -> Option<ChannelTarget> {
+    Some(ChannelTarget {
+        key: schedule.channel_key(channel)?,
+        identity: live_identity(schedule, channel),
+    })
+}
+
+/// Remap a delayed choice across row moves, rejecting source replacement.
+pub fn resolve_live(schedule: &dyn Schedule, target: &ChannelTarget) -> Option<usize> {
+    let row = schedule.find_channel(&target.key)?;
+    (live_identity(schedule, row) == target.identity).then_some(row)
+}
+
+/// Durable identity for a stored live channel, independent of its global row.
+/// Read the local channel by reference so focus changes never copy its stream.
+pub fn live_identity(schedule: &dyn Schedule, channel: usize) -> Option<iptv_core::live::Identity> {
+    let (epg, local) = epg_channel(schedule, channel)?;
+    let authority = epg.source_authority()?;
+    Some(iptv_core::live::Identity {
+        source: authority.source(),
+        incarnation: authority.incarnation().to_owned(),
+        channel: epg.source_channel(local)?.id.as_str().to_owned(),
+    })
 }
 
 /// Concrete owning schedule and its local row (for tracks, portal tokens,

@@ -99,11 +99,34 @@ pub struct ProgramHit {
     pub start: UnixTime,
     pub end: UnixTime,
     pub title: String,
-    /// Relative to the `now` of the search.
+    /// Relative to the last search or timing refresh.
     pub airing: Airing,
     /// Playable from the archive (live programs: restartable).
     pub catchup: bool,
     pub score: MatchQuality,
+}
+
+impl ProgramHit {
+    /// Recheck a displayed occurrence without repeating the search or
+    /// changing the order and focus of the results.
+    pub fn refresh_timing(&mut self, now: UnixTime, catchup_days: u8) {
+        (self.airing, self.catchup) = timing(self.start, self.end, now, catchup_days);
+    }
+}
+
+fn timing(start: UnixTime, end: UnixTime, now: UnixTime, days: u8) -> (Airing, bool) {
+    let airing = if end <= now {
+        Airing::Ended
+    } else if start <= now {
+        Airing::Live
+    } else {
+        Airing::Upcoming
+    };
+    let archive = now.saturating_sub(i64::from(days) * DAY);
+    (
+        airing,
+        airing != Airing::Upcoming && days > 0 && start >= archive,
+    )
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -451,15 +474,12 @@ impl ProgramIndex {
                     if end <= from || start >= to {
                         continue;
                     }
-                    let archive = now.saturating_sub(i64::from(days[ch]) * DAY);
-                    let (airing, class, dist) = if end <= now {
-                        (Airing::Ended, 2, now.abs_diff(end))
-                    } else if start <= now {
-                        (Airing::Live, 0, 0)
-                    } else {
-                        (Airing::Upcoming, 1, start.abs_diff(now))
+                    let (airing, catchup) = timing(start, end, now, days[ch]);
+                    let (class, dist) = match airing {
+                        Airing::Ended => (2, now.abs_diff(end)),
+                        Airing::Live => (0, 0),
+                        Airing::Upcoming => (1, start.abs_diff(now)),
                     };
-                    let catchup = airing != Airing::Upcoming && days[ch] > 0 && start >= archive;
                     if airing == Airing::Ended && !catchup && !opts.include_past_without_catchup {
                         continue;
                     }

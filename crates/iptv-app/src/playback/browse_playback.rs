@@ -2,7 +2,8 @@
 use crate::playback::player::TuneGroup;
 use crate::{Playback, ViewMode};
 use iptv_core::capabilities::{FormFactor, Host};
-use iptv_core::guide::Airing;
+use iptv_core::guide::{Airing, Schedule};
+use iptv_guide::combined::{capture_live, resolve_live};
 use iptv_nav::Context;
 use iptv_presentation::browse_playback::{Effect, Policy, Surface, Target};
 use iptv_presentation::channel_list::ListPane;
@@ -23,7 +24,7 @@ fn current(ui: nsh_core::prelude::Owner) -> Option<Target> {
         )
         && target.source == crate::root::shared::library_shown(ui).map(|s| s.0)
     {
-        return Some(target);
+        return resolve(&target).map(|_| target);
     }
     let (ch, surface) = match context {
         Context::ChannelList if !crate::playback::multiview::picking(ui) => {
@@ -64,12 +65,31 @@ fn current(ui: nsh_core::prelude::Owner) -> Option<Target> {
         }
         _ => return None,
     };
+    capture(
+        &*crate::wiring::runtime_owner::schedule(),
+        ch,
+        crate::root::shared::library_shown(ui).map(|s| s.0),
+        surface,
+    )
+}
+
+fn capture(
+    schedule: &dyn Schedule,
+    channel: usize,
+    source: Option<i64>,
+    surface: Surface,
+) -> Option<Target> {
     Some(Target {
-        key: crate::wiring::runtime_owner::schedule().channel_key(ch)?,
-        source: crate::root::shared::library_shown(ui).map(|s| s.0),
+        channel: capture_live(schedule, channel)?,
+        source,
         surface,
     })
 }
+
+pub(super) fn resolve(target: &Target) -> Option<usize> {
+    resolve_live(&*crate::wiring::runtime_owner::schedule(), &target.channel)
+}
+
 /// Handhelds need connected keys before guide autoplay and its delay
 /// apply. Desktops and TVs keep them regardless of the input report.
 pub(crate) fn autoplay_supported(host: Host) -> bool {
@@ -144,7 +164,7 @@ fn policy(owner: Owner, surface: Option<Surface>) -> Policy {
 /// start playing in the hidden window, nor when it shows again), or a
 /// right-click or long press moved the focus to open a menu (`menu_view`).
 pub fn hold(ui: nsh_core::prelude::Owner) {
-    let focused = untracked(|| current(ui)).map(|t| t.key);
+    let focused = untracked(|| current(ui)).map(|t| t.channel.key);
     crate::root::guide::command(ui, crate::root::guide::GuideCommand::HoldAutoplay(focused));
 }
 
@@ -160,7 +180,7 @@ fn policy_for(ui: nsh_core::prelude::Owner, target: Option<&Target>) -> Policy {
     {
         p.autoplay = false;
     }
-    let key = target.map(|t| t.key.clone());
+    let key = target.map(|t| t.channel.key.clone());
     match crate::root::guide::autoplay_held(ui) {
         Some(held) if held == key || key.is_none() => p.autoplay = false,
         Some(_) => untracked(|| {
@@ -197,24 +217,26 @@ pub fn activity(ui: nsh_core::prelude::Owner) {
     );
     arm(ui);
 }
-pub fn select(ui: nsh_core::prelude::Owner) {
-    run(ui, true);
+pub fn select(ui: Owner, channel: usize) {
+    run(ui, Some(channel));
 }
 
-fn run(ui: nsh_core::prelude::Owner, selected: bool) {
+fn run(ui: Owner, selected: Option<usize>) {
     // Revalidate before using a queued identity. Making a choice retires an
     // earlier wait immediately, even if the new choice still has a delay.
     let target = current(ui);
     let tune_epoch = crate::root::live_tune::LiveTuneEpoch::of(ui);
-    if selected && let Some(epoch) = tune_epoch {
-        epoch.choose_live(
-            target
-                .as_ref()
-                .and_then(|t| crate::guide::favorites::channel_of(&t.key)),
-        );
+    if let Some(channel) = selected {
+        // Never redirect an explicit choice to an unrelated focus or pending zap.
+        if target.as_ref().and_then(resolve) != Some(channel) {
+            return;
+        }
+        if let Some(epoch) = tune_epoch {
+            epoch.choose_live(Some(channel));
+        }
     }
     sync(ui, target);
-    if selected {
+    if selected.is_some() {
         crate::root::guide::command(
             ui,
             crate::root::guide::GuideCommand::BrowseSelect(crate::root::shared::now_ms(ui)),
@@ -227,7 +249,7 @@ fn run(ui: nsh_core::prelude::Owner, selected: bool) {
             fullscreen,
             chosen,
         }) => {
-            let channel = crate::guide::favorites::channel_of(&target.key);
+            let channel = resolve(&target);
             if let Some(epoch) = tune_epoch {
                 epoch.choose_live(channel);
             }
@@ -283,7 +305,7 @@ fn run(ui: nsh_core::prelude::Owner, selected: bool) {
                     crate::root::guide::command(
                         ui,
                         crate::root::guide::GuideCommand::BrowsePlaying {
-                            key: target.key.clone(),
+                            key: target.channel.key.clone(),
                             now_ms: crate::root::shared::now_ms(ui),
                         },
                     );
@@ -293,8 +315,7 @@ fn run(ui: nsh_core::prelude::Owner, selected: bool) {
             }
         }
         Some(Effect::Fullscreen) => {
-            if let Some(channel) =
-                current(ui).and_then(|t| crate::guide::favorites::channel_of(&t.key))
+            if let Some(channel) = current(ui).and_then(|t| resolve(&t))
                 && playing_live(ui, channel)
                 && crate::wiring::runtime_owner::schedule().channel_block(channel)
                     == iptv_core::organization::Block::None
@@ -334,7 +355,7 @@ fn arm(ui: nsh_core::prelude::Owner) {
                     if crate::root::guide::browse_deadline_untracked(ui)
                         .is_some_and(|at| crate::root::shared::now_ms(ui) >= at)
                     {
-                        run(ui, false);
+                        run(ui, None);
                     }
                     // Opening a menu can clear the delay without a Tune effect.
                     // Check after revalidation so a replacement or an admitted
@@ -364,6 +385,18 @@ pub fn bind(ui: nsh_core::prelude::Owner) {
         }
     });
     effect(move || {
+        crate::root::shared::guide_data(ui);
+        if let Some(zap) = crate::root::player::pending_zap(ui)
+            && (zap.source != crate::root::shared::library_shown(ui).map(|s| s.0)
+                || resolve(&zap).is_none())
+        {
+            untracked(|| {
+                crate::root::player::command(
+                    ui,
+                    crate::root::player::PlayerCommand::CancelPendingZap,
+                )
+            });
+        }
         let target = current(ui);
         let p = policy_for(ui, target.as_ref());
         let playing = crate::root::player::playing(ui)
@@ -392,7 +425,7 @@ pub(crate) fn pending_channel(ui: nsh_core::prelude::Owner) -> Option<usize> {
     }
     crate::root::player::pending_zap(ui)
         .filter(|t| t.surface == Surface::Player)
-        .and_then(|t| crate::guide::favorites::channel_of(&t.key))
+        .and_then(|t| resolve(&t))
 }
 
 /// Debounced full-screen/list zapping; repeated zaps start from the pending
@@ -407,29 +440,139 @@ pub fn zap(ui: nsh_core::prelude::Owner, channel: usize) {
 pub fn zap_by(ui: nsh_core::prelude::Owner, channel: usize, touch: bool) {
     if crate::root::chrome::mode_untracked(ui) != ViewMode::Fullscreen {
         crate::guide::lists::show_channel(ui, channel);
-        select(ui);
+        select(ui, channel);
         return;
     }
-    if let Some(key) = crate::wiring::runtime_owner::schedule().channel_key(channel) {
+    if let Some(target) = capture(
+        &*crate::wiring::runtime_owner::schedule(),
+        channel,
+        crate::root::shared::library_shown_untracked(ui).map(|s| s.0),
+        Surface::Player,
+    ) {
         crate::root::player::command(
             ui,
-            crate::root::player::PlayerCommand::SchedulePendingZap {
-                target: Target {
-                    key,
-                    source: crate::root::shared::library_shown_untracked(ui).map(|s| s.0),
-                    surface: Surface::Player,
-                },
-                touch,
-            },
+            crate::root::player::PlayerCommand::SchedulePendingZap { target, touch },
         );
-        select(ui);
+        select(ui, channel);
     }
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
+    use iptv_guide::{EpgSchedule, playback::SourceAuthority};
+    use iptv_presentation::browse_playback::BrowsePlayback;
+    use iptv_providers::{
+        SecretUrl,
+        model::{M3uSourceConfig, SourceConfig},
+    };
     use iptv_settings::Value;
+
+    pub(crate) fn catalog(id: i64, incarnation: &str, reverse: bool) -> EpgSchedule {
+        let parsed = iptv_providers::m3u::parse_m3u(concat!(
+            "#EXTM3U\n",
+            "#EXTINF:-1,One\nhttps://example.test/one.ts\n",
+            "#EXTINF:-1,Two\nhttps://example.test/two.ts\n",
+        ));
+        let mut channels = parsed.channels.items;
+        if reverse {
+            channels.reverse();
+        }
+        EpgSchedule::from_catalog(
+            &parsed.groups,
+            &channels,
+            iptv_epg::GuideStore::new(),
+            1_800_000_000,
+        )
+        .with_source_authority(Some(std::sync::Arc::new(SourceAuthority::new(
+            id,
+            incarnation.into(),
+            SourceConfig::M3u(M3uSourceConfig {
+                location: SecretUrl::new("https://example.test/generated.m3u"),
+                user_agent: None,
+                referrer: None,
+                origin: None,
+            }),
+        ))))
+    }
+
+    #[test]
+    fn delayed_choice_cannot_transfer_to_a_reused_playlist_id() {
+        let before = catalog(7, "first", false);
+        let after = catalog(7, "replacement", false);
+        let policy = Policy {
+            delay_ms: 100,
+            ..Default::default()
+        };
+        for surface in [
+            Surface::Guide,
+            Surface::Overlay,
+            Surface::List,
+            Surface::Player,
+        ] {
+            let mut state = BrowsePlayback::default();
+            let original = capture(&before, 0, Some(7), surface).unwrap();
+            let replacement = capture(&after, 0, Some(7), surface).unwrap();
+            assert_eq!(original.channel.key, replacement.channel.key);
+            assert_eq!(resolve_live(&after, &original.channel), None);
+            state.focus(Some(original), policy, 0);
+            state.select(0);
+            state.focus(Some(replacement), policy, 99);
+            assert_eq!(state.tick(100), None, "{surface:?}");
+        }
+    }
+
+    #[test]
+    fn combined_guide_checks_the_owning_playlist_even_with_no_library_filter() {
+        use iptv_guide::combined::{CombinedSchedule, SourceSchedule};
+        let combined = |second| {
+            let sources = [(7, "first"), (8, second)]
+                .into_iter()
+                .map(|(id, incarnation)| SourceSchedule {
+                    id,
+                    name: format!("Generated {id}"),
+                    schedule: std::rc::Rc::new(catalog(id, incarnation, false)),
+                })
+                .collect();
+            CombinedSchedule::new(sources, 1_800_000_000)
+        };
+        let before = combined("second");
+        let after = combined("replacement");
+        let first = capture(&before, 0, None, Surface::List).unwrap();
+        let second = capture(&before, 2, None, Surface::List).unwrap();
+        assert_eq!(second.channel.identity.as_ref().unwrap().source, 8);
+        assert_eq!(resolve_live(&after, &first.channel), Some(0));
+        assert_eq!(resolve_live(&after, &second.channel), None);
+    }
+
+    #[test]
+    fn only_the_latest_zap_survives_reordering_without_a_library_filter() {
+        let before = catalog(7, "first", false);
+        let after = catalog(7, "first", true);
+        let policy = Policy {
+            delay_ms: 100,
+            stay: true,
+            ..Default::default()
+        };
+        let mut state = BrowsePlayback::default();
+        state.focus(capture(&before, 0, None, Surface::Player), policy, 0);
+        state.select(0);
+        let target = capture(&before, 1, None, Surface::Player).unwrap();
+        state.focus(Some(target.clone()), policy, 50);
+        state.select(50);
+        assert_eq!(resolve_live(&after, &target.channel), Some(0));
+        state.focus(capture(&after, 0, None, Surface::Player), policy, 99);
+        assert_eq!(state.tick(100), None);
+        assert_eq!(
+            state.tick(150),
+            Some(Effect::Tune {
+                target,
+                fullscreen: false,
+                chosen: true
+            })
+        );
+        assert_eq!(state.tick(151), None);
+    }
 
     #[test]
     fn the_stay_choice_and_the_full_screen_timeout_follow_the_device() {

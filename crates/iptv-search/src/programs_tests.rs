@@ -156,6 +156,23 @@ fn past_programs_need_catch_up_unless_asked() {
 }
 
 #[test]
+fn refreshing_a_hit_matches_a_fresh_query_at_the_archive_boundary() {
+    let idx = index();
+    let mut hit = idx.search_programs("morning", NOW, opts()).remove(0);
+    let options = ProgramSearchOptions {
+        include_past_without_catchup: true,
+        ..opts()
+    };
+    let oldest = hit.start + 2 * DAY;
+    for now in [hit.start - 1, hit.start, hit.end, oldest, oldest + 1] {
+        hit.refresh_timing(now, catchup(hit.channel));
+        assert_eq!(idx.search_programs("morning", now, options), [hit.clone()]);
+    }
+    hit.refresh_timing(hit.end, 0);
+    assert_eq!((hit.airing, hit.catchup), (Ended, false));
+}
+
+#[test]
 fn time_window_and_live_catch_up() {
     let idx = index();
     let wide = ProgramSearchOptions {

@@ -167,6 +167,8 @@ pub(crate) trait SearchPort {
         limit: usize,
     ) -> Vec<ProgramHit>;
     fn resolve_result_channel(&self, id: &ChannelId) -> Option<usize>;
+    /// Current wall time and archive days for a freshly resolved guide row.
+    fn program_timing(&self, channel: usize) -> (UnixTime, u8);
     /// The channel, its number and its name.
     fn channel_info(&self, id: &ChannelId) -> Option<(usize, u32, String)>;
     fn channel_name(&self, channel: usize) -> String;
@@ -683,7 +685,7 @@ impl SearchStore {
             }
             return;
         }
-        let hit = self.screen.with_untracked(|s| {
+        let mut hit = self.screen.with_untracked(|s| {
             s.as_ref().and_then(|s| {
                 s.state
                     .programs()
@@ -699,6 +701,12 @@ impl SearchStore {
         });
         let port = self.port();
         let channel = port.resolve_result_channel(identity);
+        // A result may cross a program boundary or outlive its archive
+        // while Search stays open, without any catalog change.
+        if let (Some(hit), Some(row)) = (hit.as_mut(), channel) {
+            let (now, days) = port.program_timing(row);
+            hit.refresh_timing(now, days);
+        }
         let mut outcome = select_result(&id, hit.as_ref(), channel, ResultPolicy::Guide);
         if self.surface() != 0
             && let Outcome::CatchUp { channel, start } = outcome

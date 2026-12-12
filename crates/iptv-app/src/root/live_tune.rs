@@ -10,6 +10,7 @@ use std::num::NonZeroU64;
 
 use iptv_core::guide::Schedule;
 use iptv_core::parental::Target;
+use iptv_guide::combined::{capture_live, resolve_live};
 use iptv_presentation::playback::{LiveHistoryTiming, Reopen};
 use iptv_runtime::Runtime;
 use iptv_runtime::model::{LiveViewingCapacity, SourceId};
@@ -328,6 +329,25 @@ impl LiveTuneEpoch {
             && self.auxiliary.try_with(|epoch| *epoch) == Some(ticket)
     }
 
+    /// A newer choice owns the window. Only retire our own wait when the
+    /// original target disappeared while a connection was closing.
+    fn after_capacity(
+        self,
+        ticket: u64,
+        id: TuneId,
+        schedule: &dyn Schedule,
+        choice: &iptv_core::live::ChannelTarget,
+    ) -> Option<usize> {
+        if !self.is_current(ticket) {
+            return None;
+        }
+        let channel = resolve_live(schedule, choice);
+        if channel.is_none() {
+            self.owner.run(|| retire(self.owner, id));
+        }
+        channel
+    }
+
     pub(crate) fn is_current(self, ticket: u64) -> bool {
         ticket != 0 && self.owner.is_live() && self.epoch.try_with(|epoch| *epoch) == Some(ticket)
     }
@@ -391,7 +411,9 @@ pub(crate) fn watch_focused(ui: nsh_core::prelude::Owner) {
             );
             crate::root::panels::show_playing(ui);
         }
-        crate::guide::ProgramSelection::Live => crate::playback::browse_playback::select(ui),
+        crate::guide::ProgramSelection::Live => {
+            crate::playback::browse_playback::select(ui, channel)
+        }
         crate::guide::ProgramSelection::Replay => {
             let list = {
                 let list = crate::root::guide::list_rc_untracked(ui);
@@ -659,18 +681,23 @@ pub(crate) fn admitted(
                 )
             };
             let at_prompt = browser();
+            let Some(choice) = capture_live(&*owner.schedule(), channel) else {
+                return;
+            };
+            // request_if grants access before invoking start. Reject a reused
+            // key before the grant as well as at the playback handoff.
+            let grant_choice = choice.clone();
+            let grant_owner = owner.clone();
             let still_current = move || {
                 ui.is_live()
                     && player.resume_pending()
                     && browser() == at_prompt
                     && tune_epoch.is_none_or(|epoch| epoch.is_current(ticket))
-            };
-            let Some(key) = owner.schedule().channel_key(channel) else {
-                return;
+                    && resolve_live(&*grant_owner.schedule(), &grant_choice).is_some()
             };
             parental.request_if(target, still_current, move || {
                 let schedule = owner.schedule();
-                if let Some(channel) = schedule.find_channel(&key) {
+                if let Some(channel) = resolve_live(&*schedule, &choice) {
                     start(channel, schedule.channel_name(channel));
                 }
             });
@@ -740,8 +767,8 @@ fn admit_and_reserve_for_play(
     // Do not grant parental access to a secondary window unless it has capacity.
     if secondary {
         let schedule = owner.schedule();
-        if let Some(channel_key) = schedule.channel_key(channel)
-            && let Some((source, key)) = crate::wiring::data::combined::owner(&owner, &channel_key)
+        if let Some(choice) = capture_live(&*schedule, channel)
+            && let Some((source, key)) = crate::wiring::data::combined::owner(&owner, &choice.key)
         {
             match owner.live_viewing_capacity(Some(surface), source, &key) {
                 LiveViewingCapacity::Available => {}
@@ -754,8 +781,13 @@ fn admit_and_reserve_for_play(
                     let wait = owner.wait_for_live_viewing_capacity(Some(surface), source, key);
                     crate::wiring::tasks::spawn_in_app(async move {
                         wait.await;
-                        if tune_epoch.is_some_and(|epoch| epoch.is_current(ticket))
-                            && let Some(channel) = owner.schedule().find_channel(&channel_key)
+                        if let Some(epoch) = tune_epoch
+                            && let Some(channel) = epoch.after_capacity(
+                                ticket,
+                                tune.request.id,
+                                &*owner.schedule(),
+                                &choice,
+                            )
                         {
                             ui.run(|| tune.dispatch(ui, channel, playback, grant, false));
                         }
@@ -841,11 +873,9 @@ fn prompt_for_tune(
     let schedule = crate::wiring::runtime_owner::schedule();
     // Resolve by identity again after a PIN, even when a guide refresh
     // moved another channel into the old row.
-    let key = schedule.channel_key(channel);
-    let live_channel = move || match &key {
-        Some(key) => crate::wiring::runtime_owner::schedule().find_channel(key),
-        None => Some(channel),
-    };
+    let choice = capture_live(&*schedule, channel);
+    let live_channel =
+        move || resolve_live(&*crate::wiring::runtime_owner::schedule(), choice.as_ref()?);
     let Some(tune) = tune.cloned() else {
         parental.request_grant_if(target, still_current, move |grant| {
             if let Some(channel) = live_channel() {
@@ -1111,6 +1141,104 @@ mod tests {
         crate::playback::player::source_changed(ui);
         assert!(!epoch.continues(request.id));
         assert!(!player.waiting_for_admission());
+        ui.dispose();
+    }
+
+    #[cfg(feature = "test-support")]
+    #[test]
+    fn delayed_parental_reply_retires_a_replaced_source_before_retry() {
+        use crate::playback::browse_playback::tests::catalog;
+        use crate::wiring::runtime_owner;
+        let rt = nsh_core::element::Runtime::default();
+        let _entered = rt.enter();
+        let directory = tempfile::tempdir().unwrap();
+        let runtime = Rc::new(runtime_owner::new_runtime(directory.path().to_owned()));
+        let queue = Rc::new(TestQueue::default());
+        runtime_owner::with_runtime(runtime.clone(), || {
+            let (ui, (epoch, player)) = create_root(|| {
+                let epoch = LiveTuneEpoch::new(0);
+                epoch.provide();
+                let (store, player) = crate::root::player::build_player_store();
+                let parental = ParentalStore::new(
+                    StubParental { locked: false },
+                    QueuePort(Rc::clone(&queue)),
+                    NoopNotice,
+                    NoopKeyboard,
+                    ParentalHooks::default(),
+                );
+                crate::stores::window::FixtureStores::default()
+                    .with(store)
+                    .with(parental)
+                    .provide();
+                (epoch, player)
+            });
+            let before = catalog(7, "original", false);
+            let key = before.channel_key(0).unwrap();
+            runtime.set_test_schedule(Rc::new(before));
+            let request = epoch.begin(LiveHistoryTiming::OnFirstReady).unwrap();
+            let id = request.id;
+            let tune = Tune {
+                request,
+                group: TuneGroup::Current,
+            };
+            assert!(matches!(
+                prompt_for_tune(
+                    ui,
+                    0,
+                    Target::live(7, key.clone()),
+                    0,
+                    Playback::Live,
+                    Some(&tune),
+                    move || epoch.is_original(id)
+                ),
+                PlayAdmission::Pending
+            ));
+            let replacement = catalog(7, "replacement", false);
+            assert_eq!(replacement.find_channel(&key), Some(0));
+            runtime.set_test_schedule(Rc::new(replacement));
+            assert!(epoch.continues(id) && player.waiting_for_admission());
+            queue.pump();
+            assert!(!epoch.continues(id));
+            assert!(!player.waiting_for_admission());
+            ui.dispose();
+        });
+    }
+
+    #[test]
+    fn capacity_reply_follows_a_moved_channel_and_retires_only_its_own_wait() {
+        use crate::playback::browse_playback::tests::catalog;
+        let rt = nsh_core::element::Runtime::default();
+        let _entered = rt.enter();
+        let (ui, epoch) = create_root(|| {
+            let epoch = LiveTuneEpoch::new(1);
+            epoch.provide();
+            epoch
+        });
+        let choice = capture_live(&catalog(7, "first", false), 0).unwrap();
+        let original = epoch.begin(LiveHistoryTiming::OnFirstReady).unwrap().id;
+        let ticket = epoch.resume();
+        let moved = catalog(7, "first", true);
+        assert_eq!(
+            epoch.after_capacity(ticket, original, &moved, &choice),
+            Some(1)
+        );
+        let replacement = catalog(7, "second", true);
+        let newer = epoch.begin(LiveHistoryTiming::OnFirstReady).unwrap().id;
+        let latest = epoch.resume();
+        assert_eq!(
+            epoch.after_capacity(ticket, original, &moved, &choice),
+            None
+        );
+        assert_eq!(
+            epoch.after_capacity(ticket, original, &replacement, &choice),
+            None
+        );
+        assert!(epoch.continues(newer));
+        assert_eq!(
+            epoch.after_capacity(latest, newer, &replacement, &choice),
+            None
+        );
+        assert!(!epoch.continues(newer));
         ui.dispose();
     }
 

@@ -182,7 +182,7 @@ impl SearchPort for LiveSearchPort {
         }
         let keep = iptv_runtime::model::MAX_STORED_GUIDE_PAST_DAYS;
         let padding = i64::from(iptv_core::organization::GROUP_EPG_OFFSET_MAX) * 60;
-        let wall = crate::host::since_epoch().map_or(0, |d| d.as_secs() as i64);
+        let wall = crate::time::wall_unix();
         let from: UnixTime = wall
             .saturating_sub(i64::from(keep).saturating_mul(DAY))
             .saturating_sub(padding);
@@ -267,7 +267,7 @@ impl SearchPort for LiveSearchPort {
             limit,
             ..Default::default()
         };
-        let wall = crate::host::since_epoch().map_or(0, |d| d.as_secs() as i64);
+        let wall = crate::time::wall_unix();
         let mut programs = self.runtime.search_programs(query, wall, &*schedule, opts);
         programs.retain_mut(|hit| {
             let Some(channel) = resolve_channel(&self.runtime, &hit.identity, &*schedule) else {
@@ -282,6 +282,13 @@ impl SearchPort for LiveSearchPort {
     fn resolve_result_channel(&self, id: &ChannelId) -> Option<usize> {
         let schedule = self.runtime.schedule();
         resolve_channel(&self.runtime, id, &*schedule)
+    }
+
+    fn program_timing(&self, channel: usize) -> (UnixTime, u8) {
+        (
+            crate::time::wall_unix(),
+            self.runtime.schedule().catchup_days(channel),
+        )
     }
 
     fn channel_info(&self, id: &ChannelId) -> Option<(usize, u32, String)> {

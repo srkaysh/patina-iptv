@@ -10,7 +10,8 @@ pub enum Surface {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Target {
-    pub key: String,
+    pub channel: iptv_core::live::ChannelTarget,
+    /// The displayed library, which can span several sources.
     pub source: Option<i64>,
     pub surface: Surface,
 }
@@ -142,7 +143,9 @@ impl BrowsePlayback {
     /// The visible preview has this identity (also handles an already tuned
     /// channel). Merely focusing a different channel does not start its timer.
     pub fn playing(&mut self, key: &str, now: u64) {
-        if self.target.as_ref().is_some_and(|t| t.key == key) && self.fullscreen_at.is_none() {
+        if self.target.as_ref().is_some_and(|t| t.channel.key == key)
+            && self.fullscreen_at.is_none()
+        {
             self.arm_fullscreen(now);
         }
     }
@@ -188,7 +191,10 @@ mod tests {
     use super::*;
     fn target(key: &str) -> Option<Target> {
         Some(Target {
-            key: key.into(),
+            channel: iptv_core::live::ChannelTarget {
+                key: key.into(),
+                identity: None,
+            },
             source: None,
             surface: Surface::Guide,
         })
