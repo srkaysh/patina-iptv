@@ -404,9 +404,15 @@ fn stage_of(store: &Store, catalog: &Catalog) -> CatalogStage {
 
 #[test]
 fn a_staged_edit_checks_its_source_under_the_write_reservation() {
-    let directory = tempfile::tempdir().unwrap();
-    let path = directory.path().join("generated.sqlite");
-    let mut store = Store::open(&path).unwrap();
+    #[cfg(not(target_family = "wasm"))]
+    let (_directory, path, mut store) = {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("generated.sqlite");
+        let store = Store::open(&path).unwrap();
+        (directory, path, store)
+    };
+    #[cfg(target_family = "wasm")]
+    let mut store = Store::open_in_memory().unwrap();
     let original = Source {
         name: "Original".into(),
         config: SourceConfig::M3u(M3uSourceConfig {
@@ -428,18 +434,25 @@ fn a_staged_edit_checks_its_source_under_the_write_reservation() {
         .details(edited)
         .guides(guide_sources());
     let stage = stage_of(&store, &full_catalog(10, "Incoming"));
-    let job = CatalogReplacement::from_stage(&mut store, id, stage, publication).unwrap();
+    let reuse_id = |other: &mut Store| {
+        assert!(other.delete_source(id).unwrap());
+        assert_eq!(other.add_source(&original).unwrap(), id);
+        assert_ne!(other.source_incarnation(id).unwrap(), incarnation);
+        let (groups, channels) = catalog(3, "Retained");
+        other
+            .replace_catalog(id, &groups, &channels, &[], &[])
+            .unwrap();
+        dump(other)
+    };
 
-    // Another writer can reuse the id after the runtime's last check.
-    let mut other = Store::open(&path).unwrap();
-    assert!(other.delete_source(id).unwrap());
-    assert_eq!(other.add_source(&original).unwrap(), id);
-    assert_ne!(other.source_incarnation(id).unwrap(), incarnation);
-    let (groups, channels) = catalog(3, "Retained");
-    other
-        .replace_catalog(id, &groups, &channels, &[], &[])
-        .unwrap();
-    let retained = dump(&other);
+    // The browser has a single connection. Replace after staging but
+    // before lending that connection to the publication.
+    #[cfg(target_family = "wasm")]
+    let retained = reuse_id(&mut store);
+    let job = CatalogReplacement::from_stage(&mut store, id, stage, publication).unwrap();
+    // On disk another writer can commit even after job construction.
+    #[cfg(not(target_family = "wasm"))]
+    let retained = reuse_id(&mut Store::open(&path).unwrap());
 
     assert!(matches!(
         job.finish(),
