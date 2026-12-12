@@ -41,6 +41,8 @@ internal class FramePacing(
         /** Releases to the surface. */
         val rendered: Long,
         val presented: Long,
+        val timedIntervals: Long,
+        val unevenIntervals: Long,
         /** Releases the gate held back (0 in stock mode). */
         val gateSkips: Long,
         /** Releases Media3 forced that went to the surface. */
@@ -78,6 +80,9 @@ internal class FramePacing(
     private var duplicates = 0L
     private var rendered = 0L
     private var presented = 0L
+    private var previousNs = 0L
+    private var timedIntervals = 0L
+    private var unevenIntervals = 0L
     private var forced = 0L
     private var pendingForce = false
     private var speed = 1f
@@ -156,6 +161,19 @@ internal class FramePacing(
     /** The codec reported a frame rendered on the surface (API 34+). */
     @Synchronized fun onPresented(renderedNs: Long) {
         presented++
+        // Callbacks may arrive in batches. Use the codec's render times,
+        // never the time at which this listener happens to run.
+        val fps = meter.exact
+        if (fps != null && previousNs > 0L && renderedNs > previousNs) {
+            val frames = (renderedNs - previousNs) * fps / 1_000_000_000.0
+            // Exclude implausible timestamps and stalls. A 25p picture
+            // held for 33 or 67 ms misses 40 ms by more than one eighth.
+            if (frames in 0.4..2.1) {
+                timedIntervals++
+                if (kotlin.math.abs(frames - 1.0) > 0.125) unevenIntervals++
+            }
+        }
+        previousNs = renderedNs
         frameTiming?.codecRendered(renderedNs)
     }
 
@@ -167,6 +185,7 @@ internal class FramePacing(
 
     /** A new period of the same source (the live bridge's next item). */
     @Synchronized fun onStreamChange() {
+        previousNs = 0L
         gate.reset()
         meter.onStreamChange()
         lastAdmittedPtsUs = Long.MIN_VALUE
@@ -176,6 +195,7 @@ internal class FramePacing(
     @Synchronized fun onPositionReset() {
         resets++
         pendingForce = false
+        previousNs = 0L
         gate.reset()
         meter.reset()
         lastAdmittedPtsUs = Long.MIN_VALUE
@@ -184,12 +204,14 @@ internal class FramePacing(
 
     /** The renderer got a new surface. */
     @Synchronized fun onOutputChanged() {
+        previousNs = 0L
         gate.reset()
         resetTiming()
     }
 
     /** The player opened another source: nothing measured before is its. */
     @Synchronized fun newSource() {
+        previousNs = 0L
         meter.reset()
         lastAdmittedPtsUs = Long.MIN_VALUE
     }
@@ -201,6 +223,8 @@ internal class FramePacing(
             duplicates = duplicates,
             rendered = rendered,
             presented = presented,
+            timedIntervals = timedIntervals,
+            unevenIntervals = unevenIntervals,
             gateSkips = if (stock) 0L else gate.skipped,
             forced = forced,
             resets = resets,

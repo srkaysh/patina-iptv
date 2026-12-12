@@ -145,6 +145,7 @@ fn rate_match_enabled_display_source_dwell_switch_and_trial_prompt() {
         clean: true,
         rendered: 50.0,
         presented: Some(50.0),
+        uneven_share: None,
     });
 
     // Drain scheduled timers as virtual clock advances through dwell & notice.
@@ -235,6 +236,7 @@ fn rate_match_rejected_switch_and_missing_memory_do_not_open_prompt() {
         clean: true,
         rendered: 50.0,
         presented: Some(50.0),
+        uneven_share: None,
     });
     for _ in 0..5 {
         if state

@@ -165,6 +165,7 @@ pub(crate) fn pacing(owner: Owner, window: &iptv_player_mpv::Pacing) {
         clean: window.clean,
         rendered: window.rendered,
         presented: window.presented,
+        uneven_share: window.uneven_share,
     };
     s.pacing(pacing);
 }

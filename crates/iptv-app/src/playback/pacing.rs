@@ -281,6 +281,7 @@ mod tests {
             decoded: 59.94,
             rendered: 29.97,
             presented: None,
+            uneven_share: None,
             gate_skips: 150,
             forced: 0,
         }

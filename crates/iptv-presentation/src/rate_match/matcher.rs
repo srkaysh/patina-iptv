@@ -4,10 +4,10 @@
 //! time and stale ones (another source's token, an old request's answer)
 //! do nothing.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use super::memory::Memory;
-use super::rate::{Choice, Display, Hdr, Mode, Rate, SetupMode, choose};
+use super::rate::{Choice, Display, Hdr, Mode, ModeKey, Rate, SetupMode, choose_preferred};
 
 /// Full-screen time on a channel before its mode is requested (ms).
 pub const DWELL_MS: u64 = 7_000;
@@ -37,6 +37,9 @@ pub const HOTPLUG_MS: u64 = 5_000;
 pub const CONSENT_MS: u64 = 1_000;
 /// The self-check fails below this share of the expected rate.
 const CHECK_SHARE: f64 = 0.9;
+/// Limit disruptive mode changes to the first choice and one alternative
+/// for each target on this channel.
+const MODE_LIMIT: usize = 2;
 
 /// The main player's source.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -80,6 +83,8 @@ pub struct Pacing {
     pub rendered: f64,
     /// Frames the codec reported presented per second, where trusted.
     pub presented: Option<f64>,
+    /// Fraction of trusted codec intervals outside the measured cadence.
+    pub uneven_share: Option<f64>,
 }
 
 /// The host's answer to a request.
@@ -145,8 +150,7 @@ pub enum Phase {
     Matched,
     /// Going back to where the window was.
     Reverting,
-    /// The channel's target failed (no mode after re-asserting, a
-    /// rejection, a failed self-check): nothing more until the app restarts.
+    /// The eligible modes or this tune's attempts have run out.
     Failed,
 }
 
@@ -155,6 +159,8 @@ pub enum Phase {
 pub enum Note {
     Requested {
         mode: u32,
+        width: u32,
+        height: u32,
         hz: f64,
         near: bool,
         trial: bool,
@@ -174,6 +180,7 @@ pub enum Note {
     },
     Released,
     Failed {
+        mode: u32,
         why: Failure,
     },
     Canceled,
@@ -207,7 +214,7 @@ pub enum Check {
     Inconclusive,
 }
 
-/// Why a target failed.
+/// Why a display mode failed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Failure {
     NotActive,
@@ -223,18 +230,19 @@ struct SelfCheck {
     /// The display's rate when the mode was confirmed.
     display: Option<Rate>,
     /// Consecutive fresh clean windows that presented too few frames.
-    short: u8,
+    bad: u8,
 }
 
-/// Fresh clean windows in a row that must present too few frames before the
+/// Consecutive clean windows with too few or uneven presentations before the
 /// self-check fails: one dip is not a loss.
-const SHORT_WINDOWS: u8 = 2;
+const BAD_WINDOWS: u8 = 2;
 
 /// A clean window before a switch, the self-check's baseline.
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct Window {
     rendered: f64,
     presented: Option<f64>,
+    uneven_share: Option<f64>,
 }
 
 impl Window {
@@ -251,6 +259,8 @@ struct Session {
     token: u64,
     channel: String,
     live: bool,
+    /// Tallest rendition seen on this tune. A temporary quality drop
+    /// must not keep switching a UHD channel down to HD and back.
     height: Option<u32>,
     measured: Option<Rate>,
     /// When `measured` took its value, and whether it replaced another.
@@ -263,9 +273,7 @@ struct Session {
     dwell_from: Option<u64>,
     /// When the notice started, and for which mode.
     notice: Option<(u64, u32)>,
-    /// The targets nothing more is requested for on this source (a
-    /// revert, a failure); another target of the same source still is.
-    settled: BTreeSet<Rate>,
+    tried: BTreeMap<Rate, BTreeSet<ModeKey>>,
     last_clean: Option<Window>,
 }
 
@@ -362,8 +370,8 @@ pub struct Matcher {
     canceled: BTreeSet<String>,
     /// Targets reverted by the viewer, until restart.
     reverted: BTreeSet<Rate>,
-    /// Targets that failed, until restart.
-    failed: BTreeSet<Rate>,
+    /// Failed output modes on this display setup, keyed by size and rate.
+    failed: BTreeSet<ModeKey>,
     /// The last target kept, and whether the app just came back.
     last_accepted: Option<Rate>,
     returning: bool,
@@ -482,7 +490,7 @@ impl Matcher {
             return Phase::Notifying;
         }
         match self.wanted() {
-            Some((_, target)) if !session.settled.contains(&target) => Phase::Dwelling,
+            Some(_) => Phase::Dwelling,
             _ if self.session_failed(session) => Phase::Failed,
             _ if matches!(self.hold, Hold::Active { .. }) => Phase::Matched,
             _ => Phase::Measuring,
@@ -563,26 +571,25 @@ impl Matcher {
                 self.no_source = None;
                 if let Some(session) = self.session.as_mut().filter(|s| s.token == source.token) {
                     // The same open: its picture's size came, or changed.
-                    if session.height != source.height {
+                    if source.height > session.height {
                         session.height = source.height;
                         self.advance(now);
                     }
                     return;
                 }
-                // A reopened stream of the same channel keeps its dwell.
-                // A reopened stream of the same channel (a reconnect) keeps
-                // its dwell, and what was settled for it.
-                let (dwell, settled) = self
+                // Reconnecting the same channel retains its dwell and retry limit.
+                let (dwell, tried, height) = self
                     .session
                     .as_ref()
                     .filter(|s| s.channel == source.channel && s.live == source.live)
-                    .map_or((0, BTreeSet::new()), |s| (s.dwell(now), s.settled.clone()));
+                    .map(|s| (s.dwell(now), s.tried.clone(), s.height))
+                    .unwrap_or_default();
                 let eligible = self.dwelling_scene();
                 self.session = Some(Session {
                     token: source.token,
                     channel: source.channel,
                     live: source.live,
-                    height: source.height,
+                    height: height.max(source.height),
                     measured: None,
                     rate_since: now,
                     rate_changed: false,
@@ -591,7 +598,7 @@ impl Matcher {
                     dwell,
                     dwell_from: eligible.then_some(now),
                     notice: None,
-                    settled,
+                    tried,
                     last_clean: None,
                 });
             }
@@ -654,6 +661,7 @@ impl Matcher {
         let window = Window {
             rendered: pacing.rendered,
             presented: pacing.presented,
+            uneven_share: pacing.uneven_share,
         };
         if !pacing.clean
             && let Hold::Active {
@@ -661,13 +669,15 @@ impl Matcher {
             } = &mut self.hold
         {
             // A gap breaks a run of short windows.
-            check.short = 0;
+            check.bad = 0;
         }
         if pacing.clean {
-            self.self_check(pacing.token, window, now);
-            if let Some(session) = &mut self.session {
+            // A failed attempt's samples must not become the comparison
+            // baseline for its alternate. Wait for stable output.
+            if matches!(self.hold, Hold::None | Hold::Active { check: None, .. }) {
                 session.last_clean = Some(window);
             }
+            self.self_check(pacing.token, window, now);
         }
         if hdr_changed {
             self.recheck_hdr();
@@ -831,9 +841,7 @@ impl Matcher {
             |id: u32| matches!(&self.hold, Hold::Active { switch, .. } if switch.mode.id == id);
         if let Some(session) = &self.session
             && !consent_pending
-            && self
-                .wanted()
-                .is_some_and(|(mode, target)| !session.settled.contains(&target) && !held(mode.id))
+            && self.wanted().is_some_and(|(mode, _)| !held(mode.id))
         {
             if !self.may_start() {
                 // A change of the scene or the speed moves it on.
@@ -880,11 +888,25 @@ impl Matcher {
             return None;
         }
         let (rate, hdr) = (session.measured?, session.hdr?);
-        let usable = |mode: &Mode| mode.key().is_none_or(|key| !self.memory.unusable(key));
-        match choose(rate, hdr, session.height, display, usable) {
-            Choice::Switch { mode, target, .. }
-                if !self.reverted.contains(&target) && !self.failed.contains(&target) =>
-            {
+        let tried = session.tried.get(&super::rate::target(rate)?);
+        let usable = |mode: &Mode| {
+            mode.key().is_some_and(|key| {
+                !self.memory.unusable(key)
+                    && !self.failed.contains(&key)
+                    && tried.is_none_or(|modes| modes.len() < MODE_LIMIT || modes.contains(&key))
+            })
+        };
+        let choice = choose_preferred(
+            rate,
+            hdr,
+            session.height,
+            display,
+            self.own.as_ref(),
+            usable,
+            |key| self.memory.accepted(key),
+        );
+        match choice {
+            Choice::Switch { mode, target, .. } if !self.reverted.contains(&target) => {
                 Some((mode, target))
             }
             _ => None,
@@ -896,7 +918,11 @@ impl Matcher {
         else {
             return false;
         };
-        matches!(choose(rate, hdr, session.height, display, |_| true), Choice::Switch { target, .. } if self.failed.contains(&target))
+        let failed = |mode: &Mode| mode.key().is_some_and(|key| self.failed.contains(&key));
+        matches!(
+            choose_preferred(rate, hdr, session.height, display, self.own.as_ref(), failed, |_| false),
+            Choice::Switch { target, .. } if !self.reverted.contains(&target)
+        )
     }
 
     /// Dwell counts: the channel is full screen in the foreground.
@@ -934,6 +960,18 @@ impl Matcher {
         {
             self.release();
         }
+        // An HD fallback must not pin a later UHD channel (or a higher
+        // adaptive rendition) to HD, even when its cadence already fits.
+        if let Some(height) = self.session.as_ref().and_then(|s| s.height)
+            && let Hold::Requesting { switch, .. } | Hold::Active { switch, .. } = &self.hold
+            && height > switch.mode.height
+            && self
+                .own
+                .as_ref()
+                .is_some_and(|own| own.height > switch.mode.height)
+        {
+            self.release();
+        }
         self.step_hold(now);
         self.step_session(now);
     }
@@ -960,7 +998,7 @@ impl Matcher {
                         check: Some(SelfCheck {
                             from: now + CHECK_AFTER_MS,
                             display,
-                            short: 0,
+                            bad: 0,
                         }),
                         // Back reverts it for 10 s from now, when it shows
                         // (a recovered one keeps the window it had).
@@ -1051,7 +1089,7 @@ impl Matcher {
         if returning {
             self.returning = false;
         }
-        let Some((mode, target)) = wanted.filter(|(_, t)| !session.settled.contains(t)) else {
+        let Some((mode, target)) = wanted else {
             session.notice = None;
             return;
         };
@@ -1095,6 +1133,11 @@ impl Matcher {
             return;
         };
         session.notice = None;
+        // Count distinct modes when requested. A reconnect may change the
+        // source token before the answer, and an unanswered trial can repeat.
+        if let Some(key) = mode.key() {
+            session.tried.entry(target).or_default().insert(key);
+        }
         let (token, pre, measured) = (session.token, session.last_clean, session.measured);
         let prior = match &self.hold {
             Hold::Active { switch, .. } => Prior::Held(Box::new(switch.clone())),
@@ -1107,8 +1150,10 @@ impl Matcher {
         let trial = !own && mode.key().is_none_or(|key| !self.memory.accepted(key));
         self.notes.push(Note::Requested {
             mode: mode.id,
+            width: mode.width,
+            height: mode.height,
             hz: mode.hz,
-            near: mode.rate() != Some(target),
+            near: mode.rate().is_some_and(|rate| !target.divides(rate)),
             trial,
         });
         self.request = Request {
@@ -1136,8 +1181,8 @@ impl Matcher {
 
     /// The self-check, on a clean window of the switch's own source: two
     /// fresh windows in a row presenting fewer than 0.9 × min(the measured
-    /// rate, the display's confirmed rate) frames a second fail it, one
-    /// that presents enough passes it.
+    /// rate, the display's confirmed rate) frames a second or mostly
+    /// uneven intervals fail it. A healthy window passes it.
     fn self_check(&mut self, token: u64, window: Window, now: u64) {
         let Hold::Active {
             switch,
@@ -1147,8 +1192,10 @@ impl Matcher {
         else {
             return;
         };
-        if switch.token != token {
-            // Another source plays: its windows prove nothing of this one.
+        if switch.token != token
+            || self.session.as_ref().and_then(|s| s.measured) != Some(switch.measured)
+        {
+            // Another source or cadence cannot verify the original rate.
             if let Hold::Active { check, .. } = &mut self.hold {
                 *check = None;
             }
@@ -1161,26 +1208,35 @@ impl Matcher {
         let expected = check
             .display
             .map_or(measured.hz(), |d| d.hz().min(measured.hz()));
-        // The reported mode is not proof: a TV can report a mode applied
-        // and keep its output where it was. Only frames the codec reports
-        // presented show what reaches the screen.
+        // A TV can acknowledge 50 Hz and still present every 25p picture
+        // with uneven holds. Require a majority of mistimed intervals in
+        // two clean windows, and only expect even holds on an exact match.
+        // Missing callbacks or separate fields also distort intervals.
+        // Leave those to the throughput check and its baseline safeguard.
+        let uneven = check.display.is_some_and(|hz| measured.divides(hz))
+            && window
+                .presented
+                .is_some_and(|fps| (0.9..=1.1).contains(&(fps / expected)))
+            && window.uneven_share.is_some_and(|share| share > 0.5);
         let outcome = match window.presented {
             None => Some(Check::Inconclusive),
-            Some(presented) if presented >= CHECK_SHARE * expected => Some(Check::Passed),
+            Some(presented) if !uneven && presented >= CHECK_SHARE * expected => {
+                Some(Check::Passed)
+            }
             // The codec reported fewer presented frames than were rendered
             // before the switch already.
-            Some(_) if switch.pre.is_some_and(Window::presented_deficit) => {
+            Some(_) if !uneven && switch.pre.is_some_and(Window::presented_deficit) => {
                 Some(Check::Inconclusive)
             }
             Some(_) => {
-                check.short += 1;
-                (check.short >= SHORT_WINDOWS).then_some(Check::Failed)
+                check.bad += 1;
+                (check.bad >= BAD_WINDOWS).then_some(Check::Failed)
             }
         };
         let Some(outcome) = outcome else {
             return;
         };
-        let (target, switch_token) = (switch.target, switch.token);
+        let failed = (outcome == Check::Failed).then(|| switch.mode.clone());
         if let Hold::Active { check, .. } = &mut self.hold {
             *check = None;
         }
@@ -1188,13 +1244,9 @@ impl Matcher {
             outcome,
             measured: window.presented.unwrap_or(window.rendered),
         });
-        if outcome == Check::Failed {
-            self.failed.insert(target);
-            self.notes.push(Note::Failed {
-                why: Failure::SelfCheck,
-            });
+        if let Some(mode) = failed {
+            self.note_failure(&mode, Failure::SelfCheck);
             self.revert(Revert::SelfCheck, now);
-            self.settle(switch_token, target);
         }
     }
 
@@ -1227,6 +1279,7 @@ impl Matcher {
             // The display is gone: what it remembered goes with it, and a
             // request for one of its modes ends.
             if self.setup.take().is_some() {
+                self.clear_failures();
                 if !self.memory.is_empty() {
                     self.notes.push(Note::Forgot);
                 }
@@ -1238,6 +1291,7 @@ impl Matcher {
         let setup = display.setup();
         match &self.setup {
             Some(before) if *before != setup => {
+                self.clear_failures();
                 let identity = setup.0.clone();
                 self.setup = Some(setup);
                 if !self.memory.is_empty() {
@@ -1353,7 +1407,6 @@ impl Matcher {
             self.last_accepted = None;
         }
         self.revert(Revert::Explicit, now);
-        self.settle(switch.token, switch.target);
     }
 
     /// One switch back to where the window was.
@@ -1398,22 +1451,24 @@ impl Matcher {
         self.step_hold(now);
     }
 
-    /// The request for `target` failed: released, and the target is not
-    /// asked for again until restart.
+    /// Release a failed request so another mode can start its own notice.
     fn fail(&mut self, switch: &Switch, why: Failure) {
-        self.failed.insert(switch.target);
-        self.notes.push(Note::Failed { why });
+        self.note_failure(&switch.mode, why);
         self.release();
-        self.settle(switch.token, switch.target);
     }
 
-    /// Nothing more is requested for `target` on source `token` (the one
-    /// a switch was for): a later channel, or another target of the same
-    /// source (its measured rate changed), is not held back by it.
-    fn settle(&mut self, token: u64, target: Rate) {
-        if let Some(session) = self.session.as_mut().filter(|s| s.token == token) {
-            session.settled.insert(target);
-            session.notice = None;
+    fn note_failure(&mut self, mode: &Mode, why: Failure) {
+        if let Some(key) = mode.key() {
+            self.failed.insert(key);
+            self.memory.forget(key);
+        }
+        self.notes.push(Note::Failed { mode: mode.id, why });
+    }
+
+    fn clear_failures(&mut self) {
+        self.failed.clear();
+        if let Some(session) = &mut self.session {
+            session.tried.clear();
         }
     }
 

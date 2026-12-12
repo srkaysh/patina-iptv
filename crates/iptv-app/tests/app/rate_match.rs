@@ -194,6 +194,76 @@ impl Rig {
 }
 
 #[test]
+fn a_rejected_4k_mode_offers_an_hd_trial_on_the_same_stream() {
+    fn here() {}
+    let Some(mut rig) = start(std::any::type_name_of_val(&here)) else {
+        return;
+    };
+    let token = rig.token();
+    let app = &mut rig.fixture.app;
+    let mut facts = display(3);
+    let hd = json!({"id": 4, "width": 1920, "height": 1080, "hz": 50.0});
+    facts["modes"].as_array_mut().unwrap().push(hd.clone());
+    send(app, "device-signals", "display", facts.clone());
+    step(app.run_for(Duration::from_secs(7)));
+    let first = prop(app, &rig.props, "device-signals", "displayMode");
+    assert_eq!(first["modeId"], 2, "4K50");
+    send(
+        app,
+        "device-signals",
+        "displayMode",
+        json!({"request": first["request"], "state": "rejected", "active": 3}),
+    );
+    step(app.wait_for(NOTICE));
+    step(app.run_for(Duration::from_secs(2)));
+    assert_eq!(requested(app, &rig.props), Some(4), "1080p50");
+    facts["active"] = hd;
+    send(app, "device-signals", "display", facts);
+    step(app.wait_for(PROMPT));
+    assert_eq!(rig.token(), token, "the player kept its open stream");
+}
+
+#[test]
+fn a_reported_4k50_mode_with_uneven_25p_holds_gets_an_hd_trial() {
+    fn here() {}
+    let Some(mut rig) = start(std::any::type_name_of_val(&here)) else {
+        return;
+    };
+    let token = rig.token();
+    let app = &mut rig.fixture.app;
+    let mut facts = display(3);
+    let hd = json!({"id": 4, "width": 1920, "height": 1080, "hz": 50.0});
+    facts["modes"].as_array_mut().unwrap().push(hd.clone());
+    send(app, "device-signals", "display", facts.clone());
+    let mut sample = pacing(token, 25.0, 25.0);
+    send(app, "video-player", "pacing", sample.clone());
+    step(app.run_for(Duration::from_secs(10)));
+    assert_eq!(requested(app, &rig.props), Some(2));
+    facts["active"] = display(2)["active"].clone();
+    send(app, "device-signals", "display", facts.clone());
+    step(app.wait_for(PROMPT));
+    step(app.press_key("right"));
+    step(app.press_key("enter"));
+    step(app.wait_for_gone(PROMPT, Duration::from_secs(1)));
+    step(app.run_for(Duration::from_secs(10)));
+    sample["unevenShare"] = json!(0.98);
+    send(app, "video-player", "pacing", sample.clone());
+    assert_eq!(requested(app, &rig.props), Some(2));
+    step(app.run_for(Duration::from_secs(5)));
+    send(app, "video-player", "pacing", sample);
+    assert_eq!(requested(app, &rig.props), Some(3), "roll back first");
+    facts["active"] = display(3)["active"].clone();
+    send(app, "device-signals", "display", facts.clone());
+    step(app.wait_for(NOTICE));
+    step(app.run_for(Duration::from_secs(2)));
+    assert_eq!(requested(app, &rig.props), Some(4));
+    facts["active"] = hd;
+    send(app, "device-signals", "display", facts);
+    step(app.wait_for(PROMPT));
+    assert_eq!(rig.token(), token);
+}
+
+#[test]
 fn a_switch_after_the_dwell_and_its_trial() {
     fn here() {}
     let Some(mut rig) = start(std::any::type_name_of_val(&here)) else {

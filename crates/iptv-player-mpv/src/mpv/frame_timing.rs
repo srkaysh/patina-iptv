@@ -165,6 +165,10 @@ pub(super) struct Surface {
 struct Presentations {
     count: u32,
     last: i64,
+    last_interval_us: i64,
+    /// How many refreshes each picture lasted, where the compositor
+    /// reported a stable refresh interval and two presentation times.
+    gap_refreshes: std::collections::BTreeMap<i64, u32>,
     max_from_draw_us: Option<i64>,
     max_gap_us: Option<i64>,
 }
@@ -233,18 +237,33 @@ impl Trace {
         }
     }
 
+    /// The gap between feedback samples no longer measures one picture.
+    pub(super) fn break_cadence(&mut self) {
+        self.presentations.last_interval_us = 0;
+    }
+
     /// The frame drawn at `start` was shown at `presented`.
     #[cfg_attr(any(windows, target_os = "macos"), allow(dead_code))]
-    pub(super) fn presented(&mut self, start: i64, presented: i64) {
+    pub(super) fn presented(&mut self, start: i64, presented: i64, interval_us: i64) {
         if presented <= 0 || presented < start {
+            self.break_cadence();
             return;
         }
         let seen = &mut self.presentations;
         if presented > seen.last {
             if seen.last > 0 {
-                seen.max_gap_us = seen.max_gap_us.max(Some(presented - seen.last));
+                let gap = presented - seen.last;
+                seen.max_gap_us = seen.max_gap_us.max(Some(gap));
+                // Skip the transition between outputs or refresh rates.
+                if interval_us > 0 && interval_us == seen.last_interval_us {
+                    let refreshes = gap.saturating_add(interval_us / 2) / interval_us;
+                    if refreshes > 0 {
+                        *seen.gap_refreshes.entry(refreshes).or_default() += 1;
+                    }
+                }
             }
             seen.last = presented;
+            seen.last_interval_us = interval_us;
         }
         seen.count += 1;
         seen.max_from_draw_us = seen.max_from_draw_us.max(Some(presented - start));
@@ -275,6 +294,8 @@ impl Trace {
             "presentations_reported": self.presentations.count,
             "max_draw_to_present_us": self.presentations.max_from_draw_us,
             "max_presentation_gap_us": self.presentations.max_gap_us,
+            "presentation_gap_refreshes": (!self.presentations.gap_refreshes.is_empty())
+                .then_some(&self.presentations.gap_refreshes),
             "render_gpu": surface.gpu,
             "surface_scale": surface.scale,
             "refresh_millihz": surface.refresh_millihz,
@@ -287,6 +308,7 @@ impl Trace {
         self.max_draw_gap_us = None;
         self.presentations = Presentations {
             last: self.presentations.last,
+            last_interval_us: self.presentations.last_interval_us,
             ..Presentations::default()
         };
         Some(record)
@@ -402,15 +424,48 @@ mod tests {
         let none = report(&mut trace, 2_000, 0).unwrap();
         assert_eq!(none["presentations_reported"], 0);
         assert!(none["max_draw_to_present_us"].is_null());
-        trace.presented(1_000, 900); // before its draw: not this frame's
-        trace.presented(1_000, 9_000);
+        trace.presented(1_000, 900, 16_667); // before its draw: not this frame's
+        trace.presented(1_000, 9_000, 16_667);
         let first = report(&mut trace, 10_000, 0).unwrap();
         assert_eq!(first["presentations_reported"], 1);
         assert_eq!(first["max_draw_to_present_us"], 8_000);
         assert!(first["max_presentation_gap_us"].is_null());
-        trace.presented(20_000, 26_000);
+        trace.presented(20_000, 26_000, 16_667);
         let second = report(&mut trace, 30_000, 0).unwrap();
         assert_eq!(second["max_presentation_gap_us"], 17_000);
+        assert_eq!(second["presentation_gap_refreshes"], json!({"1": 1}));
+    }
+
+    #[test]
+    fn missing_feedback_does_not_create_a_long_hold() {
+        let mut trace = Trace::default();
+        trace.follow((1, Some(7)));
+        trace.drew(1_000, 1_100, 0, [10, 10]);
+        for time in [10_000, 0, 76_668, 110_002] {
+            trace.presented(1_000, time, 16_667);
+        }
+        let first = report(&mut trace, 115_000, 0).unwrap();
+        assert_eq!(first["presentation_gap_refreshes"], json!({"2": 1}));
+    }
+
+    #[test]
+    fn presentation_intervals_distinguish_even_and_uneven_25_fps() {
+        let mut trace = Trace::default();
+        trace.follow((1, Some(7)));
+        trace.drew(1_000, 1_100, 0, [10, 10]);
+        for time in [10_000, 43_333, 93_333, 126_666, 176_666, 210_000] {
+            trace.presented(1_000, time, 16_667);
+        }
+        let first = report(&mut trace, 215_000, 0).unwrap();
+        assert_eq!(first["presentation_gap_refreshes"], json!({"2": 3, "3": 2}));
+
+        for time in [250_000, 290_000, 330_000, 370_000, 410_000] {
+            trace.presented(1_000, time, 20_000);
+        }
+        let second = report(&mut trace, 415_000, 0).unwrap();
+        assert_eq!(second["presentation_gap_refreshes"], json!({"2": 4}));
+        trace.presented(1_000, 450_000, 0);
+        assert!(report(&mut trace, 455_000, 0).unwrap()["presentation_gap_refreshes"].is_null());
     }
 
     #[test]

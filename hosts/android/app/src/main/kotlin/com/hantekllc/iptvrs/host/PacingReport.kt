@@ -202,6 +202,22 @@ internal class PacingReport(
         // Media3's live speed control changes the renderer's speed, not the player's.
         val offSpeed = snapshot.offSpeed != from.offSpeed || snapshot.speed != 1f
         val clean = !dirty && !offSpeed && facts.playing && facts.speed == 1.0
+        // Only compare timing across a stable, well-sampled window.
+        val timed = snapshot.timedIntervals - from.timedIntervals
+        val unevenShare =
+            if (clean &&
+                pacing.countPresented &&
+                FramePacing.PRESENTED_FROM_CODEC &&
+                measured != null &&
+                measured == from.exact &&
+                snapshot.resets == from.resets &&
+                timed >= 2 * measured &&
+                timed >= 0.9 * (snapshot.presented - from.presented)
+            ) {
+                (snapshot.unevenIntervals - from.unevenIntervals).toDouble() / timed
+            } else {
+                null
+            }
         val event =
             PlayerEvent.Pacing(
                 token = token,
@@ -218,6 +234,7 @@ internal class PacingReport(
                     } else {
                         null
                     },
+                unevenShare = unevenShare,
                 gateSkips = snapshot.gateSkips - from.gateSkips,
                 forced = snapshot.forced - from.forced,
             )

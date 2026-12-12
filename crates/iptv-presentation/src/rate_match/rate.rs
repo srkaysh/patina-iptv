@@ -309,19 +309,34 @@ const FALLBACK: (u32, u32) = (1920, 1080);
 /// picture `height` lines tall (where known), asks for on `display`, among
 /// the modes `usable` allows (not remembered as unusable).
 ///
-/// A candidate has the target's rate, shows the stream's HDR type, and
+/// A candidate has a suitable rate, shows the stream's HDR type, and
 /// supports every HDR type the active mode supports: a TV can report a
 /// switch to a mode that lacks one (a 4K 59.94 without Dolby Vision while
 /// Dolby Vision is on) as applied and keep its output where it was (owner
 /// decision, Phase 0c). It has the active mode's physical size; where no
 /// mode of that size qualifies, a 1920×1080 one does, for a picture of at
-/// most 1080 lines. An exact rate wins over the 1000/1001 neighbour.
+/// most 1080 lines. The target and its multiples give even frame holds
+/// and win over the 1000/1001 neighbour.
 pub fn choose(
     stream: Rate,
     hdr: Hdr,
     height: Option<u32>,
     display: &Display,
     usable: impl Fn(&Mode) -> bool,
+) -> Choice {
+    choose_preferred(stream, hdr, height, display, None, usable, |_| false)
+}
+
+/// A viewer-confirmed mode can win over an untried one only within
+/// the same cadence class and subject to the same size and HDR checks.
+pub(super) fn choose_preferred(
+    stream: Rate,
+    hdr: Hdr,
+    height: Option<u32>,
+    display: &Display,
+    original: Option<&Mode>,
+    usable: impl Fn(&Mode) -> bool,
+    kept: impl Fn(ModeKey) -> bool,
 ) -> Choice {
     let Some(target) = target(stream) else {
         return Choice::No(Why::NoTarget);
@@ -340,35 +355,36 @@ pub fn choose(
             .iter()
             .all(|t| mode.hdr.as_ref().is_some_and(|h| h.contains(t))),
     };
-    let size = (active.width, active.height);
-    let mut sizes = vec![size];
-    if size != FALLBACK && height.is_some_and(|h| h > 0 && h <= FALLBACK.1) {
-        sizes.push(FALLBACK);
-    }
-    let candidate = |rate: Rate, (width, height): (u32, u32)| {
-        display
-            .modes
-            .iter()
-            .filter(|m| {
-                m.width == width
-                    && m.height == height
-                    && m.rate() == Some(rate)
-                    && m.shows(hdr)
-                    && keeps(m)
-            })
-            .find(|m| usable(m))
-    };
-    let found = [(target, false), (target.neighbour(), true)]
-        .into_iter()
-        .flat_map(|(rate, near)| sizes.iter().map(move |size| (rate, near, *size)))
-        .find_map(|(rate, near, size)| candidate(rate, size).map(|mode| (mode, near)));
-    let Some((mode, near)) = found else {
+    // A temporary HD hold should not hide 4K modes on the next channel.
+    let baseline = original.and_then(|m| display.mode(m.id)).unwrap_or(active);
+    let size = (baseline.width, baseline.height);
+    let may_fall_back = size != FALLBACK && height.is_some_and(|h| h > 0 && h <= FALLBACK.1);
+    let found = display
+        .modes
+        .iter()
+        .filter_map(|mode| {
+            let key = mode.key()?;
+            let resize = (key.width, key.height) != size;
+            if resize && !(may_fall_back && (key.width, key.height) == FALLBACK) {
+                return None;
+            }
+            let near = !target.divides(key.rate);
+            if near && key.rate != target.neighbour() {
+                return None;
+            }
+            if !mode.shows(hdr) || !keeps(mode) || !usable(mode) {
+                return None;
+            }
+            Some(((near, !kept(key), resize, key.rate), mode))
+        })
+        .min_by_key(|(rank, _)| *rank);
+    let Some(((near, ..), mode)) = found else {
         if hdr != Hdr::Sdr && display.modes.iter().all(|m| m.hdr.is_none()) {
             return Choice::No(Why::Hdr);
         }
         return Choice::No(Why::NoMode);
     };
-    if mode.id == active.id {
+    if mode.id == active.id || (near && active.rate() == mode.rate() && active.shows(hdr)) {
         return Choice::Stay;
     }
     Choice::Switch {
