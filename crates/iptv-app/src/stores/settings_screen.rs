@@ -18,7 +18,9 @@ use presentation_settings::screen::{
 
 use crate::kit::i18n::{tr, trf};
 use crate::kit::settings_words::{self as words, PRIVACY_POLICY_URL};
-use crate::stores::ports::{BoxFuture, KeyboardPort, NoticePort, StoreNotice, TaskPort};
+use crate::stores::ports::{
+    BoxFuture, KeyboardPort, NoticePort, StoreNotice, TaskPort, guard_playlist_action,
+};
 
 /// The pages, in the order the reference shows its settings.
 pub(crate) const PAGES: &[Page] = &[
@@ -408,7 +410,12 @@ impl SettingsStore {
                 } else {
                     SettingsPlaylistAction::Delete(SourceId(id))
                 };
-                (hooks.settings_guarded)(Box::new(move || playlist_action(action)));
+                guard_playlist_action(
+                    SourceId(id),
+                    move || port.playlists(),
+                    &*hooks.settings_guarded,
+                    move || playlist_action(action),
+                );
             }
             Effect::Run(key) => self.run(key),
             Effect::Close => self.close(),
@@ -544,26 +551,35 @@ impl SettingsStore {
 
     fn toggle_playlist_visibility(&self, id: SourceId) {
         let store = *self;
-        (self.hooks().settings_guarded)(Box::new(move || {
-            let port = store.port();
-            let notices = store.notices();
-            let owner = store.owner;
-            let fut = port.toggle_playlist_enabled(id);
-            store.tasks().spawn(Box::pin(async move {
-                if let Err(locked) = fut.await {
-                    if locked {
-                        if owner.is_live() {
-                            store.notify_setting_error(SaveError::ParentalLocked);
+        let port = self.port();
+        guard_playlist_action(
+            id,
+            move || port.playlists(),
+            &*self.hooks().settings_guarded,
+            move || {
+                if !store.owner.is_live() {
+                    return;
+                }
+                let port = store.port();
+                let notices = store.notices();
+                let owner = store.owner;
+                let fut = port.toggle_playlist_enabled(id);
+                store.tasks().spawn(Box::pin(async move {
+                    if let Err(locked) = fut.await {
+                        if locked {
+                            if owner.is_live() {
+                                store.notify_setting_error(SaveError::ParentalLocked);
+                            }
+                        } else {
+                            notices.notify(StoreNotice::ChangeSaveFailed);
                         }
-                    } else {
-                        notices.notify(StoreNotice::ChangeSaveFailed);
                     }
-                }
-                if owner.is_live() {
-                    store.playlists_changed();
-                }
-            }));
-        }));
+                    if owner.is_live() {
+                        store.playlists_changed();
+                    }
+                }));
+            },
+        );
     }
 
     pub(crate) fn key(&self, action: Action) {
