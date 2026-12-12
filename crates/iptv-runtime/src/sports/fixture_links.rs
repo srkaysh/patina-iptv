@@ -4,8 +4,8 @@ use super::{SportsOption, SportsSnapshot, directory, fixtures};
 use iptv_core::sports::Team;
 use iptv_core::sports::identity::{EventLinks, EventRecord, LinkAuthority, VerifiedLink};
 use iptv_core::sports::{
-    EventKey, EventStatus, FixtureRef, Matchup, TeamKey, VenueRole, leagues::matchup_for,
-    profile::MatchupOrder,
+    EventKey, EventStatus, FixtureRef, Matchup, TeamKey, VenueRole, WatchStatus,
+    leagues::matchup_for, profile::MatchupOrder,
 };
 use iptv_library::inspection::{SportsDismissal, SportsFixtureApproval};
 use std::collections::{BTreeMap, BTreeSet};
@@ -261,6 +261,10 @@ pub(super) fn project(snapshot: &mut SportsSnapshot, fixtures: fixtures::Observa
         .map(|event| (event.key.clone(), event))
         .collect();
     let local_events: BTreeSet<_> = events.keys().cloned().collect();
+    let fresh: BTreeSet<_> = fixtures
+        .fresh_records()
+        .map(|record| record.identity.clone())
+        .collect();
     snapshot.reminder_fixtures = fixtures
         .fresh_records()
         .filter_map(|record| {
@@ -298,6 +302,9 @@ pub(super) fn project(snapshot: &mut SportsSnapshot, fixtures: fixtures::Observa
             {
                 local.interval = fixture_event.interval.or(local.interval);
                 local.status = fixture_event.status;
+                if let Some(end) = record.completed_at {
+                    snapshot.fixture_completions.insert(canonical.clone(), end);
+                }
                 let sides = mapped_sides(&record, mapping, local.matchup(&[]));
                 local.scores = sides.and_then(|[left, right]| {
                     left.score
@@ -324,6 +331,9 @@ pub(super) fn project(snapshot: &mut SportsSnapshot, fixtures: fixtures::Observa
                     );
                 }
                 snapshot.fixture_events.insert(canonical.clone());
+                if fresh.contains(&record.identity) {
+                    snapshot.fresh_fixture_events.insert(canonical.clone());
+                }
                 snapshot
                     .search
                     .entry(canonical.clone())
@@ -334,6 +344,11 @@ pub(super) fn project(snapshot: &mut SportsSnapshot, fixtures: fixtures::Observa
                     ));
             }
         } else {
+            if let Some(end) = record.completed_at {
+                snapshot
+                    .fixture_completions
+                    .insert(fixture_event.key.clone(), end);
+            }
             if let Some(observation) = artwork_observation {
                 publish_team_logos(&mut snapshot.team_logos, &record, None, observation);
             }
@@ -347,6 +362,11 @@ pub(super) fn project(snapshot: &mut SportsSnapshot, fixtures: fixtures::Observa
                     .insert(fixture_event.key.clone(), label);
             }
             snapshot.fixture_events.insert(fixture_event.key.clone());
+            if fresh.contains(&record.identity) {
+                snapshot
+                    .fresh_fixture_events
+                    .insert(fixture_event.key.clone());
+            }
             if let Ok(roles) = record.roles.as_slice().try_into() {
                 snapshot
                     .venue_roles
@@ -453,6 +473,63 @@ pub(super) fn project(snapshot: &mut SportsSnapshot, fixtures: fixtures::Observa
         .options
         .sort_by(|left, right| super::local::rank(left).cmp(&super::local::rank(right)));
     snapshot.links = links.with_projection(aliases);
+}
+
+pub(super) fn finish_guide_candidates(snapshot: &mut SportsSnapshot, now: i64) {
+    let channel_key = |channel: &iptv_core::live::Identity| {
+        (
+            channel.source,
+            channel.incarnation.clone(),
+            channel.channel.clone(),
+        )
+    };
+    let mut verified_channels = BTreeMap::<_, Vec<_>>::new();
+    let mut covered = BTreeSet::new();
+    for choice in &snapshot.options {
+        if choice.option.status == WatchStatus::Confirmed {
+            let option = &choice.option;
+            verified_channels
+                .entry(channel_key(&option.channel))
+                .or_default()
+                .push(option.airing);
+            if option.confirms_live(&option.event, now) {
+                covered.insert(option.event.clone());
+            }
+        }
+    }
+    let finished: BTreeSet<_> = snapshot
+        .events
+        .iter()
+        .filter(|event| {
+            event.status == EventStatus::Final
+                || (event.status == EventStatus::Scheduled
+                    && event.interval.is_some_and(|interval| interval.end() <= now))
+        })
+        .map(|event| &event.key)
+        .collect();
+    snapshot.options.retain_mut(|choice| {
+        if choice.guide_candidate_reason().is_none() {
+            return true;
+        }
+        let option = &choice.option;
+        if option.status != WatchStatus::Possible
+            || !snapshot.fixture_events.contains(&option.event)
+            // A verified linear listing says nothing about which channel keeps a replay.
+            || (!finished.contains(&option.event) && covered.contains(&option.event))
+            || verified_channels
+                .get(&channel_key(&option.channel))
+                .is_some_and(|airings| airings.iter().any(|airing| airing.overlaps(option.airing)))
+        {
+            return false;
+        }
+        if finished.contains(&option.event)
+            && let Some(proof) = &mut choice.proof
+        {
+            // Archive admission still needs the original exact listing evidence.
+            proof.listing_hidden = true;
+        }
+        true
+    });
 }
 
 type TeamMapping<'a> = [(&'a TeamKey, &'a str); 2];

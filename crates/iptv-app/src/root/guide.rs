@@ -64,6 +64,15 @@ fn hooks(owner: Owner) -> GuideHooks {
                 .map(|playlist| playlist.name)
         }),
         catalog: Rc::new(crate::wiring::runtime_owner::schedule),
+        channel_label: Rc::new(move |name| {
+            if list_entry(owner) == iptv_presentation::lists::RECENT
+                && crate::root::sports_watch::history_scores_hidden(owner)
+                && let Some(label) = crate::kit::sports_words::history_channel_label(&name, || None)
+            {
+                return label;
+            }
+            name
+        }),
         list_view: Rc::new(move || crate::guide::lists::view(owner)),
         favorites_contains: Rc::new(move |ch| crate::root::shared::favorites_contains(owner, ch)),
         remove_favorite: Rc::new(move |key| {
@@ -74,7 +83,11 @@ fn hooks(owner: Owner) -> GuideHooks {
         guide_order_open: Rc::new(move || crate::root::organization::guide_order_open(owner)),
         open_menu: Rc::new(move || crate::wiring::navigation::open_menu(owner)),
         key_stats: Rc::new(move || crate::root::chrome::stats(owner)),
-        open_groups: Rc::new(move || crate::guide::lists::open_groups(owner)),
+        open_groups: Rc::new(move || {
+            if !crate::guide::lists::back_from_game_guide(owner) {
+                crate::guide::lists::open_groups(owner);
+            }
+        }),
         open_rail: Rc::new(move || crate::guide::lists::open_rail(owner, None)),
         show_channel_logos: Rc::new(move || show_channel_logos(owner)),
         show_channel_numbers: Rc::new(move || crate::guide::lists::numbers_shown(owner)),

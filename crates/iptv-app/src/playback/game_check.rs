@@ -1,13 +1,14 @@
 //! The "Is this…?" card over a game on a channel nobody verified.
 //! Not sure yet is focused when it opens, so a stray OK saves nothing.
 
+use iptv_core::sports::leagues::GameNoun;
 use nsh_core::prelude::*;
 
 use crate::kit::facts::{Kit, TouchHook};
 use crate::kit::i18n::{tr, trf};
 use crate::kit::scale::{Scale, tv_hint_size};
 use crate::kit::ui_kit;
-use crate::root::sports_watch::{Answer, Question, answer, answer_button, question};
+use crate::root::sports_watch::{Answer, Question, answer, answer_button, details_event, question};
 use crate::theme::LIST_TEXT;
 
 const MARGIN: f32 = 24.0;
@@ -27,6 +28,17 @@ fn available_width(scale: f32) -> f32 {
 
 pub(crate) fn layer(ui: Owner, kit: Kit, touch: TouchHook) -> impl IntoElement {
     let question = computed(move || question(ui));
+    let noun = computed(move || {
+        question
+            .with(|question| {
+                question.as_ref().and_then(|_| {
+                    let event = details_event(ui)?;
+                    let event = crate::root::sports::store(ui)?.event(&event)?;
+                    Some(GameNoun::for_league(&event.league.0))
+                })
+            })
+            .unwrap_or_default()
+    });
     let size = Scale::new();
     view()
         .absolute()
@@ -34,13 +46,14 @@ pub(crate) fn layer(ui: Owner, kit: Kit, touch: TouchHook) -> impl IntoElement {
         .pointer_events(PointerEvents::BoxNone)
         .child(when(
             move || question.with(Option::is_some),
-            move || card(ui, question, kit, touch, size),
+            move || card(ui, question, noun, kit, touch, size),
         ))
 }
 
 fn card(
     ui: Owner,
     question: Memo<Option<Question>>,
+    noun: Memo<GameNoun>,
     kit: Kit,
     touch: TouchHook,
     size: Scale,
@@ -55,7 +68,10 @@ fn card(
             touch,
             size,
             move || {
-                question.with(|q| answer_button(which, q.as_ref().and_then(|q| q.next.as_deref())))
+                question.with(|q| {
+                    q.as_ref()
+                        .map_or_else(|| answer_button(which, None), |q| q.button(which))
+                })
             },
             move || question.with(|q| q.as_ref().map(|q| q.focus)) == Some(which),
             move || answer(ui, which),
@@ -94,10 +110,16 @@ fn card(
             )
         }))
         .child(
-            ui_kit::body(size, field(|q| q.explanation.clone()))
-                .test_id("game-check-explanation")
-                .text_size(move || tv_hint_size(size.text_px(18.0)))
-                .text_color(rgb(LIST_TEXT)),
+            ui_kit::body(size, move || {
+                question.with(|q| {
+                    q.as_ref()
+                        .map(|q| question_reason(q, noun.get()))
+                        .unwrap_or_default()
+                })
+            })
+            .test_id("game-check-explanation")
+            .text_size(move || tv_hint_size(size.text_px(18.0)))
+            .text_color(rgb(LIST_TEXT)),
         )
         .child(when(
             move || question.with(|q| q.as_ref().is_some_and(|q| q.listing.is_some())),
@@ -108,12 +130,8 @@ fn card(
             },
         ))
         .child(
-            ui_kit::body(size, || {
-                if crate::kit::scale::tv() {
-                    tr("Yes saves this channel for this game on this TV. You can undo it.")
-                } else {
-                    tr("Yes saves this channel for this game on this device. You can undo it.")
-                }
+            ui_kit::body(size, move || {
+                save_answer(noun.get(), crate::kit::scale::tv())
             })
             .text_size(move || tv_hint_size(size.text_px(18.0)))
             .text_color(rgb(LIST_TEXT)),
@@ -132,4 +150,114 @@ fn card(
                 .child(button(Answer::Yes).test_id("game-check-yes"))
                 .child(button(Answer::No).test_id("game-check-no"))
         }))
+}
+
+fn question_reason(question: &Question, noun: GameNoun) -> String {
+    if let Some(at) = question.early_start {
+        let time = crate::kit::clock::time_only(at);
+        let early = trf(
+            match noun {
+                GameNoun::Game => "The guide lists this game from {time}, before kickoff.",
+                GameNoun::Match
+                    if question.league.as_ref().is_some_and(|league| {
+                        crate::kit::sports_words::StartWording::for_league(league)
+                            == crate::kit::sports_words::StartWording::MatchKickoff
+                    }) =>
+                {
+                    "The guide lists this match from {time}, before kick-off."
+                }
+                GameNoun::Match => "The guide lists this match from {time}, before kickoff.",
+            },
+            &[("time", time.as_str().into())],
+        );
+        if question.overlaps
+            && let Some(explanation) = &question.explanation
+        {
+            return format!("{explanation}\n{early}");
+        }
+        return early;
+    }
+    question.explanation.clone().unwrap_or_else(|| {
+        tr(match (noun, question.guide_candidate) {
+            (GameNoun::Game, true) => "The guide does not verify this game.",
+            (GameNoun::Game, false) => "This channel's guide doesn't name the game.",
+            (GameNoun::Match, true) => "The guide does not verify this match.",
+            (GameNoun::Match, false) => "This channel's guide doesn't name the match.",
+        })
+        .to_owned()
+    })
+}
+
+fn save_answer(noun: GameNoun, tv: bool) -> &'static str {
+    tr(match (noun, tv) {
+        (GameNoun::Game, true) => {
+            "Yes saves this channel for this game on this TV. You can undo it."
+        }
+        (GameNoun::Game, false) => {
+            "Yes saves this channel for this game on this device. You can undo it."
+        }
+        (GameNoun::Match, true) => {
+            "Yes saves this channel for this match on this TV. You can undo it."
+        }
+        (GameNoun::Match, false) => {
+            "Yes saves this channel for this match on this device. You can undo it."
+        }
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::kit::i18n::in_language;
+
+    #[test]
+    fn the_question_uses_match_copy_and_preserves_the_generic_copy() {
+        let question = Question {
+            league: None,
+            title: "Generated Bayview – Red Valley".into(),
+            channel: "Local B".into(),
+            listing: None,
+            explanation: None,
+            overlaps: false,
+            early_start: None,
+            guide_candidate: true,
+            next: None,
+            focus: Answer::Later,
+        };
+        for (locale, noun, reason, answer) in [
+            (
+                "en",
+                GameNoun::Match,
+                "The guide does not verify this match.",
+                "Yes saves this channel for this match on this device. You can undo it.",
+            ),
+            (
+                "en",
+                GameNoun::Game,
+                "The guide does not verify this game.",
+                "Yes saves this channel for this game on this device. You can undo it.",
+            ),
+            (
+                "fr",
+                GameNoun::Match,
+                "Le guide ne confirme pas ce match.",
+                "Si vous choisissez Oui, cette chaîne sera enregistrée pour ce match sur cet appareil. Vous pouvez annuler ce choix.",
+            ),
+            (
+                "fr",
+                GameNoun::Game,
+                "Le guide ne confirme pas ce match.",
+                "Si vous choisissez Oui, cette chaîne sera enregistrée pour ce match sur cet appareil. Vous pouvez annuler ce choix.",
+            ),
+        ] {
+            in_language(locale, || {
+                assert_eq!(
+                    question_reason(&question, noun),
+                    reason,
+                    "{locale}/{noun:?}"
+                );
+                assert_eq!(save_answer(noun, false), answer, "{locale}/{noun:?}");
+            });
+        }
+    }
 }

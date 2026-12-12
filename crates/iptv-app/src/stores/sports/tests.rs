@@ -1,7 +1,8 @@
 use super::{
     ChannelNotice, Choice, ChoiceOrder, DetailsAction, FixtureCoverage, FollowState, GroupKey,
-    GuideCoverage, Hooks, LoadState, OpenEventFrom, Pane, Panel, PlaybackIntent, ReminderEdit,
-    Scores, Snapshot, SportsControl, SportsFollow, SportsFollows, SportsStore,
+    GuideCoverage, Hooks, HubHint, HubLoad, OpenEventFrom, Pane, Panel, PlaybackIntent,
+    ReminderEdit, Scores, Snapshot, SportsControl, SportsFollow, SportsFollows, SportsStore,
+    schedule_team_key,
 };
 use crate::stores::ports::BoxFuture;
 use iptv_core::{
@@ -107,20 +108,20 @@ fn sports_entry_focuses_followed_byes_and_games_as_the_schedule_arrives() {
         assert_eq!(store.focus().row.as_ref(), Some(&followed_row));
         assert!(store.focus().event.is_none());
 
-        // When the same team has a game tomorrow, enter its row in Following.
+        // A recent final takes entry focus on the same row as tomorrow's game.
         finished.league = live.league.clone();
         finished.participants = vec![team.clone()];
         let mut next = event("generated-next", 8_000, EventStatus::Scheduled);
         next.league = live.league.clone();
         next.participants = vec![team.clone()];
-        snapshot.events.extend([finished, next.clone()]);
+        snapshot.events.extend([finished.clone(), next.clone()]);
         store.close();
         store.publish(Some(snapshot.clone()));
         store.show(true);
-        assert_eq!(store.focus().group, GroupKey::Following);
+        assert_eq!(store.focus().group, GroupKey::Today);
         assert_eq!(store.focus().row.as_ref(), Some(&followed_row));
-        assert_eq!(store.focus().event.as_ref(), Some(&next.key));
-        assert_eq!(store.pan_reset().1, Some(NOW + 8_000));
+        assert_eq!(store.focus().event.as_ref(), Some(&finished.key));
+        assert_eq!(store.pan_reset().1, Some(NOW - 3_800));
 
         // A live game on that row takes precedence over the next kickoff.
         let mut followed_live = event("generated-followed-live", -450, EventStatus::Live);
@@ -280,21 +281,23 @@ fn failed_refresh_keeps_the_schedule_but_retires_its_play_and_reminder_actions()
                     .contains(&watch_possible)
             );
             assert!(store.details_actions(&next.key, None).contains(&remind));
-            store.querying();
+            store.querying(super::FixtureRequests::default(), true);
             assert_eq!(
                 store.load_state(),
-                LoadState {
-                    loading: true,
-                    failed: false,
+                HubLoad {
+                    reading_guide: true,
+                    guide_failed: false,
+                    fixtures_failed: false,
                     empty_favorites: false,
                 },
             );
             store.publish(None);
             assert_eq!(
                 store.load_state(),
-                LoadState {
-                    loading: false,
-                    failed: true,
+                HubLoad {
+                    reading_guide: false,
+                    guide_failed: true,
+                    fixtures_failed: false,
                     empty_favorites: false,
                 },
             );
@@ -327,9 +330,10 @@ fn failed_refresh_keeps_the_schedule_but_retires_its_play_and_reminder_actions()
             store.publish(Some(snapshot));
             assert_eq!(
                 store.load_state(),
-                LoadState {
-                    loading: false,
-                    failed: false,
+                HubLoad {
+                    reading_guide: false,
+                    guide_failed: false,
+                    fixtures_failed: false,
                     empty_favorites: false,
                 },
             );
@@ -459,6 +463,137 @@ fn reminder_deep_link_reaches_a_game_outside_today_and_uses_the_saved_key() {
 }
 
 #[test]
+fn the_live_hint_and_ok_choose_the_verified_feed_that_keeps_a_replay() {
+    with_store(Hooks::default(), |store| {
+        let mut live = event("mixed-archives", -660, EventStatus::Live);
+        live.league = LeagueKey("premier-league".into());
+        let linear = choice(&live, "Generated live only");
+        let mut archive = choice(&live, "Generated archive");
+        archive.start_over = true;
+        archive.number = Some(8);
+        store.publish(Some(Snapshot {
+            events: vec![live.clone()],
+            options: vec![linear, archive.clone()],
+            ..Snapshot::default()
+        }));
+        store.focus_event(None, &live.key);
+        let header = store.hub_header();
+        assert_eq!(header.hint, Some(HubHint::WatchOrReplay));
+        assert_eq!(
+            header.channel.as_ref().map(|(name, _)| name.as_str()),
+            Some("Generated archive")
+        );
+        store.activate_focused();
+        assert_eq!(
+            store.pane(),
+            Pane::StartOver(archive.option, 1, false, store.display_title(&live))
+        );
+    });
+}
+
+#[test]
+fn watch_question_uses_ten_minutes_since_the_fixture_start() {
+    with_store(Hooks::default(), |store| {
+        for (elapsed, has_archive, asks) in
+            [(599, true, false), (600, true, true), (601, false, false)]
+        {
+            let mut live = event("live", -elapsed, EventStatus::Live);
+            live.league = LeagueKey("premier-league".into());
+            let mut airing = choice(&live, "Arena C");
+            airing.option.airing = Interval::new(NOW - 3600, NOW + 3600).unwrap();
+            airing.start_over = has_archive;
+            store.publish(Some(Snapshot {
+                events: vec![live],
+                options: vec![airing.clone()],
+                ..Snapshot::default()
+            }));
+            assert_eq!(
+                store.offers_watch_question(&airing),
+                asks,
+                "elapsed {elapsed}s"
+            );
+        }
+    });
+}
+
+#[test]
+fn nfl_nba_and_college_choose_ranked_live_then_prefer_a_replay_after_ten_minutes() {
+    for league in ["nfl", "nba", "ncaaf", "ncaab"] {
+        with_store(Hooks::default(), |store| {
+            for elapsed in [599, 600] {
+                let mut live = event("live", -elapsed, EventStatus::Live);
+                live.league = LeagueKey(league.into());
+                let linear = choice(&live, "Generated live only");
+                let mut archive = choice(&live, "Generated archive");
+                archive.number = Some(8);
+                archive.start_over = true;
+                store.publish(Some(Snapshot {
+                    events: vec![live.clone()],
+                    options: vec![archive.clone(), linear.clone()],
+                    ..Snapshot::default()
+                }));
+                assert!(store.focus_event(None, &live.key), "{league}");
+                let (hint, chosen, pane) = if elapsed < 600 {
+                    (HubHint::Preview, linear, Pane::Grid)
+                } else {
+                    (
+                        HubHint::WatchOrReplay,
+                        archive.clone(),
+                        Pane::StartOver(archive.option, 1, false, store.display_title(&live)),
+                    )
+                };
+                assert_eq!(store.hub_header().hint, Some(hint), "{league} {elapsed}");
+                assert_eq!(
+                    store.preferred_live_choice(&live.key),
+                    Some(chosen),
+                    "{league} {elapsed}"
+                );
+                store.activate_focused();
+                assert_eq!(store.pane(), pane, "{league} {elapsed}");
+            }
+        });
+    }
+}
+
+#[test]
+fn showing_scores_uses_the_live_preview_even_when_a_verified_feed_keeps_a_replay() {
+    let plays = Rc::new(RefCell::new(Vec::new()));
+    let observed = Rc::clone(&plays);
+    with_store(
+        Hooks {
+            play: Rc::new(move |choice, intent, fullscreen| {
+                observed.borrow_mut().push((choice, intent, fullscreen));
+            }),
+            ..Hooks::default()
+        },
+        |store| {
+            let mut live = event("showing-scores", -660, EventStatus::Live);
+            live.league = LeagueKey("premier-league".into());
+            live.scores = Some([1, 0]);
+            let mut archive = choice(&live, "Generated archive");
+            archive.start_over = true;
+            store.publish(Some(Snapshot {
+                events: vec![live.clone()],
+                options: vec![archive.clone()],
+                ..Snapshot::default()
+            }));
+            assert!(store.focus_event(None, &live.key));
+            assert_eq!(store.hub_header().hint, Some(HubHint::WatchOrReplay));
+
+            store.control(SportsControl::Scores);
+            assert_eq!(store.scores(), Scores::Visible);
+            assert_eq!(store.hub_header().hint, Some(HubHint::Preview));
+            store.activate_focused();
+            assert_eq!(store.pane(), Pane::Grid);
+            assert_eq!(
+                *plays.borrow(),
+                [(archive.option, PlaybackIntent::Live, false)]
+            );
+        },
+    );
+}
+
+#[test]
 fn remote_moves_between_groups_controls_and_both_live_viewing_choices() {
     let plays = Rc::new(RefCell::new(Vec::new()));
     let played = Rc::clone(&plays);
@@ -476,7 +611,7 @@ fn remote_moves_between_groups_controls_and_both_live_viewing_choices() {
             ..Hooks::default()
         },
         |store| {
-            let live = event("live", -120, EventStatus::Live);
+            let live = event("live", -600, EventStatus::Live);
             let mut airing = choice(&live, "Arena C");
             airing.start_over = true;
             store.publish(Some(Snapshot {
@@ -514,10 +649,15 @@ fn remote_moves_between_groups_controls_and_both_live_viewing_choices() {
             store.key(Action::Select);
             assert_eq!(
                 store.pane(),
-                Pane::StartOver(airing.option.clone(), 0, false, store.display_title(&live))
+                Pane::StartOver(airing.option.clone(), 1, false, store.display_title(&live))
             );
             let title = store.display_title(&live);
             store.publish(Some(Snapshot::default()));
+            store.key(Action::MoveLeft);
+            assert_eq!(
+                store.pane(),
+                Pane::StartOver(airing.option.clone(), 0, false, title.clone())
+            );
             store.key(Action::MoveRight);
             assert_eq!(
                 store.pane(),
@@ -532,6 +672,7 @@ fn remote_moves_between_groups_controls_and_both_live_viewing_choices() {
             assert_eq!(store.pane(), Pane::Grid);
 
             store.key(Action::Select);
+            store.key(Action::MoveLeft);
             store.key(Action::Select);
             assert_eq!(
                 *plays.borrow(),
@@ -996,6 +1137,73 @@ fn equal_finals_are_visible_only_after_a_score_reveal() {
 }
 
 #[test]
+fn an_unlisted_upcoming_game_focuses_the_reminder_promised_by_the_hub() {
+    use iptv_presentation::menu::SportsItem;
+
+    with_store(
+        Hooks {
+            reminder_delivery: Rc::new(|| Delivery::Foreground),
+            ..Hooks::default()
+        },
+        |store| {
+            for league in ["premier-league", "nba"] {
+                let mut next = event("generated-upcoming", 4_000, EventStatus::Scheduled);
+                next.league = LeagueKey(league.into());
+                store.publish(Some(Snapshot {
+                    events: vec![next.clone()],
+                    fixture_events: [next.key.clone()].into(),
+                    reminder_events: [next.key.clone()].into(),
+                    official_reminder_times: [(next.key.clone(), next.interval.unwrap())].into(),
+                    ..Snapshot::default()
+                }));
+                assert!(store.focus_event(None, &next.key), "{league}");
+                assert_eq!(store.hub_header().hint, Some(HubHint::Reminder), "{league}");
+                let panel = game(&next);
+                let details = store.panel_rows(&panel).unwrap();
+                let first_action = panel_lines(store, &panel)
+                    .into_iter()
+                    .find_map(|(item, _)| item);
+                assert_eq!(
+                    details.initial.or(first_action),
+                    Some(SportsItem::Remind),
+                    "{league}"
+                );
+            }
+        },
+    );
+}
+
+#[test]
+fn live_and_upcoming_panels_use_the_leagues_start_word() {
+    with_store(Hooks::default(), |store| {
+        for (league, word) in [
+            ("premier-league", "Kick-off"),
+            ("nfl", "Kickoff"),
+            ("nba", "Tip-off"),
+        ] {
+            for (status, start, label) in [
+                (EventStatus::Live, -60, "Live"),
+                (EventStatus::Scheduled, 600, "Upcoming"),
+            ] {
+                let mut fixture = event("generated-game", start, status);
+                fixture.league = LeagueKey(league.into());
+                store.publish(Some(Snapshot {
+                    events: vec![fixture.clone()],
+                    ..Snapshot::default()
+                }));
+                let time = crate::kit::clock::time_only(NOW + start);
+                let expected = format!("{label} · {word} {time}");
+                assert_eq!(
+                    store.panel_rows(&game(&fixture)).unwrap().state.as_deref(),
+                    Some(expected.as_str()),
+                    "{league} {status:?}"
+                );
+            }
+        }
+    });
+}
+
+#[test]
 fn an_upcoming_games_panel_offers_the_reminder_first_and_the_channel_now() {
     with_store(
         Hooks {
@@ -1045,12 +1253,258 @@ fn a_finished_games_panel_offers_the_replay_first() {
             iptv_presentation::menu::Row::Action {
                 item: iptv_presentation::menu::MenuItem::Sports(item),
                 enabled: true,
-            } if line.title == "Watch from kickoff" => Some(*item),
+            } if line.title == "Start from beginning" => Some(*item),
             _ => None,
         });
         assert!(replay.is_some());
         assert_eq!(rows.initial, replay);
     });
+}
+
+#[test]
+fn a_finished_games_panel_offers_only_replays_and_focuses_the_first_one() {
+    use iptv_presentation::menu::SportsItem;
+
+    for league in ["nfl", "nba", "ncaaf", "ncaab", "premier-league"] {
+        let panels = Rc::new(RefCell::new(Vec::new()));
+        let shown = Rc::clone(&panels);
+        with_store(
+            Hooks {
+                open_panel: Rc::new(move |panel| shown.borrow_mut().push(panel)),
+                ..Hooks::default()
+            },
+            |store| {
+                let mut done = event("done", -580, EventStatus::Final);
+                done.league = LeagueKey(league.into());
+                done.interval = Some(interval(-580, -80));
+                let mut replay = choice(&done, "Generated replay");
+                replay.number = Some(8);
+                replay.start_over = true;
+                let mut linear = choice(&done, "Generated live only");
+                linear.option.airing = interval(-580, 3_600);
+                store.publish(Some(Snapshot {
+                    events: vec![done.clone()],
+                    options: vec![linear, replay],
+                    ..Snapshot::default()
+                }));
+                let panel = game(&done);
+                let rows = store.panel_rows(&panel).unwrap();
+                let lines = panel_lines(store, &panel);
+                assert!(
+                    !lines
+                        .iter()
+                        .any(|(_, title)| title.contains("Generated live only")),
+                    "{league}"
+                );
+                let first = rows.initial.expect("the replay receives focus");
+                assert!(matches!(first, SportsItem::FromKickoff(_)), "{league}");
+                let expected = if league == "premier-league" {
+                    "Watch from kick-off"
+                } else {
+                    "Start from beginning"
+                };
+                assert!(
+                    lines
+                        .iter()
+                        .any(|(item, label)| *item == Some(first) && label == expected),
+                    "{league} replay label: {lines:?}"
+                );
+                let replay_actions = lines
+                    .iter()
+                    .filter_map(|(item, _)| *item)
+                    .filter(|item| matches!(item, SportsItem::FromKickoff(_)));
+                assert!(replay_actions.eq([first]), "{league}");
+                assert_eq!(
+                    lines.iter().find_map(|(item, _)| *item),
+                    Some(first),
+                    "{league}"
+                );
+
+                assert!(store.focus_event(None, &done.key), "{league}");
+                assert_eq!(store.hub_header().hint, Some(HubHint::Replay), "{league}");
+                store.activate_focused();
+                assert!(
+                    matches!(
+                        panels.borrow().as_slice(),
+                        [Panel::Game { event, .. }] if event == &done.key
+                    ),
+                    "{league}"
+                );
+            },
+        );
+    }
+}
+
+#[test]
+fn retained_final_uses_the_panels_first_replay_for_its_channel_and_deadline() {
+    use iptv_presentation::{
+        menu::{MenuItem, Row},
+        sports::PanelTag,
+    };
+
+    for (league, status) in [("premier-league", "Full time"), ("nfl", "Final")] {
+        with_store(Hooks::default(), |store| {
+            let mut done = event("generated-final", -7_500, EventStatus::Final);
+            done.league = LeagueKey(league.into());
+            done.interval = Some(interval(-7_500, -300));
+            let team = schedule_team_key(&done.league, &done.participants[0]);
+
+            let mut linear = choice(&done, "Generated linear feed");
+            linear.option.airing = interval(-7_500, 1_500);
+            let mut archive = choice(&done, "Generated archive feed");
+            archive.option.status = WatchStatus::Possible;
+            archive.start_over = true;
+            let expiry = archive.option.airing.start() + 86_400;
+            let mut snapshot = Snapshot {
+                events: vec![done.clone()],
+                options: vec![linear, archive.clone()],
+                replay_until: [(
+                    done.key.clone(),
+                    vec![(
+                        archive.option.channel.clone(),
+                        archive.option.airing,
+                        expiry,
+                    )],
+                )]
+                .into(),
+                follows: SportsFollows {
+                    teams: [team].into(),
+                    ..SportsFollows::default()
+                },
+                ..Snapshot::default()
+            };
+
+            let check_replay = || {
+                let panel = store.panel_rows(&game(&done)).unwrap();
+                let replay = panel
+                    .rows
+                    .iter()
+                    .find(|(row, _)| matches!(row, Row::Action { item: MenuItem::Sports(item), .. } if Some(*item) == panel.initial))
+                    .expect("the panel has a focused replay");
+                assert!(
+                    replay.1.title.contains("Generated archive feed"),
+                    "{league}"
+                );
+                assert_eq!(replay.1.tag, Some(PanelTag::NotVerified), "{league}");
+
+                let deadline = format!(
+                    "Replay until {}, {}",
+                    crate::kit::clock::date_only(expiry),
+                    crate::kit::clock::time_only(expiry)
+                );
+                let header = store.hub_header();
+                assert_eq!(
+                    header.channel,
+                    Some(("Generated archive feed".into(), "Not verified")),
+                    "{league}"
+                );
+                assert_eq!(
+                    header.replay_retention.as_deref(),
+                    Some(deadline.as_str()),
+                    "{league}"
+                );
+                assert_eq!(header.hint, Some(HubHint::Replay), "{league}");
+                let label = store
+                    .channel_facts(&done.key, ChoiceOrder::SNAPSHOT)
+                    .finished;
+                assert_eq!(label, Some(format!("{status} · {deadline}")), "{league}");
+            };
+            store.publish(Some(snapshot.clone()));
+            check_replay();
+
+            let mut later = choice(&done, "Generated second archive feed");
+            later.option.status = WatchStatus::Possible;
+            later.number = Some(8);
+            later.start_over = true;
+            snapshot.replay_until.get_mut(&done.key).unwrap().push((
+                later.option.channel.clone(),
+                later.option.airing,
+                later.option.airing.start() + 2 * 86_400,
+            ));
+            snapshot.options.push(later);
+            store.publish(Some(snapshot.clone()));
+            check_replay();
+
+            snapshot.options.truncate(1);
+            snapshot.replay_until.clear();
+            store.publish(Some(snapshot));
+            let header = store.hub_header();
+            assert_eq!(header.channel, None, "{league}");
+            assert_eq!(
+                header.replay_retention.as_deref(),
+                Some("No replay kept"),
+                "{league}"
+            );
+            assert_eq!(header.hint, Some(HubHint::Channels), "{league}");
+        });
+    }
+}
+
+#[test]
+fn retained_finals_and_panel_rows_use_localized_league_words() {
+    use crate::kit::i18n::in_language;
+
+    for (language, league, status, row, only) in [
+        (
+            "en",
+            "nfl",
+            "Final",
+            "Final · No replay kept",
+            "Only this game",
+        ),
+        (
+            "en",
+            "premier-league",
+            "Full time",
+            "Full time · No replay kept",
+            "Only this match",
+        ),
+        (
+            "fr",
+            "nfl",
+            "Terminé",
+            "Terminé · Aucun replay disponible",
+            "Ce match uniquement",
+        ),
+        (
+            "fr",
+            "premier-league",
+            "Fin du match",
+            "Fin du match · Aucun replay disponible",
+            "Ce match uniquement",
+        ),
+    ] {
+        in_language(language, || {
+            with_store(Hooks::default(), |store| {
+                let mut done = event("generated-final", -3_800, EventStatus::Final);
+                done.league = LeagueKey(league.into());
+                done.scores = Some([1, 1]);
+                let team = schedule_team_key(&done.league, &done.participants[0]);
+                store.publish(Some(Snapshot {
+                    events: vec![done.clone()],
+                    follows: SportsFollows {
+                        teams: [team].into(),
+                        ..SportsFollows::default()
+                    },
+                    ..Snapshot::default()
+                }));
+
+                assert_eq!(
+                    store
+                        .channel_facts(&done.key, ChoiceOrder::SNAPSHOT)
+                        .finished
+                        .as_deref(),
+                    Some(row),
+                    "{language}/{league}"
+                );
+                let panel = store
+                    .panel_rows(&game(&done))
+                    .expect("finished fixture panel");
+                assert_eq!(panel.state.as_deref(), Some(status));
+                assert!(panel.rows.iter().any(|(_, line)| line.subtitle == only));
+            });
+        });
+    }
 }
 
 #[test]
@@ -1249,7 +1703,7 @@ fn score_like_channel_names_stay_hidden_with_the_score() {
             options: vec![feed.clone()],
             ..Snapshot::default()
         }));
-        let first = || store.first_channel(&live.key).map(|(channel, _)| channel);
+        let first = || store.hub_header().channel.map(|(channel, _)| channel);
         assert_eq!(first().as_deref(), Some("Channel 7"));
         let rows = store.panel_rows(&game(&live)).expect("rows");
         assert!(
@@ -1457,7 +1911,7 @@ fn a_covered_nba_empty_row_only_keeps_the_followed_team() {
         let absence = rows[0].absence.unwrap();
         assert_eq!(absence.team, followed);
         assert_eq!(absence.reason, AbsenceReason::NoGameTonight);
-        assert_eq!(store.absence_text(absence).0, "No game tonight");
+        assert_eq!(store.absence_text(absence).title, "No game tonight");
         let panel = Panel::Absence(absence.clone());
         let details = store.panel_rows(&panel).unwrap();
         assert_eq!(details.kicker, "NBA");
@@ -1469,6 +1923,83 @@ fn a_covered_nba_empty_row_only_keeps_the_followed_team() {
             store.panel_rows(&panel).is_none(),
             "unfollowing retires the off-night panel"
         );
+    });
+}
+
+#[test]
+fn certified_league_week_ends_at_local_midnight_during_fall_back() {
+    // October 30 at noon EDT through November 6 at midnight EST.
+    certified_league_week_across_dst(1_793_376_000, 1_793_941_200);
+}
+
+#[test]
+fn certified_league_week_ends_at_local_midnight_during_spring_forward() {
+    // March 6 at noon EST through March 13 at midnight EDT.
+    certified_league_week_across_dst(1_772_816_400, 1_773_374_400);
+}
+
+fn certified_league_week_across_dst(now: i64, midnight: i64) {
+    // Only the Unix clock host reads the subprocess's TZ setting.
+    if std::env::consts::FAMILY != "unix" {
+        return;
+    }
+    const CHILD: &str = "PATINA_TEST_CERTIFIED_WEEK_CHILD";
+    if std::env::var_os(CHILD).is_none() {
+        let test = std::thread::current().name().unwrap().to_owned();
+        let status = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", &test, "--nocapture"])
+            .env("TZ", "America/New_York")
+            .env(CHILD, "1")
+            .status()
+            .unwrap();
+        assert!(status.success(), "New York schedule boundary");
+        return;
+    }
+    crate::host::reload_time_zone();
+    with_store(Hooks::default(), |store| {
+        use iptv_core::sports::leagues::Schedule;
+
+        let league = LeagueKey("premier-league".into());
+        let group = GroupKey::League(league.clone());
+        let club = team("premier-league:thornwick-united", "Thornwick United");
+        let schedule = Schedule::for_league(&league.0);
+        let (today, request) = crate::kit::clock::sports_windows(now, schedule).unwrap();
+        store.set_time(now, today, request);
+        store.focus.update(|focus| focus.group = group.clone());
+
+        for kickoff in [midnight - 1_800, midnight - 1, midnight] {
+            let mut match_ = event("boundary", kickoff - NOW, EventStatus::Scheduled);
+            match_.league = league.clone();
+            match_.participants = vec![club.clone()];
+            store.publish(Some(Snapshot {
+                fresh_fixture_events: [match_.key.clone()].into(),
+                fixture_events: [match_.key.clone()].into(),
+                complete_fixture_windows: [(league.clone(), request)].into(),
+                directory: [(league.clone(), vec![club.clone()])].into(),
+                follows: SportsFollows {
+                    teams: [club.key.clone()].into(),
+                    ..SportsFollows::default()
+                },
+                events: vec![match_],
+                ..Snapshot::default()
+            }));
+            let absences = store.absences(&group);
+            assert_eq!(
+                absences.len(),
+                usize::from(kickoff == midnight),
+                "kickoff {kickoff}"
+            );
+            assert_eq!(
+                store
+                    .next_schedule_day()
+                    .map(|(_, event)| event.interval.unwrap().start()),
+                (kickoff == midnight).then_some(midnight),
+                "jump for kickoff {kickoff}"
+            );
+            if let [absence] = absences.as_slice() {
+                assert!(store.certified_club_week(absence));
+            }
+        }
     });
 }
 
@@ -1572,13 +2103,16 @@ fn next_game_look_ahead_excludes_its_end_and_other_leagues() {
         assert!(
             store
                 .absence_text(&absence)
-                .1
+                .next
                 .is_some_and(|next| next.starts_with("Next: Cedar · "))
         );
         snapshot.events.remove(0);
         store.publish(Some(snapshot));
         assert_eq!(
-            store.absence_text(&absence),
+            (
+                store.absence_text(&absence).status.as_str(),
+                store.absence_text(&absence).next
+            ),
             ("Bye week", None),
             "the lookup stops at its bound"
         );
@@ -1620,7 +2154,10 @@ fn hub_preview_skips_ended_listings_for_live_games() {
         };
 
         store.publish(Some(snapshot.clone()));
-        assert_eq!(store.first_channel(&game.key), None);
+        assert_eq!(
+            store.channel_facts(&game.key, ChoiceOrder::PANEL).first,
+            None
+        );
         assert_eq!(
             store.channel_notice(&game),
             Some(ChannelNotice::ListingEnded)
@@ -1630,8 +2167,11 @@ fn hub_preview_skips_ended_listings_for_live_games() {
         store.publish(Some(snapshot));
         assert_eq!(store.channel_notice(&game), None);
         assert_eq!(
-            store.first_channel(&game.key),
-            Some(("Meridian Sport 1".into(), WatchStatus::Confirmed)),
+            store.channel_facts(&game.key, ChoiceOrder::PANEL).first,
+            Some((
+                "Meridian Sport 1".into(),
+                crate::kit::sports_words::watch_label(WatchStatus::Confirmed)
+            )),
         );
     });
 }
@@ -1663,7 +2203,7 @@ fn a_failed_refresh_keeps_the_display_order_of_the_retained_game() {
         let roles = snapshot.venue_roles.get(&key).unwrap();
         assert_eq!(
             in_language("en", || strip_matchup(retained.matchup(roles))),
-            "Red Valley versus Juniper"
+            "Red Valley – Juniper"
         );
     });
 }
@@ -1706,7 +2246,7 @@ fn the_game_panel_expands_ranked_channels_and_keeps_shared_actions_single() {
                 rows.state
                     .as_deref()
                     .unwrap()
-                    .starts_with("Live · started ")
+                    .starts_with("Live · Tip-off ")
             );
             assert_eq!(rows.score, None);
             let channels = |rows: &iptv_presentation::sports::PanelRows| {
@@ -1734,7 +2274,7 @@ fn the_game_panel_expands_ranked_channels_and_keeps_shared_actions_single() {
             let actions = panel_lines(store, &panel);
             for expected in [
                 "Record now",
-                "Watch from tip-off on Regional 1",
+                "Start from beginning on Regional 1",
                 "Add to Favorites",
                 "Team options",
             ] {
@@ -1876,4 +2416,542 @@ fn game_favorites_use_the_origin_then_the_followed_or_first_participant() {
             1
         );
     });
+}
+
+fn matchday_club(league: &LeagueKey) -> Team {
+    Team {
+        key: TeamKey::fixture("espn", "soccer", &league.0, "991001"),
+        name: "Thornwick United".into(),
+        initials: "THU".into(),
+        short_name: None,
+    }
+}
+
+#[test]
+fn followed_final_expires_at_the_next_start() {
+    check_followed_final_cutoff(8_000, 8_000);
+}
+
+#[test]
+fn followed_final_expires_24_hours_after_the_end() {
+    check_followed_final_cutoff(94_000, -200 + 86_400);
+}
+
+fn check_followed_final_cutoff(next_start: i64, cutoff: i64) {
+    for league in ["premier-league", "nfl"] {
+        with_store(Hooks::default(), |store| {
+            let team = Team {
+                key: TeamKey(format!("{league}:generated-cedar")),
+                name: "Cedar".into(),
+                initials: "CE".into(),
+                short_name: None,
+            };
+            let row = super::RowKey::Team(team.key.clone());
+            let mut finished = event("generated-final", -3_800, EventStatus::Final);
+            finished.league = LeagueKey(league.into());
+            finished.participants = vec![team.clone()];
+            let mut next = event("generated-next", next_start, EventStatus::Scheduled);
+            next.league = finished.league.clone();
+            next.participants = vec![team.clone()];
+            let mut snapshot = Snapshot {
+                events: vec![finished.clone(), next.clone()],
+                follows: SportsFollows {
+                    teams: [team.key].into(),
+                    ..Default::default()
+                },
+                ..Default::default()
+            };
+            store.close();
+            store.publish(Some(snapshot.clone()));
+            store.show(true);
+            assert_eq!(store.focus().group, GroupKey::Today, "{league}");
+            assert_eq!(store.focus().row.as_ref(), Some(&row), "{league}");
+            assert_eq!(
+                store.focus().event.as_ref(),
+                Some(&finished.key),
+                "{league}"
+            );
+
+            let tomorrow = interval(7_200, 7_200 + 86_400);
+            let window = interval(7_200, 7_200 + 2 * 86_400);
+            store.set_time(NOW + cutoff - 1, tomorrow, window);
+            snapshot.events.remove(0);
+            store.publish(Some(snapshot));
+            assert_eq!(
+                store.focus().event.as_ref(),
+                Some(&finished.key),
+                "{league}"
+            );
+            let events = store.group_events(&GroupKey::Today);
+            assert!(
+                store.rows(&events, &[]).iter().any(|entry| {
+                    entry.key == row && entry.events.iter().any(|event| event.key == finished.key)
+                }),
+                "{league}, one second before expiry"
+            );
+
+            store.close();
+            store.show(true);
+            assert_eq!(
+                store.focus().event.as_ref(),
+                Some(&finished.key),
+                "{league}"
+            );
+
+            store.set_time(NOW + cutoff, tomorrow, window);
+            assert_eq!(store.focus().event.as_ref(), Some(&next.key), "{league}");
+            assert!(
+                !store
+                    .group_events(&GroupKey::Today)
+                    .iter()
+                    .any(|event| event.key == finished.key),
+                "{league}, at expiry"
+            );
+
+            store.close();
+            store.show(true);
+            assert_eq!(store.focus().event.as_ref(), Some(&next.key), "{league}");
+        });
+    }
+}
+
+#[test]
+fn hub_focuses_the_saved_club_while_its_schedule_is_loading() {
+    with_store(Hooks::default(), |store| {
+        let league = LeagueKey("premier-league".into());
+        let club = matchday_club(&league);
+        store.configure_fixtures(true, true);
+        store.publish(Some(Snapshot {
+            fixture_leagues: [league.clone()].into(),
+            directory: [(league, vec![club.clone()])].into(),
+            follows: SportsFollows {
+                teams: [club.key.clone()].into(),
+                ..Default::default()
+            },
+            ..Default::default()
+        }));
+        store.querying(
+            super::FixtureRequests {
+                pending: [LeagueKey("premier-league".into())].into(),
+                ..Default::default()
+            },
+            true,
+        );
+        assert_eq!(store.focus().row, Some(super::RowKey::Team(club.key)));
+    });
+}
+
+#[test]
+fn hub_keeps_the_saved_club_row_when_fixture_evidence_is_replaced() {
+    with_store(Hooks::default(), |store| {
+        let league = LeagueKey("premier-league".into());
+        let club = matchday_club(&league);
+        let followed = club.key.clone();
+        let row = super::RowKey::Team(followed.clone());
+        let mut live = event("generated-club-live", -300, EventStatus::Live);
+        live.league = league.clone();
+        live.participants[0] = club;
+        let mut snapshot = Snapshot {
+            events: vec![live.clone()],
+            fixture_leagues: [league.clone()].into(),
+            directory: [(league, live.participants.clone())].into(),
+            follows: SportsFollows {
+                teams: [followed].into(),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        store.configure_fixtures(true, true);
+        store.publish(Some(snapshot.clone()));
+        assert_eq!(store.focus().row.as_ref(), Some(&row));
+
+        snapshot.events.clear();
+        store.querying(
+            super::FixtureRequests {
+                pending: [LeagueKey("premier-league".into())].into(),
+                ..Default::default()
+            },
+            true,
+        );
+        store.publish(Some(snapshot.clone()));
+        assert_eq!(store.focus().row.as_ref(), Some(&row));
+
+        live.key = EventKey("replacement-club-live".into());
+        snapshot.events.push(live.clone());
+        store.publish(Some(snapshot.clone()));
+        assert_eq!(store.focus().row.as_ref(), Some(&row));
+        assert_eq!(store.focus().event.as_ref(), Some(&live.key));
+
+        live.status = EventStatus::Scheduled;
+        live.interval = Some(interval(8_000, 11_600));
+        snapshot.events = vec![live.clone()];
+        store.publish(Some(snapshot));
+        store.querying(super::FixtureRequests::default(), false);
+        assert_eq!(store.focus().group, GroupKey::Following);
+        assert_eq!(store.focus().row.as_ref(), Some(&row));
+        assert_eq!(store.focus().event, Some(live.key));
+    });
+}
+
+#[test]
+fn a_finished_game_without_archive_has_no_guide_route() {
+    use iptv_presentation::menu::SportsItem;
+
+    let guide = Rc::new(Cell::new(false));
+    let opened = Rc::clone(&guide);
+    with_store(
+        Hooks {
+            open_guide: Rc::new(move |_| opened.set(true)),
+            ..Hooks::default()
+        },
+        |store| {
+            let mut done = event("generated-finished", -600, EventStatus::Final);
+            done.interval = Some(interval(-600, -1));
+            let mut overlong = choice(&done, "Generated postgame feed");
+            overlong.option.airing = interval(-600, 600);
+            overlong.listing = Some("Final: Juniper 24-17".to_owned());
+            store.publish(Some(Snapshot {
+                events: vec![done.clone()],
+                options: vec![overlong],
+                ..Snapshot::default()
+            }));
+            let panel = game(&done);
+            let lines = panel_lines(store, &panel);
+            assert!(
+                lines.iter().any(|(_, title)| title == "No replay kept"),
+                "{lines:?}"
+            );
+            assert!(
+                !lines
+                    .iter()
+                    .any(|(item, _)| *item == Some(SportsItem::Guide))
+            );
+            assert_eq!(
+                store.panel_choose(&panel, SportsItem::Guide),
+                PanelOutcome::Stay
+            );
+            assert!(!guide.get());
+        },
+    );
+}
+
+#[test]
+fn a_cup_listing_keeps_partial_coverage_uncertainty_and_certified_words() {
+    with_store(Hooks::default(), |store| {
+        let league = LeagueKey("premier-league".into());
+        let club = matchday_club(&league);
+        let cup = iptv_runtime::sports::GuideCupAiring {
+            competition: "County Shield",
+            title: "County Shield: Thornwick United v Pennyford Town".into(),
+            channel: Identity {
+                source: 1,
+                incarnation: "generated-lineup".into(),
+                channel: "generated-cup".into(),
+            },
+            channel_name: "Generated Cup".into(),
+            airing: interval(-300, 3_600),
+        };
+        let mut snapshot = Snapshot {
+            fixture_leagues: [league.clone()].into(),
+            fixture_status: FixtureCoverage::Partial,
+            directory: [(league.clone(), vec![club.clone()])].into(),
+            follows: SportsFollows {
+                teams: [club.key.clone()].into(),
+                ..SportsFollows::default()
+            },
+            ..Snapshot::default()
+        };
+        store.configure_fixtures(true, true);
+        let partial = "Fixture coverage is incomplete or out of date";
+        for (certified, listing, words) in [
+            (false, false, partial),
+            (false, true, partial),
+            (true, false, "No match in the next two weeks"),
+            (true, true, "No league match this week"),
+        ] {
+            if certified {
+                snapshot.fixture_status = FixtureCoverage::Complete;
+                snapshot
+                    .complete_fixture_windows
+                    .insert(league.clone(), interval(-600, 15 * 86_400));
+            }
+            snapshot.cup_airings.clear();
+            if listing {
+                snapshot
+                    .cup_airings
+                    .insert(club.key.clone(), vec![cup.clone()]);
+            }
+            store.publish(Some(snapshot.clone()));
+            let absence = store.absences(&GroupKey::Today).remove(0);
+            let row = store.absence_text(&absence);
+            assert_eq!(row.title, words, "certified={certified}, cup={listing}");
+            assert_eq!(row.cup.is_some_and(|(_, playable)| playable), listing);
+            let panel = panel_lines(store, &Panel::Absence(absence));
+            assert!(
+                panel
+                    .iter()
+                    .any(|(item, line)| item.is_none() && line == words)
+            );
+        }
+    });
+}
+
+#[test]
+fn a_cached_cup_listing_is_rechecked_after_its_channel_is_locked() {
+    let locked = Rc::new(Cell::new(false));
+    let allowed = Rc::clone(&locked);
+    let plays = Rc::new(Cell::new(0));
+    let played = Rc::clone(&plays);
+    with_store(
+        Hooks {
+            channel_available: Rc::new(move |channel| {
+                Some(channel.channel != "generated-cup-main" || !allowed.get())
+            }),
+            watch_cup: Rc::new(move |_| played.set(played.get() + 1)),
+            ..Hooks::default()
+        },
+        |store| {
+            let league = LeagueKey("premier-league".into());
+            let club = matchday_club(&league);
+            let cup = |id, name, start| iptv_runtime::sports::GuideCupAiring {
+                competition: "County Shield",
+                title: "County Shield: Thornwick United v Pennyford Town".into(),
+                channel: Identity {
+                    source: 1,
+                    incarnation: "generated-lineup".into(),
+                    channel: id,
+                },
+                channel_name: name,
+                airing: interval(start, 3_600),
+            };
+            store.configure_fixtures(true, true);
+            store.publish(Some(Snapshot {
+                directory: [(league, vec![club.clone()])].into(),
+                cup_airings: [(
+                    club.key.clone(),
+                    vec![
+                        cup("generated-cup-main".into(), "Generated Cup 1".into(), -400),
+                        cup("generated-cup-alt".into(), "Generated Cup 2".into(), 400),
+                    ],
+                )]
+                .into(),
+                follows: SportsFollows {
+                    teams: [club.key].into(),
+                    ..SportsFollows::default()
+                },
+                ..Snapshot::default()
+            }));
+            let absence = store.absences(&GroupKey::Today).remove(0);
+            assert!(
+                store
+                    .absence_text(&absence)
+                    .cup
+                    .unwrap()
+                    .0
+                    .contains("Generated Cup 1")
+            );
+            store.close();
+            locked.set(true);
+            store.show(true);
+            let (text, playable) = store.absence_text(&absence).cup.unwrap();
+            assert!(text.contains("Generated Cup 2"), "{text}");
+            assert!(!playable);
+            store.play_cup(&absence);
+            assert_eq!(plays.get(), 0);
+        },
+    );
+}
+
+#[test]
+fn a_viewer_confirmed_live_only_feed_does_not_hide_an_archive() {
+    use iptv_presentation::menu::SportsItem;
+
+    with_store(
+        Hooks {
+            confirmed: Rc::new(|option| option.name == "Generated live only"),
+            ..Hooks::default()
+        },
+        |store| {
+            let mut done = event("generated-finished", -4_000, EventStatus::Final);
+            done.league = LeagueKey("premier-league".into());
+            let mut live = choice(&done, "Generated live only");
+            live.option.status = WatchStatus::Possible;
+            let mut archive = choice(&done, "Generated archive");
+            archive.option.status = WatchStatus::Possible;
+            archive.start_over = true;
+            store.publish(Some(Snapshot {
+                events: vec![done.clone()],
+                options: vec![live, archive],
+                ..Snapshot::default()
+            }));
+            let panel = game(&done);
+            let rows = store.panel_rows(&panel).unwrap();
+            assert!(
+                matches!(rows.initial, Some(SportsItem::FromKickoff(_))),
+                "{rows:?}"
+            );
+            assert!(format!("{rows:?}").contains("Generated archive"));
+        },
+    );
+}
+
+#[test]
+fn a_failed_saved_club_stays_focused_with_retry_in_mixed_today() {
+    with_store(Hooks::default(), |store| {
+        let league = LeagueKey("premier-league".into());
+        let club = matchday_club(&league);
+        let mut live = event("generated-nfl-live", -300, EventStatus::Live);
+        live.league = LeagueKey("nfl".into());
+        store.configure_fixtures(true, true);
+        store.querying(
+            super::FixtureRequests {
+                pending: [league.clone()].into(),
+                ..Default::default()
+            },
+            true,
+        );
+        store.publish(Some(Snapshot {
+            events: vec![live.clone()],
+            fixture_leagues: [league.clone()].into(),
+            directory: [(league.clone(), vec![club.clone()])].into(),
+            follows: SportsFollows {
+                teams: [club.key.clone()].into(),
+                ..SportsFollows::default()
+            },
+            ..Snapshot::default()
+        }));
+        let row = RowKey::Team(club.key);
+        assert_eq!(store.focus().row.as_ref(), Some(&row));
+        store.querying(
+            super::FixtureRequests {
+                failed: [league].into(),
+                ..Default::default()
+            },
+            false,
+        );
+        assert!(store.group_events(&GroupKey::Today).contains(&live));
+        assert_eq!(store.focus().row.as_ref(), Some(&row));
+        let header = store.hub_header();
+        assert!(header.load.fixtures_failed);
+        assert_eq!(
+            header.absence_line.as_deref(),
+            Some("Matches couldn't be loaded. Your channels still work.")
+        );
+        assert!(store.controls().contains(&SportsControl::Refresh));
+        let before = store.refresh_id();
+        store.key(Action::Select);
+        assert_ne!(store.refresh_id(), before);
+    });
+}
+
+#[test]
+fn hub_ok_keeps_snapshot_order_for_live_only_feeds_in_every_league() {
+    let played = Rc::new(RefCell::new(Vec::new()));
+    let log = Rc::clone(&played);
+    for league in ["nfl", "nba", "ncaaf", "ncaab", "premier-league"] {
+        let log = Rc::clone(&log);
+        with_store(
+            Hooks {
+                favorite_channel: Rc::new(|option| option.name == "Generated Beta"),
+                play: Rc::new(move |option, intent, fullscreen| {
+                    log.borrow_mut().push((option.name, intent, fullscreen));
+                }),
+                ..Hooks::default()
+            },
+            |store| {
+                let mut game = event("generated-live", -1_800, EventStatus::Live);
+                game.league = LeagueKey(league.into());
+                store.publish(Some(Snapshot {
+                    events: vec![game.clone()],
+                    options: vec![
+                        choice(&game, "Generated Alpha"),
+                        choice(&game, "Generated Beta"),
+                    ],
+                    ..Snapshot::default()
+                }));
+                assert!(store.focus_event(None, &game.key));
+                store.activate_focused();
+                assert_eq!(
+                    played.borrow_mut().pop(),
+                    Some(("Generated Alpha".into(), PlaybackIntent::Live, false)),
+                    "{league}"
+                );
+            },
+        );
+    }
+}
+
+#[test]
+fn playable_candidates_precede_the_guide_and_get_initial_focus_in_every_league() {
+    use iptv_presentation::menu::SportsItem;
+
+    for league in ["nfl", "nba", "ncaaf", "ncaab", "premier-league"] {
+        with_store(Hooks::default(), |store| {
+            let mut live = event("generated-live", -900, EventStatus::Live);
+            live.league = LeagueKey(league.into());
+            let mut first = choice(&live, "Generated candidate Alpha");
+            first.option.status = WatchStatus::Possible;
+            let mut second = choice(&live, "Generated candidate Beta");
+            second.option.status = WatchStatus::Possible;
+            second.number = Some(8);
+            let mut third = choice(&live, "Generated candidate Gamma");
+            third.option.status = WatchStatus::Possible;
+            third.number = Some(9);
+            let mut fourth = choice(&live, "Generated candidate Delta");
+            fourth.option.status = WatchStatus::Possible;
+            fourth.number = Some(10);
+            let mut earlier = choice(&live, "Generated ended listing");
+            earlier.option.status = WatchStatus::Possible;
+            earlier.option.airing = interval(-900, -60);
+            earlier.number = Some(1);
+            let mut snapshot = Snapshot {
+                events: vec![live.clone()],
+                options: vec![earlier, second, first, third, fourth],
+                ..Snapshot::default()
+            };
+            store.publish(Some(snapshot.clone()));
+            let panel = game(&live);
+            let rows = store.panel_rows(&panel).unwrap();
+            let expected = panel_lines(store, &panel)
+                .into_iter()
+                .filter_map(|(item, title)| item.map(|item| (item, title)))
+                .collect::<Vec<_>>();
+            assert!(
+                matches!(expected.as_slice(), [(SportsItem::Watch(_), first), (SportsItem::Watch(_), second), ..]
+                    if first == "Generated candidate Alpha" && second == "Generated candidate Beta"),
+                "{league}: {expected:?}"
+            );
+            assert_eq!(rows.initial, Some(expected[0].0), "{league}");
+            assert!(
+                expected
+                    .iter()
+                    .position(|(item, _)| *item == SportsItem::Guide)
+                    .is_some_and(|position| position >= 2),
+                "{league}: {expected:?}"
+            );
+            let PanelOutcome::ChangeChannelPage(next, focus) =
+                store.panel_choose(&panel, SportsItem::ShowMoreChannels)
+            else {
+                panic!("{league}: expected a second candidate page");
+            };
+            let second_page = panel_lines(store, &next);
+            assert!(
+                matches!(second_page.iter().find_map(|(item, title)| item.map(|item| (item, title))),
+                    Some((item @ SportsItem::Watch(_), title))
+                        if Some(item) == focus && title == "Generated candidate Delta"),
+                "{league}: {second_page:?}, focus {focus:?}"
+            );
+            snapshot.options.clear();
+            store.publish(Some(snapshot));
+            let rows = store.panel_rows(&panel).unwrap();
+            assert_eq!(rows.initial, Some(SportsItem::Guide), "{league}");
+            assert_eq!(
+                panel_lines(store, &panel)
+                    .iter()
+                    .find_map(|(item, _)| *item),
+                Some(SportsItem::Guide),
+                "{league}"
+            );
+        });
+    }
 }

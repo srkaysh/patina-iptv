@@ -26,6 +26,7 @@ pub(crate) type FavoritesReader = Rc<dyn Fn(&mut dyn FnMut(&BTreeSet<usize>))>;
 pub(crate) struct FavoritesEditorHooks {
     pub(crate) current_guide_list: Rc<dyn Fn() -> Rc<ChannelList>>,
     pub(crate) with_favorites: FavoritesReader,
+    pub(crate) history_scores_hidden: Rc<dyn Fn() -> bool>,
 }
 
 /// Snapshot of the favorites editor header title inputs.
@@ -124,15 +125,20 @@ impl FavoritesEditorStore {
     pub(crate) fn row(&self, index: usize) -> Option<FavoritesRow> {
         let port = self.port();
         let hooks = self.hooks();
-        let channel = self
-            .editor
-            .with(|e| e.as_ref().and_then(|e| e.channel(index)))?;
+        let (channel, group) = self.editor.with(|e| {
+            let editor = e.as_ref()?;
+            Some((editor.channel(index)?, editor.group))
+        })?;
         let mut starred = false;
         (hooks.with_favorites)(&mut |f| starred = f.contains(&channel));
-        Some(FavoritesRow {
-            name: port.channel_name(channel),
-            starred,
-        })
+        let mut name = port.channel_name(channel);
+        if group == iptv_presentation::lists::RECENT
+            && (hooks.history_scores_hidden)()
+            && let Some(label) = crate::kit::sports_words::history_channel_label(&name, || None)
+        {
+            name = label;
+        }
+        Some(FavoritesRow { name, starred })
     }
 
     /// Opens the editor on the list that owns the action, at its selected channel.
@@ -303,6 +309,7 @@ mod tests {
         let hooks = FavoritesEditorHooks {
             current_guide_list: Rc::new(move || Rc::clone(&guide_list)),
             with_favorites: Rc::new(move |f| f(&fav_read.borrow())),
+            history_scores_hidden: Rc::new(|| false),
         };
         (FavoritesEditorStore::new(port, hooks), favorites)
     }

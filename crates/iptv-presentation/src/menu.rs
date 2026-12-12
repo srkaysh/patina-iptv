@@ -91,6 +91,8 @@ pub enum SportsItem {
     /// Sets a reminder for the game's kickoff.
     Remind,
     CancelReminder,
+    /// Focusable status of an existing club reminder.
+    KeepReminder,
     /// Requests or restores permission to deliver a saved reminder.
     EnableReminderNotifications,
     /// Watches one channel full screen.
@@ -111,6 +113,7 @@ pub enum SportsItem {
     /// Shows or hides this game's score only.
     Score,
     Guide,
+    LiveGames,
     AddPlaylist,
     /// Answers the question before removing a favorite.
     KeepFavorite,

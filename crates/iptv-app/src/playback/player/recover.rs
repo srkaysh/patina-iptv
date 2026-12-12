@@ -258,6 +258,21 @@ pub fn surface_failed(owner: Owner, surface: usize) -> bool {
         .with_untracked(|h| h.failure().is_some())
 }
 
+pub(crate) fn sports_retry_channel(ui: Owner) -> Option<String> {
+    let stream = crate::root::player::try_player(ui)?.main();
+    let session = stream.health.with(|health| {
+        let failure = health.failure()?;
+        (failure.kind != ErrorKind::HttpsDowngrade && !failure.retrying).then(|| health.session())
+    })?;
+    let attempt = super::airing::attempt(ui, stream, session)?;
+    let alternative = (attempt.playback == Playback::Live)
+        .then(|| crate::root::sports_watch::verified_alternative(ui, &attempt.choice.option))??;
+    Some(crate::root::sports_watch::channel_name(
+        ui,
+        &alternative.option,
+    ))
+}
+
 /// The viewer's "Try again": at once, with the backoff reset.
 pub fn retry(ui: nsh_core::prelude::Owner) {
     if let Some(surface) = crate::root::player::surface(ui) {
@@ -282,6 +297,30 @@ pub fn retry_surface(
     let stream = player.stream(surface);
     let previous = stream.health.with_untracked(|health| health.session());
     if let Some(attempt) = super::airing::attempt(ui, stream, previous) {
+        if surface == 0
+            && attempt.playback == Playback::Live
+            && stream.health.with_untracked(|health| {
+                health.failure().is_some_and(|failure| {
+                    failure.kind != ErrorKind::HttpsDowngrade && !failure.retrying
+                })
+            })
+            && let Some(other) =
+                crate::root::sports_watch::verified_alternative(ui, &attempt.choice.option)
+        {
+            let fullscreen = crate::root::chrome::mode(ui) == crate::ViewMode::Fullscreen;
+            crate::root::sports_watch::watch(
+                ui,
+                other,
+                crate::root::sports_tune::SportsPlaybackAction::WatchLive,
+                if fullscreen {
+                    crate::root::sports_watch::From::Player
+                } else {
+                    crate::root::sports_watch::From::Hub { fullscreen: false }
+                },
+                || {},
+            );
+            return;
+        }
         crate::root::sports_tune::retry(
             ui,
             surface,

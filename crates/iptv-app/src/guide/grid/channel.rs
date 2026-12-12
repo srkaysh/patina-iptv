@@ -117,6 +117,10 @@ pub(super) fn cell(
             (store.hooks().open_menu_at)(ch);
         }
     };
+    let channel_label = move |ch| {
+        let hooks = store.hooks();
+        (hooks.channel_label)((hooks.catalog)().channel_name(ch))
+    };
     let body = view()
         .test_id("guide-channel")
         .accessible(true)
@@ -125,7 +129,7 @@ pub(super) fn cell(
             let Some(ch) = channel.get() else {
                 return String::new();
             };
-            let name = (store.hooks().catalog)().channel_name(ch);
+            let name = channel_label(ch);
             match (store.hooks().draft_playlist)(ch) {
                 Some(playlist) => format!("{name}, {playlist}"),
                 None => name,
@@ -212,11 +216,7 @@ pub(super) fn cell(
                     return String::new();
                 };
                 let star = is_favorite.get() && !star_button.get();
-                let mut name = format!(
-                    "{}{}",
-                    if star { "★ " } else { "" },
-                    (store.hooks().catalog)().channel_name(ch)
-                );
+                let mut name = format!("{}{}", if star { "★ " } else { "" }, channel_label(ch));
                 if let Some(playlist) = (store.hooks().draft_playlist)(ch) {
                     name = format!("{name} · {playlist}");
                 }
@@ -285,9 +285,7 @@ pub(super) fn cell(
                     .role(AccessibilityRole::Button)
                     .focusable(false)
                     .label(move || {
-                        let name = channel.get().map_or_else(String::new, |ch| {
-                            (store.hooks().catalog)().channel_name(ch)
-                        });
+                        let name = channel.get().map_or_else(String::new, channel_label);
                         trf(
                             "Remove {channel} from favorites",
                             &[("channel", name.as_str().into())],

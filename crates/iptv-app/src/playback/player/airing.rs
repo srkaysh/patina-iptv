@@ -71,6 +71,17 @@ impl AiringPlayback {
     }
 }
 
+/// Whether this surface's current publication came from a Sports selection.
+pub(crate) fn has_sports_publication(ui: Owner, surface: usize) -> bool {
+    crate::root::player::try_player(ui).is_some_and(|player| {
+        let stream = player.stream(surface);
+        let session = stream.health.with(|health| health.session());
+        stream
+            .airing
+            .with(|state| state.session == session && state.event.is_some())
+    })
+}
+
 pub(super) fn attempt(ui: Owner, stream: Stream, session: u64) -> Option<SportsAttempt> {
     stream.airing.with(|state| {
         let event = state.event.as_ref().filter(|_| state.session == session)?;

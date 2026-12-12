@@ -160,6 +160,9 @@ pub(crate) fn apply(ui: nsh_core::prelude::Owner, event: RuntimeEvent) -> bool {
         }
         RuntimeEvent::SyncUpdated(_) => {}
         RuntimeEvent::SportsReminderDue(alarm) => sports_reminders::due(ui, alarm),
+        RuntimeEvent::SportsRemindersUnscheduled(reminders) => {
+            sports_reminders::unscheduled(ui, reminders)
+        }
         RuntimeEvent::SportsReminderKickoff(kickoff) => sports_reminders::kickoff(ui, *kickoff),
     }
     presents_screen

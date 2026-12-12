@@ -1339,6 +1339,7 @@ impl MenuStore {
         let MenuItem::Sports(
             SportsItem::Watch(channel)
             | SportsItem::Switch(channel)
+            | SportsItem::FromKickoff(channel)
             | SportsItem::ChannelInfo(channel),
         ) = item
         else {

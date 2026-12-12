@@ -1,9 +1,9 @@
 //! A single scrollable schedule for narrow windows and handheld devices.
 
-use iptv_core::sports::Event;
+use iptv_core::sports::{Event, EventStatus, leagues::Schedule};
 use iptv_presentation::{
     browse::RailItem,
-    sports::{Absence, fit_matchup},
+    sports::{Absence, GroupKey, fit_matchup},
 };
 use nsh_core::prelude::*;
 
@@ -18,7 +18,7 @@ use crate::kit::i18n::{tr, trf};
 use crate::kit::layout::{GuideHeader, PREVIEW_MARGIN};
 use crate::kit::scale::Scale;
 use crate::kit::ui_kit;
-use crate::stores::sports::{AgendaAction, OpenEventFrom, Pane, SportsStore};
+use crate::stores::sports::{AgendaAction, ChoiceOrder, OpenEventFrom, Pane, SportsStore};
 use crate::theme::{BRIGHT_TEXT, RADIUS};
 
 #[derive(Clone, PartialEq, Eq)]
@@ -31,19 +31,35 @@ fn agenda_entries(store: SportsStore) -> Vec<Entry> {
     let group = store.focus().group;
     let events = store.group_events(&group);
     let absences = store.absences(&group);
-    if absences.is_empty() {
-        return events.into_iter().map(Entry::Game).collect();
-    }
     let followed = &store.snapshot().follows.teams;
     let (first_absences, remaining_absences): (Vec<_>, Vec<_>) = store
         .rows(&events, &absences)
         .into_iter()
         .filter_map(|row| row.absence.cloned())
         .partition(|absence| followed.contains(&absence.team.key));
-    let mut entries: Vec<_> = first_absences.into_iter().map(Entry::Absence).collect();
-    entries.extend(events.into_iter().map(Entry::Game));
-    entries.extend(remaining_absences.into_iter().map(Entry::Absence));
-    entries
+    let (saved_live, slate): (Vec<_>, Vec<_>) = events.into_iter().partition(|event| {
+        group == GroupKey::Today
+            && event.status == EventStatus::Live
+            && Schedule::for_league(&event.league.0).followed_matchday
+            && event
+                .participants
+                .iter()
+                .any(|team| followed.contains(&team.key))
+    });
+    let (kept, slate): (Vec<_>, Vec<_>) = slate.into_iter().partition(|event| {
+        event.status == EventStatus::Final
+            && store
+                .channel_facts(&event.key, ChoiceOrder::SNAPSHOT)
+                .finished
+                .is_some()
+    });
+    saved_live
+        .into_iter()
+        .map(Entry::Game)
+        .chain(first_absences.into_iter().map(Entry::Absence))
+        .chain(kept.into_iter().chain(slate).map(Entry::Game))
+        .chain(remaining_absences.into_iter().map(Entry::Absence))
+        .collect()
 }
 
 pub(super) fn content(
@@ -56,15 +72,20 @@ pub(super) fn content(
         impl Fn() -> bool + Copy + 'static,
         impl Fn() -> String + Copy + 'static,
     >,
+    covered: impl Fn() -> bool + Copy + 'static,
 ) -> View {
     let layout = preview.layout;
     let entries = computed(move || agenda_entries(store));
     let list_ref = element_ref();
-    let last_pan = stored(store.pan_reset().0);
+    let pan_generation = computed(move || store.timeline_facts().pan_generation);
+    let last_pan = stored(pan_generation.get());
     let last_empty_row = stored(None);
     let last_group = stored(None);
+    let last_covered = stored(covered());
     effect(move || {
-        let (generation, _) = store.pan_reset();
+        let covered = covered();
+        let uncovered = last_covered.with(|last| std::mem::replace(last, covered)) && !covered;
+        let generation = pan_generation.get();
         let focus = store.focus();
         let empty_row = focus
             .row
@@ -83,10 +104,17 @@ pub(super) fn content(
             list_ref.scroll_to_index(0, percentage(0.0), px(0.0), false);
             return;
         }
-        if !panned && !changed_row {
-            return;
-        }
         untracked(|| {
+            let restore = uncovered
+                && focus.group == GroupKey::Today
+                && focus
+                    .event
+                    .as_ref()
+                    .and_then(|key| store.event(key))
+                    .is_some_and(|event| Schedule::for_league(&event.league.0).followed_matchday);
+            if !panned && !changed_row && !restore {
+                return;
+            }
             if let Some(index) = entries.with(|entries| {
                 entries.iter().position(|entry| match entry {
                     Entry::Game(event) => focus.event.as_ref() == Some(&event.key),
@@ -133,10 +161,16 @@ pub(super) fn content(
                         .px(px(PREVIEW_MARGIN))
                         .child(super::actions(store, touch, size)),
                 )
+                .child(super::timeline::next_schedule_line(store, touch, size))
                 .child(
                     when(
                         move || entries.with(Vec::is_empty),
-                        move || empty(store, size),
+                        move || {
+                            when(
+                                move || store.hub_header().next_schedule.is_none(),
+                                move || empty(store, size),
+                            )
+                        },
                     )
                     .otherwise(move || {
                         list(
@@ -277,61 +311,78 @@ fn absence_card(
     absence: Absence,
 ) -> View {
     let row = absence.row_key();
+    let cup_row = stored(row.clone());
     let selected = computed(move || {
         let focus = store.focus();
         focus.event.is_none() && focus.row.as_ref() == Some(&row)
     });
     let absence = stored(absence);
-    let words = computed(move || absence.with(|absence| store.absence_text(absence)));
+    let content = computed(move || absence.with(|absence| store.absence_text(absence)));
+    let words = move || content.with(|content| content.title.clone());
     let name = move || absence.with(|absence| absence.team.name.clone());
-    view().px(px(PREVIEW_MARGIN)).py(px(3.0)).child(
-        view()
-            .test_id("sports-agenda-absence")
-            .role(AccessibilityRole::Button)
-            .label(name)
-            .hint(move || {
-                words.with(|(status, next)| {
-                    next.as_ref()
-                        .map_or_else(|| (*status).to_owned(), |next| format!("{status} · {next}"))
+    view()
+        .px(px(PREVIEW_MARGIN))
+        .py(px(3.0))
+        .child(
+            view()
+                .test_id("sports-agenda-absence")
+                .role(AccessibilityRole::Button)
+                .label(name)
+                .hint(words)
+                .accessibility_state(move || AccessibilityState {
+                    selected: selected.get(),
+                    ..Default::default()
                 })
-            })
-            .accessibility_state(move || AccessibilityState {
-                selected: selected.get(),
-                ..Default::default()
-            })
-            .focusable(true)
-            .min_h(px(66.0))
-            .p(move || size.px(12.0))
-            .gap(move || size.px(3.0))
-            .rounded(px(RADIUS))
-            .bg(move || rgb(kit.with_theme(|theme| theme.guide().cell)))
-            .on_press(move || {
-                touch.notify();
-                let row = absence.with(|absence| absence.row_key());
-                store.activate_team(&row);
-            })
-            .child(
-                text(name)
-                    .font_family(SANS)
-                    .font_weight(MEDIUM)
-                    .text_size(move || size.text_px(LIST_ITEM))
-                    .text_color(move || {
-                        rgb(if selected.get() {
-                            kit.with_theme(|theme| theme.accent.light)
-                        } else {
-                            BRIGHT_TEXT
-                        })
-                    }),
-            )
-            .child(secondary(size, move || {
-                words.with(|(status, _)| (*status).to_owned())
-            }))
-            .child(dynamic(move || {
-                words
-                    .with(|(_, next)| next.clone())
-                    .map(|next| secondary(size, move || next.clone()))
-            })),
-    )
+                .focusable(true)
+                .min_h(px(66.0))
+                .p(move || size.px(12.0))
+                .gap(move || size.px(3.0))
+                .rounded(px(RADIUS))
+                .bg(move || rgb(kit.with_theme(|theme| theme.guide().cell)))
+                .on_press(move || {
+                    touch.notify();
+                    let row = absence.with(|absence| absence.row_key());
+                    store.activate_team(&row);
+                })
+                .child(
+                    text(name)
+                        .font_family(SANS)
+                        .font_weight(MEDIUM)
+                        .text_size(move || size.text_px(LIST_ITEM))
+                        .text_color(move || {
+                            rgb(if selected.get() {
+                                kit.with_theme(|theme| theme.accent.light)
+                            } else {
+                                BRIGHT_TEXT
+                            })
+                        }),
+                )
+                .child(secondary(size, move || {
+                    content.with(|content| content.status.clone())
+                }))
+                .child(dynamic(move || {
+                    content
+                        .with(|content| content.next.clone())
+                        .map(|next| secondary(size, move || next.clone()))
+                })),
+        )
+        .child(when(
+            move || content.with(|content| content.reminder.is_some()),
+            move || {
+                secondary(size, move || {
+                    content.with(|content| content.reminder.clone().unwrap_or_default())
+                })
+            },
+        ))
+        .child(when(
+            move || content.with(|content| content.cup.is_some()),
+            move || {
+                super::timeline::cup_line(store, touch, size, absence, move || {
+                    matches!(store.pane(), Pane::ClubGuide)
+                        && cup_row.with(|row| store.focus().row.as_ref() == Some(row))
+                })
+            },
+        ))
 }
 
 fn card(store: SportsStore, kit: Kit, touch: TouchHook, size: Scale, event: Event) -> View {
@@ -340,7 +391,23 @@ fn card(store: SportsStore, kit: Kit, touch: TouchHook, size: Scale, event: Even
     let event_key = event.key.clone();
     let availability = computed({
         let event = event.clone();
-        move || store.channel_notice(&event).map(super::channel_notice_text)
+        move || {
+            let facts = store.channel_facts(&event.key, ChoiceOrder::SNAPSHOT);
+            if event.status != EventStatus::Postponed
+                && let Some((_, status)) = facts.first
+            {
+                return Some(status.to_owned());
+            }
+            if facts.candidates > 0
+                && event.status != EventStatus::Postponed
+                && facts.notice != Some(crate::stores::sports::ChannelNotice::ListingEnded)
+            {
+                return Some(crate::kit::sports_words::candidate_status(facts.candidates));
+            }
+            facts
+                .notice
+                .map(|notice| super::channel_notice_text(notice).to_owned())
+        }
     });
     let label = event.clone();
     let context_key = event.key.clone();
@@ -408,9 +475,12 @@ fn card(store: SportsStore, kit: Kit, touch: TouchHook, size: Scale, event: Even
                 .hint({
                     let event = event.clone();
                     move || {
-                        let time = hub_event_time(&event, store.scores());
-                        if let Some(availability) = availability.get() {
-                            format!("{time} · {availability}")
+                        let time = store
+                            .channel_facts(&event.key, ChoiceOrder::SNAPSHOT)
+                            .finished
+                            .unwrap_or_else(|| hub_event_time(&event, store.scores()));
+                        if let Some(label) = availability.get() {
+                            format!("{time} · {label}")
                         } else {
                             time
                         }
@@ -476,7 +546,10 @@ fn card(store: SportsStore, kit: Kit, touch: TouchHook, size: Scale, event: Even
                                 .number_of_lines(2),
                         )
                         .child(secondary(size, move || {
-                            hub_event_time(&event, store.scores())
+                            store
+                                .channel_facts(&event.key, ChoiceOrder::SNAPSHOT)
+                                .finished
+                                .unwrap_or_else(|| hub_event_time(&event, store.scores()))
                         }))
                         .child(when(
                             move || availability.get().is_some(),
@@ -580,7 +653,8 @@ mod tests {
                         panic!("A followed idle team should precede scheduled games");
                     };
                     assert_eq!(absence.team, idle);
-                    let (actual, next) = store.absence_text(absence);
+                    let words = store.absence_text(absence);
+                    let (actual, next) = (words.status, words.next);
                     assert_eq!(actual, status);
                     let next = next.unwrap();
                     assert!(
@@ -660,7 +734,8 @@ mod tests {
             };
             let notice = || {
                 store
-                    .channel_notice(&event)
+                    .channel_facts(&event.key, ChoiceOrder::SNAPSHOT)
+                    .notice
                     .map(super::super::channel_notice_text)
             };
             let mut snapshot = Snapshot {

@@ -2,8 +2,8 @@
 
 use super::TeamKey;
 use super::profile::{
-    COMPATIBILITY_TIMING, GuideLeagueScope, KickoffTiming, MatchupOrder, MatchupProfile,
-    NameDecorations,
+    COMPATIBILITY_GRAMMAR, COMPATIBILITY_TIMING, GuideGrammar, GuideLeagueScope, KickoffTiming,
+    MatchupOrder, MatchupProfile, NameDecorations,
 };
 use crate::message::key;
 use std::num::NonZeroU32;
@@ -238,12 +238,19 @@ pub enum AbsenceReason {
 /// Local-day horizons and empty-row policy for Sports browsing.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Schedule {
-    /// Fixed 24-hour days to display after the end of local today.
+    /// Local calendar days to display after the end of today.
     pub displayed_days_after_today: u16,
     /// The local midnight ending the request, in days from today's start.
     pub look_ahead_days_from_today: u16,
     /// Teams eligible for a certified empty row.
     pub empty_rows: EmptyRows,
+    /// Retain saved club rows while loading and rank the slate by match state.
+    pub followed_matchday: bool,
+    /// Keep idle followed clubs visible without complete coverage and show their fresh
+    /// next fixture in the row and club panel. Absence claims still require coverage.
+    pub next_fixture_for_idle_club: bool,
+    /// Offer a jump to the next known fixture day after a certified empty league week.
+    pub jump_to_next_fixture_day: bool,
     /// Wording and time scope for a covered agenda absence.
     pub absence_reason: AbsenceReason,
 }
@@ -254,6 +261,9 @@ impl Schedule {
         displayed_days_after_today: 6,
         look_ahead_days_from_today: 13,
         empty_rows: EmptyRows::ScheduledTeams,
+        followed_matchday: false,
+        next_fixture_for_idle_club: false,
+        jump_to_next_fixture_day: false,
         absence_reason: AbsenceReason::NoGame,
     };
 
@@ -282,6 +292,63 @@ impl Schedule {
     pub const MAX_QUERY_SECONDS: i64 = 14 * 86_400;
 }
 
+/// Where an archive action starts playback.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ReplayProfile {
+    /// Start an archive at the fixture's start when it is in the programme.
+    pub from_fixture_start: bool,
+}
+
+impl ReplayProfile {
+    const DEFAULT: Self = Self {
+        from_fixture_start: false,
+    };
+
+    /// The league's archive policy, with the shared default for unknown leagues.
+    pub fn for_league(key: &str) -> Self {
+        league(key).map_or(Self::DEFAULT, |entry| entry.replay)
+    }
+}
+
+/// How a game's advance reminder is shown while Patina is open.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ReminderNotice {
+    /// Use the host's notification when available, with an in-app fallback.
+    NativeNotification,
+    /// Show a passive in-app toast.
+    PassiveToast,
+}
+
+/// Fixture authority, editing and delivery for a league's reminders.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ReminderPolicy {
+    /// Accept a fresh timed fixture involving a saved team without certified coverage.
+    pub allow_fresh_fixture: bool,
+    /// Cancel a reminder when a fresh fixture loses its start time or is canceled.
+    pub cancel_when_time_unknown: bool,
+    /// How the advance reminder is delivered.
+    pub advance_notice: ReminderNotice,
+    /// Offer Watch at kickoff when a verified live channel is available.
+    pub offer_watch_at_kickoff: bool,
+    /// Close the idle club's panel when the viewer saves or cancels a reminder.
+    pub close_club_panel_on_edit: bool,
+}
+
+impl ReminderPolicy {
+    const DEFAULT: Self = Self {
+        allow_fresh_fixture: false,
+        cancel_when_time_unknown: false,
+        advance_notice: ReminderNotice::NativeNotification,
+        offer_watch_at_kickoff: true,
+        close_club_panel_on_edit: false,
+    };
+
+    /// The league's reminder policy, including the compatibility policy for unknown leagues.
+    pub fn for_league(key: &str) -> Self {
+        league(key).map_or(Self::DEFAULT, |entry| entry.reminders)
+    }
+}
+
 /// The league-specific term for a game's official start.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum GameStart {
@@ -301,6 +368,10 @@ pub struct League {
     pub key: &'static str,
     /// Catalog key for the league display name.
     pub name: &'static str,
+    /// Status wording for a finished fixture.
+    pub finished_label: FinishedLabel,
+    /// Noun used when referring to this league's fixtures.
+    pub game_noun: GameNoun,
     /// Local directory of stable team identities.
     pub roster: Option<TeamRoster>,
     /// ESPN endpoint identity, where the league has one.
@@ -311,6 +382,10 @@ pub struct League {
     pub schedule: Schedule,
     /// Scheduled extent when no more specific extent can be presented.
     pub typical_minutes: i64,
+    /// Archive playback and panel policy.
+    pub replay: ReplayProfile,
+    /// Fixture authority, editing and delivery for reminders.
+    pub reminders: ReminderPolicy,
     /// Expected schedule structure.
     pub shape: EventShape,
     /// Matchup display, grammar and timing policy.
@@ -323,6 +398,40 @@ impl League {
     /// Leagues whose canonical team directories can establish exact game identity.
     pub fn supports_exact_team_identity(&self) -> bool {
         self.roster.is_some()
+    }
+}
+
+/// Wording for a completed fixture's status.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum FinishedLabel {
+    /// The shared status for a completed game.
+    #[default]
+    Final,
+    /// The soccer status for a completed match.
+    FullTime,
+}
+
+impl FinishedLabel {
+    /// The league's finished label, with the shared label for unknown leagues.
+    pub fn for_league(key: &str) -> Self {
+        league(key).map_or(Self::default(), |league| league.finished_label)
+    }
+}
+
+/// Wording for a fixture in a league's labels and counts.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum GameNoun {
+    /// Game or games.
+    #[default]
+    Game,
+    /// Match or matches.
+    Match,
+}
+
+impl GameNoun {
+    /// The league's fixture noun, with the shared noun for unknown leagues.
+    pub fn for_league(key: &str) -> Self {
+        league(key).map_or(Self::default(), |league| league.game_noun)
     }
 }
 
@@ -378,6 +487,8 @@ pub const LEAGUES: &[League] = &[
         key: "nba",
         game_start: GameStart::TipOff,
         name: key("NBA"),
+        finished_label: FinishedLabel::Final,
+        game_noun: GameNoun::Game,
         roster: Some(TeamRoster {
             tsv: include_str!("nba-teams-v1.tsv"),
             namespace: TeamKeyNamespace::LocalSlug,
@@ -397,6 +508,8 @@ pub const LEAGUES: &[League] = &[
             ..Schedule::DEFAULT
         },
         typical_minutes: 135,
+        replay: ReplayProfile::DEFAULT,
+        reminders: ReminderPolicy::DEFAULT,
         shape: EventShape::TeamMatch,
         matchup: MatchupProfile::compatibility(&[
             "nba basketball",
@@ -408,6 +521,8 @@ pub const LEAGUES: &[League] = &[
         key: "nfl",
         game_start: GameStart::Kickoff,
         name: key("NFL"),
+        finished_label: FinishedLabel::Final,
+        game_noun: GameNoun::Game,
         roster: Some(TeamRoster {
             tsv: include_str!("nfl-teams-v1.tsv"),
             namespace: TeamKeyNamespace::LocalSlug,
@@ -427,6 +542,8 @@ pub const LEAGUES: &[League] = &[
             ..Schedule::DEFAULT
         },
         typical_minutes: 180,
+        replay: ReplayProfile::DEFAULT,
+        reminders: ReminderPolicy::DEFAULT,
         shape: EventShape::TeamMatch,
         matchup: MatchupProfile::compatibility(&[
             "nfl football",
@@ -438,6 +555,8 @@ pub const LEAGUES: &[League] = &[
         key: "mlb",
         game_start: GameStart::Generic,
         name: key("MLB"),
+        finished_label: FinishedLabel::Final,
+        game_noun: GameNoun::Game,
         roster: Some(TeamRoster {
             tsv: include_str!("mlb-teams-v1.tsv"),
             namespace: TeamKeyNamespace::ProviderId {
@@ -453,6 +572,8 @@ pub const LEAGUES: &[League] = &[
         hub: HubScope::Disabled,
         schedule: Schedule::DEFAULT,
         typical_minutes: 180,
+        replay: ReplayProfile::DEFAULT,
+        reminders: ReminderPolicy::DEFAULT,
         shape: EventShape::TeamMatch,
         matchup: MatchupProfile::compatibility(&["mlb", "major league baseball"]),
     },
@@ -460,6 +581,8 @@ pub const LEAGUES: &[League] = &[
         key: "ncaaf",
         game_start: GameStart::Generic,
         name: key("College football"),
+        finished_label: FinishedLabel::Final,
+        game_noun: GameNoun::Game,
         roster: Some(TeamRoster {
             tsv: include_str!("ncaaf-teams-v1.tsv"),
             namespace: TeamKeyNamespace::ProviderId {
@@ -482,6 +605,8 @@ pub const LEAGUES: &[League] = &[
         hub: HubScope::OnDemand,
         schedule: Schedule::DEFAULT,
         typical_minutes: 180,
+        replay: ReplayProfile::DEFAULT,
+        reminders: ReminderPolicy::DEFAULT,
         shape: EventShape::TeamMatch,
         matchup: MatchupProfile {
             names: NameDecorations::COLLEGE,
@@ -499,6 +624,8 @@ pub const LEAGUES: &[League] = &[
         key: "nhl",
         game_start: GameStart::Generic,
         name: key("NHL"),
+        finished_label: FinishedLabel::Final,
+        game_noun: GameNoun::Game,
         roster: Some(TeamRoster {
             tsv: include_str!("nhl-teams-v1.tsv"),
             namespace: TeamKeyNamespace::ProviderId {
@@ -514,13 +641,17 @@ pub const LEAGUES: &[League] = &[
         hub: HubScope::Disabled,
         schedule: Schedule::DEFAULT,
         typical_minutes: 150,
+        replay: ReplayProfile::DEFAULT,
+        reminders: ReminderPolicy::DEFAULT,
         shape: EventShape::TeamMatch,
         matchup: MatchupProfile::compatibility(&["nhl", "national hockey league"]),
     },
     League {
         key: "premier-league",
-        game_start: GameStart::Generic,
+        game_start: GameStart::Kickoff,
         name: key("Premier League"),
+        finished_label: FinishedLabel::FullTime,
+        game_noun: GameNoun::Match,
         roster: Some(TeamRoster {
             tsv: include_str!("premier-league-teams-v1.tsv"),
             namespace: TeamKeyNamespace::ProviderId {
@@ -552,10 +683,23 @@ pub const LEAGUES: &[League] = &[
         espn: Some(espn("soccer", "eng.1", true)),
         hub: HubScope::OnDemand,
         schedule: Schedule {
-            empty_rows: EmptyRows::AllTeams,
+            empty_rows: EmptyRows::FollowedTeams,
+            followed_matchday: true,
+            next_fixture_for_idle_club: true,
+            jump_to_next_fixture_day: true,
             ..Schedule::DEFAULT
         },
         typical_minutes: 120,
+        replay: ReplayProfile {
+            from_fixture_start: true,
+        },
+        reminders: ReminderPolicy {
+            allow_fresh_fixture: true,
+            cancel_when_time_unknown: true,
+            advance_notice: ReminderNotice::PassiveToast,
+            offer_watch_at_kickoff: false,
+            close_club_panel_on_edit: true,
+        },
         shape: EventShape::TeamMatch,
         matchup: MatchupProfile {
             display_order: MatchupOrder::HomeFirst,
@@ -565,6 +709,32 @@ pub const LEAGUES: &[League] = &[
                 early_allowance: NonZeroU32::new(60 * 60),
                 ..COMPATIBILITY_TIMING
             },
+            grammar: &GuideGrammar {
+                subtitle_replay_words: COMPATIBILITY_GRAMMAR.replay_words,
+                ..COMPATIBILITY_GRAMMAR
+            },
+            guide_candidate_suffixes: &["", "football", "soccer"],
+            allow_named_guide_candidates: true,
+            verified_failover: true,
+            show_match_guide_context: true,
+            show_guide_candidate_count: true,
+            prefer_guide_for_candidates: true,
+            show_guide_listing_start: true,
+            show_named_final_score: true,
+            guide_cup_competitions: &[
+                "FA Cup",
+                "Football Association Cup",
+                "League Cup",
+                "UEFA Champions League",
+                "Champions League",
+                "UEFA Europa League",
+                "Europa League",
+                "UEFA Europa Conference League",
+                "Europa Conference League",
+                "UEFA Conference League",
+                "Conference League",
+                "European Cup",
+            ],
             competition_exclusions: &[
                 "fa cup",
                 "football association cup",
@@ -592,11 +762,15 @@ pub const LEAGUES: &[League] = &[
         key: "champions-league",
         game_start: GameStart::Generic,
         name: key("UEFA Champions League"),
+        finished_label: FinishedLabel::Final,
+        game_noun: GameNoun::Game,
         roster: None,
         espn: Some(espn("soccer", "uefa.champions", true)),
         hub: HubScope::Disabled,
         schedule: Schedule::DEFAULT,
         typical_minutes: 120,
+        replay: ReplayProfile::DEFAULT,
+        reminders: ReminderPolicy::DEFAULT,
         shape: EventShape::TeamMatch,
         matchup: MatchupProfile {
             names: NameDecorations::SOCCER,
@@ -607,11 +781,15 @@ pub const LEAGUES: &[League] = &[
         key: WORLD_CUP,
         game_start: GameStart::Generic,
         name: key("FIFA World Cup"),
+        finished_label: FinishedLabel::Final,
+        game_noun: GameNoun::Game,
         roster: None,
         espn: Some(espn("soccer", "fifa.world", false)),
         hub: HubScope::Disabled,
         schedule: Schedule::DEFAULT,
         typical_minutes: 120,
+        replay: ReplayProfile::DEFAULT,
+        reminders: ReminderPolicy::DEFAULT,
         shape: EventShape::TeamMatch,
         matchup: MatchupProfile {
             names: NameDecorations::SOCCER,
@@ -622,6 +800,8 @@ pub const LEAGUES: &[League] = &[
         key: "ncaab",
         game_start: GameStart::Generic,
         name: key("Men's college basketball"),
+        finished_label: FinishedLabel::Final,
+        game_noun: GameNoun::Game,
         roster: None,
         espn: Some(EspnLeague {
             scoreboard_group: Some(50),
@@ -632,6 +812,8 @@ pub const LEAGUES: &[League] = &[
         hub: HubScope::Disabled,
         schedule: Schedule::DEFAULT,
         typical_minutes: 120,
+        replay: ReplayProfile::DEFAULT,
+        reminders: ReminderPolicy::DEFAULT,
         shape: EventShape::TeamMatch,
         matchup: MatchupProfile {
             guide_scope: GuideLeagueScope::CollegeBasketball { women: false },
@@ -649,6 +831,8 @@ pub const LEAGUES: &[League] = &[
         key: "ncaawb",
         game_start: GameStart::Generic,
         name: key("Women's college basketball"),
+        finished_label: FinishedLabel::Final,
+        game_noun: GameNoun::Game,
         roster: None,
         espn: Some(EspnLeague {
             scoreboard_group: Some(50),
@@ -659,6 +843,8 @@ pub const LEAGUES: &[League] = &[
         hub: HubScope::Disabled,
         schedule: Schedule::DEFAULT,
         typical_minutes: 120,
+        replay: ReplayProfile::DEFAULT,
+        reminders: ReminderPolicy::DEFAULT,
         shape: EventShape::TeamMatch,
         matchup: MatchupProfile {
             guide_scope: GuideLeagueScope::CollegeBasketball { women: true },
@@ -676,11 +862,15 @@ pub const LEAGUES: &[League] = &[
         key: "europa-league",
         game_start: GameStart::Generic,
         name: key("UEFA Europa League"),
+        finished_label: FinishedLabel::Final,
+        game_noun: GameNoun::Game,
         roster: None,
         espn: Some(espn("soccer", "uefa.europa", true)),
         hub: HubScope::Disabled,
         schedule: Schedule::DEFAULT,
         typical_minutes: 120,
+        replay: ReplayProfile::DEFAULT,
+        reminders: ReminderPolicy::DEFAULT,
         shape: EventShape::TeamMatch,
         matchup: MatchupProfile {
             names: NameDecorations::SOCCER,
@@ -691,11 +881,15 @@ pub const LEAGUES: &[League] = &[
         key: "conference-league",
         game_start: GameStart::Generic,
         name: key("UEFA Conference League"),
+        finished_label: FinishedLabel::Final,
+        game_noun: GameNoun::Game,
         roster: None,
         espn: Some(espn("soccer", "uefa.europa.conf", true)),
         hub: HubScope::Disabled,
         schedule: Schedule::DEFAULT,
         typical_minutes: 120,
+        replay: ReplayProfile::DEFAULT,
+        reminders: ReminderPolicy::DEFAULT,
         shape: EventShape::TeamMatch,
         matchup: MatchupProfile {
             names: NameDecorations::SOCCER,
@@ -710,11 +904,15 @@ pub const LEAGUES: &[League] = &[
         key: "ncaah",
         game_start: GameStart::Generic,
         name: key("Men's college hockey"),
+        finished_label: FinishedLabel::Final,
+        game_noun: GameNoun::Game,
         roster: None,
         espn: Some(espn("hockey", "mens-college-hockey", true)),
         hub: HubScope::Disabled,
         schedule: Schedule::DEFAULT,
         typical_minutes: 150,
+        replay: ReplayProfile::DEFAULT,
+        reminders: ReminderPolicy::DEFAULT,
         shape: EventShape::TeamMatch,
         matchup: MatchupProfile {
             names: NameDecorations::COLLEGE_HOCKEY,
@@ -731,11 +929,15 @@ pub const LEAGUES: &[League] = &[
         key: "championship",
         game_start: GameStart::Generic,
         name: key("EFL Championship"),
+        finished_label: FinishedLabel::Final,
+        game_noun: GameNoun::Game,
         roster: None,
         espn: Some(espn("soccer", "eng.2", true)),
         hub: HubScope::Disabled,
         schedule: Schedule::DEFAULT,
         typical_minutes: 120,
+        replay: ReplayProfile::DEFAULT,
+        reminders: ReminderPolicy::DEFAULT,
         shape: EventShape::TeamMatch,
         matchup: MatchupProfile {
             names: NameDecorations::SOCCER,
@@ -750,11 +952,15 @@ pub const LEAGUES: &[League] = &[
         key: "la-liga",
         game_start: GameStart::Generic,
         name: key("La Liga"),
+        finished_label: FinishedLabel::Final,
+        game_noun: GameNoun::Game,
         roster: None,
         espn: Some(espn("soccer", "esp.1", true)),
         hub: HubScope::Disabled,
         schedule: Schedule::DEFAULT,
         typical_minutes: 120,
+        replay: ReplayProfile::DEFAULT,
+        reminders: ReminderPolicy::DEFAULT,
         shape: EventShape::TeamMatch,
         matchup: MatchupProfile {
             names: NameDecorations::SOCCER,
@@ -765,11 +971,15 @@ pub const LEAGUES: &[League] = &[
         key: "ligue-1",
         game_start: GameStart::Generic,
         name: key("Ligue 1"),
+        finished_label: FinishedLabel::Final,
+        game_noun: GameNoun::Game,
         roster: None,
         espn: Some(espn("soccer", "fra.1", true)),
         hub: HubScope::Disabled,
         schedule: Schedule::DEFAULT,
         typical_minutes: 120,
+        replay: ReplayProfile::DEFAULT,
+        reminders: ReminderPolicy::DEFAULT,
         shape: EventShape::TeamMatch,
         matchup: MatchupProfile {
             names: NameDecorations::SOCCER,
@@ -780,11 +990,15 @@ pub const LEAGUES: &[League] = &[
         key: "bundesliga",
         game_start: GameStart::Generic,
         name: key("Bundesliga"),
+        finished_label: FinishedLabel::Final,
+        game_noun: GameNoun::Game,
         roster: None,
         espn: Some(espn("soccer", "ger.1", true)),
         hub: HubScope::Disabled,
         schedule: Schedule::DEFAULT,
         typical_minutes: 120,
+        replay: ReplayProfile::DEFAULT,
+        reminders: ReminderPolicy::DEFAULT,
         shape: EventShape::TeamMatch,
         matchup: MatchupProfile {
             names: NameDecorations::SOCCER,
@@ -795,11 +1009,15 @@ pub const LEAGUES: &[League] = &[
         key: "serie-a",
         game_start: GameStart::Generic,
         name: key("Serie A"),
+        finished_label: FinishedLabel::Final,
+        game_noun: GameNoun::Game,
         roster: None,
         espn: Some(espn("soccer", "ita.1", true)),
         hub: HubScope::Disabled,
         schedule: Schedule::DEFAULT,
         typical_minutes: 120,
+        replay: ReplayProfile::DEFAULT,
+        reminders: ReminderPolicy::DEFAULT,
         shape: EventShape::TeamMatch,
         matchup: MatchupProfile {
             names: NameDecorations::SOCCER,
@@ -810,11 +1028,15 @@ pub const LEAGUES: &[League] = &[
         key: "soccer",
         game_start: GameStart::Generic,
         name: key("Soccer"),
+        finished_label: FinishedLabel::Final,
+        game_noun: GameNoun::Game,
         roster: None,
         espn: None,
         hub: HubScope::Disabled,
         schedule: Schedule::DEFAULT,
         typical_minutes: 120,
+        replay: ReplayProfile::DEFAULT,
+        reminders: ReminderPolicy::DEFAULT,
         shape: EventShape::TeamMatch,
         matchup: MatchupProfile {
             guide_scope: GuideLeagueScope::Sport("soccer"),
@@ -825,11 +1047,15 @@ pub const LEAGUES: &[League] = &[
         key: "pga",
         game_start: GameStart::Generic,
         name: key("PGA Tour"),
+        finished_label: FinishedLabel::Final,
+        game_noun: GameNoun::Game,
         roster: None,
         espn: Some(espn("golf", "pga", false)),
         hub: HubScope::Disabled,
         schedule: Schedule::DEFAULT,
         typical_minutes: 240,
+        replay: ReplayProfile::DEFAULT,
+        reminders: ReminderPolicy::DEFAULT,
         shape: EventShape::Tournament,
         matchup: MatchupProfile::compatibility(&["pga tour", "pga golf", "pga"]),
     },
@@ -837,11 +1063,15 @@ pub const LEAGUES: &[League] = &[
         key: "f1",
         game_start: GameStart::Generic,
         name: key("Formula 1"),
+        finished_label: FinishedLabel::Final,
+        game_noun: GameNoun::Game,
         roster: None,
         espn: Some(espn("racing", "f1", false)),
         hub: HubScope::Disabled,
         schedule: Schedule::DEFAULT,
         typical_minutes: 120,
+        replay: ReplayProfile::DEFAULT,
+        reminders: ReminderPolicy::DEFAULT,
         shape: EventShape::Race,
         matchup: MatchupProfile::compatibility(&["formula 1", "formula one", "f1"]),
     },
@@ -849,11 +1079,15 @@ pub const LEAGUES: &[League] = &[
         key: "atp",
         game_start: GameStart::Generic,
         name: key("ATP Tour"),
+        finished_label: FinishedLabel::Final,
+        game_noun: GameNoun::Game,
         roster: None,
         espn: Some(espn("tennis", "atp", false)),
         hub: HubScope::Disabled,
         schedule: Schedule::DEFAULT,
         typical_minutes: 120,
+        replay: ReplayProfile::DEFAULT,
+        reminders: ReminderPolicy::DEFAULT,
         shape: EventShape::Draw,
         matchup: MatchupProfile::compatibility(&["atp tour", "atp tennis", "atp"]),
     },
@@ -861,11 +1095,15 @@ pub const LEAGUES: &[League] = &[
         key: "wta",
         game_start: GameStart::Generic,
         name: key("WTA Tour"),
+        finished_label: FinishedLabel::Final,
+        game_noun: GameNoun::Game,
         roster: None,
         espn: Some(espn("tennis", "wta", false)),
         hub: HubScope::Disabled,
         schedule: Schedule::DEFAULT,
         typical_minutes: 120,
+        replay: ReplayProfile::DEFAULT,
+        reminders: ReminderPolicy::DEFAULT,
         shape: EventShape::Draw,
         matchup: MatchupProfile::compatibility(&["wta tour", "wta tennis", "wta"]),
     },
@@ -873,11 +1111,15 @@ pub const LEAGUES: &[League] = &[
         key: "olympics",
         game_start: GameStart::Generic,
         name: key("Olympics"),
+        finished_label: FinishedLabel::Final,
+        game_noun: GameNoun::Game,
         roster: None,
         espn: None,
         hub: HubScope::Disabled,
         schedule: Schedule::DEFAULT,
         typical_minutes: 120,
+        replay: ReplayProfile::DEFAULT,
+        reminders: ReminderPolicy::DEFAULT,
         shape: EventShape::Tournament,
         matchup: MatchupProfile::compatibility(&["olympic games", "olympics"]),
     },
@@ -914,6 +1156,115 @@ mod tests {
         assert_eq!(league("NBA"), None, "keys are case sensitive");
         assert_eq!(league("generated-league"), None);
         assert_eq!(league(""), None);
+    }
+
+    #[test]
+    fn fixture_wording_defaults_except_for_the_premier_league() {
+        let defaults = (FinishedLabel::default(), GameNoun::default());
+        assert_eq!(defaults, (FinishedLabel::Final, GameNoun::Game));
+        let overrides: Vec<_> = LEAGUES
+            .iter()
+            .filter_map(|entry| {
+                let wording = (entry.finished_label, entry.game_noun);
+                (wording != defaults).then_some((entry.key, wording))
+            })
+            .collect();
+        assert_eq!(
+            overrides,
+            [("premier-league", (FinishedLabel::FullTime, GameNoun::Match))]
+        );
+    }
+
+    #[test]
+    fn each_league_declares_its_start_word() {
+        for entry in LEAGUES {
+            let expected = match entry.key {
+                "nfl" | "premier-league" => GameStart::Kickoff,
+                "nba" => GameStart::TipOff,
+                _ => GameStart::Generic,
+            };
+            assert_eq!(entry.game_start, expected, "{}", entry.key);
+        }
+    }
+
+    #[test]
+    fn each_league_preserves_its_club_rows_and_reminder_policies() {
+        for key in LEAGUES
+            .iter()
+            .map(|entry| entry.key)
+            .chain(["generated-league"])
+        {
+            let premier_league = key == "premier-league";
+            let schedule = Schedule::for_league(key);
+            assert_eq!(schedule.followed_matchday, premier_league, "{key}");
+            assert_eq!(schedule.next_fixture_for_idle_club, premier_league, "{key}");
+            assert_eq!(schedule.jump_to_next_fixture_day, premier_league, "{key}");
+            assert_eq!(
+                ReminderPolicy::for_league(key),
+                ReminderPolicy {
+                    allow_fresh_fixture: premier_league,
+                    cancel_when_time_unknown: premier_league,
+                    advance_notice: if premier_league {
+                        ReminderNotice::PassiveToast
+                    } else {
+                        ReminderNotice::NativeNotification
+                    },
+                    offer_watch_at_kickoff: !premier_league,
+                    close_club_panel_on_edit: premier_league,
+                },
+                "{key}",
+            );
+        }
+    }
+
+    #[test]
+    fn league_guide_and_score_policies_preserve_each_leagues_defaults() {
+        for key in LEAGUES
+            .iter()
+            .map(|entry| entry.key)
+            .chain(["generated-league"])
+        {
+            let profile = matchup_for(key);
+            let premier_league = key == "premier-league";
+            let suffixes: &[&str] = if premier_league {
+                &["", "football", "soccer"]
+            } else {
+                &[]
+            };
+            assert_eq!(profile.guide_candidate_suffixes, suffixes, "{key}");
+            assert_eq!(
+                profile.allow_named_guide_candidates, premier_league,
+                "{key} allow_named_guide_candidates"
+            );
+            assert_eq!(
+                profile.verified_failover, premier_league,
+                "{key} verified_failover"
+            );
+            assert!(
+                !profile.anchor_live_guide_at_kickoff,
+                "{key} anchor_live_guide_at_kickoff"
+            );
+            assert_eq!(
+                profile.show_match_guide_context, premier_league,
+                "{key} show_match_guide_context"
+            );
+            assert_eq!(
+                profile.show_guide_candidate_count, premier_league,
+                "{key} show_guide_candidate_count"
+            );
+            assert_eq!(
+                profile.prefer_guide_for_candidates, premier_league,
+                "{key} prefer_guide_for_candidates"
+            );
+            assert_eq!(
+                profile.show_guide_listing_start, premier_league,
+                "{key} show_guide_listing_start"
+            );
+            assert_eq!(
+                profile.show_named_final_score, premier_league,
+                "{key} show_named_final_score"
+            );
+        }
     }
 
     #[test]
@@ -1024,14 +1375,16 @@ mod tests {
 
     #[test]
     fn matchup_defaults_keep_the_shipped_grammar_and_timing() {
-        use crate::sports::profile::COMPATIBILITY_GRAMMAR;
-
         for entry in LEAGUES {
-            assert_eq!(
-                *entry.matchup.grammar, COMPATIBILITY_GRAMMAR,
-                "{}",
-                entry.key
-            );
+            let grammar = if entry.key == "premier-league" {
+                GuideGrammar {
+                    subtitle_replay_words: COMPATIBILITY_GRAMMAR.replay_words,
+                    ..COMPATIBILITY_GRAMMAR
+                }
+            } else {
+                COMPATIBILITY_GRAMMAR
+            };
+            assert_eq!(*entry.matchup.grammar, grammar, "{}", entry.key);
             let timing = if entry.key == "premier-league" {
                 KickoffTiming {
                     earlier_rounding: None,

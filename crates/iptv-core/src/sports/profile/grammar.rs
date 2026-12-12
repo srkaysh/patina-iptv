@@ -81,6 +81,25 @@ pub struct GuideGrammar {
     pub live: &'static str,
     pub new: &'static str,
     pub replay_words: &'static [&'static str],
+    /// Archive labels that may follow a known programme number.
+    pub archive_words: &'static [&'static str],
+    /// Standalone programme headings that use paired numbers before an archive label.
+    pub numbered_archive_programmes: &'static [&'static str],
+    /// Labels that precede a programme number.
+    pub programme_number_words: &'static [&'static str],
+    pub programme_number_headings: &'static [&'static str],
+    /// Guide phrases that introduce or state a result.
+    pub result_markers: &'static [&'static str],
+    pub result_headings: &'static [&'static str],
+    pub result_end_markers: &'static [&'static str],
+    /// Verbs that state a result after a competitor's name.
+    pub result_verbs: &'static [&'static str],
+    pub result_outcome_phrases: &'static [&'static str],
+    /// Additional wording that rules out a first-run cup listing.
+    pub cup_result_terms: &'static [&'static str],
+    /// Number words and an optional joining word in a spelled-out score.
+    pub score_number_words: &'static [&'static str],
+    pub score_joiner: &'static str,
     pub studio_words: &'static [&'static str],
     pub studio_phrases: &'static [&'static str],
     pub placeholder_phrases: &'static [&'static str],
@@ -92,6 +111,16 @@ pub struct GuideGrammar {
     pub qualifier_length: usize,
     pub shifted_station_words: &'static [&'static str],
     pub numbered_shift_marker: &'static str,
+}
+
+impl GuideGrammar {
+    pub(in crate::sports) fn outcome_terms(&self) -> impl Iterator<Item = &'static str> + '_ {
+        self.result_verbs
+            .iter()
+            .chain(self.result_end_markers)
+            .chain(self.result_outcome_phrases)
+            .copied()
+    }
 }
 
 /// Each shipped league uses the existing built-in guide dialect.
@@ -118,7 +147,15 @@ pub const COMPATIBILITY_GRAMMAR: GuideGrammar = GuideGrammar {
             venue_order: None,
         },
     ],
-    separator_folds: &[("@", " at "), (" - ", " vs "), ("–", " vs "), ("—", " vs ")],
+    separator_folds: &[
+        ("@", " at "),
+        (" - ", " vs "),
+        ("–", " vs "),
+        ("—", " vs "),
+        (" vs. ", " vs "),
+        (" v. ", " v "),
+        (" c. ", " c "),
+    ],
     prefix_delimiters: &[":", " - ", "–", "—"],
     raw_delimiters: &['@', ':', '–', '—'],
     delimiter_words: &["at", "versus", "vs", "vs.", "v", "v.", "c.", "-"],
@@ -161,6 +198,45 @@ pub const COMPATIBILITY_GRAMMAR: GuideGrammar = GuideGrammar {
         "rebroadcast",
         "rerun",
     ],
+    archive_words: &["classic", "classics", "archive", "archives"],
+    numbered_archive_programmes: &["darts", "snooker"],
+    programme_number_words: &["episode"],
+    programme_number_headings: &["season", "series"],
+    result_markers: &["ft", "full time", "result", "results", "final score"],
+    result_headings: &["ft", "full time", "score", "final", "result"],
+    result_end_markers: &["ft", "full time", "final", "aet", "pens"],
+    result_verbs: &[
+        "wins", "won", "beat", "beats", "defeats", "defeated", "loses", "lost", "draw", "draws",
+        "drew",
+    ],
+    result_outcome_phrases: &["on penalties", "after extra time", "on aggregate"],
+    cup_result_terms: &[
+        "beaten",
+        "beating",
+        "defeat",
+        "defeating",
+        "win",
+        "winning",
+        "lose",
+        "losing",
+        "drawn",
+        "drawing",
+        "knock out",
+        "knocks out",
+        "knocked out",
+        "knocking out",
+        "through to",
+        "advance",
+        "advances",
+        "advanced",
+        "advancing",
+        "nil",
+    ],
+    score_number_words: &[
+        "zero", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten",
+        "eleven", "twelve",
+    ],
+    score_joiner: "to",
     studio_words: &[
         "highlight",
         "highlights",
@@ -269,6 +345,26 @@ pub struct MatchupProfile {
     pub prefixes: &'static [&'static str],
     /// Folded labels for rival competitions. These block title prefixes and category cues.
     pub competition_exclusions: &'static [&'static str],
+    /// Folded suffixes allowed after the league name on an unnamed guide candidate.
+    pub guide_candidate_suffixes: &'static [&'static str],
+    /// Offer plausibly matched guide airings that fall short of verification.
+    pub allow_named_guide_candidates: bool,
+    /// Offer a different verified live channel when playback fails.
+    pub verified_failover: bool,
+    /// Open the match's live guide search at the fixture start.
+    pub anchor_live_guide_at_kickoff: bool,
+    /// Show the matchup, search time and Back hint above the match's guide.
+    pub show_match_guide_context: bool,
+    /// Show the number of possible channels for an unverified match.
+    pub show_guide_candidate_count: bool,
+    /// Focus guide lookup before unverified channel choices in the match panel.
+    pub prefer_guide_for_candidates: bool,
+    /// Include the airing start time when quoting an unverified listing.
+    pub show_guide_listing_start: bool,
+    /// Show both club names on the revealed final score line.
+    pub show_named_final_score: bool,
+    /// Cup competitions eligible for a guide-only listing for a followed club.
+    pub guide_cup_competitions: &'static [&'static str],
     pub names: NameDecorations,
     /// How generic guide labels interact with the competition.
     pub guide_scope: GuideLeagueScope,
@@ -286,10 +382,33 @@ impl MatchupProfile {
             timing: COMPATIBILITY_TIMING,
             prefixes,
             competition_exclusions: &[],
+            guide_candidate_suffixes: &[],
+            allow_named_guide_candidates: false,
+            verified_failover: false,
+            anchor_live_guide_at_kickoff: false,
+            show_match_guide_context: false,
+            show_guide_candidate_count: false,
+            prefer_guide_for_candidates: false,
+            show_guide_listing_start: false,
+            show_named_final_score: false,
+            guide_cup_competitions: &[],
             names: NameDecorations::PLAIN,
             guide_scope: GuideLeagueScope::Competition,
             scoped_roster_aliases: false,
             retain_provider_event: false,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::COMPATIBILITY_GRAMMAR;
+
+    #[test]
+    fn archive_words_are_also_replay_words() {
+        let grammar = &COMPATIBILITY_GRAMMAR;
+        for word in grammar.archive_words {
+            assert!(grammar.replay_words.contains(word), "{word}");
         }
     }
 }

@@ -169,6 +169,7 @@ pub(crate) struct GuideHooks {
     pub(crate) library_version: Rc<dyn Fn() -> u64>,
     pub(crate) single_playlist_name: Rc<dyn Fn() -> Option<String>>,
     pub(crate) catalog: Rc<dyn Fn() -> Rc<dyn Schedule>>,
+    pub(crate) channel_label: Rc<dyn Fn(String) -> String>,
     pub(crate) list_view: Rc<dyn Fn() -> ListView>,
     pub(crate) favorites_contains: Rc<dyn Fn(usize) -> bool>,
     pub(crate) remove_favorite: Rc<dyn Fn(&str)>,
@@ -245,6 +246,7 @@ impl Default for GuideHooks {
             library_version: Rc::new(|| 0),
             single_playlist_name: Rc::new(|| None),
             catalog: Rc::new(|| Rc::new(iptv_core::guide::SyntheticSchedule)),
+            channel_label: Rc::new(|name| name),
             list_view: Rc::new(|| {
                 ListView::new(
                     Rc::new(iptv_core::guide::SyntheticSchedule),

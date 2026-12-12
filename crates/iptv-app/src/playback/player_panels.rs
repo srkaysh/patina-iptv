@@ -136,8 +136,8 @@ pub fn layer(store: PanelsStore, kit: Kit, touch: TouchHook) -> impl IntoElement
     let controls = move || shown.get() == Shown::Controls;
     let any_overlay = hooks.any_overlay_open.clone();
     let unverified_badge = hooks.unverified_badge.clone();
-    let badge = computed(move || !banner() && unverified_badge());
-    let hide_top_bar = move || banner() || (hidden() && !badge.get());
+    let badge = computed(move || if banner() { None } else { unverified_badge() });
+    let hide_top_bar = move || banner() || (hidden() && !badge.with(Option::is_some));
     let recorded_a = hooks.recorded_info.clone();
     let vod_a = hooks.vod_active.clone();
     let recorded_b = hooks.recorded_info.clone();
@@ -152,9 +152,11 @@ pub fn layer(store: PanelsStore, kit: Kit, touch: TouchHook) -> impl IntoElement
         .px(px(32.0))
         .pb(px(24.0))
         .test_id("player-panels")
-        .accessibility_elements_hidden(move || (hidden() && !badge.get()) || any_overlay())
+        .accessibility_elements_hidden(move || {
+            (hidden() && badge.with(Option::is_none)) || any_overlay()
+        })
         .opacity(move || {
-            if hidden() && !badge.get() {
+            if hidden() && badge.with(Option::is_none) {
                 0.0_f32
             } else {
                 1.0
@@ -224,7 +226,7 @@ fn top_bar(
     kit: Kit,
     panel: impl Fn() -> Rgba + Copy + 'static,
     badge_only: impl Fn() -> bool + Copy + 'static,
-    badge: Memo<bool>,
+    badge: Memo<Option<String>>,
 ) -> View {
     view()
         .test_id("player-top-bar")
@@ -243,9 +245,9 @@ fn top_bar(
                 .opacity(move || if badge_only() { 0.0_f32 } else { 1.0 }),
         )
         .child(when(
-            move || badge.get(),
+            move || badge.with(Option::is_some),
             move || {
-                text(move || tr("Not verified"))
+                text(move || badge.get().unwrap_or_default())
                     .test_id("game-unverified-tag")
                     .flex_shrink_0()
                     .px(px(10.0))
