@@ -211,6 +211,7 @@ player	channel_identity_json
 playlists	choose_file
 playlists	delete
 playlists	group_order_label
+playlists	is_current
 playlists	load
 playlists	local_offset_minutes
 playlists	next_playlist_after_deletion
