@@ -60,11 +60,18 @@ enum FixtureReplay {
 
 impl FixtureReplay {
     fn applied(self, ui: Owner) -> Self {
-        let Playback::CatchUp { start, offset } = crate::root::player::playback(ui) else {
+        let Playback::CatchUp {
+            start,
+            offset,
+            window,
+        } = crate::root::player::playback(ui)
+        else {
             return Self::ProgrammeStart;
         };
-        let schedule = crate::wiring::runtime_owner::schedule();
-        let opened_at = iptv_core::guide::unix_of(&*schedule, start) + i64::from(offset);
+        let opened_at = window.map_or_else(
+            || iptv_core::guide::unix_of(&*crate::wiring::runtime_owner::schedule(), start),
+            |window| window.start,
+        ) + i64::from(offset);
         if self == Self::Kickoff(opened_at) {
             self
         } else {
@@ -606,14 +613,22 @@ fn replaying(ui: Owner) -> bool {
 }
 
 fn replay_game(ui: Owner) -> Option<Game> {
-    if !replaying(ui) {
+    let Playback::CatchUp {
+        window: Some(window),
+        ..
+    } = crate::root::player::playback(ui)
+    else {
         return None;
-    }
+    };
     let current = crate::playback::player::main_session(ui)?;
     let channel = crate::root::live_tune::current_channel(ui)?;
     state(ui)?.replay.with(|replay| {
         let (session, game) = replay.as_ref()?;
-        (*session == current && game.option.channel == channel).then(|| game.clone())
+        (*session == current
+            && game.option.channel == channel
+            && game.option.airing.start() == window.start
+            && game.option.airing.end() == window.end)
+            .then(|| game.clone())
     })
 }
 
@@ -1036,16 +1051,22 @@ pub(crate) fn watch_guide_listing(
             ui,
             channel,
             program,
-            move |channel, program| {
+            move |channel, program, window| {
                 let still_listed = crate::guide::lists::game_guide_option(ui, channel, program)
                     .is_some_and(|option| option == selection.game.option);
-                if still_listed {
+                let airing = selection.game.option.airing;
+                if still_listed
+                    && window.is_some_and(|window| {
+                        window.start == airing.start() && window.end == airing.end()
+                    })
+                {
                     tune_listing(
                         ui,
                         channel,
                         Playback::CatchUp {
                             start: program.start,
                             offset: 0,
+                            window,
                         },
                         selection,
                     );

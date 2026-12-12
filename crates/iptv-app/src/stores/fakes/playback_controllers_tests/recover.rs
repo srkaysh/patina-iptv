@@ -305,6 +305,7 @@ fn recover_retry_advances_catchup_resume_position_before_reopening() {
             root::player::command(
                 ui,
                 PlayerCommand::SetPlayback(Playback::CatchUp {
+                    window: None,
                     start: 100,
                     offset: 30,
                 }),
@@ -320,8 +321,9 @@ fn recover_retry_advances_catchup_resume_position_before_reopening() {
             let rt_done = Rc::clone(&env.runtime);
             drop(set_timeout(Duration::from_secs(5), move || {
                 with_runtime(Rc::clone(&rt_done), || {
-                    if let Playback::CatchUp { start: 100, offset } =
-                        root::player::playback_untracked(ui)
+                    if let Playback::CatchUp {
+                        start: 100, offset, ..
+                    } = root::player::playback_untracked(ui)
                     {
                         out.store(offset as u64, Ordering::SeqCst);
                     }

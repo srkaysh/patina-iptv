@@ -24,11 +24,12 @@ pub enum ViewMode {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Playback {
     Live,
-    /// An archived program (its start in guide minutes), from `offset`
-    /// seconds into it.
+    /// An archived program. The guide minute locates its cell, while a
+    /// selected EPG listing keeps both UTC bounds through seeks and retries.
     CatchUp {
         start: i32,
         offset: i32,
+        window: Option<iptv_guide::playback::Archive>,
     },
 }
 

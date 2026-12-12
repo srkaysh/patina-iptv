@@ -3,7 +3,7 @@
 use std::{cell::Cell, rc::Rc, time::Duration};
 
 use iptv_core::{parental::Target, playback::PlaySource};
-use iptv_guide::playback::{Resolution, ResolutionAuthority};
+use iptv_guide::playback::{Archive, Resolution, ResolutionAuthority};
 use iptv_presentation::playback::{LiveHistoryTiming, Reopen};
 use iptv_runtime::{
     Runtime,
@@ -339,7 +339,18 @@ impl Request {
                 .ok()
                 .map(|(row, start)| {
                     let offset = self.choice.replay_offset(now());
-                    (row, Playback::CatchUp { start, offset })
+                    let airing = admission.option().airing;
+                    (
+                        row,
+                        Playback::CatchUp {
+                            start,
+                            offset,
+                            window: Some(Archive {
+                                start: airing.start(),
+                                end: airing.end(),
+                            }),
+                        },
+                    )
                 }),
         }
     }
@@ -527,7 +538,29 @@ fn verify(
     });
 }
 
+// A refresh may move the same UTC airing to a different guide minute.
+// A prepared stream is usable only for the exact opening it resolved.
+fn same_opening(prepared: Playback, current: Playback) -> bool {
+    match (prepared, current) {
+        (Playback::Live, Playback::Live) => true,
+        (
+            Playback::CatchUp {
+                window: Some(before),
+                offset: from,
+                ..
+            },
+            Playback::CatchUp {
+                window: Some(after),
+                offset: to,
+                ..
+            },
+        ) => before == after && from == to,
+        _ => false,
+    }
+}
+
 struct Prepared {
+    playback: Playback,
     authority: ResolutionAuthority,
     source: PlaySource,
 }
@@ -619,12 +652,16 @@ fn admit(
     }
 
     let source_input = match prepared {
-        Some(prepared) if prepared.authority == authority => prepared.source,
+        Some(prepared)
+            if prepared.authority == authority && same_opening(prepared.playback, playback) =>
+        {
+            prepared.source
+        }
         Some(_) => {
             request.reject();
             return;
         }
-        None => match player::sports_stream_resolution(&*schedule, channel, playback) {
+        None => match player::guide_stream_resolution(&*schedule, channel, playback) {
             Some(Resolution::Play(source)) => source,
             Some(resolution @ Resolution::StalkerLink(_)) => {
                 let lookup = owner.resolve_stream(
@@ -634,9 +671,16 @@ fn admit(
                 );
                 crate::wiring::tasks::spawn_in_app(async move {
                     match lookup.await {
-                        Ok(source) => {
-                            verify(request, grant, waits, Some(Prepared { authority, source }))
-                        }
+                        Ok(source) => verify(
+                            request,
+                            grant,
+                            waits,
+                            Some(Prepared {
+                                playback,
+                                authority,
+                                source,
+                            }),
+                        ),
                         Err(_) => request.reject(),
                     }
                 });
@@ -680,9 +724,9 @@ fn admit(
                 request,
                 admission,
                 stage,
-                (channel, playback),
                 grant,
                 Prepared {
+                    playback,
                     authority,
                     source: source_input,
                 },
@@ -694,6 +738,7 @@ fn admit(
                 required,
                 waits,
                 Some(Prepared {
+                    playback,
                     authority,
                     source: source_input,
                 }),
@@ -752,7 +797,6 @@ fn prepare(
     request: Rc<Request>,
     admission: SportsAdmission,
     stage: Stage,
-    selected: (usize, Playback),
     grant: Option<VerifiedGrant>,
     prepared: Prepared,
 ) {
@@ -764,7 +808,7 @@ fn prepare(
     owner.apply_user_agent(&mut input.headers);
     input.allow_https_downgrade = owner.allows_https_downgrade();
 
-    let live = selected.1 == Playback::Live;
+    let live = prepared.playback == Playback::Live;
     let continuation = async move {
         let owner = &request.owner;
         let source = if live {
@@ -806,16 +850,22 @@ fn prepare(
             request.reject();
             return;
         };
+        // The new admission proves the original event, source and exact airing.
+        // Its row can move while the relay prepares the selected stream.
+        let Some((channel, current)) = request.selection(&admission) else {
+            request.reject();
+            return;
+        };
         let ui = request.ui;
         let ready = {
             let owner = &request.owner;
             stage.active(owner)
-                && local_allowed(ui, owner, selected.0)
+                && local_allowed(ui, owner, channel)
                 && player::surface_session(ui, request.destination.slot())
                     == Some(stage.prior_session)
-                && request.selection(&admission) == Some(selected)
-                && request.destination.surface(ui, selected.0) == Some(stage.surface)
-                && Runtime::playback_authority(&*owner.schedule(), selected.0).as_ref()
+                && same_opening(prepared.playback, current)
+                && request.destination.surface(ui, channel) == Some(stage.surface)
+                && Runtime::playback_authority(&*owner.schedule(), channel).as_ref()
                     == Some(&prepared.authority)
         };
         if !ready {
@@ -840,11 +890,7 @@ fn prepare(
         let committed = ui.run(|| {
             batch(|| {
                 if request.destination == Destination::NewTile
-                    && !crate::playback::multiview::commit_sports_tile(
-                        ui,
-                        selected.0,
-                        stage.surface,
-                    )
+                    && !crate::playback::multiview::commit_sports_tile(ui, channel, stage.surface)
                 {
                     return false;
                 }
@@ -862,20 +908,14 @@ fn prepare(
                 #[cfg(feature = "test-support")]
                 crate::test_support::playback::record_tune_request(stage.surface);
                 if stage.surface == 0 {
-                    player::start_sports_admitted(
-                        ui,
-                        selected.0,
-                        selected.1,
-                        prepared,
-                        request.tune,
-                    );
+                    player::start_sports_admitted(ui, channel, current, prepared, request.tune);
                     crate::root::sports_watch::admitted(
                         ui,
                         &request.choice.option,
                         request.tune.id,
                     );
                 } else {
-                    player::start_sports_tile(ui, stage.surface, selected.0, prepared);
+                    player::start_sports_tile(ui, stage.surface, channel, prepared);
                 }
                 true
             })
@@ -895,4 +935,23 @@ fn prepare(
         continuation,
     );
     crate::wiring::tasks::spawn_in_app(continuation);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn prepared_replay_survives_a_new_epoch_only_for_the_same_airing_and_offset() {
+        let replay = |start, end, offset| Playback::CatchUp {
+            start,
+            offset,
+            window: Some(Archive { start: 10_015, end }),
+        };
+        let original = replay(60, 13_615, 15);
+        assert!(same_opening(original, replay(0, 13_615, 15)));
+        assert!(!same_opening(original, replay(60, 13_616, 15)));
+        assert!(!same_opening(original, replay(60, 13_615, 0)));
+        assert!(!same_opening(original, Playback::Live));
+    }
 }

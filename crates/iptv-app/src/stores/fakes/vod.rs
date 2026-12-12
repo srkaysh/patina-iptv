@@ -29,6 +29,10 @@ pub(crate) struct FakeVodState {
     pub(crate) progress_reply: Option<futures_channel::oneshot::Receiver<()>>,
     pub(crate) list_reply: Option<futures_channel::oneshot::Receiver<()>>,
     pub(crate) details_reply: Option<futures_channel::oneshot::Receiver<()>>,
+    pub(crate) play_reply: Option<futures_channel::oneshot::Receiver<()>>,
+    pub(crate) retry_details: Option<Details>,
+    pub(crate) plays: Vec<(Key, bool)>,
+    pub(crate) autoplay: bool,
     pub(crate) trailer_reply: Option<futures_channel::oneshot::Receiver<()>>,
     pub(crate) cards: Vec<Card>,
 }
@@ -43,7 +47,7 @@ impl VodPort for FakeVodPort {
         self.0.borrow_mut().sort = sort;
     }
     fn autoplay_next_episode(&self) -> bool {
-        false
+        self.0.borrow().autoplay
     }
     fn discovery_cancel(&self) {
         self.0.borrow_mut().cancels += 1;
@@ -158,15 +162,37 @@ impl VodPort for FakeVodPort {
         _key: Key,
         _incarnation: String,
     ) -> BoxFuture<Result<Details, VodMessage>> {
-        Box::pin(async { Err(VodMessage::DetailsUnavailable) })
+        let details = self.0.borrow_mut().retry_details.take();
+        Box::pin(async move { details.ok_or(VodMessage::DetailsUnavailable) })
     }
     fn vod_play(
         &self,
-        _details: Details,
-        _key: Key,
-        _restart: bool,
+        details: Details,
+        key: Key,
+        restart: bool,
     ) -> BoxFuture<Result<(Playing, PlaySource), VodMessage>> {
-        Box::pin(async { Err(VodMessage::PlaybackUnavailable) })
+        let mut state = self.0.borrow_mut();
+        state.plays.push((key.clone(), restart));
+        let pending = state.play_reply.take();
+        Box::pin(async move {
+            let Some(pending) = pending else {
+                return Err(VodMessage::PlaybackUnavailable);
+            };
+            pending.await.map_err(|_| VodMessage::PlaybackUnavailable)?;
+            let playing = Playing {
+                parent: (key.kind == Kind::Episode).then(|| details.item.key.clone()),
+                key,
+                title: details.item.name.clone(),
+                progress: Progress::default(),
+                details,
+                last_saved_ms: None,
+                ended: false,
+            };
+            Ok((
+                playing,
+                PlaySource::new("https://example.test/generated.ts"),
+            ))
+        })
     }
     fn vod_target(&self, key: &Key) -> Target {
         Target::live(key.source, key.id.as_str())

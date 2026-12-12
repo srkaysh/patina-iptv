@@ -56,17 +56,37 @@ thread_local! {
     static HOLD: Cell<SeekHold> = Cell::new(SeekHold::default());
 }
 
+fn bounds(
+    channel: usize,
+    start: i32,
+    window: Option<iptv_guide::playback::Archive>,
+) -> Option<(i64, i32)> {
+    if let Some(window) = window {
+        let length = i32::try_from(window.end.checked_sub(window.start)?).ok()?;
+        return (length > 0).then_some((window.start, length));
+    }
+    let schedule = crate::wiring::runtime_owner::schedule();
+    let p = schedule.program_at(channel, start);
+    Some((
+        iptv_core::guide::unix_of(&*schedule, p.start),
+        (p.end - p.start) * 60,
+    ))
+}
+
 /// The archived program playing: its start and length in seconds and how
 /// far into it the archive can go now.
 fn program(owner: Owner) -> Option<(i32, i32, i32)> {
     let channel = crate::root::player::playing_untracked(owner)?;
-    let Playback::CatchUp { start, offset } = crate::root::player::playback_untracked(owner) else {
+    let Playback::CatchUp {
+        start,
+        offset,
+        window,
+    } = crate::root::player::playback_untracked(owner)
+    else {
         return None;
     };
-    let schedule = crate::wiring::runtime_owner::schedule();
-    let p = schedule.program_at(channel, start);
-    let length = (p.end - p.start) * 60;
-    let aired = crate::kit::clock::wall_unix() - iptv_core::guide::unix_of(&*schedule, p.start);
+    let (from, length) = bounds(channel, start, window)?;
+    let aired = crate::kit::clock::wall_unix() - from;
     let limit = length.min(i32::try_from(aired).unwrap_or(i32::MAX)) - END_MARGIN;
     Some((offset, length, limit.max(0)))
 }
@@ -81,12 +101,16 @@ pub fn elapsed(owner: Owner) -> Option<(i32, i32)> {
             i32::try_from(t.duration_ms.unwrap_or(0) / 1000).unwrap_or(i32::MAX),
         ));
     }
-    let Playback::CatchUp { offset, start } = crate::root::player::playback(owner) else {
+    let Playback::CatchUp {
+        offset,
+        start,
+        window,
+    } = crate::root::player::playback(owner)
+    else {
         return None;
     };
     let channel = crate::root::player::playing(owner)?;
-    let p = crate::wiring::runtime_owner::schedule().program_at(channel, start);
-    let length = (p.end - p.start) * 60;
+    let (_, length) = bounds(channel, start, window)?;
     let at = crate::root::player::seek_target(owner).unwrap_or_else(|| {
         let played =
             i32::try_from(crate::root::player::player(owner).main().position_ms.get() / 1000)
@@ -236,7 +260,7 @@ fn commit(ui: nsh_core::prelude::Owner) {
     let Some(target) = crate::root::player::seek_target_untracked(ui) else {
         return;
     };
-    let (Some(channel), Playback::CatchUp { start, .. }) = (
+    let (Some(channel), Playback::CatchUp { start, window, .. }) = (
         crate::root::player::playing_untracked(ui),
         crate::root::player::playback_untracked(ui),
     ) else {
@@ -255,6 +279,7 @@ fn commit(ui: nsh_core::prelude::Owner) {
             Playback::CatchUp {
                 start,
                 offset: target,
+                window,
             },
             TuneGroup::Current,
         );

@@ -118,7 +118,12 @@ pub(super) fn resume(ui: nsh_core::prelude::Owner, surface: usize) {
 /// A catch-up program that played reopens where it was, not where it
 /// was last opened.
 pub(super) fn resume_position(owner: Owner) {
-    let Playback::CatchUp { start, offset } = crate::root::player::playback_untracked(owner) else {
+    let Playback::CatchUp {
+        start,
+        offset,
+        window,
+    } = crate::root::player::playback_untracked(owner)
+    else {
         return;
     };
     let played = crate::root::player::player(owner)
@@ -130,7 +135,11 @@ pub(super) fn resume_position(owner: Owner) {
         let offset = offset.saturating_add(i32::try_from(played).unwrap_or(i32::MAX));
         crate::root::player::command(
             owner,
-            crate::root::player::PlayerCommand::SetPlayback(Playback::CatchUp { start, offset }),
+            crate::root::player::PlayerCommand::SetPlayback(Playback::CatchUp {
+                start,
+                offset,
+                window,
+            }),
         );
     }
 }

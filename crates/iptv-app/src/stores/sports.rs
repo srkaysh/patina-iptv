@@ -236,7 +236,7 @@ pub(crate) enum Pane {
     Controls(SportsControl),
     /// The question before watching a live game with hidden scores; `true`
     /// when Back returns to the game's panel.
-    StartOver(WatchOption, usize, bool, String),
+    StartOver(Rc<WatchOption>, usize, bool, String),
     FixtureConsent(usize),
 }
 
@@ -2371,8 +2371,12 @@ impl SportsStore {
                 },
                 |event| self.display_title(&event),
             );
-            self.panel
-                .set(Pane::StartOver(choice.option.clone(), 1, details, title));
+            self.panel.set(Pane::StartOver(
+                Rc::new(choice.option.clone()),
+                1,
+                details,
+                title,
+            ));
         } else {
             self.play(choice.option.clone(), PlaybackIntent::Live, false);
         }
@@ -2395,7 +2399,23 @@ impl SportsStore {
         fullscreen();
     }
 
-    pub(crate) fn play(self, option: WatchOption, intent: PlaybackIntent, fullscreen: bool) {
+    /// Only the displayed question can play or dismiss. A new opening for
+    /// the very same airing gets its own allocation. Focus moves keep it.
+    pub(crate) fn answer_watch(self, question: &Rc<WatchOption>, intent: Option<PlaybackIntent>) {
+        let Some(Pane::StartOver(active, ..)) = untracked(|| self.panel.try_get()) else {
+            return;
+        };
+        if !Rc::ptr_eq(&active, question) {
+            return;
+        }
+        if let Some(intent) = intent {
+            self.play((*active).clone(), intent, true);
+        } else {
+            self.back();
+        }
+    }
+
+    fn play(self, option: WatchOption, intent: PlaybackIntent, fullscreen: bool) {
         self.panel.set(Pane::Grid);
         let play = self.hooks.with(|hooks| Rc::clone(&hooks.play));
         play(option, intent, fullscreen);
@@ -2412,7 +2432,7 @@ impl SportsStore {
             }
             Pane::Grid | Pane::Controls(_) | Pane::Groups | Pane::Rail(_) => self.exit_browse(),
             Pane::ClubGuide | Pane::StartOver(_, _, false, _) => self.panel.set(Pane::Grid),
-            Pane::StartOver(option, _, true, _) => self.show_details(option.event, false),
+            Pane::StartOver(option, _, true, _) => self.show_details(option.event.clone(), false),
             Pane::FixtureConsent(_) => self.close(),
         }
     }
@@ -2533,14 +2553,13 @@ impl SportsStore {
                     details,
                     title,
                 )),
-                Action::Select => self.play(
-                    option,
-                    if at == 0 {
+                Action::Select => self.answer_watch(
+                    &option,
+                    Some(if at == 0 {
                         PlaybackIntent::StartOver
                     } else {
                         PlaybackIntent::Live
-                    },
-                    true,
+                    }),
                 ),
                 _ => {}
             },

@@ -777,25 +777,22 @@ impl Screen {
             Retried::EpisodeGone
         }
     }
-    /// A retried playback found its playlist changed (deleted and added
-    /// again, or edited, under the same id): the stale details close and
-    /// nothing plays; the title stays focused in the list, to be chosen
-    /// again from the playlist as it is now.
-    /// Apply a retried title read, retaining the selected episode if it still exists.
+    /// A retry belongs to its original movie or series, playlist and episode.
     pub fn accept_retried_details(
         &mut self,
         details: Details,
+        item: &Key,
         title: &Key,
         incarnation: &str,
         unavailable: &str,
-    ) -> Option<Details> {
-        match self.show_details_keeping(details.clone(), title, incarnation) {
-            Retried::Ready => Some(details),
-            Retried::EpisodeGone | Retried::PlaylistChanged => {
-                self.error = Some(unavailable.into());
-                None
-            }
+    ) -> bool {
+        if details.item.key == *item
+            && self.show_details_keeping(details, title, incarnation) == Retried::Ready
+        {
+            return true;
         }
+        self.error = Some(unavailable.into());
+        false
     }
 
     /// Refuse playback from a playlist whose identity changed since selection.
@@ -1281,24 +1278,54 @@ impl Screen {
                 .map(|e| e.key.clone());
         }
     }
-    /// Focus an episode chosen by content identity.
-    pub fn select_episode(&mut self, key: Key) {
+    /// Follow a moved episode by key. A removed row cannot change the new focus.
+    pub fn select_episode(&mut self, key: Key) -> bool {
+        let Some(episode) = self
+            .details
+            .as_ref()
+            .filter(|_| self.open)
+            .and_then(|details| details.episodes.iter().find(|episode| episode.key == key))
+        else {
+            return false;
+        };
+        self.season = Some(episode.season);
         self.episode = Some(key);
         self.control = Control::Episodes;
+        true
     }
 
-    /// Keep the current details page with the next episode and updated progress.
+    /// Keep a refreshed list intact when the player's previous snapshot
+    /// offers the next episode. Only the completed episode's progress moves.
     pub fn select_next_episode(
         &mut self,
-        details: Details,
+        played: &Details,
+        ended: &Key,
         key: Key,
-        season: u32,
         notice: Option<&str>,
-    ) {
-        self.details = Some(details);
+    ) -> bool {
+        let Some(current) = self.details.as_mut().filter(|d| {
+            self.open && d.item.key == played.item.key && d.incarnation == played.incarnation
+        }) else {
+            return false;
+        };
+        let Some(next) = current.episodes.iter().find(|episode| episode.key == key) else {
+            return false;
+        };
+        self.season = Some(next.season);
         self.episode = Some(key);
-        self.season = Some(season);
         self.notice = notice.map(str::to_owned);
+        if let Some(finished) = played.episodes.iter().find(|episode| episode.key == *ended)
+            && let Some(episode) = current
+                .episodes
+                .iter_mut()
+                .find(|episode| episode.key == *ended)
+        {
+            episode.progress = finished.progress;
+            if let Some(progress) = current.series_progress(ended) {
+                current.item.progress = progress;
+            }
+        }
+        true
     }
 
     /// Reopen details from full-screen playback for a next episode waiting to play.

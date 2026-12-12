@@ -292,6 +292,8 @@ fn live_listing_verification_follows_the_program_displayed_at_a_subminute_bounda
     let snapshot = app.query(now);
     let choice = &snapshot.options[0];
     assert!(choice.option.confirms_live(&choice.option.event, now));
+    // Sports knows the exact end even when the guide displays the next listing.
+    assert!(app.owner.sports_can_start_over(choice, now));
     let row = app.owner.sports_option_current_row(choice).unwrap();
     let schedule = app.owner.schedule();
     let minute = iptv_core::guide::now_minute(&*schedule, now, 0);
@@ -307,6 +309,46 @@ fn live_listing_verification_follows_the_program_displayed_at_a_subminute_bounda
         !app.owner
             .sports_has_verified_live_listing(&snapshot, row, minute, now)
     );
+}
+
+#[test]
+fn replay_rechecks_the_same_channel_and_exact_airing_after_a_guide_refresh() {
+    let mut app = App::new();
+    let now = NOW + 120;
+    let publish = |app: &mut App, start| {
+        app.publish(
+            &[
+                (ARENA[0], start, Some(NOW + HOUR), FIRST),
+                (ARENA[1], NOW, Some(NOW + HOUR), NON_SPORT),
+            ],
+            [MatchKind::TvgId; 2],
+            NOW,
+        );
+    };
+    let verify = |app: &App, choice| {
+        block_on(
+            app.owner
+                .revalidate_sports_archive(choice, now, InspectionControl::default()),
+        )
+    };
+    publish(&mut app, NOW + 15);
+    let choice = app.query(now).options[0].clone();
+    let first = verify(&app, choice.clone()).unwrap();
+    assert_eq!(app.owner.sports_archive_row(&first, now), Ok((0, 0)));
+
+    app.catalog.channels.swap(0, 1);
+    publish(&mut app, NOW + 15);
+    let moved = verify(&app, choice.clone()).unwrap();
+    assert_eq!(app.owner.sports_archive_row(&moved, now), Ok((1, 0)));
+
+    // The replacement has the same title, channel and projected guide minute.
+    publish(&mut app, NOW + 16);
+    assert!(matches!(
+        verify(&app, choice),
+        Err(InspectionError::StaleEvidence)
+    ));
+    let fresh = verify(&app, app.query(now).options[0].clone()).unwrap();
+    assert_eq!(app.owner.sports_archive_row(&fresh, now), Ok((1, 0)));
 }
 
 #[test]

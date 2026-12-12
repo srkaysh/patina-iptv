@@ -118,7 +118,11 @@ fn same_event(left: &WatchOption, right: &WatchOption) -> bool {
 }
 
 pub(crate) fn sports_replay_kickoff(ui: Owner) -> Option<i64> {
-    let Playback::CatchUp { start, .. } = crate::root::player::playback(ui) else {
+    let Playback::CatchUp {
+        window: Some(window),
+        ..
+    } = crate::root::player::playback(ui)
+    else {
         return None;
     };
     let stream = crate::root::player::try_player(ui)?.main();
@@ -130,7 +134,8 @@ pub(crate) fn sports_replay_kickoff(ui: Owner) -> Option<i64> {
         .with(|health| health.played().then(|| health.session()))?;
     stream.airing.with(|state| {
         let event = state.event.as_ref().filter(|_| state.session == session)?;
-        if matches!(event.playback, Playback::CatchUp { start: saved, .. } if saved == start) {
+        // A seek may change the offset and a refresh may move the guide minute.
+        if matches!(event.playback, Playback::CatchUp { window: Some(saved), .. } if saved == window) {
             event.choice.kickoff()
         } else {
             None

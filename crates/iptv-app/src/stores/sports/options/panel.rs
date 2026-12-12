@@ -35,6 +35,7 @@ fn id(value: &impl Hash) -> u64 {
 
 fn channel_id(option: &WatchOption) -> u64 {
     id(&(
+        &option.event,
         option.channel.source,
         &option.channel.incarnation,
         &option.channel.channel,
@@ -245,7 +246,11 @@ impl SportsStore {
         };
         for (position, choice) in channels.iter().enumerate().skip(first).take(CHANNEL_LIMIT) {
             if finished {
-                let line = self.archive_line(&event, choice, position == 0);
+                let repeated = channels.iter().any(|other| {
+                    other.option.channel == choice.option.channel
+                        && other.option.airing != choice.option.airing
+                });
+                let line = self.archive_line(&event, choice, position == 0, repeated);
                 rows.action(SportsItem::FromKickoff(channel_id(&choice.option)), line);
                 continue;
             }
@@ -403,20 +408,27 @@ impl SportsStore {
     }
 
     fn playing_channels(self, event: &Event) -> Vec<Choice> {
-        let mut channels = self.channel_rows(&event.key);
         if event.status == EventStatus::Final {
+            // Live rows are channels. Finished rows are individual broadcasts:
+            // another showing on the same channel may expire independently.
+            let mut channels = self.choices(&event.key, ChoiceOrder::PANEL);
             let now = self.now();
+            let mut seen = BTreeSet::new();
             channels.retain(|choice| {
                 choice.in_schedule
                     && choice.start_over
                     && self
                         .replay_until(&choice.option)
                         .is_none_or(|until| until >= now)
+                    && seen.insert(channel_id(&choice.option))
             });
             if channels.iter().any(|choice| self.trusted(choice)) {
                 channels.retain(|choice| self.trusted(choice));
             }
-        } else if channels.iter().all(|choice| !self.trusted(choice)) {
+            return channels;
+        }
+        let mut channels = self.channel_rows(&event.key);
+        if channels.iter().all(|choice| !self.trusted(choice)) {
             channels.sort_by_key(|choice| !self.playable_candidate(choice));
         }
         channels
@@ -468,10 +480,20 @@ impl SportsStore {
         }
     }
 
-    fn archive_line(self, event: &Event, choice: &Choice, primary: bool) -> PanelLine {
+    fn archive_line(
+        self,
+        event: &Event,
+        choice: &Choice,
+        primary: bool,
+        repeated: bool,
+    ) -> PanelLine {
         let wording = StartWording::for_replay(Some(event), choice.option.airing, self.now());
         let name = self.channel_label(&choice.option);
-        let time = crate::kit::clock::time_only(choice.option.airing.start());
+        let time = if repeated {
+            club_datetime(choice.option.airing.start())
+        } else {
+            crate::kit::clock::time_only(choice.option.airing.start())
+        };
         let trusted = self.trusted(choice);
         let title = if primary && trusted {
             wording.replay().to_owned()

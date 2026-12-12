@@ -510,6 +510,48 @@ impl EpgSchedule {
         playback::resolve(self.playback.as_deref(), c, archive, clock)
     }
 
+    /// Exact bounds in the viewer's clock for the listing at this second.
+    /// Gaps and pages that have not arrived cannot establish an occurrence.
+    pub fn archive_at(&self, channel: usize, at: UnixTime) -> Option<playback::Archive> {
+        let key = self.key(channel)?;
+        let shift = i64::from(self.epg_offset_minutes(channel)) * 60;
+        let stored = at.checked_sub(shift)?;
+        let (start, end) = self
+            .channel_store(Some(key), stored, |store| {
+                store.program_at(key, stored).map(|p| (p.start(), p.stop()))
+            })
+            .flatten()
+            .or_else(|| self.held_across(Some(key), stored))?;
+        Some(playback::Archive {
+            start: start.checked_add(shift)?,
+            end: end.checked_add(shift)?,
+        })
+    }
+
+    /// Resolve only the original occurrence. A seek changes the requested
+    /// start, never the airing against which the choice is checked.
+    pub fn resolve_archive(
+        &self,
+        channel: usize,
+        window: playback::Archive,
+        offset: i64,
+        clock: playback::Clock,
+    ) -> Option<playback::Resolution> {
+        if self.archive_at(channel, window.start)? != window {
+            return None;
+        }
+        let start = window.start.checked_add(offset.max(0))?;
+        if start >= window.end {
+            return None;
+        }
+        Some(playback::resolve(
+            self.playback.as_deref(),
+            self.source_channel(channel)?,
+            Some(playback::Archive { start, ..window }),
+            clock,
+        ))
+    }
+
     /// The clock for the trait's URL methods: guide minute `now`, UTC.
     fn clock_at(&self, now: i32) -> playback::Clock {
         playback::Clock {

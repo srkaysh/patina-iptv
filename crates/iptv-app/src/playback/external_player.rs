@@ -135,11 +135,13 @@ impl PreviousPlayback {
         let authority = Runtime::playback_authority(&*schedule, channel)?;
         let archive = match crate::root::player::playback_untracked(ui) {
             Playback::Live => None,
-            Playback::CatchUp { start, offset } => {
-                Some(crate::playback::player::PendingArchive::capture(
-                    &*schedule, channel, start, offset,
-                )?)
-            }
+            Playback::CatchUp {
+                start,
+                offset,
+                window,
+            } => Some(crate::playback::player::PendingArchive::capture(
+                &*schedule, channel, start, offset, window,
+            )?),
         };
         Some(Self {
             key: schedule.channel_key(channel)?,
@@ -354,6 +356,16 @@ fn open_from(
             let (selected, program) = choice.resolve_handoff(ui)?;
             if selected != channel {
                 return None;
+            }
+            if let Some(window) = choice.window() {
+                let clock = iptv_runtime::time::playback_clock(
+                    crate::time::wall_unix(),
+                    Some(window.start),
+                );
+                return Some((
+                    epg.resolve_archive(local, window, 0, clock)?,
+                    epg.shared_playback(),
+                ));
             }
             let clock = iptv_runtime::time::playback_clock(
                 crate::time::wall_unix(),

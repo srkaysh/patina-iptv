@@ -534,6 +534,61 @@ impl Tune {
         if !crate::playback::player::allow_guide_channel(channel) {
             return PlayAdmission::Rejected;
         }
+        if let Playback::CatchUp {
+            start,
+            offset,
+            window: Some(window),
+        } = playback
+        {
+            let owner = crate::wiring::runtime_owner::runtime();
+            let schedule = owner.schedule();
+            let Some((epg, local)) = iptv_guide::combined::epg_channel(&*schedule, channel) else {
+                return PlayAdmission::Rejected;
+            };
+            let Some(pending) = crate::playback::player::PendingArchive::capture(
+                &*schedule,
+                channel,
+                start,
+                offset,
+                Some(window),
+            ) else {
+                return PlayAdmission::Rejected;
+            };
+            // Search can select an indexed listing from an older, unloaded day.
+            // Verify it before consuming a PIN or replacing the active player.
+            let at = epg.stored_epg_time(local, window.start);
+            if !epg.ensure_loaded(at) {
+                let Some(epoch) = LiveTuneEpoch::of(ui) else {
+                    return PlayAdmission::Rejected;
+                };
+                let ticket = epoch.resume();
+                crate::wiring::data::pages::wait_for_page(&owner, epg, at, move |result| {
+                    if !epoch.is_current(ticket) {
+                        return;
+                    }
+                    ui.run(|| {
+                        let schedule = crate::wiring::runtime_owner::schedule();
+                        if let Some((row, playback)) =
+                            result.ok().and_then(|_| pending.remap(&*schedule))
+                        {
+                            self.dispatch(ui, row, playback, grant, can_wait);
+                        } else {
+                            retire(ui, self.request.id);
+                            crate::kit::toast::notify(crate::kit::i18n::tr(
+                                "Guide time changed. Choose the program again.",
+                            ));
+                        }
+                    });
+                });
+                return PlayAdmission::Pending;
+            }
+            if !pending.confirmed(&*schedule, channel, crate::kit::clock::wall_unix()) {
+                crate::kit::toast::notify(crate::kit::i18n::tr(
+                    "Guide time changed. Choose the program again.",
+                ));
+                return PlayAdmission::Rejected;
+            }
+        }
         match admit_and_reserve_for_play(
             ui,
             surface,
@@ -886,9 +941,13 @@ fn prompt_for_tune(
     };
     let archive = match playback {
         Playback::Live => None,
-        Playback::CatchUp { start, offset } => {
+        Playback::CatchUp {
+            start,
+            offset,
+            window,
+        } => {
             let Some(pending) = crate::playback::player::PendingArchive::capture(
-                &*schedule, channel, start, offset,
+                &*schedule, channel, start, offset, window,
             ) else {
                 return PlayAdmission::Rejected;
             };

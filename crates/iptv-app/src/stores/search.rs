@@ -121,12 +121,6 @@ fn key_action(state: &SearchState, action: Action) -> Option<SearchAction> {
     })
 }
 
-/// The guide minute (from the schedule's `epoch`) inside a program starting at
-/// `start`: rounded up, so it never falls in the program before.
-pub(crate) fn guide_minute(start: UnixTime, epoch: UnixTime) -> i32 {
-    (start - epoch + 59).div_euclid(60) as i32
-}
-
 /// The guide minute a time is displayed at (as the guide rounds).
 pub(crate) fn display_minute(t: UnixTime, epoch: UnixTime) -> i32 {
     (t - epoch).div_euclid(60) as i32
@@ -690,12 +684,7 @@ impl SearchStore {
                 s.state
                     .programs()
                     .iter()
-                    .find(|h| {
-                        ResultId::Program {
-                            channel: h.identity.clone(),
-                            start: h.start,
-                        } == id
-                    })
+                    .find(|h| id.matches_program(h))
                     .cloned()
             })
         });
@@ -709,21 +698,31 @@ impl SearchStore {
         }
         let mut outcome = select_result(&id, hit.as_ref(), channel, ResultPolicy::Guide);
         if self.surface() != 0
-            && let Outcome::CatchUp { channel, start } = outcome
+            && let Outcome::CatchUp { channel, start, .. } = outcome
         {
             outcome = Outcome::Details { channel, start };
         }
         let epoch = port.guide_epoch();
         match outcome {
             Outcome::Live(channel) => self.watch(channel, Playback::Live),
-            Outcome::CatchUp { channel, start } => {
-                let start = guide_minute(start, epoch);
-                self.watch(channel, Playback::CatchUp { start, offset: 0 });
+            Outcome::CatchUp {
+                channel,
+                start,
+                end,
+            } => {
+                self.watch(
+                    channel,
+                    Playback::CatchUp {
+                        start: display_minute(start, epoch),
+                        offset: 0,
+                        window: Some(iptv_guide::playback::Archive { start, end }),
+                    },
+                );
             }
             Outcome::Details { channel, start } => {
                 (self.hooks().open_description)(Origin {
                     channel,
-                    program_start: guide_minute(start, epoch),
+                    program_start: display_minute(start, epoch),
                 });
             }
             Outcome::Nothing => {}
@@ -763,10 +762,7 @@ impl SearchStore {
                     .get(i)
                     .map(|h| (ResultId::Channel(h.identity.clone()), None)),
                 Tab::Programs => s.state.programs().get(i).map(|h| {
-                    let id = ResultId::Program {
-                        channel: h.identity.clone(),
-                        start: h.start,
-                    };
+                    let id = ResultId::program(h);
                     (id, Some(h.clone()))
                 }),
                 Tab::Sports => s
@@ -875,6 +871,7 @@ mod tests {
         let id = ResultId::Program {
             channel: ChannelId::new(None, "synthetic-3"),
             start: 1_000,
+            end: 2_800,
         };
         assert_eq!(
             select_result(
@@ -895,6 +892,7 @@ mod tests {
             Outcome::CatchUp {
                 channel: 3,
                 start: 1_000,
+                end: 2_800,
             }
         );
     }
@@ -956,6 +954,7 @@ mod tests {
         let program = ResultId::Program {
             channel: hit.identity.clone(),
             start: 1_800_000_000,
+            end: 1_800_001_800,
         };
         let after = CombinedSchedule::new(
             vec![

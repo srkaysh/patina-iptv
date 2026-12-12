@@ -24,6 +24,7 @@ pub enum ResultSelection {
     CatchUp {
         channel: usize,
         start: UnixTime,
+        end: UnixTime,
     },
     /// Upcoming programs (and past ones without replay): their details.
     Details {
@@ -53,11 +54,13 @@ pub fn select_result(
     match (id, hit) {
         (ResultId::Channel(_), _) => ResultSelection::Live(channel),
         (ResultId::Program { .. }, None) | (ResultId::Sports(_), _) => ResultSelection::Nothing,
+        (ResultId::Program { .. }, Some(h)) if !id.matches_program(h) => ResultSelection::Nothing,
         (ResultId::Program { start, .. }, Some(h)) => match h.airing {
             Airing::Live => ResultSelection::Live(channel),
             Airing::Ended if h.catchup => ResultSelection::CatchUp {
                 channel,
                 start: *start,
+                end: h.end,
             },
             Airing::Ended | Airing::Upcoming => ResultSelection::Details {
                 channel,

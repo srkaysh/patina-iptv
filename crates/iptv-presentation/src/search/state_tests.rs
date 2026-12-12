@@ -34,7 +34,25 @@ fn typed(q: &str) -> SearchState {
 const P: fn(usize, UnixTime) -> ResultId = |channel, start| ResultId::Program {
     channel: iptv_search::ChannelId::new(None, format!("synthetic-{channel}")),
     start,
+    end: start + 1800,
 };
+
+#[test]
+fn stale_taps_cannot_choose_a_revised_airing_with_the_same_start() {
+    let mut state = typed("synthetic");
+    let original = pr(3, 105);
+    let old = ResultId::program(&original);
+    state.set_results("synthetic", Vec::new(), vec![original.clone()]);
+    let mut edited = original;
+    edited.end -= 1;
+    let fresh = ResultId::program(&edited);
+    state.set_results("synthetic", Vec::new(), vec![edited]);
+    assert_eq!(state.apply(Pick(Focus::Result(old))), SearchEffect::None);
+    assert_eq!(
+        state.apply(Pick(Focus::Result(fresh.clone()))),
+        SearchEffect::Play(fresh)
+    );
+}
 
 #[test]
 fn idle_shows_history_and_picks_an_entry() {
@@ -339,6 +357,7 @@ fn program_fallback_stays_on_the_semantic_channel_after_positions_change() {
     let mut replacement = original;
     replacement.channel = 9;
     replacement.start = 200;
+    replacement.end = 2000;
     state.set_results("synthetic", Vec::new(), vec![replacement]);
     assert_eq!(state.focus(), &Focus::Result(P(3, 200)));
 }
@@ -354,6 +373,7 @@ fn program_fallback_never_follows_a_recreated_source_with_the_same_content_key()
     state.apply(Pick(Focus::Result(ResultId::Program {
         channel: old_channel.clone(),
         start: 100,
+        end: original.end,
     })));
     let mut refreshed = original.clone();
     refreshed.channel = 9;
@@ -363,14 +383,12 @@ fn program_fallback_never_follows_a_recreated_source_with_the_same_content_key()
         state.focus(),
         &Focus::Result(ResultId::Program {
             channel: old_channel,
-            start: 200
+            start: 200,
+            end: original.end,
         })
     );
     let first = pr(0, 300);
-    let first_id = ResultId::Program {
-        channel: first.identity.clone(),
-        start: first.start,
-    };
+    let first_id = ResultId::program(&first);
     let mut recreated = original;
     recreated.identity =
         iptv_search::ChannelId::in_source(1, "generated-recreated", "shared-provider-key");

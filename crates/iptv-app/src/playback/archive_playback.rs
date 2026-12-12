@@ -2,7 +2,7 @@
 use crate::Playback;
 use crate::playback::player::TuneGroup;
 use iptv_core::guide::{Program, Schedule};
-use iptv_guide::playback::ResolutionAuthority;
+use iptv_guide::playback::{Archive, ResolutionAuthority};
 use iptv_presentation::lists::{ChannelList, ListId};
 use std::rc::Rc;
 
@@ -14,7 +14,21 @@ pub(crate) struct Choice {
     authority: Option<ResolutionAuthority>,
 }
 
+// Match the instant used by EpgSchedule::program_at. A gap or a generated
+// channel has no EPG occurrence and retains its existing minute-based path.
+fn listing_window(schedule: &dyn Schedule, channel: usize, start: i32) -> Option<Archive> {
+    let (epg, local) = iptv_guide::combined::epg_channel(schedule, channel)?;
+    epg.archive_at(
+        local,
+        iptv_core::guide::unix_of(schedule, start).checked_add(59)?,
+    )
+}
+
 impl Choice {
+    pub(super) fn window(&self) -> Option<Archive> {
+        self.pending.window
+    }
+
     fn capture(
         schedule: &dyn Schedule,
         list: ListId,
@@ -31,6 +45,7 @@ impl Choice {
                 channel,
                 program.start,
                 0,
+                listing_window(schedule, channel, program.start),
             )?,
             end: iptv_core::guide::unix_of(schedule, program.end),
             authority,
@@ -50,6 +65,7 @@ impl Choice {
         let program = schedule.program_at(channel, start);
         if (self.playing_context && playing != Some(channel))
             || authority != self.authority
+            || listing_window(schedule, channel, start) != self.window()
             || program.start != start
             || iptv_core::guide::unix_of(schedule, program.end) != self.end
             || !program.can_replay(now, schedule.catchup_days(channel))
@@ -179,23 +195,16 @@ pub(crate) fn select(
         };
         let main = player.main();
         let session = main.health.with_untracked(|health| health.session());
-        crate::playback::player::play(
-            ui,
-            channel,
-            Playback::CatchUp {
-                start: program.start,
-                offset: 0,
-            },
-            TuneGroup::Current,
-        );
+        let playback = Playback::CatchUp {
+            start: program.start,
+            offset: 0,
+            window: choice.window(),
+        };
+        crate::playback::player::play(ui, channel, playback, TuneGroup::Current);
         if ui.is_live()
             && main.health.with_untracked(|health| health.session()) != session
             && crate::root::player::playing_untracked(ui) == Some(channel)
-            && crate::root::player::playback_untracked(ui)
-                == (Playback::CatchUp {
-                    start: program.start,
-                    offset: 0,
-                })
+            && crate::root::player::playback_untracked(ui) == playback
         {
             crate::root::chrome::apply(
                 ui,
@@ -224,7 +233,7 @@ pub(crate) fn authorize_sports_listing(
     ui: nsh_core::prelude::Owner,
     channel: usize,
     program: Program,
-    play: impl FnOnce(usize, Program) + 'static,
+    play: impl FnOnce(usize, Program, Option<Archive>) + 'static,
 ) {
     let schedule = crate::wiring::runtime_owner::schedule();
     let list = ListId::of(crate::root::guide::list_entry_untracked(ui), &*schedule);
@@ -245,7 +254,7 @@ pub(crate) fn authorize_sports_listing(
         if before_play()
             && let Some((channel, program)) = choice.resolve(ui)
         {
-            play(channel, program);
+            play(channel, program, choice.window());
         }
     };
     if let Some(target) = crate::root::live_tune::live_target(ui, channel) {
@@ -276,6 +285,22 @@ mod tests {
         end: i64,
         changed_stream: bool,
     ) -> EpgSchedule {
+        with_airings(
+            reversed,
+            epoch,
+            incarnation,
+            &[(NOW - 3600, end)],
+            changed_stream,
+        )
+    }
+
+    fn with_airings(
+        reversed: bool,
+        epoch: i64,
+        incarnation: &str,
+        airings: &[(i64, i64)],
+        changed_stream: bool,
+    ) -> EpgSchedule {
         let parsed = iptv_providers::m3u::parse_m3u(concat!(
             "#EXTM3U\n",
             "#EXTINF:-1 tvg-id=\"one\" group-title=\"Generated\" catchup=\"shift\" catchup-days=\"3\",One\nhttps://example.test/one.ts\n",
@@ -285,15 +310,17 @@ mod tests {
         let mut builder = SourceBuilder::new(FeedId(1), 0, StoreOptions::default(), NOW);
         let mut matches = std::collections::HashMap::new();
         for (channel, epg_id) in channels.iter().zip(["one", "two"]) {
-            builder.push_data(
-                epg_id,
-                &ProgramData {
-                    start: NOW - 3600,
-                    stop: Some(end),
-                    title: "Generated archive",
-                    ..Default::default()
-                },
-            );
+            for &(start, end) in airings {
+                builder.push_data(
+                    epg_id,
+                    &ProgramData {
+                        start,
+                        stop: Some(end),
+                        title: "Generated archive",
+                        ..Default::default()
+                    },
+                );
+            }
             matches.insert(
                 ChannelKey::new(channel.id.as_str()),
                 vec![EpgRef {
@@ -328,6 +355,92 @@ mod tests {
                 }),
             ))),
         )
+    }
+
+    #[test]
+    fn same_title_replays_keep_exact_seconds_across_reorder_and_refuse_edited_bounds() {
+        let start = NOW - 3600 + 45;
+        let end = start + 60;
+        let airings = [(start, end), (end, NOW - 1800)];
+        let before = with_airings(false, NOW, "original", &airings, false);
+        let program = before.program_at(0, before.minute(start));
+        let choice = Choice::capture(&before, ListId::All, 0, program, false).unwrap();
+        let window = Archive { start, end };
+        assert_eq!(choice.window(), Some(window));
+        assert_eq!(
+            before.listing(0, program),
+            Some(iptv_core::guide::Listing::Title("Generated archive".into()))
+        );
+        let cold =
+            with_airings(true, NOW, "original", &airings, false).held_only(NOW - 900, NOW + 900);
+        assert!(choice.pending.remap(&cold).is_some());
+        assert!(!choice.pending.confirmed(&cold, 1, NOW));
+        let clock = iptv_guide::playback::Clock {
+            now: NOW,
+            local_offset_secs: 0,
+        };
+        assert!(cold.resolve_archive(1, window, 0, clock).is_none());
+        let moved = with_airings(true, NOW + 86400, "original", &airings, false);
+        let (row, playback) = choice.pending.remap(&moved).unwrap();
+        assert_eq!(row, 1);
+        assert!(choice.pending.confirmed(&moved, row, NOW));
+        assert!(
+            !choice
+                .pending
+                .confirmed(&moved, row, start + 3 * iptv_epg::DAY + 1)
+        );
+        assert_eq!(
+            playback,
+            Playback::CatchUp {
+                start: moved.minute(start),
+                offset: 0,
+                window: Some(window)
+            }
+        );
+        for (window, offset) in [
+            (window, 0),
+            (window, 7),
+            (
+                Archive {
+                    start: end,
+                    end: NOW - 1800,
+                },
+                0,
+            ),
+        ] {
+            let source = moved
+                .resolve_archive(row, window, offset, clock)
+                .unwrap()
+                .ready()
+                .unwrap();
+            assert!(
+                source
+                    .url
+                    .contains(&format!("?utc={}&", window.start + offset))
+            );
+        }
+        // Even an edit invisible at minute granularity invalidates the old pick.
+        let edited = with_airings(
+            true,
+            NOW,
+            "original",
+            &[(start, end - 1), (end, NOW - 1800)],
+            false,
+        );
+        assert_eq!(edited.program_at(1, edited.minute(start)), program);
+        assert!(choice.pending.remap(&edited).is_none());
+        assert!(edited.resolve_archive(1, window, 0, clock).is_none());
+        let fresh = Archive {
+            start,
+            end: end - 1,
+        };
+        assert!(
+            edited
+                .resolve_archive(1, fresh, 0, clock)
+                .unwrap()
+                .ready()
+                .is_some()
+        );
     }
 
     #[test]
