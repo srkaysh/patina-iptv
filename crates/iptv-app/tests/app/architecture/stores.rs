@@ -829,3 +829,43 @@ fn recordings_cannot_reconstruct_a_guide_selection() {
         }
     }
 }
+
+#[test]
+fn recording_views_leave_command_policy_to_presentation() {
+    let (root, _) = app_sources();
+    for file in [
+        "screens/recordings_view.rs",
+        "screens/recordings_view/rows.rs",
+    ] {
+        let source = shipped(&code(&root.join(file)));
+        let tokens = rust_tokens(&source);
+        // Icons and colors may match status. Decisions about playback,
+        // pending operations and row eligibility belong to the model.
+        for name in [
+            "resume_ms",
+            "pending_change",
+            "pending_play",
+            "PendingChange",
+        ] {
+            assert!(!tokens.contains(&name), "{file} interprets {name}");
+        }
+        for status in ["Scheduled", "Recording"] {
+            let selection = ["Status", "::", status, "=", ">", "RecordingAction"];
+            assert!(
+                !tokens.windows(selection.len()).any(|w| w == selection),
+                "{file} chooses the {status} action"
+            );
+        }
+        for condition in [
+            ["status", "=", "="],
+            ["status", ".", "active"],
+            ["bytes", ">", "0"],
+            ["bytes", "=", "="],
+        ] {
+            assert!(
+                !tokens.windows(3).any(|w| w == condition),
+                "{file} tests {condition:?}"
+            );
+        }
+    }
+}

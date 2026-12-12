@@ -7,6 +7,7 @@ link to it instead of repeating it.
 | Need | Source of truth |
 |---|---|
 | Layers, dependency rules, crates and the app shell | [Architecture](architecture.md) |
+| Assessing existing features for migration | [Evidence and review order](plans/2026-12-12-feature-migration.md) |
 | The runtime, its service contract, shared live inputs, recording, casting | [runtime](architecture/runtime.md), [service contract](architecture/service-contract.md), [live inputs](architecture/live-inputs.md), [recording, parental and on-demand](architecture/recording-parental-vod.md), [casting](architecture/casting.md) |
 | Subsystem owners, checks and the NSH pin | [Development](development.md), [contribution policy](../CONTRIBUTING.md) |
 | Worked examples for settings, menus, play-bar buttons, pages and source types | [Feature recipes](recipes.md) |

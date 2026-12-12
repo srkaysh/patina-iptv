@@ -653,30 +653,8 @@ impl RecordingsStore {
     }
 
     pub(crate) fn actions_for(&self, job: &Job) -> Vec<RecordingAction> {
-        match job.status {
-            Status::Scheduled => vec![RecordingAction::Cancel],
-            Status::Recording => vec![RecordingAction::Stop],
-            Status::Completed | Status::Partial if job.bytes > 0 => {
-                let playing = (self.hooks().playing_recorded)()
-                    .is_some_and(|(playing_id, _)| playing_id == job.id);
-                vec![
-                    if playing {
-                        RecordingAction::StopPlayback
-                    } else if self.screen.with(|s| {
-                        s.progress
-                            .iter()
-                            .any(|(id, p)| *id == job.id && p.resume_ms() > 0)
-                    }) {
-                        RecordingAction::Resume
-                    } else {
-                        RecordingAction::Play
-                    },
-                    RecordingAction::PlayFromBeginning,
-                    RecordingAction::Delete,
-                ]
-            }
-            _ => vec![RecordingAction::Delete],
-        }
+        let playing = (self.hooks().playing_recorded)().map(|p| p.0);
+        self.screen.with(|s| s.actions_for(job, playing))
     }
 
     pub(crate) fn perform(&self, id: JobId, action: RecordingAction) {

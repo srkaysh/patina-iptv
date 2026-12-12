@@ -83,6 +83,28 @@ pub enum RecordingAction {
     Delete,
 }
 
+impl RecordingAction {
+    pub fn label(self) -> &'static str {
+        match self {
+            RecordingAction::Cancel => "Cancel recording",
+            RecordingAction::Stop => "Stop recording",
+            RecordingAction::Play => "Play recording",
+            RecordingAction::Resume => "Resume recording",
+            RecordingAction::PlayFromBeginning => "Play from beginning",
+            RecordingAction::StopPlayback => "Stop playback",
+            RecordingAction::Delete => "Delete recording",
+        }
+    }
+
+    pub fn row(job: &Job) -> Self {
+        match job.status {
+            Status::Scheduled => Self::Cancel,
+            Status::Recording => Self::Stop,
+            _ => Self::Delete,
+        }
+    }
+}
+
 /// Identifies one opening of a destructive prompt, even for the same job.
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub struct DeleteChoice(pub JobId, pub u64);
@@ -265,8 +287,39 @@ impl Screen {
             job.id == choice.0
                 && self.delete_choice() == Some(choice)
                 && !self.row_busy(job.id)
-                && !job.status.active()
+                && RecordingAction::row(job) == RecordingAction::Delete
         })
+    }
+
+    pub fn row_status(&self, job: &Job) -> &'static str {
+        match self.pending_change(job.id) {
+            Some(PendingChange::Stop) => "Stopping…",
+            Some(PendingChange::Cancel) => "Canceling…",
+            Some(PendingChange::Delete) => "Deleting…",
+            None if self.pending_play == Some(job.id) => "Opening recording…",
+            None if job.status == Status::Recording && job.bytes == 0 => "Starting recording",
+            None => status_label(job.status),
+        }
+    }
+
+    pub fn actions_for(&self, job: &Job, playing: Option<JobId>) -> Vec<RecordingAction> {
+        use RecordingAction::*;
+        if matches!(job.status, Status::Completed | Status::Partial) && job.bytes > 0 {
+            let first = if playing == Some(job.id) {
+                StopPlayback
+            } else if self
+                .progress
+                .iter()
+                .any(|(id, p)| *id == job.id && p.resume_ms() > 0)
+            {
+                Resume
+            } else {
+                Play
+            };
+            vec![first, PlayFromBeginning, Delete]
+        } else {
+            vec![RecordingAction::row(job)]
+        }
     }
 
     /// Finish this recording's write and apply its snapshot if still current.
@@ -387,6 +440,35 @@ mod tests {
             message: String::new(),
         }
     }
+    #[test]
+    fn menus_follow_playback_and_media_while_row_shortcuts_stay_stable() {
+        use RecordingAction::*;
+        let mut s = Screen::default();
+        let mut j = job(5);
+        assert_eq!(s.actions_for(&j, None), [Cancel]);
+        j.status = Status::Recording;
+        assert_eq!(s.actions_for(&j, None), [Stop]);
+        assert_eq!(s.row_status(&j), "Starting recording");
+        for status in [Status::Partial, Status::Completed] {
+            j.status = status;
+            j.bytes = 0;
+            s.progress.clear();
+            assert_eq!(s.actions_for(&j, None), [Delete]);
+            j.bytes = 188;
+            assert_eq!(s.actions_for(&j, None), [Play, PlayFromBeginning, Delete]);
+            s.progress.push((
+                j.id,
+                iptv_core::on_demand::Progress::observed(9000, Some(60000), false),
+            ));
+            assert_eq!(s.actions_for(&j, None), [Resume, PlayFromBeginning, Delete]);
+            assert_eq!(
+                s.actions_for(&j, Some(j.id)),
+                [StopPlayback, PlayFromBeginning, Delete]
+            );
+            assert_eq!(RecordingAction::row(&j), Delete);
+        }
+    }
+
     #[test]
     fn record_toggle_only_matches_the_current_channel_and_incarnation() {
         let mut s = Screen {

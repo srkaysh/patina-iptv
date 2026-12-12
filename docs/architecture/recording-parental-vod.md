@@ -4,10 +4,19 @@ Part of the [Architecture](../architecture.md).
 
 Recording jobs live in `iptv_core::recording`, with the repeating rules of
 earlier versions, kept only so they can be read, listed and retired. The remote and
-touch screen model lives in `iptv_presentation::recording`. The app's
-`recordings_view` renders it and calls the `iptv-runtime` recording service. SQLite stores durable,
-source-scoped intent without resolved stream URLs. A scheduler conditionally
-claims the saved time window, so cancellation invalidates an old read. Jobs are host-local and are removed from portable snapshots/restores.
+touch screen model lives in `iptv_presentation::recording`. It supplies row
+shortcuts, menu actions, labels and pending state. The app's
+`recordings_view` sends a job ID and named action to `RecordingsStore`.
+The store calls the runtime through its port. A delete confirmation belongs
+to one prompt, and a write result belongs to one pending request.
+
+Guide sends the original airing and source incarnation with Record.
+The runtime validates these in the transaction that accepts the adjusted
+capture window. SQLite stores source-scoped intent without resolved stream
+URLs. Cancel and the scheduler both require a Scheduled job at the write.
+If the scheduler wins, Cancel cannot signal the worker. Stop remains
+available for an active capture. Jobs are host-local and are removed from
+portable snapshots and restores.
 Snapshots also drop downloaded guide programs and mark each stored guide as
 never downloaded, so the restored app fetches the guide at its first start.
 

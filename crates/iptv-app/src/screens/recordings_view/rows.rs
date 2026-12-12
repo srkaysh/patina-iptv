@@ -181,11 +181,7 @@ pub(super) fn job_row(
                     move || {
                         job()
                             .map(|j| {
-                                let action = match j.status {
-                                    Status::Scheduled => RecordingAction::Cancel,
-                                    Status::Recording => RecordingAction::Stop,
-                                    _ => RecordingAction::Delete,
-                                };
+                                let action = RecordingAction::row(&j);
                                 (j.id, action, j.request.title)
                             })
                             .into_iter()
