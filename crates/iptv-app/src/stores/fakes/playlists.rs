@@ -196,6 +196,7 @@ impl KeyboardPort for NoKeyboard {
 
 fn sample_playlist(id: i64, name: &str) -> Playlist {
     Playlist {
+        incarnation: "generated".into(),
         policy: Default::default(),
         id: SourceId(id),
         name: name.to_owned(),

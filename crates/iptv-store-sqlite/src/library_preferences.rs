@@ -21,7 +21,9 @@ pub struct GroupRow {
 const SELECT_POLICY: &str =
     "SELECT enabled, refresh_seconds, refresh_on_start FROM source_policy WHERE source_id=?1";
 const UPSERT_POLICY: &str = "INSERT INTO source_policy(source_id,enabled,refresh_seconds,refresh_on_start) \
-     VALUES(?1,?2,?3,?4) ON CONFLICT(source_id) DO UPDATE SET enabled=excluded.enabled,\
+     SELECT ?1,?2,?3,?4 WHERE ?5 IS NULL OR EXISTS \
+     (SELECT 1 FROM guide_revisions WHERE source_id=?1 AND incarnation=?5) \
+     ON CONFLICT(source_id) DO UPDATE SET enabled=excluded.enabled,\
      refresh_seconds=excluded.refresh_seconds,refresh_on_start=excluded.refresh_on_start";
 const SELECT_GROUP_OVERLAY: &str =
     "SELECT custom_name,hidden,position FROM group_overlays WHERE source_id=?1 AND group_id=?2";
@@ -102,16 +104,30 @@ impl Store {
         Ok(policy.unwrap_or_default())
     }
     pub fn set_source_policy(&mut self, id: SourceId, policy: SourcePolicy) -> Result<()> {
+        self.set_source_policy_if_current(id, None, policy)
+    }
+
+    /// Refuse a delayed policy change when the selected source has gone.
+    pub fn set_source_policy_if_current(
+        &mut self,
+        id: SourceId,
+        expected: Option<&str>,
+        policy: SourcePolicy,
+    ) -> Result<()> {
         ensure_source(&self.conn, id)?;
-        self.conn.execute(
+        let changed = self.conn.execute(
             UPSERT_POLICY,
             params![
                 id.0,
                 policy.enabled,
                 policy.refresh_seconds,
-                policy.refresh_on_start
+                policy.refresh_on_start,
+                expected
             ],
         )?;
+        if changed == 0 {
+            return Err(crate::StoreError::SourceNotFound(id));
+        }
         Ok(())
     }
     pub fn library_groups(&self, source: SourceId) -> Result<Vec<GroupRow>> {

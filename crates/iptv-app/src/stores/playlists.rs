@@ -42,6 +42,11 @@ pub(crate) struct LibrarySync {
 /// Narrow runtime/host/settings port for [`PlaylistsStore`].
 pub(crate) trait PlaylistsPort {
     fn load(&self) -> Vec<Playlist>;
+    fn is_current(&self, id: SourceId, incarnation: &str) -> bool {
+        self.load()
+            .iter()
+            .any(|row| row.id == id && row.incarnation == incarnation)
+    }
     fn now_unix(&self) -> i64;
     fn local_offset_minutes(&self, unix: i64) -> i32;
     fn playlist_files_available(&self) -> bool;
@@ -150,15 +155,32 @@ impl PlaylistsStore {
         let mut finished = false;
         self.screen.update(|s| {
             if let Some(s) = s {
-                effect = f(s);
+                effect = f(s).and_then(|effect| {
+                    // A PIN or the task queue can outlive this screen. Keep the
+                    // identity from the displayed row even when the task closes.
+                    let target = match &effect {
+                        Effect::Rename(id, _)
+                        | Effect::Delete(id)
+                        | Effect::Policy(id, _)
+                        | Effect::ToggleOnDemand(id)
+                        | Effect::OpenDetails(id)
+                        | Effect::TryDetails(id, _)
+                        | Effect::ChooseFile(id)
+                        | Effect::SetUserAgent(id, _) => {
+                            Some((*id, s.row(*id)?.incarnation.clone()))
+                        }
+                        _ => None,
+                    };
+                    Some((effect, target))
+                });
                 finished = s.finished();
             }
         });
         if finished {
             self.close();
         }
-        if let Some(effect) = effect {
-            self.perform(effect);
+        if let Some((effect, target)) = effect {
+            self.perform(effect, target);
         }
     }
 
@@ -354,7 +376,7 @@ impl PlaylistsStore {
         });
     }
 
-    fn perform(&self, effect: Effect) {
+    fn perform(&self, effect: Effect, target: Option<(SourceId, String)>) {
         if !self.owner.is_live() {
             return;
         }
@@ -362,7 +384,7 @@ impl PlaylistsStore {
         if matches!(effect, Effect::Policy(..)) {
             (self.hooks().settings_guarded)(Box::new(move || {
                 if store.owner.is_live() {
-                    store.apply_effect(effect);
+                    store.apply_effect(effect, target);
                 }
             }));
             return;
@@ -380,15 +402,15 @@ impl PlaylistsStore {
         {
             (self.hooks().request_settings_access)(Box::new(move || {
                 if store.owner.is_live() {
-                    store.perform(effect);
+                    store.perform(effect, target);
                 }
             }));
             return;
         }
-        self.apply_effect(effect);
+        self.apply_effect(effect, target);
     }
 
-    fn apply_effect(&self, effect: Effect) {
+    fn apply_effect(&self, effect: Effect, target: Option<(SourceId, String)>) {
         if !self.owner.is_live() {
             return;
         }
@@ -397,6 +419,12 @@ impl PlaylistsStore {
         let hooks = self.hooks();
         self.tasks().spawn(Box::pin(async move {
             if !store.owner.is_live() {
+                return;
+            }
+            if let Some((id, incarnation)) = target
+                && !port.is_current(id, &incarnation)
+            {
+                store.reload();
                 return;
             }
             log::info!("iptv playlists: {}", effect_name(&effect));
@@ -467,7 +495,9 @@ impl PlaylistsStore {
                 Effect::OpenDetails(id) => {
                     if let Some(source) = port.source_details(id) {
                         store.update(|s| {
-                            s.open_details(source);
+                            if matches!(s.layer(), Layer::Actions { id: current, .. } if current == id) {
+                                s.open_details(source);
+                            }
                             None
                         });
                     }
@@ -621,6 +651,7 @@ mod tests {
 
     fn sample_playlist(id: i64, name: &str) -> Playlist {
         Playlist {
+            incarnation: "generated".into(),
             id: SourceId(id),
             name: name.into(),
             kind: SourceKind::M3u,
@@ -649,6 +680,7 @@ mod tests {
         add_opened: Cell<usize>,
         refreshed: RefCell<Vec<SourceId>>,
         switched: RefCell<Vec<SourceId>>,
+        deleted: RefCell<Vec<SourceId>>,
         tasks: RefCell<Vec<BoxFuture<()>>>,
     }
 
@@ -711,7 +743,8 @@ mod tests {
         fn rename(&self, _id: SourceId, _name: String) -> BoxFuture<Result<(), PlaylistSaveError>> {
             Box::pin(async { Ok(()) })
         }
-        fn delete(&self, _id: SourceId) -> BoxFuture<Result<(), PlaylistSaveError>> {
+        fn delete(&self, id: SourceId) -> BoxFuture<Result<(), PlaylistSaveError>> {
+            self.0.deleted.borrow_mut().push(id);
             Box::pin(async { Ok(()) })
         }
         fn source_details(&self, _id: SourceId) -> Option<Source> {
@@ -782,6 +815,24 @@ mod tests {
             resume();
             state.drain();
             assert_eq!(state.add_opened.get(), 1);
+
+            state.parental_blocked.set(true);
+            store.act(SourceId(1), Act::Delete);
+            store.confirm(SourceId(1), true);
+            let resume = state
+                .pending_access
+                .borrow_mut()
+                .take()
+                .expect("delete gate");
+            state.parental_blocked.set(false);
+            resume();
+            state.rows.borrow_mut()[0].incarnation = "replacement".into();
+            state.drain();
+            assert!(state.deleted.borrow().is_empty());
+            store.act(SourceId(1), Act::Delete);
+            store.confirm(SourceId(1), true);
+            state.drain();
+            assert_eq!(*state.deleted.borrow(), vec![SourceId(1)]);
         });
     }
 }

@@ -815,6 +815,85 @@ fn a_failed_visibility_save_keeps_the_last_saved_choice_in_the_guide() {
 }
 
 #[test]
+fn a_reused_playlist_id_cannot_receive_queued_rename_or_delete() {
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_secs() as i64;
+    let server = Server::new(now);
+    let host = Host::new();
+    let owner = &host.owner;
+    let (_, channel) = import_fixture(&host, &server, now);
+    let id = channel.source;
+    let expected = owner.playlist_incarnation(id).unwrap();
+    let writer = owner.host_handle().hold_writer().unwrap();
+    assert!(writer.wait_entered(Duration::from_secs(5)));
+    let mut rename = std::pin::pin!(data::rename(owner, id, "Generated stale name"));
+    host.drive(poll_fn(|cx| {
+        assert!(rename.as_mut().poll(cx).is_pending());
+        Poll::Ready(())
+    }));
+    let mut store = iptv_store_sqlite::Store::open_encrypted(
+        host._directory.path().join("iptv.sqlite"),
+        &DatabaseKey::from_bytes(KEY),
+    )
+    .unwrap();
+    assert!(store.delete_source(id).unwrap());
+    let replacement = crate::common::m3u_source("Generated replacement");
+    assert_eq!(store.add_source(&replacement).unwrap(), id);
+    assert_ne!(store.source_incarnation(id).unwrap(), expected);
+    writer.release();
+    assert!(host.drive(rename).is_err());
+    // The displayed snapshot still refers to the deleted source.
+    assert_eq!(owner.playlist_incarnation(id), Some(expected.clone()));
+    assert!(host.drive(data::delete(owner, id)).is_err());
+    assert!(
+        host.drive(data::update_policy(owner, id, |policy| policy.enabled = false))
+            .is_err()
+    );
+    assert!(store.source_policy(id).unwrap().enabled);
+    let original = owner.source_details(id).unwrap();
+    let result = Rc::new(Cell::new(None));
+    let reply = result.clone();
+    data::start_import(
+        owner,
+        data::Job {
+            source: original.clone(),
+            stored: Some(id),
+            purpose: data::Purpose::Background,
+            edit: true,
+            epg_url: None,
+        },
+        move |update| {
+            if let data::Update::Done(done) = update {
+                reply.set(Some(done.unwrap_err().kind));
+            }
+        },
+    );
+    host.until(|| result.get().is_some());
+    assert_eq!(
+        result.get(),
+        Some(iptv_core::add_playlist::FailureKind::Canceled)
+    );
+    assert_eq!(store.source(id).unwrap().unwrap().source, replacement);
+    data::refresh_guide_status(owner);
+    host.until(|| {
+        owner
+            .playlist_incarnation(id)
+            .is_some_and(|current| current != expected)
+    });
+    assert_eq!(owner.source_details(id).unwrap(), replacement);
+    data::try_details_if_current(owner, id, &expected, original);
+    assert!(owner.pending_import_completion(id).is_none());
+    host.drive(data::rename(owner, id, "Generated fresh name"))
+        .unwrap();
+    assert_eq!(
+        store.source(id).unwrap().unwrap().source.name,
+        "Generated fresh name"
+    );
+}
+
+#[test]
 fn a_queued_visibility_save_cannot_change_a_replacement_playlist() {
     run_with_boundary_holds(
         "a_queued_visibility_save_cannot_change_a_replacement_playlist",

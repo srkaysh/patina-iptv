@@ -346,6 +346,7 @@ mod tests {
 
     fn playlist() -> Playlist {
         Playlist {
+            incarnation: "generated".into(),
             id: SourceId(1),
             name: "Synthetic".into(),
             kind: SourceKind::Xtream,

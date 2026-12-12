@@ -20,11 +20,23 @@ pub async fn update_policy(
     id: SourceId,
     edit: impl FnOnce(&mut crate::model::SourcePolicy) + Send + 'static,
 ) -> Result<(), StoreError> {
-    let (policy, visibility_changed) =
-        library::update_policy(owner, id, None, owner.parental_snapshot(), edit).await?;
+    let expected = owner.playlist_incarnation(id);
+    let (policy, visibility_changed) = library::update_policy(
+        owner,
+        id,
+        expected.as_deref(),
+        owner.parental_snapshot(),
+        edit,
+    )
+    .await?;
     if visibility_changed {
         crate::favorites::refresh_vod_availability(owner).await;
-        apply_visibility(owner, id, policy.enabled)?;
+        if expected
+            .as_deref()
+            .is_none_or(|value| same_incarnation(owner, id, value))
+        {
+            apply_visibility(owner, id, policy.enabled)?;
+        }
     }
     Ok(())
 }
@@ -150,7 +162,7 @@ pub fn playlist_visibility_rows(owner: &Rc<Runtime>) -> Vec<Playlist> {
 }
 
 fn same_incarnation(owner: &Runtime, id: SourceId, expected: &str) -> bool {
-    crate::library::load(owner, id).is_some_and(|source| source.incarnation == expected)
+    owner.playlist_incarnation(id).as_deref() == Some(expected)
 }
 
 /// Flip the latest requested visibility, even during a pending save.
@@ -412,6 +424,23 @@ pub(crate) fn activate_after_sync(
     if combined::active(owner) {
         super::schedule_view::rebuild_combined(owner);
     }
+}
+
+/// A document picker can return after the original source was replaced.
+pub fn try_details_if_current(
+    owner: &Rc<Runtime>,
+    id: SourceId,
+    incarnation: &str,
+    source: Source,
+) {
+    if !same_incarnation(owner, id, incarnation) {
+        crate::picked_files::release_unused(
+            owner,
+            [crate::picked_files::origin_of(&source.config)],
+        );
+        return;
+    }
+    try_details(owner, id, source);
 }
 
 pub fn try_details(owner: &Rc<crate::Runtime>, id: SourceId, source: Source) {

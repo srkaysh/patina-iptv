@@ -937,6 +937,7 @@ mod source_tests {
                     &job,
                     &iptv_import::CancelToken::new(),
                     &snapshot,
+                    None,
                 )?;
                 imports::save(&worker, &job, &catalog(), &[], stage(&worker), &publication)
                     .map(|(id, counts, guides, _)| (id, counts, guides))
@@ -1393,6 +1394,10 @@ mod source_tests {
             .parental_change_pin(None, Pin::parse("2468").unwrap())
             .await
             .unwrap();
+        let expected = services
+            .read(move |store| store.source_incarnation(id))
+            .await
+            .unwrap();
         for window in [
             "every_time",
             "min_10",
@@ -1422,7 +1427,11 @@ mod source_tests {
                     .set_setting("parental.live_enabled", iptv_settings::Value::Bool(false))
                     .is_err()
             );
-            assert!(crate::library::delete_source(&owner, id).await.is_err());
+            assert!(
+                crate::library::delete_source(&owner, id, expected.clone())
+                    .await
+                    .is_err()
+            );
             assert!(
                 owner
                     .parental_set_blocked(Target::live(id.0, "generated-channel"), false)
@@ -1553,6 +1562,7 @@ mod source_tests {
                     &iptv_import::CancelToken::new(),
                     &iptv_import::CancelToken::new(),
                     &admission,
+                    None,
                 ))
             })
             .await
@@ -1590,6 +1600,10 @@ mod source_tests {
             .unwrap();
         let authorized = owner.parental_snapshot();
         let added = save(&services, &add, &authorized).await.unwrap().0;
+        let expected = services
+            .read(move |store| store.source_incarnation(added))
+            .await
+            .unwrap();
         // Deletion queues eagerly, so hold the writer until its captured grant
         // has been revoked. Otherwise a fast worker may legitimately delete the
         // source before the lock, making this assertion a scheduling race.
@@ -1604,7 +1618,7 @@ mod source_tests {
         ready
             .recv_timeout(std::time::Duration::from_secs(10))
             .unwrap();
-        let pending = crate::library::delete_source(&owner, added);
+        let pending = crate::library::delete_source(&owner, added, expected.clone());
         owner.parental_lock();
         release.send(()).unwrap();
         writer.await.unwrap();
@@ -1620,7 +1634,11 @@ mod source_tests {
             .parental_authorize(Target::settings(), Pin::parse("2468").unwrap())
             .await
             .unwrap();
-        assert!(crate::library::delete_source(&owner, added).await.unwrap());
+        assert!(
+            crate::library::delete_source(&owner, added, expected)
+                .await
+                .unwrap()
+        );
         assert!(owner.drain_services());
     }
 

@@ -334,6 +334,24 @@ impl Store {
         Ok(())
     }
 
+    /// Renames only the source selected by the editor, in one statement.
+    pub fn rename_source_if_current(
+        &mut self,
+        id: SourceId,
+        expected: &str,
+        name: &str,
+    ) -> Result<()> {
+        let changed = self.conn.execute(
+            "UPDATE sources SET name = ?2, updated_at = ?3 WHERE id = ?1
+             AND EXISTS (SELECT 1 FROM guide_revisions WHERE source_id = ?1 AND incarnation = ?4)",
+            params![id.0, name, self.now(), expected],
+        )?;
+        if changed == 0 {
+            return Err(StoreError::SourceNotFound(id));
+        }
+        Ok(())
+    }
+
     /// Puts the sources in the order of `order` (the playlists' manual
     /// order). Sources it leaves out follow, in their current order.
     pub fn set_source_order(&mut self, order: &[SourceId]) -> Result<()> {
@@ -368,7 +386,27 @@ impl Store {
     /// guide, customizations and history (and forgets it as the shown
     /// source). Returns `false` if it did not exist.
     pub fn delete_source(&mut self, id: SourceId) -> Result<bool> {
-        let tx = self.conn.transaction()?;
+        self.delete_source_checked(id, None)
+    }
+
+    /// Check the confirmation and remove dependent state under one writer lock.
+    pub fn delete_source_if_current(&mut self, id: SourceId, expected: &str) -> Result<bool> {
+        self.delete_source_checked(id, Some(expected))
+    }
+
+    fn delete_source_checked(&mut self, id: SourceId, expected: Option<&str>) -> Result<bool> {
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        if let Some(expected) = expected
+            && !tx.query_row(
+                "SELECT EXISTS (SELECT 1 FROM guide_revisions WHERE source_id = ?1 AND incarnation = ?2)",
+                params![id.0, expected],
+                |row| row.get::<_, bool>(0),
+            )?
+        {
+            return Err(StoreError::SourceNotFound(id));
+        }
         crate::search::forget_source(&tx, self.fts_index, id)?;
         crate::source_settings::forget_active(&tx, id)?;
         let deleted = tx.execute("DELETE FROM sources WHERE id = ?1", [id.0])?;

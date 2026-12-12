@@ -32,6 +32,12 @@ pub(crate) fn start_import_with(
         ))));
         return;
     }
+    // The import pool can be backlogged. An edit must keep its original
+    // identity until the worker can capture its publication authority.
+    let expected = job
+        .stored
+        .filter(|_| job.edit)
+        .and_then(|id| owner.playlist_incarnation(id));
     let purpose = job.purpose;
     let mut import_source = job.stored;
     let completion = crate::library::import_completion(cancel.clone());
@@ -133,7 +139,16 @@ pub(crate) fn start_import_with(
                     visible,
                     cancel_while_queued,
                     move |worker| async move {
-                        pipeline(&worker, job, &tx, &cancel, &revoked, &authorization).await;
+                        pipeline(
+                            &worker,
+                            job,
+                            &tx,
+                            &cancel,
+                            &revoked,
+                            &authorization,
+                            expected,
+                        )
+                        .await;
                     },
                     move || {
                         let _ = failed_if_worker_unavailable.send(Msg::Playlist(Err(

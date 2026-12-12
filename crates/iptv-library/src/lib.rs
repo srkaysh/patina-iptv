@@ -204,6 +204,8 @@ use iptv_providers::model::SourceKind;
 /// addresses, which redact themselves.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Playlist {
+    /// A reused numeric ID must not inherit an open editor or confirmation.
+    pub incarnation: String,
     pub policy: SourcePolicy,
     pub id: SourceId,
     pub name: String,

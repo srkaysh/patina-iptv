@@ -69,6 +69,7 @@ impl Publication {
         job: &Job,
         cancel: &CancelToken,
         authorization: &crate::parental::Snapshot,
+        expected: Option<String>,
     ) -> Result<Self, PublicationError> {
         if cancel.is_canceled() {
             return Err(PublicationError::Superseded);
@@ -91,10 +92,12 @@ impl Publication {
                     // A refresh can wait in the bounded pool while source details
                     // change. It must not adopt the newer incarnation and then
                     // fetch using the older job's connection configuration.
-                    if !job.edit && stored.source.config != job.source.config {
+                    if expected.is_some_and(|incarnation| incarnation != stored.incarnation)
+                        || (!job.edit && stored.source.config != job.source.config)
+                    {
                         return Ok(Err(PublicationError::Superseded));
                     }
-                    Some((id, store.source_incarnation(id)?, stored.source.config))
+                    Some((id, stored.incarnation, stored.source.config))
                 }
                 None => None,
             };
@@ -290,7 +293,15 @@ pub(crate) fn run(
     revoked: &CancelToken,
     authorization: crate::parental::Snapshot,
 ) {
-    services.block_on(pipeline(services, job, tx, cancel, revoked, &authorization));
+    services.block_on(pipeline(
+        services,
+        job,
+        tx,
+        cancel,
+        revoked,
+        &authorization,
+        None,
+    ));
 }
 
 /// The timer's guide check: the stored feeds for the stored channels.
@@ -454,8 +465,9 @@ pub(crate) async fn pipeline(
     cancel: &CancelToken,
     revoked: &CancelToken,
     authorization: &crate::parental::Snapshot,
+    expected: Option<String>,
 ) {
-    let publication = match Publication::capture(services, &job, cancel, authorization) {
+    let publication = match Publication::capture(services, &job, cancel, authorization, expected) {
         Ok(publication) => publication,
         Err(error) => {
             if !services.is_current() {

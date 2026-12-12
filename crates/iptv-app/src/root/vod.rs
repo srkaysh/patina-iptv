@@ -256,6 +256,7 @@ mod tests {
 
     fn playlist(kind: SourceKind) -> crate::wiring::data::Playlist {
         crate::wiring::data::Playlist {
+            incarnation: "generated".into(),
             id: SourceId(1),
             name: "Synthetic".into(),
             kind,
