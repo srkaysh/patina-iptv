@@ -23,14 +23,16 @@ pub(crate) fn layer(
     touch: TouchHook,
     covered: impl Fn() -> bool + Copy + 'static,
 ) -> impl IntoElement {
-    when(
-        move || store.is_open(),
-        move || screen(store, kit, touch, covered),
-    )
+    let review = computed(move || store.review_id());
+    dynamic(move || match review.get() {
+        Some(id) => untracked(move || screen(store, id, kit, touch, covered)),
+        None => view(),
+    })
 }
 
 fn screen(
     store: BackupStore,
+    id: u64,
     kit: Kit,
     touch: TouchHook,
     covered: impl Fn() -> bool + Copy + 'static,
@@ -85,14 +87,14 @@ fn screen(
                         move || tr("Schedule restore"),
                         schedule_focused,
                         move || {
-                            store.choose(RestoreChoice::Schedule);
+                            store.choose(id, RestoreChoice::Schedule);
                         },
                     ),
                     move || reveal() && schedule_focused(),
                 ))
                 .child(scrolling.control(
                     ui_kit::button_kit(kit, touch, size, move || tr("Cancel"), cancel, move || {
-                        store.back();
+                        store.choose(id, RestoreChoice::Cancel);
                     }),
                     move || reveal() && cancel(),
                 )),

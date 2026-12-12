@@ -159,6 +159,7 @@ pub(crate) struct RestoreReviewView {
 
 #[derive(Clone)]
 struct ReviewState {
+    id: u64,
     filename: Option<String>,
     focus: RestoreChoice,
     reveal: bool,
@@ -180,6 +181,7 @@ pub(crate) struct BackupStore {
     owner: Owner,
     pickers: Signal<Pickers>,
     review: Signal<Option<ReviewState>>,
+    next_review: Signal<u64>,
     deps: Stored<Rc<Deps>>,
 }
 
@@ -194,6 +196,7 @@ impl BackupStore {
         Self {
             owner: Owner::current(),
             pickers: signal(initial),
+            next_review: signal(0),
             review: nsh_core::element::signal_with(None, nsh_core::element::SignalEquals::Never),
             deps: stored(Rc::new(Deps {
                 port: Rc::new(port),
@@ -276,18 +279,29 @@ impl BackupStore {
         let port = Rc::clone(&deps.port);
         let notices = Rc::clone(&deps.notices);
         deps.tasks.spawn(Box::pin(async move {
+            if !self.owner.is_live() {
+                return;
+            }
             let Some(session) = port.begin_backup() else {
                 return;
             };
-            if !port.confirm_export_dialog().await {
+            if !port.confirm_export_dialog().await || !self.owner.is_live() {
                 return;
             }
-            if !port.flush_favorites().await {
+            let flushed = port.flush_favorites().await;
+            if !self.owner.is_live() {
+                return;
+            }
+            if !flushed {
                 notices.notify(StoreNotice::RecentChannelChangesSaveFailed);
                 return;
             }
             notices.notify(StoreNotice::BackupWriting);
-            match session.save_export().await {
+            let result = session.save_export().await;
+            if !self.owner.is_live() {
+                return;
+            }
+            match result {
                 ExportOutcome::Saved => notices.notify(StoreNotice::BackupSaved),
                 ExportOutcome::Canceled => notices.notify(StoreNotice::BackupCanceled),
                 ExportOutcome::Failed => {}
@@ -303,17 +317,29 @@ impl BackupStore {
         (deps.hooks.request_settings_access)(Box::new(move || self.run_restore()));
     }
 
-    pub(crate) fn back(self) -> bool {
-        self.choose(RestoreChoice::Cancel)
+    pub(crate) fn review_id(self) -> Option<u64> {
+        if !self.owner.is_live() {
+            return None;
+        }
+        self.review.with(|review| review.as_ref().map(|r| r.id))
     }
 
-    pub(crate) fn choose(self, choice: RestoreChoice) -> bool {
+    pub(crate) fn back(self) -> bool {
+        untracked(|| self.review_id()).is_some_and(|id| self.choose(id, RestoreChoice::Cancel))
+    }
+
+    /// The same filename can be picked twice. Only the controls rendered for
+    /// this review may consume its one-shot reply.
+    pub(crate) fn choose(self, id: u64, choice: RestoreChoice) -> bool {
         if !self.owner.is_live() {
             return false;
         }
-        let response = self
-            .review
-            .with_untracked(|review| review.as_ref().and_then(|review| review.response.take()));
+        let response = self.review.with_untracked(|review| {
+            review
+                .as_ref()
+                .filter(|review| review.id == id)
+                .and_then(|review| review.response.take())
+        });
         if let Some(response) = response {
             self.review.set(None);
             let _ = response.send(choice);
@@ -327,24 +353,25 @@ impl BackupStore {
         if !self.owner.is_live() {
             return;
         }
-        let current_focus = self
+        let Some((id, current_focus)) = self
             .review
-            .with_untracked(|review| review.as_ref().map(|r| r.focus));
+            .with_untracked(|review| review.as_ref().map(|r| (r.id, r.focus)))
+        else {
+            return;
+        };
         let choice = match action {
-            Action::MoveUp if current_focus == Some(RestoreChoice::Schedule) => {
+            Action::MoveUp if current_focus == RestoreChoice::Schedule => {
                 self.scroll(-1);
                 return;
             }
-            Action::MoveDown if current_focus == Some(RestoreChoice::Cancel) => {
+            Action::MoveDown if current_focus == RestoreChoice::Cancel => {
                 self.scroll(1);
                 return;
             }
             Action::MoveLeft | Action::MoveUp => RestoreChoice::Schedule,
             Action::MoveRight | Action::MoveDown => RestoreChoice::Cancel,
             Action::Select => {
-                if let Some(choice) = current_focus {
-                    self.choose(choice);
-                }
+                self.choose(id, current_focus);
                 return;
             }
             Action::Back => {
@@ -400,20 +427,31 @@ impl BackupStore {
         let notices = Rc::clone(&deps.notices);
         let on_settings_changed = Rc::clone(&deps.hooks.on_settings_changed);
         deps.tasks.spawn(Box::pin(async move {
+            if !self.owner.is_live() {
+                return;
+            }
             let Some(session) = port.begin_backup() else {
                 return;
             };
             if port.restore_is_pending() {
-                let can_replace = self.owner.is_live() && self.pickers.get_untracked().open;
-                match port.pending_restore_dialog(can_replace).await {
+                let can_replace = self.pickers.get_untracked().open;
+                let action = port.pending_restore_dialog(can_replace).await;
+                if !self.owner.is_live() {
+                    return;
+                }
+                match action {
                     PendingRestoreAction::Cancel => {
                         let ok = session.cancel_scheduled().await;
+                        if !self.owner.is_live() {
+                            return;
+                        }
                         on_settings_changed();
                         if ok {
                             notices.notify(StoreNotice::BackupRestoreCanceled);
                         }
                         return;
                     }
+                    PendingRestoreAction::Replace if !can_replace => return,
                     PendingRestoreAction::Replace => {}
                     PendingRestoreAction::Keep => {
                         port.offer_restart().await;
@@ -421,14 +459,20 @@ impl BackupStore {
                     }
                 }
             }
+            if !self.pickers.get_untracked().open {
+                return;
+            }
             let Some(mut file) = port.select_import().await else {
                 return;
             };
-            if !self.confirm_review(file.name.take()).await {
+            if !self.confirm_review(file.name.take()).await || !self.owner.is_live() {
                 return;
             }
             notices.notify(StoreNotice::BackupChecking);
             let outcome = session.stage_restore(file.payload).await;
+            if !self.owner.is_live() {
+                return;
+            }
             on_settings_changed();
             if outcome == StageOutcome::Scheduled {
                 notices.notify(StoreNotice::BackupRestoreScheduled);
@@ -442,7 +486,10 @@ impl BackupStore {
             return false;
         }
         let (response, answer) = oneshot::channel();
+        let id = self.next_review.get_untracked().wrapping_add(1);
+        self.next_review.set(id);
         self.review.set(Some(ReviewState {
+            id,
             filename,
             focus: RestoreChoice::Cancel,
             reveal: false,

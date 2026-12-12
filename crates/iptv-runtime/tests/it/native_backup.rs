@@ -321,11 +321,11 @@ fn cancellation_and_parental_denial_do_not_mutate_live_or_pending_data() {
     block_on(busy.worker(|archive| archive.cancel())).unwrap();
     assert!(!owner.restore_is_pending());
     block_on(busy.worker(|archive| archive.cancel())).unwrap();
-    drop(busy);
+    // Keep the same operation alive, as when access changes while the
+    // document picker or review page is open.
     block_on(owner.parental_change_pin(None, iptv_core::parental::Pin::parse("2468").unwrap()))
         .unwrap();
     owner.parental_lock();
-    let busy = owner.begin_backup().unwrap();
     let denied = block_on(busy.worker(|_| -> backup::error::Result<()> {
         panic!("locked backup worker must not enter")
     }))
