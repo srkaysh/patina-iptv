@@ -345,11 +345,16 @@ jobs:
         with:
           persist-credentials: false
       - name: Require every selected lane to pass
+        id: gate
         env:
           PLAN: ${{ needs.plan.outputs.plan }}
           NEEDS: ${{ toJSON(needs) }}
           GH_TOKEN: ${{ github.token }}
         run: python3 tools/ci/validation-plan.py gate
+      # Expose the reason in the jobs API without changing the failed gate.
+      - name: Record draft-only deferral
+        if: failure() && steps.gate.outputs.draft_only == 'true'
+        run: echo "Validation deferred until review"
   # Keep the PR and merge-queue contexts until branch protection requires validation.
   protected-contexts:
     needs: validation

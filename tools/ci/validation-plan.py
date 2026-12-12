@@ -263,6 +263,7 @@ BRANCH_PR_RUNS = 100
 # `macos_app` is the macOS application harness inside the macOS host checks.
 DRAFT_DEFERRED = ("packages", "windows-package", "smoke", "macos_app")
 DRAFT_OPTIONAL = ("macos_host", "ios", "fuzz")
+DRAFT_MESSAGE = "Validation deferred for draft pull request. Mark it ready for review to complete the gate."
 
 
 def select(paths, tier="pr", root=ROOT, candidate_build=False, draft=False, reuse=None, incremental=None,
@@ -619,7 +620,7 @@ def gate(plan, needs):
             or (draft and tier != "pr") or (deferred and not draft)):
         errors.append("draft selection is missing or invalid")
     elif draft:
-        message = "Validation deferred for draft pull request. Mark it ready for review to complete the gate."
+        message = DRAFT_MESSAGE
         if deferred:
             message += f" Deferred lanes: {', '.join(deferred)}."
         errors.append(message)
@@ -1364,6 +1365,9 @@ def main():
             with open(summary, "a", encoding="utf-8") as stream:
                 stream.write("## Validation gate\n\n")
                 stream.writelines(f"- {error}\n" for error in errors)
+        if len(errors) == 1 and errors[0].startswith(DRAFT_MESSAGE) and (output := os.environ.get("GITHUB_OUTPUT")):
+            with open(output, "a", encoding="utf-8") as stream:
+                stream.write("draft_only=true\n")
         return bool(errors)
     event = os.environ["EVENT"]
     tier = os.environ.get("TIER", "") or ("full" if event in ("schedule", "workflow_dispatch") else "pr")

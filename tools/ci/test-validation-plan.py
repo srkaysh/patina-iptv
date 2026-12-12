@@ -1360,6 +1360,20 @@ class Aggregate(unittest.TestCase):
         self.assertIn("selected host: failure", v.gate(draft, needs))
         self.assertEqual(v.select(["docs/ci.md"], draft=True)["deferred"], [])
 
+    def test_gate_marks_only_a_clean_draft_and_still_fails(self):
+        draft = v.select(["tools/ci/validation-plan.py"], draft=True)
+        needs = self.successful_needs(draft)
+        for result in ("success", "failure"):
+            needs["helpers"]["result"] = result
+            with tempfile.TemporaryDirectory() as temp:
+                output = Path(temp) / "output"
+                output.touch()
+                env = {"PLAN": v.json.dumps(draft), "NEEDS": v.json.dumps(needs), "GITHUB_OUTPUT": str(output)}
+                with mock.patch.dict(os.environ, env, clear=True), mock.patch("sys.argv", ["plan", "gate"]):
+                    with redirect_stderr(io.StringIO()):
+                        self.assertTrue(v.main())
+                self.assertEqual(output.read_text(), "draft_only=true\n" if result == "success" else "")
+
     def test_drafts_keep_reusable_mac_and_explicit_ios_checks(self):
         core = v.select(["crates/iptv-core/src/guide.rs"], draft=True)
         self.assertEqual(core["macos_host"], "host")

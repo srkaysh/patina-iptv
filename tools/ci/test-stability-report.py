@@ -319,6 +319,13 @@ class UnitTests(unittest.TestCase):
         self.assertEqual(by_job["smoke / android-smoke (tablet)"]["cause"], "android_smoke")
         self.assertEqual(by_job["smoke / android-smoke (tablet)"]["platform"], "android")
 
+    def test_new_gate_needs_an_explicit_draft_marker(self):
+        gate = {"name": "Require every selected lane to pass", "conclusion": "failure"}
+        for result in ("skipped", "success"):
+            marker = {"name": "Record draft-only deferral", "conclusion": result}
+            job = make_job(1, "validation", "failure", steps=[gate, marker])
+            self.assertEqual(reporter.draft_gate_failure(job), result == "success")
+
     def test_opt_in_timing_counts_assigned_work_once_and_keeps_gate_setup_failures(self):
         client = MockGitHubAPI()
         client.runs = [make_run(1), make_run(2, conclusion="cancelled"), make_run(3, conclusion="failure"),
@@ -326,7 +333,7 @@ class UnitTests(unittest.TestCase):
         job = dict(make_job(1, "host / host-tests (macos-15)"), runner_id=10,
                    created_at="2026-12-01T12:00:00Z", started_at="2026-12-01T12:01:00Z",
                    completed_at="2026-12-01T12:07:00Z")
-        client.jobs[1, 1] = [job]
+        client.jobs[1, 1] = [job, dict(job, id=10, name="test (macos-15)", labels=["ubuntu-24.04"])]
         client.jobs[2, 1] = [
             dict(job, id=2, started_at="2026-12-01T12:04:00Z", conclusion="cancelled"),
             dict(job, id=3), dict(job, id=4, runner_id=None), dict(job, id=5, started_at=None),
@@ -347,6 +354,7 @@ class UnitTests(unittest.TestCase):
         self.assertEqual(sum("/jobs?" in call[0] for call in client.calls), 4)
         self.assertEqual(report["counts"], default["counts"])
         self.assertEqual(report["runner_timing"]["runs_without_jobs"], 1)
+        self.assertEqual(report["runner_timing"]["platforms"]["linux"]["wait_samples"], 1)
         self.assertEqual(report["runner_timing"]["platforms"]["macos"], {
             "wait_samples": 3, "wait_p50_minutes": 1, "wait_p90_minutes": 4, "cancelled_run_minutes": 9,
         })

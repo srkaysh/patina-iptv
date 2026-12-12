@@ -182,6 +182,18 @@ def first_failing_step(job):
     return job.get("conclusion") or "failed"
 
 
+def draft_gate_failure(job):
+    if job.get("name") != "validation" or job.get("conclusion") != "failure":
+        return False
+    if first_failing_step(job) != "Require every selected lane to pass":
+        return False
+    for step in job.get("steps") or ():
+        if step.get("name") == "Record draft-only deferral":
+            return step.get("conclusion") == "success"
+    # Older runs lack the marker step. Preserve the historical estimate for them.
+    return True
+
+
 def classify_from_summary(summary):
     failures = summary.get("failures") or []
     step = summary.get("step") or ""
@@ -318,7 +330,8 @@ def record_timing(jobs, cancelled, waits, cancelled_seconds):
             continue
         if started > ended:
             continue
-        platform = platform_of(job)
+        # Compatibility checks run on Ubuntu even when named for a different OS.
+        platform = "linux" if job.get("name") in GATE_PROXIES else platform_of(job)
         if cancelled:
             cancelled_seconds[platform] += (ended - started).total_seconds()
         try:
@@ -554,8 +567,7 @@ def collect_report(
                 and attempt_conclusion == "failure"
                 and not attempt_lanes
                 and all(job.get("conclusion") in ("success", "skipped") for job in primary_jobs)
-                and any(job.get("name") == "validation" and job.get("conclusion") == "failure"
-                        and first_failing_step(job) == "Require every selected lane to pass" for job in jobs)
+                and any(draft_gate_failure(job) for job in jobs)
             )
             is_superseded_cancelled = attempt_conclusion == "cancelled" and not attempt_lanes
 
