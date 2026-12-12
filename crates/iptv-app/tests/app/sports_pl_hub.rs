@@ -423,6 +423,9 @@ fn portrait_today_leads_with_the_saved_live_match_and_restores_its_full_row() {
     release_premier_league_fixtures(true);
     open_rail_item(app, "Sports hub");
     wait_text(app, "sports-focused-event", THORNWICK);
+    // The guide alone already names the club. Wait for the fixture kick-off
+    // before switching to touch so the next match has its channel choices.
+    wait_text(app, "sports-event-time", "Live · Kick-off 7:30 AM");
     step(app.set_environment("portrait touch and 130% text", |env| {
         env.idiom = Idiom::Pad;
         env.font_scale = 1.3;
