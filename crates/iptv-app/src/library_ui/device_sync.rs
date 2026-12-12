@@ -356,7 +356,7 @@ impl Screen {
                 .child(self.number())
                 .child(self.notice())
                 .child(self.pad()),
-            SyncStage::Asked => column
+            SyncStage::Asked(id) => column
                 .child(self.headline(move || {
                     trf(
                         "{device} wants your library",
@@ -371,9 +371,9 @@ impl Screen {
                     )
                 }))
                 .child(self.row([
-                    self.button(SyncFocus::Decline, || tr("Decline"))
+                    self.button(SyncFocus::Decline(id), || tr("Decline"))
                         .test_id("sync-decline"),
-                    self.primary(SyncFocus::Approve, || tr("Approve"))
+                    self.primary(SyncFocus::Approve(id), || tr("Approve"))
                         .test_id("sync-approve"),
                 ])),
             SyncStage::Sending => column
