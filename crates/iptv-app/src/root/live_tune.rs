@@ -329,6 +329,25 @@ impl LiveTuneEpoch {
             && self.auxiliary.try_with(|epoch| *epoch) == Some(ticket)
     }
 
+    /// A newer choice owns the window. Only retire our own wait when the
+    /// original target disappeared while a connection was closing.
+    fn after_capacity(
+        self,
+        ticket: u64,
+        id: TuneId,
+        schedule: &dyn Schedule,
+        choice: &iptv_core::live::ChannelTarget,
+    ) -> Option<usize> {
+        if !self.is_current(ticket) {
+            return None;
+        }
+        let channel = resolve_live(schedule, choice);
+        if channel.is_none() {
+            self.owner.run(|| retire(self.owner, id));
+        }
+        channel
+    }
+
     pub(crate) fn is_current(self, ticket: u64) -> bool {
         ticket != 0 && self.owner.is_live() && self.epoch.try_with(|epoch| *epoch) == Some(ticket)
     }
@@ -668,12 +687,12 @@ pub(crate) fn admitted(
                     && browser() == at_prompt
                     && tune_epoch.is_none_or(|epoch| epoch.is_current(ticket))
             };
-            let Some(key) = owner.schedule().channel_key(channel) else {
+            let Some(choice) = capture_live(&*owner.schedule(), channel) else {
                 return;
             };
             parental.request_if(target, still_current, move || {
                 let schedule = owner.schedule();
-                if let Some(channel) = schedule.find_channel(&key) {
+                if let Some(channel) = resolve_live(&*schedule, &choice) {
                     start(channel, schedule.channel_name(channel));
                 }
             });
@@ -757,12 +776,15 @@ fn admit_and_reserve_for_play(
                     let wait = owner.wait_for_live_viewing_capacity(Some(surface), source, key);
                     crate::wiring::tasks::spawn_in_app(async move {
                         wait.await;
-                        if tune_epoch.is_some_and(|epoch| epoch.is_current(ticket)) {
-                            if let Some(channel) = resolve_live(&*owner.schedule(), &choice) {
-                                ui.run(|| tune.dispatch(ui, channel, playback, grant, false));
-                            } else {
-                                ui.run(|| retire(ui, tune.request.id));
-                            }
+                        if let Some(epoch) = tune_epoch
+                            && let Some(channel) = epoch.after_capacity(
+                                ticket,
+                                tune.request.id,
+                                &*owner.schedule(),
+                                &choice,
+                            )
+                        {
+                            ui.run(|| tune.dispatch(ui, channel, playback, grant, false));
                         }
                     });
                     return PlayAdmission::Pending;
@@ -1175,6 +1197,44 @@ mod tests {
             assert!(!player.waiting_for_admission());
             ui.dispose();
         });
+    }
+
+    #[test]
+    fn capacity_reply_follows_a_moved_channel_and_retires_only_its_own_wait() {
+        use crate::playback::browse_playback::tests::catalog;
+        let rt = nsh_core::element::Runtime::default();
+        let _entered = rt.enter();
+        let (ui, epoch) = create_root(|| {
+            let epoch = LiveTuneEpoch::new(1);
+            epoch.provide();
+            epoch
+        });
+        let choice = capture_live(&catalog(7, "first", false), 0).unwrap();
+        let original = epoch.begin(LiveHistoryTiming::OnFirstReady).unwrap().id;
+        let ticket = epoch.resume();
+        let moved = catalog(7, "first", true);
+        assert_eq!(
+            epoch.after_capacity(ticket, original, &moved, &choice),
+            Some(1)
+        );
+        let replacement = catalog(7, "second", true);
+        let newer = epoch.begin(LiveHistoryTiming::OnFirstReady).unwrap().id;
+        let latest = epoch.resume();
+        assert_eq!(
+            epoch.after_capacity(ticket, original, &moved, &choice),
+            None
+        );
+        assert_eq!(
+            epoch.after_capacity(ticket, original, &replacement, &choice),
+            None
+        );
+        assert!(epoch.continues(newer));
+        assert_eq!(
+            epoch.after_capacity(latest, newer, &replacement, &choice),
+            None
+        );
+        assert!(!epoch.continues(newer));
+        ui.dispose();
     }
 
     #[test]

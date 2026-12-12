@@ -289,6 +289,7 @@ search	install_search_history
 search	is_desktop
 search	load_search_history
 search	prepare_search_channels
+search	program_timing
 search	release_program_index
 search	resolve_result_channel
 search	save_search_history
