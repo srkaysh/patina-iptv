@@ -741,7 +741,7 @@ fn ready_app(
     let touch = TouchHook::new(move || crate::root::chrome::touched(ui));
     let playback_diagnostics = settings_wiring::bind(ui);
     browse_playback::bind(ui);
-    crate::root::rate_match::bind(ui, rate_match);
+    let desktop_refresh = crate::root::rate_match::bind(ui, rate_match);
     crate::root::multiview::bind_picker(ui);
     crate::root::panels::bind_offered(ui);
     interruption::bind(ui);
@@ -850,11 +850,16 @@ fn ready_app(
             guide_store,
             crate::kit::facts::Kit::new(shared.theme_facts(), chrome.input_facts()),
         ))
-        .child(video::layer(player_store, 0, playback_diagnostics))
+        .child(video::layer(
+            player_store,
+            0,
+            playback_diagnostics,
+            desktop_refresh,
+        ))
         .children((1..player::SURFACES).map(move |s| {
             when(
                 move || multiview::mounted(ui, s) || player_windows::mounted(ui, s),
-                move || video::layer(player_store, s, playback_diagnostics),
+                move || video::layer(player_store, s, playback_diagnostics, desktop_refresh),
             )
         }))
         .child(ui_layers(ui, stores, touch))

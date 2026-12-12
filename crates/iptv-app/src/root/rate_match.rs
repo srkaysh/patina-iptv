@@ -15,6 +15,7 @@ use crate::shell::ports::rate_match::LiveRateMatchPort;
 use crate::stores::rate_match::RateMatchStore;
 use crate::stores::window::WindowSet;
 use crate::{Playback, ViewMode};
+use iptv_player_mpv::RefreshPolicy;
 
 fn store(owner: Owner) -> Option<RateMatchStore> {
     owner.run(WindowSet::lookup).main(|main| main.rate_match)
@@ -69,15 +70,19 @@ fn source(owner: Owner) -> Option<Source> {
     if stream.source.with(Option::is_none) {
         return None;
     }
-    let live = stream.live.get()
-        && crate::root::player::playback(owner) == Playback::Live
-        && player.recorded.with(Option::is_none)
-        && player.vod.with(Option::is_none);
     let token = stream.token.get();
+    let channel = match (stream.key.get(), crate::root::player::playback(owner)) {
+        (Some(key), Playback::Live) => format!("live:{key}"),
+        // A replay must not inherit a live tune's height, cancellation or
+        // switch budget. Seeking within that replay keeps its identity.
+        (Some(key), Playback::CatchUp { start, .. }) => format!("replay:{start}:{key}"),
+        (None, _) => format!("#{token}"),
+    };
     Some(Source {
         token,
-        channel: stream.key.get().unwrap_or_else(|| format!("#{token}")),
-        live,
+        channel,
+        // Includes movies, recordings and replay. Scene gates previews and tiles.
+        eligible: true,
         height: stream
             .size
             .get()
@@ -99,7 +104,8 @@ pub(crate) fn build_rate_match_store(owner: Owner, epoch: Instant) -> RateMatchS
 }
 
 /// Binds reactive display, source, scene, and mode-report feeds to [`RateMatchStore`].
-pub(crate) fn bind(ui: nsh_core::prelude::Owner, store: RateMatchStore) {
+pub(crate) fn bind(ui: nsh_core::prelude::Owner, store: RateMatchStore) -> Signal<RefreshPolicy> {
+    let desktop_refresh = signal(RefreshPolicy::Off);
     effect(move || {
         store.set_timeouts(stretched(TRIAL_MS), stretched(NOTICE_MS));
     });
@@ -127,11 +133,33 @@ pub(crate) fn bind(ui: nsh_core::prelude::Owner, store: RateMatchStore) {
             multiview: crate::playback::multiview::session(ui),
             focused_overlay: mode == ViewMode::Overlay
                 || top.is_some_and(|o| o != Overlay::KeepPictureMode)
+                || crate::root::player::paused(ui)
                 || panels
                 || crate::root::play_bar::shows(ui)
                 || crate::root::chrome::exit_deadline(ui).is_some(),
             foreground: lifecycle() != Lifecycle::Background,
         };
+        if crate::host::DESKTOP {
+            let desktop = keys::DESKTOP_AFR;
+            // A secondary window can be fullscreen on another monitor.
+            // Never drive it with the main player's frame rate.
+            let enabled = scene.foreground
+                && scene.full_screen
+                && !scene.multiview
+                && !crate::playback::player_windows::any_open(ui)
+                && crate::wiring::settings_offer::offer(
+                    crate::wiring::device::current(),
+                    desktop.as_str(),
+                ) == Offer::Advanced
+                && crate::wiring::settings_wiring::read(ui).bool(desktop, &Target::Global);
+            desktop_refresh.set(if !enabled {
+                RefreshPolicy::Off
+            } else if scene.focused_overlay {
+                RefreshPolicy::Hold
+            } else {
+                RefreshPolicy::Match
+            });
+        }
         untracked(|| store.set_scene(scene));
     });
     effect(move || {
@@ -145,6 +173,7 @@ pub(crate) fn bind(ui: nsh_core::prelude::Owner, store: RateMatchStore) {
         };
         untracked(|| store.acknowledged(report.request, ack, report.active));
     });
+    desktop_refresh
 }
 
 pub(crate) fn pacing(owner: Owner, window: &iptv_player_mpv::Pacing) {

@@ -61,6 +61,7 @@ pub const WIRED: &[&str] = &[
     "catchup.timebar_step",
     "search.show_history",
     "playback.afr",
+    keys::DESKTOP_AFR.as_str(),
     keys::SPORTS_ENABLED.as_str(),
     keys::SPORTS_ESPN_FIXTURES.as_str(),
 ];
@@ -180,11 +181,22 @@ const RETIRED: &[&str] = &[
 /// - `player.info_on_switch`: it applies to zapping with keys, which a
 ///   phone or a tablet has only with a keyboard or a D-pad connected. A
 ///   connected iPad keyboard brings the row back immediately.
-/// - `playback.afr` (match the content's frame rate): an Android TV's only,
-///   on the Advanced page. Only its host switches display modes; a stored
-///   value that arrives elsewhere (a backup) does nothing.
+/// - Frame-rate matching has separate TV and desktop switches. An Android
+///   TV backup must never opt a desktop into changing the monitor mode.
 fn by_device(device: Device, key: &str) -> Option<Offer> {
     let input = device.input();
+    if key == keys::DESKTOP_AFR.as_str() {
+        use iptv_core::capabilities::Platform;
+        let desktop = matches!(
+            device.host.platform,
+            Platform::Linux | Platform::Macos | Platform::Windows
+        );
+        return Some(if desktop && device.form_factor() == FormFactor::Desktop {
+            Offer::Advanced
+        } else {
+            Offer::Hidden
+        });
+    }
     if key == keys::AFR.as_str() {
         let android_tv = device.host.platform == iptv_core::capabilities::Platform::Android
             && device.form_factor() == FormFactor::Tv;
@@ -644,7 +656,7 @@ mod tests {
     /// Matching the content's frame rate: on the Advanced page of an
     /// Android TV, hidden on every other device and platform.
     #[test]
-    fn frame_rate_matching_is_an_android_tv_advanced_setting() {
+    fn frame_rate_matching_has_separate_tv_and_desktop_opt_ins() {
         use iptv_core::capabilities::{Host, Platform};
         for platform in [
             Platform::Android,
@@ -675,6 +687,20 @@ mod tests {
                         Offer::Hidden
                     };
                     assert_eq!(offer(device, "playback.afr"), expected, "{device:?}");
+                    let desktop = form_factor == FormFactor::Desktop
+                        && matches!(
+                            platform,
+                            Platform::Linux | Platform::Windows | Platform::Macos
+                        );
+                    assert_eq!(
+                        offer(device, "playback.desktop_afr"),
+                        if desktop {
+                            Offer::Advanced
+                        } else {
+                            Offer::Hidden
+                        },
+                        "{device:?}"
+                    );
                 }
             }
         }

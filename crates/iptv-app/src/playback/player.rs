@@ -1266,9 +1266,6 @@ fn close(owner: Owner, player: Player, surface: usize) {
     stream.seek.set(None);
     stream.resume_ms.set(None);
     stream.reopen_seek.set(None);
-    if stream.size.with_untracked(Option::is_some) {
-        stream.size.set(None);
-    }
     crate::playback::media::reset(stream, surface);
 }
 

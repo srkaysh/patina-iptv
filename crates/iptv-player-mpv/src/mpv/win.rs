@@ -287,6 +287,10 @@ struct Frame {
 #[derive(Clone)]
 struct PixelBlock([u8; 64]);
 impl Video {
+    pub(super) fn refresh_output(&self) -> Option<String> {
+        super::win_refresh::output()
+    }
+
     fn new(ctx: ComponentContext) -> Self {
         Self {
             ctx,

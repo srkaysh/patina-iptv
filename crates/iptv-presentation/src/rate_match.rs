@@ -1,5 +1,5 @@
-//! Frame-rate matching for live TV (Android TV): which display mode a live
-//! channel's measured frame rate asks for ([`rate::choose`]), and when that
+//! Frame-rate matching on Android TV, including which display mode a
+//! stream's measured frame rate asks for ([`rate::choose`]), and when that
 //! mode is requested, tried, kept, reverted and released ([`Matcher`]).
 //! Portable policy only: the host reports the display and the stream and
 //! executes the request (`displayMode` on `tv.device`); it never decides.
@@ -10,7 +10,7 @@
 //! |---|---|---|
 //! | any | setting off (enabled = offered and on), or no display | Idle; the request is cleared, remembered modes forgotten when turned off |
 //! | any | system preference Never | Blocked; the request is cleared |
-//! | Idle | a live source on the main player | Measuring |
+//! | Idle | an eligible source on the main player | Measuring |
 //! | Measuring | exact measured rate and HDR type known, the chooser asks for a switch the target is not suppressed for | Dwelling |
 //! | Dwelling | 5 s of full-screen dwell, nothing focused over it, speed 1.0, the rate held 10 s if it changed | Notifying |
 //! | Dwelling / Notifying | a new token (surfing) | Measuring (dwell from 0; a reopened stream of the same channel keeps it) |
@@ -31,10 +31,11 @@
 //! | Confirming | the window has no presented count (before Android 14) | Matched; inconclusive, never reverted on rendered frames alone |
 //! | Reverting | the prior mode is active | Matched (a mode was held before) or Idle (the request cleared) |
 //! | Reverting | 5 s without it | Idle; the request cleared |
+//! | Measuring / Matched | an exact active mode repeatedly presents full counts with uneven spacing | Notifying if an eligible alternative remains |
 //! | Matched | a zap to a channel of the same target, pause, the guide, multiview | Matched |
 //! | Matched | a channel with another target dwells | Dwelling → Notifying → Requesting |
 //! | Matched | the stream's HDR type is one the mode lacks | Idle; released |
-//! | Matched | a non-live source opens; no source for 10 s; destroyed | Idle; released |
+//! | Matched | an ineligible source opens; no source for 10 s; destroyed | Idle; released |
 //!
 //! A failed mode is skipped for this display setup. Each tune gets at most
 //! one alternative after a failure for a given target. An explicit revert

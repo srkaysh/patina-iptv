@@ -126,6 +126,30 @@ fn rates_are_exact_within_a_hundredth_of_a_hertz() {
     assert_eq!(Rate::from_units(0), None);
 }
 
+#[test]
+fn film_prefers_exact_multiples_then_neighbour_multiples_and_avoids_three_two() {
+    let mut display = sixty_only();
+    assert_eq!(chosen(24.0, Hdr::Sdr, &display), Choice::No(Why::NoMode));
+    display.modes.push(mode(2, 1920, 1080, 120.0));
+    assert_eq!(
+        switch_to(&chosen(24.0, Hdr::Sdr, &display)),
+        Some((2, false))
+    );
+    assert_eq!(
+        switch_to(&chosen(HZ_23976, Hdr::Sdr, &display)),
+        Some((2, true))
+    );
+    display.active = display.modes[1].clone();
+    display.modes.push(mode(3, 1920, 1080, 24.0));
+    assert_eq!(chosen(24.0, Hdr::Sdr, &display), Choice::Stay);
+    assert_eq!(chosen(HZ_23976, Hdr::Sdr, &display), Choice::Stay);
+    display.modes.push(mode(4, 1920, 1080, 119.88));
+    assert_eq!(
+        switch_to(&chosen(HZ_23976, Hdr::Sdr, &display)),
+        Some((4, false))
+    );
+}
+
 /// Every row of the target table on the Chromecast, which starts at 4K
 /// 29.97: same physical size only.
 #[test]
@@ -155,12 +179,14 @@ fn the_target_table_on_the_chromecast() {
     );
     // 29.97 on 29.97: every frame is shown already.
     assert_eq!(chosen(HZ_2997, Hdr::Sdr, &display), Choice::Stay);
-    // 23.976 and 24: no switch in this plan.
     assert_eq!(
-        chosen(HZ_23976, Hdr::Sdr, &display),
-        Choice::No(Why::NoTarget)
+        switch_to(&chosen(HZ_23976, Hdr::Sdr, &display)),
+        Some((1, false))
     );
-    assert_eq!(chosen(24.0, Hdr::Sdr, &display), Choice::No(Why::NoTarget));
+    assert_eq!(
+        switch_to(&chosen(24.0, Hdr::Sdr, &display)),
+        Some((2, false))
+    );
     assert_eq!(chosen(48.0, Hdr::Sdr, &display), Choice::No(Why::NoTarget));
     // At 59.94, 29.97 stays (a whole multiple in the same family), 30
     // does not.
@@ -443,7 +469,7 @@ impl Rig {
             Some(Source {
                 token,
                 channel: channel.into(),
-                live: true,
+                eligible: true,
                 height: Some(1080),
             }),
             self.now,
@@ -522,7 +548,7 @@ fn nothing_happens_while_disabled_or_on_a_device_that_does_not_offer_it() {
         Some(Source {
             token: 1,
             channel: "fifty".into(),
-            live: true,
+            eligible: true,
             height: Some(1080),
         }),
         0,
@@ -1072,7 +1098,7 @@ fn a_new_measured_rate_must_hold_ten_seconds() {
 const RATE_HOLD: u64 = 10_000;
 
 #[test]
-fn the_non_live_source_and_no_source_release() {
+fn an_ineligible_source_and_no_source_release() {
     let mut r = Rig::uniform();
     r.switch_to_50(1);
     r.apply();
@@ -1081,7 +1107,7 @@ fn the_non_live_source_and_no_source_release() {
         Some(Source {
             token: 2,
             channel: "fifty".into(),
-            live: false,
+            eligible: false,
             height: Some(1080),
         }),
         r.now,
@@ -1089,7 +1115,7 @@ fn the_non_live_source_and_no_source_release() {
     assert_eq!(
         r.requested(),
         None,
-        "catch-up opens in the display's own mode"
+        "an ineligible source opens in the display's own mode"
     );
 
     let mut r = Rig::uniform();
@@ -1234,6 +1260,201 @@ fn unanswered_alternates_do_not_walk_the_mode_table() {
     assert_eq!(r.requested(), None, "no third mode on this tune");
 }
 
+fn uneven_25p() -> Pacing {
+    Pacing {
+        token: 1,
+        measured: Some(25.0),
+        hdr: Hdr::Sdr,
+        speed: 1.0,
+        clean: true,
+        rendered: 25.0,
+        presented: Some(25.0),
+        uneven_share: Some(0.99),
+    }
+}
+
+fn already_at_50() -> Rig {
+    let mut display = uniform();
+    display.active = display.mode(6).unwrap().clone();
+    let mut r = Rig::on(display);
+    r.play(1, "generated");
+    r.pacing(1, Some(25.0), Hdr::Sdr);
+    r.wait(matcher::CHECK_AFTER_MS);
+    r
+}
+
+#[test]
+fn an_already_matching_mode_with_repeated_judder_gets_one_guarded_alternative() {
+    let mut r = already_at_50();
+    r.display.modes.push(mode(40, 1920, 1080, 100.0));
+    r.m.set_display(Some(r.display.clone()), r.now);
+    r.m.pacing(uneven_25p(), r.now);
+    r.wait(5_000);
+    assert!(!r.m.notice());
+    r.m.pacing(uneven_25p(), r.now);
+    assert!(r.m.notice());
+    assert_eq!(r.requested(), None);
+    r.wait(NOTICE_MS);
+    assert_eq!(r.requested(), Some(16));
+    r.apply();
+    assert_eq!(r.m.prompt().unwrap().lines, 1080);
+    r.answer(Answer::Keep);
+    r.wait(matcher::CHECK_AFTER_MS);
+    r.m.pacing(uneven_25p(), r.now);
+    r.wait(5_000);
+    r.m.pacing(uneven_25p(), r.now);
+    assert_eq!(r.requested(), Some(6), "restore the original output");
+    r.apply();
+    for _ in 0..5 {
+        r.wait(5_000);
+        r.m.pacing(uneven_25p(), r.now);
+    }
+    assert!(!r.m.notice());
+    assert_eq!(r.requested(), None, "never try the third mode");
+}
+
+#[test]
+fn ongoing_checks_reset_on_setup_and_source_changes_and_never_downscale_uhd() {
+    let mut r = already_at_50();
+    r.m.pacing(uneven_25p(), r.now);
+    r.display.identity = Some("SYN:0002".into());
+    r.m.set_display(Some(r.display.clone()), r.now);
+    r.wait(5_000);
+    r.m.pacing(uneven_25p(), r.now);
+    assert!(!r.m.notice(), "no evidence from the previous setup");
+    r.wait(5_000);
+    r.m.pacing(uneven_25p(), r.now);
+    assert!(r.m.notice());
+
+    r.play(2, "generated");
+    assert!(!r.m.notice(), "cancel an obsolete notice on reconnect");
+    r.m.set_source(
+        Some(Source {
+            token: 2,
+            channel: "generated".into(),
+            eligible: true,
+            height: Some(2160),
+        }),
+        r.now,
+    );
+    for _ in 0..6 {
+        r.wait(5_000);
+        r.m.pacing(uneven_25p(), r.now);
+        r.m.pacing(
+            Pacing {
+                token: 2,
+                ..uneven_25p()
+            },
+            r.now,
+        );
+        assert!(!r.m.notice());
+    }
+    assert_eq!(r.requested(), None, "no eligible alternative at 4K");
+}
+
+#[test]
+fn a_kept_mode_can_degrade_after_passing_and_back_restores_it() {
+    let mut r = Rig::uniform();
+    r.play(1, "generated");
+    r.pacing(1, Some(25.0), Hdr::Sdr);
+    r.wait(DWELL_MS);
+    r.apply();
+    r.answer(Answer::Keep);
+    r.wait(matcher::CHECK_AFTER_MS);
+    r.window(1, Some(25.0), Hdr::Sdr, true, 25.0, Some(25.0));
+    assert_eq!(r.m.phase(), Phase::Matched);
+    for _ in 0..2 {
+        r.wait(5_000);
+        r.m.pacing(uneven_25p(), r.now);
+    }
+    assert!(r.m.notice());
+    r.wait(NOTICE_MS);
+    assert_eq!(r.requested(), Some(16), "no intermediate switch");
+    assert!(!r.m.memory().accepted(key(50.0)));
+    r.apply();
+    assert!(r.m.back(r.now));
+    assert_eq!(r.requested(), Some(6));
+    r.apply();
+    for _ in 0..4 {
+        r.wait(5_000);
+        r.m.pacing(uneven_25p(), r.now);
+    }
+    assert_eq!(r.requested(), Some(6));
+    assert!(!r.m.notice());
+}
+
+#[test]
+fn ongoing_checks_need_fresh_full_screen_evidence_until_the_notice_ends() {
+    let mut r = already_at_50();
+    let bad = uneven_25p();
+    r.m.pacing(bad, r.now);
+    r.wait(30_000);
+    r.m.pacing(bad, r.now);
+    r.m.pacing(bad, r.now);
+    assert!(!r.m.notice(), "stale or duplicate evidence");
+    for gap in [
+        Pacing {
+            presented: Some(18.0),
+            ..bad
+        },
+        Pacing {
+            measured: None,
+            ..bad
+        },
+        Pacing {
+            clean: false,
+            ..bad
+        },
+        Pacing {
+            uneven_share: None,
+            ..bad
+        },
+        Pacing { speed: 1.5, ..bad },
+        Pacing {
+            uneven_share: Some(0.01),
+            ..bad
+        },
+    ] {
+        r.wait(2_500);
+        r.m.pacing(gap, r.now);
+        r.wait(2_500);
+        r.m.pacing(bad, r.now);
+        assert!(!r.m.notice(), "{gap:?}");
+    }
+    r.scene(Scene {
+        focused_overlay: true,
+        ..FULL
+    });
+    r.wait(5_000);
+    r.m.pacing(bad, r.now);
+    r.scene(FULL);
+    r.wait(5_000);
+    r.m.pacing(bad, r.now);
+    assert!(!r.m.notice());
+    r.wait(5_000);
+    r.m.pacing(bad, r.now);
+    assert!(r.m.notice());
+    r.m.pacing(
+        Pacing {
+            uneven_share: Some(0.01),
+            ..bad
+        },
+        r.now,
+    );
+    assert!(!r.m.notice(), "recovered before the switch");
+    for _ in 0..2 {
+        r.wait(5_000);
+        r.m.pacing(bad, r.now);
+    }
+    assert!(r.m.back(r.now));
+    for _ in 0..3 {
+        r.wait(5_000);
+        r.m.pacing(bad, r.now);
+    }
+    assert!(!r.m.notice());
+    assert_eq!(r.requested(), None);
+}
+
 #[test]
 fn full_throughput_can_hide_uneven_holds_on_a_reported_50_hz_mode() {
     let mut r = Rig::uniform();
@@ -1243,16 +1464,7 @@ fn full_throughput_can_hide_uneven_holds_on_a_reported_50_hz_mode() {
     r.apply();
     r.answer(Answer::Keep);
     r.wait(matcher::CHECK_AFTER_MS);
-    let uneven = Pacing {
-        token: 1,
-        measured: Some(25.0),
-        hdr: Hdr::Sdr,
-        speed: 1.0,
-        clean: true,
-        rendered: 25.0,
-        presented: Some(25.0),
-        uneven_share: Some(0.99),
-    };
+    let uneven = uneven_25p();
     r.m.pacing(uneven, r.now);
     r.m.pacing(
         Pacing {
@@ -1381,7 +1593,7 @@ fn a_failed_4k50_mode_can_fall_back_to_1080p50() {
             Some(Source {
                 token: 4,
                 channel: "generated-uhd".into(),
-                live: true,
+                eligible: true,
                 height: Some(2160),
             }),
             restarted.now,
@@ -1702,7 +1914,7 @@ fn the_matcher_waits_for_the_pictures_size_on_the_chromecast() {
         Some(Source {
             token: 1,
             channel: "sixty".into(),
-            live: true,
+            eligible: true,
             height: None,
         }),
         0,
@@ -1718,7 +1930,7 @@ fn the_matcher_waits_for_the_pictures_size_on_the_chromecast() {
         Some(Source {
             token: 1,
             channel: "sixty".into(),
-            live: true,
+            eligible: true,
             height: Some(1080),
         }),
         r.now,

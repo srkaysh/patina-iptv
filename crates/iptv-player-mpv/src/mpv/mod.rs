@@ -65,8 +65,14 @@ mod gl;
 mod handle;
 #[cfg(not(windows))]
 mod held;
+#[cfg(target_os = "linux")]
+mod linux_refresh;
+#[cfg(target_os = "macos")]
+mod mac_refresh;
 mod map;
 mod pip;
+#[cfg(not(target_os = "ios"))]
+mod refresh;
 mod stats;
 #[cfg(windows)]
 mod win;
@@ -76,6 +82,8 @@ mod win_angle;
 mod win_diagnostics;
 #[cfg(windows)]
 mod win_fence;
+#[cfg(windows)]
+mod win_refresh;
 mod worker;
 #[cfg(windows)]
 use win as platform;
@@ -110,6 +118,8 @@ mod tests;
 use mac as platform;
 #[cfg(target_os = "ios")]
 mod ios;
+#[cfg(any(target_os = "ios", test))]
+mod ios_cadence;
 #[cfg(target_os = "ios")]
 mod ios_pip;
 #[cfg(target_os = "ios")]
@@ -344,6 +354,8 @@ struct Inner {
     /// A control thread that ended, kept until its replacement starts.
     dead: RefCell<Option<Worker>>,
     playback_diagnostics: Cell<bool>,
+    #[cfg(not(target_os = "ios"))]
+    refresh: RefCell<refresh::Controller>,
     render: Cell<*mut ffi::mpv_render_context>,
     #[cfg(not(windows))]
     gl: Cell<Option<gl::Gl>>,
@@ -410,6 +422,8 @@ impl Inner {
             worker: RefCell::new(worker),
             dead: RefCell::default(),
             playback_diagnostics: Cell::new(false),
+            #[cfg(not(target_os = "ios"))]
+            refresh: RefCell::default(),
             render: Cell::new(std::ptr::null_mut()),
             #[cfg(not(windows))]
             gl: Cell::new(None),
@@ -500,6 +514,15 @@ impl Inner {
 
     /// Prop `name` of the contract changed; any other name is ignored.
     fn set_prop(&self, name: &str, value: Option<&Value>) {
+        #[cfg(not(target_os = "ios"))]
+        if name == crate::MATCH_REFRESH_PROP {
+            self.refresh.borrow_mut().set_policy(
+                value
+                    .and_then(|v| serde_json::from_value(v.clone()).ok())
+                    .unwrap_or_default(),
+            );
+            return;
+        }
         if name == crate::PLAYBACK_DIAGNOSTICS_PROP {
             let enabled = value.and_then(Value::as_bool).unwrap_or(false);
             if self.playback_diagnostics.replace(enabled) != enabled {
@@ -718,6 +741,9 @@ impl Inner {
             st.fps = 0.0;
             st.channels = 0;
             st.format_sent = (0.0, 0);
+            st.width = 0;
+            st.height = 0;
+            st.reported = (0, 0);
             st.video_id = None;
             st.video_selected = false;
             st.url.clone()
@@ -1135,6 +1161,11 @@ impl Inner {
             }
             Note::Width(v) | Note::Height(v) => {
                 let mut st = self.state.borrow_mut();
+                // The previous file can still have format replies queued.
+                // Restart queries both dimensions for the new entry.
+                if !self.current(&st) {
+                    return;
+                }
                 if matches!(note, Note::Width(_)) {
                     st.width = v;
                 } else {
@@ -1244,6 +1275,12 @@ impl Inner {
                     );
                 }
             }
+            #[cfg(not(target_os = "ios"))]
+            Note::Cadence(token, measured) => {
+                if self.refresh.borrow().enabled() && self.state.borrow().token == token {
+                    self.sample_refresh(measured);
+                }
+            }
             Note::Position(seconds) => {
                 if self.playing() {
                     let ms = (seconds.max(0.0) * 1000.0).round() as u64;
@@ -1259,9 +1296,43 @@ impl Inner {
         st.playing && !st.paused && !st.buffering && self.current(&st)
     }
 
+    // A zap or reconnect may be between load and first frame for several
+    // ticks. Hold the output through that gap without accruing dwell.
+    #[cfg(not(target_os = "ios"))]
+    fn refresh_active(&self, st: &State) -> bool {
+        if st.playing {
+            self.current(st) && st.video_selected
+        } else {
+            st.url.is_some() && (st.deferred || st.last_state == PlayerState::Buffering)
+        }
+    }
+
+    #[cfg(not(target_os = "ios"))]
+    fn sample_refresh(&self, measured: Option<f64>) {
+        let (active, token, declared) = {
+            let st = self.state.borrow();
+            (self.refresh_active(&st), st.token, st.fps)
+        };
+        let output = active.then(|| self.video.refresh_output()).flatten();
+        let fps = measured
+            .filter(|v| v.is_finite() && *v > 0.0)
+            .unwrap_or(declared);
+        self.refresh
+            .borrow_mut()
+            .sample(output, token, self.playing(), fps);
+    }
+
     /// Asks for the position (ms from where the source opened: mpv rebases
     /// a stream's first timestamp to 0) while the current file plays.
     fn tick(&self) {
+        #[cfg(not(target_os = "ios"))]
+        if self.refresh.borrow().enabled() {
+            if self.playing() {
+                self.send(Cmd::Cadence(self.state.borrow().token));
+            } else {
+                self.sample_refresh(None);
+            }
+        }
         if self.playing() {
             self.send(Cmd::Position);
         }

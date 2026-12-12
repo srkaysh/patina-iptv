@@ -249,7 +249,7 @@ class PlayerComponent(
     private val captions = CaptionChannels { ticker.post { if (!away) emitTracks() } }
 
     /** The display's vsync period, for the frame gate. */
-    private val vsync = VsyncPeriod(context)
+    private val vsync = VsyncPeriod(surface)
     private val videoLog = Log.isLoggable(VIDEO_TAG, Log.DEBUG)
 
     /** This player's frame pacing ([PacedVideoRenderer]) and its `pacing` event. */
@@ -331,6 +331,10 @@ class PlayerComponent(
             // Nothing plays in the background ([background] stops the
             // player), so a wake lock would only duplicate the screen's.
             .setWakeMode(C.WAKE_MODE_NONE)
+            // One owner for Surface frame-rate hints, for live and VOD. Media3
+            // refines missing or inaccurate format rates from presentation times
+            // and clears the hint on stop. Leave disruptive mode changes to TV settings.
+            .setVideoChangeFrameRateStrategy(C.VIDEO_CHANGE_FRAME_RATE_STRATEGY_ONLY_IF_SEAMLESS)
             // The app owns stall checks and retries; Media3's own stuck-player
             // errors (since 1.9) would end a stalled stream on their own clock.
             .setStuckBufferingDetectionTimeoutMs(Int.MAX_VALUE)

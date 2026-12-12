@@ -34,6 +34,7 @@ fn media_reset_writes_tracks_choice_and_format_in_separate_ordered_updates() {
         media::on_tracks(main, 0, sample_tracks());
         media::choose(main, Kind::Audio, "a1".to_owned());
         media::on_format(main, Some(59.94), Some(6));
+        main.size.set(Some((3840, 2160)));
 
         let trace = record_effect(ui, move || {
             (
@@ -49,6 +50,7 @@ fn media_reset_writes_tracks_choice_and_format_in_separate_ordered_updates() {
         // 2. choice -> default
         // 3. format -> default
         media::reset(main, 0);
+        assert_eq!(main.size.get(), None);
 
         assert_eq!(
             *trace.borrow(),

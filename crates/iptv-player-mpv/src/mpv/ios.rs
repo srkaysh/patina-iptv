@@ -15,9 +15,10 @@
 // Apple marks OpenGL ES deprecated; mpv's render API needs it.
 #![allow(deprecated)]
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::ffi::{CStr, c_void};
 use std::sync::OnceLock;
+use std::time::{Duration, Instant};
 
 use dispatch2::{DispatchQueue, DispatchTime};
 pub use nsh_platform_ios::ComponentContext;
@@ -26,7 +27,8 @@ use objc2::rc::Retained;
 use objc2::runtime::{AnyClass, AnyObject, Bool};
 use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
 use objc2_core_foundation::{CGPoint, CGRect};
-use objc2_foundation::{NSObject, NSObjectProtocol};
+use objc2_foundation::{NSObject, NSObjectProtocol, NSRunLoop, NSRunLoopCommonModes};
+use objc2_quartz_core::{CADisplayLink, CAFrameRateRange};
 use objc2_ui_kit::{UIEvent, UIResponder, UIView};
 use serde_json::Value;
 
@@ -330,7 +332,22 @@ define_class!(
 
         #[unsafe(method(didMoveToWindow))]
         fn moved_to_window(&self) {
+            if let Some(p) = find(self.ivars().player) {
+                p.video.stop_link();
+            }
             self.resized();
+        }
+
+        #[unsafe(method(videoTick:))]
+        fn video_tick(&self, _link: &CADisplayLink) {
+            if self.ivars().queued.get() {
+                self.draw();
+            } else if let Some(p) = find(self.ivars().player)
+                && (!p.playing() || p.video.last_request.get().elapsed() >= Duration::from_millis(250))
+            {
+                // Paused, stalled, or no more frames arriving from mpv.
+                p.video.stop_link();
+            }
         }
     }
 );
@@ -440,6 +457,9 @@ impl VideoView {
 /// The view the player draws in, and its picture in picture.
 pub(super) struct Video {
     view: Retained<VideoView>,
+    // The link retains the view, which only knows the player by id.
+    link: RefCell<Option<Retained<CADisplayLink>>>,
+    last_request: Cell<Instant>,
     pub(super) pip: super::ios_pip::Pip,
 }
 
@@ -447,6 +467,8 @@ impl Video {
     fn new(mtm: MainThreadMarker, player: u64) -> Video {
         Video {
             view: VideoView::new(mtm, player),
+            link: RefCell::new(None),
+            last_request: Cell::new(Instant::now()),
             pip: super::ios_pip::Pip::default(),
         }
     }
@@ -467,10 +489,62 @@ impl Video {
         self.view.resized();
     }
 
-    /// Draws again soon: once per turn of the main queue, however many
-    /// frames asked.
+    fn stop_link(&self) {
+        if let Some(link) = self.link.take() {
+            link.invalidate();
+            self.view.ivars().queued.set(false);
+        }
+    }
+
+    /// Keep startup, fixed-rate displays and software PiP on the main queue.
+    /// On ProMotion, coalesce mpv's requests at the next screen refresh.
+    fn use_display_link(&self) -> bool {
+        let Some(p) = find(self.view.ivars().player) else {
+            return false;
+        };
+        if self.pip.software() || super::ios_pip::in_background() || !p.playing() {
+            return false;
+        }
+        let Some(window) = self.view.window() else {
+            return false;
+        };
+        let screen = window.screen();
+        let maximum = screen.maximumFramesPerSecond();
+        let st = p.state.borrow();
+        if !st.first_rendered || !super::ios_cadence::use_high_refresh(st.fps, maximum) {
+            return false;
+        }
+        drop(st);
+        if self.link.borrow().is_none() {
+            // SAFETY: VideoView implements videoTick: with a display-link argument.
+            let Some(link) =
+                (unsafe { screen.displayLinkWithTarget_selector(&self.view, sel!(videoTick:)) })
+            else {
+                return false;
+            };
+            // iOS chooses the actual refresh rate under power and thermal constraints.
+            link.setPreferredFrameRateRange(CAFrameRateRange {
+                minimum: 60.0,
+                maximum: maximum as f32,
+                preferred: maximum as f32,
+            });
+            // SAFETY: UIKit's main thread, including while the user scrolls.
+            unsafe { link.addToRunLoop_forMode(&NSRunLoop::mainRunLoop(), NSRunLoopCommonModes) };
+            self.link.replace(Some(link));
+        }
+        self.last_request.set(Instant::now());
+        true
+    }
+
+    /// Draws once for any number of requests before the next tick or main
+    /// queue turn. Layout and shutter updates can still draw immediately.
     pub(super) fn redraw(&self) {
         let ivars = self.view.ivars();
+        if self.use_display_link() {
+            ivars.queued.set(true);
+            return;
+        }
+        self.stop_link();
         if ivars.queued.replace(true) {
             return;
         }
@@ -512,6 +586,7 @@ define_class!(
         #[unsafe(method(background:))]
         fn background(&self, _note: &AnyObject) {
             if let Some(p) = find(*self.ivars()) {
+                p.video.stop_link();
                 if p.video.pip.keeps_playing() {
                     log::info!("iptv mpv {}: background, playing on in picture in picture", self.ivars());
                     return;
@@ -617,6 +692,7 @@ impl Player {
 
 impl Drop for Player {
     fn drop(&mut self) {
+        self.inner.video.stop_link();
         self.lifecycle.remove();
     }
 }

@@ -7,6 +7,15 @@ import org.junit.Test
 
 /** [FrameGate]'s rule, its fail-open cases, its resets and its trust in the period. */
 class FrameGateTest {
+    @Test fun periodFollowsTheVideoDisplayEvenIfAnOldTimelineArrivesLate() {
+        val timeline = 8_333_333L // A phone running at 120 Hz.
+        assertEquals(timeline, VsyncPeriod.samplePeriod(0, 60f, timeline))
+        assertEquals(20_000_000L, VsyncPeriod.samplePeriod(2, 50f, timeline))
+        assertEquals(0L, VsyncPeriod.samplePeriod(null, 60f, timeline))
+        assertEquals(0L, VsyncPeriod.samplePeriod(2, Float.NaN, timeline))
+        assertEquals(16_683_350L, VsyncPeriod.samplePeriod(0, 59.94f, 0L))
+    }
+
     /** 29.97 Hz. */
     private val period = 33_366_700L
 

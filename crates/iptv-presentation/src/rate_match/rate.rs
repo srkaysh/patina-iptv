@@ -1,5 +1,5 @@
 //! Rates as exact values, the display facts the chooser reads, and the
-//! chooser: which display mode a live stream's measured rate asks for.
+//! chooser: which display mode a stream's measured rate asks for.
 
 /// A frame rate or a refresh rate, exactly: a whole number of hertz, or
 /// one times 1000/1001 (59.94 is 60 × 1000/1001). Kept on a ×1001 scale,
@@ -252,11 +252,16 @@ impl Display {
     }
 }
 
-/// The display rate a stream's rate asks for: 50, 59.94 and 60 the same,
-/// 25, 29.97 and 30 doubled. 23.976 and 24 ask for nothing in this plan,
-/// nor does any other rate.
+/// Preserve film and high frame rates. Prefer doubled output for
+/// 25, 29.97 and 30 fps broadcasts.
 pub fn target(stream: Rate) -> Option<Rate> {
-    const SAME: [Rate; 3] = [Rate::whole(50), Rate::fractional(60), Rate::whole(60)];
+    const SAME: [Rate; 5] = [
+        Rate::fractional(24),
+        Rate::whole(24),
+        Rate::whole(50),
+        Rate::fractional(60),
+        Rate::whole(60),
+    ];
     const DOUBLE: [Rate; 3] = [Rate::whole(25), Rate::fractional(30), Rate::whole(30)];
     if SAME.contains(&stream) {
         Some(stream)
@@ -276,7 +281,7 @@ pub enum Choice {
     /// stream's or a whole multiple of it), or is the best the display
     /// has.
     Stay,
-    /// Switch to `mode`. `near`: it is the 1000/1001 neighbour of the
+    /// Switch to `mode`. `near` means a multiple of the 1000/1001 neighbour of the
     /// target (no exact mode exists): one frame in about 1000 is repeated
     /// or dropped.
     Switch {
@@ -291,7 +296,7 @@ pub enum Choice {
 /// Why the chooser asks for no switch.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Why {
-    /// The rate has no target (23.976, 24, or any other).
+    /// The rate has no target.
     NoTarget,
     /// The stream's HDR type is unknown, or it is HDR and the display does
     /// not say which types its modes show.
@@ -307,7 +312,7 @@ const FALLBACK: (u32, u32) = (1920, 1080);
 
 /// The mode a stream measured at `stream`, with HDR type `hdr` and a
 /// picture `height` lines tall (where known), asks for on `display`, among
-/// the modes `usable` allows (not remembered as unusable).
+/// the modes `usable` allows, including the active mode itself.
 ///
 /// A candidate has a suitable rate, shows the stream's HDR type, and
 /// supports every HDR type the active mode supports: a TV can report a
@@ -346,7 +351,8 @@ pub(super) fn choose_preferred(
     }
     // The active mode's HDR types are its entry's among the modes.
     let active = display.mode(display.active.id).unwrap_or(&display.active);
-    if active.rate().is_some_and(|rate| stream.divides(rate)) && active.shows(hdr) {
+    if active.rate().is_some_and(|rate| stream.divides(rate)) && active.shows(hdr) && usable(active)
+    {
         return Choice::Stay;
     }
     let keeps = |mode: &Mode| match &active.hdr {
@@ -369,7 +375,7 @@ pub(super) fn choose_preferred(
                 return None;
             }
             let near = !target.divides(key.rate);
-            if near && key.rate != target.neighbour() {
+            if near && !target.neighbour().divides(key.rate) {
                 return None;
             }
             if !mode.shows(hdr) || !keeps(mode) || !usable(mode) {
@@ -384,7 +390,14 @@ pub(super) fn choose_preferred(
         }
         return Choice::No(Why::NoMode);
     };
-    if mode.id == active.id || (near && active.rate() == mode.rate() && active.shows(hdr)) {
+    if mode.id == active.id
+        || (near
+            && active
+                .rate()
+                .is_some_and(|hz| target.neighbour().divides(hz))
+            && active.shows(hdr)
+            && usable(active))
+    {
         return Choice::Stay;
     }
     Choice::Switch {

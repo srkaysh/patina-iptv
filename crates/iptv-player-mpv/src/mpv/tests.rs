@@ -771,6 +771,7 @@ fn a_source_plays_through_the_render_api() {
         json!({ "url": server.url("/red.ts"), "token": 1 }),
     );
     assert_eq!(p.inner.state.borrow().last_state, PlayerState::Buffering);
+    assert!(p.inner.refresh_active(&p.inner.state.borrow()));
     assert!(!p.inner.state.borrow().shutter, "the last frame stays");
     assert!(red(p.draw(&gpu)), "the last frame stays");
     assert!(
@@ -780,6 +781,10 @@ fn a_source_plays_through_the_render_api() {
     p.wait_state(Some(&gpu), "ready");
     p.wait_picture(&gpu, "red", red);
     assert_eq!(p.events("firstRender"), [json!({"token": 1})]);
+    p.wait(Some(&gpu), "same-size retry", |p| {
+        !p.events("size").is_empty()
+    });
+    assert_eq!(p.events("size"), [json!({ "width": 320, "height": 180 })]);
     // This source names no agent: the player's own, not the last source's.
     let head = server.heads("/red.ts").pop().unwrap();
     let own = format!("user-agent: {}", DEFAULT_UA.to_ascii_lowercase());
@@ -1273,6 +1278,28 @@ fn the_pip_window_follows_its_player() {
 // ---- What mpv reports, one note at a time ----
 
 const URL: &str = "http://stream.example.test/one.ts";
+
+#[test]
+fn a_same_size_reopen_holds_refresh_while_loading_and_reports_dimensions_again() {
+    let _serial = serial();
+    let p = Player::new();
+    for token in [1, 2] {
+        p.set("source", json!({"url":URL, "token":token}));
+        assert!(p.inner.refresh_active(&p.inner.state.borrow()));
+        assert!(!p.inner.playing());
+        assert!(p.note(Note::Width(3840)).is_empty());
+        assert!(p.note(Note::Height(2160)).is_empty());
+        p.current(URL, token);
+        assert!(p.note(Note::Width(1920)).is_empty());
+        assert_eq!(
+            p.note(Note::Height(1080)),
+            [("size", json!({"width":1920,"height":1080}))]
+        );
+        assert!(p.note(Note::Height(1080)).is_empty());
+    }
+    p.set("source", Value::Null);
+    assert!(!p.inner.refresh_active(&p.inner.state.borrow()));
+}
 
 /// The current file's notes become events; another file's are ignored.
 #[test]

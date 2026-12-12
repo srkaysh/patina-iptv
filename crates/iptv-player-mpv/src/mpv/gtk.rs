@@ -50,6 +50,22 @@ pub(super) fn every_second(id: u64, f: fn(&Inner)) {
 pub(super) struct Video(gtk::GLArea, u64);
 
 impl Video {
+    pub(super) fn refresh_output(&self) -> Option<String> {
+        let window = self.0.root().and_downcast::<gtk::Window>()?;
+        if !self.0.is_mapped() || !window.is_active() || !window.is_fullscreen() {
+            return None;
+        }
+        let surface = window.surface()?;
+        let display = surface.display();
+        let monitor = display.monitor_at_surface(&surface)?;
+        let protocol = match display.type_().name() {
+            "GdkWaylandDisplay" => "wayland",
+            "GdkX11Display" if std::env::var_os("WAYLAND_DISPLAY").is_none() => "x11",
+            _ => return None,
+        };
+        Some(format!("{protocol}:{}", monitor.connector()?))
+    }
+
     fn new(id: u64) -> Video {
         let area = gtk::GLArea::new();
         area.set_auto_render(false);

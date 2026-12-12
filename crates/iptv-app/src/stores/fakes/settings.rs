@@ -16,6 +16,7 @@ use crate::stores::{
 #[derive(Clone, Copy)]
 pub(crate) struct FakeSettingsPort {
     values: Signal<Arc<Settings>>,
+    pub(crate) advanced: bool,
     pub(crate) history_clear_saved: bool,
     #[cfg(test)]
     pub(crate) watch_order_refreshes: Signal<usize>,
@@ -25,6 +26,7 @@ impl FakeSettingsPort {
     pub(crate) fn new(values: Signal<Arc<Settings>>) -> Self {
         Self {
             values,
+            advanced: false,
             history_clear_saved: true,
             #[cfg(test)]
             watch_order_refreshes: nsh_core::prelude::signal(0),
@@ -48,6 +50,11 @@ impl SettingsPort for FakeSettingsPort {
 
     fn offer(&self, key: &str) -> Offer {
         match key {
+            "catchup.forward_step" | "catchup.rewind_step" | "playback.desktop_afr"
+                if self.advanced =>
+            {
+                Offer::Advanced
+            }
             "general.resume_last_channel"
             | "appearance.font_size"
             | "history.clear"

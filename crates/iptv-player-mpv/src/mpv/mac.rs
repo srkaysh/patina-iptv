@@ -335,6 +335,11 @@ pub(super) struct Video {
 }
 
 impl Video {
+    pub(super) fn refresh_output(&self) -> Option<String> {
+        let window = self.visible_window()?;
+        super::mac_refresh::output(&window)
+    }
+
     fn new(mtm: MainThreadMarker, player: u64) -> Video {
         let gl = Gl::new();
         if gl.is_none() {

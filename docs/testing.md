@@ -21,6 +21,8 @@ automated lanes.
   [matrix](#repeatable-matrix), [TalkBack](#android-talkback-run),
   [desktop](#desktop-keyboard-and-platform-screen-reader),
   [results](#recording-results)
+- [Checking refresh-rate matching](#checking-refresh-rate-matching)
+- [Linux video presentation cadence](#linux-video-presentation-cadence)
 - [Reproducible performance journeys](#reproducible-performance-journeys):
   [workloads](#workloads-and-endpoints), [CI policy](#report-and-ci-policy),
   [Android and TV](#android-evidence-and-opt-in-physical-tv-runs),
@@ -545,6 +547,30 @@ AT observations, with the pull request or issue rather than in this file.
 Include skipped matrix rows and the reason. This section is a procedure, not a
 blanket accessibility certification; untested host integrations and unobserved
 speech remain open validation limits.
+
+## Checking refresh-rate matching
+
+Use generated clips at 23.976, 24, 25, 29.97, 30, 50, 59.94 and 60 fps.
+Record both the output mode and the intervals between **changed** pictures.
+For example, 25 fps on 50 Hz should hold each picture for about 40 ms.
+Alternating 33 and 67 ms can still average 25 fps. Compare only clean
+playback without seeks, buffering, speed changes or dropped decoded frames.
+
+- **Android TV** — Enable *Match the content's frame rate* in Advanced.
+  Check a compatible starting mode as well as a switch. With persistent
+  irregular spacing on a 4K50 output, a 1080p25 source can get a 1080p50
+  trial if the sink supports it. Check Back, timeout and Keep. Repeat with
+  UHD content to confirm that it stays UHD. Check live, replay and movies.
+- **Desktop** — Enable the separate Advanced switch and enter OS fullscreen
+  with one video. After seven seconds at a stable rate, check for a compatible
+  refresh at the current resolution. Check focus loss, windowed mode, PiP,
+  disabling the setting and exit for restoration. A manual mode change must
+  survive exit. Test Windows, macOS, native X11 RandR and Wayland with
+  wlr-output-management. A compositor without that protocol stays unchanged.
+- **Mobile** — On Android, check seamless platform matching and move playback
+  between displays with different rates. On a ProMotion iPad, compare 24 and
+  50 fps with 30 fps. Verify pause, background, PiP and resumption. Power
+  and thermal limits can override the preferred refresh rate.
 
 ## Linux video presentation cadence
 

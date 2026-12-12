@@ -128,7 +128,7 @@ fn rate_match_enabled_display_source_dwell_switch_and_trial_prompt() {
     store.set_source(Some(Source {
         token: 1,
         channel: "ch-0".to_owned(),
-        live: true,
+        eligible: true,
         height: Some(1080),
     }));
     store.set_scene(Scene {
@@ -219,7 +219,7 @@ fn rate_match_rejected_switch_and_missing_memory_do_not_open_prompt() {
     store.set_source(Some(Source {
         token: 1,
         channel: "ch-0".to_owned(),
-        live: true,
+        eligible: true,
         height: Some(1080),
     }));
     store.set_scene(Scene {

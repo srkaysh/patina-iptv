@@ -273,7 +273,7 @@ pub fn label(key: &str) -> &'static str {
         "playback.prefer_surround" => tr("Prefer surround audio tracks"),
         "playback.audio_offset" => tr("Audio delay"),
         "playback.buffer" => tr("Buffer"),
-        "playback.afr" => tr("Match the content's frame rate"),
+        "playback.afr" | "playback.desktop_afr" => tr("Match the content's frame rate"),
         "playback.afr_refresh_rate" => tr("May change the refresh rate"),
         "playback.afr_resolution" => tr("May change the resolution"),
         "playback.afr_50_60_only" => tr("Only for 50 and 60 fps"),

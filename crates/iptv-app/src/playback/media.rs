@@ -28,6 +28,11 @@ pub(crate) fn reset(m: Stream, surface: usize) {
     if m.format.with_untracked(|f| *f != StreamFormat::default()) {
         m.format.set(StreamFormat::default());
     }
+    // A new source can replace UHD video without an intervening close.
+    // Never publish its token alongside the old picture dimensions.
+    if m.size.with_untracked(Option::is_some) {
+        m.size.set(None);
+    }
     crate::playback::pacing::reset(m, surface);
 }
 

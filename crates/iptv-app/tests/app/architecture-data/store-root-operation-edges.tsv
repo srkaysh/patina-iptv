@@ -944,6 +944,7 @@ root/rate_match.rs	root::chrome::exit_deadline
 root/rate_match.rs	root::chrome::mode
 root/rate_match.rs	root::panels::shown
 root/rate_match.rs	root::play_bar::shows
+root/rate_match.rs	root::player::paused
 root/rate_match.rs	root::player::playback
 root/rate_match.rs	root::player::try_player
 root/rate_match.rs	stores::rate_match::RateMatchStore
