@@ -12,8 +12,9 @@ pub fn looks_scored(text: &str) -> bool {
 }
 
 fn separated_score(text: &str, has_end_marker: bool) -> bool {
+    const SEPARATORS: [char; 4] = ['-', '–', '—', ':'];
     text.char_indices()
-        .filter(|&(_, separator)| matches!(separator, '-' | '–' | '—' | ':'))
+        .filter(|&(_, separator)| SEPARATORS.contains(&separator))
         .any(|(at, separator)| {
             let (before, after) = (&text[..at], &text[at + separator.len_utf8()..]);
             let (start, end) = (before.trim_end(), after.trim_start());
@@ -24,11 +25,23 @@ fn separated_score(text: &str, has_end_marker: bool) -> bool {
             }
             let (prefix, left) = start.split_at(start.len() - left_len);
             let (right, suffix) = end.split_at(right_len);
+            // Skip both ends of a chain such as 1-2-3, but keep looking for other scores.
+            if prefix
+                .trim_end()
+                .strip_suffix(SEPARATORS)
+                .is_some_and(|s| s.trim_end().ends_with(|c: char| c.is_ascii_digit()))
+                || suffix
+                    .trim_start()
+                    .strip_prefix(SEPARATORS)
+                    .is_some_and(|s| s.trim_start().starts_with(|c: char| c.is_ascii_digit()))
+            {
+                return false;
+            }
             let clock_marker = prefix
                 .split_whitespace()
                 .next_back()
                 .is_some_and(|word| word.eq_ignore_ascii_case("at"));
-            if matches!(separator, '-' | ':') && clock_marker && clock_like(prefix, left, right) {
+            if matches!(separator, '-' | ':') && clock_marker && clock_like(left, right) {
                 return false;
             }
             if prefix
@@ -44,8 +57,8 @@ fn separated_score(text: &str, has_end_marker: bool) -> bool {
                 return true;
             }
             match separator {
-                ':' => explicit_score(prefix) || !clock_like(prefix, left, right),
-                '-' => !date_like(prefix, left, right, suffix),
+                ':' => explicit_score(prefix) || !clock_like(left, right),
+                '-' => !date_like(prefix, left, right),
                 _ => true,
             }
         })
@@ -203,34 +216,22 @@ fn programme_number(prefix: &str, suffix: &str) -> bool {
         && (numbered || matches_word(heading, grammar.numbered_archive_programmes))
 }
 
-fn clock_like(prefix: &str, left: &str, right: &str) -> bool {
-    if right.len() != 2 || !right.parse::<u8>().is_ok_and(|seconds| seconds < 60) {
-        return false;
-    }
-    (left.len() <= 2 && left.parse::<u8>().is_ok_and(|hours| hours < 24))
-        || (left.len() == 2
-            && left.parse::<u8>().is_ok_and(|minutes| minutes < 60)
-            && prefix.strip_suffix(':').is_some_and(|before| {
-                let hours = trailing_digits(before);
-                hours.len() <= 2 && hours.parse::<u8>().is_ok_and(|hours| hours < 24)
-            }))
+fn clock_like(left: &str, right: &str) -> bool {
+    left.len() <= 2
+        && left.parse::<u8>().is_ok_and(|hours| hours < 24)
+        && right.len() == 2
+        && right.parse::<u8>().is_ok_and(|minutes| minutes < 60)
 }
 
-fn date_like(prefix: &str, left: &str, right: &str, suffix: &str) -> bool {
+fn date_like(prefix: &str, left: &str, right: &str) -> bool {
     let (Ok(a), Ok(b)) = (left.parse::<u8>(), right.parse::<u8>()) else {
         return false;
     };
     let month_day = |month, day| (1..=12).contains(&month) && (1..=31).contains(&day);
-    if !(month_day(a, b) || month_day(b, a)) {
-        return false;
-    }
-    let year_before = prefix
-        .strip_suffix('-')
-        .is_some_and(|before| trailing_digits(before).len() == 4);
-    let year_after = suffix
-        .strip_prefix('-')
-        .is_some_and(|after| after.bytes().take_while(u8::is_ascii_digit).count() == 4);
-    year_before || year_after || (left.len() == 2 && right.len() == 2 && !explicit_score(prefix))
+    (month_day(a, b) || month_day(b, a))
+        && left.len() == 2
+        && right.len() == 2
+        && !explicit_score(prefix)
 }
 
 fn explicit_score(prefix: &str) -> bool {
@@ -241,11 +242,6 @@ fn explicit_score(prefix: &str) -> bool {
         .next()
         .unwrap_or_default();
     result_heading(word)
-}
-
-fn trailing_digits(text: &str) -> &str {
-    let len = text.bytes().rev().take_while(u8::is_ascii_digit).count();
-    &text[text.len() - len..]
 }
 
 #[cfg(test)]
@@ -275,6 +271,17 @@ mod tests {
         assert!(exposed.is_empty(), "results exposed in {exposed:?}");
     }
 
+    const NUMBER_CHAINS: &[&str] = &[
+        "1-2-3 Cooking",
+        "1-2-3 Go",
+        "Formula 1-2-3",
+        "10-11-12",
+        "12-12-2026",
+        "2026-27-28",
+        "1 – 2 — 3",
+        "1:2:3",
+    ];
+
     #[test]
     fn ordinary_programme_titles_stay_visible_without_a_snapshot() {
         for title in [
@@ -288,8 +295,32 @@ mod tests {
             "Match of the Day 2",
             "Formula 1 Highlights",
             "Thornwick United v Calderby Rovers",
-        ] {
+        ]
+        .into_iter()
+        .chain(NUMBER_CHAINS.iter().copied())
+        {
             assert!(!programme_title_looks_scored(title, || false), "{title}");
+        }
+    }
+
+    #[test]
+    fn channel_names_keep_number_chains() {
+        for &name in NUMBER_CHAINS {
+            assert!(!looks_scored(name), "{name}");
+        }
+    }
+
+    #[test]
+    fn isolated_scores_survive_a_nearby_number_chain() {
+        for text in [
+            "2-1",
+            "Northport 2-1 Lake City (FT)",
+            "FT: Alderwick 2 Brackenford 1",
+            "1-2-3 Sports · Northport 2-1 Lake City",
+            "Northport 2-1 Lake City · 12-12-2026",
+        ] {
+            assert!(looks_scored(text), "{text}");
+            assert!(programme_title_looks_scored(text, || false), "{text}");
         }
     }
 
