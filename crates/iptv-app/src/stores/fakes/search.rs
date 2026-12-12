@@ -17,6 +17,8 @@ use crate::stores::{
 pub(crate) struct FakeSearchPort {
     /// What every channel result resolves to.
     pub(crate) channel: Option<(usize, u32, String)>,
+    program: Option<ProgramHit>,
+    timing: Rc<Cell<(UnixTime, u8)>>,
     history: Rc<RefCell<Option<Vec<String>>>>,
     saved: Rc<RefCell<Vec<String>>>,
     ticket: Rc<Cell<u64>>,
@@ -80,11 +82,11 @@ impl SearchPort for FakeSearchPort {
     fn prepare_search_channels(&self, _version: u64) {}
 
     fn has_program_source(&self) -> bool {
-        false
+        self.program.is_some()
     }
 
     fn has_program_index(&self) -> bool {
-        false
+        self.program.is_some()
     }
 
     fn begin_program_index(&self, _version: u64) -> bool {
@@ -129,11 +131,18 @@ impl SearchPort for FakeSearchPort {
         _past_without_replay: bool,
         _limit: usize,
     ) -> Vec<ProgramHit> {
-        Vec::new()
+        self.program.clone().into_iter().collect()
     }
 
-    fn resolve_result_channel(&self, _id: &ChannelId) -> Option<usize> {
-        None
+    fn resolve_result_channel(&self, id: &ChannelId) -> Option<usize> {
+        self.program
+            .as_ref()
+            .filter(|hit| &hit.identity == id)
+            .map(|hit| hit.channel)
+    }
+
+    fn program_timing(&self, _channel: usize) -> (UnixTime, u8) {
+        self.timing.get()
     }
 
     fn channel_info(&self, _id: &ChannelId) -> Option<(usize, u32, String)> {
@@ -197,6 +206,87 @@ mod tests {
 
     impl KeyboardPort for Quiet {
         fn dismiss_keyboard(&self) {}
+    }
+
+    #[test]
+    fn tap_and_remote_recheck_the_program_clock_before_playback() {
+        use crate::Playback;
+        use iptv_core::guide::Airing;
+        use iptv_nav::Action;
+        use iptv_presentation::search::{Focus, ResultId};
+
+        let rt = Runtime::default();
+        let _entered = rt.enter();
+        let start = 1_200;
+        let end = start + 1_800;
+        let replay = Playback::CatchUp {
+            start: 20,
+            offset: 0,
+        };
+        for tap in [false, true] {
+            for (airing, now, expected) in [
+                (Airing::Upcoming, start, Some(Playback::Live)),
+                (Airing::Live, end, Some(replay)),
+                (Airing::Ended, start + iptv_epg::DAY, Some(replay)),
+                (Airing::Ended, start + iptv_epg::DAY + 1, None),
+            ] {
+                let identity = ChannelId::new(None, "generated");
+                let port = FakeSearchPort {
+                    program: Some(ProgramHit {
+                        identity: identity.clone(),
+                        channel: 3,
+                        start,
+                        end,
+                        title: "Generated".into(),
+                        airing,
+                        catchup: airing != Airing::Upcoming,
+                        score: iptv_search::MatchQuality::Exact,
+                    }),
+                    ..Default::default()
+                };
+                let timing = port.timing.clone();
+                let actions = Rc::new(RefCell::new(Vec::new()));
+                let mut callbacks = hooks();
+                let watches = actions.clone();
+                let descriptions = actions.clone();
+                callbacks.watch = Rc::new(move |c, p| watches.borrow_mut().push((c, Some(p))));
+                callbacks.open_description = Rc::new(move |origin| {
+                    assert_eq!(origin.program_start, 20);
+                    descriptions.borrow_mut().push((origin.channel, None))
+                });
+                let (owner, store) = create_root(|| {
+                    SearchStore::new(
+                        0,
+                        SearchRegistry::new(),
+                        port,
+                        Quiet,
+                        Quiet,
+                        Quiet,
+                        callbacks,
+                    )
+                });
+                store.open();
+                store.apply(SearchAction::Type("Generated".into()));
+                store.search_again();
+                let focus = Focus::Result(ResultId::Program {
+                    channel: identity,
+                    start,
+                });
+                store.key(Action::Select);
+                assert_eq!(
+                    store.read_screen(|s| s.state.focus().clone()),
+                    Some(focus.clone())
+                );
+                timing.set((now, 1));
+                if tap {
+                    store.apply(SearchAction::Pick(focus));
+                } else {
+                    store.key(Action::Select);
+                }
+                assert_eq!(*actions.borrow(), [(3, expected)], "tap={tap}, now={now}");
+                owner.dispose();
+            }
+        }
     }
 
     #[test]
