@@ -629,7 +629,9 @@ class Workflows(unittest.TestCase):
                       '            export CARGO_PROFILE_RELEASE_OPT_LEVEL=1\n'
                       '            export CARGO_PROFILE_RUNNER_OPT_LEVEL=1\n'
                       '          fi', build_step[1])
-        self.assertIn('testDebugUnitTest lintDebug assembleDebug', build_step[1])
+        self.assertEqual(build_step[1].count('./gradlew'), 1)
+        self.assertIn('IPTV_DEBUG_SIGNED_RELEASE=1 ./gradlew --no-daemon '
+                      'testDebugUnitTest lintDebug assembleDebug assembleDirectRelease', build_step[1])
 
     def test_smoke_streams_are_encoded_beside_the_apk_build_and_the_guide_just_in_time(self):
         workflow = (ROOT / '.github/workflows/android-smoke.yml').read_text()

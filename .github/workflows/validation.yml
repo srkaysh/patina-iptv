@@ -71,6 +71,7 @@ jobs:
           TIER: ${{ inputs.tier == 'candidate' && 'release' || inputs.tier || (github.event_name == 'push' && github.ref == 'refs/heads/master' && 'release') || (github.event_name == 'schedule' && 'full') || 'pr' }}
           CANDIDATE_BUILD: ${{ (github.event_name == 'push' && github.ref == 'refs/heads/master' && inputs.tier != 'release') || (github.event_name == 'workflow_dispatch' && inputs.tier == 'candidate') }}
           DRAFT: ${{ github.event.pull_request.draft || false }}
+          DEFER_REPEATED_DRAFT_JOBS: ${{ vars.VALIDATION_DEFER_REPEATED_DRAFT_JOBS }}
           BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.event.before }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha || github.event.merge_group.head_sha || github.sha }}
           # Kill switch (repository variable, off unless 'true'): a master candidate may
@@ -344,11 +345,16 @@ jobs:
         with:
           persist-credentials: false
       - name: Require every selected lane to pass
+        id: gate
         env:
           PLAN: ${{ needs.plan.outputs.plan }}
           NEEDS: ${{ toJSON(needs) }}
           GH_TOKEN: ${{ github.token }}
         run: python3 tools/ci/validation-plan.py gate
+      # Expose the reason in the jobs API without changing the failed gate.
+      - name: Record draft-only deferral
+        if: failure() && steps.gate.outputs.draft_only == 'true'
+        run: echo "Validation deferred until review"
   # Keep the PR and merge-queue contexts until branch protection requires validation.
   protected-contexts:
     needs: validation

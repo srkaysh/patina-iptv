@@ -112,10 +112,10 @@ jobs:
           fi
           echo "Android smoke Rust profile: $PATINA_SMOKE_RUST_PROFILE"
           bash tools/sync-host.sh
-          (cd hosts/android && ./gradlew --no-daemon testDebugUnitTest lintDebug assembleDebug)
-          # Also build the R8-minified DirectRelease APK (debug-signed for the
-          # emulator) so smoke catches missing ProGuard/R8 JNI keep rules before release.
-          (cd hosts/android && IPTV_DEBUG_SIGNED_RELEASE=1 ./gradlew --no-daemon assembleDirectRelease)
+          # Share Gradle startup and configuration across both emulator APKs.
+          # DirectRelease still exercises R8 and JNI keep rules with the debug key.
+          cd hosts/android
+          IPTV_DEBUG_SIGNED_RELEASE=1 ./gradlew --no-daemon testDebugUnitTest lintDebug assembleDebug assembleDirectRelease
       - name: Rust compilation and linking timings
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
