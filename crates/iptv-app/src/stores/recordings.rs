@@ -18,17 +18,7 @@ use nsh_core::prelude::*;
 
 use crate::stores::ports::{BoxFuture, NoticePort, StoreNotice, TaskPort};
 
-/// Typed action offered on a recording job row or action sheet.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum RecordingAction {
-    Cancel,
-    Stop,
-    Play,
-    Resume,
-    PlayFromBeginning,
-    StopPlayback,
-    Delete,
-}
+pub(crate) use iptv_presentation::recording::RecordingAction;
 
 /// The least Record now asks for. The program on now can end within seconds
 /// (a channel without guide data shows hour slots, so at hh:59:59 its slot
@@ -98,7 +88,11 @@ pub(crate) trait RecordingsPort {
     ) -> BoxFuture<Result<(), Option<&'static str>>>;
     fn open_recording(&self, id: JobId) -> BoxFuture<Result<PlaySource, ()>>;
     fn delete_recording(&self, id: JobId) -> BoxFuture<Result<(), ()>>;
-    fn stop_recording(&self, id: JobId) -> BoxFuture<Result<(), ()>>;
+    fn stop_recording(
+        &self,
+        id: JobId,
+        intent: iptv_presentation::recording::PendingChange,
+    ) -> BoxFuture<Result<(), ()>>;
     fn request_notification_permission(&self) -> BoxFuture<()>;
     fn notify_start_notice(&self);
     fn notify_reason(&self, reason: &str);
@@ -604,9 +598,6 @@ impl RecordingsStore {
     }
 
     pub(crate) fn select_job(&self, id: JobId) {
-        if self.screen.with_untracked(|s| s.row_busy(id)) {
-            return;
-        }
         self.screen.update(|s| s.select_job(id));
     }
 
@@ -623,13 +614,13 @@ impl RecordingsStore {
             .screen
             .with_untracked(|s| s.jobs.iter().find(|j| j.id == id).cloned());
         let Some(job) = job else { return };
-        if (self.hooks().playing_recorded)().is_some_and(|(playing_id, _)| playing_id == id) {
-            self.return_to_player();
-        } else if matches!(job.status, Status::Completed | Status::Partial) && job.bytes > 0 {
-            self.screen.update(|s| s.focus_for_action(id));
-            self.perform(0);
-        } else {
-            self.select_job(id);
+        match self.actions_for(&job).first().copied() {
+            Some(RecordingAction::StopPlayback) => self.return_to_player(),
+            Some(action @ (RecordingAction::Play | RecordingAction::Resume)) => {
+                self.screen.update(|s| s.focus_for_action(id));
+                self.execute(job, false, action);
+            }
+            _ => self.select_job(id),
         }
     }
 
@@ -640,27 +631,22 @@ impl RecordingsStore {
         let job = self
             .screen
             .with_untracked(|s| s.jobs.iter().find(|j| j.id == id).cloned());
-        if let Some(job) = job {
+        if let Some(job) = job
+            && self.actions_for(&job).contains(&action)
+        {
             self.screen.update(|s| s.focus_for_action(id));
             self.execute(job, false, action);
         }
     }
 
     pub(crate) fn request_delete(&self, id: JobId) {
-        if self.screen.with_untracked(|s| s.row_busy(id)) {
-            return;
-        }
         self.screen.update(|s| s.request_delete(id));
     }
 
-    pub(crate) fn confirm_delete(&self) {
-        let job = self.screen.with_untracked(|s| {
-            if !s.confirm_delete {
-                None
-            } else {
-                s.focused().cloned()
-            }
-        });
+    pub(crate) fn confirm_delete(&self, choice: iptv_presentation::recording::DeleteChoice) {
+        let job = self
+            .screen
+            .with_untracked(|s| s.confirmed_job(choice).cloned());
         if let Some(job) = job {
             self.execute(job, true, RecordingAction::Delete);
         }
@@ -693,17 +679,15 @@ impl RecordingsStore {
         }
     }
 
-    pub(crate) fn perform(&self, index: usize) {
-        let (job, confirm) = self
+    pub(crate) fn perform(&self, id: JobId, action: RecordingAction) {
+        let job = self
             .screen
-            .with_untracked(|s| (s.focused().cloned(), s.confirm_delete));
-        let Some(job) = job else {
-            return;
-        };
-        let Some(action) = self.actions_for(&job).get(index).copied() else {
-            return;
-        };
-        self.execute(job, confirm, action);
+            .with_untracked(|s| s.focused().filter(|j| s.actions && j.id == id).cloned());
+        if let Some(job) = job
+            && self.actions_for(&job).contains(&action)
+        {
+            self.execute(job, false, action);
+        }
     }
 
     fn execute(&self, job: Job, confirm: bool, action: RecordingAction) {
@@ -730,9 +714,9 @@ impl RecordingsStore {
             RecordingAction::Cancel => PendingChange::Cancel,
         };
         let id = job.id;
-        self.screen.update(|s| {
-            s.begin_change(id, change);
-        });
+        let mut ticket = None;
+        self.screen.update(|s| ticket = s.begin_change(id, change));
+        let Some(ticket) = ticket else { return };
         let store = *self;
         let port = self.port();
         let hooks = self.hooks();
@@ -748,7 +732,7 @@ impl RecordingsStore {
                 }
                 port.delete_recording(id).await
             } else {
-                port.stop_recording(id).await
+                port.stop_recording(id, change).await
             };
             if !store.owner.is_live() {
                 return;
@@ -771,7 +755,7 @@ impl RecordingsStore {
             let mut notify = false;
             store
                 .screen
-                .update(|s| notify = s.finish_change(id, jobs, error));
+                .update(|s| notify = s.finish_change(ticket, jobs, error));
             if notify {
                 store.notices().notify(StoreNotice::RecordingActionFailed);
             }
@@ -862,14 +846,16 @@ impl RecordingsStore {
             self.back();
             return;
         }
-        if self.screen.with_untracked(|s| s.confirm_delete) {
+        if self.screen.with_untracked(|s| s.delete_choice().is_some()) {
             match action {
                 Action::MoveLeft | Action::MoveRight | Action::MoveUp | Action::MoveDown => {
                     self.screen.update(Screen::toggle_delete_choice);
                 }
                 Action::Select => {
                     if self.screen.with_untracked(|s| s.delete_selected) {
-                        self.confirm_delete();
+                        if let Some(choice) = self.screen.with_untracked(Screen::delete_choice) {
+                            self.confirm_delete(choice);
+                        }
                     } else {
                         self.back();
                     }
@@ -885,7 +871,15 @@ impl RecordingsStore {
             match action {
                 Action::MoveUp => self.screen.update(Screen::previous_action),
                 Action::MoveDown => self.screen.update(|s| s.next_action(length)),
-                Action::Select => self.perform(self.screen.with_untracked(|s| s.action)),
+                Action::Select => {
+                    let command = self.screen.with_untracked(|s| {
+                        let job = s.focused()?;
+                        Some((job.id, *self.actions_for(job).get(s.action)?))
+                    });
+                    if let Some((id, action)) = command {
+                        self.perform(id, action);
+                    }
+                }
                 _ => {}
             }
         } else {
@@ -1121,7 +1115,7 @@ mod tests {
                 Ok(())
             })
         }
-        fn stop_recording(&self, _id: JobId) -> BoxFuture<Result<(), ()>> {
+        fn stop_recording(&self, _id: JobId, _intent: PendingChange) -> BoxFuture<Result<(), ()>> {
             Box::pin(async { Ok(()) })
         }
         fn request_notification_permission(&self) -> BoxFuture<()> {
@@ -1233,12 +1227,57 @@ mod tests {
             assert_eq!(store.read_screen(|s| s.jobs.len()), 1);
 
             store.request_delete(JobId(1));
-            assert!(store.read_screen(|s| s.confirm_delete));
-            store.confirm_delete();
+            assert!(store.read_screen(|s| s.delete_choice().is_some()));
+            if let Some(choice) = store.read_screen(|s| s.delete_choice()) {
+                store.confirm_delete(choice);
+            }
             state.drain();
             assert_eq!(*state.deleted.borrow(), vec![JobId(1)]);
             assert!(store.read_screen(|s| s.jobs.is_empty()));
         });
+    }
+
+    #[test]
+    fn a_removed_menu_target_and_a_dismissed_choice_cannot_delete() {
+        let rt = nsh_core::element::Runtime::default();
+        let _entered = rt.enter();
+        let (_root, ()) =
+            create_root(|| {
+                let state = Rc::new(FakeState::default());
+                state
+                    .jobs
+                    .borrow_mut()
+                    .extend([sample_recording(1), sample_recording(2)]);
+                let store = fake_store(&state);
+                store.open();
+                state.drain();
+                let a = JobId(1);
+                let b = JobId(2);
+                store.select_job(a);
+                store
+                    .screen
+                    .update(|s| s.reload(vec![sample_recording(2), sample_recording(1)]));
+                assert_eq!(store.read_screen(|s| s.focus), Some(a));
+                store.screen.update(|s| s.reload(vec![sample_recording(2)]));
+                store.select_job(b);
+                store.perform(a, RecordingAction::Delete);
+                assert!(store.read_screen(|s| s.focus == Some(b)
+                    && s.actions
+                    && s.delete_choice().is_none()));
+                store.perform(b, RecordingAction::Delete);
+                let first = store.read_screen(Screen::delete_choice).unwrap();
+                store.back();
+                store.request_delete(b);
+                let second = store.read_screen(Screen::delete_choice).unwrap();
+                store.confirm_delete(first);
+                state.drain();
+                assert!(state.deleted.borrow().is_empty());
+                assert_eq!(store.read_screen(Screen::delete_choice), Some(second));
+                store.confirm_delete(second);
+                store.confirm_delete(second);
+                state.drain();
+                assert_eq!(*state.deleted.borrow(), [b]);
+            });
     }
 
     #[test]
@@ -1262,7 +1301,9 @@ mod tests {
                     let (release, reply) = oneshot::channel();
                     state.delete_replies.borrow_mut().insert(id, reply);
                     store.request_delete(id);
-                    store.confirm_delete();
+                    if let Some(choice) = store.read_screen(|s| s.delete_choice()) {
+                        store.confirm_delete(choice);
+                    }
                     let mut task = state.tasks.borrow_mut().pop().unwrap();
                     assert!(task.as_mut().poll(&mut cx).is_pending());
                     deletes.insert(id, (release, task));
@@ -1274,7 +1315,7 @@ mod tests {
                 store.open();
                 state.drain();
                 store.request_delete(JobId(1));
-                assert!(!store.read_screen(|s| s.confirm_delete));
+                assert!(!store.read_screen(|s| s.delete_choice().is_some()));
                 assert_eq!(state.deleted.borrow().len(), 2);
 
                 for (index, id) in order.into_iter().map(JobId).enumerate() {

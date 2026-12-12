@@ -181,6 +181,9 @@ impl Runtime {
     ) -> Result<JobId, Error> {
         Err(unavailable())
     }
+    pub async fn cancel_recording(&self, _id: JobId) -> Result<(), Error> {
+        Err(unavailable())
+    }
     pub async fn stop_recording(&self, _id: JobId) -> Result<(), Error> {
         Err(unavailable())
     }

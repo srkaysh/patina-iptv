@@ -1039,6 +1039,44 @@ impl Runtime {
         }
     }
 
+    /// Explicit Cancel competes only with the scheduler's Scheduled claim.
+    /// A reserved worker slot does not mean the worker has won that claim.
+    pub async fn cancel_recording(&self, id: JobId) -> Result<(), Error> {
+        let canceled = self
+            .services()
+            .call(move |store| {
+                let Some(mut job) = store.recording_job(id)? else {
+                    return Ok(None);
+                };
+                if job.status != Status::Scheduled {
+                    return Ok(None);
+                }
+                let (status, message) = if job.bytes == 0 {
+                    (Status::Canceled, "Canceled")
+                } else {
+                    (Status::Partial, "Stopped by you")
+                };
+                if !store.transition_recording(id, Status::Scheduled, status, job.bytes, message)? {
+                    return Ok(None);
+                }
+                job.status = status;
+                Ok(Some(job))
+            })
+            .await?
+            .ok_or_else(|| Error::unavailable("Recording unavailable"))?;
+        if canceled.status == Status::Partial
+            && matches!(
+                recover_media(&self.services(), &canceled).await,
+                completion::Transition::Failed
+            )
+        {
+            return Err(Error::unavailable(
+                "Recording media needs recovery; check storage",
+            ));
+        }
+        Ok(())
+    }
+
     pub async fn stop_recording(&self, id: JobId) -> Result<(), Error> {
         #[cfg(feature = "test-support")]
         self.recordings

@@ -138,11 +138,15 @@ impl RecordingsPort for FakeRecordingsPort {
         }
         Box::pin(async move { if fail { Err(()) } else { Ok(()) } })
     }
-    fn stop_recording(&self, id: JobId) -> BoxFuture<Result<(), ()>> {
+    fn stop_recording(
+        &self,
+        id: JobId,
+        intent: iptv_presentation::recording::PendingChange,
+    ) -> BoxFuture<Result<(), ()>> {
         self.state
             .calls
             .borrow_mut()
-            .push(format!("stop_recording({})", id.0));
+            .push(format!("{intent:?}({})", id.0));
         let fail = self.state.fail_stop.get();
         Box::pin(async move { if fail { Err(()) } else { Ok(()) } })
     }
@@ -271,7 +275,9 @@ fn recordings_open_play_delete_and_close() {
 
     // Request delete + confirm_delete calls port::delete_recording(7).
     store.request_delete(JobId(7));
-    store.confirm_delete();
+    if let Some(choice) = store.read_screen(|s| s.delete_choice()) {
+        store.confirm_delete(choice);
+    }
     assert!(
         state
             .calls
@@ -338,7 +344,9 @@ fn recordings_open_and_delete_failures_notify_and_preserve_job() {
 
     // 2. delete_recording failure preserves the job and surfaces an error while open.
     store.request_delete(JobId(7));
-    store.confirm_delete();
+    if let Some(choice) = store.read_screen(|s| s.delete_choice()) {
+        store.confirm_delete(choice);
+    }
     assert!(
         state
             .calls

@@ -9,7 +9,8 @@ fn control(
     store: RecordingsStore,
     touch: TouchHook,
     size: Scale,
-    job: impl Fn() -> Option<Job> + Copy + 'static,
+    id: iptv_core::recording::JobId,
+    title: impl Fn() -> String + Copy + 'static,
     icon: Icon,
     action: RecordingAction,
 ) -> View {
@@ -19,25 +20,17 @@ fn control(
         .role(AccessibilityRole::Button)
         .label(move || {
             let label = action_label(action);
-            job()
-                .map(|j| format!("{} · {}", label, j.request.title))
-                .unwrap_or_default()
+            format!("{} · {}", label, title())
         })
         .accessibility_state(move || AccessibilityState {
-            disabled: job().is_some_and(|j| store.read_screen(|s| s.row_busy(j.id))),
+            disabled: store.read_screen(|s| s.row_busy(id)),
             ..Default::default()
         })
         .items_center()
         .justify_center()
         .on_press(move || {
             touch.notify();
-            if let Some(job) = job() {
-                if action == RecordingAction::Delete {
-                    store.request_delete(job.id);
-                } else {
-                    store.row_action(job.id, action);
-                }
-            }
+            store.row_action(id, action);
         })
         .child(
             svg(icons::src(icon))
@@ -184,34 +177,29 @@ pub(super) fn job_row(
                             .number_of_lines(1),
                         ),
                 )
-                .child(when(
-                    move || job().is_some_and(|j| j.status == Status::Scheduled),
+                .child(each(
                     move || {
-                        control(
-                            store,
-                            touch,
-                            size,
-                            job,
-                            Icon::Close,
-                            RecordingAction::Cancel,
-                        )
+                        job()
+                            .map(|j| {
+                                let action = match j.status {
+                                    Status::Scheduled => RecordingAction::Cancel,
+                                    Status::Recording => RecordingAction::Stop,
+                                    _ => RecordingAction::Delete,
+                                };
+                                (j.id, action, j.request.title)
+                            })
+                            .into_iter()
+                            .collect::<Vec<_>>()
                     },
-                ))
-                .child(when(
-                    move || job().is_some_and(|j| j.status == Status::Recording),
-                    move || control(store, touch, size, job, Icon::Stop, RecordingAction::Stop),
-                ))
-                .child(when(
-                    move || job().is_some_and(|j| !j.status.active()),
-                    move || {
-                        control(
-                            store,
-                            touch,
-                            size,
-                            job,
-                            Icon::Trash,
-                            RecordingAction::Delete,
-                        )
+                    |(id, action, _)| (*id, *action),
+                    move |entry, _| {
+                        let (id, action, _) = entry.get();
+                        let icon = match action {
+                            RecordingAction::Cancel => Icon::Close,
+                            RecordingAction::Stop => Icon::Stop,
+                            _ => Icon::Trash,
+                        };
+                        control(store, touch, size, id, move || entry.get().2, icon, action)
                     },
                 ))
                 .child(when(
@@ -302,9 +290,11 @@ pub(super) fn delete_confirmation(
     touch: TouchHook,
     size: Scale,
 ) -> impl IntoElement {
-    when(
-        move || store.read_screen(|s| s.confirm_delete),
-        move || {
+    each(
+        move || store.read_screen(|s| s.delete_choice().into_iter().collect::<Vec<_>>()),
+        |choice| *choice,
+        move |choice, _| {
+            let choice = choice.get();
             let (outer, card) = crate::kit::ui_kit::entry::frame_kit(kit, size);
             outer.test_id("recording-delete-confirmation").child(
                 card.child(ui_kit::title(
@@ -340,7 +330,9 @@ pub(super) fn delete_confirmation(
                             tr("Cancel"),
                             move || store.read_screen(|s| !s.delete_selected),
                             move || {
-                                store.back();
+                                if store.read_screen(|s| s.delete_choice() == Some(choice)) {
+                                    store.back();
+                                }
                             },
                         ))
                         .child(ui_kit::button_kit(
@@ -349,7 +341,7 @@ pub(super) fn delete_confirmation(
                             size,
                             tr("Delete recording"),
                             move || store.read_screen(|s| s.delete_selected),
-                            move || store.confirm_delete(),
+                            move || store.confirm_delete(choice),
                         )),
                 ),
             )

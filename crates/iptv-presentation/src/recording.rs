@@ -52,7 +52,7 @@ pub struct Screen {
     pub focus: Option<JobId>,
     pub actions: bool,
     pub action: usize,
-    pub confirm_delete: bool,
+    confirmation: Option<DeleteChoice>,
     pub delete_selected: bool,
     /// Immediate capture being admitted; separate from library presentation.
     pub starting: Option<Request>,
@@ -60,7 +60,9 @@ pub struct Screen {
     /// Schedules the retirement of scheduled recording canceled, listed
     /// read-only until the viewer has seen them.
     pub retired: Vec<RetiredSchedule>,
-    pending: HashMap<JobId, PendingChange>,
+    pending: HashMap<JobId, (WriteTicket, PendingChange)>,
+    next_write: u64,
+    prompt: u64,
     /// The recording awaiting a request to open its source.
     pub pending_play: Option<JobId>,
     read_generation: u64,
@@ -68,6 +70,26 @@ pub struct Screen {
     /// may change while that menu remains visible.
     pub context: Option<(Origin, Request)>,
 }
+
+/// Typed action offered on a recording job row or action sheet.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum RecordingAction {
+    Cancel,
+    Stop,
+    Play,
+    Resume,
+    PlayFromBeginning,
+    StopPlayback,
+    Delete,
+}
+
+/// Identifies one opening of a destructive prompt, even for the same job.
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+pub struct DeleteChoice(pub JobId, pub u64);
+
+/// Identifies one admitted write. Completion requires the same ticket.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct WriteTicket(JobId, u64);
 
 /// A write in progress for one recording.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -83,21 +105,21 @@ impl Screen {
         self.open = true;
         self.error = None;
         self.actions = false;
-        self.confirm_delete = false;
+        self.confirmation = None;
     }
 
     /// Close the library and its controls.
     pub fn close(&mut self) {
         self.open = false;
         self.actions = false;
-        self.confirm_delete = false;
+        self.confirmation = None;
     }
 
     /// Dismiss the active confirmation, action menu, or library in order.
     pub fn back(&mut self) {
         self.error = None;
-        if self.confirm_delete {
-            self.confirm_delete = false;
+        if self.confirmation.is_some() {
+            self.confirmation = None;
         } else if self.actions {
             self.actions = false;
         } else {
@@ -160,7 +182,7 @@ impl Screen {
 
     /// A pending write keeps only its own row disabled.
     pub fn pending_change(&self, id: JobId) -> Option<PendingChange> {
-        self.pending.get(&id).copied()
+        self.pending.get(&id).map(|(_, change)| *change)
     }
 
     /// Whether this recording already has an action in flight.
@@ -169,20 +191,22 @@ impl Screen {
     }
 
     /// Begin a write and dismiss the controls that submitted it.
-    pub fn begin_change(&mut self, id: JobId, change: PendingChange) -> bool {
+    pub fn begin_change(&mut self, id: JobId, change: PendingChange) -> Option<WriteTicket> {
         if self.row_busy(id) {
-            return false;
+            return None;
         }
-        self.pending.insert(id, change);
+        self.next_write += 1;
+        let ticket = WriteTicket(id, self.next_write);
+        self.pending.insert(id, (ticket, change));
         self.dismiss_row_controls(id);
         self.error = None;
-        true
+        Some(ticket)
     }
 
     /// Dismiss controls belonging to this recording.
     pub fn dismiss_row_controls(&mut self, id: JobId) {
         if self.focus == Some(id) {
-            self.confirm_delete = false;
+            self.confirmation = None;
             self.actions = false;
         }
     }
@@ -205,11 +229,14 @@ impl Screen {
     /// Focus a recording before running a direct action on it.
     pub fn focus_for_action(&mut self, id: JobId) {
         self.focus = Some(id);
-        self.confirm_delete = false;
+        self.confirmation = None;
     }
 
     /// Open the recording's action menu with its first command focused.
     pub fn select_job(&mut self, id: JobId) {
+        if self.row_busy(id) || !self.jobs.iter().any(|job| job.id == id) {
+            return;
+        }
         self.focus_for_action(id);
         self.actions = true;
         self.action = 0;
@@ -218,21 +245,43 @@ impl Screen {
 
     /// Ask for confirmation before deleting this recording.
     pub fn request_delete(&mut self, id: JobId) {
+        if self.row_busy(id) || !self.jobs.iter().any(|job| job.id == id) {
+            return;
+        }
         self.focus = Some(id);
         self.actions = false;
-        self.confirm_delete = true;
+        self.prompt += 1;
+        self.confirmation = Some(DeleteChoice(id, self.prompt));
         self.delete_selected = false;
         self.error = None;
+    }
+
+    pub fn delete_choice(&self) -> Option<DeleteChoice> {
+        self.confirmation
+    }
+
+    pub fn confirmed_job(&self, choice: DeleteChoice) -> Option<&Job> {
+        self.focused().filter(|job| {
+            job.id == choice.0
+                && self.delete_choice() == Some(choice)
+                && !self.row_busy(job.id)
+                && !job.status.active()
+        })
     }
 
     /// Finish this recording's write and apply its snapshot if still current.
     pub fn finish_change(
         &mut self,
-        id: JobId,
+        ticket: WriteTicket,
         jobs: Option<(u64, Vec<Job>)>,
         error: Option<&str>,
     ) -> bool {
-        let deleted = self.pending.remove(&id) == Some(PendingChange::Delete) && error.is_none();
+        let id = ticket.0;
+        if self.pending.get(&id).map(|p| p.0) != Some(ticket) {
+            return false;
+        }
+        let deleted =
+            self.pending.remove(&id) == Some((ticket, PendingChange::Delete)) && error.is_none();
         self.apply_action_snapshot(jobs);
         if deleted && self.jobs.iter().any(|job| job.id == id) {
             let mut jobs = std::mem::take(&mut self.jobs);
@@ -299,7 +348,7 @@ impl Screen {
             let first = self.visible().next().map(|j| j.id);
             self.focus = first;
             self.actions = false;
-            self.confirm_delete = false;
+            self.confirmation = None;
         }
     }
     pub fn move_focus(&mut self, step: isize) {
@@ -371,6 +420,34 @@ mod tests {
     }
 
     #[test]
+    fn stale_choices_and_replies_cannot_consume_their_replacements() {
+        let mut s = Screen::default();
+        s.reload(vec![job(1), job(2)]);
+        s.jobs[0].status = Status::Completed;
+        let id = JobId(1);
+        s.request_delete(id);
+        let old = s.delete_choice().unwrap();
+        s.back();
+        s.request_delete(id);
+        let new = s.delete_choice().unwrap();
+        assert!(s.confirmed_job(old).is_none());
+        assert_eq!(s.confirmed_job(new).unwrap().id, id);
+        let first = s.begin_change(id, PendingChange::Delete).unwrap();
+        assert!(s.confirmed_job(new).is_none());
+        assert!(s.begin_change(id, PendingChange::Delete).is_none());
+        s.finish_change(first, None, Some("Failed"));
+        let second = s.begin_change(id, PendingChange::Delete).unwrap();
+        s.select_job(JobId(2));
+        s.finish_change(first, None, None);
+        assert!(s.row_busy(id));
+        assert_eq!(s.jobs.len(), 2);
+        s.finish_change(second, None, None);
+        assert!(s.actions);
+        assert_eq!(s.focus, Some(JobId(2)));
+        assert_eq!(s.jobs, [job(2)]);
+    }
+
+    #[test]
     fn library_navigation_works_while_a_change_is_pending() {
         let mut screen = Screen::default();
         screen.open();
@@ -383,20 +460,26 @@ mod tests {
         assert_eq!(screen.action, 0);
         screen.request_delete(JobId(2));
         screen.toggle_delete_choice();
-        assert!(screen.begin_change(JobId(2), PendingChange::Delete));
-        assert!(!screen.confirm_delete);
+        let ticket = screen
+            .begin_change(JobId(2), PendingChange::Delete)
+            .unwrap();
+        assert!(screen.delete_choice().is_none());
         screen.back();
         assert!(!screen.open);
         screen.open();
         assert!(screen.row_busy(JobId(2)));
-        assert!(!screen.begin_change(JobId(2), PendingChange::Delete));
+        assert!(
+            screen
+                .begin_change(JobId(2), PendingChange::Delete)
+                .is_none()
+        );
 
         let older = screen.begin_reload();
         let latest = screen.begin_reload();
         screen.finish_reload(latest, Ok(vec![job(1), job(2)]), vec![], vec![]);
         screen.request_delete(JobId(1));
-        assert!(!screen.finish_change(JobId(2), Some((older, vec![])), Some("Failed")));
-        assert!(screen.confirm_delete);
+        assert!(!screen.finish_change(ticket, Some((older, vec![])), Some("Failed")));
+        assert!(screen.delete_choice().is_some());
         assert_eq!(screen.focus, Some(JobId(1)));
         assert_eq!(screen.jobs, vec![job(1), job(2)]);
         assert_eq!(screen.error.as_deref(), Some("Failed"));
@@ -407,15 +490,17 @@ mod tests {
         let mut screen = Screen::default();
         screen.open();
         screen.reload(vec![job(1), job(2)]);
-        assert!(screen.begin_change(JobId(1), PendingChange::Delete));
+        let ticket = screen
+            .begin_change(JobId(1), PendingChange::Delete)
+            .unwrap();
         let action_read = screen.begin_reload();
         screen.begin_reload();
         screen.request_delete(JobId(2));
 
-        assert!(!screen.finish_change(JobId(1), Some((action_read, vec![job(2)])), None));
+        assert!(!screen.finish_change(ticket, Some((action_read, vec![job(2)])), None));
         assert_eq!(screen.jobs, vec![job(2)]);
         assert_eq!(screen.focus, Some(JobId(2)));
-        assert!(screen.confirm_delete);
+        assert!(screen.delete_choice().is_some());
     }
 
     #[test]

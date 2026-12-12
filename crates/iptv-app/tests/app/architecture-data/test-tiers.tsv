@@ -57,6 +57,7 @@ fake-store	stores/play_bar.rs	tests::remote_show_auto_hides_unless_held_and_trac
 fake-store	stores/playlists.rs	tests::open_show_refresh_and_parental_gated_add_work
 fake-store	stores/playlists.rs	tests::the_log_never_names_playlists_or_links
 fake-store	stores/rate_match.rs	tests::disabled_store_starts_idle_and_key_navigation_toggles_focus
+fake-store	stores/recordings.rs	tests::a_removed_menu_target_and_a_dismissed_choice_cannot_delete
 fake-store	stores/recordings.rs	tests::back_retires_playback_while_the_recording_source_is_opening
 fake-store	stores/recordings.rs	tests::back_retires_the_recording_choice_before_a_late_parental_check
 fake-store	stores/recordings.rs	tests::channel_recording_matches_the_airing_and_owning_playlist

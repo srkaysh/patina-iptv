@@ -119,32 +119,32 @@ fn action_view(store: RecordingsStore, touch: TouchHook, size: Scale) -> impl In
             .px(move || size.px(24.0))
             .pb(move || size.px(16.0)),
         )
-        .children((0..4).map(move |index| {
-            when(
-                move || {
-                    store.read_screen(|s| {
-                        s.focused()
-                            .is_some_and(|j| index < store.actions_for(j).len())
-                    })
-                },
-                move || {
-                    style::action(
-                        touch,
-                        size,
-                        move || {
-                            store.read_screen(|s| {
-                                s.focused()
-                                    .and_then(|j| store.actions_for(j).get(index).copied())
-                                    .map(|action| action_label(action).to_owned())
-                                    .unwrap_or_default()
-                            })
-                        },
-                        move || store.read_screen(|s| s.action == index),
-                        move || store.perform(index),
-                    )
-                },
-            )
-        }))
+        .child(each(
+            move || {
+                store.read_screen(|s| {
+                    s.focused()
+                        .map(|j| {
+                            store
+                                .actions_for(j)
+                                .into_iter()
+                                .map(|action| (j.id, action))
+                                .collect::<Vec<_>>()
+                        })
+                        .unwrap_or_default()
+                })
+            },
+            |command| *command,
+            move |command, index| {
+                let (id, action) = command.get();
+                style::action(
+                    touch,
+                    size,
+                    move || action_label(action).to_owned(),
+                    move || store.read_screen(|s| s.action == index.get()),
+                    move || store.perform(id, action),
+                )
+            },
+        ))
 }
 
 fn requirements(store: RecordingsStore) -> &'static str {
@@ -274,7 +274,7 @@ fn library(store: RecordingsStore, kit: Kit, touch: TouchHook, size: Scale) -> V
         .inset_0()
         .child(
             library_content(store, kit, touch, size).accessibility_elements_hidden(move || {
-                store.read_screen(|s| s.actions || s.confirm_delete)
+                store.read_screen(|s| s.actions || s.delete_choice().is_some())
             }),
         )
         .child(when(
