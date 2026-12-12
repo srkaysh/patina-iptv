@@ -567,7 +567,7 @@ impl ChooserStore {
             } else {
                 // Discovery updates preserve the session. Reopening the picker
                 // invalidates every cached press, even for the same receiver.
-                self.cast_session.set(Rc::new(()));
+                self.cast_session.with(|session| *session = Rc::new(()));
                 Chooser::new(labels.len(), 0)
             }
         });
@@ -638,7 +638,7 @@ impl ChooserStore {
             let open = open.as_ref()?;
             if open.kind == Kind::Cast {
                 return Some(PresentedPick::Cast {
-                    session: self.cast_session.with(Rc::clone),
+                    session: self.cast_session.with(|session| Rc::clone(session)),
                     value: open.values.get(index)?.clone(),
                 });
             }
