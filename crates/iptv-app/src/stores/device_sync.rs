@@ -318,6 +318,8 @@ pub(crate) struct DeviceSyncStore {
     role: Signal<Option<SyncRole>>,
     /// Counts openings: an answer to an earlier one is dropped.
     opening: Signal<u64>,
+    /// A photo, paste or copy can outlive the choice within the same screen.
+    choice: Signal<u64>,
     scope: Signal<SyncScope>,
     phase: Signal<SyncPhase>,
     nearby: Signal<Vec<SyncDevice>>,
@@ -347,6 +349,7 @@ impl DeviceSyncStore {
             port: stored(port),
             role: signal(None),
             opening: signal(0),
+            choice: signal(0),
             scope: signal(initial.scope),
             phase: signal(initial.phase),
             nearby: signal(initial.nearby),
@@ -536,6 +539,7 @@ impl DeviceSyncStore {
         }
         let opening = self.opening.get_untracked().wrapping_add(1);
         self.opening.set(opening);
+        self.end_choice();
         self.loading.set(false);
         self.camera.set(SyncCamera::Unavailable);
         self.forget_entry();
@@ -548,7 +552,7 @@ impl DeviceSyncStore {
         match role {
             SyncRole::Share => {
                 port.show_code(SyncRole::Share);
-                self.later(port.can_share_text(), move |can| {
+                self.later(self.opening, port.can_share_text(), move |can| {
                     self.can_share_text.set(can);
                 });
             }
@@ -558,7 +562,7 @@ impl DeviceSyncStore {
             }
         }
         port.find_devices(role);
-        self.later(port.camera(), move |camera| {
+        self.later(self.opening, port.camera(), move |camera| {
             self.set_camera(match camera {
                 CameraKind::None => SyncCamera::Unavailable,
                 CameraKind::Viewfinder => SyncCamera::Live,
@@ -602,6 +606,7 @@ impl DeviceSyncStore {
             return;
         }
         self.opening.update(|n| *n = n.wrapping_add(1));
+        self.end_choice();
         self.role.set(None);
         self.port().leave();
     }
@@ -613,11 +618,12 @@ impl DeviceSyncStore {
             return false;
         }
         match untracked(|| self.stage()) {
-            SyncStage::Importing => self.look_again(),
             SyncStage::Number if self.typed.with_untracked(|typed| !typed.is_empty()) => {
                 self.type_number(None);
             }
-            SyncStage::Scan | SyncStage::Number => self.press(&SyncFocus::Cancel),
+            SyncStage::Importing | SyncStage::Scan | SyncStage::Number => {
+                self.press(&SyncFocus::Cancel)
+            }
             _ => self.close(),
         }
         true
@@ -633,9 +639,18 @@ impl DeviceSyncStore {
         let mut changed = false;
         if self.phase.with_untracked(|phase| *phase != status.phase) {
             let before = untracked(|| self.stage());
+            // A new ticket can replace an existing code without leaving
+            // the Code stage. Likewise a new request must rest on Decline.
+            let rotated = self.phase.with_untracked(|phase| {
+                matches!((phase, &status.phase), (
+                    SyncPhase::Sharing { ticket: old, .. },
+                    SyncPhase::Sharing { ticket: new, .. }
+                ) if old != new)
+            });
             self.phase.set(status.phase);
             let now = untracked(|| self.stage());
-            if now != before {
+            if now != before || rotated || now == SyncStage::Asked {
+                self.end_choice();
                 self.copied.set(false);
                 self.notice.set(None);
                 // A new offer leaves the controls, and the focus, in place.
@@ -688,7 +703,10 @@ impl DeviceSyncStore {
             return;
         }
         match event {
-            ScannerEvent::Code(code) => self.use_code(&code),
+            ScannerEvent::Code(code) => {
+                self.end_choice();
+                self.use_code(&code);
+            }
             ScannerEvent::Live => self.camera.set(SyncCamera::Live),
             ScannerEvent::Denied => self.camera.set(SyncCamera::Denied),
             ScannerEvent::Unavailable => self.set_camera(SyncCamera::Unavailable),
@@ -696,13 +714,26 @@ impl DeviceSyncStore {
         self.rest_focus();
     }
 
-    /// Runs `done` with `work`'s output unless the screen was closed or
-    /// opened anew meanwhile.
-    fn later<T: 'static>(self, work: BoxFuture<T>, done: impl FnOnce(T) + 'static) {
-        let opening = self.opening.get_untracked();
+    fn end_choice(self) {
+        self.choice.update(|n| *n = n.wrapping_add(1));
+    }
+
+    /// Camera and sharing capabilities belong to the screen opening. User
+    /// actions expire sooner, even when the next choice uses the same control.
+    fn later<T: 'static>(
+        self,
+        generation: Signal<u64>,
+        work: BoxFuture<T>,
+        done: impl FnOnce(T) + 'static,
+    ) {
+        let ticket = generation.get_untracked();
         self.port().spawn(Box::pin(async move {
+            let current = || self.owner.is_live() && generation.get_untracked() == ticket;
+            if !current() {
+                return;
+            }
             let output = work.await;
-            if self.owner.is_live() && self.opening.get_untracked() == opening {
+            if current() {
                 done(output);
             }
         }));
@@ -711,9 +742,10 @@ impl DeviceSyncStore {
     // ---- Presses ---------------------------------------------------------
 
     pub(crate) fn press(self, target: &SyncFocus) {
-        if !self.owner.is_live() {
+        if !self.owner.is_live() || self.role.get_untracked().is_none() {
             return;
         }
+        self.end_choice();
         self.notice.set(None);
         let port = self.port();
         match target {
@@ -723,8 +755,11 @@ impl DeviceSyncStore {
                 port.set_scope(scope);
                 port.show_code(SyncRole::Share);
             }
-            SyncFocus::Decline => port.answer(false),
-            SyncFocus::Approve => port.answer(true),
+            SyncFocus::Decline | SyncFocus::Approve => {
+                if untracked(|| self.stage()) == SyncStage::Asked {
+                    port.answer(*target == SyncFocus::Approve);
+                }
+            }
             SyncFocus::SendCode => self.send_code(),
             SyncFocus::Again => match self.role.get_untracked() {
                 Some(SyncRole::Share) => port.show_code(SyncRole::Share),
@@ -749,7 +784,7 @@ impl DeviceSyncStore {
             SyncFocus::Device(id) => port.connect(id, None),
             SyncFocus::Pad(digit) => self.type_number(*digit),
             SyncFocus::AllowCamera => self.camera_asks.update(|n| *n += 1),
-            SyncFocus::PasteCode => self.later(port.copied_text(), move |text| {
+            SyncFocus::PasteCode => self.later(self.choice, port.copied_text(), move |text| {
                 if text.trim().is_empty() {
                     self.notice.set(Some(SyncNotice::ClipboardEmpty));
                 } else {
@@ -798,13 +833,17 @@ impl DeviceSyncStore {
     }
 
     fn take_photo(self) {
-        self.later(self.port().take_photo(), move |scan| match scan {
-            PhotoScan::Code(code) => self.use_code(&code),
-            PhotoScan::Canceled => {}
-            PhotoScan::NoCode => self.notice.set(Some(SyncNotice::NoCodeInPhoto)),
-            PhotoScan::Denied => self.notice.set(Some(SyncNotice::CameraDenied)),
-            PhotoScan::Failed => self.notice.set(Some(SyncNotice::CameraFailed)),
-        });
+        self.later(
+            self.choice,
+            self.port().take_photo(),
+            move |scan| match scan {
+                PhotoScan::Code(code) => self.use_code(&code),
+                PhotoScan::Canceled => {}
+                PhotoScan::NoCode => self.notice.set(Some(SyncNotice::NoCodeInPhoto)),
+                PhotoScan::Denied => self.notice.set(Some(SyncNotice::CameraDenied)),
+                PhotoScan::Failed => self.notice.set(Some(SyncNotice::CameraFailed)),
+            },
+        );
     }
 
     /// Share: back from the other device's code or number to the own code.
@@ -824,9 +863,9 @@ impl DeviceSyncStore {
         };
         let port = self.port();
         if self.can_share_text.get_untracked() {
-            self.later(port.share_text(ticket), |_| {});
+            self.later(self.choice, port.share_text(ticket), |_| {});
         } else {
-            self.later(port.copy_text(ticket), move |copied| {
+            self.later(self.choice, port.copy_text(ticket), move |copied| {
                 self.copied.set(copied);
                 self.notice.set((!copied).then_some(SyncNotice::CopyFailed));
             });
@@ -1045,6 +1084,7 @@ mod tests {
         calls: RefCell<Vec<String>>,
         camera: Cell<CameraKind>,
         photo: RefCell<PhotoScan>,
+        photo_ready: RefCell<Option<futures_channel::oneshot::Receiver<()>>>,
         copied: RefCell<String>,
         can_copy: Cell<bool>,
         share_sheet: Cell<bool>,
@@ -1059,6 +1099,7 @@ mod tests {
                 camera: Cell::new(CameraKind::None),
                 tv: Cell::new(false),
                 photo: RefCell::new(PhotoScan::Canceled),
+                photo_ready: RefCell::default(),
                 copied: RefCell::default(),
                 can_copy: Cell::new(true),
                 share_sheet: Cell::new(false),
@@ -1134,7 +1175,13 @@ mod tests {
         }
         fn take_photo(&self) -> BoxFuture<PhotoScan> {
             let photo = self.photo.borrow().clone();
-            Box::pin(async move { photo })
+            let ready = self.photo_ready.take();
+            Box::pin(async move {
+                if let Some(ready) = ready {
+                    ready.await.unwrap();
+                }
+                photo
+            })
         }
         fn can_share_text(&self) -> BoxFuture<bool> {
             let can = self.share_sheet.get();
@@ -1528,6 +1575,97 @@ mod tests {
             store.press(&SyncFocus::PasteCode);
             port.run_tasks();
             assert_eq!(port.calls(), ["code pasted"]);
+        });
+    }
+
+    #[test]
+    fn a_pending_photo_cannot_restart_an_import_after_back() {
+        with_store(CameraKind::Photo, |store, port| {
+            store.open_import();
+            port.run_tasks();
+            let (release, ready) = futures_channel::oneshot::channel();
+            *port.photo_ready.borrow_mut() = Some(ready);
+            *port.photo.borrow_mut() = PhotoScan::Code("late".to_owned());
+            store.press(&SyncFocus::ScanCode);
+            let mut task = port.tasks.borrow_mut().pop().unwrap();
+            let mut cx = Context::from_waker(Waker::noop());
+            assert!(task.as_mut().poll(&mut cx).is_pending());
+            report(
+                store,
+                SyncPhase::Importing {
+                    device_name: "Study PC".to_owned(),
+                    code: None,
+                },
+            );
+            port.calls();
+            assert!(store.back());
+            report(store, SyncPhase::Idle);
+            assert_eq!(store.stage(), SyncStage::Finder);
+            release.send(()).unwrap();
+            assert!(task.as_mut().poll(&mut cx).is_ready());
+            assert_eq!(port.calls(), ["cancel"]);
+        });
+    }
+
+    #[test]
+    fn choosing_a_device_supersedes_a_paste_but_discovery_alone_does_not() {
+        with_store(CameraKind::Viewfinder, |store, port| {
+            store.open_import();
+            port.run_tasks();
+            port.calls();
+            *port.copied.borrow_mut() = "first".to_owned();
+            store.press(&SyncFocus::PasteCode);
+            store.on_runtime_status(found(&["a"]));
+            store.press(&SyncFocus::Device("a".to_owned()));
+            port.run_tasks();
+            assert_eq!(port.calls(), ["device a"]);
+
+            *port.copied.borrow_mut() = "second".to_owned();
+            store.press(&SyncFocus::PasteCode);
+            store.on_runtime_status(found(&["a", "b"]));
+            port.run_tasks();
+            assert_eq!(port.calls(), ["code second"]);
+        });
+    }
+
+    #[test]
+    fn a_rotated_ticket_cannot_inherit_copy_feedback() {
+        with_store(CameraKind::None, |store, port| {
+            store.open_share();
+            port.run_tasks();
+            report(store, sharing(None));
+            store.press(&SyncFocus::SendCode);
+            let replacement = |suffix: &str| SyncPhase::Sharing {
+                ticket: format!("PATINA-SYNC:2:{suffix}"),
+                device_name: Some("Study PC".to_owned()),
+                request: None,
+            };
+            report(store, replacement("DEF"));
+            port.run_tasks();
+            assert_eq!(store.send_code_state(), SendCode::Copy);
+            store.press(&SyncFocus::SendCode);
+            port.run_tasks();
+            assert_eq!(store.send_code_state(), SendCode::Copied);
+            report(store, replacement("GHI"));
+            assert_eq!(store.send_code_state(), SendCode::Copy);
+        });
+    }
+
+    #[test]
+    fn replacing_the_request_resets_approval_focus() {
+        with_store(CameraKind::None, |store, port| {
+            store.open_share();
+            report(store, sharing(Some("Office")));
+            store.key(Action::MoveRight);
+            assert_eq!(store.focus(), SyncFocus::Approve);
+            report(store, sharing(Some("Kitchen")));
+            assert_eq!(store.focus(), SyncFocus::Decline);
+            port.calls();
+            store.key(Action::Select);
+            assert_eq!(port.calls(), ["answer false"]);
+            report(store, sharing(None));
+            store.press(&SyncFocus::Approve);
+            assert!(port.calls().is_empty());
         });
     }
 
