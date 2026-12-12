@@ -20,21 +20,13 @@ pub async fn update_policy(
     id: SourceId,
     edit: impl FnOnce(&mut crate::model::SourcePolicy) + Send + 'static,
 ) -> Result<(), StoreError> {
-    let expected = owner.playlist_incarnation(id);
-    let (policy, visibility_changed) = library::update_policy(
-        owner,
-        id,
-        expected.as_deref(),
-        owner.parental_snapshot(),
-        edit,
-    )
-    .await?;
+    let access = owner.parental_snapshot();
+    let expected = library::mutation_incarnation(owner, id).await?;
+    let (policy, visibility_changed) =
+        library::update_policy(owner, id, Some(&expected), access, edit).await?;
     if visibility_changed {
         crate::favorites::refresh_vod_availability(owner).await;
-        if expected
-            .as_deref()
-            .is_none_or(|value| same_incarnation(owner, id, value))
-        {
+        if same_incarnation(owner, id, &expected) {
             apply_visibility(owner, id, policy.enabled)?;
         }
     }
@@ -522,13 +514,16 @@ pub async fn delete(owner: &Rc<crate::Runtime>, id: SourceId) -> Result<(), Stor
     let generation = generation(owner);
     let origin = crate::library::load(owner, id)
         .and_then(|stored| crate::picked_files::origin_of(&stored.source.config));
-    if let Err(error) = library::delete(owner, id).await {
-        keep_guide_check(owner, id, generation, None);
-        return Err(error);
-    }
+    let deleted = match library::delete(owner, id).await {
+        Ok(incarnation) => incarnation,
+        Err(error) => {
+            keep_guide_check(owner, id, generation, None);
+            return Err(error);
+        }
+    };
     crate::picked_files::release_unused(owner, [origin]);
     if combined::active(owner) {
-        remove_combined_source(owner, id);
+        remove_combined_source(owner, id, &deleted);
         let remaining = playlists(owner)?;
         if let [only] = remaining.as_slice()
             && only.policy.enabled
@@ -549,6 +544,16 @@ pub async fn delete(owner: &Rc<crate::Runtime>, id: SourceId) -> Result<(), Stor
         return Ok(());
     }
     if owner.catalog.shown_source() != Some(id) {
+        return Ok(());
+    }
+    if combined::single(owner).is_some_and(|shown| {
+        shown.source == id
+            && shown
+                .schedule
+                .source_authority()
+                .is_some_and(|authority| authority.incarnation() != deleted)
+    }) {
+        // A replacement is already on screen.
         return Ok(());
     }
     // The deleted catalog cannot remain the fallback while a switch loads,

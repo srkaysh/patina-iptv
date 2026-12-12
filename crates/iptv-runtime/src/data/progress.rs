@@ -37,7 +37,7 @@ pub(crate) fn start_import_with(
     let expected = job
         .stored
         .filter(|_| job.edit)
-        .and_then(|id| owner.playlist_incarnation(id));
+        .map(|id| library::mutation_incarnation(owner, id));
     let purpose = job.purpose;
     let mut import_source = job.stored;
     let completion = crate::library::import_completion(cancel.clone());
@@ -87,6 +87,23 @@ pub(crate) fn start_import_with(
                     return;
                 }
                 let authorization = owner.parental_snapshot();
+                let expected = if let Some(expected) = expected {
+                    match expected.await {
+                        Ok(incarnation) => Some(incarnation),
+                        Err(error) => {
+                            let kind = match error {
+                                crate::error::AdapterError::SourceNotFound(_) => {
+                                    FailureKind::Canceled
+                                }
+                                _ => FailureKind::Storage,
+                            };
+                            let _ = tx.send(Msg::Playlist(Err(ImportFailure::new(kind))));
+                            return;
+                        }
+                    }
+                } else {
+                    None
+                };
                 let auth = authorization.clone();
                 let admission = services
                     .parental()

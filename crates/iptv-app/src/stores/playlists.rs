@@ -159,7 +159,16 @@ impl PlaylistsStore {
                     // A PIN or the task queue can outlive this screen. Keep the
                     // identity from the displayed row even when the task closes.
                     let target = match &effect {
-                        Effect::Rename(id, _)
+                        Effect::Reorder(id)
+                        | Effect::PlaylistOrder(id)
+                        | Effect::ReorderGroups(id)
+                        | Effect::GroupOrder(id)
+                        | Effect::Show(id)
+                        | Effect::Refresh(id)
+                        | Effect::Organize(id, _)
+                        | Effect::CustomGroups(id)
+                        | Effect::Guides(id)
+                        | Effect::Rename(id, _)
                         | Effect::Delete(id)
                         | Effect::Policy(id, _)
                         | Effect::ToggleOnDemand(id)
@@ -169,7 +178,9 @@ impl PlaylistsStore {
                         | Effect::SetUserAgent(id, _) => {
                             Some((*id, s.row(*id)?.incarnation.clone()))
                         }
-                        _ => None,
+                        Effect::Add | Effect::RefreshAll | Effect::AllPlaylists | Effect::Close => {
+                            None
+                        }
                     };
                     Some((effect, target))
                 });
@@ -806,6 +817,14 @@ mod tests {
             store.act(SourceId(1), Act::Refresh);
             state.drain();
             assert_eq!(*state.refreshed.borrow(), vec![SourceId(1)]);
+
+            store.act(SourceId(1), Act::Refresh);
+            store.act(SourceId(1), Act::Show);
+            assert_eq!(state.tasks.borrow().len(), 2);
+            state.rows.borrow_mut()[0].incarnation = "changed before dispatch".into();
+            state.drain();
+            assert_eq!(*state.refreshed.borrow(), vec![SourceId(1)]);
+            assert!(state.switched.borrow().is_empty());
 
             state.parental_blocked.set(true);
             store.tap(Item::Add);

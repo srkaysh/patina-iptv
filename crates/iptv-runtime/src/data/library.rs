@@ -255,16 +255,34 @@ pub(super) fn prepare_import(
 /// details form only, never shown or logged).
 pub use crate::library::source_details;
 
-/// A headless caller can issue a mutation before installing a library snapshot.
-/// Capture the displayed incarnation before any intervening wait when available.
-async fn mutation_incarnation(owner: &crate::Runtime, id: SourceId) -> Result<String, StoreError> {
-    if let Some(expected) = owner.playlist_incarnation(id) {
-        return Ok(expected);
+/// Capture at dispatch, before the import task or writer can be delayed. Only
+/// a headless caller without a snapshot may resolve the identity from disk.
+/// An absent row in an installed snapshot must stay absent for this request.
+pub(super) fn mutation_incarnation(
+    owner: &crate::Runtime,
+    id: SourceId,
+) -> impl Future<Output = Result<String, crate::error::AdapterError>> + use<> {
+    let displayed = owner.catalog.library_snapshot().with(|snapshot| {
+        snapshot.borrow().as_ref().map(|library| {
+            library
+                .details
+                .get(&id)
+                .map(|source| source.incarnation.clone())
+        })
+    });
+    let lookup = displayed.is_none().then(|| {
+        owner
+            .services()
+            .read(move |store| store.source_incarnation(id))
+    });
+    async move {
+        match lookup {
+            Some(read) => read.await,
+            None => displayed
+                .flatten()
+                .ok_or(crate::error::AdapterError::SourceNotFound(id)),
+        }
     }
-    Ok(owner
-        .services()
-        .read(move |store| store.source_incarnation(id))
-        .await?)
 }
 
 pub(super) async fn rename(
@@ -366,7 +384,7 @@ impl Drop for GuideSourceWrite<'_> {
     }
 }
 
-pub(super) async fn delete(owner: &Rc<crate::Runtime>, id: SourceId) -> Result<(), StoreError> {
+pub(super) async fn delete(owner: &Rc<crate::Runtime>, id: SourceId) -> Result<String, StoreError> {
     let expected = mutation_incarnation(owner, id).await?;
     cancel_running(owner, id);
     // Every favorite edit made before the delete reaches the store before
@@ -396,18 +414,21 @@ pub(super) async fn delete(owner: &Rc<crate::Runtime>, id: SourceId) -> Result<(
         }
     })
     .await;
-    if owner.playlist_incarnation(id).is_some() {
-        return Err(crate::error::AdapterError::SourceNotFound(id).into());
-    }
-    // Source ids can be given again: a later playlist must not inherit
-    // this one's own settings (its movie and series import, for one).
-    if let Err(error) = crate::settings::forget_playlist(owner, id) {
+    // Deletion committed. A replacement can already own this numeric ID
+    // after either reload, so only tear down unclaimed per-ID state.
+    if owner.playlist_incarnation(id).is_none()
+        && let Err(error) = crate::settings::forget_playlist(owner, id)
+    {
         log::warn!("iptv data: the deleted playlist's settings stay: {error}");
     }
     crate::favorites::refresh_vod_availability(owner).await;
     log::info!("iptv data: deleted source {}", id.0);
-    owner.emit(crate::RuntimeEvent::ForgetSource(id));
-    crate::library::set_activity(owner, id, None);
+    if owner.playlist_incarnation(id).is_none() {
+        owner.emit(crate::RuntimeEvent::ForgetSource(id));
+    }
+    if owner.playlist_incarnation(id).is_none() {
+        crate::library::set_activity(owner, id, None);
+    }
     changed(owner);
-    Ok(())
+    Ok(expected)
 }
