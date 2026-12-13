@@ -2073,5 +2073,6 @@ fn dropping_a_render_owner_waits_for_its_pending_control_command_in_a_bounded_ch
     );
 }
 
+#[cfg(test)]
 #[path = "handoff_tests.rs"]
 mod handoff_tests;
