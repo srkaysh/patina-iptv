@@ -316,6 +316,7 @@ settings	refresh_watch_order
 settings	restore_is_pending
 settings	run_diagnostics
 settings	set_setting
+settings	set_vpn_enabled
 settings	settings
 settings	shown_source
 settings	shown_sources_summary
@@ -324,6 +325,7 @@ settings	system_never_matches_frame_rate
 settings	text_factor
 settings	toggle_playlist_enabled
 settings	update_guide_now
+settings	vpn_state
 updates	acknowledge
 updates	automatic_install_supported
 updates	available

@@ -69,6 +69,12 @@ use Section as S;
 pub static COMMANDS: &[Command] = &[
     Command::new(
         S::General,
+        "network",
+        "general.vpn",
+        key("Route Patina traffic through a VPN on this device."),
+    ),
+    Command::new(
+        S::General,
         "privacy",
         "general.backup",
         key(

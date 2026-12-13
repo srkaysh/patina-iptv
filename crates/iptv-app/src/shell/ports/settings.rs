@@ -3,6 +3,7 @@
 use std::rc::Rc;
 use std::sync::Arc;
 
+use iptv_core::vpn::VpnState;
 use iptv_presentation::settings as presentation_settings;
 use iptv_runtime::Runtime;
 use iptv_runtime::data::{self as rt_data, Playlist};
@@ -26,6 +27,20 @@ impl LiveSettingsPort {
 }
 
 impl SettingsPort for LiveSettingsPort {
+    fn vpn_state(&self) -> VpnState {
+        self.runtime
+            .network()
+            .vpn()
+            .map_or_else(VpnState::default, |vpn| vpn.state())
+    }
+
+    fn set_vpn_enabled(&self, enabled: bool) -> VpnState {
+        self.runtime
+            .network()
+            .vpn()
+            .map_or_else(VpnState::default, |vpn| vpn.set_enabled(enabled))
+    }
+
     fn settings(&self) -> Arc<Settings> {
         self.runtime.settings()
     }
@@ -35,7 +50,15 @@ impl SettingsPort for LiveSettingsPort {
     }
 
     fn offer(&self, key: &str) -> Offer {
-        crate::wiring::settings_offer::offer_now(key)
+        let offer = crate::wiring::settings_offer::offer_now(key);
+        if key == "general.vpn"
+            && offer == Offer::Active
+            && self.vpn_state() == VpnState::MissingProfile
+        {
+            Offer::ReadOnly
+        } else {
+            offer
+        }
     }
 
     fn playlists(&self) -> Vec<Playlist> {

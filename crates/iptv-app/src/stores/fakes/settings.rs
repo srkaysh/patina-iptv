@@ -2,6 +2,7 @@
 
 use std::{rc::Rc, sync::Arc};
 
+use iptv_core::vpn::VpnState;
 use iptv_library::{Playlist, SourceId};
 use iptv_presentation::settings::screen::Offer;
 use iptv_runtime::model::{GuideStatus, SaveError};
@@ -16,6 +17,7 @@ use crate::stores::{
 #[derive(Clone, Copy)]
 pub(crate) struct FakeSettingsPort {
     values: Signal<Arc<Settings>>,
+    pub(crate) vpn: Signal<VpnState>,
     pub(crate) advanced: bool,
     pub(crate) history_clear_saved: bool,
     #[cfg(test)]
@@ -26,6 +28,7 @@ impl FakeSettingsPort {
     pub(crate) fn new(values: Signal<Arc<Settings>>) -> Self {
         Self {
             values,
+            vpn: nsh_core::prelude::signal(VpnState::default()),
             advanced: false,
             history_clear_saved: true,
             #[cfg(test)]
@@ -35,6 +38,20 @@ impl FakeSettingsPort {
 }
 
 impl SettingsPort for FakeSettingsPort {
+    fn vpn_state(&self) -> VpnState {
+        self.vpn.get()
+    }
+
+    fn set_vpn_enabled(&self, enabled: bool) -> VpnState {
+        let state = if enabled {
+            VpnState::Connecting
+        } else {
+            VpnState::Off
+        };
+        self.vpn.set(state);
+        state
+    }
+
     fn settings(&self) -> Arc<Settings> {
         self.values.get()
     }
@@ -55,7 +72,9 @@ impl SettingsPort for FakeSettingsPort {
             {
                 Offer::Advanced
             }
+            "general.vpn" if self.vpn_state() == VpnState::MissingProfile => Offer::ReadOnly,
             "general.resume_last_channel"
+            | "general.vpn"
             | "appearance.font_size"
             | "history.clear"
             | "player.play_bar_display"
