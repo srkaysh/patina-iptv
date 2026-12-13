@@ -189,10 +189,13 @@ fn fresh_entry_waits_for_saved_team_order() {
             ..Snapshot::default()
         }));
         assert_eq!(store.focus().event.as_ref(), Some(&first.key));
-        store.restore_organization(Some(BrowsePreferences {
-            team_order: vec![second_team, first_team],
-            ..BrowsePreferences::default()
-        }));
+        store.restore_organization(
+            Some(BrowsePreferences {
+                team_order: vec![second_team, first_team],
+                ..BrowsePreferences::default()
+            }),
+            false,
+        );
         assert_eq!(store.focus().event.as_ref(), Some(&second.key));
     });
 }
@@ -3176,6 +3179,28 @@ fn team_feeds_bulk_save_individual_override_and_reset_keep_trust_first() {
             choose(store, &panel, "Generated Network");
             assert_eq!(poll(&mut tasks.take_one()), Poll::Ready(()));
             assert_eq!(preferred(), other.option.channel);
+            let mut mapped = (*store.snapshot()).clone();
+            mapped.feed_rules.insert(
+                primary.option.channel.clone(),
+                vec![iptv_core::sports::mappings::Binding {
+                    subject: iptv_core::sports::mappings::Subject {
+                        source: 1,
+                        incarnation: "fixture".into(),
+                        item: iptv_core::sports::mappings::Item::Group("local".into()),
+                    },
+                    target: iptv_core::sports::mappings::Target::League(live.league.clone()),
+                    priority: iptv_core::sports::mappings::Priority::Preferred,
+                }],
+            );
+            store.publish(Some(mapped));
+            assert_eq!(preferred(), other.option.channel);
+            store.restore_organization(None, true);
+            store.restore_organization(None, false);
+            assert_eq!(preferred(), other.option.channel);
+            store.restore_organization(Some(BrowsePreferences::default()), false);
+            assert_eq!(preferred(), primary.option.channel);
+            choose(store, &panel, "Generated Network");
+            assert_eq!(poll(&mut tasks.take_one()), Poll::Ready(()));
             assert!(actions(store, &panel).contains(&"Selected · Generated Network".to_owned()));
             choose(store, &panel, "Generated Candidate");
             assert_eq!(poll(&mut tasks.take_one()), Poll::Ready(()));

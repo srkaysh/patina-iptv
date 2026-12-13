@@ -39,9 +39,20 @@ pub(crate) enum OptionAction {
 }
 
 impl SportsStore {
-    pub(crate) fn restore_organization(self, preferences: Option<BrowsePreferences>) {
-        let first_read = !self.organization_loaded.replace(true);
-        if self.organization.with_untracked(Option::is_none)
+    pub(crate) fn restore_organization(
+        self,
+        preferences: Option<BrowsePreferences>,
+        invalidate: bool,
+    ) {
+        if invalidate {
+            self.organization_loaded.replace(false);
+            return;
+        }
+        let first_read = !self.organization_loaded.get();
+        if preferences.is_some() || self.organization.with_untracked(Option::is_none) {
+            self.organization_loaded.replace(true);
+        }
+        if (first_read || self.organization.with_untracked(Option::is_none))
             && let Some(preferences) = preferences
         {
             batch(|| {
@@ -380,6 +391,10 @@ impl SportsStore {
     }
 
     fn save_organization(self, preferences: BrowsePreferences, reload: bool) {
+        if !self.organization_loaded.get() {
+            self.reload();
+            return;
+        }
         self.organization_pending.set(true);
         let (run, save) = self
             .hooks

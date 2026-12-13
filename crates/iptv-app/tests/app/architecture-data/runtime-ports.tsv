@@ -304,6 +304,7 @@ settings	clear_guide_data
 settings	clear_watch_history
 settings	guide_status
 settings	is_linux
+settings	mapping_catalog
 settings	notify_raw
 settings	offer
 settings	open_url
@@ -315,6 +316,7 @@ settings	refresh_all_playlists
 settings	refresh_watch_order
 settings	restore_is_pending
 settings	run_diagnostics
+settings	set_mapping
 settings	set_setting
 settings	settings
 settings	shown_source

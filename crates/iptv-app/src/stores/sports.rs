@@ -80,6 +80,7 @@ pub(crate) struct Snapshot {
     pub replay_until: BTreeMap<EventKey, Vec<(Identity, Interval, i64)>>,
     pub cup_airings: BTreeMap<TeamKey, Vec<GuideCupAiring>>,
     pub suppressed_fixtures: Vec<Event>,
+    pub feed_rules: std::collections::HashMap<Identity, Vec<iptv_core::sports::mappings::Binding>>,
     pub team_feeds: Vec<iptv_runtime::sports::TeamFeed>,
     pub detected_channels: BTreeMap<TeamKey, Identity>,
     pub broadcast_networks: BTreeMap<EventKey, String>,
@@ -109,6 +110,7 @@ impl Default for Snapshot {
             replay_until: BTreeMap::new(),
             cup_airings: BTreeMap::new(),
             suppressed_fixtures: Vec::new(),
+            feed_rules: Default::default(),
             team_feeds: Vec::new(),
             detected_channels: BTreeMap::new(),
             broadcast_networks: BTreeMap::new(),
@@ -976,6 +978,7 @@ impl SportsStore {
                     let current = Rc::make_mut(current);
                     current.guide = GuideCoverage::Stale;
                     current.team_feeds.clear();
+                    current.feed_rules.clear();
                     current.detected_channels.clear();
                     current.broadcast_networks.clear();
                     current.complete_fixture_windows.clear();
@@ -2105,7 +2108,7 @@ impl SportsStore {
             && self.channel_availability(&feed.channel) == Some(true)
     }
 
-    fn preferred_feed(self, key: &EventKey, choices: &[Choice]) -> Option<Identity> {
+    fn preferred_feed(self, key: &EventKey, choices: &[Choice]) -> Option<(Identity, bool)> {
         let snapshot = self.snapshot();
         let event = self.event(key)?;
         let focus = self.focus();
@@ -2144,7 +2147,7 @@ impl SportsStore {
                     !saved,
                 )
             })
-            .map(|(_, feed, _, _)| feed.clone())
+            .map(|(_, feed, saved, _)| (feed.clone(), saved))
     }
 
     /// Reads raw snapshot choices or ranks the channels currently visible in the panel.
@@ -2178,11 +2181,33 @@ impl SportsStore {
             }
         }
         let preferred = self.preferred_feed(key, &choices);
+        let snapshot = self.snapshot();
+        let event = self.event(key);
+        let teams: Vec<_> = event
+            .iter()
+            .flat_map(|e| {
+                e.participants
+                    .iter()
+                    .map(|t| schedule_team_key(&e.league, t))
+            })
+            .collect();
         self.hooks.with(|hooks| {
             sports::rank_channels(&mut choices, |choice| sports::ChannelRank {
                 trusted: choice.option.status == WatchStatus::Confirmed
                     || (hooks.confirmed)(&choice.option),
-                preferred: preferred.as_ref() == Some(&choice.option.channel),
+                preferred: preferred
+                    .as_ref()
+                    .is_some_and(|(id, _)| id == &choice.option.channel),
+                pinned: preferred
+                    .as_ref()
+                    .is_some_and(|(id, saved)| *saved && id == &choice.option.channel),
+                mapping: event.as_ref().and_then(|e| {
+                    iptv_core::sports::mappings::priority(
+                        snapshot.feed_rules.get(&choice.option.channel)?,
+                        &e.league.0,
+                        &teams,
+                    )
+                }),
                 favorite: (hooks.favorite_channel)(&choice.option),
                 plays: choice.plays,
                 number: choice.number,
@@ -2411,7 +2436,34 @@ impl SportsStore {
         if ranked.iter().any(|c| self.offers_watch_question(c)) {
             ranked.retain(|c| self.offers_watch_question(c));
         }
-        if let Some(channel) = self.preferred_feed(key, &ranked)
+        let preferred = self.preferred_feed(key, &ranked);
+        if let Some((pin, true)) = &preferred
+            && let Some(index) = ranked
+                .iter()
+                .position(|choice| &choice.option.channel == pin)
+        {
+            return Some(ranked.remove(index));
+        }
+        let snapshot = self.snapshot();
+        if !snapshot.feed_rules.is_empty() {
+            let teams: Vec<_> = event
+                .participants
+                .iter()
+                .map(|t| schedule_team_key(&event.league, t))
+                .collect();
+            if ranked.iter().any(|c| {
+                snapshot
+                    .feed_rules
+                    .get(&c.option.channel)
+                    .is_some_and(|rules| {
+                        iptv_core::sports::mappings::priority(rules, &event.league.0, &teams)
+                            .is_some()
+                    })
+            }) {
+                return ranked.into_iter().next();
+            }
+        }
+        if let Some((channel, _)) = preferred
             && let Some(index) = ranked
                 .iter()
                 .position(|choice| choice.option.channel == channel)

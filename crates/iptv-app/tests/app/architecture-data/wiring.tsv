@@ -29,7 +29,7 @@ callback	root/recordings.rs	hooks	9
 callback	root/recordings.rs	record_sports	1
 callback	root/recordings.rs	subscribe	1
 callback	root/search.rs	hooks	14
-callback	root/settings_screen.rs	build_settings_store	20
+callback	root/settings_screen.rs	build_settings_store	21
 callback	root/sports.rs	install	40
 callback	root/sports_tune.rs	prompt	3
 callback	root/updates.rs	hooks	7

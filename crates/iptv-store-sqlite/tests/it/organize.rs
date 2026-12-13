@@ -470,3 +470,169 @@ fn sports_browse_preferences_survive_reopening_the_profile() {
     drop(store);
     assert_eq!(open().sports_browse_preferences().unwrap(), preferences);
 }
+
+fn restricted() -> iptv_store_sqlite::InspectionAccess {
+    iptv_store_sqlite::InspectionAccess {
+        unrestricted: false,
+        grants: Vec::new(),
+    }
+}
+
+#[test]
+fn sports_mappings_survive_renames_and_reject_hidden_or_replaced_subjects() {
+    use iptv_core::sports::{
+        LeagueKey,
+        mappings::{Item, Priority, Target},
+    };
+    let (mut store, source, mut catalog) = setup(2, 1);
+    let entries = store.sports_mapping_catalog(|_, _, _, _| None).unwrap();
+    let channel = entries
+        .iter()
+        .find(|e| e.subject.item == Item::Channel(catalog.channels[0].id.to_string()))
+        .unwrap()
+        .subject
+        .clone();
+    let group = entries
+        .iter()
+        .find(|e| matches!(e.subject.item, Item::Group(_)))
+        .unwrap()
+        .subject
+        .clone();
+    let league = Target::League(LeagueKey("nba".into()));
+    let sport = Target::Sport("basketball".into());
+    for (item, target, priority) in [
+        (&group, &league, Priority::Preferred),
+        (&channel, &league, Priority::Fallback),
+        (&channel, &sport, Priority::Preferred),
+    ] {
+        assert!(
+            store
+                .set_sports_mapping(item.clone(), target.clone(), Some(priority), restricted())
+                .unwrap()
+        );
+    }
+    catalog.channels[0].name = "Generated replacement label".into();
+    replace(&mut store, source, &catalog);
+    let entries = store.sports_mapping_catalog(|_, _, _, _| None).unwrap();
+    let updated = entries.iter().find(|e| e.subject == channel).unwrap();
+    assert_eq!(updated.rules.len(), 2);
+    assert_eq!(updated.name, catalog.channels[0].name);
+    assert!(
+        store
+            .set_sports_mapping(channel.clone(), sport, None, restricted())
+            .unwrap()
+    );
+    assert_eq!(store.sports_mappings().unwrap().len(), 2);
+    store
+        .set_blocked(source, &catalog.channels[0].id, true)
+        .unwrap();
+    assert!(
+        !store
+            .set_sports_mapping(channel.clone(), league.clone(), None, restricted())
+            .unwrap()
+    );
+    let access = iptv_store_sqlite::InspectionAccess {
+        unrestricted: true,
+        grants: Vec::new(),
+    };
+    assert!(
+        store
+            .inspection_with_access(access.clone(), |store| store
+                .sports_mapping_catalog(|_, _, _, _| None))
+            .unwrap()
+            .iter()
+            .any(|e| e.subject == channel)
+    );
+    assert!(
+        store
+            .set_sports_mapping(channel.clone(), league.clone(), None, access)
+            .unwrap()
+    );
+    store
+        .set_blocked(source, &catalog.channels[0].id, false)
+        .unwrap();
+    store
+        .set_hidden(source, &catalog.channels[0].id, true)
+        .unwrap();
+    assert!(
+        !store
+            .set_sports_mapping(channel, league.clone(), None, restricted())
+            .unwrap()
+    );
+    let mut stale = group;
+    stale.incarnation.push_str("-expired");
+    assert!(
+        !store
+            .set_sports_mapping(stale, league, None, restricted())
+            .unwrap()
+    );
+}
+
+#[test]
+fn sports_mapping_editor_replaces_a_pin_across_restarts() {
+    use iptv_core::{
+        live::Identity,
+        sports::{
+            TeamKey,
+            mappings::{Item, Priority, Target},
+        },
+    };
+    #[cfg(not(target_family = "wasm"))]
+    let directory = tempfile::tempdir().unwrap();
+    #[cfg(not(target_family = "wasm"))]
+    let open = || Store::open(directory.path().join("generated.sqlite3")).unwrap();
+    #[cfg(target_family = "wasm")]
+    let files = iptv_store_sqlite::BrowserFiles::new().unwrap();
+    #[cfg(target_family = "wasm")]
+    let open = || Store::open_browser(&files).unwrap();
+    let mut store = open();
+    let source = store.add_source(&m3u_source("List")).unwrap();
+    let lineup = catalog(2, 1, XT_PASSWORD);
+    replace(&mut store, source, &lineup);
+    let team = TeamKey("generated-team".into());
+    let channel = lineup.channels[0].id.to_string();
+    let mut prefs = store.sports_browse_preferences().unwrap();
+    prefs.team_channels.insert(
+        team.clone(),
+        Identity {
+            source: source.0,
+            incarnation: store.source_incarnation(source).unwrap(),
+            channel: channel.clone(),
+        },
+    );
+    store.save_sports_browse_preferences(&prefs).unwrap();
+    let entry = store
+        .sports_mapping_catalog(|_, _, _, _| None)
+        .unwrap()
+        .into_iter()
+        .find(|e| e.subject.item == Item::Channel(channel.clone()))
+        .unwrap();
+    assert_eq!(entry.rules[0].priority, Priority::Preferred);
+    assert!(
+        store
+            .set_sports_mapping(
+                entry.subject,
+                Target::Team(team),
+                Some(Priority::Fallback),
+                restricted()
+            )
+            .unwrap()
+    );
+    drop(store);
+    let mut store = open();
+    assert!(
+        store
+            .sports_browse_preferences()
+            .unwrap()
+            .team_channels
+            .is_empty()
+    );
+    assert_eq!(
+        store.sports_mappings().unwrap()[0].priority,
+        Priority::Fallback
+    );
+
+    store.save_sports_browse_preferences(&prefs).unwrap();
+    assert!(store.sports_mappings().unwrap().is_empty());
+    assert_eq!(store.sports_browse_preferences().unwrap(), prefs);
+}

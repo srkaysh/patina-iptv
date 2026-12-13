@@ -61,6 +61,7 @@ enum State {
     SettingsGeneral,
     SettingsAdvanced,
     SettingsSports,
+    SettingsSportsMappings,
     SettingsFontSize,
     SettingsClearHistory,
     SettingsPlayBar,
@@ -96,6 +97,7 @@ const STATES: &[(&str, State)] = &[
     ("settings-general", State::SettingsGeneral),
     ("settings-advanced", State::SettingsAdvanced),
     ("settings-sports", State::SettingsSports),
+    ("settings-sports-mappings", State::SettingsSportsMappings),
     ("settings-font-size", State::SettingsFontSize),
     ("settings-clear-history", State::SettingsClearHistory),
     ("settings-play-bar", State::SettingsPlayBar),
@@ -210,6 +212,7 @@ fn PageFixture(props: PageFixtureProps) -> impl IntoElement {
                 State::SettingsGeneral
                 | State::SettingsAdvanced
                 | State::SettingsSports
+                | State::SettingsSportsMappings
                 | State::SettingsFontSize
                 | State::SettingsClearHistory
                 | State::SettingsPlayBar => {
@@ -343,7 +346,7 @@ fn mount_settings(
     );
     store.open();
     match state {
-        State::SettingsAdvanced | State::SettingsSports => {
+        State::SettingsAdvanced | State::SettingsSports | State::SettingsSportsMappings => {
             let key = if matches!(state, State::SettingsAdvanced) {
                 "advanced"
             } else {
@@ -355,6 +358,9 @@ fn mount_settings(
                 .position(|page| *page == key)
                 .expect("the fixture offers this page");
             store.tap_page(index);
+            if matches!(state, State::SettingsSportsMappings) {
+                store.tap_row(RowId::Key("sports.mappings"));
+            }
         }
         State::SettingsFontSize => {
             let appearance = store

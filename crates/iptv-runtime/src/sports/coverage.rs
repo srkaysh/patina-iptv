@@ -206,6 +206,14 @@ fn guide_evidence(
     window: Interval,
     now: i64,
     retrieval: &Retrieval<'_>,
+    priority: impl FnMut(
+        &crate::inspection::ChannelRef,
+        &str,
+        &[String],
+        Option<&str>,
+        Option<&str>,
+        Option<&str>,
+    ) -> u8,
 ) -> InspectionResult<SportsEvidence> {
     store.guide(
         query,
@@ -215,6 +223,7 @@ fn guide_evidence(
         |title, subtitle, category, description, start| {
             retrieval.retains_listing(title, subtitle, category, description, start)
         },
+        priority,
     )
 }
 
@@ -229,14 +238,47 @@ fn read_profile(
     store.read(unrestricted, |store| {
         let observed = schedule.watch_observations(window);
         let retrieval = Retrieval::new(observed.fresh_records());
-        let evidence = guide_evidence(&store, &source_query(), window, now, &retrieval)?;
+        let games = broadcasters::games(&observed, now);
+        let (prefs, rules) = store.preferences()?;
+        let index = super::mappings::Index::new(&rules);
+        let active = broadcasters::active_targets(&games);
+        let mut automatic = broadcasters::scan_priority(&games);
+        let pinned: std::collections::HashSet<_> = prefs
+            .team_channels
+            .values()
+            .map(|id| (id.source, id.incarnation.as_str(), id.channel.as_str()))
+            .collect();
+        let mut channels = BTreeMap::new();
+        let evidence = guide_evidence(
+            &store,
+            &source_query(),
+            window,
+            now,
+            &retrieval,
+            |key, incarnation, groups, group, station, epg_id| {
+                let bindings = index.resolve(key, incarnation, groups);
+                let manual = super::mappings::scan_rank(&bindings, &active);
+                if !bindings.is_empty() {
+                    channels.insert(key.clone(), bindings);
+                }
+                if pinned.contains(&(key.source.0, incarnation, key.content.as_str())) {
+                    0
+                } else {
+                    manual.unwrap_or_else(|| automatic(group, station, epg_id) + 5)
+                }
+            },
+        )?;
+        let plan = super::FeedPlan {
+            preferred: prefs.team_channels,
+            channels,
+        };
         let (mut snapshot, hints) = super::project_guide(
             evidence,
             window,
             now,
             &retrieval,
-            broadcasters::games(&observed, now),
-            &BTreeMap::new(),
+            games,
+            &plan,
             |dismissal| store.dismissed(dismissal),
         )?;
         if !observed.coverage.is_empty() {
@@ -273,7 +315,8 @@ fn report_rows(
             scope: SourceScope::Source(source),
             ..source_query()
         };
-        let evidence = guide_evidence(store, &query, window, now, &retrieval)?;
+        let evidence =
+            guide_evidence(store, &query, window, now, &retrieval, |_, _, _, _, _, _| 0)?;
         let mut claims: BTreeMap<Option<LeagueKey>, Vec<Claim>> = BTreeMap::new();
         for airing in &evidence.airings {
             if airing.from >= padded.start()

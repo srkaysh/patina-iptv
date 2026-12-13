@@ -1,5 +1,6 @@
 //! Live shell port for `SettingsStore`.
 
+use iptv_core::sports::mappings::{Entry, Priority, Subject, Target as MappingTarget};
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -26,6 +27,24 @@ impl LiveSettingsPort {
 }
 
 impl SettingsPort for LiveSettingsPort {
+    fn mapping_catalog(&self) -> BoxFuture<Option<Vec<Entry>>> {
+        let runtime = self.runtime.clone();
+        Box::pin(async move { runtime.sports_mapping_catalog().await.ok() })
+    }
+    fn set_mapping(
+        &self,
+        subject: Subject,
+        target: MappingTarget,
+        priority: Option<Priority>,
+    ) -> BoxFuture<bool> {
+        let runtime = self.runtime.clone();
+        Box::pin(async move {
+            runtime
+                .set_sports_mapping(subject, target, priority)
+                .await
+                .unwrap_or(false)
+        })
+    }
     fn settings(&self) -> Arc<Settings> {
         self.runtime.settings()
     }

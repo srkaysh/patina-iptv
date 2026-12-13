@@ -105,6 +105,7 @@ pub struct PlaylistRow {
 pub enum RowId {
     Key(&'static str),
     Playlist(i64),
+    Mapping(u64),
 }
 
 /// The focused control within a playlist row.
@@ -560,7 +561,7 @@ impl Screen {
     pub fn focus(&self) -> Option<&'static str> {
         match self.focus? {
             RowId::Key(key) => Some(key),
-            RowId::Playlist(_) => None,
+            RowId::Playlist(_) | RowId::Mapping(_) => None,
         }
     }
 

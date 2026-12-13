@@ -2,6 +2,7 @@
 use super::{Result, digest, scope};
 use crate::epg::{PROGRAM_EXPLICIT_END, PROGRAM_OVERLAP_TRIMMED, program_broadcast};
 use crate::{Store, StoreError};
+use iptv_core::sports::mappings::{Binding as Mapping, Entry, Item, Priority, Subject, Target};
 use iptv_epg::FeedId;
 use iptv_library::SourceId;
 use iptv_library::inspection::{
@@ -22,6 +23,7 @@ pub const GUIDE_FRESH_SECONDS: i64 = 36 * 3_600;
 const MAX_PREFERENCES: u32 = 256;
 
 struct SelectedChannel {
+    groups: Vec<String>,
     key: ChannelRef,
     name: String,
     station_name: Option<String>,
@@ -93,7 +95,7 @@ impl Store {
             now,
             channel,
             filters,
-            (|_, _, _, _| 0, || true, || true),
+            (|_, _, _, _, _, _| 0, || true, || true),
         )
     }
 
@@ -111,7 +113,7 @@ impl Store {
             impl Fn(&str, &str) -> bool,
         ),
         (mut priority, keep_scanning, keep_reading): (
-            impl FnMut(&ChannelRef, Option<&str>, Option<&str>, Option<&str>) -> u8,
+            impl FnMut(&ChannelRef, &str, &[String], Option<&str>, Option<&str>, Option<&str>) -> u8,
             impl Fn() -> bool,
             impl Fn() -> bool,
         ),
@@ -164,6 +166,7 @@ impl Store {
             let mut batches = BTreeMap::new();
             for (position, source) in ids.into_iter().enumerate() {
                 let blocks = store.guide_blocks(source)?;
+                let incarnation = store.source_incarnation(source)?;
                 // Stream the eligible metadata before the program read. Retain at most
                 // MAX_CHANNELS, allowing a later preferred feed to evict a lower rank.
                 if !store.sports_channels(source, channel, &keep_scanning, |row| {
@@ -174,6 +177,8 @@ impl Store {
                     }
                     let rank = priority(
                         &row.key,
+                        &incarnation,
+                        &row.groups,
                         row.group_name.as_deref(),
                         row.station_name.as_deref(),
                         row.epg_id.as_deref(),
@@ -274,7 +279,7 @@ impl Store {
                     CASE WHEN length(ch.name)<=512 THEN ch.name END,
                     CASE WHEN length(ch.epg_id)<=512 THEN ch.epg_id END,
                     CASE WHEN length(ch.epg_name)<=512 THEN ch.epg_name END,
-                    CASE WHEN length(g.name)<=128 THEN g.name END
+                    CASE WHEN length(g.name)<=128 THEN g.name END, ch.group_ids
              FROM channels ch LEFT JOIN channel_overlays o
                   ON o.source_id=ch.source_id AND o.channel_id=ch.id
              LEFT JOIN groups g ON g.source_id=ch.source_id
@@ -295,6 +300,13 @@ impl Store {
                 epg_id: row.get(3)?,
                 epg_name: row.get(4)?,
                 group_name: row.get(5)?,
+                groups: serde_json::from_str(&row.get::<_, String>(6)?).map_err(|err| {
+                    rusqlite::Error::FromSqlConversionFailure(
+                        6,
+                        rusqlite::types::Type::Text,
+                        Box::new(err),
+                    )
+                })?,
             })
         })?;
         for row in rows {
@@ -303,6 +315,200 @@ impl Store {
             }
             visit(row?);
         }
+        Ok(true)
+    }
+
+    /// Only the provider-local IDs are saved. Labels are always read from the current lineup.
+    pub fn sports_mappings(&self) -> crate::Result<Vec<Mapping>> {
+        let value: Option<String> = self
+            .conn
+            .query_row(
+                "SELECT value FROM store_meta WHERE key='sports_mappings'",
+                [],
+                |r| r.get(0),
+            )
+            .optional()?;
+        Ok(value
+            .map(|s| serde_json::from_str(&s))
+            .transpose()?
+            .unwrap_or_default())
+    }
+
+    /// Enumerate enabled, visible, unblocked live channels independently of the timed EPG read.
+    pub fn sports_mapping_catalog(
+        &self,
+        hint: impl Fn(
+            Option<&str>,
+            Option<&str>,
+            Option<&str>,
+            Option<(&ChannelRef, &str, &[String])>,
+        ) -> Option<Target>,
+    ) -> crate::Result<Vec<Entry>> {
+        self.read_snapshot(|store| {
+            let mut assignments = std::collections::HashMap::<Subject, Vec<Mapping>>::new();
+            for rule in store.sports_mappings()? {
+                assignments
+                    .entry(rule.subject.clone())
+                    .or_default()
+                    .push(rule);
+            }
+            // The team picker predates provider groups. Expose its pins in
+            // the same editor, without copying them into a second store.
+            for (team, channel) in store.sports_browse_preferences()?.team_channels {
+                let subject = Subject {
+                    source: channel.source,
+                    incarnation: channel.incarnation,
+                    item: Item::Channel(channel.channel),
+                };
+                let target = Target::Team(team);
+                let entries = assignments.entry(subject.clone()).or_default();
+                if !entries.iter().any(|r| r.target == target) {
+                    entries.push(Mapping {
+                        subject,
+                        target,
+                        priority: Priority::Preferred,
+                    });
+                }
+            }
+            let mut entries = Vec::new();
+            for source in store.sources()? {
+                if !store.source_policy(source.id)?.enabled {
+                    continue;
+                }
+                let blocks = store.guide_blocks(source.id)?;
+                let incarnation = store.source_incarnation(source.id)?;
+                let mut members = std::collections::HashSet::new();
+                let mut add = |item, name, detected| {
+                    let subject = Subject {
+                        source: source.id.0,
+                        incarnation: incarnation.clone(),
+                        item,
+                    };
+                    let rules = assignments.remove(&subject).unwrap_or_default();
+                    entries.push(Entry {
+                        subject,
+                        name,
+                        source_name: source.name.clone(),
+                        detected,
+                        rules,
+                    });
+                };
+                store.sports_channels(
+                    source.id,
+                    None,
+                    || true,
+                    |row| {
+                        if blocks.channel(row.key.content.as_str())
+                            != iptv_core::organization::Block::None
+                        {
+                            return;
+                        }
+
+                        let detected = hint(
+                            row.group_name.as_deref(),
+                            row.station_name.as_deref(),
+                            row.epg_id.as_deref(),
+                            Some((&row.key, &incarnation, &row.groups)),
+                        );
+                        members.extend(row.groups);
+                        add(
+                            Item::Channel(row.key.content.to_string()),
+                            row.name,
+                            detected,
+                        );
+                    },
+                )?;
+                for group in store.library_groups(source.id)? {
+                    let id = group.group.id.as_str();
+                    if !group.hidden && members.contains(id) && !blocks.groups.contains(id) {
+                        add(
+                            Item::Group(id.to_owned()),
+                            group.name,
+                            hint(Some(&group.group.name), None, None, None),
+                        );
+                    }
+                }
+            }
+            Ok(entries)
+        })
+    }
+
+    fn mapping_subject_available(&self, subject: &Subject) -> crate::Result<bool> {
+        let source = SourceId(subject.source);
+        if self.source(source)?.is_none()
+            || !self.source_policy(source)?.enabled
+            || self.source_incarnation(source)? != subject.incarnation
+        {
+            return Ok(false);
+        }
+        let (id,condition)=match &subject.item {
+            Item::Channel(id)=>(id,"ch.id=?2"),
+            Item::Group(id)=>(id,"EXISTS(SELECT 1 FROM channel_groups m
+                JOIN groups g ON g.source_id=m.source_id AND g.id=m.group_id
+                LEFT JOIN group_overlays go ON go.source_id=m.source_id AND go.group_id=m.group_id
+                WHERE m.source_id=ch.source_id AND m.channel_id=ch.id AND m.group_id=?2 AND COALESCE(go.hidden,0)=0)"),
+        };
+        let mut args = vec![Value::Integer(source.0), Value::Text(id.clone())];
+        let allowed = self.inspection_live_filter("ch", "o", &mut args);
+        let blocks = self.guide_blocks(source)?;
+        let mut query = self.conn.prepare_cached(&format!(
+            "SELECT ch.id FROM channels ch
+            LEFT JOIN channel_overlays o ON o.source_id=ch.source_id AND o.channel_id=ch.id
+            WHERE ch.source_id=?1 AND {condition} AND COALESCE(o.hidden,0)=0 AND ({allowed})"
+        ))?;
+        let mut rows = query.query(params_from_iter(args))?;
+        while let Some(row) = rows.next()? {
+            if blocks.channel(&row.get::<_, String>(0)?) == iptv_core::organization::Block::None {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
+    /// Revalidate membership on the writer lane. Edits to other subjects and targets survive.
+    pub fn set_sports_mapping(
+        &mut self,
+        subject: Subject,
+        target: Target,
+        priority: Option<Priority>,
+        access: crate::InspectionAccess,
+    ) -> crate::Result<bool> {
+        if !self
+            .inspection_with_access(access, |store| store.mapping_subject_available(&subject))?
+        {
+            return Ok(false);
+        }
+        let mut rules = self.sports_mappings()?;
+        rules.retain(|r| r.subject != subject || r.target != target);
+        let mut preferences = self.sports_browse_preferences()?;
+        // An explicit edit replaces a pin for this exact provider and channel only.
+        let unpin = if let (Item::Channel(id), Target::Team(team)) = (&subject.item, &target)
+            && preferences.team_channels.get(team).is_some_and(|pin| {
+                pin.source == subject.source
+                    && pin.incarnation == subject.incarnation
+                    && pin.channel == *id
+            }) {
+            preferences.team_channels.remove(team);
+            true
+        } else {
+            false
+        };
+        if let Some(priority) = priority {
+            rules.push(Mapping {
+                subject,
+                target,
+                priority,
+            });
+        }
+        let tx = self.conn.transaction()?;
+        tx.execute(
+            "INSERT OR REPLACE INTO store_meta(key,value) VALUES('sports_mappings',?1)",
+            [serde_json::to_string(&rules)?],
+        )?;
+        if unpin {
+            tx.execute("INSERT OR REPLACE INTO store_meta(key,value) VALUES('sports_browse_preferences',?1)",[serde_json::to_string(&preferences)?])?;
+        }
+        tx.commit()?;
         Ok(true)
     }
 
@@ -347,10 +553,30 @@ impl Store {
         &mut self,
         preferences: &iptv_core::sports::BrowsePreferences,
     ) -> crate::Result<()> {
-        self.conn.execute(
+        let mut rules = self.sports_mappings()?;
+        let original = rules.len();
+        rules.retain(|r| {
+            let (Item::Channel(id), Target::Team(team)) = (&r.subject.item, &r.target) else {
+                return true;
+            };
+            !preferences.team_channels.get(team).is_some_and(|pin| {
+                pin.channel == *id
+                    && pin.source == r.subject.source
+                    && pin.incarnation == r.subject.incarnation
+            })
+        });
+        let tx = self.conn.transaction()?;
+        if rules.len() != original {
+            tx.execute(
+                "INSERT OR REPLACE INTO store_meta(key,value) VALUES('sports_mappings',?1)",
+                [serde_json::to_string(&rules)?],
+            )?;
+        }
+        tx.execute(
             "INSERT OR REPLACE INTO store_meta(key,value) VALUES('sports_browse_preferences',?1)",
             [serde_json::to_string(preferences)?],
         )?;
+        tx.commit()?;
         Ok(())
     }
 

@@ -45,6 +45,13 @@ struct SportsPreference {
     watch_enabled: bool,
 }
 
+pub(crate) fn mappings_changed(ui: Owner) {
+    if let Some(store) = ui.run(use_context::<SportsStore>) {
+        store.restore_organization(None, true);
+        store.reload();
+    }
+}
+
 pub(crate) fn store(ui: Owner) -> Option<SportsStore> {
     let preference = ui.run(use_context::<SportsPreference>)?;
     preference
@@ -963,14 +970,15 @@ pub(crate) fn install(ui: Owner, runtime: Rc<iptv_runtime::Runtime>) -> Option<S
         move || {
             if active.get() {
                 let runtime = Rc::clone(&runtime);
+                let refresh = store.refresh_id();
                 let request_revision = reminder_revision.with(|revision| *revision);
                 let follow_revision = store.follow_revision();
                 crate::wiring::tasks::spawn_in_app(async move {
                     let follows = runtime.list_sports_follows();
                     let saved = runtime.list_sports_reminders();
                     let preferences = runtime.sports_browse_preferences().await.ok();
-                    if ui.is_live() {
-                        store.restore_organization(preferences);
+                    if ui.is_live() && refresh == store.refresh_id() {
+                        store.restore_organization(preferences, false);
                     }
                     if let Ok(follows) = follows.await
                         && ui.is_live()
@@ -1248,6 +1256,7 @@ fn publish_snapshot(
             })
             .collect(),
         suppressed_fixtures: snapshot.suppressed_fixtures().to_vec(),
+        feed_rules: snapshot.feed_rules.clone(),
         detected_channels: snapshot.detected_team_channels(),
         team_feeds: snapshot.team_feeds.clone(),
         broadcast_networks: snapshot
