@@ -106,11 +106,15 @@ targets, and unknown fuzz target names fail before execution.
 Only master refreshes shared Cargo caches. Host, coverage and stress lanes retain
 compiled dependencies when a later assertion or coverage floor fails. macOS desktop
 previews use a dependency cache for the generated NSH runner workspace. The
-scheduled Validation run warms this cache on master. Windows native tests and
-installers use separate caches keyed by the MSVC toolset, Windows SDK, Rust
-and dependency inputs. The unsigned Windows installer and macOS package jobs
-on master can seed the preview caches from their fresh builds. Those jobs look
-up cache keys without downloading compiled application dependencies.
+scheduled Validation run warms this cache on master. If the exact inputs miss,
+macOS pull requests can restore the latest dependency archive for the same
+compiler, SDK and runner image family. Cargo still checks the locked graph and
+builds the app. This fallback never saves a cache or runs on release candidates.
+
+Windows native tests and installers use separate caches keyed by the MSVC
+toolset, Windows SDK, Rust and dependency inputs. The unsigned Windows installer
+and macOS package jobs on master can seed the preview caches from their fresh
+builds. Those jobs look up cache keys without downloading compiled application dependencies.
 Linux desktop packaging does not retain a Cargo cache: packaging runs only for
 relevant PR changes or scheduled/full validation, and its large cache competes
 with the frequently used host and tool caches. Master candidates do not seed
