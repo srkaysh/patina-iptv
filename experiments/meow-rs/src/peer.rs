@@ -17,6 +17,7 @@ use boringtun::x25519::{PublicKey, StaticSecret};
 #[derive(Default)]
 struct State {
     stopped: AtomicBool,
+    offline: AtomicBool,
     queries: AtomicUsize,
     requests: AtomicUsize,
     canary: AtomicU16,
@@ -89,6 +90,9 @@ impl Peer {
         port != 0 && self.state.canary.load(Ordering::Relaxed) == port
     }
 
+    pub fn offline(&self, value: bool) {
+        self.state.offline.store(value, Ordering::Release);
+    }
     pub fn stop(&mut self) -> Result<(), &'static str> {
         self.state.stopped.store(true, Ordering::Release);
         if let Some(worker) = self.worker.take() {
@@ -135,6 +139,9 @@ fn serve(socket: UdpSocket, mut tunnel: Tunn, state: &State) -> io::Result<()> {
     while !state.stopped.load(Ordering::Acquire) {
         match socket.recv_from(&mut datagram) {
             Ok((size, from)) if from.ip().is_loopback() && size != 0 => {
+                if state.offline.load(Ordering::Acquire) {
+                    continue;
+                }
                 let mut input = &datagram[..size];
                 loop {
                     match tunnel.decapsulate(Some(from.ip()), input, &mut scratch) {

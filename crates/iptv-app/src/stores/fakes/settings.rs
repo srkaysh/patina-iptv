@@ -46,14 +46,14 @@ impl SettingsPort for FakeSettingsPort {
         self.vpn.get()
     }
 
-    fn set_vpn_enabled(&self, enabled: bool) -> VpnState {
+    fn set_vpn_enabled(&self, enabled: bool) -> BoxFuture<VpnState> {
         let state = if enabled {
             VpnState::Connecting
         } else {
             VpnState::Off
         };
         self.vpn.set(state);
-        state
+        Box::pin(async move { state })
     }
 
     fn settings(&self) -> Arc<Settings> {

@@ -151,10 +151,18 @@ impl Origin {
     }
 }
 
-// Accept only a single A/IN question for stream.test. Copy the transaction
+// Only serve stream.test A/AAAA and the service heartbeat. Copy the transaction
 // ID and question, then point the answer name back at the query.
 fn answer(query: &[u8]) -> Option<Vec<u8>> {
     const QUESTION: &[u8] = b"\x06stream\x04test\0\0\x01\0\x01";
+    let question = query.get(12..)?;
+    if query.get(4..6)? == [0, 1]
+        && (question == b"\0\0\x06\0\x01" || question == b"\x06stream\x04test\0\0\x1c\0\x01")
+    {
+        let mut nodata = query.to_vec();
+        nodata[2..4].copy_from_slice(&[0x81, 0x80]);
+        return Some(nodata);
+    }
     if query.get(2)? & 0xf8 != 0
         || query.get(4..6)? != [0, 1]
         || !query.get(12..)?.starts_with(QUESTION)
@@ -220,7 +228,7 @@ mod tests {
         other[13] = b'x';
         assert!(answer(&other).is_none());
         let mut wrong_type = QUERY.to_vec();
-        wrong_type[QUERY.len() - 3] = 28;
+        wrong_type[QUERY.len() - 3] = 15;
         assert!(answer(&wrong_type).is_none());
     }
 

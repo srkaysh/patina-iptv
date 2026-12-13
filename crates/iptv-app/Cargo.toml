@@ -15,6 +15,8 @@ path = "src/main.rs"
 test = false
 
 [features]
+# Linux development builds include the separately built engine.
+vpn = []
 # Enables the local Sports preview on landscape desktops and Android TV.
 sports-hub = []
 # Synthetic fixture transport and key injection; never enabled in packages.
@@ -73,6 +75,8 @@ iptv-store-sqlite.workspace = true
 imagesize = "0.15"
 
 [target.'cfg(any(target_os = "android", target_os = "linux"))'.dependencies]
+libloading = "0.8"
+iptv-net = { workspace = true, features = ["vpn"] }
 ring = "0.17"
 tempfile.workspace = true
 

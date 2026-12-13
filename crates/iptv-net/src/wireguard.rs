@@ -40,7 +40,7 @@ fn key(s: &str) -> Result<Zeroizing<[u8; 32]>, Invalid> {
     Ok(bytes)
 }
 
-fn unicast(ip: IpAddr) -> bool {
+pub(crate) fn unicast(ip: IpAddr) -> bool {
     !ip.is_loopback()
         && !ip.is_unspecified()
         && !ip.is_multicast()

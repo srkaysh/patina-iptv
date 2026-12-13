@@ -190,6 +190,13 @@ impl Runtime {
     }
 
     fn sync_network(&self) -> (TransportMode, Option<NearbyNetwork>) {
+        if self
+            .network()
+            .vpn()
+            .is_some_and(|vpn| vpn.state().enabled())
+        {
+            return (TransportMode::Network, None);
+        }
         #[cfg(feature = "test-support")]
         if let Some(nearby) = &self.backup.sync.inner.borrow().test_network {
             return (TransportMode::LoopbackOnly, nearby.clone());
@@ -202,6 +209,17 @@ impl Runtime {
     /// Starts a session in `phase`, ending the one before: its generation and
     /// cancellation. `None` while parental controls keep the library closed.
     fn begin_sync(&self, phase: SyncPhase) -> Option<(u64, SyncCancel)> {
+        if self
+            .network()
+            .vpn()
+            .is_some_and(|vpn| vpn.state().enabled())
+        {
+            self.update_sync(|inner| {
+                inner.end_session();
+                inner.status.phase = SyncPhase::Failed(SyncFailure::Unreachable);
+            });
+            return None;
+        }
         let locked = self.parental_has_pin() && !self.parental_settings_allowed();
         let cancel = SyncCancel::new();
         self.update_sync(|inner| {

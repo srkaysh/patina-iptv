@@ -46,6 +46,9 @@ impl Route {
 }
 
 #[cfg(feature = "vpn")]
+pub mod gateway;
+
+#[cfg(feature = "vpn")]
 mod handoff {
     use super::*;
     use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
@@ -85,6 +88,29 @@ mod handoff {
                 getrandom::fill(&mut *secret).map_err(io::Error::other)?;
                 **token = URL_SAFE_NO_PAD.encode(secret.as_slice());
             }
+            Ok(Self(Arc::new(Endpoint { listener, tokens })))
+        }
+
+        /// Duplicate the reserved port for the isolated native engine.
+        #[cfg(unix)]
+        pub fn handoff(&self) -> io::Result<(std::os::fd::OwnedFd, Zeroizing<[u8; 64]>)> {
+            use std::os::fd::AsFd;
+            let mut bytes = Zeroizing::new([0; 64]);
+            for (chunk, token) in bytes.as_chunks_mut::<32>().0.iter_mut().zip(&self.0.tokens) {
+                chunk.copy_from_slice(token.as_bytes());
+            }
+            Ok((self.0.listener.as_fd().try_clone_to_owned()?, bytes))
+        }
+
+        #[cfg(unix)]
+        pub fn receive(fd: std::os::fd::OwnedFd, bytes: &[u8; 64]) -> io::Result<Self> {
+            let listener = TcpListener::from_std(fd.into())?;
+            let token = |part: &[u8]| {
+                std::str::from_utf8(part)
+                    .map(|s| Zeroizing::new(s.to_owned()))
+                    .map_err(io::Error::other)
+            };
+            let tokens = [token(&bytes[..32])?, token(&bytes[32..])?];
             Ok(Self(Arc::new(Endpoint { listener, tokens })))
         }
 

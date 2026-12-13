@@ -52,18 +52,63 @@ pub(crate) async fn operation(runtime: &Runtime, op: Operation) -> Option<Status
     }
 }
 
-pub(crate) async fn pick() -> Result<Option<Zeroizing<Vec<u8>>>, ()> {
+pub(crate) async fn pick() -> Result<Option<(Zeroizing<Vec<u8>>, &'static str)>, ()> {
     #[cfg(any(target_os = "android", target_os = "linux"))]
     {
-        use iptv_net::wireguard::{MAX_BYTES, Profile};
+        use iptv_net::vpn_profile::{MAX_BYTES, Profile};
         let request = nsh_core::picker::FilePickRequest::new(false, 1).max_size(MAX_BYTES as u64);
         let files = nsh_core::element::pick_files(request).await;
         let Some(file) = files.first() else {
             return Ok(None);
         };
-        Profile::parse(file.data.bytes()).map_err(|_| ())?;
-        Ok(Some(Zeroizing::new(file.data.bytes().to_vec())))
+        let protocol = Profile::parse(file.data.bytes())
+            .map_err(|_| ())?
+            .protocol();
+        Ok(Some((Zeroizing::new(file.data.bytes().to_vec()), protocol)))
     }
     #[cfg(not(any(target_os = "android", target_os = "linux")))]
     Ok(None)
+}
+
+use iptv_core::vpn::VpnState;
+pub(crate) async fn set_enabled(runtime: &Runtime, enabled: bool) -> VpnState {
+    if runtime.check_setting_write("general.vpn").is_err() {
+        return VpnState::Unavailable;
+    }
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    {
+        if enabled {
+            runtime.next_cast_intent();
+            runtime.leave_sync();
+        }
+        let network = runtime.network();
+        runtime
+            .spawn_network(async move {
+                tokio::task::spawn_blocking(move || {
+                    network
+                        .vpn()
+                        .map_or_else(VpnState::default, |vpn| vpn.set_enabled(enabled))
+                })
+                .await
+                .unwrap_or_default()
+            })
+            .await
+            .unwrap_or_default()
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "android")))]
+    {
+        let _ = enabled;
+        VpnState::Unavailable
+    }
+}
+
+pub(crate) fn changes() -> Option<tokio::sync::watch::Receiver<VpnState>> {
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    {
+        super::credential_key::vpn::control::changes()
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "android")))]
+    {
+        None
+    }
 }

@@ -18,7 +18,7 @@ use std::{
     time::{Duration, Instant},
 };
 use tokio::time::timeout;
-fn adapter(peer: &Peer) -> Check<WireGuardAdapter> {
+fn imported(peer: &Peer) -> Check<iptv_net::wireguard::Profile> {
     // Exercise the same import contract with generated peer keys. The
     // synthetic peer listens on loopback, outside the production format.
     use std::fmt::Write;
@@ -26,6 +26,10 @@ fn adapter(peer: &Peer) -> Check<WireGuardAdapter> {
     write!(&mut *input, "[Interface]\nPrivateKey={}\nAddress=10.73.5.2/32\nDNS=10.73.5.1\n[Peer]\nPublicKey={}\nAllowedIPs=0.0.0.0/0\nEndpoint=192.0.2.1:{}",peer.private_key(), peer.public_key(),peer.port()).unwrap();
     let profile = iptv_net::wireguard::Profile::parse(input.as_bytes()).map_err(|_| "import")?;
     assert_eq!(profile.dns.as_slice(), &[std::net::IpAddr::V4(ORIGIN)]);
+    Ok(profile)
+}
+fn adapter(peer: &Peer) -> Check<WireGuardAdapter> {
+    let profile = imported(peer)?;
     WireGuardAdapter::new(WireGuardConfig {
         name: "fixture".into(),
         server: Ipv4Addr::LOCALHOST.to_string(),
@@ -171,6 +175,9 @@ async fn exercise(
 
 #[tokio::main(worker_threads = 2)]
 async fn main() -> Check {
+    if std::env::args().nth(1).as_deref() == Some("--service") {
+        return service_reconnect().await;
+    }
     let canary = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).map_err(|_| "canary")?;
     canary.set_nonblocking(true).map_err(|_| "nonblocking")?;
     let addr = canary.local_addr().map_err(|_| "canary address")?;
@@ -199,5 +206,58 @@ async fn main() -> Check {
     }
     result?;
     println!("tunneled SYN verified, direct canary connections=0");
+    Ok(())
+}
+
+async fn service_reconnect() -> Check {
+    let peer = Peer::start()?;
+    let mut profile = imported(&peer)?;
+    profile.endpoint.set_ip(Ipv4Addr::LOCALHOST.into());
+    let service = iptv_tunnel::Service::start(profile)
+        .await
+        .map_err(|_| "service")?;
+    let mut status = service.subscribe();
+    let client = probe_client(Some(&service.route()))?;
+    let url = "http://stream.test:8080/bytes/4096";
+    let fetch = async || {
+        let result = client
+            .fetch(HttpRequest::get(url))
+            .await
+            .map_err(|_| "service fetch")?;
+        if result.body != vec![0x5a; 4096] {
+            return Err("body");
+        }
+        Ok(())
+    };
+    let wait = async |rx: &mut tokio::sync::watch::Receiver<VpnState>, state| {
+        timeout(LIMIT, rx.wait_for(|s| *s == state))
+            .await
+            .map_err(|_| "state deadline")?
+            .map_err(|_| "service stopped")?;
+        println!("service {state:?}");
+        Ok::<(), &'static str>(())
+    };
+    wait(&mut status, VpnState::Connected).await?;
+    let mut restricted = HttpRequest::get(url);
+    restricted.public_only = true;
+    if client.fetch(restricted).await.is_ok() || peer.requests() != 0 {
+        return Err("private answer accepted");
+    }
+    fetch().await?;
+    media(
+        &probe_client(None)?,
+        "http://stream.test:8080",
+        Some(&service.route()),
+    )
+    .await?;
+    peer.offline(true);
+    wait(&mut status, VpnState::Blocked).await?;
+    if client.fetch(HttpRequest::get(url)).await.is_ok() {
+        return Err("fail open");
+    }
+    peer.offline(false);
+    wait(&mut status, VpnState::Connected).await?;
+    fetch().await?;
+    println!("service recovered on existing client");
     Ok(())
 }

@@ -903,6 +903,12 @@ impl PlaybackRelay {
         cast: Option<ExternalNetwork>,
         media3: bool,
     ) -> Result<Self, FetchError> {
+        #[cfg(feature = "vpn")]
+        let policy = {
+            let mut value = policy;
+            value.tunnel = crate::tunnel::gateway::select(value.tunnel)?;
+            value
+        };
         let mut root = Url::parse(url).map_err(|_| invalid("Invalid playback URL"))?;
         if !matches!(root.scheme(), "http" | "https") {
             return Err(invalid("Playback relay requires HTTP or HTTPS"));
@@ -1895,6 +1901,8 @@ async fn fetch(session: &Session, prepared: &Prepared) -> Option<reqwest::Respon
     if let Some(response) = crate::test_transport::get(&prepared.url, UPSTREAM_READ_TIMEOUT).await {
         return response.ok();
     }
+    #[cfg(feature = "vpn")]
+    crate::tunnel::gateway::ensure_current(&session.policy.tunnel).ok()?;
     match redirect::execute(
         &session.client,
         &session.public_client,

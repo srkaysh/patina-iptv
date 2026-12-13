@@ -11,6 +11,7 @@ cargo +1.99.1 clippy --locked --all-features --all-targets -- -D warnings
 cargo +1.99.1 test --locked --all-features
 cargo +1.99.1 build --release --locked
 timeout 45 target/release/patina-meow-probe
+timeout 75 target/release/patina-meow-probe --service
 # Also requires OpenVPN 2.7.9, OpenSSL with -not_before, Python 3.11+,
 # iproute2, /dev/net/tun and unprivileged user, network and PID namespaces.
 bash openvpn.sh
@@ -86,9 +87,7 @@ on the truncated transfer.
 ## Limits
 
 These are standalone executables. The app now has profile import and a route
-parameter for provider and media clients. Shipping hosts still need the engine,
-full DNS and redirect validation, route transitions,
-recovery, network-wide leak checks and physical ARM TV testing. The OpenVPN
+parameter for provider and media clients. The [native feature](../../docs/plans/2026-12-13-app-vpn.md) uses a separate engine library. Full device leak checks and physical ARM TV testing remain outstanding. The OpenVPN
 fixture handles one synthetic certificate profile and a fixed subnet. It
 does not test arbitrary profile import, VPN reconnects or Android UDP.
 Only the WireGuard probe includes a direct-connection canary.
@@ -98,10 +97,9 @@ Only the WireGuard probe includes a direct-connection canary.
 `cargo +1.99.1 deny --locked --all-features --config ../../deny.toml check`
 passes bans and fails sources, licenses and advisories. The test peer pulls
 the Git dependency boring-noise, curve25519-dalek 4.1.3 (RUSTSEC-2026-0620)
-and smoltcp 0.14.0. Meow pulls smoltcp 0.13.1. Both smoltcp versions and
-managed 0.8.0 use 0BSD outside the current allowlist. OpenVPN adds unmaintained
+and smoltcp 0.14.0. Meow pulls smoltcp 0.13.1. Only smoltcp 0.13.1 and managed 0.8.0 have reviewed 0BSD exceptions. The test peer also uses smoltcp 0.14.0. OpenVPN adds unmaintained
 rustls-pemfile. Cargo can warn about openvpn-connect being used only by the
-optional example. No exceptions were added. Do not distribute this probe.
+optional example. No advisory was suppressed. Do not distribute this probe.
 
 ## Settings and protocol coverage
 
@@ -116,8 +114,7 @@ The fixed fixture has no direct mode. Shipping hosts do not register the fixture
 
 The optional additional-proxies feature builds VMess, VLESS including Vision,
 and Hysteria 2 alongside WireGuard. The Linux and Android TV x86_64 WireGuard
-probes passed with these features. These extra adapters have compile coverage
-only in this harness. At upstream tag v0.31.2 the following Linux test selection
+probes passed with these features. The additional-proxies feature also compiles Vision. The app profile parser only accepts basic VLESS over TLS. At upstream tag v0.31.2 the following Linux test selection
 passed 190 tests across the three adapters.
 
 ```sh
@@ -128,3 +125,17 @@ cargo +1.99.1 test --locked -p meow-proxy --no-default-features \
   --features wireguard,vmess,vless,vless-vision,hysteria2 --lib -- \
   vmess:: vless:: hysteria2::
 ```
+
+## Interoperability checks
+
+The service probe drops and restores its synthetic WireGuard peer. It waits for
+Connected, Blocked and Connected on the same service and reuses the HTTP client.
+
+Run `python3 experiments/meow-rs/proxies.py` from the repository root with
+sing-box 1.14.9, OpenSSL, iproute2 and unprivileged Linux namespaces available.
+Build the locked iptv-tunnel tests first so Cargo can work offline. The script
+starts a private loopback network with synthetic TCP and DNS servers. It checks
+VMess, VLESS, Hysteria 2, SOCKS5 and HTTP CONNECT over TLS, and six Shadowsocks
+methods. A temporary certificate is pinned only by the test. The mock server
+rejects every destination except the two test services. No installed proxy
+binary is needed for the normal unit suite.

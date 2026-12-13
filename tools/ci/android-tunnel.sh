@@ -1,0 +1,37 @@
+#!/usr/bin/env bash
+# Build the private engine separately so its BoringSSL never links into
+# libnsh.so, which already contains SQLCipher's vendored OpenSSL.
+set -euo pipefail
+cd "$(dirname "$0")/../.."
+source tools/ci/android-ndk-env.sh
+export PATH="$toolchain:$PATH" ANDROID_NDK_ROOT=$ANDROID_NDK_HOME ANDROID_NDK=$ANDROID_NDK_HOME
+export CARGO_PROFILE_RELEASE_OPT_LEVEL=s CARGO_PROFILE_RELEASE_STRIP=symbols
+export CARGO_PROFILE_RELEASE_LTO=false
+export CMAKE="$PWD/tools/ci/tunnel-cmake.sh"
+out=$1
+shift
+for abi in "$@"; do
+  case "$abi" in
+    x86_64) target=x86_64-linux-android; triple=$target ;;
+    arm64-v8a) target=aarch64-linux-android; triple=$target ;;
+    armeabi-v7a) target=armv7-linux-androideabi; triple=armv7a-linux-androideabi ;;
+    *) echo "Unsupported native tunnel ABI" >&2; exit 1 ;;
+  esac
+  suffix=${target//-/_}
+  export PATINA_TUNNEL_ABI="$abi"
+  export "CARGO_TARGET_${suffix^^}_LINKER=$toolchain/${triple}26-clang"
+  export "CXX_$suffix=$toolchain/${triple}26-clang++"
+  export "BINDGEN_EXTRA_CLANG_ARGS_$suffix=--sysroot=$toolchain/../sysroot --target=${triple}26"
+  "${IPTV_REAL_CARGO:-cargo}" build --locked --release -p iptv-tunnel --target "$target"
+  mkdir -p "$out/$abi"
+  cp "${CARGO_TARGET_DIR:-target}/$target/release/libiptv_tunnel.so" "$out/$abi/"
+  runtime="$toolchain/../sysroot/usr/lib/$target/libc++_shared.so"
+  if [[ "$abi" == armeabi-v7a ]]; then
+    runtime="$toolchain/../sysroot/usr/lib/arm-linux-androideabi/libc++_shared.so"
+  fi
+  if [[ -f "$out/$abi/libc++_shared.so" ]]; then
+    cmp "$runtime" "$out/$abi/libc++_shared.so"
+  else
+    cp "$runtime" "$out/$abi/"
+  fi
+done

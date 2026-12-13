@@ -58,6 +58,12 @@ for abi in ${abis//,/ }; do
   [ -f "$lib/$abi/libnsh.so" ] || { echo "no $lib/$abi/libnsh.so" >&2; exit 1; }
   cp -r "$lib/$abi" "$out/jniLibs/"
 done
+# Only builds opting in to the VPN package carry the engine. The user
+# switch still starts off.
+if [[ ${PATINA_VPN:-0} == 1 ]]; then
+  IFS=, read -ra tunnel_abis <<< "$abis"
+  bash "$root/tools/ci/android-tunnel.sh" "$out/jniLibs" "${tunnel_abis[@]}"
+fi
 # The app's NSH assets (app.json, images, translations) as nsh packaged them.
 (cd "$out/assets" && unzip -q -o "$apk" 'assets/nsh/*' && mv assets/nsh nsh && rmdir assets)
 echo "synced from $(basename "$apk"):"

@@ -38,6 +38,11 @@ pub const DIAGNOSTICS_DIR: &str = "diagnostics";
 /// Linux's opt-in library key. Restores preserve this device's copy.
 pub const LIBRARY_FILE_KEY: &str = "iptv.sqlite.file-key";
 
+/// Device-local encrypted profile and requested routing policy. Only the
+/// current device's copies survive a restore. Neither is a backup entry.
+pub const VPN_PROFILE: &str = "wireguard.v1";
+pub const VPN_ENABLED: &str = "vpn-enabled.v1";
+
 pub fn sibling(root: &Path, suffix: &str) -> PathBuf {
     root.with_file_name(format!(
         "{}.{}",

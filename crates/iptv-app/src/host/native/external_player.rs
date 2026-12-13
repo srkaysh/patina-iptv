@@ -186,6 +186,10 @@ impl ExternalHandoff {
 
 #[cfg(any(target_os = "android", target_os = "linux"))]
 async fn prepare_external_player(source: PlaySource) -> Option<ExternalPlayback> {
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    if crate::host::credential_key::vpn::control::protected() {
+        return None;
+    }
     let (send, receive) = futures_channel::oneshot::channel();
     super::background("iptv-external-playback", move || {
         let playback = PlaybackRelay::start_external(

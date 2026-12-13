@@ -23,5 +23,6 @@ cargo +1.99.1 build --locked --target x86_64-linux-android --release --features 
     adb push "$llvm/sysroot/usr/lib/x86_64-linux-android/libc++_shared.so" \
         target/x86_64-linux-android/release/patina-meow-probe "$dir/"
     timeout 50 adb shell "cd $dir && chmod 700 patina-meow-probe && LD_LIBRARY_PATH=$dir ./patina-meow-probe"
+    timeout 75 adb shell "cd $dir && LD_LIBRARY_PATH=$dir ./patina-meow-probe --service"
 )
 bash openvpn.sh android

@@ -71,7 +71,7 @@ pub static COMMANDS: &[Command] = &[
         S::General,
         "network",
         "general.vpn_profile",
-        key("Import or delete a WireGuard profile on this device."),
+        key("Import or delete a VPN profile on this device."),
     ),
     Command::new(
         S::General,

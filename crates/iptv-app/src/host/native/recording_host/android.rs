@@ -103,8 +103,11 @@ pub extern "system" fn Java_com_hantekllc_iptvrs_host_RecordingHost_start(
         if !directory.is_absolute() {
             return None;
         }
-        let mut ports =
-            iptv_runtime::Ports::new(directory, crate::host::native::credential_key::database_key);
+        let mut ports = iptv_runtime::Ports::new(
+            directory.clone(),
+            crate::host::native::credential_key::database_key,
+        );
+        crate::host::credential_key::vpn::control::attach(&directory, &mut ports);
         ports.background_recordings = true;
         ports.recording_schedule = schedule;
         ports.recording_failed = notify_failed;

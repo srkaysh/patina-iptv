@@ -1266,7 +1266,7 @@ fn vpn_profile_import_cancel_save_and_delete() {
             assert!(!path.exists());
         }
     }
-    step(app.wait_for("text:WireGuard profile saved. VPN is off."));
+    step(app.wait_for("text:Profile saved. VPN is off."));
     let sealed = std::fs::read(&path).unwrap();
     assert!(
         !sealed
@@ -1278,7 +1278,7 @@ fn vpn_profile_import_cancel_save_and_delete() {
     profile(app);
     assert_eq!(
         app.pending_dialog().unwrap().message.as_deref(),
-        Some("A WireGuard profile is saved on this device. Delete it?")
+        Some("A VPN profile is saved on this device. Delete it?")
     );
     press(app, "Cancel");
     assert_eq!(std::fs::read(&path).unwrap(), sealed);

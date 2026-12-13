@@ -121,6 +121,12 @@ impl std::fmt::Debug for NetClient {
 
 impl NetClient {
     pub fn new(config: NetConfig) -> Result<Self, FetchError> {
+        #[cfg(feature = "vpn")]
+        let config = {
+            let mut value = config;
+            value.tunnel = crate::tunnel::gateway::select(value.tunnel)?;
+            value
+        };
         let client = Self::http_client(&config, false, true)?;
         let public_client = Self::http_client(&config, true, true)?;
         Ok(Self {
@@ -260,6 +266,8 @@ impl NetClient {
                 },
             });
         }
+        #[cfg(feature = "vpn")]
+        crate::tunnel::gateway::ensure_current(&self.config.tunnel)?;
         let preserve_gzip = request.preserve_gzip;
         let shown = request.redacted_url();
         let req = self.build(request)?;

@@ -206,7 +206,7 @@ pub(crate) struct ConfirmEditorView {
 pub(crate) trait SettingsPort {
     fn manage_vpn_profile(&self) -> BoxFuture<()>;
     fn vpn_state(&self) -> VpnState;
-    fn set_vpn_enabled(&self, enabled: bool) -> VpnState;
+    fn set_vpn_enabled(&self, enabled: bool) -> BoxFuture<VpnState>;
     fn settings(&self) -> Arc<Settings>;
     fn set_setting(&self, key: &str, value: Value) -> Result<(), SaveError>;
     fn offer(&self, key: &str) -> Offer;
@@ -1173,12 +1173,21 @@ impl SettingsStore {
                 if state == VpnState::Unavailable {
                     return;
                 }
-                if state == VpnState::MissingProfile
-                    || port.set_vpn_enabled(!state.enabled()) == VpnState::MissingProfile
-                {
+                if state == VpnState::MissingProfile {
                     port.notify_raw(tr("VPN profile required"));
+                    return;
                 }
-                self.on_external_changed();
+                let task = port.set_vpn_enabled(!state.enabled());
+                let port = Rc::clone(&port);
+                self.tasks().spawn(Box::pin(async move {
+                    let state = task.await;
+                    if store.owner.is_live() {
+                        if state == VpnState::MissingProfile {
+                            port.notify_raw(tr("VPN profile required"));
+                        }
+                        store.on_external_changed();
+                    }
+                }));
             }
             "history.clear" => {
                 (hooks.reset_watch_history)();

@@ -1,6 +1,9 @@
-//! One device-local WireGuard profile. The platform root never enters the
+//! One device-local VPN profile. The platform root never enters the
 //! settings or export paths. Only ciphertext reaches the temporary file.
-use iptv_net::wireguard::{MAX_BYTES, Profile};
+pub(crate) mod control;
+mod engine;
+
+use iptv_net::vpn_profile::{MAX_BYTES, Profile};
 use ring::{aead, hkdf};
 use std::{
     fs::{self, File, OpenOptions},
@@ -11,7 +14,7 @@ use std::{
 use zeroize::Zeroizing;
 
 const CONTEXT: &[u8] = b"patina/device/wireguard/v1";
-const FILE: &str = "wireguard.v1";
+use iptv_runtime::storage::VPN_PROFILE as FILE;
 const SALT: usize = 32;
 const LIMIT: usize = MAX_BYTES + SALT + aead::NONCE_LEN + 16;
 
@@ -75,6 +78,10 @@ fn seal(root: &[u8], raw: &[u8]) -> Result<Zeroizing<Vec<u8>>> {
 }
 
 fn load(dir: &Path, root: &[u8]) -> Result<Profile> {
+    Profile::parse(&raw_profile(dir, root)?).map_err(|_| Unavailable)
+}
+
+fn raw_profile(dir: &Path, root: &[u8]) -> Result<Zeroizing<Vec<u8>>> {
     let mut bytes = Zeroizing::new(Vec::with_capacity(LIMIT + 1));
     let file = OpenOptions::new()
         .read(true)
@@ -99,7 +106,7 @@ fn load(dir: &Path, root: &[u8]) -> Result<Profile> {
             body,
         )
         .map_err(|_| Unavailable)?;
-    Profile::parse(raw).map_err(|_| Unavailable)
+    Ok(Zeroizing::new(raw.to_vec()))
 }
 
 fn save(dir: &Path, root: &[u8], raw: &[u8]) -> Result<()> {
@@ -120,7 +127,7 @@ fn sync(dir: &Path) -> Result<()> {
 }
 
 use crate::host::vpn::{Operation, Status};
-pub(crate) fn run(dir: &Path, op: Operation) -> Result<Status> {
+fn profile_lock(dir: &Path) -> Result<File> {
     let lock = OpenOptions::new()
         .read(true)
         .write(true)
@@ -131,7 +138,15 @@ pub(crate) fn run(dir: &Path, op: Operation) -> Result<Status> {
         .open(dir.join(".vpn-lock"))
         .map_err(|_| Unavailable)?;
     lock.try_lock().map_err(|_| Unavailable)?;
+    Ok(lock)
+}
+
+pub(crate) fn run(dir: &Path, op: Operation) -> Result<Status> {
+    let _lock = profile_lock(dir)?;
     let path = dir.join(FILE);
+    if !matches!(op, Operation::Inspect) && control::requested(dir) {
+        return Err(Unavailable);
+    }
     match op {
         Operation::Inspect => {
             if !path.try_exists().map_err(|_| Unavailable)? {
@@ -145,11 +160,13 @@ pub(crate) fn run(dir: &Path, op: Operation) -> Result<Status> {
         }
         Operation::Import(raw) => {
             save(dir, &root_secret()?, &raw)?;
+            control::refresh();
             Ok(Status::Saved)
         }
         Operation::Delete => {
             fs::remove_file(path).map_err(|_| Unavailable)?;
             sync(dir)?;
+            control::refresh();
             Ok(Status::Empty)
         }
     }
@@ -176,8 +193,53 @@ mod tests {
         assert!(!file.windows(10).any(|w| w == b"PrivateKey"));
         assert_ne!(file, *seal(&root, raw.as_bytes()).unwrap());
         assert!(save(dir.path(), &root, raw.as_bytes()).is_err());
-        assert_eq!(load(dir.path(), &root).unwrap().endpoint.port(), 51820);
+        assert!(
+            matches!(load(dir.path(), &root).unwrap(), Profile::WireGuard(w) if w.endpoint.port()==51820)
+        );
         assert!(load(dir.path(), &[9; 32]).is_err());
+        if let Ok(bind) = std::env::var("PATINA_TEST_LOCAL_IPV4") {
+            // Bind locally before using the interface as a synthetic peer.
+            // Import deliberately refuses loopback endpoint addresses.
+            let socket =
+                std::net::UdpSocket::bind((bind.parse::<std::net::Ipv4Addr>().unwrap(), 0))
+                    .unwrap();
+            let limit = Some(std::time::Duration::from_secs(10));
+            socket.set_read_timeout(limit).unwrap();
+            let open = || {
+                let app = iptv_runtime::Runtime::new(iptv_runtime::Ports::new(
+                    dir.path().to_owned(),
+                    move |_| Ok(iptv_runtime::model::DatabaseKey::from_bytes(root)),
+                ));
+                app.start_services();
+                tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()
+                    .unwrap()
+                    .block_on(iptv_runtime::commands::combined_resume_key(&app))
+                    .unwrap();
+                assert!(app.drain_services());
+            };
+            open();
+            let local = raw.replace("192.0.2.1:51820", &socket.local_addr().unwrap().to_string());
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap();
+            let route = runtime.block_on(iptv_net::tunnel::Route::bind()).unwrap();
+            let mut control = engine::start(&route, local.as_bytes()).unwrap();
+            control.set_read_timeout(limit).unwrap();
+            assert_eq!(
+                engine::next(&mut control).unwrap(),
+                iptv_core::vpn::VpnState::Connecting
+            );
+            let mut packet = [0; 2048];
+            assert_eq!(socket.recv(&mut packet).unwrap(), 148);
+            assert_eq!(
+                engine::next(&mut control).unwrap(),
+                iptv_core::vpn::VpnState::Blocked
+            );
+            open();
+        }
         file[0] ^= 1;
         fs::write(&path, &file).unwrap();
         assert!(load(dir.path(), &root).is_err());
