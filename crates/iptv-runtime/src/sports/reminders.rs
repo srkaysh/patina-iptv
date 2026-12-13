@@ -422,6 +422,10 @@ impl Runtime {
             }
             drop(active);
             alarms.sort_unstable_by(|a, b| (a.due_at, &a.key).cmp(&(b.due_at, &b.key)));
+            #[cfg(feature = "test-support")]
+            if !alarms.is_empty() {
+                crate::boundary_delay::wait("sports_reminder", "schedule", None).await;
+            }
             run_alarms(owner, cancel, Stage::Advance, alarms, window, now, started).await;
         });
     }
@@ -720,6 +724,10 @@ async fn run_alarms(
         let seconds = at.saturating_sub(now).max(0) as u64;
         let delay = (seconds > 0).then(|| active.delay(Duration::from_secs(seconds)));
         drop(active);
+        #[cfg(feature = "test-support")]
+        if stage == Stage::Advance && delay.is_some() {
+            crate::boundary_delay::wait_for_hold("sports_reminder", "armed").await;
+        }
         if let Some(delay) = delay
             && !wait(&cancel, delay).await
         {

@@ -808,8 +808,13 @@ fn check_near_term_reminder(test: &str, surface: ReminderSurface) {
         "Fenwick & Holme Albion – West Halden United",
     );
     step(app.press_key("enter"));
+    let alarm = iptv_runtime::boundary_delay::hold_next("sports_reminder", "armed");
     step(app.press(REMIND));
     step(app.wait_for("id:app-notice >> text:/Reminder set/"));
+    // The saved notice confirms the write. Scheduling the timer takes a
+    // separate guide read and must finish before moving the manual clock.
+    step(app.wait_outside("the advance reminder is armed", WAIT, || alarm.is_entered()));
+    alarm.release();
     if app.screen().matches("id:menu-title").unwrap() {
         step(app.back());
         step(app.wait_for_gone("id:menu-title", WAIT));
