@@ -259,12 +259,14 @@ enum ConnPlan {
     /// Write bytes and keep the TCP socket open until server drop.
     HoldAfter(Vec<u8>),
     /// Write `initial`, wait until `gate` is released, write `mid`, wait until
-    /// `gate2` is released, then pace `tail` chunks at `interval` and hold open.
-    TwoStageGated {
+    /// `pat_gate` is released, write `pat_refresh`, wait until `gate2` is
+    /// released, then pace `tail` chunks at `interval` and hold open.
+    ThreeStageGated {
         initial: Vec<u8>,
         gate: Arc<AtomicBool>,
         mid: Vec<u8>,
-        mid_sent: Arc<AtomicBool>,
+        pat_gate: Arc<AtomicBool>,
+        pat_refresh: Vec<u8>,
         gate2: Arc<AtomicBool>,
         tail: Vec<Vec<u8>>,
         interval: Duration,
@@ -375,11 +377,12 @@ fn serve_scripted(mut stream: TcpStream, plan: Option<ConnPlan>, stop: Arc<Atomi
                 std::thread::sleep(Duration::from_millis(20));
             }
         }
-        ConnPlan::TwoStageGated {
+        ConnPlan::ThreeStageGated {
             initial,
             gate,
             mid,
-            mid_sent,
+            pat_gate,
+            pat_refresh,
             gate2,
             tail,
             interval,
@@ -396,7 +399,15 @@ fn serve_scripted(mut stream: TcpStream, plan: Option<ConnPlan>, stop: Arc<Atomi
             {
                 return;
             }
-            mid_sent.store(true, Ordering::Release);
+            while !pat_gate.load(Ordering::Acquire) && !stop.load(Ordering::Relaxed) {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            if stop.load(Ordering::Relaxed)
+                || stream.write_all(&pat_refresh).is_err()
+                || stream.flush().is_err()
+            {
+                return;
+            }
             while !gate2.load(Ordering::Acquire) && !stop.load(Ordering::Relaxed) {
                 std::thread::sleep(Duration::from_millis(10));
             }
@@ -722,12 +733,13 @@ fn deliberate_overlapping_spare_segments_are_observed_without_dedup() {
     );
 }
 
-/// End-to-end `iptv_net::live::LiveInput` (`LiveReader` cursor + bounded PAT
-/// prelude) streams live paced media to `Player`, and a second `LiveReader`
-/// attached mid-stream observes a bounded TS-aligned prelude (`<= 512 KiB`)
-/// while playback continues strictly forward.
+/// End-to-end `iptv_net::live::LiveInput` (`LiveReader` cursor + cached PAT
+/// prelude) streams live media to `Player`, and a second `LiveReader`
+/// subscribed immediately after a fresh PAT-bearing segment is ingested
+/// observes cached PAT-prefixed `pre_roll` bytes (`<= 512 KiB`) without waiting
+/// for new upstream data, while playback continues strictly forward.
 #[test]
-fn live_input_reader_prelude_stays_bounded_on_spare_connect() {
+fn live_input_cached_prelude_is_pat_aligned_and_bounded_during_playback() {
     let _serial = serial();
     let Some((dir, gpu)) = rig() else { return };
     let Some(segs) = numbered_ts_segments(dir.path(), 10) else {
@@ -735,19 +747,25 @@ fn live_input_reader_prelude_stays_bounded_on_spare_connect() {
     };
 
     // Stage 1: gate segments 2..5 until Player attaches so LiveInput::start
-    // cannot drain ahead of playback. Stage 2: hold segments 5..10 behind
-    // `gate2` so subscribing a second LiveReader while `gate2` is closed can
-    // only receive cached PAT-prefixed `pre_roll` bytes (never a fresh chunk).
+    // cannot drain ahead of playback.
+    // Stage 2: after Player is already ready and rendering, release a fresh
+    // PAT-bearing segment (`segs[5]`) behind `pat_gate` and confirm ingestion
+    // via a watcher LiveReader before subscribing the prelude reader while
+    // `gate2` holds `segs[6..10]` back. This removes any wall-clock dependence
+    // on Player/EGL startup fitting within LiveInput's 2-second pre_roll window.
     let gate = Arc::new(AtomicBool::new(false));
-    let mid_sent = Arc::new(AtomicBool::new(false));
+    let pat_gate = Arc::new(AtomicBool::new(false));
     let gate2 = Arc::new(AtomicBool::new(false));
-    let upstream = ScriptedLiveServer::start(vec![ConnPlan::TwoStageGated {
+    let refresh_seg = segs[5].clone();
+    let refresh_tail_pkt = refresh_seg[refresh_seg.len() - 188..].to_vec();
+    let upstream = ScriptedLiveServer::start(vec![ConnPlan::ThreeStageGated {
         initial: concat_segments(&segs, 0..2),
         gate: gate.clone(),
         mid: concat_segments(&segs, 2..5),
-        mid_sent: mid_sent.clone(),
+        pat_gate: pat_gate.clone(),
+        pat_refresh: refresh_seg,
         gate2: gate2.clone(),
-        tail: segs[5..10].to_vec(),
+        tail: segs[6..10].to_vec(),
         interval: Duration::from_millis(250),
     }]);
 
@@ -778,14 +796,34 @@ fn live_input_reader_prelude_stays_bounded_on_spare_connect() {
     rec.wait_until(
         &mut player,
         &gpu,
-        "stage 1 segments delivered and initial LiveInput frame rendered",
-        |r, _| mid_sent.load(Ordering::Acquire) && !r.ids().is_empty(),
+        "initial LiveInput frame rendered",
+        |r, _| !r.ids().is_empty(),
     );
 
-    // Subscribe a second LiveReader while `gate2` is still closed (no fresh
-    // upstream bytes arriving): `next()` must return immediately from cached
-    // `pre_roll`, starting on a PAT packet (PID 0x0000, PUSI=1) and <= 512 KiB.
+    // Subscribe a watcher, release `pat_gate` (`segs[5]`), and wait until the
+    // final packet of `segs[5]` has been ingested into LiveInput (refreshing
+    // `pre_roll_at` just before we subscribe the prelude reader).
     let first_chunk = runtime.block_on(async {
+        let mut ingested = live_input.subscribe();
+        pat_gate.store(true, Ordering::Release);
+        tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                let chunk = ingested.next().await.expect("watcher live reader ok");
+                if chunk
+                    .as_chunks::<188>()
+                    .0
+                    .iter()
+                    .any(|pkt| pkt.as_slice() == refresh_tail_pkt.as_slice())
+                {
+                    break;
+                }
+            }
+        })
+        .await
+        .expect("fresh PAT segment must be ingested into LiveInput");
+
+        // `gate2` is still closed (no new upstream bytes arriving), so `next()`
+        // can only return immediately from cached `pre_roll`.
         let mut reader = live_input.subscribe();
         tokio::time::timeout(Duration::from_secs(2), reader.next())
             .await
@@ -806,7 +844,7 @@ fn live_input_reader_prelude_stays_bounded_on_spare_connect() {
         "cached prelude must start at a PAT packet (PID 0, PUSI=1)"
     );
 
-    // Release stage 2 and verify playback continues strictly forward across 3+ segments.
+    // Release stage 3 and verify playback continues strictly forward across 3+ segments.
     gate2.store(true, Ordering::Release);
     rec.wait_until(
         &mut player,
@@ -827,8 +865,9 @@ fn live_input_reader_prelude_stays_bounded_on_spare_connect() {
     runtime.block_on(live_input.shutdown());
 }
 
-/// Repeated short failures (< MIN_BRIDGED), channel changes while a spare is
-/// armed/prefetched, and Stop cancellation all drop the old spare cleanly.
+/// Repeated short live EOFs (< MIN_BRIDGED), an upstream 503 failure, channel
+/// changes while a spare is prefetched, and Stop cancellation all clean up
+/// cleanly without bridging into stale spares.
 #[test]
 fn live_handoff_failures_channel_change_and_stop_drop_spare() {
     let _serial = serial();
@@ -840,44 +879,43 @@ fn live_handoff_failures_channel_change_and_stop_drop_spare() {
         return;
     };
 
-    // 1. Short live entry (< MIN_BRIDGED=5s): closes after 1s -> spare dropped,
-    //    app receives ended without bridging into connection 2. Wait directly
-    //    for "ended" so a fast 1s clip cannot race past "ready".
-    let short_server = ScriptedLiveServer::start(vec![
-        ConnPlan::CloseAfter(concat_segments(&segs, 0..1)),
-        ConnPlan::HoldAfter(concat_segments(&segs, 1..5)),
-    ]);
+    // 1. Repeated short live entries (< MIN_BRIDGED=5s): two consecutive loads
+    //    that each close after 1s must each drop their spare and report ended
+    //    without bridging into the second connection. Wait directly for "ended"
+    //    so a fast 1s clip cannot race past "ready".
     let mut player = Player::new();
     assert!(player.inner.create_render());
-    player.set(
-        "source",
-        json!({"url": short_server.url("/short.ts"), "token": 105, "live": true, "publicOnly": false}),
-    );
-    player.wait_state(Some(&gpu), "ended");
-    assert_played_to(&player, "ended");
-    player.wait(Some(&gpu), "short live failure drops spare", |p| {
-        p.prop(c"playlist-count")
-            .and_then(|v| v.parse::<i64>().ok())
-            .is_some_and(|n| n <= 1)
-    });
+    for (attempt, token) in [(1usize, 105u64), (2usize, 109u64)] {
+        let short_server = ScriptedLiveServer::start(vec![
+            ConnPlan::CloseAfter(concat_segments(&segs, 0..1)),
+            ConnPlan::HoldAfter(concat_segments(&segs, 1..5)),
+        ]);
+        player.clear();
+        player.set(
+            "source",
+            json!({"url": short_server.url(&format!("/short-{attempt}.ts")), "token": token, "live": true, "publicOnly": false}),
+        );
+        player.wait_state(Some(&gpu), "ended");
+        assert_played_to(&player, "ended");
+        player.wait(Some(&gpu), "short live failure drops spare", |p| {
+            p.prop(c"playlist-count")
+                .and_then(|v| v.parse::<i64>().ok())
+                .is_some_and(|n| n <= 1)
+        });
+    }
 
-    // 1b. Repeated failure (upstream 503): reports error and settles to idle
-    //     without leaving a stale spare behind.
+    // 1b. Upstream 503 failure (never reaches playback-restart): reports error
+    //     and settles cleanly to idle.
     let failing_server = ScriptedLiveServer::start(vec![]);
     player.clear();
     player.set(
         "source",
         json!({"url": failing_server.url("/fail.ts"), "token": 108, "live": true, "publicOnly": false}),
     );
-    player.wait(Some(&gpu), "repeated failure reports error", |p| {
+    player.wait(Some(&gpu), "upstream 503 failure reports error", |p| {
         !p.events("error").is_empty()
     });
     player.wait_state(Some(&gpu), "idle");
-    player.wait(Some(&gpu), "failed live entry leaves no spare", |p| {
-        p.prop(c"playlist-count")
-            .and_then(|v| v.parse::<i64>().ok())
-            .is_some_and(|n| n <= 1)
-    });
 
     // 2. Channel change while spare is armed and prefetched: channel A closes
     //    after 7s (prefetching spare on A), then we zap to channel B (red) ->
