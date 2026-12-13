@@ -25,6 +25,7 @@ pub enum KeyPhase {
 #[allow(dead_code)]
 pub trait AppHeadlessExt {
     /// Assert UI quiescence after a transition has already been acknowledged.
+    #[track_caller]
     fn assert_quiet(&mut self, quiet: Duration);
 
     /// Open groups through the retained navigation, corner Back or keyboard route.

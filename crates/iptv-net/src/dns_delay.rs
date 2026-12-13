@@ -48,12 +48,14 @@ impl Config {
         F: Fn(&str) -> Option<String>,
     {
         let mut cfg = Self {
-            seed: lookup("IPTV_TEST_BOUNDARY_DELAY_SEED").map(|value| {
-                value
-                    .trim()
-                    .parse()
-                    .expect("IPTV_TEST_BOUNDARY_DELAY_SEED must be an unsigned integer")
-            }),
+            seed: lookup("IPTV_TEST_BOUNDARY_DELAY_SEED")
+                .filter(|value| !value.trim().is_empty())
+                .map(|value| {
+                    value
+                        .trim()
+                        .parse()
+                        .expect("IPTV_TEST_BOUNDARY_DELAY_SEED must be an unsigned integer")
+                }),
             ..Self::default()
         };
         let mut delay_specified = false;

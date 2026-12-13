@@ -91,12 +91,14 @@ impl Config {
         F: Fn(&str) -> Option<String>,
     {
         let mut cfg = Self {
-            seed: lookup("IPTV_TEST_BOUNDARY_DELAY_SEED").map(|value| {
-                value
-                    .trim()
-                    .parse()
-                    .expect("IPTV_TEST_BOUNDARY_DELAY_SEED must be an unsigned integer")
-            }),
+            seed: lookup("IPTV_TEST_BOUNDARY_DELAY_SEED")
+                .filter(|value| !value.trim().is_empty())
+                .map(|value| {
+                    value
+                        .trim()
+                        .parse()
+                        .expect("IPTV_TEST_BOUNDARY_DELAY_SEED must be an unsigned integer")
+                }),
             ..Self::default()
         };
         let mut delay_specified = false;
@@ -722,6 +724,8 @@ mod tests {
     fn disabled_when_unset_and_enabled_for_zero_delay_with_log() {
         let disabled = Config::from_lookup(map_lookup(&[]));
         assert!(!disabled.enabled);
+        let blank = Config::from_lookup(map_lookup(&[("IPTV_TEST_BOUNDARY_DELAY_SEED", "  ")]));
+        assert_eq!(blank.seed, None);
 
         let zero_no_log = Config::from_lookup(map_lookup(&[(DELAY_MS_ENV, "0")]));
         assert!(!zero_no_log.enabled);
