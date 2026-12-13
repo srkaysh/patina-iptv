@@ -240,6 +240,10 @@ workflow reuses its candidate instead of rebuilding it
 ([Master pushes](ci.md#master-pushes)).
 An ordinary workflow dispatch builds artifacts
 without publishing; use platforms=desktop to validate desktop packages alone.
+A manual non-rehearsal `platforms=android-desktop` run on `master` (without
+`promote_tag`) also reuses a retained exact-SHA sealed candidate when one
+exists, skipping redundant validation and unsigned packaging to sign those
+packages directly, and falls back to building if none is retained.
 A manual run on master is also the dry run for the release-only steps: it
 downloads the native source archives and writes the SBOM, and stops before the
 checksum, attestation and publish steps. It signs with the release

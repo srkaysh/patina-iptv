@@ -105,7 +105,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
-          CANDIDATE_REUSE: ${{ github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') }}
+          CANDIDATE_REUSE: ${{ (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')) || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/master' && !inputs.rehearsal && (inputs.platforms || 'android-desktop') == 'android-desktop' && inputs.promote_tag == '') }}
           PROMOTE_TAG: ${{ inputs.promote_tag }}
           VALIDATION_RUN: ${{ inputs.validation_run }}
         run: python3 tools/ci/release-candidate.py select target/candidate >> "$GITHUB_OUTPUT"

@@ -454,6 +454,29 @@ class Workflow(unittest.TestCase):
             self.assertFalse(truthy(evaluate(condition, value)), stage)
             value['needs'][stage]['result'] = 'success'
 
+    def test_candidate_reuse_covers_tag_pushes_and_master_android_desktop_sign_only_runs(self):
+        step = self.step("plan", "release-candidate.py select")
+        expression = re.search(r"^          CANDIDATE_REUSE: \$\{\{(.*)\}\}$", step, re.M)[1]
+        promoted = run(**MANUAL)
+        promoted["inputs"]["promote_tag"] = "v9.8.7"
+        cases = (
+            ("tag push", run(**TAG_PUSH), "true"),
+            ("manual master android-desktop sign-only", run(**MANUAL), "true"),
+            ("manual master default platforms (omitted)", run(**{**MANUAL, "platforms": ""}), "true"),
+            ("manual master promotion", promoted, "false"),
+            ("rehearsal on branch", run(**REHEARSAL), "false"),
+            ("rehearsal on master", run(**{**REHEARSAL, "ref": "refs/heads/master"}), "false"),
+            ("manual non-master ref", run(**{**MANUAL, "ref": "refs/heads/synthetic-branch"}), "false"),
+            ("manual master android only", run(**{**MANUAL, "platforms": "android"}), "false"),
+            ("manual master desktop only", run(**{**MANUAL, "platforms": "desktop"}), "false"),
+            ("manual master all platforms", run(**{**MANUAL, "platforms": "all"}), "false"),
+            ("push to master branch", run("push", "refs/heads/master"), "false"),
+            ("other event", run(**OTHER_EVENT), "false"),
+        )
+        for name, contexts, expected in cases:
+            with self.subTest(case=name):
+                self.assertEqual(render(evaluate(expression, contexts)), expected)
+
     def test_tag_push_and_verified_promotion_publish_and_rehearsal_owns_a_throwaway_tag(self):
         publish = self.jobs["publish"]
         condition = re.search(r"^    if: (.*)$", publish, re.M)[1]
