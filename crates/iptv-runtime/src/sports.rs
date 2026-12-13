@@ -1177,6 +1177,7 @@ impl Runtime {
         });
         async move {
             let (read, dismissals) = pending?;
+            #[cfg(feature = "test-support")]
             crate::boundary_delay::wait_for_hold("sports_verification", "revalidate").await;
             let fresh_until = read.await?;
             if !services.is_current() {
