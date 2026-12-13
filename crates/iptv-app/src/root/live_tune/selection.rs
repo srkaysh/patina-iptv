@@ -13,10 +13,15 @@ use crate::{Playback, playback::player::TuneGroup};
 /// The holder has already consumed this transition. Deliver it directly
 /// after releasing its borrow, including when admission finishes inline.
 pub(crate) fn notify(ui: Owner, outcome: Option<Outcome<TuneId>>) {
-    if let Some(outcome) = outcome
-        && ui.is_live()
-    {
-        untracked(|| batch(|| crate::root::sports_watch::on_outcome(ui, outcome)));
+    if ui.is_live() {
+        untracked(|| {
+            batch(|| {
+                if let Some(outcome) = outcome {
+                    crate::root::sports_watch::on_outcome(ui, outcome);
+                }
+                crate::root::sports_tune::wake_deferred_tile_prompts(ui);
+            })
+        });
     }
 }
 

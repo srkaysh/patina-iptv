@@ -23,6 +23,7 @@ pub enum Placement {
     },
     RenameChannel {
         incarnation: String,
+        edited: bool,
     },
     Groups,
     Guide {

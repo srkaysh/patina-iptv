@@ -176,7 +176,7 @@ root/live_tune.rs	watch_focused	builder-or-workflow	-
 root/live_tune/selection.rs	cancel	builder-or-workflow	-
 root/live_tune/selection.rs	channel_identity	builder-or-workflow	-
 root/live_tune/selection.rs	current_channel	builder-or-workflow	-
-root/live_tune/selection.rs	notify	forwarder	-
+root/live_tune/selection.rs	notify	builder-or-workflow	-
 root/live_tune/selection.rs	played_live_key	builder-or-workflow	-
 root/live_tune/selection.rs	previous_channel	builder-or-workflow	-
 root/live_tune/selection.rs	previous_key	forwarder	-
@@ -487,7 +487,7 @@ root/sports/reminder_permission.rs	Permission::new	builder-or-workflow	-
 root/sports/reminder_permission.rs	Permission::saved	builder-or-workflow	-
 root/sports/reminder_permission.rs	Permission::status	builder-or-workflow	-
 root/sports_tune.rs	abandon	forwarder	-
-root/sports_tune.rs	can_add_to_multiview	forwarder	-
+root/sports_tune.rs	can_add_to_multiview	builder-or-workflow	-
 root/sports_tune.rs	cancel	forwarder	-
 root/sports_tune.rs	defer_main_reauthorization	feature-operation	-
 root/sports_tune.rs	fullscreen	builder-or-workflow	-
@@ -499,6 +499,7 @@ root/sports_tune.rs	select	builder-or-workflow	-
 root/sports_tune.rs	select_multiview	builder-or-workflow	-
 root/sports_tune.rs	staged_on_main	feature-operation	-
 root/sports_tune.rs	supersede	forwarder	-
+root/sports_tune.rs	wake_deferred_tile_prompts	forwarder	-
 root/sports_watch.rs	Question::button	forwarder	-
 root/sports_watch.rs	admitted	builder-or-workflow	-
 root/sports_watch.rs	answer	builder-or-workflow	-

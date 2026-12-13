@@ -302,6 +302,7 @@ impl OrganizationStore {
         };
         let placement = Placement::RenameChannel {
             incarnation: incarnation.to_owned(),
+            edited: false,
         };
         let id = channel.content;
         let mut editor = Editor::new(
@@ -1090,7 +1091,12 @@ impl OrganizationStore {
     }
 
     pub(crate) fn set_text(&self, text: &str) {
-        self.update(|s| s.editor.text = Some(text.to_owned()));
+        self.update(|s| {
+            s.editor.text = Some(text.to_owned());
+            if let Placement::RenameChannel { edited, .. } = &mut s.placement {
+                *edited = true;
+            }
+        });
     }
 
     pub(crate) fn commit_text(&self) {
@@ -1104,8 +1110,11 @@ impl OrganizationStore {
         let Some(text) = s.editor.text.clone() else {
             return;
         };
-        // A history editor can start with a score-safe label. Never save it as an override.
-        if matches!(s.placement, Placement::RenameChannel { .. }) && text == item.name {
+        // A history editor can start with a score-safe label. Never save it as an override
+        // unless the user explicitly edited the field.
+        if matches!(s.placement, Placement::RenameChannel { edited: false, .. })
+            && text == item.name
+        {
             self.close();
             return;
         }
@@ -1129,7 +1138,7 @@ impl OrganizationStore {
         let notices = self.notices();
         let tasks = self.tasks();
         let incarnation = match &s.placement {
-            Placement::RenameChannel { incarnation } => Some(incarnation.clone()),
+            Placement::RenameChannel { incarnation, .. } => Some(incarnation.clone()),
             _ => None,
         };
         self.tasks().spawn(Box::pin(async move {
@@ -1393,6 +1402,7 @@ mod tests {
         rebased_favorites: RefCell<Vec<String>>,
         rebase_requests: RefCell<Vec<Vec<String>>>,
         favorite_writes: RefCell<Vec<Vec<String>>>,
+        renamed: RefCell<Vec<(SourceId, Kind, String, String)>>,
     }
 
     impl FakeState {
@@ -1487,12 +1497,13 @@ mod tests {
         }
         fn rename_organization_item(
             &self,
-            _source: SourceId,
-            _kind: Kind,
-            _id: String,
-            _name: String,
+            source: SourceId,
+            kind: Kind,
+            id: String,
+            name: String,
             _incarnation: Option<String>,
         ) -> BoxFuture<Result<(), ()>> {
+            self.0.renamed.borrow_mut().push((source, kind, id, name));
             Box::pin(async { Ok(()) })
         }
         fn set_guide_block(
@@ -1764,6 +1775,36 @@ mod tests {
             state.drain();
             assert!(!store.is_open());
             assert_eq!(*state.favorite_writes.borrow(), [rebased]);
+        });
+        root.dispose();
+    }
+
+    #[test]
+    fn rename_channel_saves_explicit_edit_to_masked_label_but_skips_untouched_default() {
+        let runtime = nsh_core::element::Runtime::default();
+        let _entered = runtime.enter();
+        let (root, ()) = create_root(|| {
+            let state = Rc::new(FakeState::default());
+            let store = editor(&state);
+            let channel = iptv_search::ChannelId::in_source(1, "inc-1", "ch-1");
+
+            // Untouched masked initial label closes without saving.
+            store.rename_channel(channel.clone(), "Channel".into());
+            store.commit_text();
+            state.drain();
+            assert!(!store.is_open());
+            assert!(state.renamed.borrow().is_empty());
+
+            // Explicit edit to the same text saves the chosen name.
+            store.rename_channel(channel, "Channel".into());
+            store.set_text("Channel");
+            store.commit_text();
+            state.drain();
+            assert!(!store.is_open());
+            assert_eq!(
+                *state.renamed.borrow(),
+                [(SourceId(1), Kind::Channels, "ch-1".into(), "Channel".into())]
+            );
         });
         root.dispose();
     }

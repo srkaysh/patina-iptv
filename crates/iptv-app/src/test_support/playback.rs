@@ -5,10 +5,20 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 
 static MAIN_TUNE_REQUESTS: AtomicU64 = AtomicU64::new(0);
+static DEFERRED_TILE_PROMPTS: AtomicU64 = AtomicU64::new(0);
 
 /// Number of live tune requests dispatched to the main surface.
 pub fn main_tune_requests() -> u64 {
     MAIN_TUNE_REQUESTS.load(Ordering::Acquire)
+}
+
+/// Number of protected tile PIN prompts deferred while the main gate was busy.
+pub fn deferred_tile_prompts() -> u64 {
+    DEFERRED_TILE_PROMPTS.load(Ordering::Acquire)
+}
+
+pub(crate) fn record_deferred_tile_prompt() {
+    DEFERRED_TILE_PROMPTS.fetch_add(1, Ordering::Release);
 }
 
 pub(crate) fn record_tune_request(surface: usize) {

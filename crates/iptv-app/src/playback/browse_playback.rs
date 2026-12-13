@@ -310,8 +310,13 @@ fn run(ui: Owner, selected: Option<usize>) {
                         },
                     );
                 }
-            } else if target.surface == Surface::Player {
-                cancel_pending_zap();
+            } else {
+                if let Some(epoch) = tune_epoch {
+                    epoch.resume_deferred();
+                }
+                if target.surface == Surface::Player {
+                    cancel_pending_zap();
+                }
             }
         }
         Some(Effect::Fullscreen) => {

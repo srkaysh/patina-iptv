@@ -970,6 +970,133 @@ fn a_verified_tile_reauthorizes_across_the_main_games_own_reopen() {
     reauthorize_verified_tile(home, false);
 }
 
+#[test]
+fn a_protected_verified_tile_prompts_after_the_main_game_reopens() {
+    use nsh_core::{EventKind, EventPayload, MountItem, NodeId};
+    use serde_json::json;
+    use std::time::Duration;
+
+    let Some(home) = sports_home!() else { return };
+    let server = streams();
+    let mut fixture = launch_prepared(
+        home,
+        &server,
+        false,
+        two_live_games(crate::support::now(), true),
+        |path, source| {
+            lock(&server, path, source, &["Local C".to_owned()]);
+            let file = path.parent().unwrap().join("settings.json");
+            let (mut settings, _) =
+                iptv_settings::Settings::from_json(&std::fs::read_to_string(&file).unwrap())
+                    .unwrap();
+            settings
+                .set(
+                    "parental.unlock_window",
+                    iptv_settings::Value::choice("until_restart"),
+                )
+                .unwrap();
+            std::fs::write(file, settings.to_json_string()).unwrap();
+        },
+        |_| {},
+    );
+    let app = &mut fixture.app;
+    let main = crate::vod_library::player(app);
+    let players = crate::recorded::Recorded::<[Option<(NodeId, u64, String)>; 2]>::default();
+    let observed = players.clone();
+    app.observe(move |_, batch| {
+        for item in &batch.items {
+            if let MountItem::ComponentProps { id, props } = item {
+                for (name, value) in props {
+                    if name.as_ref() == "source"
+                        && let Some(source) = value.as_ref()
+                        && let Some(token) = source["token"].as_u64()
+                        && let Some(url) = crate::support::upstream_source(source)["url"].as_str()
+                    {
+                        observed.record(|players| {
+                            players[usize::from(*id != main)] = Some((*id, token, url.to_owned()))
+                        });
+                    }
+                }
+            }
+        }
+    });
+    let send = |app: &mut Headless, (id, token, _): &(NodeId, u64, String), name: &str| {
+        let data = match name {
+            "state" => json!({"token": token, "state": "ready"}),
+            _ => json!({"token": token, "allowed": true}),
+        };
+        app.engine().control().dispatch_event(
+            *id,
+            EventKind::NativeEvent,
+            EventPayload::Native {
+                name: name.into(),
+                data,
+            },
+        );
+        app.settle();
+    };
+
+    // Unlock Local C in the guide so both games are visible in Sports hub during setup.
+    const PIN_WAIT: Duration = Duration::from_secs(20);
+    let before_unlock = iptv_app::player_opens(0);
+    step(app.press("id:guide-ui >> label:/Local C/"));
+    step(app.run_for(DELAY));
+    unlock(app);
+    step(app.wait_for_gone(PIN_PROMPT, PIN_WAIT));
+    wait_open(app, before_unlock);
+
+    let before = iptv_app::player_opens(0);
+    open_rail_item(app, "Sports hub");
+    wait_text(app, "sports-focused-event", CURRENT_GAME);
+    select(app);
+    wait_open(app, before);
+    step(app.long_press("id:sports-game >> text:Red Valley – Summit >> nth=0"));
+    step(app.press("id:menu-panel >> role:menuitem[Add Local C live to multiview]"));
+    step(app.run_for(DELAY));
+    let expected = [server.url("/b.m3u8"), server.url("/c.m3u8")];
+    let [game, tile] = players
+        .wait(app, "both games published", WAIT, |p| {
+            p[0].as_ref().is_some_and(|(_, _, url)| url == &expected[0])
+                && p[1].as_ref().is_some_and(|(_, _, url)| url == &expected[1])
+        })
+        .map(Option::unwrap);
+    send(app, &tile, "state");
+    let opens = [0, 1].map(iptv_app::player_opens);
+
+    // Relock before foreground resume so Local C needs a PIN while main Local B reopens.
+    send(app, &game, "test.parental.lock");
+
+    // Hold main's foreground reopen so the protected tile hits the PIN gate while main is busy.
+    let deferred_before = iptv_app::deferred_tile_prompts();
+    let first = iptv_app::hold_source_preparation();
+    send(app, &game, "reauthorize");
+    step(app.wait_outside("main starts preparing", WAIT, || {
+        first.wait_entered(Duration::ZERO)
+    }));
+    send(app, &tile, "reauthorize");
+    step(app.wait_outside("tile prompt deferred", WAIT, || {
+        iptv_app::deferred_tile_prompts() > deferred_before
+    }));
+    assert!(!app.screen().matches(PIN_PROMPT).unwrap());
+    drop(first);
+
+    let next_main = players.wait(app, "main resumes", WAIT, |p| {
+        p[0].as_ref().is_some_and(|(id, token, url)| {
+            *id == game.0 && *token != game.1 && url == &expected[0]
+        })
+    });
+    send(app, next_main[0].as_ref().unwrap(), "state");
+    unlock(app);
+    let next_tile = players.wait(app, "protected tile resumes after main", PIN_WAIT, |p| {
+        p[1].as_ref().is_some_and(|(id, token, url)| {
+            *id == tile.0 && *token != tile.1 && url == &expected[1]
+        })
+    });
+    send(app, next_tile[1].as_ref().unwrap(), "state");
+    assert_eq!(iptv_app::player_opens(0), opens[0] + 1);
+    assert_eq!(iptv_app::player_opens(1), opens[1] + 1);
+}
+
 fn reauthorize_verified_tile(home: crate::isolated::Home, pin: bool) {
     use nsh_core::{EventKind, EventPayload, MountItem, NodeId};
     use serde_json::json;
@@ -979,30 +1106,32 @@ fn reauthorize_verified_tile(home: crate::isolated::Home, pin: bool) {
     let mut fixture = launch(&server, home, true, &["Local A"]);
     let app = &mut fixture.app;
     let main = crate::vod_library::player(app);
-    let players = crate::recorded::Recorded::<[Option<(NodeId, u64)>; 2]>::default();
+    let players = crate::recorded::Recorded::<[Option<(NodeId, u64, String)>; 2]>::default();
     let observed = players.clone();
     app.observe(move |_, batch| {
         for item in &batch.items {
             if let MountItem::ComponentProps { id, props } = item {
                 for (name, value) in props {
                     if name.as_ref() == "source"
-                        && let Some(token) = value.as_ref().and_then(|v| v["token"].as_u64())
+                        && let Some(source) = value.as_ref()
+                        && let Some(token) = source["token"].as_u64()
+                        && let Some(url) = crate::support::upstream_source(source)["url"].as_str()
                     {
                         observed.record(|players| {
-                            players[usize::from(*id != main)] = Some((*id, token))
+                            players[usize::from(*id != main)] = Some((*id, token, url.to_owned()))
                         });
                     }
                 }
             }
         }
     });
-    let send = |app: &mut Headless, (id, token), name: &str| {
+    let send = |app: &mut Headless, (id, token, _): &(NodeId, u64, String), name: &str| {
         let data = match name {
             "state" => json!({"token": token, "state": "ready"}),
             _ => json!({"token": token, "allowed": true}),
         };
         app.engine().control().dispatch_event(
-            id,
+            *id,
             EventKind::NativeEvent,
             EventPayload::Native {
                 name: name.into(),
@@ -1020,19 +1149,23 @@ fn reauthorize_verified_tile(home: crate::isolated::Home, pin: bool) {
     step(app.long_press("id:sports-game >> text:Red Valley – Summit >> nth=0"));
     step(app.press("id:menu-panel >> role:menuitem[Add Local C live to multiview]"));
     step(app.run_for(DELAY));
+    let expected = [server.url("/b.m3u8"), server.url("/c.m3u8")];
     let [game, tile] = players
         .wait(app, "both games published", WAIT, |p| {
-            p.iter().all(Option::is_some)
+            p[0].as_ref().is_some_and(|(_, _, url)| url == &expected[0])
+                && p[1].as_ref().is_some_and(|(_, _, url)| url == &expected[1])
         })
         .map(Option::unwrap);
-    send(app, tile, "state");
+    send(app, &tile, "state");
     let opens = [0, 1].map(iptv_app::player_opens);
-    let resumed = |app: &mut Headless, (id, token), what| {
-        let surface = usize::from(id != main);
+    let resumed = |app: &mut Headless, (id, token, _): &(NodeId, u64, String), what| {
+        let surface = usize::from(*id != main);
         let next = players.wait(app, what, WAIT, |p| {
-            p[surface].is_some_and(|(player, next)| player == id && next != token)
+            p[surface].as_ref().is_some_and(|(player, next, url)| {
+                player == id && next != token && url == &expected[surface]
+            })
         });
-        send(app, next[surface].unwrap(), "state");
+        send(app, next[surface].as_ref().unwrap(), "state");
     };
 
     if pin {
@@ -1048,27 +1181,27 @@ fn reauthorize_verified_tile(home: crate::isolated::Home, pin: bool) {
         step(app.press_key("down"));
         step(app.run_for(DELAY));
         step(app.wait_for(PIN_PROMPT));
-        send(app, tile, "reauthorize");
-        resumed(app, tile, "the tile resumes behind the PIN");
+        send(app, &tile, "reauthorize");
+        resumed(app, &tile, "the tile resumes behind the PIN");
         step(app.press("id:parental-cancel"));
         step(app.wait_for_gone(PIN_PROMPT, WAIT));
         assert_eq!(iptv_app::player_opens(0), opens[0]);
     } else {
         // The host asks once per player. Main finishes first, changing only its own session.
         let first = iptv_app::hold_source_preparation();
-        send(app, game, "reauthorize");
+        send(app, &game, "reauthorize");
         step(app.wait_outside("main starts preparing", WAIT, || {
             first.wait_entered(Duration::ZERO)
         }));
         let second = iptv_app::hold_source_preparation();
-        send(app, tile, "reauthorize");
+        send(app, &tile, "reauthorize");
         step(app.wait_outside("tile starts preparing", WAIT, || {
             second.wait_entered(Duration::ZERO)
         }));
         drop(first);
-        resumed(app, game, "the main game resumes");
+        resumed(app, &game, "the main game resumes");
         drop(second);
-        resumed(app, tile, "the tile resumes");
+        resumed(app, &tile, "the tile resumes");
         assert_eq!(iptv_app::player_opens(0), opens[0] + 1);
     }
     assert_eq!(iptv_app::player_opens(1), opens[1] + 1);

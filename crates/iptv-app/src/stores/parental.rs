@@ -783,6 +783,7 @@ impl ParentalStore {
             self.block(target, false);
         } else if let Some(deps) = self.deps() {
             deps.port.lock();
+            self.retire_gate();
             self.close();
             if let Some(on_policy) = &deps.hooks.on_policy_changed {
                 on_policy();
@@ -1135,8 +1136,9 @@ impl ParentalStore {
                                 }
                             });
                         }
-                        // A wrong PIN or rate limit leaves the prompt available for retry.
-                        Err(Error::Locked | Error::NoPin | Error::Storage | Error::OwnerClosed)
+                        // A wrong PIN, rate limit, or transient lock-epoch move leaves
+                        // the prompt available for retry.
+                        Err(Error::NoPin | Error::Storage | Error::OwnerClosed)
                             if verifying
                                 && self.open.with_untracked(|o| {
                                     o.as_ref().is_some_and(Open::has_cancellable_handoff)
@@ -1424,7 +1426,12 @@ mod tests {
             state.borrow_mut().check_error = Some(Error::Locked);
             let grant = request_grant(store, || true);
             queue.pump();
-            for error in [Error::Incorrect, Error::InvalidPin, Error::RetryAfter(1)] {
+            for error in [
+                Error::Incorrect,
+                Error::InvalidPin,
+                Error::RetryAfter(1),
+                Error::Locked,
+            ] {
                 state.borrow_mut().verify_error = Some(error);
                 submit_pin(store);
                 queue.pump();
@@ -1443,6 +1450,29 @@ mod tests {
                 *notices.0.borrow(),
                 vec![StoreNotice::ParentalUnavailable; 2]
             );
+        });
+    }
+
+    #[test]
+    fn lock_now_retires_in_flight_grant_check() {
+        with_grant_store(|store, queue, state, notices| {
+            // Open the manage modal (0 blocks => index 0 is "Lock now").
+            state.borrow_mut().check_error = None;
+            store.manage();
+            queue.pump();
+            assert!(store.is_open());
+
+            // Start an in-flight grant check that would succeed if not retired.
+            let grant = request_grant(store, || true);
+            assert_eq!(grant.get(), Reply::Pending);
+
+            // Lock now must retire the in-flight check so its completion cannot grant.
+            store.manage_pick(0);
+            assert!(!store.is_open());
+            queue.pump();
+            assert_eq!(grant.get(), Reply::Cancelled);
+            assert!(!store.is_open());
+            assert_eq!(*notices.0.borrow(), vec![StoreNotice::ParentalLocked]);
         });
     }
 

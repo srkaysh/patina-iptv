@@ -13,7 +13,7 @@ use iptv_runtime::{
     sports::{SportsAdmission, SportsOption},
 };
 use nsh_core::prelude::{
-    Owner, Stored, batch, provide_context, set_timeout, stored, untracked, use_context,
+    Owner, Stored, batch, effect, provide_context, set_timeout, stored, untracked, use_context,
 };
 
 use crate::{
@@ -67,11 +67,26 @@ impl Destination {
 /// Viewer choices and the main reopen share slot 0. Each mounted tile
 /// can independently reauthorize its own session on foreground.
 #[derive(Clone, Copy)]
-struct Pending([Stored<Option<PendingWork>>; player::SURFACES]);
+struct Pending {
+    slots: [Stored<Option<PendingWork>>; player::SURFACES],
+    deferred_prompts: Stored<Vec<DeferredTilePrompt>>,
+    tile_prompt: Stored<Option<TuneId>>,
+}
+
+struct DeferredTilePrompt {
+    request: Rc<Request>,
+    required: Target,
+    waits: Waits,
+    prepared: Option<Prepared>,
+}
 
 impl Pending {
+    fn of(ui: Owner) -> Option<Self> {
+        ui.run(use_context::<Self>)
+    }
+
     fn on(ui: Owner, surface: usize) -> Option<Stored<Option<PendingWork>>> {
-        ui.run(use_context::<Self>)?.0.get(surface).copied()
+        Self::of(ui)?.slots.get(surface).copied()
     }
 }
 
@@ -109,8 +124,147 @@ impl Drop for PendingWork {
     }
 }
 
-pub(super) fn provide() {
-    provide_context(Pending(std::array::from_fn(|_| stored(None))));
+pub(super) fn provide(ui: Owner) {
+    provide_context(Pending {
+        slots: std::array::from_fn(|_| stored(None)),
+        deferred_prompts: stored(Vec::new()),
+        tile_prompt: stored(None),
+    });
+    effect(move || {
+        let Some(parental) = ui.run(WindowSet::lookup).parental() else {
+            return;
+        };
+        if !parental.is_open() {
+            wake_deferred_tile_prompts(ui);
+        }
+    });
+}
+
+pub(super) fn wake_deferred_tile_prompts(ui: Owner) {
+    if !ui.is_live() {
+        return;
+    }
+    let has_deferred = Pending::of(ui)
+        .and_then(|pending| pending.deferred_prompts.try_with(|queue| !queue.is_empty()))
+        .unwrap_or(false);
+    if !has_deferred {
+        return;
+    }
+    crate::wiring::tasks::spawn_in_app(async move {
+        drain_deferred_tile_prompts(ui);
+    });
+}
+
+fn has_slot0_request(ui: Owner) -> bool {
+    if !ui.is_live() {
+        return false;
+    }
+    let Some(epoch) = LiveTuneEpoch::of(ui) else {
+        return false;
+    };
+    Pending::on(ui, 0).is_some_and(|pending| {
+        pending.try_with(|work| {
+            work.as_ref()
+                .is_some_and(|item| epoch.is_original(item.tune.id))
+        }) == Some(true)
+    })
+}
+
+fn pin_gate_busy(
+    ui: Owner,
+    epoch: LiveTuneEpoch,
+    parental: crate::stores::parental::ParentalStore,
+) -> bool {
+    let tile_prompt_active = Pending::of(ui)
+        .and_then(|pending| {
+            pending.tile_prompt.try_with(|active| {
+                if let Some(id) = *active
+                    && !epoch.is_original(id)
+                {
+                    *active = None;
+                }
+                active.is_some()
+            })
+        })
+        .unwrap_or(false);
+    untracked(|| parental.is_open())
+        || epoch.waiting_for_admission()
+        || has_slot0_request(ui)
+        || tile_prompt_active
+}
+
+struct TilePromptGuard {
+    ui: Owner,
+    id: TuneId,
+    released: Cell<bool>,
+}
+
+impl TilePromptGuard {
+    fn acquire(ui: Owner, id: TuneId) -> Rc<Self> {
+        if let Some(pending) = Pending::of(ui) {
+            pending.tile_prompt.try_with(|active| *active = Some(id));
+        }
+        Rc::new(Self {
+            ui,
+            id,
+            released: Cell::new(false),
+        })
+    }
+
+    fn release(&self) {
+        if self.released.replace(true) {
+            return;
+        }
+        if self.ui.is_live()
+            && let Some(pending) = Pending::of(self.ui)
+        {
+            pending.tile_prompt.try_with(|active| {
+                if *active == Some(self.id) {
+                    *active = None;
+                }
+            });
+            wake_deferred_tile_prompts(self.ui);
+        }
+    }
+}
+
+impl Drop for TilePromptGuard {
+    fn drop(&mut self) {
+        self.release();
+    }
+}
+
+fn drain_deferred_tile_prompts(ui: Owner) {
+    if !ui.is_live() {
+        return;
+    }
+    let Some(pending) = Pending::of(ui) else {
+        return;
+    };
+    let next = pending
+        .deferred_prompts
+        .try_with(|queue| {
+            queue.retain(|item| item.request.current());
+            let first = queue.first()?;
+            let parental = ui.run(WindowSet::lookup).parental();
+            if let Some(parental) = parental
+                && pin_gate_busy(ui, first.request.epoch, parental)
+            {
+                return None;
+            }
+            Some(queue.remove(0))
+        })
+        .flatten();
+    if let Some(deferred) = next {
+        ui.run(|| {
+            prompt(
+                deferred.request,
+                deferred.required,
+                deferred.waits,
+                deferred.prepared,
+            )
+        });
+    }
 }
 
 /// Back and hub closure can both run for a single dismissal. After
@@ -154,6 +308,7 @@ fn retire(ui: Owner, matches: impl FnOnce(TuneRequest) -> bool, restore: bool) -
     if restore && work.tune.id.is_main() {
         epoch.resume_deferred();
     }
+    wake_deferred_tile_prompts(ui);
     Some(())
 }
 
@@ -268,7 +423,8 @@ impl Request {
     }
 
     fn finish(&self) -> Option<PendingWork> {
-        self.pending
+        let work = self
+            .pending
             .try_with(|pending| {
                 if pending
                     .as_ref()
@@ -279,7 +435,11 @@ impl Request {
                     None
                 }
             })
-            .flatten()
+            .flatten();
+        if work.is_some() && self.destination.slot() == 0 {
+            wake_deferred_tile_prompts(self.ui);
+        }
+        work
     }
 
     // Dismissing the PIN abandons this request without saying that the
@@ -395,12 +555,17 @@ pub(crate) fn can_add_to_multiview(ui: Owner, choice: &SportsOption) -> bool {
     let Some(row) = owner.sports_option_current_row(choice) else {
         return false;
     };
-    choice.option.confirms_live(&choice.option.event, now())
+    !with_main_request(ui, |_, _| true)
+        && choice.option.confirms_live(&choice.option.event, now())
         && Destination::NewTile.surface(ui, row).is_some()
 }
 
 /// Adds a newly verified game while preserving the existing active stream.
 pub(crate) fn select_multiview(ui: Owner, choice: SportsOption, rejected: impl FnOnce() + 'static) {
+    if with_main_request(ui, |_, _| true) {
+        ui.run(rejected);
+        return;
+    }
     if let Some(request) = choose(
         ui,
         choice,
@@ -756,23 +921,56 @@ fn prompt(request: Rc<Request>, required: Target, mut waits: Waits, prepared: Op
         return;
     };
     // The window has one PIN gate, including while the check that opens
-    // it is in flight. A recovering tile cannot replace a main request.
-    if matches!(request.destination, Destination::ExistingTile(_))
-        && (untracked(|| parental.is_open())
-            || request.epoch.waiting_for_admission()
-            || with_main_request(request.ui, |_, _| true))
+    // it is in flight. A recovering tile cannot replace a main request,
+    // so defer its prompt until the gate is free instead of dropping it.
+    if let Destination::ExistingTile(surface) = request.destination
+        && pin_gate_busy(request.ui, request.epoch, parental)
     {
-        request.cancel();
+        if let Some(pending) = Pending::of(request.ui) {
+            pending.deferred_prompts.try_with(|queue| {
+                queue.retain(|item| {
+                    item.request.current() && item.request.destination.slot() != surface
+                });
+                queue.push(DeferredTilePrompt {
+                    request,
+                    required,
+                    waits,
+                    prepared,
+                });
+                #[cfg(feature = "test-support")]
+                crate::test_support::playback::record_deferred_tile_prompt();
+            });
+        } else {
+            request.cancel();
+        }
         return;
     }
+    let guard = matches!(request.destination, Destination::ExistingTile(_))
+        .then(|| TilePromptGuard::acquire(request.ui, request.tune.id));
     waits.pin_requested = true;
     let still_current = Rc::clone(&request);
     let cancelled = Rc::clone(&request);
+    let current_guard = guard.clone();
+    let grant_guard = guard.clone();
+    let cancel_guard = guard;
     parental.request_grant_if_with_cancel(
         required,
-        move || still_current.current(),
-        move |grant| verify(request, grant, waits, prepared),
-        move || cancelled.cancel(),
+        move || {
+            let _keep_guard = &current_guard;
+            still_current.current()
+        },
+        move |grant| {
+            if let Some(guard) = &grant_guard {
+                guard.release();
+            }
+            verify(request, grant, waits, prepared);
+        },
+        move || {
+            if let Some(guard) = &cancel_guard {
+                guard.release();
+            }
+            cancelled.cancel();
+        },
     );
 }
 

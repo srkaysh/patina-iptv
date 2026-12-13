@@ -1688,6 +1688,106 @@ fn canceling_a_pin_that_interrupted_the_games_own_verification_resumes_it() {
     replace_while_parked(home, PendingCheck::Resume);
 }
 
+#[test]
+fn add_to_multiview_is_hidden_while_a_main_tune_is_pending() {
+    let Some(home) = sports_home!() else { return };
+    let server = streams();
+    let mut fixture = launch(&server, home, true, &[]);
+    let app = &mut fixture.app;
+    let source = record_live_source(app);
+    let before = iptv_app::player_opens(0);
+    open_rail_item(app, "Sports hub");
+    wait_text(app, "sports-focused-event", CURRENT_GAME);
+    select(app);
+    wait_open(app, before);
+    let game = source.wait(app, "game playing on Local B", WAIT, |s| {
+        s["url"] == server.url("/b.m3u8") && s["token"].is_u64()
+    });
+    let token = game["token"].as_u64().unwrap();
+    let after_first = iptv_app::player_opens(0);
+
+    // Hold a main Sports reopen so slot 0 is owned by a pending main request.
+    let held = iptv_runtime::boundary_delay::hold_next("sports_verification", "revalidate");
+    send(app, "reauthorize", json!({"token": token, "allowed": true}));
+    step(app.wait_outside("main Sports verification held", WAIT, || held.is_entered()));
+    step(app.long_press("id:sports-game >> text:Red Valley – Summit >> nth=0"));
+    step(app.wait_for("id:menu-panel >> role:menuitem"));
+    assert!(
+        !app.screen()
+            .matches("id:menu-panel >> role:menuitem[Add Local C live to multiview]")
+            .unwrap()
+    );
+    held.release();
+    wait_open(app, after_first);
+    step(app.press_key("escape"));
+    step(app.wait_for_gone("id:menu-panel >> role:menuitem", WAIT));
+
+    step(app.long_press("id:sports-game >> text:Red Valley – Summit >> nth=0"));
+    step(app.wait_for("id:menu-panel >> role:menuitem[Add Local C live to multiview]"));
+}
+
+#[test]
+fn a_refused_blocked_guide_choice_resumes_a_parked_game() {
+    let Some(home) = sports_home!() else { return };
+    let server = streams();
+    let mut fixture = launch_prepared(
+        home,
+        &server,
+        false,
+        two_live_games(crate::support::now(), true),
+        |path, source| {
+            let playlist = format!(
+                "#EXTM3U\n\
+                 #EXTINF:-1 tvg-id=\"a\" group-title=\"Generated\",Local A\n{}\n\
+                 #EXTINF:-1 tvg-id=\"b\" group-title=\"Generated\",Local B\n{}\n\
+                 #EXTINF:-1 tvg-id=\"c\" group-title=\"Generated\",Local C\n{}\n",
+                server.url("/a.m3u8"),
+                server.url("/b.m3u8"),
+                server.url("/c.m3u8"),
+            );
+            let mut store = crate::isolated::open_database(path).unwrap();
+            let local_c = iptv_providers::m3u::parse_m3u(&playlist)
+                .channels
+                .items
+                .into_iter()
+                .find(|ch| ch.name == "Local C")
+                .unwrap();
+            store
+                .set_guide_block(
+                    source,
+                    iptv_core::organization::BlockKind::Channel,
+                    local_c.id.as_str(),
+                    true,
+                )
+                .unwrap();
+        },
+        |_| {},
+    );
+    let app: &mut Headless = &mut fixture.app;
+    let source = record_live_source(app);
+    let opens = watch_from_the_hub(app);
+    wait_text(app, "player-banner-game", CURRENT_GAME);
+    let game = source.wait(app, "game playing on Local B", WAIT, |s| {
+        s["url"] == server.url("/b.m3u8") && s["token"].is_u64()
+    });
+    let token = game["token"].as_u64().unwrap();
+
+    // Hold B's foreground reauthorization, then open the guide and select blocked Local C.
+    let held = iptv_runtime::boundary_delay::hold_next("sports_verification", "revalidate");
+    send(app, "reauthorize", json!({"token": token, "allowed": true}));
+    step(app.wait_outside("Sports verification entered", WAIT, || held.is_entered()));
+    step(app.press_key("escape"));
+    step(app.wait_for("id:guide-ui >> label:Local C"));
+    step(app.press("id:guide-ui >> label:Local C"));
+    step(app.run_for(DELAY));
+    held.release();
+
+    // Refusing blocked Local C must release B's parked foreground resume.
+    ready_live_source(app, &source, Some(token), &server.url("/b.m3u8"));
+    assert_eq!(iptv_app::player_opens(0), opens + 1);
+    assert_live_plays(fixture, &["Local B"]);
+}
+
 enum PendingCheck {
     ChannelPin,
     OtherGame,
@@ -1717,24 +1817,24 @@ fn replace_while_parked(home: crate::isolated::Home, check: PendingCheck) {
         step(app.press_key("up"));
         step(app.run_for(DELAY));
         step(app.wait_outside("Local C pending", WAIT, || first.is_entered()));
+        send(app, "reauthorize", json!({"token": token, "allowed": true}));
         Box::new(move || first.release())
-    } else {
+    } else if matches!(check, PendingCheck::OtherGame) {
         let game = "id:recent-strip >> label:/^Red Valley versus Summit,/";
-        if matches!(check, PendingCheck::OtherGame) {
-            open_live_games(app);
-            step(app.wait_for(game));
-        }
-        let (entered, release) = iptv_app::hold_analysis();
-        step(app.wait_outside("Sports verification held", WAIT, || {
-            entered.try_recv().is_ok()
-        }));
-        if matches!(check, PendingCheck::OtherGame) {
-            step(app.press(game));
-            step(app.wait_for_gone("id:recent-strip", WAIT));
-        }
-        Box::new(move || release.send(()).unwrap())
+        open_live_games(app);
+        step(app.wait_for(game));
+        let held = iptv_runtime::boundary_delay::hold_next("sports_verification", "revalidate");
+        step(app.press(game));
+        step(app.wait_for_gone("id:recent-strip", WAIT));
+        step(app.wait_outside("Sports verification entered", WAIT, || held.is_entered()));
+        send(app, "reauthorize", json!({"token": token, "allowed": true}));
+        Box::new(move || held.release())
+    } else {
+        let held = iptv_runtime::boundary_delay::hold_next("sports_verification", "revalidate");
+        send(app, "reauthorize", json!({"token": token, "allowed": true}));
+        step(app.wait_outside("Sports verification entered", WAIT, || held.is_entered()));
+        Box::new(move || held.release())
     };
-    send(app, "reauthorize", json!({"token": token, "allowed": true}));
 
     // B is still playing. Ch− selects A, whose PIN must outlive the stale reply.
     let second = iptv_runtime::boundary_delay::hold_next("store_results", "parental_check");
