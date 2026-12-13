@@ -350,7 +350,7 @@ impl Controller {
 
         let delay_ms = self.config.delay_ms;
         #[cfg(feature = "native")]
-        let delay_ms = iptv_net::jitter::delay_ms(
+        let delay_ms = crate::native::jitter::delay_ms(
             delay_ms,
             self.config.seed,
             self.config.current_scenario.as_deref(),
