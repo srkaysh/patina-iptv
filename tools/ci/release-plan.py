@@ -19,8 +19,9 @@ Three kinds of run exist (.github/workflows/release.yml):
   profile, so a rehearsal of `all` is refused here rather than failing in the
   signing job an hour later.
 
-Reads EVENT_NAME, REF, PLATFORMS and REHEARSAL from the environment and writes
-`desktop_matrix` and `signing_matrix` to the file named by GITHUB_OUTPUT.
+Reads EVENT_NAME, REF, PLATFORMS, REHEARSAL and REQUIRE_PUBLISH_APPROVAL from
+the environment and writes `desktop_matrix` and `signing_matrix` to the file
+named by GITHUB_OUTPUT.
 """
 import json
 import os
@@ -46,6 +47,23 @@ def check_promotion(event, ref, selection, rehearsal, tag, run):
         raise ValueError("promotion requires an existing vMAJOR.MINOR.PATCH or vMAJOR.MINOR.PATCH-beta.N tag")
     if not re.fullmatch(r"[1-9][0-9]*", run):
         raise ValueError("promotion requires a numeric master Validation run ID")
+
+
+def check_publish_approval(event, rehearsal, tag, run, require_publish_approval):
+    if require_publish_approval not in ("true", "false"):
+        raise ValueError(
+            f"REQUIRE_PUBLISH_APPROVAL must be true or false, not {require_publish_approval!r}"
+        )
+    if require_publish_approval != "true":
+        return
+    if event != "workflow_dispatch":
+        raise ValueError("require_publish_approval is only valid on a manual promotion")
+    if rehearsal == "true":
+        raise ValueError("require_publish_approval cannot be combined with rehearsal")
+    if not (tag and run):
+        raise ValueError(
+            "require_publish_approval requires a publishable promotion (promote_tag and validation_run)"
+        )
 
 
 def plan(event, ref, selection, rehearsal):
@@ -106,7 +124,9 @@ def main():
     event, ref = environment.get("EVENT_NAME", ""), environment.get("REF", "")
     selection = environment.get("PLATFORMS", "")
     tag, run = environment.get("PROMOTE_TAG", ""), environment.get("VALIDATION_RUN", "")
+    require_publish_approval = environment.get("REQUIRE_PUBLISH_APPROVAL", "false")
     check_promotion(event, ref, selection, rehearsal, tag, run)
+    check_publish_approval(event, rehearsal, tag, run, require_publish_approval)
     platforms = plan(event, ref, selection, rehearsal)
     if rehearsal != "true" and not tag:
         check_changelog(Path.cwd(), ref)

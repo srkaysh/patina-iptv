@@ -194,14 +194,16 @@ def without_comments(text):
     return "\n".join(line for line in text.splitlines() if not line.lstrip().startswith("#"))
 
 
-def run(event, ref, rehearsal=None, secrets=True, platforms="android-desktop"):
+def run(event, ref, rehearsal=None, secrets=True, platforms="android-desktop", require_publish_approval=False):
     """The contexts of one run. `inputs` is empty unless the run is manual."""
-    inputs = {"rehearsal": rehearsal, "platforms": platforms} if rehearsal is not None else {}
+    inputs = ({"rehearsal": rehearsal, "platforms": platforms, "require_publish_approval": require_publish_approval}
+              if rehearsal is not None else {})
     return {
         "github": {"event_name": event, "ref": ref, "ref_name": ref.rsplit("/", 1)[-1], "run_id": "1001",
                    "token": "synthetic-token", "repository": "synthetic-owner/synthetic-repo"},
         "needs": {**{name: {"result": "success"} for name in ("plan", "tests", "package", "sign", "windows-sign",
                                                               "verify-windows", "sign-manifest")},
+                  "approve-publish": {"result": "skipped"},
                   "manifest": {"result": "success", "outputs": {"sign": "true"}}},
         "inputs": inputs,
         "secrets": {name: f"SYNTHETIC-{name}" for name in SECRET_NAMES} if secrets else {},
@@ -234,7 +236,7 @@ class Workflow(unittest.TestCase):
 
     def test_the_file_is_read_as_expected(self):
         self.assertEqual(set(self.jobs), {"plan", "tests", "windows-sign", "verify-windows", "verify-published", "package", "sign",
-                                          "manifest", "sign-manifest", "publish"})
+                                          "manifest", "sign-manifest", "approve-publish", "publish"})
         self.assertGreaterEqual(len(SECRET_NAMES), 20)
         for name in ("ANDROID_KEYSTORE_BASE64", "ANDROID_STORE_PASSWORD", "ANDROID_KEY_PASSWORD", "ANDROID_KEY_ALIAS",
                      "MACOS_CERTIFICATE_BASE64", "APPLE_APP_PASSWORD", "AZURE_CLIENT_SECRET", "IOS_PROFILE_BASE64"):
@@ -244,7 +246,7 @@ class Workflow(unittest.TestCase):
         for name, text in self.jobs.items():
             code = without_comments(text)
             with self.subTest(job=name):
-                self.assertEqual("environment:" in code, name in SIGNING_JOBS)
+                self.assertEqual("environment:" in code, name in (*SIGNING_JOBS, "approve-publish"))
                 self.assertEqual("secrets" in code.replace("AZURE_* secrets", ""), name in SIGNING_JOBS)
         head = WORKFLOW.read_text().split("\njobs:\n")[0]
         self.assertNotIn("secrets.", head)
@@ -346,9 +348,15 @@ class Workflow(unittest.TestCase):
         step = [part for part in re.split(r"^      - ", self.jobs["plan"], flags=re.M) if "release-plan.py" in part]
         self.assertEqual(len(step), 1)
         values = dict(re.findall(r"^          ([A-Z_]+): \$\{\{(.*)\}\}$", step[0], re.M))
-        self.assertEqual(set(values), {"EVENT_NAME", "REF", "PLATFORMS", "REHEARSAL", "PROMOTE_TAG", "VALIDATION_RUN"})
+        self.assertEqual(set(values), {"EVENT_NAME", "REF", "PLATFORMS", "REHEARSAL", "PROMOTE_TAG", "VALIDATION_RUN",
+                                       "REQUIRE_PUBLISH_APPROVAL"})
         self.assertEqual(render(evaluate(values["PROMOTE_TAG"], run(**MANUAL))), "")
         self.assertEqual(render(evaluate(values["VALIDATION_RUN"], run(**MANUAL))), "")
+        self.assertEqual(render(evaluate(values["REQUIRE_PUBLISH_APPROVAL"], run(**MANUAL))), "false")
+        self.assertEqual(render(evaluate(values["REQUIRE_PUBLISH_APPROVAL"], run(**TAG_PUSH))), "false")
+        self.assertEqual(render(evaluate(values["REQUIRE_PUBLISH_APPROVAL"], run(**REHEARSAL))), "false")
+        self.assertEqual(render(evaluate(values["REQUIRE_PUBLISH_APPROVAL"],
+                                         run(**{**MANUAL, "require_publish_approval": True}))), "true")
         self.assertEqual(render(evaluate(values["REHEARSAL"], run(**REHEARSAL))), "true")
         for name, scenario in REAL_RUNS.items():
             self.assertEqual(render(evaluate(values["REHEARSAL"], run(**scenario))), "false", name)
@@ -507,6 +515,86 @@ class Workflow(unittest.TestCase):
                     self.assertIs(truthy(evaluate(condition, contexts)), allowed)
         self.assertIn("manifest", re.search(r"^    needs: \[(.*)\]$", self.jobs["publish"], re.M)[1].split(", "))
         self.assertIn("sign-manifest", re.search(r"^    needs: \[(.*)\]$", self.jobs["publish"], re.M)[1].split(", "))
+        self.assertIn("approve-publish", re.search(r"^    needs: \[(.*)\]$", self.jobs["publish"], re.M)[1].split(", "))
+
+    def test_publish_approval_gate_is_opt_in_isolated_and_fail_closed(self):
+        head = WORKFLOW.read_text().split("\njobs:\n")[0]
+        self.assertRegex(
+            head,
+            r"require_publish_approval:\n\s+description: .+\n\s+type: boolean\n\s+default: false\n",
+        )
+        gate = self.jobs["approve-publish"]
+        publish = self.jobs["publish"]
+        # The approval gate holds zero secrets and zero write permissions.
+        self.assertIn("    environment:\n      name: release-publish\n", gate)
+        self.assertEqual(re.search(r"^    permissions:\n((?:      .*\n)+)", gate, re.M)[1], "      contents: read\n")
+        self.assertNotIn("secrets", without_comments(gate))
+        self.assertNotIn("id-token", gate)
+        self.assertNotIn("attestations", gate)
+        self.assertNotIn("environment:", publish)
+        self.assertNotIn("secrets", without_comments(publish))
+        gate_needs = re.search(r"^    needs: \[(.*)\]$", gate, re.M)[1].split(", ")
+        self.assertEqual(
+            gate_needs,
+            ["plan", "tests", "package", "sign", "windows-sign", "verify-windows", "manifest", "sign-manifest"],
+        )
+        gate_if = re.search(r"^    if: (.*)$", gate, re.M)[1]
+        publish_if = re.search(r"^    if: (.*)$", publish, re.M)[1]
+
+        def promoted(require_approval=False, approval_result="skipped", rehearsal=False):
+            contexts = run(**{**MANUAL, "rehearsal": rehearsal, "require_publish_approval": require_approval})
+            contexts["inputs"]["promote_tag"] = "v9.8.7"
+            contexts["needs"]["plan"]["outputs"] = {"candidate": "17", "commit": "a" * 40}
+            contexts["needs"]["tests"]["result"] = "skipped"
+            contexts["needs"]["package"]["result"] = "skipped"
+            contexts["needs"]["approve-publish"]["result"] = approval_result
+            return contexts
+
+        # Without require_publish_approval (or on tag push / rehearsal), the gate is skipped and publish runs directly.
+        for name, contexts in (
+            ("tag push", run(**TAG_PUSH)),
+            ("rehearsal", run(**REHEARSAL)),
+            ("direct promotion", promoted(require_approval=False)),
+        ):
+            with self.subTest(direct=name):
+                self.assertFalse(truthy(evaluate(gate_if, contexts)))
+                self.assertTrue(truthy(evaluate(publish_if, contexts)))
+
+        # Non-publishable dispatches never enter the gate even if require_publish_approval is set.
+        for name, contexts in (
+            ("manual dry-run", run(**{**MANUAL, "require_publish_approval": True})),
+            ("rehearsal with approval", run(**{**REHEARSAL, "require_publish_approval": True})),
+            ("rehearsal with promoted outputs", promoted(require_approval=True, rehearsal=True)),
+        ):
+            with self.subTest(refused=name):
+                self.assertFalse(truthy(evaluate(gate_if, contexts)))
+
+        # A promotion with require_publish_approval=true pauses in approve-publish after signing and manifest jobs.
+        gated = promoted(require_approval=True, approval_result="success")
+        self.assertTrue(truthy(evaluate(gate_if, gated)))
+        self.assertTrue(truthy(evaluate(publish_if, gated)))
+
+        # Without a committed manifest key, sign-manifest is skipped and approve-publish still runs.
+        no_key = promoted(require_approval=True, approval_result="success")
+        no_key["needs"]["manifest"] = {"result": "success", "outputs": {"sign": "false"}}
+        no_key["needs"]["sign-manifest"] = {"result": "skipped"}
+        self.assertTrue(truthy(evaluate(gate_if, no_key)))
+        self.assertTrue(truthy(evaluate(publish_if, no_key)))
+
+        # Cancellation or any failed signing/manifest stage prevents the approval gate from opening.
+        cancelled = promoted(require_approval=True)
+        cancelled["workflow_cancelled"] = True
+        self.assertFalse(truthy(evaluate(gate_if, cancelled)))
+        for stage in ("plan", "sign", "windows-sign", "verify-windows", "manifest", "sign-manifest"):
+            broken = promoted(require_approval=True)
+            broken["needs"][stage]["result"] = "failure"
+            with self.subTest(failed_stage=stage):
+                self.assertFalse(truthy(evaluate(gate_if, broken)))
+
+        # Fail closed: if approval was requested, publish refuses unless approve-publish succeeded.
+        for bad_result in ("skipped", "failure", "cancelled"):
+            with self.subTest(approval_result=bad_result):
+                self.assertFalse(truthy(evaluate(publish_if, promoted(require_approval=True, approval_result=bad_result))))
 
     def test_the_manifest_signer_reads_only_and_gets_only_its_own_key(self):
         job = self.jobs["sign-manifest"]
@@ -682,9 +770,35 @@ class Plan(unittest.TestCase):
             (("workflow_dispatch", "refs/heads/master", "android-desktop", ""), {}, "REHEARSAL must be true or false"),
             (("workflow_dispatch", "refs/heads/master", "everything"), {}, "unknown platform selection"),
             (("workflow_dispatch", "refs/heads/master", ""), {}, "unknown platform selection"),
+            (("workflow_dispatch", "refs/heads/master", "android-desktop", "false"),
+             {"REQUIRE_PUBLISH_APPROVAL": "True"}, "REQUIRE_PUBLISH_APPROVAL must be true or false"),
+            (("workflow_dispatch", "refs/heads/master", "android-desktop", "false"),
+             {"REQUIRE_PUBLISH_APPROVAL": ""}, "REQUIRE_PUBLISH_APPROVAL must be true or false"),
         ]
         for arguments, environment, message in cases:
-            with self.subTest(arguments=arguments):
+            with self.subTest(arguments=arguments, environment=environment):
+                result, outputs = self.plan(*arguments, **environment)
+                self.assert_refused(result, outputs, message)
+
+    def test_publish_approval_requires_a_valid_promotion(self):
+        result, outputs = self.plan(
+            "workflow_dispatch", "refs/heads/master", "android-desktop", "false",
+            PROMOTE_TAG="v9.8.7", VALIDATION_RUN="17", REQUIRE_PUBLISH_APPROVAL="true",
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(outputs, {"desktop_matrix": ["linux", "macos"], "signing_matrix": ["android", "macos"]})
+        refused = [
+            (("workflow_dispatch", "refs/heads/master", "android-desktop", "false"),
+             {"REQUIRE_PUBLISH_APPROVAL": "true"}, "requires a publishable promotion"),
+            (("workflow_dispatch", "refs/heads/master", "android-desktop", "true"),
+             {"REQUIRE_PUBLISH_APPROVAL": "true"}, "cannot be combined with rehearsal"),
+            (("workflow_dispatch", "refs/heads/synthetic-branch", "android-desktop", "true"),
+             {"REQUIRE_PUBLISH_APPROVAL": "true"}, "cannot be combined with rehearsal"),
+            (("push", "refs/tags/v9.8.7", "android-desktop", "false"),
+             {"REQUIRE_PUBLISH_APPROVAL": "true"}, "only valid on a manual promotion"),
+        ]
+        for arguments, environment, message in refused:
+            with self.subTest(arguments=arguments, environment=environment):
                 result, outputs = self.plan(*arguments, **environment)
                 self.assert_refused(result, outputs, message)
 
