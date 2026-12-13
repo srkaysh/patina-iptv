@@ -3152,9 +3152,11 @@ fn team_feeds_bulk_save_individual_override_and_reset_keep_trust_first() {
             ) else {
                 panic!("expected picker")
             };
+            assert!(actions(store, &panel).contains(&"Selected · Generated Team".to_owned()));
             choose(store, &panel, "Generated Network");
             assert_eq!(poll(&mut tasks.take_one()), Poll::Ready(()));
             assert_eq!(preferred(), other.option.channel);
+            assert!(actions(store, &panel).contains(&"Selected · Generated Network".to_owned()));
             choose(store, &panel, "Generated Candidate");
             assert_eq!(poll(&mut tasks.take_one()), Poll::Ready(()));
             assert_ne!(
@@ -3166,6 +3168,7 @@ fn team_feeds_bulk_save_individual_override_and_reset_keep_trust_first() {
             choose(store, &panel, "Automatic");
             assert_eq!(poll(&mut tasks.take_one()), Poll::Ready(()));
             assert_eq!(preferred(), primary.option.channel);
+            assert!(actions(store, &panel).contains(&"Selected · Automatic".to_owned()));
             allowed.set(false);
             assert!(!actions(store, &panel).contains(&"Generated Network".into()));
             assert!(store.panel_rows(&bulk).is_none());

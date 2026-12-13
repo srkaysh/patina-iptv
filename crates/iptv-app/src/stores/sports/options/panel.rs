@@ -1625,12 +1625,25 @@ impl SportsStore {
         let feeds = candidates(self, &snapshot, team, current);
         let first = page.min(feeds.len().saturating_sub(1) / FEED_PAGE) * FEED_PAGE;
         let mut rows = Rows::default();
-        rows.titled(SportsItem::AutomaticFeed, tr("Automatic").into());
+        let label = |name: String, selected: bool| {
+            if selected {
+                trf("Selected · {state}", &[("state", name.as_str().into())])
+            } else {
+                name
+            }
+        };
+        rows.titled(
+            SportsItem::AutomaticFeed,
+            label(tr("Automatic").into(), current.is_none()),
+        );
         for feed in feeds.iter().skip(first).take(FEED_PAGE) {
             rows.action(
                 SportsItem::PreferFeed(id(&feed.channel)),
                 PanelLine {
-                    title: score_safe_channel(&feed.name, || None),
+                    title: label(
+                        score_safe_channel(&feed.name, || None),
+                        current == Some(&feed.channel),
+                    ),
                     subtitle: feed.source.clone(),
                     hint: (current == Some(&feed.channel))
                         .then(|| tr("Preferred channel").to_owned()),

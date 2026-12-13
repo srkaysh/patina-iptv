@@ -315,7 +315,10 @@ pub(super) fn mount(kit: Kit, touch: TouchHook, state: super::State) -> impl Int
             "Arena Sports · City TV".into(),
         );
     }
-    if matches!(state, State::SportsTeamChannels) {
+    if matches!(
+        state,
+        State::SportsTeamChannels | State::SportsPreferredChannel
+    ) {
         for (i, team) in snapshot
             .events
             .iter()
@@ -345,11 +348,20 @@ pub(super) fn mount(kit: Kit, touch: TouchHook, state: super::State) -> impl Int
     }
     store.select_group(GroupKey::League(league.clone()));
     store.focus_event(
-        Some(&RowKey::Team(focused_team)),
+        Some(&RowKey::Team(focused_team.clone())),
         &EventKey(focused_game.to_owned()),
     );
     if matches!(state, State::SportsDetails) {
         store.key(Action::ShowMenu);
+    }
+    if matches!(state, State::SportsPreferredChannel) {
+        menu.open_sports(
+            iptv_presentation::sports::Panel::PreferredChannel {
+                team: focused_team,
+                page: 0,
+            },
+            false,
+        );
     }
     if matches!(state, State::SportsTeamChannels) {
         menu.open_sports(
