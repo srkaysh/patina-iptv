@@ -99,8 +99,15 @@ impl Default for NetworkConfig {
     }
 }
 
+use iptv_core::vpn::VpnControl;
+
 /// Makes clients. Supplied by the host in [`crate::Ports`].
 pub trait Network: Send + Sync {
+    /// Only offered once the host can enforce routing for every upstream.
+    fn vpn(&self) -> Option<&dyn VpnControl> {
+        None
+    }
+
     /// A client for `config`. Fails when the adapter cannot be built (an
     /// invalid trust anchor, for example).
     fn client(&self, config: &NetworkConfig) -> Result<Client, FetchError>;

@@ -70,6 +70,18 @@ pub static COMMANDS: &[Command] = &[
     Command::new(S::Sports, "", "sports.mappings", key("Choose preferred and fallback channels or groups for sports, leagues and teams.")),
     Command::new(
         S::General,
+        "network",
+        "general.vpn_profile",
+        key("Import or delete a VPN profile on this device."),
+    ),
+    Command::new(
+        S::General,
+        "network",
+        "general.vpn",
+        key("Route Patina traffic through a VPN on this device."),
+    ),
+    Command::new(
+        S::General,
         "privacy",
         "general.backup",
         key(

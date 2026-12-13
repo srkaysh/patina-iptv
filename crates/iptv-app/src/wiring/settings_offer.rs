@@ -68,6 +68,8 @@ pub const WIRED: &[&str] = &[
 
 /// The commands the app runs (`settings_view::run`).
 pub const COMMANDS: &[&str] = &[
+    "general.vpn_profile",
+    "general.vpn",
     "sports.mappings",
     "history.clear",
     "search.clear_history",
@@ -288,6 +290,16 @@ pub fn offer(device: Device, key: &str) -> Offer {
     {
         return Offer::Hidden;
     }
+    if matches!(key, "general.vpn" | "general.vpn_profile")
+        && (crate::host::is_tui_mode()
+            || !matches!(
+                host.platform,
+                iptv_core::capabilities::Platform::Android
+                    | iptv_core::capabilities::Platform::Linux
+            ))
+    {
+        return Offer::Hidden;
+    }
     if key == "general.airplay_casting"
         && !matches!(
             host.platform,
@@ -479,6 +491,27 @@ mod tests {
             }
         }
         all
+    }
+
+    #[test]
+    fn vpn_is_limited_to_android_and_linux() {
+        use iptv_core::capabilities::Platform;
+        let mut device = devices()[0];
+        for platform in [Platform::Android, Platform::Linux] {
+            device.host.platform = platform;
+            assert_eq!(offer(device, "general.vpn_profile"), Offer::Active);
+            assert_eq!(offer(device, "general.vpn"), Offer::Active);
+        }
+        for platform in [
+            Platform::Unknown,
+            Platform::Ipad,
+            Platform::Macos,
+            Platform::Windows,
+        ] {
+            device.host.platform = platform;
+            assert_eq!(offer(device, "general.vpn_profile"), Offer::Hidden);
+            assert_eq!(offer(device, "general.vpn"), Offer::Hidden);
+        }
     }
 
     #[test]

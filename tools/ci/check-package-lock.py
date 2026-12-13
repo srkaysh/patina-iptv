@@ -63,8 +63,12 @@ def validate_member_dependencies(packaged, members):
 # transitive feature-unified deps only pulled in by those unpackaged members
 # (`iptv-tui` -> `nsh-platform-tui` -> `nsh-base` enables `time/local-offset`).
 # (`iptv-web` is in the runner lock: the shell's browser build depends on it.)
-UNPACKAGED_MEMBERS = {"iptv-tui", "iptv-test-headless"}
-UNPACKAGED_FEATURE_DEPS = {"num_threads"}
+# iptv-tunnel ships as a separate library built from the source lock.
+# audit-runners.sh checks its own graph. The generated runner never links it.
+UNPACKAGED_MEMBERS = {"iptv-tui", "iptv-test-headless", "iptv-tunnel"}
+# hickory-proto in the isolated engine enables once_cell/critical-section.
+# Ignore only the unified edge, never a direct runner dependency.
+UNPACKAGED_FEATURE_EDGES = {("time", "num_threads"), ("once_cell", "critical-section")}
 
 
 def main():
@@ -93,12 +97,14 @@ def main():
             continue
         reachable.add(node)
         for dependency in nodes[node]["deps"]:
-            if any(kind["kind"] != "dev" for kind in dependency["dep_kinds"]):
+            edge = packages_by_id[node]["name"], packages_by_id[dependency["pkg"]]["name"]
+            if edge not in UNPACKAGED_FEATURE_EDGES and any(
+                    kind["kind"] != "dev" for kind in dependency["dep_kinds"]):
                 pending.append(dependency["pkg"])
     needed = {
         (p["name"], p["version"], p["source"])
         for p in metadata["packages"]
-        if p["id"] in reachable and p["name"] not in UNPACKAGED_FEATURE_DEPS
+        if p["id"] in reachable
     }
     source = [p for p in tomllib.loads((root / "Cargo.lock").read_text())["package"]
               if (p["name"], p["version"], p.get("source")) in needed]

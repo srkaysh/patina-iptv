@@ -3192,6 +3192,7 @@ dependencies = [
  "jni 0.21.1",
  "keyring",
  "libc",
+ "libloading",
  "log",
  "nsh-base",
  "nsh-core",
@@ -3204,6 +3205,7 @@ dependencies = [
  "objc2",
  "objc2-foundation",
  "objc2-ui-kit",
+ "ring",
  "serde_json",
  "sys-locale",
  "tempfile",
@@ -3305,20 +3307,27 @@ version = "0.2.5"
 name = "iptv-net"
 version = "0.2.5"
 dependencies = [
+ "base64 0.22.1",
  "chrono",
  "cookie_store",
+ "curve25519-dalek",
  "getrandom 0.4.4",
+ "ipnet",
  "iptv-import",
  "iptv-providers",
  "libc",
  "log",
+ "percent-encoding",
  "quick-xml 0.42.0",
  "reqwest",
  "rustls",
+ "serde-saphyr",
+ "serde_json",
  "subtle",
  "tokio",
  "url",
  "webpki-roots 1.0.11",
+ "zeroize",
 ]
 
 [[package]]

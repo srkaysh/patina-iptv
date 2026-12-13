@@ -457,6 +457,7 @@ async fn a_server_behind_an_extra_root_certificate_plays_as_well_as_it_imports()
     let (acceptor, der) = super::support::self_signed();
     let origin = TestServer::https(|_| Resp::ok(vec![0x47, 0, 1, 2]), acceptor).await;
     let policy = |extra_roots_der| PlaybackPolicy {
+        tunnel: None,
         public_only: true,
         allow_https_downgrade: false,
         extra_roots_der,
@@ -506,6 +507,7 @@ async fn https_to_http_redirect_is_refused_by_default_and_allowed_when_opted_in(
 
     // Default (off): refused before contacting the plain HTTP target.
     let blocked_policy = PlaybackPolicy {
+        tunnel: None,
         public_only: true,
         allow_https_downgrade: false,
         extra_roots_der: vec![der.clone()],
@@ -523,6 +525,7 @@ async fn https_to_http_redirect_is_refused_by_default_and_allowed_when_opted_in(
 
     // Opt-in (on): follows redirect, never forwards auth, cookies, custom secrets or Referer.
     let allowed_policy = PlaybackPolicy {
+        tunnel: None,
         public_only: true,
         allow_https_downgrade: true,
         extra_roots_der: vec![der],
@@ -568,6 +571,7 @@ async fn https_hls_redirect_to_http_manifest_serves_http_segments_when_opted_in(
         &https_origin.url("/start.m3u8"),
         &headers,
         PlaybackPolicy {
+            tunnel: None,
             public_only: true,
             allow_https_downgrade: true,
             extra_roots_der: vec![der],

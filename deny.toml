@@ -20,6 +20,12 @@ allow = [
   "blessing", "WTFPL",
 ]
 
+# Exact WireGuard stack versions. Both ship LICENSE-0BSD.txt.
+exceptions = [
+  { name = "managed", version = "=0.8.0", allow = ["0BSD"] },
+  { name = "smoltcp", version = "=0.13.1", allow = ["0BSD"] },
+]
+
 [licenses.private]
 ignore = true
 

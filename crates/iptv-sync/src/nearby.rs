@@ -102,6 +102,7 @@ impl NearbyDevice {
 
 /// Announces this device until dropped.
 pub struct Announcement {
+    admission: Option<crate::transport::Admission>,
     daemon: ServiceDaemon,
     fullname: String,
 }
@@ -147,9 +148,14 @@ impl Announcement {
                 .enable_addr_auto()
         };
         let fullname = service.get_fullname().to_owned();
+        let admission = crate::transport::admit()?;
         let daemon = network.daemon().map_err(failed)?;
         // Stops the daemon should registering fail.
-        let announcement = Self { daemon, fullname };
+        let announcement = Self {
+            daemon,
+            fullname,
+            admission: Some(admission),
+        };
         announcement.daemon.register(service).map_err(failed)?;
         Ok(announcement)
     }
@@ -160,7 +166,14 @@ impl Drop for Announcement {
         // The daemon's thread sends the goodbye, then stops: it handles its
         // commands in order.
         let _ = self.daemon.unregister(&self.fullname);
-        let _ = self.daemon.shutdown();
+        if let (Ok(done), Some(permit)) = (self.daemon.shutdown(), self.admission.take())
+            && let Ok(runtime) = tokio::runtime::Handle::try_current()
+        {
+            runtime.spawn(async move {
+                let _ = done.recv_async().await;
+                drop(permit);
+            });
+        }
     }
 }
 
@@ -172,6 +185,7 @@ pub fn browse(
 ) -> Result<watch::Receiver<Vec<NearbyDevice>>, SyncError> {
     let failed =
         |err: mdns_sd::Error| SyncError::Transport(format!("could not look for devices: {err}"));
+    let admission = crate::transport::admit()?;
     let daemon = network.daemon().map_err(failed)?;
     let events = daemon.browse(&network.service).map_err(failed)?;
     let (found, watching) = watch::channel(Vec::new());
@@ -192,7 +206,10 @@ pub fn browse(
                 let _ = found.send(sorted);
             }
         }
-        let _ = daemon.shutdown();
+        if let Ok(done) = daemon.shutdown() {
+            let _ = done.recv_async().await;
+        }
+        drop(admission);
     });
     Ok(watching)
 }

@@ -87,6 +87,30 @@ pub enum Refusal {
     Incompatible,
 }
 
+/// Portable guide choices. Network, device and security settings stay local.
+#[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct GuideChoices {
+    pub favorites: bool,
+    pub recent: bool,
+    pub all_channels: bool,
+}
+
+/// Only sent in response to a receiving device's code. Never part of a
+/// library snapshot or an advertised share. Deliberately has no Debug.
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DeviceSetup {
+    pub guide: Option<GuideChoices>,
+    pub profile: Option<String>,
+}
+
+impl Drop for DeviceSetup {
+    fn drop(&mut self) {
+        self.profile.zeroize();
+    }
+}
+
 /// Messages exchanged on a single bidirectional QUIC stream.
 #[derive(Clone, Serialize, Deserialize)]
 pub enum WireMessage {
@@ -108,6 +132,13 @@ pub enum WireMessage {
     },
     /// The sharer's proof that it knows the number.
     Proof([u8; 32]),
+    /// Old receivers must reject a setup instead of acknowledging a partial import.
+    Setup {
+        device_name: String,
+        scope: SyncScope,
+        state: SyncState,
+        setup: DeviceSetup,
+    },
     Library {
         device_name: String,
         scope: SyncScope,

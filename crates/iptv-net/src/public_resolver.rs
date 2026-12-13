@@ -6,7 +6,7 @@ use std::{io, net::SocketAddr};
 #[derive(Debug, Default)]
 pub struct PublicResolver;
 
-fn checked(addresses: Vec<SocketAddr>) -> io::Result<Addrs> {
+pub(crate) fn checked(addresses: Vec<SocketAddr>) -> io::Result<Addrs> {
     if addresses.is_empty()
         || addresses
             .iter()

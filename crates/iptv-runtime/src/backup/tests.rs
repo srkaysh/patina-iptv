@@ -1127,6 +1127,32 @@ fn an_older_backup_with_schedules_restores_and_keeps_this_devices_recordings() {
 }
 
 #[test]
+fn a_restore_keeps_the_local_vpn_policy_without_importing_one() {
+    use crate::storage::{VPN_ENABLED, VPN_PROFILE};
+    let dir = tempfile::tempdir().unwrap();
+    let original = dir.path().join("original");
+    let target = dir.path().join("target");
+    let fresh = dir.path().join("fresh");
+    seed(&original, "Generated original");
+    seed(&target, "Generated target");
+    seed(&fresh, "Generated fresh");
+    let archive = dir.path().join("snapshot.patinabackup");
+    for name in [VPN_ENABLED, VPN_PROFILE] {
+        fs::write(original.join(name), "source").unwrap();
+        fs::write(target.join(name), "local").unwrap();
+    }
+    export(&original, &archive, &Settings::new().to_json_string()).unwrap();
+    for device in [&target, &fresh] {
+        stage(device, &mut File::open(&archive).unwrap()).unwrap();
+        activate(device).unwrap();
+    }
+    for name in [VPN_ENABLED, VPN_PROFILE] {
+        assert_eq!(fs::read(target.join(name)).unwrap(), b"local");
+        assert!(!fresh.join(name).exists());
+    }
+}
+
+#[test]
 fn a_restore_keeps_this_computers_firewall_notice() {
     let previous = tempfile::tempdir().unwrap();
     let root = tempfile::tempdir().unwrap();

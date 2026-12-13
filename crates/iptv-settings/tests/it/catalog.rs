@@ -519,6 +519,8 @@ const CONDITIONS: &[(&str, &str)] = &[
 /// confirmation, `r` requires a restart.
 const COMMANDS: &[(&str, &str, &[&str])] = &[
     ("sports.mappings", "", &[]),
+    ("general.vpn_profile", "", &[]),
+    ("general.vpn", "", &[]),
     ("general.backup", "", &[]),
     ("general.restore", "cr", &[]),
     ("general.reset_watch_time", "c", &[]),

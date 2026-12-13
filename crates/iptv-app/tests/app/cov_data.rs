@@ -886,7 +886,9 @@ fn a_device_without_a_file_picker_offers_no_file() {
     let file_actions = ["Locate file…", "Replace file…", "Change file…"];
     rail(&mut app, "Playlists");
     step(app.long_press("id:settings-content >> role:checkbox[/^list · /]"));
-    step(app.wait_for("id:playlist-menu-panel >> text:Refresh now"));
+    // Hide follows the saved copy's file action in both menus. The refresh
+    // label can still read “Refreshing…” while startup publishes the import.
+    step(app.wait_for("id:playlist-menu-panel >> text:Hide"));
     for action in file_actions {
         assert!(
             !app.screen().matches(&format!("text:{action}")).unwrap(),
@@ -895,7 +897,7 @@ fn a_device_without_a_file_picker_offers_no_file() {
     }
     step(app.back());
     step(app.open_playlist_actions("list"));
-    step(app.wait_for("id:playlist-actions-list >> text:Refresh now"));
+    step(app.wait_for("id:playlist-actions-list >> text:Hide"));
     for action in file_actions {
         assert!(
             !app.screen().matches(&format!("text:{action}")).unwrap(),

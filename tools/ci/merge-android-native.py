@@ -34,10 +34,14 @@ def verify_abi(path, abi):
 
 def merge(inputs, output, commit):
     shards = {abi: inputs / f"android-native-{abi}" for abi in ABIS}
+    libraries = ["libnsh.so"]
+    if any((shard / "jniLibs" / abi / "libiptv_tunnel.so").exists() for abi, shard in shards.items()):
+        libraries.extend(["libiptv_tunnel.so", "libc++_shared.so"])
     for abi, shard in shards.items():
         if (shard / "commit.txt").read_text().strip() != commit:
             raise ValueError(f"{abi} was built from a different commit")
-        verify_abi(shard / "jniLibs" / abi / "libnsh.so", abi)
+        for library in libraries:
+            verify_abi(shard / "jniLibs" / abi / library, abi)
 
     arm64_assets = shards["arm64-v8a"] / "assets/nsh"
     if assets(arm64_assets) != assets(shards["armeabi-v7a"] / "assets/nsh"):

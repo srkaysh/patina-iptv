@@ -147,6 +147,8 @@ pub fn label(key: &str) -> &'static str {
         "general.clock" => tr("Clock"),
         "general.keyboard" => tr("On-screen keyboard"),
         "general.user_agent" => tr("Default User-Agent"),
+        "general.vpn_profile" => tr("VPN profile"),
+        "general.vpn" => tr("Use VPN"),
         "general.udp_proxy" => tr("UDP relay"),
         "general.airplay_casting" => tr("AirPlay casting"),
         "general.chromecast_provider_url" => tr("Let Chromecast use provider URLs"),

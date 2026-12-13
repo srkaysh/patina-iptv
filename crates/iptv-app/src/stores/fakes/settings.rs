@@ -3,6 +3,7 @@
 use iptv_core::sports::mappings::{Binding, Entry, Priority, Subject, Target as MappingTarget};
 use std::{rc::Rc, sync::Arc};
 
+use iptv_core::vpn::VpnState;
 use iptv_library::{Playlist, SourceId};
 use iptv_presentation::settings::screen::Offer;
 use iptv_runtime::model::{GuideStatus, SaveError};
@@ -17,6 +18,7 @@ use crate::stores::{
 #[derive(Clone, Copy)]
 pub(crate) struct FakeSettingsPort {
     values: Signal<Arc<Settings>>,
+    pub(crate) vpn: Signal<VpnState>,
     mappings: Signal<Vec<Binding>>,
     pub(crate) advanced: bool,
     pub(crate) history_clear_saved: bool,
@@ -28,6 +30,7 @@ impl FakeSettingsPort {
     pub(crate) fn new(values: Signal<Arc<Settings>>) -> Self {
         Self {
             values,
+            vpn: nsh_core::prelude::signal(VpnState::default()),
             mappings: nsh_core::prelude::signal(Vec::new()),
             advanced: false,
             history_clear_saved: true,
@@ -38,6 +41,24 @@ impl FakeSettingsPort {
 }
 
 impl SettingsPort for FakeSettingsPort {
+    fn manage_vpn_profile(&self) -> BoxFuture<()> {
+        Box::pin(std::future::ready(()))
+    }
+
+    fn vpn_state(&self) -> VpnState {
+        self.vpn.get()
+    }
+
+    fn set_vpn_enabled(&self, enabled: bool) -> BoxFuture<VpnState> {
+        let state = if enabled {
+            VpnState::Connecting
+        } else {
+            VpnState::Off
+        };
+        self.vpn.set(state);
+        Box::pin(async move { state })
+    }
+
     fn mapping_catalog(&self) -> BoxFuture<Option<Vec<Entry>>> {
         use iptv_core::sports::{LeagueKey, mappings::Item};
         let rules = self.mappings.get_untracked();
@@ -108,7 +129,7 @@ impl SettingsPort for FakeSettingsPort {
         Ok(())
     }
 
-    fn offer(&self, key: &str) -> Offer {
+    fn platform_offer(&self, key: &str) -> Offer {
         match key {
             "catchup.forward_step" | "catchup.rewind_step" | "playback.desktop_afr"
                 if self.advanced =>
@@ -116,6 +137,8 @@ impl SettingsPort for FakeSettingsPort {
                 Offer::Advanced
             }
             "general.resume_last_channel"
+            | "general.vpn_profile"
+            | "general.vpn"
             | "appearance.font_size"
             | "history.clear"
             | "player.play_bar_display"

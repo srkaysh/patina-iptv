@@ -19,6 +19,7 @@ link to it instead of repeating it.
 | CI selection and required checks | [Validation tiers](ci.md) |
 | Publishing, signing, updates, store submission and privacy disclosures | [Release runbook](release.md) |
 | Encryption, backups and trust boundaries | [Security model](security.md), [vulnerability reporting](../SECURITY.md) |
+| App-only VPN controls and proposed profile setup | [VPN plan](plans/2026-12-13-app-vpn.md) |
 | Interface languages and translation | [Localization](localization.md) |
 
 Subsystem ownership means responsibility for its contract and regression

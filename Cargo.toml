@@ -11,6 +11,7 @@ members = [
     "crates/iptv-guide",
     "crates/iptv-import",
     "crates/iptv-net",
+    "crates/iptv-tunnel",
     "crates/iptv-store-sqlite",
     "crates/iptv-sqlcipher-init",
     "crates/iptv-search",

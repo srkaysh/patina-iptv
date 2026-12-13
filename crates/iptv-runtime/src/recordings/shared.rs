@@ -877,6 +877,7 @@ impl Runtime {
                     );
                     source.default_header("User-Agent", &net.user_agent);
                     let policy = PlaybackPolicy {
+                        tunnel: None,
                         public_only: source.public_only,
                         allow_https_downgrade: source.allow_https_downgrade,
                         extra_roots_der: net.extra_roots_der,

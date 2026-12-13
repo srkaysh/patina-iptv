@@ -6,3 +6,9 @@ ignore-dev-dependencies = true
 
 [private]
 ignore = true
+
+# WireGuard stack. deny.toml checks the exact reviewed versions.
+[managed]
+accepted = ["0BSD"]
+[smoltcp]
+accepted = ["0BSD"]

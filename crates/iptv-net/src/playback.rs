@@ -95,6 +95,8 @@ pub fn use_inline_relay_runtime() -> InlineRelayGuard {
 /// exact origin; derived or redirected resources still require public hosts.
 #[derive(Clone, PartialEq, Eq)]
 pub struct PlaybackPolicy {
+    /// Route upstream requests only. Player and recording hops stay local.
+    pub tunnel: Option<crate::tunnel::Route>,
     pub public_only: bool,
     /// Opt-in to follow HTTPS-to-HTTP redirects on media streams.
     pub allow_https_downgrade: bool,
@@ -109,6 +111,7 @@ pub struct PlaybackPolicy {
 impl Default for PlaybackPolicy {
     fn default() -> Self {
         Self {
+            tunnel: None,
             public_only: true,
             allow_https_downgrade: false,
             extra_roots_der: Vec::new(),
@@ -272,6 +275,7 @@ struct Session {
     dash_root: Arc<Mutex<DashRoot>>,
     client: reqwest::Client,
     public_client: reqwest::Client,
+    local: Option<String>,
     policy: PlaybackPolicy,
     #[cfg(any(test, feature = "test-support"))]
     write_timeouts: Arc<std::sync::atomic::AtomicUsize>,
@@ -900,6 +904,12 @@ impl PlaybackRelay {
         cast: Option<ExternalNetwork>,
         media3: bool,
     ) -> Result<Self, FetchError> {
+        #[cfg(feature = "vpn")]
+        let policy = {
+            let mut value = policy;
+            value.tunnel = crate::tunnel::gateway::select(value.tunnel)?;
+            value
+        };
         let mut root = Url::parse(url).map_err(|_| invalid("Invalid playback URL"))?;
         if !matches!(root.scheme(), "http" | "https") {
             return Err(invalid("Playback relay requires HTTP or HTTPS"));
@@ -942,13 +952,19 @@ impl PlaybackRelay {
                 .connect_timeout(Duration::from_secs(8))
                 .read_timeout(UPSTREAM_READ_TIMEOUT))
         };
-        let client = crate::system_dns(builder()?)
-            .build()
-            .map_err(crate::error::from_reqwest)?;
-        let public_client = builder()?
-            .dns_resolver(Arc::new(crate::PublicResolver))
-            .build()
-            .map_err(crate::error::from_reqwest)?;
+        let local_root = crate::local_relay::capability(root.as_str());
+        let upstream = |public_only: bool| {
+            let base = builder()?;
+            let routed = match &policy.tunnel {
+                Some(_) if !public_only && local_root.is_some() => base,
+                Some(route) => route.apply(base, public_only)?,
+                None if public_only => base.dns_resolver(Arc::new(crate::PublicResolver)),
+                None => crate::system_dns(base),
+            };
+            routed.build().map_err(crate::error::from_reqwest)
+        };
+        let client = upstream(false)?;
+        let public_client = upstream(true)?;
         let request = client
             .get(root.clone())
             .build()
@@ -1002,6 +1018,7 @@ impl PlaybackRelay {
             headers: fields.clone(),
             client,
             public_client,
+            local: local_root,
             policy,
             error: error.clone(),
             dash_root: dash_root.clone(),
@@ -1020,7 +1037,12 @@ impl PlaybackRelay {
         };
         #[cfg(test)]
         let on_worker_start = ON_WORKER_START.with(std::cell::RefCell::take);
+        let registration = local
+            .ip()
+            .is_loopback()
+            .then(|| crate::local_relay::Registration::new(&prefix));
         let relay_future = async move {
+            let _registration = registration;
             #[cfg(test)]
             if let Some(start) = on_worker_start {
                 start();
@@ -1888,13 +1910,25 @@ async fn fetch(session: &Session, prepared: &Prepared) -> Option<reqwest::Respon
     if let Some(response) = crate::test_transport::get(&prepared.url, UPSTREAM_READ_TIMEOUT).await {
         return response.ok();
     }
+    #[cfg(feature = "vpn")]
+    crate::tunnel::gateway::ensure_current(&session.policy.tunnel).ok()?;
+    // Check every adaptive resource. A local root cannot authorize a
+    // different origin, another capability or a redirect to the network.
+    if let Some(prefix) = &session.local
+        && (prepared.public_only
+            || crate::local_relay::capability(prepared.url.as_str()).as_ref() != Some(prefix))
+    {
+        return None;
+    }
     match redirect::execute(
         &session.client,
         &session.public_client,
         prepared.clone(),
-        10,
+        if session.local.is_some() { 0 } else { 10 },
         None,
         "playback",
+        #[cfg(feature = "vpn")]
+        &session.policy.tunnel,
     )
     .await
     {

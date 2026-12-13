@@ -17,7 +17,7 @@ NOTICES = ("THIRD-PARTY.html", "components.json", "NSH-RUNNERS.html",
 
 
 class Artifacts(unittest.TestCase):
-    def check_packages(self, libraries, *, abi_override=None, missing_notice=None,
+    def check_packages(self, libraries, *, abi_override=None, missing_notice=None, extras=(), vpn=False,
                        mapping=b"# compiler: R8\nexample.Synthetic -> a:\n"):
         with tempfile.TemporaryDirectory() as directory:
             artifacts = [Path(directory) / ("synthetic" + suffix) for suffix in (".apk", ".aab")]
@@ -28,11 +28,14 @@ class Artifacts(unittest.TestCase):
                         package.writestr("BUNDLE-METADATA/com.android.tools.build.obfuscation/proguard.map", mapping)
                     for abi, data in libraries.items():
                         package.writestr(prefix + f"lib/{abi}/libnsh.so", data)
+                    for extra in extras:
+                        package.writestr(prefix + extra, b"\x7fELFsynthetic")
                     for notice in NOTICES:
                         if notice != missing_notice:
                             package.writestr(prefix + "assets/notices/" + notice, b"synthetic")
             environment = os.environ.copy()
             environment.pop("ABIS", None)
+            environment["PATINA_VPN"] = "1" if vpn else "0"
             if abi_override is not None:
                 environment["ABIS"] = abi_override
             return [subprocess.run([sys.executable, str(CHECK), str(artifact)], env=environment,
@@ -41,6 +44,22 @@ class Artifacts(unittest.TestCase):
     def test_universal_arm_packages_pass(self):
         for result in self.check_packages({"arm64-v8a": b"\x7fELFsynthetic64", "armeabi-v7a": b"\x7fELFsynthetic32"}):
             self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_tunnel_requires_every_abi_and_native_notice(self):
+        libs = {abi: b"\x7fELFsynthetic" for abi in ("arm64-v8a", "armeabi-v7a")}
+        files = {f"lib/{abi}/{name}" for abi in libs for name in ("libiptv_tunnel.so", "libc++_shared.so")}
+        files.update({"assets/notices/NDK-toolchain.txt", "assets/notices/native-crypto/BoringSSL-LICENSE.txt",
+                      "assets/notices/native-crypto/AWS-LC-LICENSE.txt"})
+        for result in self.check_packages(libs, vpn=True, extras=files):
+            self.assertEqual(result.returncode, 0, result.stderr)
+        for result in self.check_packages(libs, vpn=True):
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("libiptv_tunnel.so", result.stderr)
+        for missing in sorted(files):
+            with self.subTest(missing=missing):
+                for result in self.check_packages(libs, extras=files - {missing}):
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertIn(missing, result.stderr)
 
     def test_either_missing_arm_library_fails(self):
         for present, missing in (("arm64-v8a", "armeabi-v7a"), ("armeabi-v7a", "arm64-v8a")):
@@ -98,6 +117,24 @@ class NativeArtifacts(unittest.TestCase):
         self.assertEqual({str(path.relative_to(self.output)) for path in self.output.rglob("*") if path.is_file()}, {
             "assets/nsh/app.json", "jniLibs/arm64-v8a/libnsh.so", "jniLibs/armeabi-v7a/libnsh.so",
         })
+
+    def test_tunnel_and_runtime_must_match_each_shard(self):
+        for abi, shard in self.shards.items():
+            directory = shard / "jniLibs" / abi
+            for library in ("libiptv_tunnel.so", "libc++_shared.so"):
+                (directory / library).write_bytes((directory / "libnsh.so").read_bytes())
+        for library in ("libiptv_tunnel.so", "libc++_shared.so"):
+            arm = self.shards["armeabi-v7a"] / "jniLibs/armeabi-v7a" / library
+            correct = arm.read_bytes()
+            arm.write_bytes((self.shards["arm64-v8a"] / "jniLibs/arm64-v8a" / library).read_bytes())
+            with self.assertRaisesRegex(ValueError, "shared library for armeabi-v7a"):
+                MERGE(self.inputs, self.output, "synthetic-commit")
+            arm.unlink()
+            with self.assertRaises(FileNotFoundError):
+                MERGE(self.inputs, self.output, "synthetic-commit")
+            arm.write_bytes(correct)
+        MERGE(self.inputs, self.output, "synthetic-commit")
+        self.assertEqual(len(list(self.output.glob("jniLibs/*/*.so"))), 6)
 
     def test_wrong_commit_fails_before_staging(self):
         (self.shards["armeabi-v7a"] / "commit.txt").write_text("other-commit\n")

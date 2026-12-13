@@ -1,9 +1,12 @@
 //! Live shell port for `SettingsStore`.
 
+mod vpn;
+
 use iptv_core::sports::mappings::{Entry, Priority, Subject, Target as MappingTarget};
 use std::rc::Rc;
 use std::sync::Arc;
 
+use iptv_core::vpn::VpnState;
 use iptv_presentation::settings as presentation_settings;
 use iptv_runtime::Runtime;
 use iptv_runtime::data::{self as rt_data, Playlist};
@@ -27,6 +30,36 @@ impl LiveSettingsPort {
 }
 
 impl SettingsPort for LiveSettingsPort {
+    fn manage_vpn_profile(&self) -> BoxFuture<()> {
+        let runtime = Rc::clone(&self.runtime);
+        Box::pin(async move { vpn::manage(&runtime).await })
+    }
+
+    fn vpn_state(&self) -> VpnState {
+        self.runtime
+            .network()
+            .vpn()
+            .map_or_else(VpnState::default, |vpn| vpn.state())
+    }
+
+    fn set_vpn_enabled(&self, enabled: bool) -> BoxFuture<VpnState> {
+        let runtime = Rc::clone(&self.runtime);
+        Box::pin(async move {
+            // Provider URLs already handed to another device cannot be
+            // rerouted locally. Retire pending handoffs before switching.
+            if enabled && runtime.active_cast_ticket().is_some() {
+                crate::kit::toast::notify(crate::kit::i18n::tr(
+                    "Stop casting before turning on the VPN.",
+                ));
+                return runtime
+                    .network()
+                    .vpn()
+                    .map_or_else(VpnState::default, |vpn| vpn.state());
+            }
+            crate::host::vpn::set_enabled(&runtime, enabled).await
+        })
+    }
+
     fn mapping_catalog(&self) -> BoxFuture<Option<Vec<Entry>>> {
         let runtime = self.runtime.clone();
         Box::pin(async move { runtime.sports_mapping_catalog().await.ok() })
@@ -53,7 +86,7 @@ impl SettingsPort for LiveSettingsPort {
         self.runtime.set_setting(key, value)
     }
 
-    fn offer(&self, key: &str) -> Offer {
+    fn platform_offer(&self, key: &str) -> Offer {
         crate::wiring::settings_offer::offer_now(key)
     }
 

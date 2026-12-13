@@ -6,6 +6,7 @@ use nsh_core::element::create_root;
 use nsh_core::prelude::*;
 
 use crate::host::diagnostics::StorageGuard;
+use crate::stores::settings_screen::SettingsStore;
 use crate::wiring::runtime_owner::{runtime, schedule, with_runtime};
 use crate::wiring::tasks;
 
@@ -85,13 +86,50 @@ impl ShutdownState {
     }
 }
 
+// The store is built before the app task owner exists. Attach the observer
+// during startup, after binding that owner, so shutdown also cancels it.
+fn watch_vpn(ui: Owner, store: SettingsStore) {
+    if let Some(mut status) = crate::host::vpn::changes() {
+        tasks::spawn_in_app(async move {
+            use crate::kit::i18n::tr;
+            use iptv_core::vpn::VpnState;
+            let mut previous = VpnState::Unavailable;
+            while ui.is_live() {
+                let current = *status.borrow_and_update();
+                if current != previous {
+                    store.on_external_changed();
+                    match current {
+                        VpnState::Blocked => {
+                            crate::kit::toast::notify(tr("VPN disconnected. Traffic blocked."))
+                        }
+                        VpnState::Connected if previous == VpnState::Blocked => {
+                            crate::kit::toast::notify(tr("VPN connected"))
+                        }
+                        _ => {}
+                    }
+                    previous = current;
+                }
+                if status.changed().await.is_err() {
+                    break;
+                }
+            }
+        });
+    }
+}
+
 /// Startup: browse enabled playlists together when there is more than one,
 /// otherwise refresh the active source or open the wizard.
-pub(crate) fn start(ui: Owner, diagnostics: StorageGuard, startup_pending: Signal<bool>) {
+pub(crate) fn start(
+    ui: Owner,
+    diagnostics: StorageGuard,
+    startup_pending: Signal<bool>,
+    settings: SettingsStore,
+) {
     // Dedicated root owner for detached UI tasks so explicit shutdown can close
     // the ingress gate before cancelling tasks (e.g. a pending backup's `Busy`).
     let (tasks_owner, ()) = create_root(|| {});
     tasks::bind_owner(tasks_owner);
+    watch_vpn(ui, settings);
     let shutdown = ShutdownState::new(runtime(), diagnostics, tasks_owner, ui);
 
     runtime().bind_tasks(tasks::spawn_in_app, |duration| Box::pin(timer(duration)));

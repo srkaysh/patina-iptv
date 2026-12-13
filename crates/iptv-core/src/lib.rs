@@ -27,3 +27,4 @@ pub mod on_demand;
 pub mod organization;
 
 pub mod vod;
+pub mod vpn;
