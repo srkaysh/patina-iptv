@@ -80,6 +80,7 @@ jobs:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
           OUT_DIR: ${{ runner.temp }}/boundary-delay-sweep
           IPTV_RS_TEST_JOBS: '6'
+          IPTV_TEST_STABILITY_DIR: ${{ runner.temp }}/boundary-delay-sweep/audit
         run: |
           python3 tools/ci/boundary-delay-sweep.py \
             --mode pr \
@@ -217,6 +218,7 @@ jobs:
           SWEEP_FILTER: ${{ inputs.filter || '' }}
           OUT_DIR: ${{ runner.temp }}/boundary-delay-sweep
           IPTV_RS_TEST_JOBS: '6'
+          IPTV_TEST_STABILITY_DIR: ${{ runner.temp }}/boundary-delay-sweep/audit
         run: |
           mkdir -p "$OUT_DIR"
           if ! [[ "$SWEEP_DELAY_MS" =~ ^[0-9]+(,[0-9]+)*$ ]]; then
@@ -239,6 +241,20 @@ jobs:
             args+=(--filter "$SWEEP_FILTER")
           fi
           python3 tools/ci/boundary-delay-sweep.py "${args[@]}"
+      - name: Exercise mixed worker delays with a replayable seed
+        if: github.event_name == 'schedule' && matrix.slice.name == 'store-1'
+        env:
+          IPTV_TEST_BOUNDARY_DELAY_SEED: ${{ github.run_id }}
+          IPTV_TEST_BOUNDARY_DELAY_MS: '60'
+          IPTV_TEST_BOUNDARY_DELAY_LOG: ${{ runner.temp }}/boundary-delay-sweep/mixed/hits
+          IPTV_TEST_STABILITY_DIR: ${{ runner.temp }}/boundary-delay-sweep/mixed/audit
+        run: |
+          mkdir -p "$IPTV_TEST_BOUNDARY_DELAY_LOG"
+          cargo test --locked -p iptv-app --features test-support --test app -- --exact \
+            guide_pages::older_days_are_read_in_when_browsing_back \
+            casting::this_mac_after_a_chromecast_restores_the_play_bar \
+            boundary_delay::file_pick_arrives_after_input_step_settles \
+            boundary_delay::dns_delay_hits_reserved_test_host
       - name: Upload boundary delay sweep report and hit logs
         if: always() && steps.slice.outputs.run == 'true'
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4

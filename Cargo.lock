@@ -3128,6 +3128,7 @@ dependencies = [
  "iptv-sync",
  "libc",
  "log",
+ "loom",
  "minisign-verify",
  "pbkdf2",
  "rusqlite",
@@ -3221,6 +3222,7 @@ dependencies = [
  "nsh-engine",
  "nsh-extra",
  "nsh-testing",
+ "serde_json",
 ]
 
 [[package]]

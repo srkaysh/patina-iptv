@@ -14,6 +14,7 @@ fn run_child_scenario(
     let exe = std::env::current_exe().expect("current test executable");
     let mut cmd = Command::new(exe);
     cmd.args([scenario, "--exact", "--nocapture", "--test-threads=1"])
+        .env_remove("IPTV_TEST_BOUNDARY_DELAY_SEED")
         .env_remove(crate::isolated::CHILD)
         .env_remove("NEXTEST")
         .env_remove("NEXTEST_EXECUTION_MODE")
@@ -175,6 +176,50 @@ fn targets_native_cast_load_without_counting_earlier_phases() {
 }
 
 #[test]
+fn guide_outcome_survives_seeded_worker_delays() {
+    let dir = tempfile::tempdir().unwrap();
+    let scenario = "guide_pages::older_days_are_read_in_when_browsing_back";
+    let run = |maximum: &str, seed: Option<&str>| {
+        let outcome = dir.path().join(format!("{maximum}.json"));
+        let mut env = vec![
+            (iptv_runtime::boundary_delay::DELAY_MS_ENV, maximum),
+            ("IPTV_TEST_GUIDE_OUTCOME", outcome.to_str().unwrap()),
+        ];
+        if let Some(seed) = seed {
+            env.push(("IPTV_TEST_BOUNDARY_DELAY_SEED", seed));
+        }
+        let records =
+            run_child_scenario(scenario, &dir.path().join(format!("{maximum}.jsonl")), &env);
+        assert!(
+            records
+                .iter()
+                .any(|r| r["operation"] == "store_results" && r["outcome"] == "completed"),
+            "{records:?}"
+        );
+        if let Some(seed) = seed {
+            let seed = seed.parse::<u64>().unwrap();
+            assert!(
+                records
+                    .iter()
+                    .all(|r| r["seed"] == seed && r["delay_ms"].as_u64().unwrap() <= 60),
+                "{records:?}"
+            );
+            assert!(
+                records.iter().any(|r| r["delay_ms"].as_u64().unwrap() > 0),
+                "{records:?}"
+            );
+        }
+        serde_json::from_slice::<[bool; 3]>(&std::fs::read(outcome).unwrap()).unwrap()
+    };
+    let baseline = run("0", None);
+    let jittered = run("60", Some("48291"));
+    assert_eq!(
+        baseline, jittered,
+        "guide membership changed under seed 48291"
+    );
+}
+
+#[test]
 fn records_store_results_read_and_write_hits() {
     let dir = tempfile::tempdir().unwrap();
     let log_file = dir.path().join("store_results.jsonl");
@@ -246,7 +291,7 @@ fn file_pick_arrives_after_input_step_settles() {
         viewport: Size::new(px(1280.0), px(720.0)),
         ..EngineConfig::new(Root::of::<iptv_app::App>())
     };
-    let mut app = Headless::start(config).unwrap();
+    let mut app = Headless::start_controlled(config).unwrap();
     app.on_pick(move |_| {
         vec![PickedFile::new(
             "synthetic.m3u",
@@ -327,14 +372,13 @@ fn dns_delay_hits_reserved_test_host() {
     use crate::headless::Headless;
     use nsh_core::{Size, element::Root, prelude::*};
     use nsh_engine::EngineConfig;
-    use std::time::Duration;
 
     let Some(_home) = isolated!() else { return };
     let config = EngineConfig {
         viewport: Size::new(px(1280.0), px(720.0)),
         ..EngineConfig::new(Root::of::<iptv_app::App>())
     };
-    let mut app = Headless::start(config).unwrap();
+    let mut app = Headless::start_controlled(config).unwrap();
     let step = |r: Result<(), String>| r.unwrap_or_else(|e| panic!("{e}"));
     step(app.wait_for("id:wizard-welcome"));
     step(app.press("id:wizard-welcome-add"));
@@ -345,9 +389,8 @@ fn dns_delay_hits_reserved_test_host() {
     step(app.press("id:wizard-paste"));
     step(app.wait_for("text:http://unreachable.example.test/playlist.m3u"));
     step(app.press("id:wizard-submit"));
-    step(app.wait_for_within(
+    step(app.wait_for_import(
         "text:No answer from the server. Check the address and the connection, then try again.",
-        Duration::from_secs(10),
     ));
 }
 

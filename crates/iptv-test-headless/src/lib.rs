@@ -12,6 +12,7 @@
 //! awaited may need app time, which only `run_for`, `run_until` and
 //! `wait_for_import` pass ([`FROZEN_CLOCK_ADVICE`]).
 
+mod audit;
 pub mod panic_guard;
 
 pub use panic_guard::{PanicGuard, ThreadRecorder};
@@ -215,6 +216,7 @@ fn real_time_timeout_end(err: &str) -> Option<usize> {
 /// so Rust drops and joins the engine thread before [`PanicGuard`] checks
 /// recorded panics (catching panics during root disposal and shutdown too).
 pub struct Headless {
+    audit: Option<audit::Audit>,
     inner: nsh_testing::Headless,
     ready_for_input: bool,
     picker: Option<Arc<Picker>>,
@@ -410,26 +412,80 @@ impl Headless {
         }
     }
 
+    fn input(
+        &mut self,
+        action: &'static str,
+        send: impl FnOnce(&mut nsh_testing::Headless) -> Result<(), String>,
+    ) -> Result<(), String> {
+        if let Some(audit) = &mut self.audit {
+            audit.snapshot(self.inner.screen(), action);
+        }
+        let result = send(&mut self.inner);
+        if result.is_err()
+            && let Some(audit) = &mut self.audit
+        {
+            audit.clear();
+        }
+        result
+    }
+
+    /// Advance app time while observing overlap with injected delays.
+    #[track_caller]
+    pub fn run_for(&mut self, time: Duration) -> Result<(), String> {
+        if !time.is_zero()
+            && let Some(audit) = &mut self.audit
+        {
+            audit.check_pending("run_for", 3);
+        }
+        self.inner.run_for(time)
+    }
+
+    /// Jump app time while observing overlap with injected delays.
+    #[track_caller]
+    pub fn fast_forward(&mut self, time: Duration) -> Result<(), String> {
+        if !time.is_zero()
+            && let Some(audit) = &mut self.audit
+        {
+            audit.check_pending("fast_forward", 3);
+        }
+        self.inner.fast_forward(time)
+    }
+
+    /// A quiet UI can still have in-flight worker results.
+    #[track_caller]
+    pub fn idle(&mut self, quiet: Duration) -> Result<bool, String> {
+        let result = self.inner.idle(quiet);
+        if matches!(result, Ok(true))
+            && let Some(audit) = &mut self.audit
+        {
+            audit.check_pending("idle", 2);
+        }
+        result
+    }
+
     pub fn press(&mut self, selector: &str) -> Result<(), String> {
         self.ready_for_input()?;
         self.wait_for_press_target(selector)?;
-        self.inner.press(selector)
+        self.input("press", |inner| inner.press(selector))
     }
 
     /// Presses `selector` immediately without waiting for it to appear or
     /// become enabled (for negative assertions and optional-control probes).
     pub fn press_now(&mut self, selector: &str) -> Result<(), String> {
         self.ready_for_input()?;
-        self.inner.press(selector)
+        self.input("press_now", |inner| inner.press(selector))
     }
 
     pub fn long_press(&mut self, selector: &str) -> Result<(), String> {
         self.ready_for_input()?;
         self.wait_for_long_press_target(selector)?;
-        self.inner.long_press(selector)
+        self.input("long_press", |inner| inner.long_press(selector))
     }
 
     pub fn wait_for_dialog(&mut self, title: &str, timeout: Duration) -> Result<(), String> {
+        if let Some(audit) = &mut self.audit {
+            audit.clear();
+        }
         self.ensure_ready_for_controlled_wait()?;
         let held = self.clock_paused;
         let app_start = self.clock().now();
@@ -460,6 +516,13 @@ impl Headless {
                 .next_change(left.min(Duration::from_millis(50)))
                 .map_err(|err| self.enrich_wait_error(err, app_start))?;
         }
+        self.check_wait_clock(app_start)
+    }
+
+    fn check_wait_clock(&self, start: nsh_core::time::Instant) -> Result<(), String> {
+        if self.clock_paused && self.clock().now() != start {
+            return Err("controlled app time moved during a real-time wait (docs/test-stability.md category 3)".into());
+        }
         Ok(())
     }
 
@@ -470,7 +533,9 @@ impl Headless {
     ) -> Result<(), String> {
         self.ready_for_input()?;
         self.wait_for_drag_target(selector)?;
-        self.inner.drag(selector, by, DragOptions::default())
+        self.input("drag", |inner| {
+            inner.drag(selector, by, DragOptions::default())
+        })
     }
 
     pub fn drag_and_hold(
@@ -480,18 +545,19 @@ impl Headless {
     ) -> Result<(), String> {
         self.ready_for_input()?;
         self.wait_for_drag_target(selector)?;
-        self.inner
-            .drag_and_hold(selector, by, DragOptions::default())
+        self.input("drag_and_hold", |inner| {
+            inner.drag_and_hold(selector, by, DragOptions::default())
+        })
     }
 
     pub fn press_key(&mut self, key: &str) -> Result<(), String> {
         self.ready_for_input()?;
-        self.inner.press_key(key)
+        self.input("press_key", |inner| inner.press_key(key))
     }
 
     pub fn back(&mut self) -> Result<(), String> {
         self.ready_for_input()?;
-        self.inner.back()
+        self.input("back", |inner| inner.back())
     }
 
     /// Process-wide `nsh-extra` registry shared across `Headless` instances in
@@ -536,20 +602,26 @@ impl Headless {
         if !config.clock.is_manual() {
             config.clock = nsh_core::time::Clock::manual(std::time::SystemTime::now());
         }
-        let mut app = Self::start_with_text_engine(config, factory)?;
+        let mut app = Self::launch(config, factory, true)?;
         app.pause_clock().map_err(std::io::Error::other)?;
         Ok(app)
     }
 
     /// Starts the headless runner using a custom text engine.
-    pub fn start_with_text_engine<M, F>(
-        mut config: EngineConfig,
-        factory: F,
-    ) -> std::io::Result<Self>
+    pub fn start_with_text_engine<M, F>(config: EngineConfig, factory: F) -> std::io::Result<Self>
     where
         M: TextEngine + 'static,
         F: FnOnce() -> M + Send + 'static,
     {
+        Self::launch(config, factory, false)
+    }
+
+    fn launch<M, F>(mut config: EngineConfig, factory: F, controlled: bool) -> std::io::Result<Self>
+    where
+        M: TextEngine + 'static,
+        F: FnOnce() -> M + Send + 'static,
+    {
+        let audit = audit::Audit::open(controlled)?;
         config.ui_sets.push(Self::extra_registry());
         let (panics, recorder) = PanicGuard::new();
         match nsh_testing::Headless::start_with_text_engine(config, move || {
@@ -567,6 +639,7 @@ impl Headless {
                     }
                 });
                 Ok(Self {
+                    audit,
                     inner,
                     ready_for_input: false,
                     picker: None,
@@ -721,6 +794,7 @@ impl Headless {
 
     /// The step `waitFor(<selector>)`: applies batches until a view on
     /// screen matches `selector`, waiting scaled [`nsh_testing::WAIT`] at most.
+    #[track_caller]
     pub fn wait_for(&mut self, selector: &str) -> Result<(), String> {
         self.wait_for_within(selector, nsh_testing::WAIT)
     }
@@ -738,9 +812,13 @@ impl Headless {
     /// On a controlled clock, the first wait for a non-splash selector runs
     /// [`Headless::ready_for_input`] first to clear the startup splash before
     /// `timeout` begins.
+    #[track_caller]
     pub fn wait_for_within(&mut self, selector: &str, timeout: Duration) -> Result<(), String> {
         if !Self::targets_startup_splash(selector) {
             self.ensure_ready_for_controlled_wait()?;
+        }
+        if let Some(audit) = &mut self.audit {
+            audit.wait(self.inner.screen(), selector);
         }
         let held = self.clock_paused;
         let app_start = self.clock().now();
@@ -751,15 +829,25 @@ impl Headless {
             .wait_for_within(selector, left)
             .map_err(|err| Self::rewrite_wait_timeout(err, left, timeout))
             .map_err(|err| self.enrich_wait_error(err, app_start));
+        if result.is_ok() {
+            self.check_wait_clock(app_start)?;
+        }
         self.explain_frozen_clock(result, held)
     }
 
     /// The step `waitFor(<selector>, gone)`: applies batches until no view
     /// on screen matches `selector`, waiting scaled `timeout` at most.
     pub fn wait_for_gone(&mut self, selector: &str, timeout: Duration) -> Result<(), String> {
+        if let Some(audit) = &mut self.audit {
+            audit.clear();
+        }
         self.ensure_ready_for_controlled_wait()?;
+        let app_start = self.clock().now();
         let held = self.clock_paused;
         let result = self.wait_for_gone_raw(selector, timeout);
+        if result.is_ok() {
+            self.check_wait_clock(app_start)?;
+        }
         self.explain_frozen_clock(result, held)
     }
 
@@ -801,9 +889,16 @@ impl Headless {
         timeout: Duration,
         done: impl Fn(&Screen) -> bool,
     ) -> Result<(), String> {
+        if let Some(audit) = &mut self.audit {
+            audit.clear();
+        }
         self.ensure_ready_for_controlled_wait()?;
+        let app_start = self.clock().now();
         let held = self.clock_paused;
         let result = self.wait_until_raw(what, timeout, done);
+        if result.is_ok() {
+            self.check_wait_clock(app_start)?;
+        }
         self.explain_frozen_clock(result, held)
     }
 
@@ -834,6 +929,9 @@ impl Headless {
         max_app_time: Duration,
         done: impl Fn(&Screen) -> bool,
     ) -> Result<(), String> {
+        if let Some(audit) = &mut self.audit {
+            audit.clear();
+        }
         if !self.clock().is_manual() {
             let app_start = self.clock().now();
             let scaled = scaled_duration(max_app_time);
@@ -963,6 +1061,9 @@ impl Headless {
         timeout: Duration,
         done: impl FnMut() -> bool,
     ) -> Result<(), String> {
+        if let Some(audit) = &mut self.audit {
+            audit.clear();
+        }
         self.ensure_ready_for_controlled_wait()?;
         let app_start = self.clock().now();
         let scaled = scaled_duration(timeout);
@@ -1016,6 +1117,9 @@ impl Headless {
         });
         let result = result.map_err(|err| self.enrich_wait_error(err, app_start));
         // A manual clock stood still for the whole wait.
+        if result.is_ok() {
+            self.check_wait_clock(app_start)?;
+        }
         self.explain_frozen_clock(result, true)
     }
 

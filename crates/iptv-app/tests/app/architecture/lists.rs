@@ -53,6 +53,9 @@ macro_rules! list {
 
 type Name = &'static str;
 type Limit = (Name, usize);
+#[cfg(target_os = "linux")]
+list!(UNCONTROLLED_STARTS, "uncontrolled-starts", 1, Limit, [name, n] => (name, count(n)));
+list!(TEST_STABILITY, "test-stability", 1, Limit, [name, n] => (name, count(n)));
 
 list!(REMOVED_UI_STRUCTS, "removed-ui-structs", 1, Name, [name] => name);
 list!(SHELL_STATICS, "shell-statics", 2, (Name, Name, Name), [file, name, reason] => (file, name, reason));

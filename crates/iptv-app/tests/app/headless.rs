@@ -24,6 +24,9 @@ pub enum KeyPhase {
 /// [`Headless`].
 #[allow(dead_code)]
 pub trait AppHeadlessExt {
+    /// Assert UI quiescence after a transition has already been acknowledged.
+    fn assert_quiet(&mut self, quiet: Duration);
+
     /// Open groups through the retained navigation, corner Back or keyboard route.
     fn open_guide_groups(&mut self) -> Result<(), String>;
 
@@ -156,6 +159,13 @@ fn remote_phase_with(
 }
 
 impl AppHeadlessExt for Headless {
+    fn assert_quiet(&mut self, quiet: Duration) {
+        assert!(
+            self.idle(quiet).unwrap(),
+            "UI never became quiet for {quiet:?}"
+        );
+    }
+
     fn open_guide_groups(&mut self) -> Result<(), String> {
         self.ready_for_input()?;
         if self.screen().layout_nodes().iter().any(|node| {

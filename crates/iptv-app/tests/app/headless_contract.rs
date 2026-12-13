@@ -18,8 +18,8 @@ use nsh_core::time::Clock;
 use nsh_engine::EngineConfig;
 use tokio::sync::oneshot;
 
-use crate::Headless;
 use crate::headless::{FROZEN_CLOCK_ADVICE, add_frozen_clock_note, format_frozen_clock_note};
+use crate::{AppHeadlessExt, Headless};
 
 type GateSlot = Arc<Mutex<Option<oneshot::Receiver<&'static str>>>>;
 
@@ -237,6 +237,76 @@ fn settle_on_system_clock_waits_for_short_timer() {
         app.shows("Timer fired"),
         "expected settle() on system clock to wait for a 10 ms timer"
     );
+}
+
+#[test]
+fn controlled_wait_rejects_hidden_clock_advancement() {
+    let mut app = Headless::start_controlled(EngineConfig::new(Root::of::<StaticApp>())).unwrap();
+    app.wait_for("text:Steady").unwrap();
+    let clock = app.clock().clone();
+    let err = app
+        .wait_outside("synthetic worker", Duration::from_secs(1), || {
+            clock.advance_to(clock.now() + Duration::from_millis(1));
+            true
+        })
+        .expect_err("a real-time wait cannot move controlled time");
+    assert!(err.contains("category 3"), "{err}");
+}
+
+#[test]
+fn audit_reports_only_the_first_wait_on_a_persistent_control() {
+    const CHILD: &str = "IPTV_AUDIT_CONTRACT_CHILD";
+    if std::env::var_os(CHILD).is_some() {
+        let mut app =
+            Headless::start_controlled(EngineConfig::new(Root::of::<LongPressOnlyApp>())).unwrap();
+        app.wait_for("id:long-press-only").unwrap();
+        app.long_press("id:long-press-only").unwrap();
+        app.wait_for("id:long-press-only").unwrap();
+        app.wait_for("id:long-press-only").unwrap();
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let status = std::process::Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "headless_contract::audit_reports_only_the_first_wait_on_a_persistent_control",
+        ])
+        .env(CHILD, "1")
+        .env("IPTV_TEST_STABILITY_DIR", dir.path())
+        .status()
+        .unwrap();
+    assert!(status.success());
+    let file = std::fs::read_dir(dir.path())
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .path();
+    let raw = std::fs::read_to_string(file).unwrap();
+    assert!(!raw.contains("long-press-only"));
+    let events: Vec<serde_json::Value> = raw
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    assert_eq!(events.len(), 2, "{raw}");
+    assert_eq!(events[0]["action"], "controlled_start");
+    assert_eq!(events[1]["category"], 4);
+    assert_eq!(events[1]["action"], "long_press");
+    assert!(
+        events[1]["site"]
+            .as_str()
+            .unwrap()
+            .contains("headless_contract.rs")
+    );
+}
+
+#[test]
+fn asserting_quiescence_keeps_controlled_time_fixed() {
+    let mut app = Headless::start_controlled(EngineConfig::new(Root::of::<StaticApp>())).unwrap();
+    app.wait_for("text:Steady").unwrap();
+    let before = app.clock().unix_ms();
+    app.assert_quiet(Duration::from_millis(10));
+    assert_eq!(app.clock().unix_ms(), before);
 }
 
 #[test]
