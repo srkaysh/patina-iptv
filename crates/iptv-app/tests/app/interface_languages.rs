@@ -456,7 +456,9 @@ fn backup_remote_keys_and_the_clock_speak_the_interface_language() {
     press(app, &ja.t("Restore a backup"));
     shown(
         app,
-        &ja.t("Choose a backup to apply when you next open Patina. You can cancel the scheduled restore before closing the app."),
+        &ja.t(
+            "Patina backups replace all data on restart. TiviMate backups add new playlists now.",
+        ),
     );
     step(app.back());
     // The clock setting names its choice.
@@ -609,9 +611,8 @@ fn pseudolocalized_labels_keep_their_accessible_name_at_large_text_sizes() {
             step(app.press_key("up"));
         }
         // Restore, under Data and privacy: a title plus a second-line note.
-        let restore = expanded(
-            "Replace all current data, including playlists, settings and watch history, with a backup's contents.",
-        );
+        let restore =
+            expanded("Replace all data from a Patina backup or add playlists from TiviMate.");
         for _ in 0..20 {
             if app.shows(restore) {
                 break;
@@ -620,7 +621,7 @@ fn pseudolocalized_labels_keep_their_accessible_name_at_large_text_sizes() {
         }
         shown(app, restore);
         let rows = app.screen().layout_nodes();
-        for source in ["Restore a backup", "Takes effect after a restart"] {
+        for source in ["Restore a backup", "Patina / TiviMate"] {
             let label = expanded(source);
             let text = rows
                 .iter()

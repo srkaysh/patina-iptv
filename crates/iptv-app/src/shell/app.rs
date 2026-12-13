@@ -365,6 +365,13 @@ fn ready_app(
         LiveTaskPort,
         LiveNoticePort,
         BackupHooks {
+            on_imported: Rc::new(move || {
+                if let Some(wizard) = ui.run(WindowSet::lookup).main(|main| main.wizard)
+                    && wizard.is_open_untracked()
+                {
+                    wizard.close_after_external_import();
+                }
+            }),
             request_settings_access: std::rc::Rc::new(move |done| {
                 parental.request(iptv_core::parental::Target::settings(), done);
             }),

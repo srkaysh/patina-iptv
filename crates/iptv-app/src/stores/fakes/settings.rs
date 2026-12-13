@@ -116,6 +116,7 @@ impl SettingsPort for FakeSettingsPort {
                 Offer::Advanced
             }
             "general.resume_last_channel"
+            | "general.restore"
             | "appearance.font_size"
             | "history.clear"
             | "player.play_bar_display"

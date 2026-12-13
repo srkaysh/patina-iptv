@@ -12,12 +12,17 @@ default = ["native"]
 # What only native hosts have: the iptv-net adapter, thread-based executors
 # and the native-only services (recording, backup files, the credential
 # store, staged probes). Without it the crate builds for wasm32.
-native = ["dep:iptv-net", "iptv-sync/native", "dep:getrandom", "tokio/fs", "tokio/io-util", "dep:minisign-verify", "dep:url", "dep:tempfile", "dep:semver", "tokio/rt", "tokio/rt-multi-thread", "tokio/time"]
+native = ["dep:aes", "dep:ctr", "dep:hmac", "dep:zip", "dep:iptv-net", "iptv-sync/native", "dep:getrandom", "tokio/fs", "tokio/io-util", "dep:minisign-verify", "dep:url", "dep:tempfile", "dep:semver", "tokio/rt", "tokio/rt-multi-thread", "tokio/time"]
 # Synthetic latency controls and iptv-net's hermetic test DNS, absent from
 # production packages.
 test-support = ["iptv-net?/test-support"]
 
 [dependencies]
+aes = { version = "0.8", optional = true }
+ctr = { version = "0.9", optional = true }
+hmac = { version = "0.12", optional = true }
+# The bounded reader uses zip::unstable::read::ZipIterable.
+zip = { version = "=9.9.0", default-features = false, features = ["deflate-flate2-zlib-rs"], optional = true }
 serde = { version = "1", features = ["derive"] }
 iptv-core.workspace = true
 iptv-library.workspace = true

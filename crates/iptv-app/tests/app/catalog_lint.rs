@@ -142,6 +142,7 @@ const MESSAGE_FILES: &[&str] = &[
     "iptv-app/src/screens/parental_view.rs",
     "iptv-runtime/src/backup.rs",
     "iptv-runtime/src/backup/instance.rs",
+    "iptv-runtime/src/backup/tivimate.rs",
     "iptv-runtime/src/recordings.rs",
     "iptv-runtime/src/recordings/completion.rs",
     "iptv-runtime/src/recordings/host.rs",

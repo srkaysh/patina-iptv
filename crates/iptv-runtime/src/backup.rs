@@ -4,6 +4,8 @@
 
 pub mod error;
 mod instance;
+#[cfg(feature = "native")]
+pub mod tivimate;
 use std::cell::Cell;
 use std::collections::{BTreeSet, HashMap};
 use std::fs::{self, File, OpenOptions};

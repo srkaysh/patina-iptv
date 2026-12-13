@@ -53,8 +53,6 @@ pub use crate::imports::{ImportGuide, Job, Purpose, Update};
 use crate::Runtime;
 #[cfg(test)]
 use crate::imports::kept_file_name;
-#[cfg(feature = "native")]
-pub(crate) use admission::activate_after_sync;
 pub(super) use admission::*;
 pub use admission::{
     PlaylistVisibilityError, PlaylistVisibilityOutcome, delete, edit_guides, hide_playlist,
@@ -62,6 +60,8 @@ pub use admission::{
     rename, reorder, retry_startup, set_policy, set_user_agent, start, switch_to,
     toggle_playlist_visibility, try_details, try_details_if_current, update_policy,
 };
+#[cfg(feature = "native")]
+pub(crate) use admission::{activate_added, activate_after_sync};
 #[cfg(test)]
 use iptv_core::add_playlist::FailureKind;
 #[cfg(test)]

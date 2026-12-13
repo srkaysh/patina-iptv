@@ -80,6 +80,34 @@ impl BackupSession for LiveBackupSession {
         })
     }
 
+    fn import_tivimate(self: Box<Self>, payload: Box<dyn Any>) -> BoxFuture<bool> {
+        Box::pin(async move {
+            let Ok(file) = payload.downcast::<documents::ImportFile>() else {
+                return false;
+            };
+            if self.runtime.restore_is_pending() {
+                crate::kit::toast::notify(tr(
+                    "Cancel the scheduled restore before importing playlists",
+                ));
+                return false;
+            }
+            match documents::import_tivimate(&self.busy, *file, confirm_tivimate).await {
+                Ok(Some(added)) => {
+                    crate::kit::toast::notify(&crate::kit::i18n::trf(
+                        "Playlists added: {count}",
+                        &[("count", added.into())],
+                    ));
+                    added > 0
+                }
+                Ok(None) => false,
+                Err(error) => {
+                    crate::kit::toast::notify(tr(report("importing playlists", error)));
+                    false
+                }
+            }
+        })
+    }
+
     fn stage_restore(self: Box<Self>, payload: Box<dyn Any>) -> BoxFuture<StageOutcome> {
         let LiveBackupSession { busy, .. } = *self;
         let Ok(file) = payload.downcast::<documents::ImportFile>() else {
@@ -196,10 +224,15 @@ impl BackupPort for LiveBackupPort {
     }
 
     fn select_import(&self) -> BoxFuture<Option<SelectedBackup>> {
-        let root = self.runtime.data_dir().to_path_buf();
+        let runtime = Rc::clone(&self.runtime);
+        let root = runtime.data_dir().to_path_buf();
         Box::pin(async move {
-            match documents::select_import(root, tr("Patina backup")).await {
+            match documents::select_import(root, tr("Patina / TiviMate"), &["patinabackup", "tmb"])
+                .await
+            {
                 Ok(Some(mut file)) => Some(SelectedBackup {
+                    unnamed_tivimate: file.name.is_none()
+                        && documents::unnamed_tivimate(&runtime, &file).await,
                     name: file.name.take(),
                     payload: Box::new(file),
                 }),
@@ -229,4 +262,22 @@ impl BackupPort for LiveBackupPort {
             }
         })
     }
+}
+
+async fn confirm_tivimate(count: usize, skipped: usize) -> bool {
+    use crate::kit::i18n::trf;
+    if count == 0 {
+        crate::kit::toast::notify(tr("No supported playlists found"));
+        return false;
+    }
+    let answer = nsh_base::alert_dialog()
+        .title(tr("Import from TiviMate"))
+        .description(trf(
+            "Supported playlists: {count}. Skipped: {skipped}. Patina will contact providers to refresh new playlists. Existing playlists stay unchanged. Parental locks do not transfer.",
+            &[("count", count.into()), ("skipped", skipped.into())],
+        ))
+        .cancel("cancel", tr("Cancel"))
+        .action("add", tr("Add"))
+        .show().await;
+    answer.is_ok_and(|a| a.action.as_deref() == Some("add"))
 }

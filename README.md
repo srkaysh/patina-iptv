@@ -88,6 +88,20 @@ custom groups and history.
   restore with a `.patinabackup` file. Backups keep the TV guide's setup and
   the app downloads the guide programs again after a restore.
 
+### Import from TiviMate
+
+On desktop or Android, choose **Restore a backup** during setup or in
+Settings → General. Select your own TiviMate 5.3.3 `.tmb` file and review
+the playlist counts before choosing **Add**. Patina reads the backup locally,
+then contacts the providers to refresh newly added playlists. Keep the file
+private because it contains reusable logins.
+
+Patina adds enabled Xtream and HTTP(S) M3U playlists. Favorites and hidden
+provider groups carry over when their identifiers match the refreshed catalog.
+Existing playlists are left alone. Local files, custom groups, history,
+parental locks and app preferences do not transfer. Set up parental controls
+in Patina separately.
+
 ## The play bar
 
 Move the mouse over full-screen video, or tap it, and the play bar appears

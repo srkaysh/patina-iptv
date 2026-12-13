@@ -506,6 +506,20 @@ impl CatalogRepo {
         self.services.read(snapshot_in)
     }
 
+    #[cfg(feature = "native")]
+    pub(crate) async fn import_tivimate(
+        self,
+        selection: iptv_store_sqlite::tivimate::Migration,
+        access: Snapshot,
+    ) -> Result<(Vec<SourceId>, LibrarySnapshot), StoreError> {
+        self.services
+            .call(move |store| {
+                ParentalRepo::require_admin(store, &access)?;
+                store.import_tivimate(selection, snapshot_rows)
+            })
+            .await
+    }
+
     pub(crate) fn set_source_order(
         self,
         order: Vec<SourceId>,

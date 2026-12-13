@@ -123,7 +123,7 @@ fn place_favorites(conn: &Connection, view: &[(SourceId, String)]) -> Result<()>
     Ok(())
 }
 
-fn set_favorite_row(
+pub(crate) fn set_favorite_row(
     conn: &Connection,
     source: SourceId,
     channel: &str,

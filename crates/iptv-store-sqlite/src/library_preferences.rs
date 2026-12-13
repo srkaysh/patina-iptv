@@ -29,7 +29,7 @@ const SELECT_GROUP_OVERLAY: &str =
     "SELECT custom_name,hidden,position FROM group_overlays WHERE source_id=?1 AND group_id=?2";
 const UPSERT_GROUP_NAME: &str = "INSERT INTO group_overlays(source_id,group_id,custom_name) VALUES(?1,?2,?3) \
      ON CONFLICT(source_id,group_id) DO UPDATE SET custom_name=excluded.custom_name";
-const UPSERT_GROUP_HIDDEN: &str = "INSERT INTO group_overlays(source_id,group_id,hidden) VALUES(?1,?2,?3) \
+pub(crate) const UPSERT_GROUP_HIDDEN: &str = "INSERT INTO group_overlays(source_id,group_id,hidden) VALUES(?1,?2,?3) \
      ON CONFLICT(source_id,group_id) DO UPDATE SET hidden=excluded.hidden";
 const UPSERT_GROUP_POSITION: &str = "INSERT INTO group_overlays(source_id,group_id,position) VALUES(?1,?2,?3) \
      ON CONFLICT(source_id,group_id) DO UPDATE SET position=excluded.position";

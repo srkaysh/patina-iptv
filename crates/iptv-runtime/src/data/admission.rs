@@ -398,6 +398,25 @@ pub(crate) fn activate_after_sync(
     for &id in updated {
         crate::library::replace_running(owner, id);
     }
+    activate_import(owner, added, refresh_all);
+}
+
+/// A backup adds playlists without touching the existing providers.
+#[cfg(feature = "native")]
+pub(crate) fn activate_added(owner: &Rc<crate::Runtime>, added: &[SourceId]) {
+    activate_import(owner, added, |owner| {
+        for &id in added {
+            refresh(owner, id);
+        }
+    });
+}
+
+#[cfg(feature = "native")]
+fn activate_import(
+    owner: &Rc<crate::Runtime>,
+    added: &[SourceId],
+    refresh_sources: impl FnOnce(&Rc<crate::Runtime>),
+) {
     if owner.catalog.shown_source().is_none() && !combined::active(owner) {
         let first = added
             .first()
@@ -412,7 +431,7 @@ pub(crate) fn activate_after_sync(
             run_import(owner, stored, Purpose::Switch, false);
         }
     }
-    refresh_all(owner);
+    refresh_sources(owner);
     if combined::active(owner) {
         super::schedule_view::rebuild_combined(owner);
     }

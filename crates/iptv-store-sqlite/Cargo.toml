@@ -22,7 +22,7 @@ sha2 = "0.10"
 
 [target.'cfg(not(target_family = "wasm"))'.dependencies]
 iptv-sqlcipher-init.workspace = true
-rusqlite = { workspace = true, features = ["bundled-sqlcipher"] }
+rusqlite = { workspace = true, features = ["bundled-sqlcipher", "serialize", "limits"] }
 
 # Apple uses SQLCipher's CommonCrypto backend; avoid a second OpenSSL beside MPVKit.
 [target.'cfg(not(any(target_vendor = "apple", target_family = "wasm")))'.dependencies]

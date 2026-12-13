@@ -70,6 +70,10 @@ impl BackupSession for FakeSession {
         Box::pin(async move { ok })
     }
 
+    fn import_tivimate(self: Box<Self>, _: Box<dyn Any>) -> BoxFuture<bool> {
+        self.0.calls.borrow_mut().push("import_tivimate".to_owned());
+        Box::pin(async { true })
+    }
     fn stage_restore(self: Box<Self>, _payload: Box<dyn Any>) -> BoxFuture<StageOutcome> {
         self.0.calls.borrow_mut().push("stage_restore".to_owned());
         let outcome = self.0.stage_outcome.get();
@@ -146,6 +150,7 @@ impl BackupPort for FakeBackupPort {
             .borrow()
             .clone()
             .map(|name| SelectedBackup {
+                unnamed_tivimate: false,
                 name: Some(name),
                 payload: Box::new(()),
             });
@@ -393,5 +398,23 @@ fn backup_export_and_restore_failure_paths() {
         assert!(state.calls.borrow().iter().any(|c| c == "stage_restore"));
         assert!(!state.calls.borrow().iter().any(|c| c == "offer_restart"));
         assert!(!state.notices.borrow().is_empty());
+    });
+}
+
+#[test]
+fn tivimate_import_bypasses_replace_and_restart() {
+    with_store(|_, store, state, tasks| {
+        state.selected_name.replace(Some("generated.TMB".into()));
+        store.request_restore();
+        tasks.poll_all();
+        assert!(!store.is_open());
+        assert!(state.calls.borrow().iter().any(|s| s == "import_tivimate"));
+        assert!(
+            !state
+                .calls
+                .borrow()
+                .iter()
+                .any(|s| s == "stage_restore" || s == "offer_restart")
+        );
     });
 }

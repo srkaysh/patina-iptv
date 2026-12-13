@@ -286,22 +286,27 @@ pub(crate) fn update_source_in(
     Ok(())
 }
 
+pub(crate) fn add_source_in(tx: &Connection, source: &Source, now: i64) -> Result<SourceId> {
+    tx.execute(
+        "INSERT INTO sources (kind, name, config, position, created_at, updated_at)
+             VALUES (?1, ?2, '{}', (SELECT COALESCE(MAX(position) + 1, 0) FROM sources), ?3, ?3)",
+        params![source_kind_slug(source.kind()), source.name, now],
+    )?;
+    let id = SourceId(tx.last_insert_rowid());
+    let config = write_credentials(tx, id, &source.config)?;
+    tx.execute(
+        "UPDATE sources SET config = ?2 WHERE id = ?1",
+        params![id.0, config.to_string()],
+    )?;
+    Ok(id)
+}
+
 impl Store {
     /// Adds a source at the end of the list.
     pub fn add_source(&mut self, source: &Source) -> Result<SourceId> {
         let now = self.now();
         let tx = self.conn.transaction()?;
-        tx.execute(
-            "INSERT INTO sources (kind, name, config, position, created_at, updated_at)
-             VALUES (?1, ?2, '{}', (SELECT COALESCE(MAX(position) + 1, 0) FROM sources), ?3, ?3)",
-            params![source_kind_slug(source.kind()), source.name, now],
-        )?;
-        let id = SourceId(tx.last_insert_rowid());
-        let config = write_credentials(&tx, id, &source.config)?;
-        tx.execute(
-            "UPDATE sources SET config = ?2 WHERE id = ?1",
-            params![id.0, config.to_string()],
-        )?;
+        let id = add_source_in(&tx, source, now)?;
         tx.commit()?;
         Ok(id)
     }
