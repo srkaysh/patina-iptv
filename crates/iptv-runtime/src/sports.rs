@@ -128,11 +128,27 @@ pub enum FollowState {
     Unfollowed,
 }
 
+/// A channel eligible for team preferences in this authorized lineup read.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TeamFeed {
+    /// Durable, playlist-scoped identity. This never authorizes playback.
+    pub channel: iptv_core::live::Identity,
+    /// Current display name.
+    pub name: String,
+    /// Playlist name for disambiguating channels.
+    pub source: String,
+    /// Unambiguous original team label or league-qualified guide ID.
+    pub team: Option<TeamKey>,
+}
+
 /// Discovery, matching and preferences from one accepted owner query.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct SportsSnapshot {
     /// Event identities shared by group rows, Search and event details.
     pub events: Vec<Event>,
+    /// Available choices for team channel preferences.
+    pub team_feeds: Vec<TeamFeed>,
+    ambiguous_feeds: BTreeSet<TeamKey>,
     /// Candidate airings scoped to source, incarnation, event and evidence.
     pub options: Vec<SportsOption>,
     /// Local guide coverage for the queried window.
@@ -154,6 +170,7 @@ pub struct SportsSnapshot {
     suppressed_fixtures: Vec<Event>,
     reminder_fixtures: BTreeMap<EventKey, (Interval, iptv_core::sports::EventStatus)>,
     complete_fixture_windows: BTreeMap<LeagueKey, Interval>,
+    broadcast_networks: HashMap<EventKey, Vec<String>>,
     fixture_event_labels: HashMap<EventKey, String>,
     venue_roles: HashMap<EventKey, [VenueRole; 2]>,
     fixture_approvals: Vec<iptv_library::inspection::SportsFixtureApproval>,
@@ -202,6 +219,25 @@ pub struct SportsGuideOption {
 }
 
 impl SportsSnapshot {
+    /// Unique team feeds in the eligible lineup. Multiple editions require a viewer choice.
+    pub fn detected_team_channels(&self) -> BTreeMap<TeamKey, iptv_core::live::Identity> {
+        let mut unique = BTreeMap::new();
+        for feed in &self.team_feeds {
+            if let Some(team) = &feed.team
+                && !self.ambiguous_feeds.contains(team)
+            {
+                unique
+                    .entry(team.clone())
+                    .and_modify(|entry| *entry = None)
+                    .or_insert(Some(&feed.channel));
+            }
+        }
+        unique
+            .into_iter()
+            .filter_map(|(team, feed)| Some((team, feed?.clone())))
+            .collect()
+    }
+
     /// Returns the best known completion time of a displayed fixture.
     pub fn fixture_completion(&self, event: &EventKey) -> Option<i64> {
         self.fixture_completions.get(event).copied()
@@ -264,6 +300,12 @@ impl SportsSnapshot {
     /// Exact intervals with complete, current fixture coverage, by league.
     pub fn complete_fixture_windows(&self) -> &BTreeMap<LeagueKey, Interval> {
         &self.complete_fixture_windows
+    }
+
+    /// Networks announced for a fresh fixture. These do not authorize playback.
+    pub fn broadcast_networks(&self, event: &EventKey) -> &[String] {
+        let key = self.links.projected(event).unwrap_or(event);
+        self.broadcast_networks.get(key).map_or(&[], Vec::as_slice)
     }
 
     /// A provider's bounded display title for a non-team event.
@@ -653,15 +695,18 @@ fn project_guide<E>(
     now: i64,
     retrieval: &retrieval::Retrieval<'_>,
     broadcasts: Vec<broadcasters::Game>,
+    preferred: &BTreeMap<TeamKey, iptv_core::live::Identity>,
     dismissed: impl FnMut(&SportsDismissal) -> Result<bool, E>,
 ) -> Result<(SportsSnapshot, Vec<broadcasters::Suggestions>), E> {
-    let (snapshot, channels, paused_choices) =
+    let (mut snapshot, channels, paused_choices) =
         local::project_with_fixtures(evidence, window, now, retrieval, league_enabled, dismissed)?;
-    let hints = broadcasters::collect(
+    let hints = broadcasters::collect_with_feeds(
         broadcasts,
         window,
         &channels,
         snapshot.options.iter().chain(&paused_choices),
+        preferred,
+        &mut snapshot.team_feeds,
     );
     Ok((snapshot, hints))
 }
@@ -700,8 +745,9 @@ impl Runtime {
         let ledger_authorization = authorization.clone();
         let include_fixtures = self.sports_fixtures_enabled();
         let ledger_control = control.clone();
-        let deadline =
-            crate::time::Instant::now() + control.timeout.min(crate::inspection::QUERY_DEADLINE);
+        let budget = control.timeout.min(crate::inspection::QUERY_DEADLINE);
+        let started = crate::time::Instant::now();
+        let deadline = started + budget;
         let fixtures = self.sports_state().fixtures.clone();
         let initial = observe_fixtures(&fixtures, window, now);
         let broadcasts = broadcasters::games(&initial, now);
@@ -710,10 +756,26 @@ impl Runtime {
             control,
             authorization,
             move |store| {
+                // Allow for queue time and reserve half the remaining budget for
+                // projection, authorization and any approval writes.
+                let scanning = crate::time::Instant::now();
+                let scan_until = scanning + deadline.saturating_duration_since(scanning) / 2;
+                let metadata_until = scanning + deadline.saturating_duration_since(scanning) / 4;
+                let partial_lineup = std::cell::Cell::new(false);
+                let truncated = std::cell::Cell::new(false);
                 let retrieval = retrieval::Retrieval::new(initial.fresh_records());
                 // Many guide rows repeat a title and category across time slots.
                 let last_listing = RefCell::new(None::<(String, String, bool)>);
-                let (evidence, supplemental) = match store.sports_evidence_and_listings(
+                let preferred = store.sports_browse_preferences()?.team_channels;
+                let priority_ids: HashSet<_> = preferred
+                    .values()
+                    .map(|id| (id.source, id.channel.as_str()))
+                    .collect();
+                let mut priority = broadcasters::scan_priority(&broadcasts);
+                // Unread editions can make a match ambiguous. Scanned rows go
+                // through the normal replay and event-slot filters below.
+                let mut unread = BTreeMap::new();
+                let (evidence, supplemental) = match store.sports_evidence_by_priority(
                     &source_query(),
                     iptv_library::inspection::TimeWindow {
                         from: window.start(),
@@ -740,20 +802,71 @@ impl Runtime {
                             known_sport
                         },
                     ),
+                    (
+                        |key, group, station, epg_id| {
+                            if let Some(team) = broadcasters::team_hint(group, station, epg_id) {
+                                *unread.entry(team).or_insert(0usize) += 1;
+                            }
+                            if priority_ids.contains(&(key.source.0, key.content.as_str())) {
+                                0
+                            } else {
+                                priority(group, station, epg_id) + 1
+                            }
+                        },
+                        || {
+                            let elapsed = crate::time::Instant::now() >= metadata_until;
+                            partial_lineup.set(elapsed);
+                            !elapsed
+                        },
+                        || {
+                            let elapsed = crate::time::Instant::now() >= scan_until;
+                            truncated.set(elapsed);
+                            !elapsed
+                        },
+                    ),
                 )? {
                     Ok(read) => read,
                     Err(error) => return Ok(Err(error)),
                 };
+                if (partial_lineup.get() || truncated.get()) && evidence.channels.is_empty() {
+                    return Ok(Err(InspectionError::Deadline));
+                }
+                for row in &evidence.channels {
+                    if let Some(team) = broadcasters::dedicated_team(row)
+                        && let Some(count) = unread.get_mut(&team)
+                    {
+                        *count = count.saturating_sub(1);
+                    }
+                }
                 let sports_listings = evidence
                     .airings
                     .iter()
                     .chain(&supplemental)
                     .filter_map(SportsGuideListing::from_airing)
                     .collect::<Vec<_>>();
-                let (mut snapshot, hints) =
-                    project_guide(evidence, window, now, &retrieval, broadcasts, |dismissal| {
-                        store.sports_dismissed(dismissal)
-                    })?;
+                let (mut snapshot, hints) = project_guide(
+                    evidence,
+                    window,
+                    now,
+                    &retrieval,
+                    broadcasts,
+                    &preferred,
+                    |dismissal| store.sports_dismissed(dismissal),
+                )?;
+
+                snapshot.ambiguous_feeds = unread
+                    .into_iter()
+                    .filter_map(|(team, count)| (count > 0).then_some(team))
+                    .collect();
+                if partial_lineup.get() {
+                    // Unseen metadata makes uniqueness impossible to establish.
+                    snapshot.ambiguous_feeds.extend(
+                        snapshot
+                            .team_feeds
+                            .iter()
+                            .filter_map(|feed| feed.team.clone()),
+                    );
+                }
                 snapshot.sports_listings = sports_listings;
                 let matching_channels = snapshot
                     .options
@@ -815,6 +928,10 @@ impl Runtime {
                 channels.extend(snapshot.sports_listings.iter().map(|listing| ChannelRef {
                     source: SourceId(listing.channel.source),
                     content: iptv_providers::ContentId::from_stored(&listing.channel.channel),
+                }));
+                channels.extend(snapshot.team_feeds.iter().map(|feed| ChannelRef {
+                    source: SourceId(feed.channel.source),
+                    content: iptv_providers::ContentId::from_stored(&feed.channel.channel),
                 }));
                 channels.sort();
                 channels.dedup();

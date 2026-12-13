@@ -31,6 +31,8 @@ pub(crate) enum OptionAction {
     Earlier,
     Later,
     ManageHidden,
+    TeamChannels,
+    PreferredChannel(TeamKey),
     ShowLeague(LeagueKey),
     ShowTeam(TeamKey),
     GameDetails(EventKey),
@@ -198,6 +200,12 @@ impl SportsStore {
                     ));
                 }
                 if editable {
+                    if self.snapshot().detected_channels.iter().any(|(team, id)| {
+                        team.league() == Some(league.0.as_str())
+                            && self.channel_availability(id) == Some(true)
+                    }) {
+                        actions.push(TeamChannels);
+                    }
                     let leagues = self.league_keys();
                     if let Some(at) = leagues.iter().position(|other| other == league) {
                         actions.push(Hide);
@@ -216,6 +224,17 @@ impl SportsStore {
                     toggle_follow(follows.teams.contains(key)),
                 ));
                 if editable {
+                    if self
+                        .snapshot()
+                        .team_feeds
+                        .iter()
+                        .any(|feed| self.eligible_feed(feed, key))
+                        || preferences
+                            .as_ref()
+                            .is_some_and(|prefs| prefs.team_channels.contains_key(key))
+                    {
+                        actions.push(PreferredChannel(key.clone()));
+                    }
                     if self.agenda.get() {
                         let group = self.focus().group;
                         if self
@@ -251,7 +270,9 @@ impl SportsStore {
                     actions.push(ManageHidden);
                 }
             }
-            Panel::Game { .. }
+            Panel::PreferredChannel { .. }
+            | Panel::TeamChannels(_)
+            | Panel::Game { .. }
             | Panel::CandidatesExhausted(_)
             | Panel::ChannelAnswer { .. }
             | Panel::Absence(_)
@@ -305,6 +326,12 @@ impl SportsStore {
                     channel_page: 0,
                 });
             }
+            TeamChannels => {
+                if let Panel::Group(GroupKey::League(league)) = target {
+                    return Some(Panel::TeamChannels(league.clone()));
+                }
+            }
+            PreferredChannel(team) => return Some(Panel::PreferredChannel { team, page: 0 }),
             ManageHidden => return Some(Panel::Hidden),
             _ => self.edit_organization(target.clone(), action),
         }
@@ -349,6 +376,10 @@ impl SportsStore {
             }
             _ => return,
         }
+        self.save_organization(preferences, false);
+    }
+
+    fn save_organization(self, preferences: BrowsePreferences, reload: bool) {
         self.organization_pending.set(true);
         let (run, save) = self
             .hooks
@@ -359,6 +390,9 @@ impl SportsStore {
                 if self.organization_pending.try_set(false) && saved {
                     self.organization.set(Some(Rc::new(preferences)));
                     self.reconcile();
+                    if reload {
+                        self.reload();
+                    }
                 }
             });
         }));

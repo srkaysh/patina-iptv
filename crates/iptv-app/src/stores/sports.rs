@@ -80,6 +80,9 @@ pub(crate) struct Snapshot {
     pub replay_until: BTreeMap<EventKey, Vec<(Identity, Interval, i64)>>,
     pub cup_airings: BTreeMap<TeamKey, Vec<GuideCupAiring>>,
     pub suppressed_fixtures: Vec<Event>,
+    pub team_feeds: Vec<iptv_runtime::sports::TeamFeed>,
+    pub detected_channels: BTreeMap<TeamKey, Identity>,
+    pub broadcast_networks: BTreeMap<EventKey, String>,
     pub fixture_labels: BTreeMap<EventKey, String>,
     pub venue_roles: BTreeMap<EventKey, [VenueRole; 2]>,
     pub follows: SportsFollows,
@@ -106,6 +109,9 @@ impl Default for Snapshot {
             replay_until: BTreeMap::new(),
             cup_airings: BTreeMap::new(),
             suppressed_fixtures: Vec::new(),
+            team_feeds: Vec::new(),
+            detected_channels: BTreeMap::new(),
+            broadcast_networks: BTreeMap::new(),
             fixture_labels: BTreeMap::new(),
             venue_roles: BTreeMap::new(),
             directory: BTreeMap::new(),
@@ -963,6 +969,9 @@ impl SportsStore {
                 self.snapshot.update(|current| {
                     let current = Rc::make_mut(current);
                     current.guide = GuideCoverage::Stale;
+                    current.team_feeds.clear();
+                    current.detected_channels.clear();
+                    current.broadcast_networks.clear();
                     current.complete_fixture_windows.clear();
                     current.reminder_events.clear();
                     current.fresh_fixture_events.clear();
@@ -2084,6 +2093,53 @@ impl SportsStore {
                 .unwrap_or(!choice.in_schedule)
     }
 
+    fn eligible_feed(self, feed: &iptv_runtime::sports::TeamFeed, team: &TeamKey) -> bool {
+        feed.team.as_ref().is_none_or(|known| known == team)
+            && self.channel_availability(&feed.channel) == Some(true)
+    }
+
+    fn preferred_feed(self, key: &EventKey, choices: &[Choice]) -> Option<Identity> {
+        let snapshot = self.snapshot();
+        let event = self.event(key)?;
+        let focus = self.focus();
+        let row = focus.row.as_ref().and_then(RowKey::team);
+        let preferences = self.organization.get();
+        event
+            .participants
+            .iter()
+            .filter_map(|team| {
+                let team = schedule_team_key(&event.league, team);
+                let saved = preferences
+                    .as_ref()
+                    .and_then(|prefs| prefs.team_channels.get(&team))
+                    .filter(|id| {
+                        snapshot
+                            .team_feeds
+                            .iter()
+                            .any(|feed| &feed.channel == *id && self.eligible_feed(feed, &team))
+                    });
+                let feed = saved.or_else(|| snapshot.detected_channels.get(&team))?;
+                let trusted = choices
+                    .iter()
+                    .filter(|c| &c.option.channel == feed)
+                    .map(|c| {
+                        c.option.status == WatchStatus::Confirmed
+                            || self.hooks.with(|hooks| (hooks.confirmed)(&c.option))
+                    })
+                    .max()?;
+                Some((team, feed, saved.is_some(), trusted))
+            })
+            .min_by_key(|(team, _, saved, confirmed)| {
+                (
+                    !confirmed,
+                    row != Some(team),
+                    !snapshot.follows.teams.contains(team),
+                    !saved,
+                )
+            })
+            .map(|(_, feed, _, _)| feed.clone())
+    }
+
     /// Reads raw snapshot choices or ranks the channels currently visible in the panel.
     pub(crate) fn choices(self, key: &EventKey, order: ChoiceOrder) -> Vec<Choice> {
         let mut choices = self.snapshot.with(|snapshot| {
@@ -2114,10 +2170,12 @@ impl SportsStore {
                 }
             }
         }
+        let preferred = self.preferred_feed(key, &choices);
         self.hooks.with(|hooks| {
             sports::rank_channels(&mut choices, |choice| sports::ChannelRank {
                 trusted: choice.option.status == WatchStatus::Confirmed
                     || (hooks.confirmed)(&choice.option),
+                preferred: preferred.as_ref() == Some(&choice.option.channel),
                 favorite: (hooks.favorite_channel)(&choice.option),
                 plays: choice.plays,
                 number: choice.number,
@@ -2343,6 +2401,16 @@ impl SportsStore {
             |choice: &Choice| choice.in_schedule && choice.option.confirms_live(&event.key, now);
         let mut ranked = self.choices(key, ChoiceOrder::PANEL);
         ranked.retain(live);
+        if ranked.iter().any(|c| self.offers_watch_question(c)) {
+            ranked.retain(|c| self.offers_watch_question(c));
+        }
+        if let Some(channel) = self.preferred_feed(key, &ranked)
+            && let Some(index) = ranked
+                .iter()
+                .position(|choice| choice.option.channel == channel)
+        {
+            return Some(ranked.remove(index));
+        }
         if ranked.iter().any(|choice| choice.start_over) {
             ranked
                 .into_iter()

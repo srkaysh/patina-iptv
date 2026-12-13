@@ -455,6 +455,15 @@ fn sports_browse_preferences_survive_reopening_the_profile() {
         league_order: vec![LeagueKey("first-league".into()), league.clone()],
         hidden_leagues: [league].into(),
         team_order: vec![TeamKey("first-team".into()), team.clone()],
+        team_channels: [(
+            team.clone(),
+            iptv_core::live::Identity {
+                source: 7,
+                incarnation: "generated".into(),
+                channel: "feed".into(),
+            },
+        )]
+        .into(),
         hidden_teams: [(team, "Generated Team".into())].into(),
     };
     store.save_sports_browse_preferences(&preferences).unwrap();

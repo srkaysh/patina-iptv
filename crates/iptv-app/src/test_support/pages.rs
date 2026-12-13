@@ -55,6 +55,8 @@ enum State {
     SportsLargeText,
     SportsScores,
     SportsDetails,
+    SportsTeamChannels,
+    SportsPreferredChannel,
     SportsBye,
     SettingsGeneral,
     SettingsAdvanced,
@@ -88,6 +90,8 @@ const STATES: &[(&str, State)] = &[
     ("sports-guide-scores", State::SportsScores),
     ("sports-guide-large-text", State::SportsLargeText),
     ("sports-guide-details", State::SportsDetails),
+    ("sports-team-channels", State::SportsTeamChannels),
+    ("sports-preferred-channel", State::SportsPreferredChannel),
     ("sports-guide-bye", State::SportsBye),
     ("settings-general", State::SettingsGeneral),
     ("settings-advanced", State::SettingsAdvanced),
@@ -200,6 +204,8 @@ fn PageFixture(props: PageFixtureProps) -> impl IntoElement {
                 | State::SportsLargeText
                 | State::SportsScores
                 | State::SportsDetails
+                | State::SportsTeamChannels
+                | State::SportsPreferredChannel
                 | State::SportsBye => sports_page::mount(kit, touch, state).into_element(),
                 State::SettingsGeneral
                 | State::SettingsAdvanced

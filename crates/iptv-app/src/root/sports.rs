@@ -1248,6 +1248,21 @@ fn publish_snapshot(
             })
             .collect(),
         suppressed_fixtures: snapshot.suppressed_fixtures().to_vec(),
+        detected_channels: snapshot.detected_team_channels(),
+        team_feeds: snapshot.team_feeds.clone(),
+        broadcast_networks: snapshot
+            .events
+            .iter()
+            .filter_map(|event| {
+                let names = snapshot
+                    .broadcast_networks(&event.key)
+                    .iter()
+                    .filter(|name| !iptv_presentation::sports::looks_scored(name))
+                    .map(String::as_str)
+                    .collect::<Vec<_>>();
+                (!names.is_empty()).then(|| (event.key.clone(), names.join(" · ")))
+            })
+            .collect(),
         fixture_labels: snapshot
             .events
             .iter()

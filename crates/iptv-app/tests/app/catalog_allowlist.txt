@@ -88,6 +88,8 @@ iptv-core/src/sports/leagues.rs	UEFA Europa Conference League
 iptv-core/src/sports/leagues.rs	UEFA Europa League
 # Guide result cues used to withhold score-bearing copy.
 # Folded guide phrase used to abstain on round-ups.
+# Original playlist group suffix used only for classification.
+iptv-runtime/src/sports/fixture_links/broadcasters.rs	 team channels
 iptv-runtime/src/sports/retrieval.rs	matches include
 # Folded guide prefixes used to abstain on placeholders.
 # Fixture JSON field used to learn team aliases.
