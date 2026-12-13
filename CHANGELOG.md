@@ -5,6 +5,69 @@ All notable changes to Patina IPTV are recorded here. The format follows
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html). While the version
 is below 1.0, a minor release may change behavior.
 
+## [0.2.4-beta.3] - 2026-12-12
+
+Enable **Sports Hub** in **Settings → Sports** to use the Sports features below.
+
+### Added
+
+- Watch Premier League, NBA, and college football games in Sports through Live
+  TV's own surfaces (play bar, context menu, Recently watched strip, and
+  banner), with saved-club rows in matchday order, cup listings, and
+  spoiler-free replay options. <!-- #888 #891 -->
+- Sports can suggest dedicated home and away team channels when the guide has
+  a gap. <!-- #902 -->
+- Full-screen playback can now match more film and TV frame rates, with a new
+  desktop option and better handling of uneven motion on Android TV (including
+  trying another compatible display mode) and mobile devices. <!-- #897 #904 -->
+
+### Changed
+
+- Choosing **Watch live** or **Start from beginning** when joining a game in
+  Sports now opens it full screen. <!-- #872 -->
+- Sports shows bye weeks and uncertain channels more clearly, keeps game
+  controls and announcements consistent during playback, and updates Live games
+  independently of the last league browsed. <!-- #857 -->
+
+### Fixed
+
+- With Sports scores hidden, the **Next** line no longer shows results for
+  teams outside the Sports snapshot, and **Recently watched** no longer shows
+  result titles after a relaunch. <!-- #901 -->
+- Sports can expand a verified live preview after reopening the hub without
+  falsely reporting that the airing changed. <!-- #870 -->
+- Games can resume after you cancel a replacement channel's PIN, multiview
+  games can resume while the main player waits for a PIN, approving a
+  protected channel opens it in the intended player window or tile, and
+  dismissing the PIN keeps a previously paused tile paused. <!-- #887 #906 -->
+- A delayed channel switch can no longer follow a replaced playlist, and
+  Search checks whether a program is still live or available for replay when
+  you select it. <!-- #899 -->
+- Replays and episodes stay on the selection you made when the guide or
+  episode list changes during loading or PIN entry. <!-- #907 -->
+- Record keeps the program you selected in the guide, and delayed Cancel or
+  Delete commands respect your original choice. <!-- #893 -->
+- Choosing a TV stays tied to that receiver when discovery refreshes, and
+  canceled pairing actions no longer restart an import or show stale copy
+  feedback. <!-- #898 -->
+- A pending playlist edit or removal is discarded if another playlist has
+  taken its place. <!-- #900 -->
+- Patina ignores outdated confirmations when you reopen a backup, change an
+  import form or shortcut, or receive a different update offer. <!-- #905 -->
+- Channel logos now keep loading when the TV guide refreshes. <!-- #859 -->
+- You can retry clearing Recently watched in a browser if the save fails. <!-- #856 -->
+- Fixed stale video in part of the screen when switching to a lower-resolution
+  H.264 stream on Android emulators. <!-- #890 -->
+
+<!-- skipped:
+#842 guide scroll-cost test stability
+#855 macOS packaging, release notes, and trailer preview tooling
+#896 NBA scenario clock test stability
+#903 CI draft deferral and Android smoke build sharing
+#908 late PIN window test stability
+#909 Linux display refresh protocol and controller tests
+-->
+
 ## [0.2.4-beta.2] - 2026-12-11
 
 Enable **Sports Hub** in **Settings → Sports** to use the Sports features below.
@@ -1272,6 +1335,7 @@ First public release, for Android TV and tablets, Linux and macOS.
 - Packages: a signed Android APK, Linux `.deb`, `.rpm`, pacman package and
   AppImage, and an ad hoc signed macOS disk image.
 
+[0.2.4-beta.3]: https://github.com/teng-lin/patina-iptv/compare/v0.2.4-beta.2...v0.2.4-beta.3
 [0.2.4-beta.2]: https://github.com/teng-lin/patina-iptv/compare/v0.2.4-beta.1...v0.2.4-beta.2
 [0.2.4-beta.1]: https://github.com/teng-lin/patina-iptv/compare/v0.2.3...v0.2.4-beta.1
 [0.2.3]: https://github.com/teng-lin/patina-iptv/compare/v0.2.2...v0.2.3
