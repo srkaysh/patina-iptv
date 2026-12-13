@@ -84,7 +84,14 @@ fn start_window(kickoff: i64, early: i64, late: i64) -> std::ops::RangeInclusive
     kickoff.saturating_sub(early)..=kickoff.saturating_add(late)
 }
 
+#[derive(Clone, Copy)]
+struct ListingClass {
+    sports: bool,
+    cup: Option<super::local::guide_cups::Competition>,
+}
+
 pub(super) struct Retrieval<'a> {
+    last_class: std::cell::RefCell<Option<(String, String, ListingClass)>>,
     grammar_for: fn(&str) -> &'static GuideGrammar,
     timing_for: fn(&str) -> KickoffTiming,
     report_links: Option<&'a iptv_core::sports::identity::EventLinks>,
@@ -320,6 +327,7 @@ impl<'a> Retrieval<'a> {
             by_free_name,
             kickoffs,
             provider_conflicts,
+            last_class: Default::default(),
             search_padding: padding,
         }
     }
@@ -348,6 +356,25 @@ impl<'a> Retrieval<'a> {
             })
     }
 
+    // Guide slots often repeat the same labels. Share only their classification
+    // across the description and retention passes. Kickoff, station, subtitle,
+    // broadcast flags and description are still evaluated for each airing.
+    fn classify(&self, title: &str, category: &str) -> ListingClass {
+        let mut last = self.last_class.borrow_mut();
+        if let Some((name, kind, class)) = last.as_ref()
+            && name == title
+            && kind == category
+        {
+            return *class;
+        }
+        let class = ListingClass {
+            sports: directory::is_sports_listing(title, category),
+            cup: super::local::guide_cups::Competition::find(title, category),
+        };
+        *last = Some((title.to_owned(), category.to_owned(), class));
+        class
+    }
+
     pub(super) fn retains_listing(
         &self,
         title: &str,
@@ -356,8 +383,9 @@ impl<'a> Retrieval<'a> {
         description: Option<&str>,
         start: i64,
     ) -> bool {
-        directory::is_sports_listing(title, category)
-            || super::local::guide_cups::Competition::find(title, category).is_some()
+        let class = self.classify(title, category);
+        class.sports
+            || class.cup.is_some()
             || self.may_retain(title, subtitle, category, description, start)
     }
 
@@ -440,9 +468,7 @@ impl<'a> Retrieval<'a> {
     }
 
     pub(super) fn wants_description(&self, listing: &SportsDescriptionInput<'_>) -> bool {
-        if let Some(cup) =
-            super::local::guide_cups::Competition::find(listing.title, listing.category)
-        {
+        if let Some(cup) = self.classify(listing.title, listing.category).cup {
             return cup.first_run(listing.title, listing.category, listing.broadcast);
         }
 

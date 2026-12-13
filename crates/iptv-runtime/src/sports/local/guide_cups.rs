@@ -33,6 +33,7 @@ struct CupClub {
     key: Option<TeamKey>,
 }
 
+#[derive(Clone, Copy)]
 pub(in crate::sports) struct Competition {
     pub(super) league: &'static League,
     name: &'static str,
