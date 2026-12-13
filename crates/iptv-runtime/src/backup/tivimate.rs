@@ -6,10 +6,10 @@ use std::io::{Cursor, Read};
 
 use aes::cipher::{KeyIvInit, StreamCipher};
 use hmac::{Hmac, Mac};
-use iptv_store_sqlite::tivimate::{self, Migration};
 use sha2::Sha256;
 use zeroize::Zeroizing;
 
+use super::tivimate_db::{self, Migration};
 use super::{Busy, Context, Error, Result};
 
 const INVALID: &str = "Unsupported or damaged TiviMate backup";
@@ -84,7 +84,7 @@ pub fn read(input: impl Read) -> Result<Migration> {
         let database = file.map_err(|_| invalid())?;
         if database.name_raw() == b"TvPlayer.db" {
             let size = usize::try_from(database.size()).map_err(|_| invalid())?;
-            return tivimate::read(database, size).context(INVALID);
+            return tivimate_db::read(database, size).context(INVALID);
         }
     }
     Err(invalid())
