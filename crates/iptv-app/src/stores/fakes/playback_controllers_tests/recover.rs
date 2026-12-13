@@ -202,6 +202,7 @@ fn recover_retry_reopens_seeded_stream_when_due_and_ignores_stale_session() {
             root::player::command(ui, PlayerCommand::SetPlayback(Playback::Live));
             root::player::command(ui, PlayerCommand::SetPlaying(Some(0)));
             let main = fx.player.main();
+            main.key.set(Some(env.alpha_key.clone()));
             main.health.update(|h| {
                 h.start(true, root::shared::now_ms(ui));
             });
@@ -256,6 +257,7 @@ fn recover_retry_reopens_seeded_stream_when_due_and_ignores_stale_session() {
             root::player::command(ui, PlayerCommand::SetPlayback(Playback::Live));
             root::player::command(ui, PlayerCommand::SetPlaying(Some(0)));
             let main = fx.player.main();
+            main.key.set(Some(env.alpha_key.clone()));
             main.health.update(|h| {
                 h.start(true, root::shared::now_ms(ui));
             });
@@ -305,12 +307,14 @@ fn recover_retry_advances_catchup_resume_position_before_reopening() {
             root::player::command(
                 ui,
                 PlayerCommand::SetPlayback(Playback::CatchUp {
+                    window: None,
                     start: 100,
                     offset: 30,
                 }),
             );
             root::player::command(ui, PlayerCommand::SetPlaying(Some(0)));
             let main = fx.player.main();
+            main.key.set(Some(env.alpha_key.clone()));
             main.position_ms.set(12_500);
             main.health.update(|h| {
                 h.start(true, root::shared::now_ms(ui));
@@ -320,8 +324,9 @@ fn recover_retry_advances_catchup_resume_position_before_reopening() {
             let rt_done = Rc::clone(&env.runtime);
             drop(set_timeout(Duration::from_secs(5), move || {
                 with_runtime(Rc::clone(&rt_done), || {
-                    if let Playback::CatchUp { start: 100, offset } =
-                        root::player::playback_untracked(ui)
+                    if let Playback::CatchUp {
+                        start: 100, offset, ..
+                    } = root::player::playback_untracked(ui)
                     {
                         out.store(offset as u64, Ordering::SeqCst);
                     }
@@ -356,6 +361,7 @@ fn recover_watch_stall_triggers_retry_when_buffering_exceeds_deadline() {
             root::player::command(ui, PlayerCommand::SetPlayback(Playback::Live));
             root::player::command(ui, PlayerCommand::SetPlaying(Some(0)));
             let main = fx.player.main();
+            main.key.set(Some(env.alpha_key.clone()));
             main.health.update(|h| {
                 let now = root::shared::now_ms(ui);
                 h.start(true, now);

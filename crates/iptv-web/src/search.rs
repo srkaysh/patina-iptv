@@ -297,9 +297,7 @@ pub(crate) fn json(
             Tab::Programs => {
                 let hits = state.programs();
                 let focused = match state.focus() {
-                    Focus::Result(ResultId::Program { channel, start }) => hits
-                        .iter()
-                        .position(|h| &h.identity == channel && h.start == *start),
+                    Focus::Result(id) => hits.iter().position(|h| id.matches_program(h)),
                     _ => None,
                 };
                 (

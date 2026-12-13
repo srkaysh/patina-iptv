@@ -486,7 +486,7 @@ fn the_live_hint_and_ok_choose_the_verified_feed_that_keeps_a_replay() {
         store.activate_focused();
         assert_eq!(
             store.pane(),
-            Pane::StartOver(archive.option, 1, false, store.display_title(&live))
+            Pane::StartOver(archive.option.into(), 1, false, store.display_title(&live))
         );
     });
 }
@@ -539,7 +539,12 @@ fn nfl_nba_and_college_choose_ranked_live_then_prefer_a_replay_after_ten_minutes
                     (
                         HubHint::WatchOrReplay,
                         archive.clone(),
-                        Pane::StartOver(archive.option, 1, false, store.display_title(&live)),
+                        Pane::StartOver(
+                            archive.option.into(),
+                            1,
+                            false,
+                            store.display_title(&live),
+                        ),
                     )
                 };
                 assert_eq!(store.hub_header().hint, Some(hint), "{league} {elapsed}");
@@ -649,19 +654,24 @@ fn remote_moves_between_groups_controls_and_both_live_viewing_choices() {
             store.key(Action::Select);
             assert_eq!(
                 store.pane(),
-                Pane::StartOver(airing.option.clone(), 1, false, store.display_title(&live))
+                Pane::StartOver(
+                    airing.option.clone().into(),
+                    1,
+                    false,
+                    store.display_title(&live)
+                )
             );
             let title = store.display_title(&live);
             store.publish(Some(Snapshot::default()));
             store.key(Action::MoveLeft);
             assert_eq!(
                 store.pane(),
-                Pane::StartOver(airing.option.clone(), 0, false, title.clone())
+                Pane::StartOver(airing.option.clone().into(), 0, false, title.clone())
             );
             store.key(Action::MoveRight);
             assert_eq!(
                 store.pane(),
-                Pane::StartOver(airing.option.clone(), 1, false, title)
+                Pane::StartOver(airing.option.clone().into(), 1, false, title)
             );
             store.publish(Some(Snapshot {
                 events: vec![live.clone()],
@@ -2954,4 +2964,126 @@ fn playable_candidates_precede_the_guide_and_get_initial_focus_in_every_league()
             );
         });
     }
+}
+
+#[test]
+fn a_late_join_reply_belongs_to_one_opening_even_for_the_same_game() {
+    let plays = Rc::new(RefCell::new(Vec::new()));
+    let played = Rc::clone(&plays);
+    with_store(
+        Hooks {
+            play: Rc::new(move |option, intent, fullscreen| {
+                played.borrow_mut().push((option, intent, fullscreen));
+            }),
+            ..Hooks::default()
+        },
+        |store| {
+            let live = event("generated-game", -900, EventStatus::Live);
+            let mut airing = choice(&live, "Generated channel");
+            airing.start_over = true;
+            store.publish(Some(Snapshot {
+                events: vec![live.clone()],
+                options: vec![airing.clone()],
+                ..Snapshot::default()
+            }));
+            let open = || {
+                store.choose_live(&airing, false);
+                let Pane::StartOver(question, ..) = store.pane() else {
+                    panic!("missing late-join question");
+                };
+                question
+            };
+            let original = open();
+            store.back();
+            let current = open();
+            for stale in [
+                None,
+                Some(PlaybackIntent::Live),
+                Some(PlaybackIntent::StartOver),
+            ] {
+                store.answer_watch(&original, stale);
+            }
+            assert!(plays.borrow().is_empty());
+            assert!(matches!(store.pane(), Pane::StartOver(..)));
+
+            store.key(Action::MoveLeft);
+            store.answer_watch(&current, Some(PlaybackIntent::StartOver));
+            store.answer_watch(&current, Some(PlaybackIntent::Live));
+            assert_eq!(
+                *plays.borrow(),
+                [(airing.option.clone(), PlaybackIntent::StartOver, true)]
+            );
+            assert_eq!(store.pane(), Pane::Grid);
+
+            let dismissed = open();
+            store.answer_watch(&dismissed, None);
+            assert_eq!(store.pane(), Pane::Grid);
+            assert_eq!(plays.borrow().len(), 1);
+        },
+    );
+}
+
+#[test]
+fn finished_replays_follow_the_selected_airing_across_reorder_and_removal() {
+    use iptv_presentation::menu::SportsItem;
+    let plays = Rc::new(RefCell::new(Vec::new()));
+    let played = Rc::clone(&plays);
+    with_store(
+        Hooks {
+            watch: Rc::new(move |option, intent| played.borrow_mut().push((option, intent))),
+            ..Hooks::default()
+        },
+        |store| {
+            let done = event("generated-final", -8_000, EventStatus::Final);
+            let mut early = choice(&done, "Generated archive");
+            early.start_over = true;
+            let mut later = early.clone();
+            later.option.airing = interval(-4_000, -400);
+            let publish = |options| {
+                store.publish(Some(Snapshot {
+                    events: vec![done.clone()],
+                    options,
+                    ..Snapshot::default()
+                }));
+            };
+            let panel = game(&done);
+            let items = || {
+                panel_lines(store, &panel)
+                    .into_iter()
+                    .filter_map(|(item, _)| item)
+                    .filter(|item| matches!(item, SportsItem::FromKickoff(_)))
+                    .collect::<Vec<_>>()
+            };
+            publish(vec![early.clone(), later.clone(), later.clone()]);
+            let original = items();
+            assert_eq!(original.len(), 2);
+            assert_ne!(original[0], original[1]);
+            let rows = store.panel_rows(&panel).unwrap();
+            for choice in [&early, &later] {
+                let start = choice.option.airing.start();
+                let date = crate::kit::clock::date_only(start);
+                let time = crate::kit::clock::time_only(start);
+                assert!(rows.rows.iter().any(|(_, line)| {
+                    line.subtitle.contains(&date) && line.subtitle.contains(&time)
+                }));
+            }
+
+            publish(vec![later.clone(), early.clone()]);
+            assert_eq!(items(), [original[1], original[0]]);
+            assert_eq!(store.panel_choose(&panel, original[1]), PanelOutcome::Close);
+            assert_eq!(
+                *plays.borrow(),
+                [(later.option.clone(), PlaybackIntent::StartOver)]
+            );
+
+            // A non-replayable showing must not mask the remaining archive.
+            later.start_over = false;
+            publish(vec![later, early.clone()]);
+            assert_eq!(items(), [original[0]]);
+            assert_eq!(store.panel_choose(&panel, original[1]), PanelOutcome::Stay);
+            assert_eq!(plays.borrow().len(), 1);
+            assert_eq!(store.panel_choose(&panel, original[0]), PanelOutcome::Close);
+            assert_eq!(plays.borrow()[1], (early.option, PlaybackIntent::StartOver));
+        },
+    );
 }

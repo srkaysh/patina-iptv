@@ -510,6 +510,89 @@ impl EpgSchedule {
         playback::resolve(self.playback.as_deref(), c, archive, clock)
     }
 
+    /// Exact bounds in the viewer's clock for the listing at this second.
+    /// Gaps and pages that have not arrived cannot establish an occurrence.
+    pub fn archive_at(&self, channel: usize, at: UnixTime) -> Option<playback::Archive> {
+        let key = self.key(channel)?;
+        let shift = i64::from(self.epg_offset_minutes(channel)) * 60;
+        let stored = at.checked_sub(shift)?;
+        let (start, end) = self
+            .channel_store(Some(key), stored, |store| {
+                store.program_at(key, stored).map(|p| (p.start(), p.stop()))
+            })
+            .flatten()
+            .or_else(|| self.held_across(Some(key), stored))?;
+        Some(playback::Archive {
+            start: start.checked_add(shift)?,
+            end: end.checked_add(shift)?,
+        })
+    }
+
+    /// An exact replay can end before the guide minute's last second.
+    pub fn archive_listing(&self, channel: usize, window: playback::Archive) -> Option<Listing> {
+        let start = self.stored_epg_time(channel, window.start);
+        let end = self.stored_epg_time(channel, window.end);
+        self.listing_at(channel, start, |p| p.start() == start && p.stop() == end)
+    }
+
+    fn listing_at(
+        &self,
+        channel: usize,
+        t: UnixTime,
+        matches: impl FnOnce(&iptv_epg::ProgramRef<'_>) -> bool,
+    ) -> Option<Listing> {
+        let key = self.key(channel)?;
+        let found = self.channel_store(Some(key), t, |s| {
+            s.program_at(key, t).filter(matches).map(|p| {
+                // A guide stored before badges were folded at import.
+                let title = iptv_epg::fold_superscripts(p.title()).into_owned();
+                if p.broadcast() == iptv_epg::Broadcast::Live {
+                    Listing::Live(title)
+                } else {
+                    Listing::Title(title)
+                }
+            })
+        });
+        Some(match found {
+            None => Listing::Loading,
+            Some(None) => Listing::Gap,
+            Some(Some(listing)) => listing,
+        })
+    }
+
+    /// Can the archive format address this listing without rounding it?
+    pub fn supports_archive(&self, channel: usize, window: playback::Archive) -> bool {
+        self.source_channel(channel).is_some_and(|c| {
+            iptv_providers::m3u::exact_archive_supported(c, window.start, window.end)
+        })
+    }
+
+    /// Resolve only the original occurrence. A seek changes the requested
+    /// start, never the airing against which the choice is checked.
+    pub fn resolve_archive(
+        &self,
+        channel: usize,
+        window: playback::Archive,
+        offset: i64,
+        clock: playback::Clock,
+    ) -> Option<playback::Resolution> {
+        if !self.supports_archive(channel, window)
+            || self.archive_at(channel, window.start)? != window
+        {
+            return None;
+        }
+        let start = window.start.checked_add(offset.max(0))?;
+        if start >= window.end {
+            return None;
+        }
+        Some(playback::resolve(
+            self.playback.as_deref(),
+            self.source_channel(channel)?,
+            Some(playback::Archive { start, ..window }),
+            clock,
+        ))
+    }
+
     /// The clock for the trait's URL methods: guide minute `now`, UTC.
     fn clock_at(&self, now: i32) -> playback::Clock {
         playback::Clock {
@@ -1306,27 +1389,8 @@ impl Schedule for EpgSchedule {
     }
 
     fn listing(&self, channel: usize, program: Program) -> Option<Listing> {
-        let key = self.key(channel)?;
-        let t = self.probe(channel, program);
-        let found = self.channel_store(Some(key), t, |s| {
-            s.program_at(key, t)
-                .filter(|p| {
-                    self.minute(p.start()) + self.epg_offset_minutes(channel) == program.start
-                })
-                .map(|p| {
-                    // A guide stored before badges were folded at import.
-                    let title = iptv_epg::fold_superscripts(p.title()).into_owned();
-                    if p.broadcast() == iptv_epg::Broadcast::Live {
-                        Listing::Live(title)
-                    } else {
-                        Listing::Title(title)
-                    }
-                })
-        });
-        Some(match found {
-            None => Listing::Loading,
-            Some(None) => Listing::Gap,
-            Some(Some(listing)) => listing,
+        self.listing_at(channel, self.probe(channel, program), |p| {
+            self.minute(p.start()) + self.epg_offset_minutes(channel) == program.start
         })
     }
 }

@@ -84,6 +84,7 @@ fn resume_early_resolves_seeded_last_channel_and_enters_fullscreen() {
             root::player::command(
                 ui,
                 PlayerCommand::SetPlayback(Playback::CatchUp {
+                    window: None,
                     start: 60,
                     offset: 0,
                 }),

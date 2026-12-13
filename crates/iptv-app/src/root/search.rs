@@ -115,16 +115,16 @@ pub(crate) fn hooks(ui: nsh_core::prelude::Owner) -> SearchHooks {
         }),
         multiview_picked: Rc::new(move |channel| crate::playback::multiview::picked(ui, channel)),
         watch: Rc::new(move |channel, playback| {
+            if let crate::Playback::CatchUp { .. } = playback {
+                if let Some(search) = store(ui) {
+                    super::live_tune::search_replay(ui, channel, playback, search.replay_ticket());
+                }
+                return;
+            }
             let now = crate::root::guide::focus_now(ui);
             crate::guide::lists::tap(ui, channel, now);
             crate::playback::player::play(ui, channel, playback, TuneGroup::Current);
-            crate::root::chrome::apply(
-                ui,
-                crate::root::chrome::ChromeCommand::ApplyMode(
-                    crate::kit::mode::Action::EnterFullscreen,
-                ),
-            );
-            crate::root::panels::show_playing(ui);
+            show_playback(ui);
         }),
         sports_offered: Rc::new(move || crate::root::sports::search_offered(ui)),
         sports_matches: Rc::new(move |query| crate::root::sports::search_matches(ui, query)),
@@ -133,4 +133,20 @@ pub(crate) fn hooks(ui: nsh_core::prelude::Owner) -> SearchHooks {
             crate::root::menu::open_description(ui, origin);
         }),
     }
+}
+
+pub(super) fn replay_admitted(ui: Owner, channel: usize) {
+    if let Some(search) = store(ui) {
+        search.replay_admitted();
+        crate::guide::lists::tap(ui, channel, crate::root::guide::focus_now(ui));
+        show_playback(ui);
+    }
+}
+
+fn show_playback(ui: Owner) {
+    crate::root::chrome::apply(
+        ui,
+        crate::root::chrome::ChromeCommand::ApplyMode(crate::kit::mode::Action::EnterFullscreen),
+    );
+    crate::root::panels::show_playing(ui);
 }

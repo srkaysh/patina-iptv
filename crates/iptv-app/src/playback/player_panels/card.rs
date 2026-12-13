@@ -53,11 +53,20 @@ fn program(store: PanelsStore) -> (usize, Program) {
         return (channel, (hooks.catalog)().program_at(channel, now));
     }
     let channel = (hooks.playing_channel)().unwrap_or(0);
-    let minute = match (hooks.playback_kind)() {
-        Playback::Live => (hooks.focus_now)(),
-        Playback::CatchUp { start, .. } => start,
+    let program =
+        (hooks.playback_kind)().program(&*(hooks.catalog)(), channel, || (hooks.focus_now)());
+    (channel, program)
+}
+
+fn current_listing(store: PanelsStore) -> Option<Listing> {
+    let hooks = store.hooks();
+    let (channel, cell) = program(store);
+    let playback = if (hooks.pending_channel)().is_some() {
+        Playback::Live
+    } else {
+        (hooks.playback_kind)()
     };
-    (channel, (hooks.catalog)().program_at(channel, minute))
+    playback.listing(&*(hooks.catalog)(), channel, cell)
 }
 
 /// How far the program on screen is, 0–1: where the archive plays (or
@@ -223,7 +232,6 @@ pub(super) fn info_card(
     let format = move || stream_format();
     let on_demand_logo = hooks.on_demand_active.clone();
     let recorded_title = hooks.recorded_info.clone();
-    let catalog_title = hooks.catalog.clone();
     let on_demand_next = hooks.on_demand_active.clone();
     let game_title = move || panel_game(store);
     let game_line = computed(game_title);
@@ -343,7 +351,7 @@ pub(super) fn info_card(
                             return game.fixture.title;
                         }
                         recorded_title().map(|(title, _)| title).unwrap_or_else(|| {
-                            let listing = catalog_title().listing(channel(), now());
+                            let listing = current_listing(store);
                             replay.with(|replay| match replay {
                                 Some(replay) => replay.listing(listing),
                                 None => crate::kit::listing_labels::listing_with_score_privacy(
@@ -461,7 +469,6 @@ pub(super) fn banner(
 
 fn channel_banner(store: PanelsStore, kit: Kit, panel: impl Fn() -> Rgba + Copy + 'static) -> View {
     let hooks = store.hooks();
-    let catalog = hooks.catalog.clone();
     let keys_shown = hooks.keys_shown.clone();
     let verified_live_listing = hooks.verified_live_listing.clone();
     let live_games_hold = hooks.live_games_hold.clone();
@@ -499,7 +506,7 @@ fn channel_banner(store: PanelsStore, kit: Kit, panel: impl Fn() -> Rgba + Copy 
                 )
                 .child(
                     text(move || {
-                        let listing = catalog().listing(channel(), program(store).1);
+                        let listing = current_listing(store);
                         use crate::kit::listing_labels::FixtureReplayStart;
                         use crate::kit::sports_words::StartWording;
 

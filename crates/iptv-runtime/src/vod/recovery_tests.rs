@@ -463,6 +463,75 @@ fn embedded_stalker_episodes_keep_coordinates_and_reject_forged_or_stale_details
 }
 
 #[test]
+fn pending_episode_survives_reorder_but_expires_on_removal_before_publication() {
+    const EMPTY: &str = r#"{"js":[]}"#;
+    const LINK: &str = r#"{"js":{"cmd":"ffmpeg https://example.test/generated-four.ts"}}"#;
+    let mut provider = Provider::new(vec![
+        r#"{"js":[{"id":"row","name":"Generated season","season_number":1,"cmd":"ffmpeg /media/sample","series":[2,4]}]}"#,
+        EMPTY,
+        LINK,
+        r#"{"js":[{"id":"row","name":"Generated season","season_number":1,"cmd":"ffmpeg /media/sample","series":[1,2,4]}]}"#,
+        EMPTY,
+        LINK,
+        r#"{"js":[{"id":"row","name":"Generated season","season_number":1,"cmd":"ffmpeg /media/sample","series":[1,2,5]}]}"#,
+        EMPTY,
+        r#"{"js":{"cmd":"ffmpeg https://example.test/generated-five.ts"}}"#,
+    ]);
+    let (_directory, owner, series) = fixture(&provider.url, vec![]);
+    owner.services().block_on(async {
+        let original = owner.vod_details(series.clone()).await.unwrap();
+        let fourth = original.episodes[1].key.clone();
+        let mut authority = None;
+        for removed in [false, true] {
+            let (arrived, waiting) = tokio::sync::oneshot::channel();
+            let (release, held) = tokio::sync::oneshot::channel();
+            *owner.vod.playback_completion.lock().unwrap() = Some((arrived, held));
+            let mut play = std::pin::pin!(owner.vod_play(original.clone(), fourth.clone(), false));
+            tokio::select! {
+                _ = &mut play => panic!("episode resolved before the final read"),
+                result = tokio::time::timeout(Duration::from_secs(5), waiting) => result.unwrap().unwrap(),
+            }
+            let older = owner.vod.begin_series_read(&series);
+            let fresh = owner
+                .vod_retry_details(series.clone(), original.incarnation.clone())
+                .await
+                .unwrap();
+            assert!(owner.vod.accept_series(older, &original).is_err());
+            assert_eq!(fresh.episodes[2].key == fourth, !removed);
+            release.send(()).unwrap();
+            let result = play.await;
+            if removed {
+                assert!(result.is_err(), "a removed locator survived the refresh");
+                let publication = authority.take().unwrap();
+                assert!(!owner.validate_vod_publication(publication).await);
+                let stale = owner.vod_play(original.clone(), fourth.clone(), false);
+                assert!(stale.await.is_err());
+                let fifth = fresh.episodes[2].key.clone();
+                let (playing, _) = owner.vod_play(fresh, fifth.clone(), false).await.unwrap();
+                assert_eq!(playing.key, fifth);
+            } else {
+                let (playing, _) = result.unwrap();
+                assert_eq!(playing.key, fourth);
+                let captured = owner.vod_publication_authority(&playing).unwrap();
+                let cached = std::mem::take(&mut *owner.vod.entries.lock().unwrap());
+                assert!(
+                    owner.validate_vod_publication(captured.clone()).await,
+                    "cache eviction cannot withdraw an accepted episode"
+                );
+                *owner.vod.entries.lock().unwrap() = cached;
+                authority = Some(captured);
+            }
+        }
+    });
+    let requests = provider.finish();
+    assert_eq!(requests.len(), 9);
+    assert!(requests[2].contains("series=4"));
+    assert!(requests[5].contains("series=4"));
+    assert!(requests[8].contains("series=5"));
+    assert!(owner.drain_services());
+}
+
+#[test]
 fn episode_details_and_resume_see_queued_watched_marks_and_positions() {
     use std::{
         sync::mpsc,

@@ -40,6 +40,7 @@ pub(crate) struct SearchScreen {
     pub(crate) state: SearchState,
     /// The screen returns to the active result after leaving its destination.
     suspended: Option<Suspension>,
+    replay: Option<Rc<()>>,
     pub(crate) programs: ProgramSearch,
     /// Picking a channel for multiview (Search and add).
     pub(crate) pick: bool,
@@ -119,12 +120,6 @@ fn key_action(state: &SearchState, action: Action) -> Option<SearchAction> {
         Action::Digit(d) => SearchAction::Type(format!("{}{d}", state.query())),
         _ => return None,
     })
-}
-
-/// The guide minute (from the schedule's `epoch`) inside a program starting at
-/// `start`: rounded up, so it never falls in the program before.
-pub(crate) fn guide_minute(start: UnixTime, epoch: UnixTime) -> i32 {
-    (start - epoch + 59).div_euclid(60) as i32
 }
 
 /// The guide minute a time is displayed at (as the guide rounds).
@@ -529,6 +524,7 @@ impl SearchStore {
                         state
                     },
                     suspended: None,
+                    replay: None,
                     programs: ProgramSearch::Building,
                     pick: false,
                     scope,
@@ -553,6 +549,7 @@ impl SearchStore {
         self.screen.set(Some(SearchScreen {
             state: SearchState::new(history),
             suspended: None,
+            replay: None,
             programs: ProgramSearch::Building,
             pick: true,
             scope: SearchScope::Library,
@@ -588,6 +585,21 @@ impl SearchStore {
                 .as_ref()
                 .is_some_and(|screen| screen.scope == SearchScope::Sports)
         })
+    }
+
+    /// A delayed replay belongs to this opening and this selection only.
+    pub(crate) fn replay_ticket(&self) -> std::rc::Weak<()> {
+        let ticket = Rc::new(());
+        self.screen.update(|s| {
+            if let Some(s) = s {
+                s.replay = Some(ticket.clone());
+            }
+        });
+        Rc::downgrade(&ticket)
+    }
+
+    pub(crate) fn replay_admitted(&self) {
+        self.set_suspension(Suspension::Fullscreen);
     }
 
     /// Resumes a suspended search screen when playback leaves fullscreen.
@@ -639,6 +651,7 @@ impl SearchStore {
         let mut effect = SearchEffect::None;
         self.screen.update(|s| {
             if let Some(s) = s {
+                s.replay = None;
                 effect = s.state.apply(action);
             }
         });
@@ -690,12 +703,7 @@ impl SearchStore {
                 s.state
                     .programs()
                     .iter()
-                    .find(|h| {
-                        ResultId::Program {
-                            channel: h.identity.clone(),
-                            start: h.start,
-                        } == id
-                    })
+                    .find(|h| id.matches_program(h))
                     .cloned()
             })
         });
@@ -709,21 +717,31 @@ impl SearchStore {
         }
         let mut outcome = select_result(&id, hit.as_ref(), channel, ResultPolicy::Guide);
         if self.surface() != 0
-            && let Outcome::CatchUp { channel, start } = outcome
+            && let Outcome::CatchUp { channel, start, .. } = outcome
         {
             outcome = Outcome::Details { channel, start };
         }
         let epoch = port.guide_epoch();
         match outcome {
             Outcome::Live(channel) => self.watch(channel, Playback::Live),
-            Outcome::CatchUp { channel, start } => {
-                let start = guide_minute(start, epoch);
-                self.watch(channel, Playback::CatchUp { start, offset: 0 });
+            Outcome::CatchUp {
+                channel,
+                start,
+                end,
+            } => {
+                self.watch(
+                    channel,
+                    Playback::CatchUp {
+                        start: display_minute(start, epoch),
+                        offset: 0,
+                        window: Some(iptv_guide::playback::Archive { start, end }),
+                    },
+                );
             }
             Outcome::Details { channel, start } => {
                 (self.hooks().open_description)(Origin {
                     channel,
-                    program_start: guide_minute(start, epoch),
+                    program_start: display_minute(start, epoch),
                 });
             }
             Outcome::Nothing => {}
@@ -733,7 +751,9 @@ impl SearchStore {
     fn watch(&self, channel: usize, playback: Playback) {
         self.save_history();
         (self.hooks().watch)(channel, playback);
-        self.set_suspension(Suspension::Fullscreen);
+        if playback == Playback::Live {
+            self.set_suspension(Suspension::Fullscreen);
+        }
     }
 
     fn suspend(&self, destination: Suspension) {
@@ -744,6 +764,7 @@ impl SearchStore {
     fn set_suspension(&self, destination: Suspension) {
         self.screen.update(|s| {
             if let Some(s) = s {
+                s.replay = None;
                 s.suspended = Some(destination);
             }
         });
@@ -763,10 +784,7 @@ impl SearchStore {
                     .get(i)
                     .map(|h| (ResultId::Channel(h.identity.clone()), None)),
                 Tab::Programs => s.state.programs().get(i).map(|h| {
-                    let id = ResultId::Program {
-                        channel: h.identity.clone(),
-                        start: h.start,
-                    };
+                    let id = ResultId::program(h);
                     (id, Some(h.clone()))
                 }),
                 Tab::Sports => s
@@ -875,6 +893,7 @@ mod tests {
         let id = ResultId::Program {
             channel: ChannelId::new(None, "synthetic-3"),
             start: 1_000,
+            end: 2_800,
         };
         assert_eq!(
             select_result(
@@ -895,6 +914,7 @@ mod tests {
             Outcome::CatchUp {
                 channel: 3,
                 start: 1_000,
+                end: 2_800,
             }
         );
     }
@@ -956,6 +976,7 @@ mod tests {
         let program = ResultId::Program {
             channel: hit.identity.clone(),
             start: 1_800_000_000,
+            end: 1_800_001_800,
         };
         let after = CombinedSchedule::new(
             vec![

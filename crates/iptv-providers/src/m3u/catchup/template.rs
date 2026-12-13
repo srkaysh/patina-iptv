@@ -79,6 +79,30 @@ fn live_placeholder(token: &str, vars: &Vars) -> Option<String> {
         .flatten()
 }
 
+/// A formatter may spread the date and time over multiple placeholders.
+pub(super) fn supports_seconds(template: &str, start: i64, end: i64) -> bool {
+    let mut minute = [false; 2];
+    let mut second = [false; 2];
+    for token in template
+        .split('{')
+        .skip(1)
+        .filter_map(|s| s.split_once('}').map(|v| v.0))
+    {
+        let (name, fmt) = token.split_once(':').unwrap_or((token, ""));
+        let index = match name {
+            "utc" | "start" | "M" | "S" => 0,
+            "utcend" | "end" => 1,
+            _ => continue,
+        };
+        minute[index] |= name == "M" || fmt.contains('M');
+        second[index] |= name == "S" || !token.contains(':') && name != "M" || fmt.contains('S');
+    }
+    [start, end]
+        .into_iter()
+        .enumerate()
+        .all(|(i, time)| !minute[i] || second[i] || time.rem_euclid(60) == 0)
+}
+
 fn placeholder(token: &str, vars: &Vars) -> Option<String> {
     let (name, arg) = match token.split_once(':') {
         Some((n, a)) => (n, Some(a)),

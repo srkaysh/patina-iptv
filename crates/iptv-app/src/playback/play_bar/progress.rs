@@ -28,11 +28,8 @@ pub(super) fn program(store: PlayBarStore) -> (usize, iptv_core::guide::Program)
         return (channel, catalog.program_at(channel, (hooks.focus_now)()));
     }
     let channel = (hooks.playing_channel)().unwrap_or(0);
-    let minute = match (hooks.playback_kind)() {
-        Playback::Live => (hooks.focus_now)(),
-        Playback::CatchUp { start, .. } => start,
-    };
-    (channel, catalog.program_at(channel, minute))
+    let program = (hooks.playback_kind)().program(&*catalog, channel, || (hooks.focus_now)());
+    (channel, program)
 }
 
 /// The progress line with its times; in catch-up a press or a drag on it

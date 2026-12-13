@@ -1312,8 +1312,7 @@ impl Runtime {
         if days == 0 || now < airing.start() || now.saturating_sub(airing.start()) > days * 86_400 {
             return None;
         }
-        // The existing resolver computes archive windows in whole guide
-        // minutes. Do not offer a rounded substitute for a subminute airing.
+        // The minute is for the UI. Only the exact UTC window may authorize a replay.
         let start = i32::try_from(
             airing
                 .start()
@@ -1321,25 +1320,18 @@ impl Runtime {
                 .div_euclid(60),
         )
         .ok()?;
-        let program = schedule.program_at(row, start);
-        if program.start != start
-            || unix_of(schedule, program.start) != airing.start()
-            || unix_of(schedule, program.end) != airing.end()
-        {
-            return None;
-        }
         let (epg, local) = iptv_guide::combined::epg_channel(schedule, row)?;
-        let offset = epg.minute(airing.start()).checked_sub(start)?;
-        let local_program = iptv_core::guide::Program {
-            start: program.start.checked_add(offset)?,
-            end: program.end.checked_add(offset)?,
+        let window = iptv_guide::playback::Archive {
+            start: airing.start(),
+            end: airing.end(),
         };
         matches!(
-            epg.resolve(
+            epg.resolve_archive(
                 local,
-                Some(local_program),
-                crate::time::playback_clock(now, Some(airing.start()))
-            ),
+                window,
+                0,
+                crate::time::playback_clock(now, Some(window.start)),
+            )?,
             iptv_guide::playback::Resolution::Play(_)
         )
         .then_some(start)

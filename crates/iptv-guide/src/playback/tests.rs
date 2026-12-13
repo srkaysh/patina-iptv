@@ -232,6 +232,10 @@ fn xtream_archive_bounds() {
         other => panic!("expected no archive, got {other:?}"),
     };
     let ch = xtream_channel(7, Some(2));
+    let supports = |start, end| iptv_providers::m3u::exact_archive_supported(&ch, start, end);
+    assert!(supports(1200, 1260));
+    assert!(!supports(1245, 1305));
+    assert!(!supports(1200, 1261));
     assert_eq!(no(&ch, NOW + 60, NOW + 120), CatchupError::FutureProgram);
     assert_eq!(
         no(&ch, NOW - 3 * 86_400, NOW - 3 * 86_400 + 60),

@@ -712,6 +712,7 @@ fn confirmation(store: SportsStore, kit: Kit, touch: TouchHook, size: Scale) -> 
             Pane::StartOver(option, at, _, matchup) => {
                 let live = option.clone();
                 let from_start = option.clone();
+                let dismiss = option.clone();
                 Some(
                     ui_kit::dialog_card_kit(kit, size, 540.0)
                         .test_id("sports-details")
@@ -743,7 +744,7 @@ fn confirmation(store: SportsStore, kit: Kit, touch: TouchHook, size: Scale) -> 
                                     },
                                     move || at == 0,
                                     move || {
-                                        store.play(option.clone(), PlaybackIntent::StartOver, true)
+                                        store.answer_watch(&option, Some(PlaybackIntent::StartOver))
                                     },
                                 ))
                                 .child(control(
@@ -751,7 +752,7 @@ fn confirmation(store: SportsStore, kit: Kit, touch: TouchHook, size: Scale) -> 
                                     touch,
                                     || tr("Watch live").to_owned(),
                                     move || at == 1,
-                                    move || store.play(live.clone(), PlaybackIntent::Live, true),
+                                    move || store.answer_watch(&live, Some(PlaybackIntent::Live)),
                                 )),
                         )
                         .child(control(
@@ -759,7 +760,7 @@ fn confirmation(store: SportsStore, kit: Kit, touch: TouchHook, size: Scale) -> 
                             touch,
                             || tr("Back").to_owned(),
                             || false,
-                            move || store.back(),
+                            move || store.answer_watch(&dismiss, None),
                         )),
                 )
             }

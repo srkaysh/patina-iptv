@@ -135,6 +135,14 @@ pub(crate) struct VodHeroView {
     pub(crate) backdrop: Option<(Key, String)>,
 }
 
+/// A rendered episode belongs to one series in one playlist incarnation.
+#[derive(Clone, PartialEq, Eq)]
+pub(crate) struct EpisodeRow {
+    series: Key,
+    incarnation: String,
+    pub(crate) episode: Episode,
+}
+
 /// Details-screen and episode-list facts.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct VodDetailsView {
@@ -495,17 +503,19 @@ impl VodStore {
         self.screen.with(|s| s.cards.get(index).cloned())
     }
 
-    pub(crate) fn episode_at(self, index: usize) -> Option<Episode> {
+    pub(crate) fn episode_at(self, index: usize) -> Option<EpisodeRow> {
         self.screen.with(|s| {
-            s.details
-                .as_ref()
-                .and_then(|d| {
-                    d.episodes
-                        .iter()
-                        .filter(|e| Some(e.season) == s.season)
-                        .nth(index)
-                })
-                .cloned()
+            let details = s.details.as_ref()?;
+            let episode = details
+                .episodes
+                .iter()
+                .filter(|e| Some(e.season) == s.season)
+                .nth(index)?;
+            Some(EpisodeRow {
+                series: details.item.key.clone(),
+                incarnation: details.incarnation.clone(),
+                episode: episode.clone(),
+            })
         })
     }
 
@@ -745,12 +755,19 @@ impl VodStore {
         }
     }
 
-    pub(crate) fn select_and_play_episode(self, key: Key) {
+    pub(crate) fn select_and_play_episode(self, row: &EpisodeRow) {
         if !self.is_live() {
             return;
         }
-        self.screen.update(|s| s.select_episode(key));
-        self.play(false);
+        let key = &row.episode.key;
+        if self.edit(|s| {
+            s.details
+                .as_ref()
+                .is_some_and(|d| d.item.key == row.series && d.incarnation == row.incarnation)
+                && s.select_episode(key.clone())
+        }) {
+            self.play_key(key.clone(), false);
+        }
     }
 
     pub(crate) fn open(self, kind: Kind) {
@@ -1225,11 +1242,12 @@ impl VodStore {
                     }
                     let ready = self.edit(|s| {
                         if !s.finish_operation(generation) {
-                            return None;
+                            return false;
                         }
                         match result {
                             Ok(details) => s.accept_retried_details(
                                 details,
+                                &item,
                                 &key,
                                 &incarnation,
                                 VodMessage::PlaybackUnavailable.tag(),
@@ -1244,12 +1262,12 @@ impl VodStore {
                                         incarnation: incarnation.clone(),
                                     },
                                 );
-                                None
+                                false
                             }
                         }
                     });
-                    if let Some(details) = ready {
-                        self.play_key(details, key, restart);
+                    if ready {
+                        self.play_key(key, restart);
                     }
                 }));
             }),
@@ -1309,55 +1327,68 @@ impl VodStore {
 
     pub(crate) fn play(self, restart: bool) {
         let target = self.screen.with_untracked(|s| {
-            s.details.clone().map(|d| {
-                let key = if d.item.key.kind == Kind::Movie {
-                    Some(d.item.key.clone())
-                } else {
-                    s.episode.clone()
-                };
-                (d, key)
-            })
+            let d = s.details.as_ref()?;
+            if d.item.key.kind == Kind::Movie {
+                Some(d.item.key.clone())
+            } else {
+                s.episode.clone()
+            }
         });
-        if let Some((details, Some(key))) = target {
-            self.play_key(details, key, restart);
+        if let Some(key) = target {
+            self.play_key(key, restart);
         }
     }
 
-    fn play_key(self, details: Details, key: Key, restart: bool) {
+    fn play_key(self, key: Key, restart: bool) {
         let Some(deps) = self.deps() else {
             return;
         };
+        let Some((item, incarnation)) = self.screen.with_untracked(|s| {
+            s.details
+                .as_ref()
+                .filter(|_| s.open)
+                .map(|d| (d.item.key.clone(), d.incarnation.clone()))
+        }) else {
+            return;
+        };
         let generation = self.edit(Screen::supersede_operation);
-        let parent = (key.kind == Kind::Episode).then(|| details.item.key.clone());
+        let parent = (key.kind == Kind::Episode).then(|| deps.port.vod_target(&item));
         let key_target = deps.port.vod_target(&key);
-        let run = {
-            let request = Rc::clone(&deps.hooks.request_parental);
-            move || {
-                if !self.is_live() || self.screen.with_untracked(|s| s.generation != generation) {
-                    return;
-                }
-                let current = Box::new(move || {
-                    self.is_live() && self.screen.with_untracked(|s| s.generation == generation)
-                });
-                request(
-                    key_target,
-                    current,
-                    Box::new(move || {
-                        if self.is_live()
-                            && self.screen.with_untracked(|s| s.generation == generation)
-                        {
-                            self.play_authorized(details, key, restart, true, None);
-                        }
-                    }),
-                );
+        // Keep the actual episode, including a Next choice, through both PINs.
+        // A refresh can reorder the list or move focus without changing it.
+        let selected = key.clone();
+        let current = move || {
+            self.is_live()
+                && self.screen.with_untracked(|s| {
+                    s.accepts_reply(generation)
+                        && s.details.as_ref().is_some_and(|details| {
+                            details.item.key == item
+                                && details.incarnation == incarnation
+                                && (selected == item
+                                    || details.episodes.iter().any(|e| e.key == selected))
+                        })
+                })
+        };
+        let parent_current = current.clone();
+        let request = Rc::clone(&deps.hooks.request_parental);
+        let run = move || {
+            if !current() {
+                return;
             }
+            request(
+                key_target,
+                Box::new(current.clone()),
+                Box::new(move || {
+                    if current()
+                        && let Some(details) = self.screen.with_untracked(|s| s.details.clone())
+                    {
+                        self.play_authorized(details, key, restart, true, None);
+                    }
+                }),
+            );
         };
         if let Some(parent) = parent {
-            let parent_target = deps.port.vod_target(&parent);
-            let current = Box::new(move || {
-                self.is_live() && self.screen.with_untracked(|s| s.generation == generation)
-            });
-            (deps.hooks.request_parental)(parent_target, current, Box::new(run));
+            (deps.hooks.request_parental)(parent, Box::new(parent_current), Box::new(run));
         } else {
             run();
         }
@@ -1405,7 +1436,7 @@ impl VodStore {
             }
             self.screen.update(|s| s.busy = false);
             if let Some(ended) = &after {
-                let held = (deps.hooks.vod_playing_key_is)(ended);
+                let held = (deps.hooks.vod_playing_ended_is)(ended);
                 let there = matches!(
                     ((deps.hooks.where_watched)(&series), full_screen),
                     (Watched::FullScreen, true) | (Watched::Details, false)
@@ -1450,23 +1481,20 @@ impl VodStore {
         let Some(deps) = self.deps() else {
             return;
         };
+        if !(deps.hooks.vod_playing_key_is)(&ended) {
+            return;
+        }
         self.mark_watched(&mut details, &ended, true);
         let autoplay = deps.port.autoplay_next_episode();
         match (deps.hooks.where_watched)(&details.item.key) {
             Watched::FullScreen | Watched::Details if autoplay => {
                 self.autoplay_next(ended, details, next_key, next_season)
             }
-            watched => self.wait_for_next(watched, details, next_key, next_season),
+            watched => self.wait_for_next(watched, details, &ended, next_key, next_season),
         }
     }
 
-    fn select_next(self, details: Details, key: &Key, season: u32, ready: bool) {
-        let notice = ready.then_some(VodMessage::ReadyForNext.tag());
-        self.screen
-            .update(|s| s.select_next_episode(details, key.clone(), season, notice));
-    }
-
-    fn wait_for_next(self, watched: Watched, details: Details, key: Key, season: u32) {
+    fn wait_for_next(self, watched: Watched, details: Details, ended: &Key, key: Key, season: u32) {
         let Some(deps) = self.deps() else {
             return;
         };
@@ -1476,7 +1504,14 @@ impl VodStore {
             }),
             Watched::Details => {
                 (deps.hooks.stop_playback)();
-                self.select_next(details, &key, season, true);
+                self.screen.update(|s| {
+                    s.select_next_episode(
+                        &details,
+                        ended,
+                        key,
+                        Some(VodMessage::ReadyForNext.tag()),
+                    );
+                });
             }
             Watched::Elsewhere => (deps.hooks.stop_playback)(),
         }
@@ -1492,7 +1527,8 @@ impl VodStore {
         tasks.spawn(Box::pin(async move {
             let series_allowed = deps.port.parental_check(series.clone()).await;
             let next_allowed = series_allowed && deps.port.parental_check(key.clone()).await;
-            if !self.is_live() || !(deps.hooks.vod_playing_key_is)(&ended) {
+            // Seeking back into the same episode cancels automatic advance.
+            if !self.is_live() || !(deps.hooks.vod_playing_ended_is)(&ended) {
                 return;
             }
             let generation_current = self.screen.with_untracked(|s| s.generation) == generation;
@@ -1505,10 +1541,20 @@ impl VodStore {
                     self.play_authorized(details, key, false, true, Some(ended))
                 }
                 Watched::Details if next_allowed => {
-                    self.select_next(details.clone(), &key, season, false);
-                    self.play_authorized(details, key, false, false, Some(ended));
+                    let current = self.edit(|s| {
+                        if s.select_next_episode(&details, &ended, key.clone(), None) {
+                            s.details.clone()
+                        } else {
+                            None
+                        }
+                    });
+                    if let Some(current) = current {
+                        self.play_authorized(current, key, false, false, Some(ended));
+                    } else {
+                        (deps.hooks.stop_playback)();
+                    }
                 }
-                watched => self.wait_for_next(watched, details, key, season),
+                watched => self.wait_for_next(watched, details, &ended, key, season),
             }
         }));
     }
@@ -1519,11 +1565,11 @@ impl VodStore {
                 s.episode
                     .as_ref()
                     .and_then(|key| d.next_episode(key))
-                    .map(|e| (d.clone(), e.key.clone()))
+                    .map(|e| e.key.clone())
             })
         });
-        if let Some((details, key)) = target {
-            self.play_key(details, key, false);
+        if let Some(key) = target {
+            self.play_key(key, false);
         }
     }
 
@@ -1821,6 +1867,214 @@ mod tests {
         store.close();
         store.enforce_parental(|_| false);
         assert!(!store.returns_to_untracked(&key_a));
+    }
+
+    fn show() -> Details {
+        let mut item = card("series");
+        item.key.kind = Kind::Series;
+        Details {
+            item,
+            incarnation: "synthetic".into(),
+            backdrop: None,
+            trailer: None,
+            resume_episode: None,
+            episodes: (1..=3)
+                .map(|number| Episode {
+                    key: Key {
+                        source: 1,
+                        kind: Kind::Episode,
+                        id: format!("series:{number}"),
+                    },
+                    number,
+                    season: 1,
+                    title: format!("Generated episode {number}"),
+                    plot: None,
+                    duration_secs: None,
+                    progress: Default::default(),
+                })
+                .collect(),
+        }
+    }
+
+    #[test]
+    fn episode_tap_follows_the_rendered_key_only_in_its_original_series_and_playlist() {
+        let rt = nsh_core::element::Runtime::default();
+        let _entered = rt.enter();
+        let queue = Rc::new(TestQueue::default());
+        let state = Rc::new(RefCell::new(FakeVodState::default()));
+        let (owner, store) = create_root(|| {
+            VodStore::new(
+                FakeVodPort(Rc::clone(&state)),
+                QueuePort(Rc::clone(&queue)),
+                VodHooks::default(),
+            )
+        });
+        store.screen.update(|s| {
+            s.begin(Kind::Series);
+            s.show_details(show());
+        });
+        let rendered = store.episode_at(1).unwrap();
+        let tap = || store.select_and_play_episode(&rendered);
+        let mut changed_series = show();
+        changed_series.item.key.id = "another-series".into();
+        let mut changed_playlist = show();
+        changed_playlist.incarnation = "another-incarnation".into();
+        for replacement in [changed_series, changed_playlist] {
+            store.screen.update(|s| s.show_details(replacement));
+            tap();
+            queue.pump();
+            assert!(state.borrow().plays.is_empty());
+        }
+        let mut moved = show();
+        moved.episodes.swap(1, 2);
+        store.screen.update(|s| s.show_details(moved));
+        tap();
+        queue.pump();
+        assert_eq!(
+            state.borrow().plays,
+            [(rendered.episode.key.clone(), false)]
+        );
+        let fresh = store.episode_at(1).unwrap();
+        assert_ne!(fresh.episode.key, rendered.episode.key);
+        store.select_and_play_episode(&fresh);
+        queue.pump();
+        assert_eq!(state.borrow().plays[1], (fresh.episode.key, false));
+        owner.dispose();
+    }
+
+    #[test]
+    fn next_episode_pin_keeps_a_moved_choice_and_rejects_a_removed_choice() {
+        let rt = nsh_core::element::Runtime::default();
+        let _entered = rt.enter();
+        for removed in [true, false] {
+            let queue = Rc::new(TestQueue::default());
+            let state = Rc::new(RefCell::new(FakeVodState::default()));
+            let held = Rc::new(RefCell::new(None));
+            let pin = Rc::clone(&held);
+            let (owner, store) = create_root(|| {
+                VodStore::new(
+                    FakeVodPort(Rc::clone(&state)),
+                    QueuePort(Rc::clone(&queue)),
+                    VodHooks {
+                        request_parental: Rc::new(move |_, current, done| {
+                            *pin.borrow_mut() = Some((current, done));
+                        }),
+                        ..VodHooks::default()
+                    },
+                )
+            });
+            let mut details = show();
+            let chosen = details.episodes[1].key.clone();
+            store.screen.update(|s| {
+                s.begin(Kind::Series);
+                s.show_details(details.clone());
+            });
+            let rendered = store.episode_at(1).unwrap();
+            store.next_episode();
+            let (current, allow_series) = held.borrow_mut().take().unwrap();
+            assert!(current());
+            allow_series();
+            let (current, allow_episode) = held.borrow_mut().take().unwrap();
+            details.episodes.swap(1, 2);
+            if removed {
+                details.episodes.pop();
+            }
+            let replacement = details.episodes[1].key.clone();
+            store.screen.update(|s| s.show_details(details));
+            assert_eq!(current(), !removed);
+            allow_episode();
+            queue.pump();
+            let grant = || {
+                let (current, done) = held.borrow_mut().take().unwrap();
+                assert!(current());
+                done();
+            };
+            if removed {
+                store.select_and_play_episode(&rendered);
+                assert!(held.borrow().is_none());
+                assert!(state.borrow().plays.is_empty());
+                store.select_and_play_episode(&store.episode_at(1).unwrap());
+                grant();
+                grant();
+                queue.pump();
+                assert_eq!(state.borrow().plays, [(replacement, false)]);
+            } else {
+                assert_eq!(state.borrow().plays, [(chosen.clone(), false)]);
+                // The fake rejects playback. Retry reads the same series again
+                // and needs fresh authorization for the original episode.
+                state.borrow_mut().retry_details = Some(show());
+                store.retry();
+                grant();
+                queue.pump();
+                grant();
+                grant();
+                queue.pump();
+                assert_eq!(
+                    state.borrow().plays,
+                    [(chosen.clone(), false), (chosen, false)]
+                );
+                let mut gone = show();
+                gone.episodes.remove(1);
+                state.borrow_mut().retry_details = Some(gone);
+                store.retry();
+                grant();
+                queue.pump();
+                assert!(held.borrow().is_none());
+                assert_eq!(state.borrow().plays.len(), 2);
+            }
+            owner.dispose();
+        }
+    }
+
+    #[test]
+    fn resuming_the_ended_episode_cancels_autoplay_during_access_and_resolution() {
+        let rt = nsh_core::element::Runtime::default();
+        let _entered = rt.enter();
+        let queue = Rc::new(TestQueue::default());
+        let state = Rc::new(RefCell::new(FakeVodState {
+            autoplay: true,
+            ..Default::default()
+        }));
+        let ended = Rc::new(Cell::new(true));
+        let still_ended = Rc::clone(&ended);
+        let published = Rc::new(RefCell::new(Vec::new()));
+        let plays = Rc::clone(&published);
+        let (owner, store) = create_root(|| {
+            VodStore::new(
+                FakeVodPort(Rc::clone(&state)),
+                QueuePort(Rc::clone(&queue)),
+                VodHooks {
+                    where_watched: Rc::new(|_| Watched::FullScreen),
+                    vod_playing_key_is: Rc::new(|_| true),
+                    vod_playing_ended_is: Rc::new(move |_| still_ended.get()),
+                    play_vod: Rc::new(move |playing, _, _| plays.borrow_mut().push(playing.key)),
+                    stop_playback: Rc::new(|| panic!("must not stop a restarted episode")),
+                    ..VodHooks::default()
+                },
+            )
+        });
+        let details = show();
+        let first = details.episodes[0].key.clone();
+        let second = details.episodes[1].key.clone();
+        let finish = || store.on_episode_ended(first.clone(), details.clone(), second.clone(), 1);
+        finish();
+        ended.set(false);
+        queue.pump();
+        assert!(state.borrow().plays.is_empty());
+        for restart in [true, false] {
+            ended.set(true);
+            let (release, held) = futures_channel::oneshot::channel();
+            state.borrow_mut().play_reply = Some(held);
+            finish();
+            queue.pump();
+            assert!(state.borrow().play_reply.is_none());
+            ended.set(!restart);
+            release.send(()).unwrap();
+            queue.pump();
+            assert_eq!(published.borrow().len(), usize::from(!restart));
+        }
+        assert_eq!(*published.borrow(), [second]);
+        owner.dispose();
     }
 
     #[test]

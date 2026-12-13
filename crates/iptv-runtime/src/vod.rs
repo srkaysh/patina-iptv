@@ -23,7 +23,7 @@ use std::{
     future::{Future, poll_fn},
     pin::pin,
     sync::{
-        Arc, Mutex,
+        Arc, Mutex, Weak,
         atomic::{AtomicBool, Ordering},
     },
     task::Poll,
@@ -37,6 +37,15 @@ struct Entry {
     locator: StreamLocator,
     parent: Option<Key>,
     episode: Option<u32>,
+}
+
+// The locator cache is bounded. Only a successful refresh of this series
+// can withdraw an in-flight episode. Evicting cached links is harmless.
+struct PendingEpisode {
+    series: Key,
+    incarnation: String,
+    key: Key,
+    removed: AtomicBool,
 }
 
 #[cfg(test)]
@@ -63,6 +72,10 @@ type CatalogResult = (Vec<Card>, bool, Vec<Source>, Vec<Category>);
 #[derive(Default)]
 pub(crate) struct State {
     entries: Mutex<BTreeMap<Key, Entry>>,
+    // Only full details reads publish episode locators. Keep an identity for
+    // each in-flight series so a slow reply cannot restore a removed episode.
+    series_reads: Mutex<BTreeMap<Key, Weak<()>>>,
+    pending_episodes: Mutex<Vec<Weak<PendingEpisode>>>,
     sessions: Mutex<BTreeMap<i64, (SourceConfig, iptv_providers::stalker::StalkerSession)>>,
     /// The discovery read in progress: one shelf is shown at a time, so a
     /// newer read, a closed shelf or a closed application cancels it.
@@ -73,6 +86,59 @@ pub(crate) struct State {
     playback_completion: Mutex<Option<PlaybackCompletion>>,
 }
 impl State {
+    fn begin_series_read(&self, series: &Key) -> Arc<()> {
+        let read = Arc::new(());
+        let mut reads = self.series_reads.lock().expect("series reads poisoned");
+        reads.retain(|_, pending| pending.strong_count() != 0);
+        reads.insert(series.clone(), Arc::downgrade(&read));
+        read
+    }
+
+    fn track_episode(&self, key: &Key, entry: &Entry) -> Option<Arc<PendingEpisode>> {
+        let pending = Arc::new(PendingEpisode {
+            series: entry.parent.clone()?,
+            incarnation: entry.incarnation.clone(),
+            key: key.clone(),
+            removed: AtomicBool::new(false),
+        });
+        let mut episodes = self
+            .pending_episodes
+            .lock()
+            .expect("pending episodes poisoned");
+        episodes.retain(|episode| episode.strong_count() != 0);
+        episodes.push(Arc::downgrade(&pending));
+        Some(pending)
+    }
+
+    fn accept_series(&self, read: Arc<()>, details: &Details) -> Result<(), Error> {
+        let series = &details.item.key;
+        let mut reads = self.series_reads.lock().expect("series reads poisoned");
+        if !reads
+            .get(series)
+            .is_some_and(|pending| pending.ptr_eq(&Arc::downgrade(&read)))
+        {
+            return Err(unavailable());
+        }
+        reads.remove(series);
+        drop(reads);
+        let episodes = self
+            .pending_episodes
+            .lock()
+            .expect("pending episodes poisoned");
+        for pending in episodes.iter().filter_map(Weak::upgrade) {
+            if pending.series == *series
+                && (pending.incarnation != details.incarnation
+                    || !details
+                        .episodes
+                        .iter()
+                        .any(|episode| episode.key == pending.key))
+            {
+                pending.removed.store(true, Ordering::Release);
+            }
+        }
+        Ok(())
+    }
+
     async fn wait_for_progress(
         &self,
         key: Option<&Key>,
@@ -469,6 +535,8 @@ impl Runtime {
         if cancel.is_canceled() {
             return Err(unavailable());
         }
+        let series_read =
+            (retain_playback && key.kind == Kind::Series).then(|| self.vod.begin_series_read(&key));
         self.parental_check(&target(&key))
             .await
             .map_err(|_| unavailable())?;
@@ -510,7 +578,7 @@ impl Runtime {
         let state = self.vod.clone();
         let work = services.clone();
         let key2 = key.clone();
-        let result = services
+        let (result, entries) = services
             .spawn(async move {
                 let client = work.network_client().map_err(|_| unavailable())?;
                 if cancel.is_canceled() {
@@ -855,24 +923,17 @@ url,
                 for (e, p) in episodes.iter_mut().zip(progress) {
                     e.progress = p;
                 }
-                if retain_playback {
-                    let mut cache = state
-                        .entries
-                        .lock()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner);
-                    if cache.len() + entries.len() > 30_000 {
-                        cache.clear();
-                    }
-                    cache.extend(entries);
-                }
-                Ok::<_, Error>(Details {
-                    item,
-                    backdrop,
-                    trailer,
-                    episodes,
-                    resume_episode,
-                    incarnation,
-                })
+                Ok::<_, Error>((
+                    Details {
+                        item,
+                        backdrop,
+                        trailer,
+                        episodes,
+                        resume_episode,
+                        incarnation,
+                    },
+                    entries,
+                ))
             })
             .await
             .map_err(|_| unavailable())??;
@@ -892,8 +953,23 @@ url,
             .await?;
         // Keep the source read last, then check access without yielding:
         // an expired or revoked grant cannot survive that final store await.
-        if !current || !self.parental_allowed(&target(&key)) {
+        if !current || !services.is_current() || !self.parental_allowed(&target(&key)) {
             return Err(unavailable());
+        }
+        if retain_playback {
+            if let Some(read) = series_read {
+                self.vod.accept_series(read, &result)?;
+            }
+            // Replace just this series, including when its new list is empty.
+            // A preview, failed read or stale reply never changes playback.
+            let mut cache = self.vod.entries.lock().expect("VOD entries poisoned");
+            if key.kind == Kind::Series {
+                cache.retain(|_, entry| entry.parent.as_ref() != Some(&key));
+            }
+            if cache.len() + entries.len() > 30_000 {
+                cache.clear();
+            }
+            cache.extend(entries);
         }
         Ok(result)
     }
@@ -933,6 +1009,7 @@ url,
             .get(&key)
             .cloned()
             .ok_or_else(unavailable)?;
+        let pending = self.vod.track_episode(&key, &entry);
         if let Some(parent) = &entry.parent {
             self.parental_check(&target(parent))
                 .await
@@ -1158,6 +1235,7 @@ url,
                 .parent
                 .as_ref()
                 .is_some_and(|parent| !self.parental_allowed(&target(parent)))
+            || pending.is_some_and(|episode| episode.removed.load(Ordering::Acquire))
         {
             return Err(unavailable());
         }
@@ -1425,6 +1503,7 @@ impl Runtime {
 /// edited source while a native handoff is pending.
 #[derive(Clone)]
 pub struct PublicationAuthority {
+    episode: Option<Arc<PendingEpisode>>,
     key: Key,
     parent: Option<Key>,
     incarnation: String,
@@ -1447,6 +1526,7 @@ impl Runtime {
             })
             .ok_or_else(unavailable)?;
         Ok(PublicationAuthority {
+            episode: self.vod.track_episode(&playing.key, entry),
             key: playing.key.clone(),
             parent: entry.parent.clone(),
             incarnation: entry.incarnation.clone(),
@@ -1459,7 +1539,8 @@ impl Runtime {
     ) -> impl std::future::Future<Output = bool> + Send + use<> {
         let services = self.services();
         async move {
-            services
+            let episode = authority.episode;
+            let current = services
                 .read(move |store| {
                     store.vod_read_snapshot(|store| {
                         let source = SourceId(authority.key.source);
@@ -1476,7 +1557,8 @@ impl Runtime {
                     })
                 })
                 .await
-                .unwrap_or(false)
+                .unwrap_or(false);
+            current && episode.is_none_or(|episode| !episode.removed.load(Ordering::Acquire))
         }
     }
 }

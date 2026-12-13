@@ -413,23 +413,36 @@ impl PlayBarCoord {
         }
     }
 
-    fn program(self) -> (usize, iptv_core::guide::Program) {
+    fn program(self) -> Option<(usize, iptv_core::guide::Program)> {
         crate::root::shared::guide_data(self.0);
         let schedule = crate::wiring::runtime_owner::schedule();
         if crate::root::player::playback(self.0) == Playback::Live
             && let Some(channel) = crate::playback::browse_playback::pending_channel(self.0)
         {
-            return (
+            return Some((
                 channel,
                 schedule.program_at(channel, crate::root::guide::focus_now(self.0)),
-            );
+            ));
         }
         let channel = crate::root::player::playing(self.0).unwrap_or(0);
         let minute = match crate::root::player::playback(self.0) {
             Playback::Live => crate::root::guide::focus_now(self.0),
+            Playback::CatchUp {
+                window: Some(window),
+                ..
+            } => {
+                let minute = crate::kit::clock::minute_of(&*schedule, window.start);
+                let (epg, local) = iptv_guide::combined::epg_channel(&*schedule, channel)?;
+                // Details accepts a guide cell. Never open the following listing.
+                let at = iptv_core::guide::unix_of(&*schedule, minute).checked_add(59)?;
+                if epg.archive_at(local, at) != Some(window) {
+                    return None;
+                }
+                minute
+            }
             Playback::CatchUp { start, .. } => start,
         };
-        (channel, schedule.program_at(channel, minute))
+        Some((channel, schedule.program_at(channel, minute)))
     }
 
     fn details(self) {
@@ -441,7 +454,10 @@ impl PlayBarCoord {
             hide(self.0);
             return;
         }
-        let (channel, p) = untracked(|| self.program());
+        let Some((channel, p)) = untracked(|| self.program()) else {
+            crate::kit::toast::notify(crate::kit::i18n::tr("No information"));
+            return;
+        };
         crate::root::recordings::remember(
             self.0,
             Origin {

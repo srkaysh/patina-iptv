@@ -240,27 +240,33 @@ fn episode_row(
     size: Scale,
     at: Position,
 ) -> impl IntoElement {
-    let ep = move || store.episode_at(at.index());
-    ui_kit::button_kit(
-        kit,
-        touch,
-        size,
-        move || ep().as_ref().map(episode_label).unwrap_or_default(),
-        move || ep().is_some_and(|e| store.details().selected_episode.as_ref() == Some(&e.key)),
-        move || {
-            if let Some(ep) = ep() {
-                store.select_and_play_episode(ep.key);
-            }
-        },
-    )
-    .w(move || size.px(300.0))
-    .min_h(move || size.px(180.0))
-    .mr(move || size.px(12.0))
-    .justify_end()
-    .test_id("vod-episode")
-    .accessibility_state(move || AccessibilityState {
-        selected: ep().is_some_and(|e| store.details().selected_episode.as_ref() == Some(&e.key)),
-        ..Default::default()
+    // A virtual cell can move. Rebuild its label and callback together so an
+    // earlier tap always carries the identity shown when it was rendered.
+    let row = computed(move || store.episode_at(at.index()));
+    dynamic(move || {
+        row.get().map(|rendered| {
+            let key = rendered.episode.key.clone();
+            let selected =
+                computed(move || store.details().selected_episode.as_ref() == Some(&key));
+            let label = episode_label(&rendered.episode);
+            ui_kit::button_kit(
+                kit,
+                touch,
+                size,
+                label,
+                move || selected.get(),
+                move || store.select_and_play_episode(&rendered),
+            )
+            .w(move || size.px(300.0))
+            .min_h(move || size.px(180.0))
+            .mr(move || size.px(12.0))
+            .justify_end()
+            .test_id("vod-episode")
+            .accessibility_state(move || AccessibilityState {
+                selected: selected.get(),
+                ..Default::default()
+            })
+        })
     })
 }
 

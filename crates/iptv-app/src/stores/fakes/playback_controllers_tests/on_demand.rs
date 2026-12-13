@@ -157,6 +157,12 @@ fn emby_eof_before_the_first_sample_completes_the_title() {
             let (movie, _) = fx.player.vod.get_untracked().unwrap();
             assert!(movie.ended && movie.progress.completed);
             assert_eq!(movie.progress.position_ms, 64_000);
+
+            // Play cancels a pending automatic advance before the URL returns.
+            main.finished.set(true);
+            player::set_paused(fx.owner, false);
+            assert!(!main.finished.get_untracked());
+            assert!(!fx.player.vod.get_untracked().unwrap().0.ended);
             fx.dispose();
         })
     });
@@ -175,17 +181,28 @@ fn an_emby_scrub_reopens_at_the_release_position_and_keeps_it_for_retry() {
             player::play_recording(ui, job, recording);
             wait_native_published(ui, stream).await;
             fx.player.recorded.set(None);
-            let (movie, mut source) = sample_vod("Generated movie");
+            let (mut movie, mut source) = sample_vod("Generated movie");
             source.set_header("X-Emby-Token", "generated-token");
             source.timeline_offset_ms = 60_000;
+            movie.ended = true;
             fx.player.vod.set(Some((movie, source)));
+            stream.finished.set(true);
             let token = stream.token.get_untracked();
             on_demand::observe(ui, 0, token, 0, 5_000, Some(120_000), true);
 
             crate::playback::seek::to(ui, 55, false);
             assert!(on_demand::seekable(ui));
             assert_eq!(stream.reopen_seek.get_untracked(), None);
+            let ended = || {
+                fx.player
+                    .vod
+                    .with_untracked(|p| p.as_ref().unwrap().0.ended)
+            };
+            assert!(stream.finished.get_untracked() && ended());
             crate::playback::seek::to(ui, 10, true);
+            // Pending autoplay must already see the seek before the provider replies.
+            assert!(!stream.finished.get_untracked());
+            assert!(!ended());
             let target = Some((10_000, StreamPreference::Transcode));
             assert_eq!(stream.reopen_seek.get_untracked(), target);
             assert!(!on_demand::seekable(ui));

@@ -382,6 +382,7 @@ mod tests {
         for not_live in [
             PlayBarHooks {
                 playback_kind: Rc::new(|| Playback::CatchUp {
+                    window: None,
                     start: 0,
                     offset: 0,
                 }),

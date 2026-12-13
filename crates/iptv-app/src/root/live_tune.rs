@@ -460,7 +460,12 @@ pub(crate) fn tune_with_grant(
     let Some(request) = begin(ui, LiveHistoryTiming::OnStart) else {
         return;
     };
-    Tune { request, group }.dispatch(ui, channel, playback, grant, can_wait);
+    Tune {
+        request,
+        group,
+        search: None,
+    }
+    .dispatch(ui, channel, playback, grant, can_wait);
 }
 
 fn begin(ui: Owner, history: LiveHistoryTiming) -> Option<TuneRequest> {
@@ -483,12 +488,30 @@ pub(super) fn tune_registered(
     Tune {
         request,
         group: TuneGroup::Current,
+        search: None,
     }
     .dispatch(ui, channel, playback, None, true);
 }
 
+pub(super) fn search_replay(
+    ui: Owner,
+    channel: usize,
+    playback: Playback,
+    ticket: std::rc::Weak<()>,
+) {
+    if let Some(request) = begin(ui, LiveHistoryTiming::OnStart) {
+        Tune {
+            request,
+            group: TuneGroup::Current,
+            search: Some(ticket),
+        }
+        .dispatch(ui, channel, playback, None, true);
+    }
+}
+
 #[derive(Clone)]
 struct Tune {
+    search: Option<std::rc::Weak<()>>,
     request: TuneRequest,
     group: TuneGroup,
 }
@@ -503,8 +526,19 @@ impl Tune {
         can_wait: bool,
     ) {
         let id = self.request.id;
-        if let PlayAdmission::Rejected = self.start(ui, channel, playback, grant, can_wait) {
+        let search = self.search.is_some();
+        if self
+            .search
+            .as_ref()
+            .is_some_and(|ticket| ticket.upgrade().is_none())
+        {
             retire(ui, id);
+            return;
+        }
+        match self.start(ui, channel, playback, grant, can_wait) {
+            PlayAdmission::Rejected => retire(ui, id),
+            PlayAdmission::Admitted if search => super::search::replay_admitted(ui, channel),
+            _ => {}
         }
     }
 
@@ -533,6 +567,73 @@ impl Tune {
         crate::playback::external_player::cancel_pending(ui);
         if !crate::playback::player::allow_guide_channel(channel) {
             return PlayAdmission::Rejected;
+        }
+        if let Playback::CatchUp {
+            start,
+            offset,
+            window: Some(window),
+        } = playback
+        {
+            let owner = crate::wiring::runtime_owner::runtime();
+            let schedule = owner.schedule();
+            let Some((epg, local)) = iptv_guide::combined::epg_channel(&*schedule, channel) else {
+                return PlayAdmission::Rejected;
+            };
+            let Some(pending) = crate::playback::player::PendingArchive::capture(
+                &*schedule,
+                channel,
+                start,
+                offset,
+                Some(window),
+            ) else {
+                return PlayAdmission::Rejected;
+            };
+            // Search can select an indexed listing from an older, unloaded day.
+            // Verify it before consuming a PIN or replacing the active player.
+            if !epg.supports_archive(local, window) {
+                crate::kit::toast::notify(crate::kit::i18n::tr("Channel unavailable"));
+                return PlayAdmission::Rejected;
+            }
+            let at = epg.stored_epg_time(local, window.start);
+            if !epg.ensure_loaded(at) {
+                let Some(epoch) = LiveTuneEpoch::of(ui) else {
+                    return PlayAdmission::Rejected;
+                };
+                let ticket = epoch.resume();
+                crate::wiring::data::pages::wait_for_page(&owner, epg, at, move |result| {
+                    if !epoch.is_current(ticket) {
+                        return;
+                    }
+                    ui.run(|| {
+                        if self
+                            .search
+                            .as_ref()
+                            .is_some_and(|ticket| ticket.upgrade().is_none())
+                        {
+                            retire(ui, self.request.id);
+                            return;
+                        }
+                        let schedule = crate::wiring::runtime_owner::schedule();
+                        if let Some((row, playback)) =
+                            result.ok().and_then(|_| pending.remap(&*schedule))
+                        {
+                            self.dispatch(ui, row, playback, grant, can_wait);
+                        } else {
+                            retire(ui, self.request.id);
+                            crate::kit::toast::notify(crate::kit::i18n::tr(
+                                "Guide time changed. Choose the program again.",
+                            ));
+                        }
+                    });
+                });
+                return PlayAdmission::Pending;
+            }
+            if !pending.confirmed(&*schedule, channel, crate::kit::clock::wall_unix()) {
+                crate::kit::toast::notify(crate::kit::i18n::tr(
+                    "Guide time changed. Choose the program again.",
+                ));
+                return PlayAdmission::Rejected;
+            }
         }
         match admit_and_reserve_for_play(
             ui,
@@ -836,7 +937,16 @@ fn admit_and_reserve_for_play(
             PlayAdmission::Rejected
         }
         ViewingAdmission::ParentalRequired(required) => {
+            let search = tune.and_then(|t| t.search.clone().map(|ticket| (ticket, t.request.id)));
             let still_current = move || {
+                if let Some((ticket, id)) = &search
+                    && ticket.upgrade().is_none()
+                {
+                    if ui.is_live() {
+                        retire(ui, *id);
+                    }
+                    return false;
+                }
                 tune_epoch.is_none_or(|epoch| {
                     if auxiliary {
                         epoch.auxiliary_current(ticket)
@@ -915,9 +1025,13 @@ fn prompt_for_tune(
     };
     let archive = match playback {
         Playback::Live => None,
-        Playback::CatchUp { start, offset } => {
+        Playback::CatchUp {
+            start,
+            offset,
+            window,
+        } => {
             let Some(pending) = crate::playback::player::PendingArchive::capture(
-                &*schedule, channel, start, offset,
+                &*schedule, channel, start, offset, window,
             ) else {
                 return PlayAdmission::Rejected;
             };
@@ -1209,6 +1323,7 @@ mod tests {
             let tune = Tune {
                 request,
                 group: TuneGroup::Current,
+                search: None,
             };
             assert!(matches!(
                 prompt_for_tune(

@@ -151,6 +151,29 @@ pub fn expand_live_url(url: &str, now: i64, local_offset_secs: i32) -> String {
     expand(url, &vars, Scope::Live).unwrap_or_else(|_| url.to_owned())
 }
 
+/// Reject an opening that would silently round into a neighbouring listing.
+/// Test the original bounds before applying a seek within the programme.
+pub fn exact_archive_supported(channel: &Channel, start: i64, end: i64) -> bool {
+    let Some(cu) = &channel.catch_up else {
+        return false;
+    };
+    let xtream = matches!(cu.kind, CatchUpKind::Xtream);
+    if matches!(channel.stream, StreamLocator::Url { .. }) {
+        let shift = i64::from(cu.correction_secs);
+        let (start, end) = (start.saturating_add(shift), end.saturating_add(shift));
+        if let Some(src) = cu.source.as_deref().map(str::trim)
+            && (matches!(
+                cu.kind,
+                CatchUpKind::Default | CatchUpKind::Append | CatchUpKind::Vod
+            ) || is_http(src))
+        {
+            return template::supports_seconds(src, start, end);
+        }
+        return !xtream || (start.rem_euclid(60) == 0 && end.rem_euclid(60) == 0);
+    }
+    !xtream || (start.rem_euclid(60) == 0 && end.rem_euclid(60) == 0)
+}
+
 /// The replay URL for a program on `channel`. See the module docs for the
 /// rules and the checks.
 pub fn build_catchup_url(channel: &Channel, req: CatchupRequest) -> Result<String, CatchupError> {

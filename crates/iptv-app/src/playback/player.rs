@@ -26,7 +26,7 @@ use std::time::Duration;
 use iptv_core::playback::{ErrorKind, PlaySource};
 use iptv_core::tracks::Tracks;
 use iptv_guide::EpgSchedule;
-use iptv_guide::playback::{Clock, Resolution, Unavailable};
+use iptv_guide::playback::{Archive, Clock, Resolution, Unavailable};
 use iptv_presentation::playback::{ChannelHistory, Decision, Outcome, Reopen, Selection};
 use iptv_presentation::playback_health::Health;
 use iptv_presentation::playback_health::Retry;
@@ -95,7 +95,7 @@ fn synthetic_url(schedule: &dyn Schedule, channel: usize, playback: Playback) ->
     use crate::host::MOCK_SERVER;
     Some(match playback {
         Playback::Live => format!("{MOCK_SERVER}/ch{}/index.m3u8", channel % 3),
-        Playback::CatchUp { start, offset } => {
+        Playback::CatchUp { start, offset, .. } => {
             let p = schedule.program_at(channel, start);
             let utc = iptv_core::guide::unix_of(schedule, p.start) + i64::from(offset);
             let duration = (p.end - p.start) * 60 - offset;
@@ -296,6 +296,9 @@ pub struct Stream {
     pub token: Signal<u64>,
     publication: Signal<iptv_core::playback::Publication>,
     airing: Stored<AiringPlayback>,
+    /// Captured on admission, before the first asynchronous authorization.
+    /// A health retry changes the session but keeps this archive selection.
+    archive: Stored<Option<PendingArchive>>,
     /// The open stream is live (not catch-up): the player bridges
     /// connections the server closes.
     pub live: Signal<bool>,
@@ -370,6 +373,7 @@ impl Stream {
             token: signal(0),
             publication: signal(Default::default()),
             airing: stored(AiringPlayback::default()),
+            archive: stored(None),
             live: signal(true),
             reconnect: signal(false),
             rendered: signal(None),
@@ -423,6 +427,23 @@ enum Resume {
 }
 
 impl Player {
+    pub(super) fn clear_ended(self) {
+        let stream = self.main();
+        if stream.finished.get_untracked() {
+            stream.finished.set(false);
+        }
+        if self
+            .vod
+            .with_untracked(|playing| playing.as_ref().is_some_and(|(p, _)| p.ended))
+        {
+            self.vod.update(|playing| {
+                if let Some((playing, _)) = playing {
+                    playing.ended = false;
+                }
+            });
+        }
+    }
+
     pub fn new() -> Self {
         let streams: [Stream; SURFACES] = std::array::from_fn(|_| Stream::new());
         Self {
@@ -714,28 +735,62 @@ fn clock(at: Option<i64>) -> Clock {
 }
 
 /// Identity and UTC survive a catalog reorder or a different guide epoch.
+#[derive(Clone)]
 pub(crate) struct PendingArchive {
     key: String,
     at: i64,
     offset: i32,
+    pub(super) window: Option<Archive>,
     authority: Option<iptv_guide::playback::ResolutionAuthority>,
     guide_offset: i32,
 }
 impl PendingArchive {
+    fn selected(schedule: &dyn Schedule, channel: usize, playback: Playback) -> Option<Self> {
+        let Playback::CatchUp {
+            start,
+            offset,
+            window,
+        } = playback
+        else {
+            return None;
+        };
+        Self::capture(schedule, channel, start, offset, window)
+    }
+
     pub(crate) fn capture(
         schedule: &dyn Schedule,
         channel: usize,
         start: i32,
         offset: i32,
+        window: Option<Archive>,
     ) -> Option<Self> {
         Some(Self {
             key: schedule.channel_key(channel)?,
-            at: iptv_core::guide::unix_of(schedule, start),
+            at: window.map_or_else(|| iptv_core::guide::unix_of(schedule, start), |w| w.start),
             offset,
+            window,
             authority: resolution_authority(schedule, channel),
             guide_offset: guide_offset(schedule, channel),
         })
     }
+
+    /// A provisional remap can wait for a missing page. Admission and
+    /// publication both require a loaded, still replayable occurrence.
+    pub(crate) fn confirmed(&self, schedule: &dyn Schedule, channel: usize, now: i64) -> bool {
+        let Some(window) = self.window else {
+            return false;
+        };
+        let Some((epg, local)) = iptv_guide::combined::epg_channel(schedule, channel) else {
+            return false;
+        };
+        let days = schedule.catchup_days(channel);
+        days > 0
+            && window.start <= now
+            && window.start >= now.saturating_sub(i64::from(days) * iptv_epg::DAY)
+            && epg.supports_archive(local, window)
+            && epg.archive_at(local, window.start) == Some(window)
+    }
+
     pub(crate) fn remap(&self, schedule: &dyn Schedule) -> Option<(usize, Playback)> {
         let channel = schedule.find_channel(&self.key)?;
         if guide_offset(schedule, channel) != self.guide_offset {
@@ -750,8 +805,13 @@ impl PendingArchive {
             (None, None) => {}
             _ => return None,
         }
+        if let Some(window) = self.window
+            && (authority != self.authority || !archive_current(schedule, channel, window))
+        {
+            return None;
+        }
         let seconds = self.at.checked_sub(schedule.epoch_unix())?;
-        if seconds.rem_euclid(60) != 0 {
+        if self.window.is_none() && seconds.rem_euclid(60) != 0 {
             return None;
         }
         let start = i32::try_from(seconds.div_euclid(60)).ok()?;
@@ -760,9 +820,48 @@ impl PendingArchive {
             Playback::CatchUp {
                 start,
                 offset: self.offset,
+                window: self.window,
             },
         ))
     }
+}
+
+impl Stream {
+    /// A seek or reconnect can beat the deferred guide row update. Only the
+    /// elapsed offset may change, never the selected airing or its authority.
+    fn replay(self, playback: Playback) -> Option<PendingArchive> {
+        let Playback::CatchUp { offset, window, .. } = playback else {
+            return None;
+        };
+        let mut choice = self.archive.get()?;
+        if self.key.get_untracked().as_ref() != Some(&choice.key) || choice.window != window {
+            return None;
+        }
+        choice.offset = offset;
+        Some(choice)
+    }
+
+    pub(super) fn seek_target(
+        self,
+        schedule: &dyn Schedule,
+        playback: Playback,
+        offset: i32,
+    ) -> Option<(usize, Playback)> {
+        let mut choice = self.replay(playback)?;
+        choice.offset = offset;
+        choice.remap(schedule)
+    }
+}
+
+/// A cold page still has to pass the exact check in `resolve_archive`.
+/// Reject a known mismatch before committing a new player session or PIN.
+fn archive_current(schedule: &dyn Schedule, channel: usize, window: Archive) -> bool {
+    let Some((epg, local)) = iptv_guide::combined::epg_channel(schedule, channel) else {
+        return false;
+    };
+    epg.supports_archive(local, window)
+        && (!epg.ensure_loaded(epg.stored_epg_time(local, window.start))
+            || epg.archive_at(local, window.start) == Some(window))
 }
 
 pub(crate) fn guide_offset(schedule: &dyn Schedule, channel: usize) -> i32 {
@@ -807,7 +906,8 @@ fn start(
     prepared: Option<PreparedSports>,
 ) {
     let ui = *ui;
-    let live = crate::root::player::playback_untracked(ui) == Playback::Live;
+    let playback = crate::root::player::playback_untracked(ui);
+    let live = playback == Playback::Live;
     let now = crate::root::shared::now_ms(ui);
     let mut session = 0;
     let player = crate::root::player::player(ui);
@@ -816,7 +916,10 @@ fn start(
     main.health.update(|h| session = h.start(live, now));
     main.airing.with(|airing| airing.start(session));
     player.manual_tune();
-    let key = crate::wiring::runtime_owner::schedule().channel_key(channel);
+    let schedule = crate::wiring::runtime_owner::schedule();
+    let key = schedule.channel_key(channel);
+    main.archive
+        .replace(PendingArchive::selected(&*schedule, channel, playback));
     main.key.set(key.clone());
     match request.kind {
         TuneKind::Select(timing) => {
@@ -835,7 +938,6 @@ fn start(
         }
     }
     if let Some(prepared) = prepared {
-        let playback = crate::root::player::playback_untracked(ui);
         commit_sports_source(ui, player, 0, session, playback, prepared);
     } else {
         open(ui, 0, session, Default::default(), None);
@@ -1125,6 +1227,7 @@ pub fn play_recording(
     native_player.leave_selection(ui);
     native_player.manual_tune();
     crate::root::player::command(ui, crate::root::player::PlayerCommand::SetPlaying(None));
+    native_player.main().archive.replace(None);
     native_player.main().key.set(None);
     crate::root::player::command(
         ui,
@@ -1175,6 +1278,7 @@ pub fn play_vod(
     native_player.leave_selection(ui);
     native_player.manual_tune();
     crate::root::player::command(ui, crate::root::player::PlayerCommand::SetPlaying(None));
+    native_player.main().archive.replace(None);
     native_player.main().key.set(None);
     crate::root::player::command(
         ui,
@@ -1260,6 +1364,7 @@ fn close(owner: Owner, player: Player, surface: usize) {
     stream.publication.update(|publication| publication.clear());
     stream.health.update(Health::stop);
     stream.airing.with(AiringPlayback::clear);
+    stream.archive.replace(None);
     stream.parked.set(None);
     stream.source.set(None);
     stream.timeline.set(Default::default());
@@ -1329,6 +1434,43 @@ fn vod_reopen_position(
     }
 }
 
+/// The subject of one asynchronous parental check. A matching row number
+/// cannot prove that the channel is still the one that passed the check.
+enum OpenTarget {
+    Live {
+        key: String,
+        authority: Option<iptv_guide::playback::ResolutionAuthority>,
+    },
+    Archive(PendingArchive),
+}
+
+impl OpenTarget {
+    fn capture(stream: Stream, schedule: &dyn Schedule, playback: Playback) -> Option<Self> {
+        match playback {
+            Playback::Live => {
+                let key = stream.key.get_untracked()?;
+                let row = schedule.find_channel(&key)?;
+                Some(Self::Live {
+                    key,
+                    authority: resolution_authority(schedule, row),
+                })
+            }
+            Playback::CatchUp { .. } => Some(Self::Archive(stream.replay(playback)?)),
+        }
+    }
+
+    fn remap(&self, schedule: &dyn Schedule) -> Option<(usize, Playback)> {
+        match self {
+            Self::Live { key, authority } => {
+                let channel = schedule.find_channel(key)?;
+                (resolution_authority(schedule, channel).as_ref() == authority.as_ref())
+                    .then_some((channel, Playback::Live))
+            }
+            Self::Archive(choice) => choice.remap(schedule),
+        }
+    }
+}
+
 /// Resolves what `surface` plays and hands the stream to its player.
 fn open(
     ui: Owner,
@@ -1370,6 +1512,9 @@ fn open(
                 preference,
             )
         });
+        // Read the ended position first so Play restarts at zero. Invalidate
+        // pending autoplay before yielding to the provider for a new URL.
+        native_player.clear_ended();
         let key = playing.key.clone();
         crate::wiring::tasks::spawn_in_app(async move {
             let owner = crate::wiring::runtime_owner::runtime();
@@ -1437,13 +1582,36 @@ fn open(
         return;
     }
 
-    if let Some((channel, _)) = target(ui, surface)
-        && let Some(target) = live_target(ui, channel)
-    {
+    let Some((_, playback)) = target(ui, surface) else {
+        open_allowed(ui, native_player, surface, session);
+        return;
+    };
+    // Never authorize the row that happens to occupy the old position.
+    let schedule = crate::wiring::runtime_owner::schedule();
+    let Some(choice) = OpenTarget::capture(stream, &*schedule, playback) else {
+        // An empty guide has no channel to authorize. Keep the ordinary
+        // unavailable-channel failure path until a catalog arrives.
+        fail(
+            ui,
+            surface,
+            session,
+            ErrorKind::Unavailable,
+            key("no channel").into(),
+        );
+        return;
+    };
+    let Some((channel, playback)) = choice.remap(&*schedule) else {
+        stop_surface(ui, surface);
+        return;
+    };
+    if target(ui, surface) != Some((channel, playback)) {
+        apply_open_target(ui, stream, surface, channel, playback);
+    }
+    if let Some(subject) = live_target(ui, channel) {
         let continuation = async move {
             let owner = crate::wiring::runtime_owner::runtime();
             let allowed = owner
-                .live_channel_allowed(iptv_library::SourceId(target.source), target.id)
+                .live_channel_allowed(iptv_library::SourceId(subject.source), subject.id.clone())
                 .await
                 .unwrap_or(false);
             #[cfg(feature = "test-support")]
@@ -1453,7 +1621,13 @@ fn open(
             if !ui.is_live() || !stream.is_current(session) {
                 return;
             }
-            if allowed {
+            if allowed
+                && let Some((channel, playback)) = choice.remap(&*owner.schedule())
+                && live_target(ui, channel).as_ref() == Some(&subject)
+            {
+                if target(ui, surface) != Some((channel, playback)) {
+                    apply_open_target(ui, stream, surface, channel, playback);
+                }
                 open_allowed(ui, native_player, surface, session);
             } else {
                 stop_surface(ui, surface);
@@ -1576,29 +1750,25 @@ fn open_allowed(ui: Owner, player: Player, surface: usize, session: u64) {
     // An older day's program: capture semantic identity and UTC before
     // waiting. A catalog replacement can synchronously complete this waiter before
     // the deferred follow_playing effect has remapped the numeric row.
-    if let Playback::CatchUp { start, offset } = playback {
+    if let Playback::CatchUp { start, window, .. } = playback {
         let request = ArchivePageRequest {
             window: ui,
             stream,
             surface,
             session,
             playback,
-            pending: PendingArchive::capture(&*schedule, channel, start, offset),
+            pending: stream.replay(playback),
         };
         if !crate::wiring::data::pages::ready(
             &crate::wiring::runtime_owner::runtime(),
             &schedule,
             channel,
-            iptv_core::guide::unix_of(&*schedule, start),
+            window.map_or_else(|| iptv_core::guide::unix_of(&*schedule, start), |w| w.start),
             move |result| request.complete(result),
         ) {
             return;
         }
     }
-    let (archive, offset) = match playback {
-        Playback::Live => (None, 0),
-        Playback::CatchUp { start, offset } => (Some(schedule.program_at(channel, start)), offset),
-    };
     let combined = schedule
         .as_any()
         .and_then(|s| s.downcast_ref::<iptv_guide::combined::CombinedSchedule>());
@@ -1616,15 +1786,15 @@ fn open_allowed(ui: Owner, player: Player, surface: usize, session: u64) {
         }
         return;
     };
-    let at = archive.map(|p| iptv_core::guide::unix_of(&*schedule, p.start));
-    let resolution = match combined {
-        Some(s) => s.resolve_from(channel, archive, i64::from(offset), clock(at)),
-        None => real_schedule(&schedule).unwrap().resolve_from(
-            channel,
-            archive,
-            i64::from(offset),
-            clock(at),
-        ),
+    let Some(resolution) = guide_stream_resolution(&*schedule, channel, playback) else {
+        fail(
+            ui,
+            surface,
+            session,
+            ErrorKind::Unavailable,
+            crate::kit::i18n::tr("Guide time changed. Choose the program again.").into(),
+        );
+        return;
     };
     let authority = resolution_authority(&*schedule, channel);
     match resolution {
@@ -1648,9 +1818,9 @@ fn open_allowed(ui: Owner, player: Player, surface: usize, session: u64) {
     }
 }
 
-/// Resolves the source for a verified Sports airing before replacing the
-/// current player session. Portal results still require post-I/O admission.
-pub(crate) fn sports_stream_resolution(
+/// Resolve a guide selection using the member schedule's own channel.
+/// Exact listings must still match after a PIN or page wait.
+pub(crate) fn guide_stream_resolution(
     schedule: &dyn Schedule,
     channel: usize,
     playback: Playback,
@@ -1658,7 +1828,23 @@ pub(crate) fn sports_stream_resolution(
     let (epg, local) = iptv_guide::combined::epg_channel(schedule, channel)?;
     let (archive, offset) = match playback {
         Playback::Live => (None, 0),
-        Playback::CatchUp { start, offset } => (Some(schedule.program_at(channel, start)), offset),
+        Playback::CatchUp {
+            window: Some(window),
+            offset,
+            ..
+        } => {
+            return epg.resolve_archive(
+                local,
+                window,
+                i64::from(offset),
+                clock(Some(window.start)),
+            );
+        }
+        Playback::CatchUp {
+            start,
+            offset,
+            window: None,
+        } => (Some(schedule.program_at(channel, start)), offset),
     };
     // CombinedSchedule converts its projected program to the member's guide
     // epoch. Both a direct source and a portal request use the same resolver.
@@ -1702,20 +1888,7 @@ impl ArchivePageRequest {
             pending.and_then(|pending| pending.remap(&*crate::wiring::runtime_owner::schedule()))
         });
         if let Some((channel, playback)) = target {
-            batch(|| {
-                if surface == 0 {
-                    crate::root::player::command(
-                        ui,
-                        crate::root::player::PlayerCommand::SetPlaying(Some(channel)),
-                    );
-                    crate::root::player::command(
-                        ui,
-                        crate::root::player::PlayerCommand::SetPlayback(playback),
-                    );
-                } else {
-                    stream.channel.set(Some(channel));
-                }
-            });
+            apply_open_target(ui, stream, surface, channel, playback);
             open(ui, surface, session, Default::default(), None);
         } else {
             fail(
@@ -1727,6 +1900,29 @@ impl ArchivePageRequest {
             );
         }
     }
+}
+
+fn apply_open_target(
+    ui: Owner,
+    stream: Stream,
+    surface: usize,
+    channel: usize,
+    playback: Playback,
+) {
+    batch(|| {
+        if surface == 0 {
+            crate::root::player::command(
+                ui,
+                crate::root::player::PlayerCommand::SetPlaying(Some(channel)),
+            );
+            crate::root::player::command(
+                ui,
+                crate::root::player::PlayerCommand::SetPlayback(playback),
+            );
+        } else {
+            stream.channel.set(Some(channel));
+        }
+    });
 }
 
 fn source_allowed(ui: Owner, player: Player, surface: usize) -> bool {
@@ -1961,6 +2157,23 @@ fn load_authorized(
                 "independent"
             },
         );
+        // The guide can change while the relay prepares this exact replay.
+        // Keep its original authority even when a replacement reuses the key.
+        let replay = match target(ui, surface) {
+            Some((
+                _,
+                playback @ Playback::CatchUp {
+                    window: Some(_), ..
+                },
+            )) => {
+                let Some(pending) = stream.replay(playback) else {
+                    stop_surface(ui, surface);
+                    return;
+                };
+                Some(pending)
+            }
+            _ => None,
+        };
         let prepared = owner.prepare_independent_source(surface, provider, source, authority);
         let continuation = async move {
             let result = prepared.await;
@@ -1988,6 +2201,21 @@ fn load_authorized(
                 if !authorized {
                     stop_surface(ui, surface);
                     return;
+                }
+            }
+            if let Some(pending) = replay {
+                let schedule = owner.schedule();
+                let Some((channel, playback)) = pending.remap(&*schedule).filter(|(row, _)| {
+                    pending.confirmed(&*schedule, *row, crate::kit::clock::wall_unix())
+                }) else {
+                    stop_surface(ui, surface);
+                    crate::kit::toast::notify(crate::kit::i18n::tr(
+                        "Guide time changed. Choose the program again.",
+                    ));
+                    return;
+                };
+                if target(ui, surface) != Some((channel, playback)) {
+                    apply_open_target(ui, stream, surface, channel, playback);
                 }
             }
             publish_source(ui, player, surface, session, source, open_identity);
@@ -2497,7 +2725,7 @@ mod pending_archive_regressions {
             stream.source.set(Some(existing.clone()));
             stream.channel.set(Some(9));
             let guide = guide(false, 1_800_000_000, "generated-original");
-            let pending = PendingArchive::capture(&guide, 0, -1800, 0);
+            let pending = PendingArchive::capture(&guide, 0, -1800, 0, None);
             assert!(pending.is_some());
             window.dispose();
             let replacement = PlaySource::new("https://example.test/late.ts");
@@ -2567,9 +2795,66 @@ mod pending_archive_regressions {
     }
 
     #[test]
+    fn delayed_authorization_seek_and_retry_use_the_original_stream_before_follow_playing() {
+        let rt = nsh_core::element::Runtime::default();
+        let _entered = rt.enter();
+        let (root, ()) = nsh_core::element::create_root(|| {
+            let stream = Stream::new();
+            let epoch = 1_800_000_000;
+            // The cold page can be remapped before the listing itself is verified.
+            let guide_at = |reversed, day, source: &str| {
+                guide(reversed, day, source).held_only(epoch - 600, epoch + 600)
+            };
+            let before = guide_at(false, epoch, "generated-original");
+            let window = Some(Archive {
+                start: epoch - 3600 + 45,
+                end: epoch - 3540 + 45,
+            });
+            let replay = Playback::CatchUp {
+                start: -60,
+                offset: 3,
+                window,
+            };
+            stream.key.set(before.channel_key(0));
+            stream
+                .archive
+                .replace(PendingArchive::selected(&before, 0, replay));
+            let pending = OpenTarget::capture(stream, &before, replay).unwrap();
+            let live = OpenTarget::capture(stream, &before, Playback::Live).unwrap();
+
+            let reordered = guide_at(true, epoch + 86400, "generated-original");
+            let moved = |offset| {
+                Some((
+                    1,
+                    Playback::CatchUp {
+                        start: -1500,
+                        offset,
+                        window,
+                    },
+                ))
+            };
+            assert_eq!(pending.remap(&reordered), moved(3));
+            assert_eq!(live.remap(&reordered), Some((1, Playback::Live)));
+            assert_eq!(stream.seek_target(&reordered, replay, 13), moved(13));
+            let retry = OpenTarget::capture(stream, &reordered, replay).unwrap();
+            assert_eq!(retry.remap(&reordered), moved(3));
+
+            let replaced = guide_at(true, epoch + 86400, "generated-replacement");
+            assert_eq!(replaced.channel_key(1), before.channel_key(0));
+            assert!(live.remap(&replaced).is_none());
+            assert!(pending.remap(&replaced).is_none());
+            assert!(retry.remap(&replaced).is_none());
+            assert!(stream.seek_target(&replaced, replay, 13).is_none());
+            stream.key.set(reordered.channel_key(0));
+            assert!(stream.seek_target(&reordered, replay, 13).is_none());
+        });
+        root.dispose();
+    }
+
+    #[test]
     fn pending_catchup_remaps_identity_and_utc_before_replacement_retry() {
         let before = guide(false, 1_800_000_000, "generated-original");
-        let pending = PendingArchive::capture(&before, 0, -1800, 73).unwrap();
+        let pending = PendingArchive::capture(&before, 0, -1800, 73, None).unwrap();
         // Simulate a successful replacement wakeup for a request captured
         // against old row 0 and minute -1800.
         let after = guide(true, before.epoch_unix() + 86400, "generated-original");
@@ -2578,7 +2863,7 @@ mod pending_archive_regressions {
         let (row, playback) = pending.remap(&after).unwrap();
         assert_eq!(row, 1);
         assert_eq!(before.channel_key(0), after.channel_key(row));
-        let Playback::CatchUp { start, offset } = playback else {
+        let Playback::CatchUp { start, offset, .. } = playback else {
             panic!("catch-up retry");
         };
         assert_eq!(start, -1800 - 1440);
@@ -2599,7 +2884,7 @@ mod pending_archive_regressions {
         use iptv_core::organization::GroupPreferences;
 
         let schedule = guide(false, 1_800_000_000, "generated-original");
-        let pending = PendingArchive::capture(&schedule, 0, -60, 0).unwrap();
+        let pending = PendingArchive::capture(&schedule, 0, -60, 0, None).unwrap();
         schedule.set_organization(iptv_guide::Organization {
             group_preferences: [(
                 "__other__".into(),
@@ -2704,6 +2989,7 @@ mod admitted_start_tests {
         let runtime = Rc::new(runtime_owner::new_runtime(directory.path().to_owned()));
         let observed = StartObservations::default();
         let old_kind = Playback::CatchUp {
+            window: None,
             start: 60,
             offset: 0,
         };

@@ -20,15 +20,23 @@ pub fn bind(ui: nsh_core::prelude::Owner) {
             crate::root::player::playing(ui),
             crate::root::player::playback(ui),
         ) {
-            (Some(channel), Playback::CatchUp { start, .. }) => Some((channel, start)),
+            (Some(channel), Playback::CatchUp { start, window, .. }) => {
+                Some((channel, start, window))
+            }
             _ => None,
         };
         untracked(|| {
             let schedule = crate::wiring::runtime_owner::schedule();
             iptv_runtime::data::pages::pin_archive(
                 &crate::wiring::runtime_owner::runtime(),
-                archive.map(|(channel, minute)| {
-                    (channel, iptv_core::guide::unix_of(&*schedule, minute))
+                archive.map(|(channel, minute, window)| {
+                    (
+                        channel,
+                        window.map_or_else(
+                            || iptv_core::guide::unix_of(&*schedule, minute),
+                            |w| w.start,
+                        ),
+                    )
                 }),
             );
         });
@@ -74,4 +82,4 @@ fn set_away(surface: usize, away: bool) {
     }
 }
 
-pub use iptv_runtime::data::pages::{ready, want};
+pub use iptv_runtime::data::pages::{ready, wait_for_page, want};

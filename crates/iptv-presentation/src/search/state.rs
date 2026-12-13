@@ -86,11 +86,26 @@ pub enum ResultId {
     Program {
         channel: iptv_search::ChannelId,
         start: UnixTime,
+        end: UnixTime,
     },
     Sports(EventKey),
 }
 
 impl ResultId {
+    /// Both bounds distinguish a selected occurrence from a revised listing.
+    pub fn program(hit: &ProgramHit) -> Self {
+        Self::Program {
+            channel: hit.identity.clone(),
+            start: hit.start,
+            end: hit.end,
+        }
+    }
+
+    pub fn matches_program(&self, hit: &ProgramHit) -> bool {
+        matches!(self, Self::Program {channel, start, end}
+            if *channel == hit.identity && *start == hit.start && *end == hit.end)
+    }
+
     /// The channel carried by guide results. A Sports result carries only a fixture identity.
     pub fn channel(&self) -> Option<&iptv_search::ChannelId> {
         match self {
@@ -258,10 +273,7 @@ impl SearchState {
                 .channels
                 .get(i)
                 .map(|h| ResultId::Channel(h.identity.clone())),
-            Tab::Programs => self.programs.get(i).map(|h| ResultId::Program {
-                channel: h.identity.clone(),
-                start: h.start,
-            }),
+            Tab::Programs => self.programs.get(i).map(ResultId::program),
             Tab::Sports => self
                 .sports
                 .get(i)

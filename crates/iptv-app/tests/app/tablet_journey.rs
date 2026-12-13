@@ -298,6 +298,8 @@ fn touch_alone_plays_a_channel_and_a_past_program_and_returns() {
         .duration_since(UNIX_EPOCH)
         .unwrap()
         .as_secs() as i64;
+    // Always exercise an XMLTV start that differs from its guide minute.
+    let now = now.div_euclid(60) * 60 + 45;
     let guide_path = home.path().join("guide.xml");
     std::fs::write(&guide_path, guide(now)).unwrap();
     let playlist = playlist(&guide_path.display().to_string());
@@ -372,9 +374,8 @@ fn touch_alone_plays_a_channel_and_a_past_program_and_returns() {
         replay[1].contains("one"),
         "the replay is channel one's: {replay:?}"
     );
-    // The schedule maps XMLTV starts to whole guide minutes. Check the replay
-    // request is Recital's exact minute, not just another archived show on one.
-    let recital_utc = ((now - 25 * 60 - 2 * SLOT).div_euclid(60) * 60).to_string();
+    // The replay URL must preserve Recital's exact XMLTV start.
+    let recital_utc = (now - 25 * 60 - 2 * SLOT).to_string();
     let requested_utc = replay[1]
         .split_once('?')
         .and_then(|(_, query)| query.split('&').find_map(|pair| pair.strip_prefix("utc=")));

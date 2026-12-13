@@ -533,3 +533,21 @@ fn extreme_inputs_do_not_panic() {
         let _ = build_catchup_url(&ch, req);
     }
 }
+
+#[test]
+fn custom_archive_templates_must_preserve_subminute_start_times() {
+    for (token, exact) in [
+        ("{utc:Y-m-d_H:M}", false),
+        ("{Y}{m}{d}{H}{M}", false),
+        ("{utc}", true),
+        ("{start:H:M:S}", true),
+        ("{H}{M}{S}", true),
+    ] {
+        let ch = channel(
+            &format!(r#"catchup="default" catchup-source="?start={token}&duration={{duration}}""#),
+            "https://example.test/synthetic",
+        );
+        assert_eq!(exact_archive_supported(&ch, 1245, 1305), exact);
+        assert!(exact_archive_supported(&ch, 1200, 1260));
+    }
+}

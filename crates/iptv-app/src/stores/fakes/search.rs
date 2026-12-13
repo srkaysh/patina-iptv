@@ -217,11 +217,14 @@ mod tests {
 
         let rt = Runtime::default();
         let _entered = rt.enter();
-        let start = 1_200;
-        let end = start + 1_800;
+        // A one-minute airing starts 45 seconds into its guide cell.
+        // Rounding up for playback would select the following occurrence.
+        let start = 1_245;
+        let end = start + 60;
         let replay = Playback::CatchUp {
             start: 20,
             offset: 0,
+            window: Some(iptv_guide::playback::Archive { start, end }),
         };
         for tap in [false, true] {
             for (airing, now, expected) in [
@@ -271,6 +274,7 @@ mod tests {
                 let focus = Focus::Result(ResultId::Program {
                     channel: identity,
                     start,
+                    end,
                 });
                 store.key(Action::Select);
                 assert_eq!(
@@ -284,6 +288,19 @@ mod tests {
                     store.key(Action::Select);
                 }
                 assert_eq!(*actions.borrow(), [(3, expected)], "tap={tap}, now={now}");
+                if expected == Some(replay) {
+                    // A request without admission must leave the results usable.
+                    assert!(store.is_open());
+                    let original = store.replay_ticket();
+                    store.close();
+                    store.open();
+                    assert!(original.upgrade().is_none());
+                    let fresh = store.replay_ticket();
+                    assert!(fresh.upgrade().is_some());
+                    store.replay_admitted();
+                    assert!(!store.is_open());
+                    assert!(fresh.upgrade().is_none());
+                }
                 owner.dispose();
             }
         }

@@ -22,7 +22,8 @@ use iptv_core::import_limits::{ImportLimits, LimitExceeded, LimitKind};
 use std::collections::HashMap;
 
 pub use catchup::{
-    CatchupError, CatchupRequest, DEFAULT_CATCHUP_WINDOW_DAYS, build_catchup_url, expand_live_url,
+    CatchupError, CatchupRequest, DEFAULT_CATCHUP_WINDOW_DAYS, build_catchup_url,
+    exact_archive_supported, expand_live_url,
 };
 
 use crate::id::{ContentId, GroupId, IdDeduper};

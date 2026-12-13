@@ -216,6 +216,18 @@ pub fn ready(
     if epg.ensure_loaded(t) {
         return true;
     }
+    wait_for_page(owner, epg, t, retry);
+    false
+}
+
+/// Register for a page that `ensure_loaded` just requested, without changing
+/// the active archive pin. A selection can still be refused before admission.
+pub fn wait_for_page(
+    owner: &Rc<crate::Runtime>,
+    epg: &EpgSchedule,
+    t: UnixTime,
+    retry: impl FnOnce(Result<(), PageReadError>) + 'static,
+) {
     log::info!("iptv data: catch-up waits for its guide day");
     let request = epg.pending_page(t);
     owner.catalog.page_waiters().with(|w| {
@@ -224,7 +236,6 @@ pub fn ready(
             complete: Box::new(retry),
         })
     });
-    false
 }
 
 /// Pin the active archive day and release other pins when playback changes.
