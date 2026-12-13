@@ -663,7 +663,6 @@ root/live_tune.rs	root::player_windows::awaiting_pin
 root/live_tune.rs	root::player_windows::on_surface_untracked
 root/live_tune.rs	root::player_windows::take_rollback
 root/live_tune.rs	root::recordings::remember
-root/live_tune.rs	root::search::replay_admitted
 root/live_tune.rs	root::shared::library_shown_untracked
 root/live_tune.rs	root::sports_tune::provide
 root/live_tune.rs	root::sports_tune::supersede
@@ -978,7 +977,7 @@ root/search.rs	root::chrome::ChromeCommand
 root/search.rs	root::chrome::apply
 root/search.rs	root::chrome::mode_untracked
 root/search.rs	root::guide::focus_now
-root/search.rs	root::live_tune::search_replay
+root/search.rs	root::live_tune::tune_scoped
 root/search.rs	root::menu::open_description
 root/search.rs	root::panels::show_playing
 root/search.rs	root::player::playing
