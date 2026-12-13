@@ -666,6 +666,10 @@ pub(in crate::sports) fn collect_with_feeds<'a>(
         {
             slots_by_fixture[*first].push(index);
         }
+        let bindings = rules.get(&channel.row.key).map_or(&[][..], Vec::as_slice);
+        if !bindings.is_empty() {
+            assigned.insert(index, bindings);
+        }
         if !channel.event_slot {
             let row = channel.row;
             let identity = Identity {
@@ -673,10 +677,6 @@ pub(in crate::sports) fn collect_with_feeds<'a>(
                 incarnation: row.source_incarnation.clone(),
                 channel: row.key.content.to_string(),
             };
-            let bindings = rules.get(&row.key).map_or(&[][..], Vec::as_slice);
-            if !bindings.is_empty() {
-                assigned.insert(index, bindings);
-            }
             let detected = mapped_team_hint(
                 row.group_name.as_deref(),
                 row.station_name.as_deref(),
@@ -813,12 +813,14 @@ pub(in crate::sports) fn collect_with_feeds<'a>(
             preferences.insert(index, priority);
             // A whole sport or league group narrows retrieval, but it doesn't
             // imply that every member carries every game.
-            if bindings.iter().any(|rule| {
-                rule.priority == priority
-                    && rule.target.applies(&game.identity.league, teams)
-                    && (matches!(rule.subject.item, Item::Channel(_))
-                        || matches!(rule.target, Target::Team(_)))
-            }) {
+            if !channels[index].event_slot
+                && bindings.iter().any(|rule| {
+                    rule.priority == priority
+                        && rule.target.applies(&game.identity.league, teams)
+                        && (matches!(rule.subject.item, Item::Channel(_))
+                            || matches!(rule.target, Target::Team(_)))
+                })
+            {
                 matches.entry(index).or_insert(Rank {
                     matchup: false,
                     team: true,

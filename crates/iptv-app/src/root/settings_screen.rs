@@ -25,12 +25,7 @@ pub(crate) fn build_settings_store(
     player: crate::playback::player::Player,
 ) -> SettingsStore {
     let hooks = SettingsHooks {
-        mappings_changed: Rc::new(move || {
-            if let Some(store) = crate::root::sports::store(ui) {
-                store.restore_organization(None, true);
-                store.reload();
-            }
-        }),
+        mappings_changed: Rc::new(move || crate::root::sports::mappings_changed(ui)),
         request_parental_settings: Rc::new(move |done| {
             crate::wiring::navigation::request(ui, iptv_core::parental::Target::settings(), done);
         }),

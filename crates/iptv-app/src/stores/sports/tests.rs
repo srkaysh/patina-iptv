@@ -3195,6 +3195,8 @@ fn team_feeds_bulk_save_individual_override_and_reset_keep_trust_first() {
             store.publish(Some(mapped));
             assert_eq!(preferred(), other.option.channel);
             store.restore_organization(None, true);
+            store.restore_organization(None, false);
+            assert_eq!(preferred(), other.option.channel);
             store.restore_organization(Some(BrowsePreferences::default()), false);
             assert_eq!(preferred(), primary.option.channel);
             choose(store, &panel, "Generated Network");

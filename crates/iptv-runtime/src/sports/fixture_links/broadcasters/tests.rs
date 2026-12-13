@@ -107,6 +107,34 @@ fn an_affiliate_and_a_named_slot_can_suggest_feeds_but_a_rematch_makes_the_slot_
         .map(|hint| hint.choice.option.channel.channel.as_str())
         .collect();
     assert_eq!(channels, ["named-slot", "affiliate"]);
+    let exclusions = rows
+        .iter()
+        .take(3)
+        .map(|r| {
+            (
+                r.key.clone(),
+                vec![Binding {
+                    subject: iptv_core::sports::mappings::Subject {
+                        source: 1,
+                        incarnation: r.source_incarnation.clone(),
+                        item: Item::Channel(r.key.content.to_string()),
+                    },
+                    target: Target::League(first.event.league.clone()),
+                    priority: Priority::Ignore,
+                }],
+            )
+        })
+        .collect();
+    let ignored = collect_with_feeds(
+        games(&single, now),
+        guide_window(),
+        &rows,
+        &[],
+        &BTreeMap::new(),
+        &exclusions,
+        &mut Vec::new(),
+    );
+    assert!(current(ignored, &single, now).is_empty());
 
     let second = fixture("generated-rematch", 1_600 + 3 * 86_400);
     let ambiguous = observed(vec![first, second]);

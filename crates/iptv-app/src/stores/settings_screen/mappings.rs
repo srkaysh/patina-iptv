@@ -4,7 +4,7 @@ use crate::kit::sports_words::league_name;
 use iptv_core::sports::{
     LeagueKey,
     leagues::{EmptyRows, LEAGUES},
-    mappings::{Binding, Entry, Item, Priority, Subject, Target},
+    mappings::{Entry, Item, Priority, Subject, Target},
 };
 use presentation_settings::mappings::{Action as Pick, Browser, Filter, LIMIT, Page as View};
 
@@ -330,20 +330,25 @@ fn included(entry: &Entry, filter: Filter) -> bool {
 
 pub(super) trait MappingControls {
     fn open_mappings(self);
+    fn load_mappings(self);
     fn mapping_text(self, action: EditorAction);
     fn mapping_key(self, key: Key, tapped: Option<u64>);
 }
 
 impl MappingControls for SettingsStore {
     fn open_mappings(self) {
-        let token = self.mapping_version.get_untracked().wrapping_add(1);
-        self.mapping_version.set(token);
         let mut state = EditorState {
             busy: true,
             ..Default::default()
         };
         state.rebuild();
         self.mapping.set(Some(state));
+        self.load_mappings();
+    }
+
+    fn load_mappings(self) {
+        let token = self.mapping_version.get_untracked().wrapping_add(1);
+        self.mapping_version.set(token);
         let request = self.port().mapping_catalog();
         self.tasks().spawn(Box::pin(async move {
             let result = request.await;
@@ -355,6 +360,7 @@ impl MappingControls for SettingsStore {
                     return;
                 };
                 state.busy = false;
+                state.failed = false;
                 if let Some(mut entries) = result {
                     entries
                         .sort_by(|a, b| (&a.name, &a.source_name).cmp(&(&b.name, &b.source_name)));
@@ -458,9 +464,7 @@ impl MappingControls for SettingsStore {
         }
         if let Some((subject, target, priority)) = save {
             let token = self.mapping_version.get_untracked();
-            let request = self
-                .port()
-                .set_mapping(subject.clone(), target.clone(), priority);
+            let request = self.port().set_mapping(subject, target, priority);
             self.tasks().spawn(Box::pin(async move {
                 let saved = request.await;
                 if !self.owner.is_live() {
@@ -468,57 +472,29 @@ impl MappingControls for SettingsStore {
                 }
                 if saved {
                     (self.hooks().mappings_changed)();
-                }
-                let refreshed = if saved
-                    && (matches!(target, Target::League(_))
-                        || matches!(priority, None | Some(Priority::Ignore))
-                        || self.mapping.with_untracked(|slot| {
-                            slot.as_ref()
-                                .and_then(|state| state.entry(&subject))
-                                .is_some_and(|entry| {
-                                    entry.rules.iter().any(|rule| {
-                                        rule.target == target && rule.priority == Priority::Ignore
-                                    })
-                                })
-                        })) {
-                    self.port().mapping_catalog().await
                 } else {
-                    None
-                };
-                if !self.owner.is_live() || self.mapping_version.get_untracked() != token {
-                    return;
-                }
-                if !saved {
                     self.notices().notify(StoreNotice::ChangeSaveFailed);
+                }
+                if self.mapping_version.get_untracked() != token {
+                    if saved && self.mapping.with_untracked(Option::is_some) {
+                        self.load_mappings();
+                    }
+                    return;
                 }
                 self.mapping.update(|slot| {
                     let Some(state) = slot else {
                         return;
                     };
-                    state.busy = false;
                     if saved {
-                        if let Some(mut entries) = refreshed {
-                            entries.sort_by(|a, b| {
-                                (&a.name, &a.source_name).cmp(&(&b.name, &b.source_name))
-                            });
-                            state.entries = Rc::new(entries);
-                        } else if let Some(entry) = Rc::make_mut(&mut state.entries)
-                            .iter_mut()
-                            .find(|e| e.subject == subject)
-                        {
-                            entry.rules.retain(|r| r.target != target);
-                            if let Some(priority) = priority {
-                                entry.rules.push(Binding {
-                                    subject,
-                                    target,
-                                    priority,
-                                });
-                            }
-                        }
                         state.browser.saved();
+                    } else {
+                        state.busy = false;
                     }
                     state.rebuild();
                 });
+                if saved && self.mapping.with_untracked(Option::is_some) {
+                    self.load_mappings();
+                }
             }));
         }
     }
@@ -568,7 +544,8 @@ mod tests {
             tap("Add mapping");
             tap("Basketball");
             tap("Fallback");
-            host.poll_tasks();
+            host.poll_tasks(); // save
+            host.poll_tasks(); // refreshed catalog
             assert!(
                 store
                     .rows_view()
@@ -577,7 +554,8 @@ mod tests {
             );
             tap("Basketball");
             tap("Remove");
-            host.poll_tasks();
+            host.poll_tasks(); // save
+            host.poll_tasks(); // refreshed catalog
             assert!(!store.rows_view().iter().any(|r| r.title == "Basketball"));
             store.back();
             assert!(store.rows_view().iter().any(|r| r.title == "City TV"));

@@ -106,6 +106,7 @@ page	tests/app/page_states.rs	recent_strip_plays_a_channel_watched_before_and_cl
 page	tests/app/page_states.rs	settings_font_size_updates_in_memory
 page	tests/app/page_states.rs	settings_general_can_open_appearance
 page	tests/app/page_states.rs	settings_history_can_cancel_confirmation
+page	tests/app/page_states.rs	settings_sports_mappings_loads_provider_lists
 page	tests/app/page_states.rs	sports_compact_agenda_opens_an_empty_teams_next_game
 page	tests/app/page_states.rs	sports_guide_bye_keeps_the_saved_teams_row_first_with_its_next_game
 page	tests/app/page_states.rs	sports_guide_details_opens_the_game_panel_on_mount

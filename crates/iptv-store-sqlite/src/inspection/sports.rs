@@ -471,8 +471,11 @@ impl Store {
         subject: Subject,
         target: Target,
         priority: Option<Priority>,
+        access: crate::InspectionAccess,
     ) -> crate::Result<bool> {
-        if !self.mapping_subject_available(&subject)? {
+        if !self
+            .inspection_with_access(access, |store| store.mapping_subject_available(&subject))?
+        {
             return Ok(false);
         }
         let mut rules = self.sports_mappings()?;

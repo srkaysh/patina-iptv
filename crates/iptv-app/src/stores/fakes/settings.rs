@@ -1,6 +1,6 @@
 //! In-memory settings port for store tests and page fixtures.
 
-use iptv_core::sports::mappings::{Entry, Priority, Subject, Target as MappingTarget};
+use iptv_core::sports::mappings::{Binding, Entry, Priority, Subject, Target as MappingTarget};
 use std::{rc::Rc, sync::Arc};
 
 use iptv_library::{Playlist, SourceId};
@@ -17,6 +17,7 @@ use crate::stores::{
 #[derive(Clone, Copy)]
 pub(crate) struct FakeSettingsPort {
     values: Signal<Arc<Settings>>,
+    mappings: Signal<Vec<Binding>>,
     pub(crate) advanced: bool,
     pub(crate) history_clear_saved: bool,
     #[cfg(test)]
@@ -27,6 +28,7 @@ impl FakeSettingsPort {
     pub(crate) fn new(values: Signal<Arc<Settings>>) -> Self {
         Self {
             values,
+            mappings: nsh_core::prelude::signal(Vec::new()),
             advanced: false,
             history_clear_saved: true,
             #[cfg(test)]
@@ -38,8 +40,9 @@ impl FakeSettingsPort {
 impl SettingsPort for FakeSettingsPort {
     fn mapping_catalog(&self) -> BoxFuture<Option<Vec<Entry>>> {
         use iptv_core::sports::{LeagueKey, mappings::Item};
-        Box::pin(async {
-            Some(vec![
+        let rules = self.mappings.get_untracked();
+        Box::pin(async move {
+            let mut entries = vec![
                 Entry {
                     subject: Subject {
                         source: 1,
@@ -62,11 +65,35 @@ impl SettingsPort for FakeSettingsPort {
                     detected: None,
                     rules: vec![],
                 },
-            ])
+            ];
+            for rule in rules {
+                if let Some(entry) = entries.iter_mut().find(|e| e.subject == rule.subject) {
+                    entry.rules.push(rule);
+                }
+            }
+            Some(entries)
         })
     }
-    fn set_mapping(&self, _: Subject, _: MappingTarget, _: Option<Priority>) -> BoxFuture<bool> {
-        Box::pin(async { true })
+    fn set_mapping(
+        &self,
+        subject: Subject,
+        target: MappingTarget,
+        priority: Option<Priority>,
+    ) -> BoxFuture<bool> {
+        let rules = self.mappings;
+        Box::pin(async move {
+            rules.update(|rules| {
+                rules.retain(|r| r.subject != subject || r.target != target);
+                if let Some(priority) = priority {
+                    rules.push(Binding {
+                        subject,
+                        target,
+                        priority,
+                    });
+                }
+            });
+            true
+        })
     }
     fn settings(&self) -> Arc<Settings> {
         self.values.get()

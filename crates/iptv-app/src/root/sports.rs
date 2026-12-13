@@ -45,6 +45,13 @@ struct SportsPreference {
     watch_enabled: bool,
 }
 
+pub(crate) fn mappings_changed(ui: Owner) {
+    if let Some(store) = ui.run(use_context::<SportsStore>) {
+        store.restore_organization(None, true);
+        store.reload();
+    }
+}
+
 pub(crate) fn store(ui: Owner) -> Option<SportsStore> {
     let preference = ui.run(use_context::<SportsPreference>)?;
     preference

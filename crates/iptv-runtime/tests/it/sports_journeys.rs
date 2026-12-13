@@ -2891,7 +2891,7 @@ fn coverage_report_counts_games_without_changing_the_sports_snapshot() {
         window,
         padded,
         NOW,
-        [(league, batch)],
+        [(league.clone(), batch.clone())],
     )
     .unwrap();
     assert_eq!(approvals, app.store.sports_fixture_approvals().unwrap());
@@ -2934,6 +2934,44 @@ fn coverage_report_counts_games_without_changing_the_sports_snapshot() {
     assert!(!output.contains("Generated"));
     assert!(!output.contains("https://"));
     print!("{output}");
+
+    // A provider assignment can add possible feeds but cannot confirm an airing.
+    use iptv_core::sports::mappings::{Item, Priority, Target};
+    let extra = common::catalog(1, 1, "generated");
+    common::replace(&mut app.store, another, &extra);
+    let channel = block_on(app.owner.sports_mapping_catalog())
+        .unwrap()
+        .into_iter()
+        .find(|entry| {
+            entry.subject.source == another.0 && matches!(entry.subject.item, Item::Channel(_))
+        })
+        .unwrap();
+    assert!(
+        block_on(app.owner.set_sports_mapping(
+            channel.subject,
+            Target::League(league.clone()),
+            Some(Priority::Preferred)
+        ))
+        .unwrap()
+    );
+    let full = Interval::new(NOW, NOW + 8 * HOUR).unwrap();
+    let output = report_fixture_batches(
+        &app.directory.path().join("iptv.sqlite"),
+        &DatabaseKey::from_bytes(KEY),
+        full,
+        Interval::new(padded.start(), full.end() + 900).unwrap(),
+        NOW,
+        [(league, batch)],
+    )
+    .unwrap();
+    let mapped = output
+        .lines()
+        .skip(2)
+        .map(|line| line.split('\t').collect::<Vec<_>>())
+        .find(|row| row[0] == another.0.to_string() && row[1] == "nba")
+        .unwrap();
+    assert_eq!(mapped[7], "0", "{output}");
+    assert_eq!(mapped[8], "3", "{output}");
 }
 
 fn status_fixture(

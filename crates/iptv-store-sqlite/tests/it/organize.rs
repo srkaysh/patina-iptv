@@ -471,6 +471,13 @@ fn sports_browse_preferences_survive_reopening_the_profile() {
     assert_eq!(open().sports_browse_preferences().unwrap(), preferences);
 }
 
+fn restricted() -> iptv_store_sqlite::InspectionAccess {
+    iptv_store_sqlite::InspectionAccess {
+        unrestricted: false,
+        grants: Vec::new(),
+    }
+}
+
 #[test]
 fn sports_mappings_survive_renames_and_reject_hidden_or_replaced_subjects() {
     use iptv_core::sports::{
@@ -500,7 +507,7 @@ fn sports_mappings_survive_renames_and_reject_hidden_or_replaced_subjects() {
     ] {
         assert!(
             store
-                .set_sports_mapping(item.clone(), target.clone(), Some(priority))
+                .set_sports_mapping(item.clone(), target.clone(), Some(priority), restricted())
                 .unwrap()
         );
     }
@@ -512,21 +519,53 @@ fn sports_mappings_survive_renames_and_reject_hidden_or_replaced_subjects() {
     assert_eq!(updated.name, catalog.channels[0].name);
     assert!(
         store
-            .set_sports_mapping(channel.clone(), sport, None)
+            .set_sports_mapping(channel.clone(), sport, None, restricted())
             .unwrap()
     );
     assert_eq!(store.sports_mappings().unwrap().len(), 2);
+    store
+        .set_blocked(source, &catalog.channels[0].id, true)
+        .unwrap();
+    assert!(
+        !store
+            .set_sports_mapping(channel.clone(), league.clone(), None, restricted())
+            .unwrap()
+    );
+    let access = iptv_store_sqlite::InspectionAccess {
+        unrestricted: true,
+        grants: Vec::new(),
+    };
+    assert!(
+        store
+            .inspection_with_access(access.clone(), |store| store
+                .sports_mapping_catalog(|_, _, _, _| None))
+            .unwrap()
+            .iter()
+            .any(|e| e.subject == channel)
+    );
+    assert!(
+        store
+            .set_sports_mapping(channel.clone(), league.clone(), None, access)
+            .unwrap()
+    );
+    store
+        .set_blocked(source, &catalog.channels[0].id, false)
+        .unwrap();
     store
         .set_hidden(source, &catalog.channels[0].id, true)
         .unwrap();
     assert!(
         !store
-            .set_sports_mapping(channel, league.clone(), None)
+            .set_sports_mapping(channel, league.clone(), None, restricted())
             .unwrap()
     );
     let mut stale = group;
     stale.incarnation.push_str("-expired");
-    assert!(!store.set_sports_mapping(stale, league, None).unwrap());
+    assert!(
+        !store
+            .set_sports_mapping(stale, league, None, restricted())
+            .unwrap()
+    );
 }
 
 #[test]
@@ -571,7 +610,12 @@ fn sports_mapping_editor_replaces_a_pin_across_restarts() {
     assert_eq!(entry.rules[0].priority, Priority::Preferred);
     assert!(
         store
-            .set_sports_mapping(entry.subject, Target::Team(team), Some(Priority::Fallback))
+            .set_sports_mapping(
+                entry.subject,
+                Target::Team(team),
+                Some(Priority::Fallback),
+                restricted()
+            )
             .unwrap()
     );
     drop(store);

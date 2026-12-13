@@ -2436,6 +2436,14 @@ impl SportsStore {
         if ranked.iter().any(|c| self.offers_watch_question(c)) {
             ranked.retain(|c| self.offers_watch_question(c));
         }
+        let preferred = self.preferred_feed(key, &ranked);
+        if let Some((pin, true)) = &preferred
+            && let Some(index) = ranked
+                .iter()
+                .position(|choice| &choice.option.channel == pin)
+        {
+            return Some(ranked.remove(index));
+        }
         let snapshot = self.snapshot();
         if !snapshot.feed_rules.is_empty() {
             let teams: Vec<_> = event
@@ -2455,7 +2463,7 @@ impl SportsStore {
                 return ranked.into_iter().next();
             }
         }
-        if let Some((channel, _)) = self.preferred_feed(key, &ranked)
+        if let Some((channel, _)) = preferred
             && let Some(index) = ranked
                 .iter()
                 .position(|choice| choice.option.channel == channel)

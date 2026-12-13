@@ -29,27 +29,44 @@ pub(super) fn scan_rank(bindings: &[Binding], active: &HashSet<Target>) -> Optio
 
 impl Runtime {
     /// Visible lineup for Settings. No programme scan or Sports subscription required.
-    pub async fn sports_mapping_catalog(&self) -> Result<Vec<Entry>, Error> {
-        Ok(self
-            .services()
-            .read(|store| {
-                let rules = store.sports_mappings()?;
-                let index = Index::new(&rules);
-                store.sports_mapping_catalog(|group, station, id, channel| {
-                    if let Some((key, incarnation, groups)) = channel {
-                        let bindings = index.resolve(key, incarnation, groups);
-                        broadcasters::mapped_team_hint(group, station, id, &bindings)
-                            .filter(team_enabled)
-                            .map(Target::Team)
-                    } else {
-                        group
-                            .and_then(broadcasters::group_league)
-                            .filter(|key| league_enabled(key))
-                            .map(|key| Target::League(LeagueKey(key.into())))
-                    }
+    pub async fn sports_mapping_catalog(&self) -> InspectionResult<Vec<Entry>> {
+        let snapshot = self.parental_snapshot();
+        let access = crate::inspection::inspection_access(&snapshot);
+        let services = self.services();
+        let reading = access.clone();
+        let entries = services
+            .read(move |store| {
+                store.inspection_with_access(reading, |store| {
+                    let rules = store.sports_mappings()?;
+                    let index = Index::new(&rules);
+                    store.sports_mapping_catalog(|group, station, id, channel| {
+                        if let Some((key, incarnation, groups)) = channel {
+                            let bindings = index.resolve(key, incarnation, groups);
+                            broadcasters::mapped_team_hint(group, station, id, &bindings)
+                                .filter(team_enabled)
+                                .map(Target::Team)
+                        } else {
+                            group
+                                .and_then(broadcasters::group_league)
+                                .filter(|key| league_enabled(key))
+                                .map(|key| Target::League(LeagueKey(key.into())))
+                        }
+                    })
                 })
             })
-            .await?)
+            .await
+            .map_err(|_| InspectionError::Storage)?;
+        if !services.is_current() {
+            return Err(InspectionError::OwnerClosed);
+        }
+        let current = crate::inspection::inspection_access(&snapshot);
+        if !snapshot.policy_current()
+            || (access.unrestricted && !current.unrestricted)
+            || !snapshot.inspection_current(&access.grants)
+        {
+            return Err(InspectionError::PermissionDenied);
+        }
+        Ok(entries)
     }
 
     /// Save one assignment without replacing unrelated preference edits.
@@ -59,9 +76,20 @@ impl Runtime {
         target: Target,
         priority: Option<Priority>,
     ) -> Result<bool, Error> {
+        let snapshot = self.parental_snapshot();
         Ok(self
             .services()
-            .call(move |store| store.set_sports_mapping(subject, target, priority))
+            .call(move |store| {
+                if !snapshot.policy_current() {
+                    return Ok(false);
+                }
+                store.set_sports_mapping(
+                    subject,
+                    target,
+                    priority,
+                    crate::inspection::inspection_access(&snapshot),
+                )
+            })
             .await?)
     }
 }
