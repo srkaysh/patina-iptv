@@ -162,3 +162,32 @@ fn hold_invalidates_a_pending_query_and_resume_requires_a_new_dwell() {
         Some(None)
     );
 }
+
+#[test]
+fn controller_lifecycle_starts_worker_cancels_pending_and_stops_on_drop() {
+    let mut controller = Controller::default();
+    assert!(!controller.enabled());
+
+    controller.set_policy(RefreshPolicy::Match);
+    assert!(controller.enabled());
+
+    // Advance an explicit timestamp rather than subtracting from Instant::now(),
+    // using a non-matching output prefix so the backend never touches a display server.
+    let now = Instant::now();
+    let output = "test:none".to_string();
+    controller.sample_at(now, Some(output.clone()), 1, true, 50.0);
+    assert!(controller.worker.is_none());
+
+    controller.sample_at(now + DWELL, Some(output.clone()), 1, true, 50.0);
+    assert!(controller.worker.is_some());
+    assert!(controller.current.is_some());
+
+    // Pausing cancels the pending request without tearing down the worker.
+    controller.sample_at(now + DWELL, Some(output), 1, false, 50.0);
+    assert!(controller.current.is_none());
+
+    // Turning the policy off releases the active request and keeps shutdown bounded.
+    controller.set_policy(RefreshPolicy::Off);
+    assert!(!controller.enabled());
+    drop(controller);
+}

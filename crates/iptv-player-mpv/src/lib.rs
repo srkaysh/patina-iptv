@@ -88,3 +88,15 @@ pub fn compact_main_window(_size: Option<(f32, f32)>) {}
 /// Arranges or restores a compact desktop window after its presentation applies.
 #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "ios", windows)))]
 pub fn arrange_compact_window(_size: Option<(f32, f32)>) {}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_host_hyprland_stubs_report_unavailable() {
+        assert!(!hyprland_places_compact_window());
+        assert!(!hyprland_supports_addressed_modes());
+        assert!(!restore_hyprland_compact_window(String::new(), |_| {}));
+    }
+}

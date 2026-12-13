@@ -43,3 +43,25 @@ impl Modes for Backend {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn backend_dispatches_by_prefix_and_reports_applied_hz() {
+        let mut backend = Backend;
+        assert!(backend.apply("no-prefix", 50.0, &|| true).is_none());
+        assert!(backend.apply("unknown:DP-1", 50.0, &|| true).is_none());
+        assert!(backend.apply("wayland:", 50.0, &|| true).is_none());
+        assert!(backend.apply("x11:", 50.0, &|| true).is_none());
+
+        let wl = Saved::Wayland(wayland::Saved::dummy());
+        assert!((Backend::applied(&wl) - 50.0).abs() < 0.001);
+        assert!(!backend.restore(wl));
+
+        let x11 = Saved::X11(x11::Saved::dummy());
+        assert!((Backend::applied(&x11) - 50.0).abs() < 0.001);
+        assert!(!backend.restore(x11));
+    }
+}
