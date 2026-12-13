@@ -20,7 +20,7 @@ use std::{
     time::{Duration, Instant},
 };
 use tokio::{
-    io::{AsyncReadExt, AsyncWriteExt},
+    io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt},
     sync::{Notify, watch},
     task::AbortHandle,
 };
@@ -43,6 +43,11 @@ const KEEPALIVE: Duration = if cfg!(test) {
 /// The relay's and the player's read timeout: a wait at least this long is
 /// one the keepalive saved from a reconnect, so the diagnostic log shows it.
 const LONG_WAIT: Duration = KEEPALIVE.saturating_mul(3);
+/// Idle downstream write deadline for a live player connection. Live players
+/// can legitimately pause reading past 15 s while playing out a bursty startup
+/// or multi-segment buffer; this remains bounded so dead consumers still
+/// release their client slot.
+const DOWNSTREAM_WRITE_TIMEOUT: Duration = Duration::from_secs(60);
 /// How long a new player GET waits for its first media chunk before answering
 /// `503 Service Unavailable` instead of holding the socket without headers.
 const FIRST_CHUNK_TIMEOUT: Duration = Duration::from_secs(10);
@@ -59,6 +64,10 @@ const NULL_PACKET: [u8; 188] = {
 #[derive(Default)]
 struct Buffer {
     chunks: VecDeque<(u64, Arc<[u8]>)>,
+    /// Arrival timestamp per retained chunk sequence, so slow readers measure
+    /// provider quiet time from the first subsequent chunk rather than a later
+    /// overwrite of `last_media_at`.
+    chunk_arrivals: BTreeMap<u64, tokio::time::Instant>,
     next: u64,
     bytes: usize,
     /// Every byte accepted from the provider, for the diagnostic log.
@@ -162,8 +171,8 @@ impl LiveInput {
         policy: PlaybackPolicy,
         prepare_cancel: CancelToken,
     ) -> Result<Self, Failure> {
-        let relay =
-            PlaybackRelay::start_with_policy(url, headers, policy).map_err(|_| Failure::Network)?;
+        let relay = PlaybackRelay::start_live_with_policy(url, headers, policy)
+            .map_err(|_| Failure::Network)?;
         let client = recording::client()?;
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).map_err(|_| Failure::Network)?;
         listener
@@ -641,11 +650,14 @@ impl Sink for Fanout {
             buffer.next = buffer.next.checked_add(1).ok_or(Failure::Limit)?;
             buffer.bytes += chunk.len();
             buffer.received += chunk.len() as u64;
-            buffer.last_media_at = Some(tokio::time::Instant::now());
+            let now = tokio::time::Instant::now();
+            buffer.last_media_at = Some(now);
             buffer.last_media_gap = buffer.allowed_gap;
+            buffer.chunk_arrivals.insert(sequence, now);
             buffer.chunks.push_back((sequence, Arc::from(chunk)));
             while buffer.bytes > BUFFER {
-                let (_, removed) = buffer.chunks.pop_front().expect("nonempty buffer");
+                let (evicted, removed) = buffer.chunks.pop_front().expect("nonempty buffer");
+                buffer.chunk_arrivals.remove(&evicted);
                 buffer.bytes -= removed.len();
             }
             drop(buffer);
@@ -722,8 +734,14 @@ impl LiveReader {
         }
     }
     pub async fn next(&mut self) -> Result<Arc<[u8]>, Failure> {
+        self.next_with_arrival().await.map(|(bytes, _)| bytes)
+    }
+
+    async fn next_with_arrival(
+        &mut self,
+    ) -> Result<(Arc<[u8]>, Option<tokio::time::Instant>), Failure> {
         if let Some(bytes) = self.prelude.take() {
-            return Ok(bytes);
+            return Ok((bytes, None));
         }
         loop {
             let notified = self.shared.changed.notified();
@@ -738,7 +756,8 @@ impl LiveReader {
                 if self.cursor < first {
                     return Err(Failure::Gap);
                 }
-                if let Some((_, bytes)) = buffer.chunks.get((self.cursor - first) as usize) {
+                if let Some((sequence, bytes)) = buffer.chunks.get((self.cursor - first) as usize) {
+                    let arrived_at = buffer.chunk_arrivals.get(sequence).copied();
                     let bytes = bytes.clone();
                     self.cursor += 1;
                     if let Some(cursor) = buffer.readers.get_mut(&self.id) {
@@ -746,7 +765,7 @@ impl LiveReader {
                     }
                     drop(buffer);
                     self.shared.changed.notify_waiters();
-                    return Ok(bytes);
+                    return Ok((bytes, arrived_at));
                 }
                 if let Some(failure) = buffer.ended {
                     return Err(failure);
@@ -783,7 +802,7 @@ where
 }
 
 async fn serve(
-    mut socket: tokio::net::TcpStream,
+    mut socket: impl AsyncRead + AsyncWrite + Unpin,
     path: &str,
     shared: Weak<Shared>,
     port: u16,
@@ -856,45 +875,80 @@ async fn serve(
     let Some(mut bytes) = first else {
         return Ok(());
     };
-    let started = Instant::now();
+    let started = tokio::time::Instant::now();
     let mut sent = 0u64;
     let why = 'serve: loop {
-        match tokio::time::timeout(Duration::from_secs(15), socket.write_all(&bytes)).await {
-            Err(_) => break "the player stopped reading for 15 s",
-            Ok(Err(_)) => break "the player closed its connection",
-            Ok(Ok(())) => sent += bytes.len() as u64,
+        match write_with_idle_timeout(&mut socket, &bytes, DOWNSTREAM_WRITE_TIMEOUT).await {
+            Err(error) if error.kind() == io::ErrorKind::TimedOut => {
+                break "the player stopped reading for 60 s";
+            }
+            Err(_) => break "the player closed its connection",
+            Ok(()) => sent += bytes.len() as u64,
         }
-        let waiting = Instant::now();
-        bytes = loop {
-            // `next` keeps no state across a cancelled wait.
-            match tokio::time::timeout(KEEPALIVE, reader.next()).await {
-                Ok(Ok(bytes)) => break bytes,
+        let mut reader_wait = Duration::ZERO;
+        let mut keepalive_write_wait = Duration::ZERO;
+        let last_media_before = reader.shared.lock().last_media_at;
+        let (next_bytes, arrived_at) = loop {
+            // `next_with_arrival` keeps no state across a cancelled wait.
+            let read_started = tokio::time::Instant::now();
+            match tokio::time::timeout(KEEPALIVE, reader.next_with_arrival()).await {
+                Ok(Ok(item)) => {
+                    reader_wait += read_started.elapsed();
+                    break item;
+                }
                 Ok(Err(Failure::Gap)) => break 'serve "the player fell behind the live buffer",
                 Ok(Err(_)) => break 'serve "the input ended",
                 Err(_) => {
-                    let keepalive = socket.write_all(&NULL_PACKET);
-                    match tokio::time::timeout(Duration::from_secs(15), keepalive).await {
-                        Err(_) => break 'serve "the player stopped reading for 15 s",
-                        Ok(Err(_)) => break 'serve "the player closed its connection",
-                        Ok(Ok(())) => {}
+                    reader_wait += read_started.elapsed();
+                    let write_started = tokio::time::Instant::now();
+                    match write_with_idle_timeout(
+                        &mut socket,
+                        &NULL_PACKET,
+                        DOWNSTREAM_WRITE_TIMEOUT,
+                    )
+                    .await
+                    {
+                        Err(error) if error.kind() == io::ErrorKind::TimedOut => {
+                            break 'serve "the player stopped reading for 60 s";
+                        }
+                        Err(_) => break 'serve "the player closed its connection",
+                        Ok(()) => keepalive_write_wait += write_started.elapsed(),
                     }
                 }
             }
         };
-        let waited = waiting.elapsed();
-        if waited >= KEEPALIVE {
+        bytes = next_bytes;
+        if reader_wait >= KEEPALIVE {
+            let provider_quiet = last_media_before
+                .zip(arrived_at)
+                .map(|(before, after)| after.saturating_duration_since(before));
             // A wait this long ended the player's connection before the
             // keepalive existed; shorter ones are routine between segments.
-            let level = if waited >= LONG_WAIT {
+            let level = if reader_wait >= LONG_WAIT {
                 log::Level::Info
             } else {
                 log::Level::Debug
             };
-            log::log!(
-                level,
-                "iptv live input {port}: new media arrived after {:.1} s; the player stayed connected",
-                waited.as_secs_f64(),
-            );
+            match provider_quiet {
+                Some(quiet) if keepalive_write_wait >= Duration::from_millis(50) => log::log!(
+                    level,
+                    "iptv live input {port}: new media arrived after {:.1} s reader wait (provider quiet {:.1} s, downstream write wait {:.1} s); the player stayed connected",
+                    reader_wait.as_secs_f64(),
+                    quiet.as_secs_f64(),
+                    keepalive_write_wait.as_secs_f64(),
+                ),
+                Some(quiet) => log::log!(
+                    level,
+                    "iptv live input {port}: new media arrived after {:.1} s reader wait (provider quiet {:.1} s); the player stayed connected",
+                    reader_wait.as_secs_f64(),
+                    quiet.as_secs_f64(),
+                ),
+                None => log::log!(
+                    level,
+                    "iptv live input {port}: new media arrived after {:.1} s; the player stayed connected",
+                    reader_wait.as_secs_f64(),
+                ),
+            }
         }
     };
     log::info!(
@@ -905,9 +959,25 @@ async fn serve(
     Err(io::Error::other(why))
 }
 
+async fn write_with_idle_timeout(
+    socket: &mut (impl AsyncWrite + Unpin),
+    mut bytes: &[u8],
+    timeout: Duration,
+) -> io::Result<()> {
+    while !bytes.is_empty() {
+        match tokio::time::timeout(timeout, socket.write(bytes)).await {
+            Ok(Ok(0)) => return Err(io::Error::from(io::ErrorKind::WriteZero)),
+            Ok(Ok(written)) => bytes = &bytes[written..],
+            Ok(Err(error)) => return Err(error),
+            Err(_) => return Err(io::Error::from(io::ErrorKind::TimedOut)),
+        }
+    }
+    Ok(())
+}
+
 /// The input has ended: a transient refusal (a player reconnects, which
 /// starts a fresh input), never an empty stream.
-async fn unavailable(socket: &mut tokio::net::TcpStream) -> io::Result<()> {
+async fn unavailable(socket: &mut (impl AsyncWrite + Unpin)) -> io::Result<()> {
     socket
         .write_all(
             b"HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n",
