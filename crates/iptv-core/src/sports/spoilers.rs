@@ -29,11 +29,11 @@ fn separated_score(text: &str, has_end_marker: bool) -> bool {
             if prefix
                 .trim_end()
                 .strip_suffix(SEPARATORS)
-                .is_some_and(|s| s.trim_end().ends_with(|c: char| c.is_ascii_digit()))
+                .is_some_and(ends_with_number)
                 || suffix
                     .trim_start()
                     .strip_prefix(SEPARATORS)
-                    .is_some_and(|s| s.trim_start().starts_with(|c: char| c.is_ascii_digit()))
+                    .is_some_and(starts_with_number)
             {
                 return false;
             }
@@ -92,12 +92,12 @@ pub fn programme_title_looks_scored(text: &str, names_hidden_team: impl FnOnce()
         .split(|ch: char| !ch.is_alphanumeric())
         .filter(|word| !word.is_empty())
         .collect();
-    let mut numbers = words.iter().filter(|word| score_number(word));
+    let mut numbers = (0..words.len()).filter(|&i| score_number_at(&words, i));
     if numbers.nth(1).is_some()
         && grammar.result_end_markers.iter().any(|marker| {
             phrase_in(&words, marker, |before, after| {
                 after.is_empty()
-                    || before.last().is_some_and(|word| score_number(word))
+                    || (!before.is_empty() && score_number_at(&words, before.len() - 1))
                     || after.first().is_some_and(|word| score_number(word))
             })
         })
@@ -132,8 +132,33 @@ fn phrase_in(words: &[&str], phrase: &str, context: impl Fn(&[&str], &[&str]) ->
     })
 }
 
+fn ends_with_number(text: &str) -> bool {
+    let trimmed = text.trim_end();
+    let digits = trimmed.bytes().rev().take_while(u8::is_ascii_digit).count();
+    digits > 0 && !trimmed[..trimmed.len() - digits].ends_with(char::is_alphanumeric)
+}
+
+fn starts_with_number(text: &str) -> bool {
+    let trimmed = text.trim_start();
+    let digits = trimmed.bytes().take_while(u8::is_ascii_digit).count();
+    digits > 0 && !trimmed[digits..].starts_with(char::is_alphanumeric)
+}
+
 fn score_number(word: &str) -> bool {
     (1..=3).contains(&word.len()) && word.bytes().all(|ch| ch.is_ascii_digit())
+}
+
+fn is_programme_number_prefix(previous: &str) -> bool {
+    let grammar = &COMPATIBILITY_GRAMMAR;
+    matches_word(previous, grammar.programme_number_words)
+        || matches_word(previous, grammar.programme_number_headings)
+}
+
+fn score_number_at(words: &[&str], index: usize) -> bool {
+    score_number(words[index])
+        && !index
+            .checked_sub(1)
+            .is_some_and(|prev| is_programme_number_prefix(words[prev]))
 }
 
 fn named_result(text: &str) -> bool {
@@ -150,10 +175,7 @@ fn named_result(text: &str) -> bool {
         }
         let word = word.trim_matches(|ch: char| !ch.is_alphanumeric());
         if name_seen && score_number(word) {
-            if headed.is_some()
-                || (!matches_word(previous, grammar.programme_number_words)
-                    && !matches_word(previous, grammar.programme_number_headings))
-            {
+            if headed.is_some() || !is_programme_number_prefix(previous) {
                 scores += 1;
             }
             name_seen = false;
@@ -462,9 +484,26 @@ mod tests {
             "City",
             "Final: kickoff at 18:30",
             "Final: kickoff at 18-30",
+            "Season 2 Episode 3: Final Chapter",
+            "20 30 Episode 4: Final Cut",
         ] {
             assert!(!looks_scored(title), "{title}");
             assert!(!programme_title_looks_scored(title, || false), "{title}");
         }
+    }
+
+    #[test]
+    fn masks_scores_adjacent_to_alphanumeric_resolution_or_channel_tags() {
+        for title in [
+            "Northport 2-1 - 1080p",
+            "CH4 - 2-1",
+            "Northport 2 v 1 Lake City FT",
+        ] {
+            assert!(programme_title_looks_scored(title, || false), "{title}");
+        }
+        assert!(looks_scored("Northport 2-1 - 1080p"));
+        assert!(looks_scored("CH4 - 2-1"));
+        assert!(!looks_scored("1-2-3"));
+        assert!(!looks_scored("2026-12-12"));
     }
 }

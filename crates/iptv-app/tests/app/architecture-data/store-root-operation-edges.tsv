@@ -680,6 +680,7 @@ root/live_tune/selection.rs	root::player::try_player
 root/live_tune/selection.rs	root::shared::data_version
 root/live_tune/selection.rs	root::sports_tune::abandon
 root/live_tune/selection.rs	root::sports_tune::staged_on_main
+root/live_tune/selection.rs	root::sports_tune::wake_deferred_tile_prompts
 root/live_tune/selection.rs	root::sports_watch::on_outcome
 root/live_tune/selection.rs	root::sports_watch::previous
 root/media.rs	root::cast::volume
@@ -1102,6 +1103,7 @@ root/sports_tune.rs	root::player::command
 root/sports_tune.rs	root::player::playing_untracked
 root/sports_tune.rs	root::sports::store
 root/sports_tune.rs	root::sports_watch::admitted
+root/sports_tune.rs	stores::parental::ParentalStore
 root/sports_tune.rs	stores::window::WindowSet
 root/sports_tune.rs	stores::window::WindowSet.parental
 root/sports_watch.rs	root::channels_list::is_open_untracked

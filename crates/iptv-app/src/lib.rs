@@ -187,6 +187,12 @@ pub fn hold_analysis() -> (std::sync::mpsc::Receiver<()>, std::sync::mpsc::Sende
         .expect("hold_analysis needs a started app")
 }
 
+/// Count of protected tile PIN prompts deferred while the main gate was busy.
+#[cfg(feature = "test-support")]
+pub fn deferred_tile_prompts() -> u64 {
+    test_support::playback::deferred_tile_prompts()
+}
+
 /// Hold the next source preparation for deterministic old-native-event tests.
 #[cfg(feature = "test-support")]
 pub fn hold_source_preparation() -> iptv_runtime::TestGate {

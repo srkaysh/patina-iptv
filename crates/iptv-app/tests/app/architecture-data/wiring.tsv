@@ -46,6 +46,7 @@ effect	root/settings_screen.rs	build_settings_store	2
 effect	root/sports.rs	install	7
 effect	root/sports/artwork.rs	Artwork::source	1
 effect	root/sports/reminder_permission.rs	Permission::new	1
+effect	root/sports_tune.rs	provide	1
 effect	root/sports_watch.rs	provide	2
 effect	shell/app.rs	App	1
 effect	shell/app.rs	guide_layer	2
