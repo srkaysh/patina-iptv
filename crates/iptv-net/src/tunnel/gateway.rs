@@ -5,7 +5,7 @@ use super::Route;
 use crate::{FetchError, FetchErrorKind};
 use std::{
     io,
-    net::IpAddr,
+    net::{IpAddr, ToSocketAddrs},
     sync::{OnceLock, RwLock},
     time::Duration,
 };
@@ -98,6 +98,10 @@ impl Route {
     /// enabling protection. No connection survives a change of route.
     pub async fn direct_until(&self, stop: impl Future<Output = ()>) -> io::Result<()> {
         let mut jobs = JoinSet::new();
+        // A blocking system resolver outlives cancellation of its async caller.
+        // Hold a permit inside each lookup, including queued and timed-out work.
+        const LIMIT: u32 = 128;
+        let lookups = std::sync::Arc::new(tokio::sync::Semaphore::new(LIMIT as usize));
         tokio::pin!(stop);
         let result = loop {
             tokio::select! {
@@ -106,17 +110,26 @@ impl Route {
                 _ = jobs.join_next(), if !jobs.is_empty() => {},
                 socket = self.accept() => {
                     let socket = match socket { Ok(s) => s, Err(e) => break Err(e) };
-                    if jobs.len() >= 128 { continue }
+                    if jobs.len() >= LIMIT as usize { continue }
                     let route = self.clone();
-                    jobs.spawn(async move { route.direct(socket).await });
+                    let pool = lookups.clone();
+                    jobs.spawn(async move { route.direct(socket, pool).await });
                 }
             }
         };
         jobs.shutdown().await;
+        let _drained = lookups
+            .acquire_many(LIMIT)
+            .await
+            .expect("private semaphore");
         result
     }
 
-    async fn direct(&self, mut socket: TcpStream) -> io::Result<()> {
+    async fn direct(
+        &self,
+        mut socket: TcpStream,
+        pool: std::sync::Arc<tokio::sync::Semaphore>,
+    ) -> io::Result<()> {
         let mut remote = tokio::time::timeout(Duration::from_secs(15), async {
             let policy = self.authenticate(&mut socket).await?;
             let (target, port) = Target::read(&mut socket).await?;
@@ -131,7 +144,15 @@ impl Route {
                     {
                         return Err(io::ErrorKind::NotFound.into());
                     }
-                    tokio::net::lookup_host((host, port)).await?.collect()
+                    let permit = pool.acquire_owned().await.expect("private semaphore");
+                    tokio::task::spawn_blocking(move || {
+                        let _permit = permit;
+                        (host, port)
+                            .to_socket_addrs()
+                            .map(|addresses| addresses.collect::<Vec<_>>())
+                    })
+                    .await
+                    .map_err(io::Error::other)??
                 }
             };
             policy.pin(addresses.clone())?;

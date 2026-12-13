@@ -148,7 +148,7 @@ impl Screen {
     /// What goes along; a change replaces the code.
     fn included(self) -> View {
         let Self { store, size, .. } = self;
-        let row = SyncCategory::ALL.into_iter().fold(
+        let row = SyncCategory::VISIBLE.iter().copied().fold(
             view().flex_row().flex_wrap().gap(move || size.px(8.0)),
             |row, category| {
                 let included = move || {

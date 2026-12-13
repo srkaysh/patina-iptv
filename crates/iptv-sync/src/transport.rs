@@ -129,7 +129,7 @@ pub struct Shared {
 
 /// The sharing device, reachable and waiting.
 pub struct ShareSession {
-    endpoint: Endpoint,
+    endpoint: Bound,
     offer: Offer,
 }
 
@@ -519,7 +519,7 @@ pub struct Import {
     pub device_name: String,
     pub scope: SyncScope,
     pub state: SyncState,
-    endpoint: Endpoint,
+    endpoint: Bound,
     send: SendStream,
 }
 
@@ -533,7 +533,7 @@ struct Received {
 }
 
 impl Received {
-    fn into_import(self, endpoint: Endpoint) -> Import {
+    fn into_import(self, endpoint: Bound) -> Import {
         Import {
             setup: self.setup,
             device_name: sanitize_device_name(&self.device_name),
@@ -547,6 +547,18 @@ impl Received {
 }
 
 impl Import {
+    /// Stops a pending setup decision if the sender cancels or times out.
+    pub async fn sender_gone(&self) {
+        let _ = self.send.stopped().await;
+    }
+
+    /// Reject a reviewed setup without reporting a storage error.
+    pub async fn decline(mut self) {
+        let _ = write_msg(&mut self.send, &WireMessage::Refused(Refusal::Declined)).await;
+        flush(&mut self.send).await;
+        self.endpoint.close().await;
+    }
+
     /// Tells the sharing device whether the library was stored, and closes.
     pub async fn finish(mut self, saved: bool) {
         let _ = write_msg(&mut self.send, &WireMessage::Received { saved }).await;
@@ -583,7 +595,7 @@ pub async fn import(
 
 /// Closing waits until the other side confirms, or for seconds when it is gone
 /// already. Nobody should wait that long for an outcome that is known.
-fn close_in_background(endpoint: Endpoint) {
+fn close_in_background(endpoint: Bound) {
     drop(tokio::spawn(async move { endpoint.close().await }));
 }
 
@@ -660,7 +672,7 @@ async fn fetch(
 /// The importing device, showing a code and a number for the one that has the
 /// library.
 pub struct ReceiveSession {
-    endpoint: Endpoint,
+    endpoint: Bound,
     reception: Reception,
 }
 
@@ -1082,6 +1094,7 @@ async fn bring(stream: Stream, library: &WireMessage) -> Result<(), SyncError> {
     .await
     .map_err(|_| SyncError::Timeout)??;
     match received {
+        WireMessage::Refused(Refusal::Declined) => Err(SyncError::Refused(Refusal::Declined)),
         WireMessage::Received { saved: true } => Ok(()),
         WireMessage::Received { saved: false } => Err(SyncError::Protocol(
             "the device could not store the library",
@@ -1113,7 +1126,7 @@ async fn listen(
     mode: TransportMode,
     purpose: TicketPurpose,
     device_name: &str,
-) -> Result<(Endpoint, SyncTicket), SyncError> {
+) -> Result<(Bound, SyncTicket), SyncError> {
     let endpoint = bind(mode, true).await?;
     if mode == TransportMode::Network {
         let _ = timeout(ONLINE_WAIT, endpoint.online()).await;
@@ -1130,7 +1143,34 @@ async fn listen(
     Ok((endpoint, ticket))
 }
 
-async fn bind(mode: TransportMode, accepting: bool) -> Result<Endpoint, SyncError> {
+// Admission and shutdown share a single barrier. A queued writer prevents
+// fresh endpoints from starting, including stale tasks after a slow export.
+static DIRECT: tokio::sync::RwLock<()> = tokio::sync::RwLock::const_new(());
+pub(crate) type Admission = tokio::sync::RwLockReadGuard<'static, ()>;
+
+pub(crate) fn admit() -> Result<Admission, SyncError> {
+    DIRECT.try_read().map_err(|_| SyncError::Canceled)
+}
+
+/// Keep this guard until direct networking is explicitly allowed again.
+pub async fn suspend_direct() -> tokio::sync::RwLockWriteGuard<'static, ()> {
+    DIRECT.write().await
+}
+
+struct Bound {
+    endpoint: Endpoint,
+    _admission: Admission,
+}
+
+impl std::ops::Deref for Bound {
+    type Target = Endpoint;
+    fn deref(&self) -> &Endpoint {
+        &self.endpoint
+    }
+}
+
+async fn bind(mode: TransportMode, accepting: bool) -> Result<Bound, SyncError> {
+    let admission = admit()?;
     let mut builder = match mode {
         TransportMode::Network => Endpoint::builder(presets::N0),
         TransportMode::LoopbackOnly => Endpoint::builder(presets::Minimal)
@@ -1155,10 +1195,14 @@ async fn bind(mode: TransportMode, accepting: bool) -> Result<Endpoint, SyncErro
     if accepting {
         builder = builder.alpns(vec![SYNC_ALPN.to_vec()]);
     }
-    builder
+    let endpoint = builder
         .bind()
         .await
-        .map_err(|err| SyncError::Transport(format!("could not open an endpoint: {err}")))
+        .map_err(|err| SyncError::Transport(format!("could not open an endpoint: {err}")))?;
+    Ok(Bound {
+        endpoint,
+        _admission: admission,
+    })
 }
 
 /// The addresses worth a place in the code: a device on the same network needs

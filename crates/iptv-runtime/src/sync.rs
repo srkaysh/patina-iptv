@@ -25,9 +25,15 @@ pub use crate::model::{
 };
 use crate::{Runtime, RuntimeEvent};
 
+/// The host saves the approved setup only after any library merge succeeds.
+pub type ApplySetup = std::pin::Pin<Box<dyn Future<Output = Result<(), SyncFailure>>>>;
+
 /// The host reviews an incoming setup before any library changes.
 pub type ReviewSetup = Box<
-    dyn FnOnce(iptv_sync::DeviceSetup, SyncCounts) -> std::pin::Pin<Box<dyn Future<Output = bool>>>,
+    dyn FnOnce(
+        iptv_sync::DeviceSetup,
+        SyncCounts,
+    ) -> std::pin::Pin<Box<dyn Future<Output = Result<ApplySetup, SyncFailure>>>>,
 >;
 
 /// How long a code stays valid.
@@ -296,6 +302,9 @@ impl Runtime {
         if !self.library_open().await {
             return Err(SyncFailure::Locked);
         }
+        if !scope.any() && allow_empty {
+            return Ok(SyncState::empty());
+        }
         let mut state = self
             .services()
             .call(move |store| store.export_sync_state(scope))
@@ -354,6 +363,9 @@ impl Runtime {
                 Err(reason) => return owner.fail_sync(generation, reason),
             };
 
+            if cancel.is_canceled() {
+                return;
+            }
             let device_name = iptv_sync::sanitize_device_name(&device_name);
             let (events, mut happened) = tokio::sync::mpsc::unbounded_channel();
             let name = device_name.clone();
@@ -574,6 +586,9 @@ impl Runtime {
                 Ok(state) => state,
                 Err(reason) => return owner.fail_sync(generation, reason),
             };
+            if cancel.is_canceled() {
+                return;
+            }
             let sent = services.spawn(async move {
                 transport::send(
                     mode,
@@ -677,19 +692,56 @@ impl Runtime {
                 }
             };
             let mut import = import;
+            let mut commit = None;
             if let Some(setup) = import.setup.take() {
+                if !import.scope.any() {
+                    import.state = SyncState::empty();
+                }
                 let accepted = match review {
                     Some(review) if owner.library_open().await && !cancel.is_canceled() => {
-                        review(setup, SyncCounts::from(&import.state)).await
+                        tokio::select! {
+                            biased;
+                            () = cancel.cancelled() => Err(SyncFailure::Declined),
+                            () = import.sender_gone() => Err(SyncFailure::Unreachable),
+                            accepted = review(setup, SyncCounts::from(&import.state)) => accepted,
+                        }
                     }
-                    _ => false,
+                    _ => Err(SyncFailure::Locked),
                 };
-                if !accepted || cancel.is_canceled() {
+                let apply = match accepted {
+                    Ok(apply) => apply,
+                    Err(reason) => {
+                        if reason == SyncFailure::Declined {
+                            drop(services.spawn(import.decline()));
+                        } else {
+                            drop(services.spawn(import.finish(false)));
+                        }
+                        return owner.fail_sync(generation, reason);
+                    }
+                };
+                if cancel.is_canceled() {
                     drop(services.spawn(import.finish(false)));
-                    return owner.fail_sync(generation, SyncFailure::LibrarySaveFailed);
+                    return;
                 }
+                if !import.scope.any() {
+                    let device_name = import.device_name.clone();
+                    let counts = SyncCounts::from(&import.state);
+                    if let Err(reason) = apply.await {
+                        drop(services.spawn(import.finish(false)));
+                        return owner.fail_sync(generation, reason);
+                    }
+                    drop(services.spawn(import.finish(true)));
+                    return owner.finish_sync(
+                        generation,
+                        SyncPhase::Imported {
+                            device_name,
+                            counts,
+                        },
+                    );
+                }
+                commit = Some(apply);
             }
-            owner.store_import(generation, cancel, import).await;
+            owner.store_import(generation, cancel, import, commit).await;
         });
     }
 
@@ -745,7 +797,7 @@ impl Runtime {
                 }
                 Err(_) => return owner.fail_sync(generation, SyncFailure::Unreachable),
             };
-            owner.store_import(generation, cancel, import).await;
+            owner.store_import(generation, cancel, import, None).await;
         });
     }
 
@@ -754,6 +806,7 @@ impl Runtime {
         generation: u64,
         cancel: SyncCancel,
         mut import: transport::Import,
+        commit: Option<ApplySetup>,
     ) {
         let services = self.services();
         let state = std::mem::take(&mut import.state);
@@ -779,7 +832,18 @@ impl Runtime {
                 store.merge_and_apply_sync_state(&state, scope).map(Some)
             })
             .await;
-        drop(services.spawn(import.finish(matches!(applied, Ok(Some(_))))));
+        let setup = match (&applied, commit) {
+            (Ok(Some(_)), Some(apply)) if self.sync_generation() == generation => {
+                tokio::select! {
+                    biased;
+                    () = import.sender_gone() => Err(SyncFailure::Unreachable),
+                    result = apply => result,
+                }
+            }
+            (_, Some(_)) => Err(SyncFailure::LibrarySaveFailed),
+            (_, None) => Ok(()),
+        };
+        drop(services.spawn(import.finish(matches!(applied, Ok(Some(_))) && setup.is_ok())));
         let (applied, summary) = match applied {
             Ok(Some(applied)) => applied,
             Ok(None) => return,
@@ -798,9 +862,12 @@ impl Runtime {
         if sources_changed && let Ok(snapshot) = crate::library::snapshot(self).await {
             crate::library::install(self, snapshot);
         }
-        let imported = SyncPhase::Imported {
-            device_name,
-            counts: summary.into(),
+        let imported = match setup {
+            Ok(()) => SyncPhase::Imported {
+                device_name,
+                counts: summary.into(),
+            },
+            Err(reason) => SyncPhase::Failed(reason),
         };
         self.update_sync(|inner| {
             // Giving up came too late for it, unless something else runs now.

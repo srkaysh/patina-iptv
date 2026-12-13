@@ -63,6 +63,7 @@ pub use iptv_import::{FetchError, FetchErrorKind, StreamingResponse};
 mod public_resolver;
 pub use public_resolver::PublicResolver;
 pub(crate) use public_resolver::system_dns;
+mod local_relay;
 pub mod subscription;
 pub mod tunnel;
 pub mod vpn_profile;

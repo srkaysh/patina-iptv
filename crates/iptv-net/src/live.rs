@@ -238,7 +238,9 @@ impl LiveInput {
         });
         let server_shared = Arc::downgrade(&shared);
         let server_cancel = lifetime.clone();
+        let registration = crate::local_relay::Registration::new(&url);
         let server = tokio::spawn(async move {
+            let _registration = registration;
             let Ok(listener) = tokio::net::TcpListener::from_std(listener) else {
                 server_cancel.cancel();
                 return;

@@ -361,6 +361,9 @@ impl Outbound {
         message.metadata.recursion_desired = true;
         message.add_query(Query::query(name.clone(), kind));
         let payload = message.to_vec().map_err(|_| invalid())?;
+        // Share five seconds across all configured resolvers, reserving
+        // the rest of CONNECT for opening the selected upstream.
+        let attempt = (Duration::from_secs(5) / self.dns.len() as u32).min(Duration::from_secs(3));
         for &ip in &self.dns {
             let server = SocketAddr::new(ip, 53);
             let exchange = async {
@@ -400,7 +403,7 @@ impl Outbound {
                 let response = Message::from_vec(&reply).map_err(|_| invalid())?;
                 validate(&message, response)
             };
-            if let Ok(Ok(reply)) = timeout(Duration::from_secs(3), exchange).await {
+            if let Ok(Ok(reply)) = timeout(attempt, exchange).await {
                 return Ok(reply);
             }
         }

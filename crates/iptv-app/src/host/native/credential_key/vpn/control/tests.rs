@@ -250,6 +250,8 @@ async fn reconnect(control: Control, dir: &Path, peer: std::ffi::OsString) {
     let policy = crate::host::transport::policy(false);
     let relay = PlaybackRelay::start_media3(source, &[], policy.clone()).unwrap();
     assert_eq!(player_status(&relay).await, 200);
+    let nested = PlaybackRelay::start_media3(relay.url(), &[], policy.clone()).unwrap();
+    assert_eq!(player_status(&nested).await, 200);
     fixture.write_u8(1).await.unwrap();
     wait(&mut status, VpnState::Blocked).await;
     assert!(fetch().await.is_err());
@@ -258,6 +260,7 @@ async fn reconnect(control: Control, dir: &Path, peer: std::ffi::OsString) {
     wait(&mut status, VpnState::Connected).await;
     assert_eq!(fetch().await.unwrap().body, vec![0x5a; 4096]);
     assert_eq!(player_status(&relay).await, 200);
+    assert_eq!(player_status(&nested).await, 200);
     let file = dir.join("recovered.ts");
     // A live recording treats ENDLIST as early EOF, even when the last
     // segment arrived intact. Check all eight packets independently.

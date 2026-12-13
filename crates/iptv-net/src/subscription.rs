@@ -118,11 +118,17 @@ fn node(
 
 fn outbound(v: &Value, sing: bool) -> Option<Node> {
     let kind = v.get("type")?.as_str()?;
+    if matches!((sing, kind), (true, "ss") | (false, "shadowsocks")) {
+        return None;
+    }
     let (label, port, method, sni) = if sing {
         if !supported_keys(
             v,
             "type tag server server_port method password username uuid alter_id security tls version flow network",
         ) {
+            return None;
+        }
+        if kind == "shadowsocks" && v.get("tls").is_some() {
             return None;
         }
         let tls = &v["tls"];
@@ -139,6 +145,13 @@ fn outbound(v: &Value, sing: bool) -> Option<Node> {
             v,
             "type name server port cipher password username uuid alterId tls servername sni skip-cert-verify network udp flow",
         ) {
+            return None;
+        }
+        if kind == "ss"
+            && (v.get("tls").is_some_and(|tls| tls != false)
+                || v.get("servername").is_some()
+                || v.get("sni").is_some())
+        {
             return None;
         }
         if !matches!(kind, "ss" | "hysteria2" | "hy2") && v["tls"] != true {
@@ -196,9 +209,10 @@ fn link(line: &str) -> Option<Node> {
         let v: Value = serde_json::from_str(&decode(encoded)?).ok()?;
         if v["tls"] != "tls"
             || v["net"] != "tcp"
-            || !matches!(v["type"].as_str(), None | Some("none" | ""))
+            || v.get("type").is_some_and(|t| t != "none" && t != "")
             || v.get("aid").is_some_and(|x| x != "0" && x != 0)
-            || !matches!(v["scy"].as_str(), None | Some("auto" | "aes-128-gcm" | ""))
+            || v.get("scy")
+                .is_some_and(|c| c != "auto" && c != "aes-128-gcm" && c != "")
             || !supported_keys(&v, "v ps add port id aid scy net type host path tls sni")
         {
             return None;
@@ -237,9 +251,10 @@ fn link(line: &str) -> Option<Node> {
     let user = Zeroizing::new(unescape(url.username())?);
     let sni = sni.as_deref().unwrap_or("");
     match kind {
-        "ss" => {
+        "ss" if !tls && sni.is_empty() => {
             if let Some(password) = url.password() {
-                return node(kind, &name, host, &port, "", &user, &unescape(password)?);
+                let password = Zeroizing::new(unescape(password)?);
+                return node(kind, &name, host, &port, "", &user, &password);
             }
             let auth = decode(&user)?;
             let (method, password) = auth.split_once(':')?;
@@ -335,6 +350,25 @@ mod tests {
     #[test]
     fn v2ray_links_and_encoded_feeds_keep_only_validated_nodes() {
         let ss = b64::URL_SAFE_NO_PAD.encode("aes-128-gcm:generated");
+        assert!(link(&format!("ss://{ss}@{SERVER}:443?security=tls")).is_none());
+        for (sing, entry) in [
+            (
+                true,
+                serde_json::json!({"type":"shadowsocks","tag":"A","server":SERVER,"server_port":443,"method":"aes-128-gcm","password":"generated","tls":{"enabled":true}}),
+            ),
+            (
+                false,
+                serde_json::json!({"type":"ss","name":"A","server":SERVER,"port":443,"cipher":"aes-128-gcm","password":"generated","tls":true}),
+            ),
+        ] {
+            assert!(outbound(&entry, sing).is_none());
+            let mut alias = entry.clone();
+            alias["type"] = Value::from(if sing { "ss" } else { "shadowsocks" });
+            assert!(outbound(&alias, sing).is_none());
+            let mut plain = entry;
+            plain.as_object_mut().unwrap().remove("tls");
+            assert!(outbound(&plain, sing).is_some());
+        }
         let vm=b64::STANDARD.encode(format!(r#"{{"v":"2","add":"{SERVER}","port":"443","id":"{UUID}","net":"tcp","tls":"tls","sni":"edge.test"}}"#));
         let lines = format!(
             "ss://{ss}@{SERVER}:443#North\nvmess://{vm}\nhy2://generated@{SERVER}:443?sni=edge.test\nvless://{UUID}@{SERVER}:443?security=tls&sni=edge.test&type=ws"

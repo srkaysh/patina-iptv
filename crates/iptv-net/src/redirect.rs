@@ -76,12 +76,15 @@ pub(crate) async fn execute(
     max: usize,
     hosts: Option<&[String]>,
     shown: &str,
+    #[cfg(feature = "vpn")] route: &Option<crate::tunnel::Route>,
 ) -> Result<reqwest::Response, ExecuteError> {
     let redirect =
         |what: String| ExecuteError::Other(FetchError::new(FetchErrorKind::Redirect, what));
     let mut hops = 0;
     let initial_origin = p.url.origin();
     loop {
+        #[cfg(feature = "vpn")]
+        crate::tunnel::gateway::ensure_current(route)?;
         let restricted = p.public_only || p.url.origin() != initial_origin;
         #[cfg(debug_assertions)]
         let restricted = restricted && !p.allow_private_fixture;

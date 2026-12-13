@@ -73,6 +73,12 @@ impl SyncCategory {
         Self::Profile,
     ];
 
+    pub(crate) const VISIBLE: &'static [Self] = if crate::host::vpn::PROFILE_SHARING {
+        &Self::ALL
+    } else {
+        &[Self::Playlists, Self::Favorites, Self::History, Self::Guide]
+    };
+
     fn included(self, scope: SyncScope, extras: Extras) -> bool {
         match self {
             Self::Playlists => scope.playlists,
@@ -864,7 +870,7 @@ impl DeviceSyncStore {
 
     /// The controls on screen, in reading order.
     fn order(self) -> Vec<SyncFocus> {
-        let toggles = SyncCategory::ALL.map(SyncFocus::Toggle);
+        let toggles = SyncCategory::VISIBLE.iter().copied().map(SyncFocus::Toggle);
         let text = self.has_text.get_untracked();
         let can_scan = self.camera.get_untracked() != SyncCamera::Unavailable;
         let mut order = Vec::new();

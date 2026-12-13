@@ -301,16 +301,17 @@ mod tests {
                 .build()
                 .unwrap();
             let route = runtime.block_on(iptv_net::tunnel::Route::bind()).unwrap();
-            let mut control = engine::start(&route, local.as_bytes()).unwrap();
+            let mut handle = engine::start(&route, local.as_bytes()).unwrap();
+            let control = handle.socket.as_mut().unwrap();
             control.set_read_timeout(limit).unwrap();
             assert_eq!(
-                engine::next(&mut control).unwrap(),
+                engine::next(control).unwrap(),
                 iptv_core::vpn::VpnState::Connecting
             );
             let mut packet = [0; 2048];
             assert_eq!(socket.recv(&mut packet).unwrap(), 148);
             assert_eq!(
-                engine::next(&mut control).unwrap(),
+                engine::next(control).unwrap(),
                 iptv_core::vpn::VpnState::Blocked
             );
             open();

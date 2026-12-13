@@ -181,7 +181,8 @@ mod tests {
 
     pub fn fixture() -> String {
         format!(
-            "[Interface]\r\nAddress = 10.0.0.2/32, fd00::2/128\nPrivateKey = {}\nDNS = 10.0.0.1, fd00::1\n[Peer]\nPublicKey = {}\nAllowedIPs = 0.0.0.0/0, ::/0\nEndpoint = [2001:db8::1]:51820 # synthetic\nPersistentKeepalive = 25\n",
+            "[Interface]\r\nAddress = 10.0.0.2/32, fd00::2/128\nPrivateKey = {}\nDNS = 10.0.0.1, fd00::1\n[Peer]\n\
+            PublicKey = {}\nAllowedIPs = 0.0.0.0/0, ::/0\nEndpoint = [2001:db8::1]:51820 # synthetic\nPersistentKeepalive = 25\n",
             STANDARD.encode([3; 32]),
             STANDARD.encode([4; 32])
         )

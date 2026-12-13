@@ -39,18 +39,38 @@ fn entry() -> io::Result<Entry> {
     Ok(*ENTRY.get_or_init(|| run))
 }
 
-pub(super) fn start(route: &Route, profile: &[u8]) -> io::Result<UnixStream> {
+// The dedicated route worker must retire the private runtime before
+// acknowledging a policy change. Close the control stream before joining.
+pub(super) struct Engine {
+    pub socket: Option<UnixStream>,
+    worker: Option<thread::JoinHandle<()>>,
+}
+impl Drop for Engine {
+    fn drop(&mut self) {
+        drop(self.socket.take());
+        if let Some(worker) = self.worker.take() {
+            let _ = worker.join();
+        }
+    }
+}
+
+pub(super) fn start(route: &Route, profile: &[u8]) -> io::Result<Engine> {
     let run = entry()?;
     let (listener, tokens) = route.handoff()?;
-    let (mut control, engine) = UnixStream::pair()?;
-    thread::Builder::new()
+    let (control, engine) = UnixStream::pair()?;
+    let worker = thread::Builder::new()
         .name("patina-vpn".into())
         .spawn(move || run(listener, engine.into()))?;
+    let mut handle = Engine {
+        socket: Some(control),
+        worker: Some(worker),
+    };
+    let control = handle.socket.as_mut().unwrap();
     let len = u16::try_from(profile.len()).map_err(io::Error::other)?;
     control.write_all(&*tokens)?;
     control.write_all(&len.to_be_bytes())?;
     control.write_all(profile)?;
-    Ok(control)
+    Ok(handle)
 }
 
 #[cfg(test)]

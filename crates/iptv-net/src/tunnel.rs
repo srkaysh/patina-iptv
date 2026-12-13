@@ -104,7 +104,9 @@ mod handoff {
 
         #[cfg(unix)]
         pub fn receive(fd: std::os::fd::OwnedFd, bytes: &[u8; 64]) -> io::Result<Self> {
-            let listener = TcpListener::from_std(fd.into())?;
+            let listener = std::net::TcpListener::from(fd);
+            listener.set_nonblocking(true)?;
+            let listener = TcpListener::from_std(listener)?;
             let token = |part: &[u8]| {
                 std::str::from_utf8(part)
                     .map(|s| Zeroizing::new(s.to_owned()))
@@ -173,8 +175,19 @@ mod tests {
                 .unwrap();
             let mut incoming = route.accept().await.unwrap();
             stream.write_all(&greeting).await.unwrap();
-            stream.write_all(&[0; 36]).await.unwrap();
-            assert!(route.authenticate(&mut incoming).await.is_err());
+            let mut frame = [0; 36];
+            frame[..4].copy_from_slice(&[1, 1, b'p', 32]);
+            // A NUL cannot occur in either Base64 token.
+            stream.write_all(&frame).await.unwrap();
+            assert_eq!(
+                route
+                    .authenticate(&mut incoming)
+                    .await
+                    .err()
+                    .unwrap()
+                    .kind(),
+                std::io::ErrorKind::PermissionDenied
+            );
         }
     }
 

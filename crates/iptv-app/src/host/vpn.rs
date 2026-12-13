@@ -2,6 +2,8 @@
 use iptv_runtime::Runtime;
 use zeroize::Zeroizing;
 
+pub(crate) const PROFILE_SHARING: bool = cfg!(any(target_os = "android", target_os = "linux"));
+
 pub(crate) enum Operation {
     Inspect,
     Import(Zeroizing<Vec<u8>>),
@@ -27,7 +29,17 @@ pub(crate) enum Status {
 }
 
 pub(crate) async fn operation(runtime: &Runtime, op: Operation) -> Option<Status> {
-    if runtime.check_setting_write("general.vpn_profile").is_err()
+    if runtime
+        .check_setting_write("general.vpn_profile")
+        .is_err_and(|err| {
+            !matches!(
+                (&op, err),
+                (
+                    Operation::Delete | Operation::Inspect,
+                    iptv_runtime::model::SaveError::Storage(_)
+                )
+            )
+        })
         || runtime
             .network()
             .vpn()
@@ -62,11 +74,17 @@ pub(crate) async fn operation(runtime: &Runtime, op: Operation) -> Option<Status
 
 use iptv_core::vpn::VpnState;
 pub(crate) async fn set_enabled(runtime: &Runtime, enabled: bool) -> VpnState {
-    if runtime.check_setting_write("general.vpn").is_err() {
+    if runtime
+        .check_setting_write("general.vpn")
+        .is_err_and(|err| enabled || !matches!(err, iptv_runtime::model::SaveError::Storage(_)))
+    {
         return VpnState::Unavailable;
     }
     #[cfg(any(target_os = "linux", target_os = "android"))]
     {
+        let activation = enabled
+            .then(super::credential_key::vpn::control::activating)
+            .flatten();
         if enabled {
             runtime.next_cast_intent();
             runtime.leave_sync();
@@ -75,6 +93,7 @@ pub(crate) async fn set_enabled(runtime: &Runtime, enabled: bool) -> VpnState {
         runtime
             .spawn_network(async move {
                 tokio::task::spawn_blocking(move || {
+                    let _activation = activation;
                     network
                         .vpn()
                         .map_or_else(VpnState::default, |vpn| vpn.set_enabled(enabled))
@@ -99,6 +118,18 @@ pub(crate) fn changes() -> Option<tokio::sync::watch::Receiver<VpnState>> {
     }
     #[cfg(not(any(target_os = "linux", target_os = "android")))]
     {
+        None
+    }
+}
+
+pub(crate) fn shareable(raw: &[u8]) -> Option<String> {
+    #[cfg(any(target_os = "android", target_os = "linux"))]
+    {
+        iptv_net::vpn_profile::Profile::shareable(raw)
+    }
+    #[cfg(not(any(target_os = "android", target_os = "linux")))]
+    {
+        let _ = raw;
         None
     }
 }

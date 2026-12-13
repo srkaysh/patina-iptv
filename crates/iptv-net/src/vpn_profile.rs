@@ -70,6 +70,25 @@ impl Profile {
         }
     }
 
+    /// Discard unrelated secrets in comments before transferring a profile.
+    /// Only WireGuard accepts trailing comments. Proxy passwords can contain '#'.
+    pub fn shareable(raw: &[u8]) -> Option<String> {
+        let wireguard = matches!(Self::parse(raw).ok()?, Self::WireGuard(_));
+        let lines = std::str::from_utf8(raw)
+            .ok()?
+            .lines()
+            .map(str::trim)
+            .filter_map(|line| {
+                let value = if wireguard {
+                    line.split('#').next()?.trim()
+                } else {
+                    line
+                };
+                (!value.is_empty() && !value.starts_with('#')).then_some(value)
+            });
+        Some(lines.collect::<Vec<_>>().join("\n"))
+    }
+
     pub fn parse(raw: &[u8]) -> Result<Self, Invalid> {
         if raw.len() > MAX_BYTES {
             return Err(Invalid::Format);
@@ -252,6 +271,9 @@ mod tests {
     #[test]
     fn shadowsocks_requires_a_supported_method_and_exact_key_length() {
         let base = "[Shadowsocks]\nEndpoint=192.0.2.1:8388\nDNS=192.0.2.2\nPassword=generated-secret\nMethod=";
+        let plain = format!("{base}aes-128-gcm").replace("generated-secret", "generated#secret");
+        let raw = format!("# unrelated\n{plain}\n# synthetic");
+        assert_eq!(Profile::shareable(raw.as_bytes()).unwrap(), plain);
         for method in [
             "",
             "none",

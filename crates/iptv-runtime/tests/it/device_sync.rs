@@ -471,7 +471,7 @@ fn the_receiving_tv_reviews_setup_before_the_library_changes() {
     use iptv_settings::keys;
     use iptv_sync::{DeviceSetup, GuideChoices};
 
-    for accept in [false, true] {
+    for (accept, library) in [(false, true), (true, true), (true, false)] {
         let (phone, tv) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
         let tasks = Rc::new(LocalTasks::default());
         let sender = device(phone.path(), Some("phone"), None, &tasks);
@@ -485,14 +485,26 @@ fn the_receiving_tv_reviews_setup_before_the_library_changes() {
             Some(Box::new(move |setup, counts| {
                 Box::pin(async move {
                     let owner = owner.upgrade().unwrap();
-                    assert_eq!(counts, ONE_OF_EACH);
+                    if library {
+                        assert_eq!(counts, ONE_OF_EACH);
+                    } else {
+                        assert!(counts.is_empty());
+                    }
                     assert!(playlists(owner.data_dir()).is_empty());
                     assert!(setup.profile.as_deref() == Some("synthetic"));
                     seen.set(true);
-                    accept
-                        && owner
-                            .apply_guide_choices(setup.guide.unwrap(), owner.sync_generation())
-                            .await
+                    if !accept {
+                        return Err(SyncFailure::Declined);
+                    }
+                    Ok(Box::pin(async move {
+                        assert_eq!(playlists(owner.data_dir()).len(), usize::from(library));
+                        assert!(
+                            owner
+                                .apply_guide_choices(setup.guide.unwrap(), owner.sync_generation())
+                                .await
+                        );
+                        Ok(())
+                    }) as iptv_runtime::sync::ApplySetup)
                 })
             })),
         );
@@ -502,6 +514,13 @@ fn the_receiving_tv_reviews_setup_before_the_library_changes() {
         let SyncPhase::Receiving { ticket, .. } = phase(&receiver) else {
             unreachable!()
         };
+        if !library {
+            sender.set_sync_scope(SyncScope {
+                playlists: false,
+                favorites_and_organization: false,
+                watch_history: false,
+            });
+        }
         sender.send_setup(
             &ticket,
             "Phone".into(),
@@ -524,12 +543,16 @@ fn the_receiving_tv_reviews_setup_before_the_library_changes() {
             )
         });
         assert!(reviewed.get());
+        if !accept {
+            assert_eq!(phase(&sender), SyncPhase::Failed(SyncFailure::Declined));
+            assert_eq!(phase(&receiver), SyncPhase::Failed(SyncFailure::Declined));
+        }
         assert_eq!(matches!(phase(&sender), SyncPhase::Shared { .. }), accept);
         assert_eq!(
             matches!(phase(&receiver), SyncPhase::Imported { .. }),
             accept
         );
-        assert_eq!(playlists(tv.path()).len(), usize::from(accept));
+        assert_eq!(playlists(tv.path()).len(), usize::from(accept && library));
         assert_eq!(receiver.setting_flag(keys::SHOW_RECENT), before != accept);
     }
 }

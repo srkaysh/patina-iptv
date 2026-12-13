@@ -19,12 +19,31 @@ use tokio::{
 use iptv_runtime::storage::VPN_ENABLED as MARKER;
 static CONTROL: OnceLock<Control> = OnceLock::new();
 
+// Publish intent on the UI thread before cancelling Cast and device sync.
+// Keep admission closed until the worker has acknowledged the switch.
+pub(crate) struct Activation(&'static Control);
+pub(crate) fn activating() -> Option<Activation> {
+    let control = CONTROL.get()?;
+    control
+        .activating
+        .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    Some(Activation(control))
+}
+impl Drop for Activation {
+    fn drop(&mut self) {
+        self.0
+            .activating
+            .fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
 struct Request {
     enabled: Option<bool>,
     reply: mpsc::Sender<VpnState>,
 }
 
 struct Control {
+    activating: std::sync::atomic::AtomicUsize,
     requests: queue::UnboundedSender<Request>,
     status: watch::Receiver<VpnState>,
 }
@@ -52,7 +71,9 @@ pub(crate) fn attach(dir: &Path, ports: &mut iptv_runtime::Ports) {
 
 impl VpnControl for Control {
     fn state(&self) -> VpnState {
-        if self.requests.is_closed() {
+        if self.requests.is_closed()
+            || self.activating.load(std::sync::atomic::Ordering::SeqCst) > 0
+        {
             return VpnState::Blocked;
         }
         *self.status.borrow()
@@ -108,7 +129,11 @@ impl Control {
                 tx.send_replace(VpnState::Blocked);
             });
         let _ = wait.recv();
-        Self { requests, status }
+        Self {
+            requests,
+            status,
+            activating: Default::default(),
+        }
     }
 }
 
@@ -163,6 +188,12 @@ async fn worker(
     let mut enabled = requested(&dir);
     let mut pending = false;
     loop {
+        let _sync_guard = if enabled {
+            status.send_replace(VpnState::Blocked);
+            Some(iptv_sync::transport::suspend_direct().await)
+        } else {
+            None
+        };
         let Ok(route) = Route::bind().await else {
             return;
         };
@@ -183,6 +214,9 @@ async fn worker(
             while let Some(request) = rx.recv().await {
                 if request.enabled == Some(!enabled) && (enabled || offline(&dir) == VpnState::Off)
                 {
+                    if !enabled {
+                        status.send_replace(VpnState::Blocked);
+                    }
                     gateway::install(None);
                     change = Some(request);
                     break;
@@ -253,10 +287,8 @@ async fn refuse_for(route: &Route, delay: Duration) -> io::Result<()> {
     }
 }
 
-async fn monitor(
-    socket: std::os::unix::net::UnixStream,
-    status: &watch::Sender<VpnState>,
-) -> io::Result<()> {
+async fn monitor(mut handle: engine::Engine, status: &watch::Sender<VpnState>) -> io::Result<()> {
+    let socket = handle.socket.take().unwrap();
     socket.set_nonblocking(true)?;
     let mut stream = UnixStream::from_std(socket)?;
     loop {

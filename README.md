@@ -604,6 +604,7 @@ directory stays playable.
 | `crates/iptv-runtime` | Headless application runtime, lanes, background tasks and recorder |
 | `crates/iptv-sync` | Sharing a library with another device: model, merge rules, codes, nearby devices and Iroh transport |
 | `crates/iptv-net` | HTTP adapter (reqwest + rustls) |
+| `crates/iptv-tunnel` | Optional native app VPN engine and DNS transport |
 | `crates/iptv-store-sqlite` | SQLite store: encrypted natively, in-memory chunk files in the browser |
 | `crates/iptv-sqlcipher-init` | Native SQLCipher initialization barrier |
 | `crates/iptv-web` | Browser adapters and Live TV web bridge for Samsung Tizen |
@@ -616,7 +617,7 @@ directory stays playable.
 
 All crates under `crates/` except `iptv-app`, `iptv-cast`, `iptv-net`,
 `iptv-store-sqlite`, `iptv-sqlcipher-init`, `iptv-player-mpv`, `iptv-runtime`,
-`iptv-tui` and `iptv-web` are sans-IO and build for `wasm32-unknown-unknown`.
+`iptv-tui`, `iptv-tunnel` and `iptv-web` are sans-IO and build for `wasm32-unknown-unknown`.
 `iptv-store-sqlite` (through `sqlite-wasm-rs`, without SQLCipher), `iptv-web`,
 `iptv-runtime` (without its `native` feature) and `iptv-app` (web host) also
 build for `wasm32-unknown-unknown`.

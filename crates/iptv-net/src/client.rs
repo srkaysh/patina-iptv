@@ -295,6 +295,8 @@ impl NetClient {
             self.config.max_redirects,
             self.config.redirect_hosts.as_deref(),
             &shown,
+            #[cfg(feature = "vpn")]
+            &self.config.tunnel,
         )
         .await
         .map_err(redirect::ExecuteError::into_fetch_error)

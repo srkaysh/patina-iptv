@@ -31,6 +31,7 @@ async fn approve(description: String) -> bool {
 }
 
 fn send(runtime: Rc<Runtime>, target: SetupTarget, extras: Extras) -> BoxFuture<()> {
+    runtime.cancel_sync();
     let generation = runtime.sync_generation();
 
     Box::pin(async move {
@@ -82,10 +83,10 @@ fn send(runtime: Rc<Runtime>, target: SetupTarget, extras: Extras) -> BoxFuture<
             {
                 return;
             }
-            let Ok(raw) = std::str::from_utf8(&bytes) else {
+            let Some(raw) = vpn::shareable(&bytes) else {
                 return;
             };
-            setup.profile = Some(raw.to_owned());
+            setup.profile = Some(raw);
         }
         if generation == runtime.sync_generation() {
             match target {
@@ -105,7 +106,7 @@ fn receive(runtime: &Rc<Runtime>) {
         Some(Box::new(move |setup, counts| {
             Box::pin(async move {
                 let Some(runtime) = owner.upgrade() else {
-                    return false;
+                    return Err(super::SyncFailure::LibrarySaveFailed);
                 };
                 review(&runtime, setup, counts).await
             })
@@ -113,7 +114,11 @@ fn receive(runtime: &Rc<Runtime>) {
     );
 }
 
-async fn review(runtime: &Rc<Runtime>, mut setup: DeviceSetup, counts: SyncCounts) -> bool {
+async fn review(
+    runtime: &Rc<Runtime>,
+    mut setup: DeviceSetup,
+    counts: SyncCounts,
+) -> Result<iptv_runtime::sync::ApplySetup, super::SyncFailure> {
     let generation = runtime.sync_generation();
     let mut lines = Vec::new();
     if !counts.is_empty() {
@@ -143,17 +148,17 @@ async fn review(runtime: &Rc<Runtime>, mut setup: DeviceSetup, counts: SyncCount
     if let Some(raw) = &setup.profile {
         let Some(protocol) = vpn::protocol(raw.as_bytes()) else {
             notify(tr("Invalid or unsupported VPN profile."));
-            return false;
+            return Err(super::SyncFailure::LibrarySaveFailed);
         };
         match vpn::operation(runtime, Operation::Inspect).await {
             Some(Status::Empty) => {}
             Some(_) => {
                 notify(tr("Delete the existing VPN profile first."));
-                return false;
+                return Err(super::SyncFailure::LibrarySaveFailed);
             }
             None => {
                 notify(tr("VPN profile storage unavailable."));
-                return false;
+                return Err(super::SyncFailure::LibrarySaveFailed);
             }
         }
         lines.push(trf(
@@ -168,21 +173,36 @@ async fn review(runtime: &Rc<Runtime>, mut setup: DeviceSetup, counts: SyncCount
         || !approve(lines.join("\n")).await
         || generation != runtime.sync_generation()
     {
-        return false;
+        return Err(super::SyncFailure::Declined);
     }
-    if let Some(raw) = setup.profile.take() {
-        if vpn::operation(runtime, Operation::Import(Zeroizing::new(raw.into_bytes()))).await
-            != Some(Status::Saved)
+    let runtime = Rc::downgrade(runtime);
+    Ok(Box::pin(async move {
+        let runtime = runtime
+            .upgrade()
+            .ok_or(super::SyncFailure::LibrarySaveFailed)?;
+        if let Some(guide) = setup.guide
+            && !runtime.apply_guide_choices(guide, generation).await
         {
-            notify(tr("VPN profile storage unavailable."));
-            return false;
+            return Err(super::SyncFailure::LibrarySaveFailed);
         }
-        notify(tr("Profile saved. VPN is off."));
-    }
-    if let Some(guide) = setup.guide {
-        return runtime.apply_guide_choices(guide, generation).await;
-    }
-    true
+        // Store credentials last so a failed library or guide write never
+        // leaves a new VPN key behind on the receiving device.
+        if let Some(raw) = setup.profile.take() {
+            if generation != runtime.sync_generation()
+                || vpn::operation(
+                    &runtime,
+                    Operation::Import(Zeroizing::new(raw.into_bytes())),
+                )
+                .await
+                    != Some(Status::Saved)
+            {
+                notify(tr("VPN profile storage unavailable."));
+                return Err(super::SyncFailure::LibrarySaveFailed);
+            }
+            notify(tr("Profile saved. VPN is off."));
+        }
+        Ok(())
+    }))
 }
 
 impl DeviceSyncPort for LiveDeviceSyncPort {
