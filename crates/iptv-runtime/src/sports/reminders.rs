@@ -422,10 +422,6 @@ impl Runtime {
             }
             drop(active);
             alarms.sort_unstable_by(|a, b| (a.due_at, &a.key).cmp(&(b.due_at, &b.key)));
-            #[cfg(feature = "test-support")]
-            if !alarms.is_empty() {
-                crate::boundary_delay::wait("sports_reminder", "schedule", None).await;
-            }
             run_alarms(owner, cancel, Stage::Advance, alarms, window, now, started).await;
         });
     }
