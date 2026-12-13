@@ -313,6 +313,7 @@ settings	open_url
 settings	parental_content_closed
 settings	parental_has_pin
 settings	parental_settings_allowed
+settings	platform_offer
 settings	playlists
 settings	refresh_all_playlists
 settings	refresh_watch_order

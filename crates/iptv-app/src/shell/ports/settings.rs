@@ -86,19 +86,8 @@ impl SettingsPort for LiveSettingsPort {
         self.runtime.set_setting(key, value)
     }
 
-    fn offer(&self, key: &str) -> Offer {
-        let offer = crate::wiring::settings_offer::offer_now(key);
-        if key == "general.vpn"
-            && offer == Offer::Active
-            && matches!(
-                self.vpn_state(),
-                VpnState::Unavailable | VpnState::MissingProfile
-            )
-        {
-            Offer::ReadOnly
-        } else {
-            offer
-        }
+    fn platform_offer(&self, key: &str) -> Offer {
+        crate::wiring::settings_offer::offer_now(key)
     }
 
     fn playlists(&self) -> Vec<Playlist> {

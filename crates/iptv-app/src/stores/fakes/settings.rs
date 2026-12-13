@@ -129,20 +129,12 @@ impl SettingsPort for FakeSettingsPort {
         Ok(())
     }
 
-    fn offer(&self, key: &str) -> Offer {
+    fn platform_offer(&self, key: &str) -> Offer {
         match key {
             "catchup.forward_step" | "catchup.rewind_step" | "playback.desktop_afr"
                 if self.advanced =>
             {
                 Offer::Advanced
-            }
-            "general.vpn"
-                if matches!(
-                    self.vpn_state(),
-                    VpnState::Unavailable | VpnState::MissingProfile
-                ) =>
-            {
-                Offer::ReadOnly
             }
             "general.resume_last_channel"
             | "general.vpn_profile"

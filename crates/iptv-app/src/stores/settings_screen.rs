@@ -219,7 +219,20 @@ pub(crate) trait SettingsPort {
     ) -> BoxFuture<bool>;
     fn settings(&self) -> Arc<Settings>;
     fn set_setting(&self, key: &str, value: Value) -> Result<(), SaveError>;
-    fn offer(&self, key: &str) -> Offer;
+    fn platform_offer(&self, key: &str) -> Offer;
+    fn offer(&self, key: &str) -> Offer {
+        let offer = self.platform_offer(key);
+        if key != "general.vpn" || offer != Offer::Active {
+            return offer;
+        }
+        match self.vpn_state() {
+            // A retained enable marker still installs a blocked controller,
+            // so users can turn protection off after an engine downgrade.
+            VpnState::Unavailable => Offer::Hidden,
+            VpnState::MissingProfile => Offer::ReadOnly,
+            _ => offer,
+        }
+    }
     fn playlists(&self) -> Vec<Playlist>;
     fn toggle_playlist_enabled(&self, id: SourceId) -> BoxFuture<Result<(), bool>>;
     fn parental_has_pin(&self) -> bool;
@@ -1379,8 +1392,13 @@ mod tests {
                 assert!(matches!(row.kind, SettingsRowKind::Switch { on: actual } if actual == on));
                 assert_eq!(row.note, note);
             };
-            check(false, tr("Not available yet"));
-            store.tap_row(id);
+            assert!(!store.rows_view().iter().any(|row| row.id == Some(id)));
+            assert!(
+                store
+                    .rows_view()
+                    .iter()
+                    .any(|row| { row.id == Some(RowId::Key("general.vpn_profile")) })
+            );
             port.vpn.set(VpnState::MissingProfile);
             check(false, tr("VPN profile required"));
             store.tap_row(id);
