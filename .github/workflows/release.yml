@@ -19,6 +19,10 @@ on:
       validation_run:
         description: Successful master Validation run ID for that exact tag
         type: string
+      require_publish_approval:
+        description: Pause after signing in the release-publish environment to test signed binaries before publishing (promotion only)
+        type: boolean
+        default: false
 permissions:
   contents: read
   actions: read
@@ -55,6 +59,7 @@ jobs:
           REHEARSAL: ${{ github.event_name == 'workflow_dispatch' && inputs.rehearsal }}
           PROMOTE_TAG: ${{ inputs.promote_tag }}
           VALIDATION_RUN: ${{ inputs.validation_run }}
+          REQUIRE_PUBLISH_APPROVAL: ${{ github.event_name == 'workflow_dispatch' && inputs.require_publish_approval }}
         run: python3 tools/ci/release-plan.py
       # The release notes this run checks are the ones update.json carries:
       # the manifest job stages exactly this file (validated-changelog).
@@ -100,7 +105,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
-          CANDIDATE_REUSE: ${{ github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') }}
+          CANDIDATE_REUSE: ${{ (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')) || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/master' && !inputs.rehearsal && (inputs.platforms || 'android-desktop') == 'android-desktop' && inputs.promote_tag == '') }}
           PROMOTE_TAG: ${{ inputs.promote_tag }}
           VALIDATION_RUN: ${{ inputs.validation_run }}
         run: python3 tools/ci/release-candidate.py select target/candidate >> "$GITHUB_OUTPUT"
@@ -524,9 +529,28 @@ jobs:
             manifest/appcast.xml
             manifest/rehearsal-sparkle-key.txt
           if-no-files-found: error
-  publish:
-    if: always() && needs.plan.result == 'success' && needs.sign.result == 'success' && needs.windows-sign.result == 'success' && needs.verify-windows.result == 'success' && (needs.package.result == 'success' || needs.plan.outputs.candidate != '') && ((github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')) || (github.event_name == 'workflow_dispatch' && (inputs.rehearsal || needs.plan.outputs.commit != ''))) && needs.manifest.result == 'success' && (needs.sign-manifest.result == 'success' || (needs.sign-manifest.result == 'skipped' && needs.manifest.outputs.sign == 'false'))
+  approve-publish:
+    # Optional manual check-before-publish gate (promotion only). Runs after
+    # signing and manifest jobs have uploaded the exact binaries so they can be
+    # downloaded and tested on real devices before publication. Holds no
+    # secrets and no write permissions; the `release-publish` environment
+    # pauses here until a required reviewer approves.
+    if: always() && !cancelled() && needs.plan.result == 'success' && needs.sign.result == 'success' && needs.windows-sign.result == 'success' && needs.verify-windows.result == 'success' && (needs.package.result == 'success' || needs.plan.outputs.candidate != '') && needs.manifest.result == 'success' && (needs.sign-manifest.result == 'success' || (needs.sign-manifest.result == 'skipped' && needs.manifest.outputs.sign == 'false')) && github.event_name == 'workflow_dispatch' && inputs.require_publish_approval && !inputs.rehearsal && needs.plan.outputs.commit != ''
     needs: [plan, tests, package, sign, windows-sign, verify-windows, manifest, sign-manifest]
+    environment:
+      name: release-publish
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - name: Publish approved
+        env:
+          TAG: ${{ inputs.promote_tag }}
+        run: echo "Publication approved for $TAG."
+  publish:
+    if: always() && needs.plan.result == 'success' && needs.sign.result == 'success' && needs.windows-sign.result == 'success' && needs.verify-windows.result == 'success' && (needs.package.result == 'success' || needs.plan.outputs.candidate != '') && ((github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')) || (github.event_name == 'workflow_dispatch' && (inputs.rehearsal || needs.plan.outputs.commit != ''))) && needs.manifest.result == 'success' && (needs.sign-manifest.result == 'success' || (needs.sign-manifest.result == 'skipped' && needs.manifest.outputs.sign == 'false')) && ((github.event_name == 'workflow_dispatch' && inputs.require_publish_approval && needs.approve-publish.result == 'success') || (!(github.event_name == 'workflow_dispatch' && inputs.require_publish_approval) && needs.approve-publish.result == 'skipped'))
+    needs: [plan, tests, package, sign, windows-sign, verify-windows, manifest, sign-manifest, approve-publish]
     runs-on: ubuntu-24.04
     permissions:
       contents: write

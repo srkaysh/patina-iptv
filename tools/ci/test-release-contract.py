@@ -190,6 +190,24 @@ class Contract(unittest.TestCase):
                 arguments[index] = invalid
                 plan.check_promotion(*arguments)
 
+    def test_publish_approval_requires_manual_promotion_without_rehearsal(self):
+        plan = module("release-plan")
+        plan.check_publish_approval("workflow_dispatch", "false", "v9.8.7", "17", "true")
+        plan.check_publish_approval("push", "false", "", "", "false")
+        plan.check_publish_approval("workflow_dispatch", "true", "", "", "false")
+        for args in (
+            ("push", "false", "v9.8.7", "17", "true"),
+            ("workflow_dispatch", "true", "v9.8.7", "17", "true"),
+            ("workflow_dispatch", "true", "", "", "true"),
+            ("workflow_dispatch", "false", "", "", "true"),
+            ("workflow_dispatch", "false", "v9.8.7", "", "true"),
+            ("workflow_dispatch", "false", "", "17", "true"),
+            ("workflow_dispatch", "false", "v9.8.7", "17", "yes"),
+            ("workflow_dispatch", "false", "v9.8.7", "17", ""),
+        ):
+            with self.subTest(args=args), self.assertRaises(ValueError):
+                plan.check_publish_approval(*args)
+
     def test_manual_promotion_accepts_versioned_notes_added_on_master_after_tagging(self):
         candidate = module("release-candidate")
         with tempfile.TemporaryDirectory() as temporary:

@@ -240,6 +240,10 @@ workflow reuses its candidate instead of rebuilding it
 ([Master pushes](ci.md#master-pushes)).
 An ordinary workflow dispatch builds artifacts
 without publishing; use platforms=desktop to validate desktop packages alone.
+A manual non-rehearsal `platforms=android-desktop` run on `master` (without
+`promote_tag`) also reuses a retained exact-SHA sealed candidate when one
+exists, skipping redundant validation and unsigned packaging to sign those
+packages directly, and falls back to building if none is retained.
 A manual run on master is also the dry run for the release-only steps: it
 downloads the native source archives and writes the SBOM, and stops before the
 checksum, attestation and publish steps. It signs with the release
@@ -455,6 +459,57 @@ packages. Verify the manifest and checksum file with the release workflow
 identity and `--source-ref refs/heads/master`. Check the manifest's `tag` and
 `sha` against the peeled release tag, then use `SHA256SUMS` to check the
 downloaded files.
+
+### Sign first, test on devices, then approve publication
+
+By default, a tag push or manual promotion publishes directly once signing and
+manifest verification succeed. To sign the release binaries first, download and
+test the exact signed APK, DMG, Windows installer and Linux packages on real
+devices, and only publish after manual approval, pass
+`-f require_publish_approval=true` on a manual promotion:
+
+```sh
+gh workflow run release.yml --ref master \
+  -f 'promote_tag=v<version>' \
+  -f 'validation_run=<master-validation-run-id>' \
+  -f 'require_publish_approval=true'
+```
+
+**One-time GitHub Environment setup (`release-publish`).** Create a GitHub
+environment named `release-publish` (Settings, Environments) with:
+
+- **Secrets:** none (keep zero secrets in `release-publish`; all signing keys
+  remain isolated in `release` and `update-signing`).
+- **Deployment protection rules:** enable **Required reviewers** and add the
+  release maintainer(s).
+- **Deployment branches and tags:** restrict to **Selected branches and tags**
+  and allow only the `master` branch.
+
+**Flow.**
+
+1. `plan`, `sign`, `windows-sign`, `verify-windows`, `manifest` and
+   `sign-manifest` complete and upload the exact signed artifacts
+   (`packages-android`, `packages-macos`, `packages-windows`, `packages-linux`,
+   `update-manifest`, `update-manifest-signature`).
+2. The workflow pauses at the `approve-publish` job in the `release-publish`
+   environment (which holds read-only permissions and zero secrets).
+3. Download the signed packages from that workflow run and verify them on real
+   devices:
+
+   ```sh
+   gh run download <release-run-id> \
+     -n packages-android -n packages-macos -n packages-windows -n packages-linux \
+     -D /tmp/patina-signed-check
+   ```
+
+4. Approve the pending deployment in GitHub Actions (**Review deployments** ->
+   `release-publish` -> **Approve and deploy**) to run `publish` and
+   `verify-published` on those exact bytes, or **Reject** to stop without
+   creating or publishing a GitHub Release.
+
+Passing `require_publish_approval=true` on a non-publishable dispatch (a
+rehearsal or a manual run without `promote_tag` and `validation_run`) is
+refused in `plan` before anything builds or signs.
 
 ## Release rehearsal
 
