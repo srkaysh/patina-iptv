@@ -111,16 +111,36 @@ pub(super) struct Passthrough {
     closed: AtomicBool,
     changed: tokio::sync::Notify,
 }
+#[cfg(all(test, feature = "test-support"))]
+impl Passthrough {
+    pub(super) fn is_live(&self) -> bool {
+        self.relay
+            .lock()
+            .unwrap()
+            .as_ref()
+            .expect("passthrough relay")
+            .is_live()
+    }
+}
 impl Transport {
     fn passthrough(
         source: &PlaySource,
         policy: PlaybackPolicy,
+        live: bool,
     ) -> Result<Self, iptv_net::FetchError> {
-        let relay = iptv_net::playback::PlaybackRelay::start_with_policy(
-            &source.url,
-            &source.headers,
-            policy,
-        )?;
+        let relay = if live {
+            iptv_net::playback::PlaybackRelay::start_live_with_policy(
+                &source.url,
+                &source.headers,
+                policy,
+            )?
+        } else {
+            iptv_net::playback::PlaybackRelay::start_with_policy(
+                &source.url,
+                &source.headers,
+                policy,
+            )?
+        };
         Ok(Self::Passthrough(Arc::new(Passthrough {
             url: relay.url().to_owned(),
             relay: Mutex::new(Some(relay)),
@@ -1030,7 +1050,8 @@ impl Runtime {
                         }
                         if incoming.is_none()
                             && !stopping.is_canceled()
-                            && let Ok(input) = Transport::passthrough(&source, policy.clone())
+                            && let Ok(input) =
+                                Transport::passthrough(&source, policy.clone(), share)
                         {
                             incoming = Some(register_transport(
                                 &state, id, &identity, &config, &source, &policy, input,
