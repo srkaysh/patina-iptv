@@ -692,6 +692,9 @@ fn premier_league_final_focuses_the_archive_despite_an_overrunning_linear_listin
         .and_then(|node| node.text.map(|text| text.text.text.clone()));
     assert_eq!(shown.as_deref(), Some(header_line.as_str()));
     wait_text(app, "sports-ok-hint", "OK: see the replay");
+    step(app.press(
+        "id:sports-team-row >> nth=0 >> role:button[/^Fenwick & Holme Albion – Saltmarsh Town/]",
+    ));
     let timeline = format!("id:sports-team-row >> role:cell[/^Fenwick.*Full time.*{deadline}/]");
     step(app.wait_for(&timeline));
     step(app.press_key("enter"));

@@ -121,7 +121,7 @@ fn sports_entry_focuses_followed_byes_and_games_as_the_schedule_arrives() {
         assert_eq!(store.focus().group, GroupKey::Today);
         assert_eq!(store.focus().row.as_ref(), Some(&followed_row));
         assert_eq!(store.focus().event.as_ref(), Some(&finished.key));
-        assert_eq!(store.pan_reset().1, Some(NOW - 3_800));
+        assert_eq!(store.pan_reset().1, None);
 
         // A live game on that row takes precedence over the next kickoff.
         let mut followed_live = event("generated-followed-live", -450, EventStatus::Live);
@@ -140,6 +140,26 @@ fn sports_entry_focuses_followed_byes_and_games_as_the_schedule_arrives() {
         store.set_time(NOW + 3_800, interval(-600, 7_200), interval(-600, 21_600));
         store.show(true);
         assert_eq!(store.focus().event.as_ref(), Some(&next.key));
+        assert_eq!(store.pan_reset().1, None);
+    });
+}
+
+#[test]
+fn fresh_entry_returns_to_now_after_browsing_a_later_game() {
+    with_store(Hooks::default(), |store| {
+        let live = event("generated-live", -300, EventStatus::Live);
+        let later = event("generated-later", 5_000, EventStatus::Scheduled);
+        store.publish(Some(Snapshot {
+            events: vec![live.clone(), later.clone()],
+            ..Snapshot::default()
+        }));
+        store.control(SportsControl::Next(later.key.clone()));
+        assert_eq!(store.focus().event, Some(later.key));
+        store.close();
+        store.show(true);
+        assert_eq!(store.focus().event, Some(live.key));
+        assert_eq!(store.focus().anchor, NOW);
+        assert_eq!(store.pan_reset().1, None);
     });
 }
 
