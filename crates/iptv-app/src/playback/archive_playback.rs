@@ -2,7 +2,7 @@
 use crate::Playback;
 use crate::playback::player::TuneGroup;
 use iptv_core::guide::{Listing, Program, Schedule};
-use iptv_guide::playback::{Archive, ResolutionAuthority};
+use iptv_guide::playback::Archive;
 use iptv_presentation::lists::{ChannelList, ListId};
 use std::rc::Rc;
 
@@ -56,7 +56,6 @@ pub(crate) struct Choice {
     playing_context: bool,
     pending: crate::playback::player::PendingArchive,
     end: i64,
-    authority: Option<ResolutionAuthority>,
 }
 
 // Match the instant used by EpgSchedule::program_at. A gap or a generated
@@ -81,7 +80,6 @@ impl Choice {
         program: Program,
         playing_context: bool,
     ) -> Option<Self> {
-        let authority = iptv_runtime::Runtime::playback_authority(schedule, channel);
         Some(Self {
             list,
             playing_context,
@@ -93,7 +91,6 @@ impl Choice {
                 listing_window(schedule, channel, program.start),
             )?,
             end: iptv_core::guide::unix_of(schedule, program.end),
-            authority,
         })
     }
 
@@ -103,13 +100,9 @@ impl Choice {
         now: i32,
         playing: Option<usize>,
     ) -> Option<(usize, Program)> {
-        let (channel, Playback::CatchUp { start, .. }) = self.pending.remap(schedule)? else {
-            return None;
-        };
-        let authority = iptv_runtime::Runtime::playback_authority(schedule, channel);
+        let (channel, start) = self.pending.remap_listing(schedule)?;
         let program = schedule.program_at(channel, start);
         if (self.playing_context && playing != Some(channel))
-            || authority != self.authority
             || listing_window(schedule, channel, start) != self.window()
             || program.start != start
             || iptv_core::guide::unix_of(schedule, program.end) != self.end
@@ -140,7 +133,7 @@ impl Choice {
         if handoff
             && self.playing_context
             && playing.is_none()
-            && let Some(authority) = &self.authority
+            && let Some(authority) = self.pending.authority()
             && crate::playback::external_player::pending_target(ui).as_ref()
                 == Some(&iptv_core::parental::Target::live(
                     authority.source(),
@@ -456,6 +449,18 @@ mod tests {
         let (row, playback) = choice.pending.remap(&moved).unwrap();
         assert_eq!(row, 1);
         assert!(choice.pending.confirmed(&moved, row, NOW));
+        assert!(!choice.pending.confirmed(&moved, row, start - 1));
+        assert!(
+            choice
+                .pending
+                .confirmed(&moved, row, start + 3 * iptv_epg::DAY)
+        );
+        // An offset at the end cannot silently start the next occurrence.
+        assert!(
+            moved
+                .resolve_archive(row, window, end - start, clock)
+                .is_none()
+        );
         assert!(
             !choice
                 .pending
@@ -513,6 +518,41 @@ mod tests {
                 .ready()
                 .is_some()
         );
+    }
+
+    #[test]
+    fn guide_gap_binds_the_selected_stream_while_minute_retry_follows_the_same_source() {
+        let before = with_airings(false, NOW, "original", &[], false);
+        let gap = before.program_at(0, -60);
+        let choice = Choice::capture(&before, ListId::All, 0, gap, false).unwrap();
+        assert_eq!(choice.window(), None);
+        assert_eq!(choice.remap(&before, 0, None), Some((0, gap)));
+        let updated = with_airings(true, NOW, "original", &[], true);
+        assert_eq!(before.channel_key(0), updated.channel_key(1));
+        assert!(choice.remap(&updated, 0, None).is_none());
+        assert_eq!(
+            choice.pending.remap(&updated),
+            Some((
+                1,
+                Playback::CatchUp {
+                    start: gap.start,
+                    offset: 0,
+                    window: None,
+                }
+            ))
+        );
+        let changed_config =
+            updated.with_source_authority(Some(std::sync::Arc::new(SourceAuthority::new(
+                7,
+                "original".into(),
+                SourceConfig::M3u(M3uSourceConfig {
+                    location: SecretUrl::new("https://example.test/changed.m3u"),
+                    user_agent: None,
+                    referrer: None,
+                    origin: None,
+                }),
+            ))));
+        assert!(choice.pending.remap(&changed_config).is_none());
     }
 
     #[test]

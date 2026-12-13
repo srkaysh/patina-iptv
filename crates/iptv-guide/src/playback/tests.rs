@@ -219,6 +219,38 @@ fn xtream_timeshift_uses_the_panel_clock_and_program_length() {
 }
 
 #[test]
+fn archive_remapping_defers_only_supported_occurrences_on_unloaded_pages() {
+    use super::ArchiveCheck::{AllowPendingPage, RequireOccurrence};
+
+    let schedule = EpgSchedule::from_catalog(
+        &[],
+        &[xtream_channel(5, Some(1)), xtream_channel(6, None)],
+        GuideStore::new(),
+        NOW,
+    )
+    .held_only(NOW - 900, NOW + 900);
+    let window = Archive {
+        start: NOW - 3600,
+        end: NOW - 1800,
+    };
+    assert!(schedule.matches_archive(0, window, AllowPendingPage));
+    assert!(!schedule.matches_archive(0, window, RequireOccurrence));
+    assert!(!schedule.matches_archive(1, window, AllowPendingPage));
+    // The provider cannot represent second-level starts even after loading.
+    let rounded = Archive {
+        start: window.start + 1,
+        ..window
+    };
+    assert!(!schedule.matches_archive(0, rounded, AllowPendingPage));
+    let gap = Archive {
+        start: NOW - 600,
+        end: NOW,
+    };
+    assert!(!schedule.matches_archive(0, gap, AllowPendingPage));
+    assert!(!schedule.matches_archive(0, gap, RequireOccurrence));
+}
+
+#[test]
 fn xtream_archive_bounds() {
     let acc = account(r#""ts""#);
     let ctx = PlaybackContext::xtream(&creds(None), Some(&acc), StreamFormat::Auto).unwrap();

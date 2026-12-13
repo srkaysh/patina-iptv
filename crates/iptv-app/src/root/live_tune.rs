@@ -7,6 +7,7 @@
 //! surface.
 
 use std::num::NonZeroU64;
+use std::rc::{Rc, Weak};
 
 use iptv_core::guide::Schedule;
 use iptv_core::parental::Target;
@@ -463,7 +464,7 @@ pub(crate) fn tune_with_grant(
     Tune {
         request,
         group,
-        search: None,
+        reply: None,
     }
     .dispatch(ui, channel, playback, grant, can_wait);
 }
@@ -488,30 +489,57 @@ pub(super) fn tune_registered(
     Tune {
         request,
         group: TuneGroup::Current,
-        search: None,
+        reply: None,
     }
     .dispatch(ui, channel, playback, None, true);
 }
 
-pub(super) fn search_replay(
+/// The caller keeps the ticket alive while its choice is current. A delayed
+/// admission reports the resolved row, which can move during a guide refresh.
+pub(super) fn tune_scoped(
     ui: Owner,
     channel: usize,
     playback: Playback,
-    ticket: std::rc::Weak<()>,
+    ticket: Weak<()>,
+    admitted: impl Fn(usize) + 'static,
 ) {
+    if ticket.upgrade().is_none() {
+        return;
+    }
     if let Some(request) = begin(ui, LiveHistoryTiming::OnStart) {
         Tune {
             request,
             group: TuneGroup::Current,
-            search: Some(ticket),
+            reply: Some(AdmissionReply {
+                ticket,
+                admitted: Rc::new(admitted),
+            }),
         }
         .dispatch(ui, channel, playback, None, true);
     }
 }
 
 #[derive(Clone)]
+struct AdmissionReply {
+    ticket: Weak<()>,
+    admitted: Rc<dyn Fn(usize)>,
+}
+
+impl AdmissionReply {
+    fn expired(&self) -> bool {
+        self.ticket.upgrade().is_none()
+    }
+
+    fn deliver(self, channel: usize) {
+        if !self.expired() {
+            (self.admitted)(channel);
+        }
+    }
+}
+
+#[derive(Clone)]
 struct Tune {
-    search: Option<std::rc::Weak<()>>,
+    reply: Option<AdmissionReply>,
     request: TuneRequest,
     group: TuneGroup,
 }
@@ -526,19 +554,15 @@ impl Tune {
         can_wait: bool,
     ) {
         let id = self.request.id;
-        let search = self.search.is_some();
-        if self
-            .search
-            .as_ref()
-            .is_some_and(|ticket| ticket.upgrade().is_none())
-        {
+        if self.reply.as_ref().is_some_and(AdmissionReply::expired) {
             retire(ui, id);
             return;
         }
-        match self.start(ui, channel, playback, grant, can_wait) {
-            PlayAdmission::Rejected => retire(ui, id),
-            PlayAdmission::Admitted if search => super::search::replay_admitted(ui, channel),
-            _ => {}
+        if matches!(
+            self.start(ui, channel, playback, grant, can_wait),
+            PlayAdmission::Rejected
+        ) {
+            retire(ui, id);
         }
     }
 
@@ -605,11 +629,7 @@ impl Tune {
                         return;
                     }
                     ui.run(|| {
-                        if self
-                            .search
-                            .as_ref()
-                            .is_some_and(|ticket| ticket.upgrade().is_none())
-                        {
+                        if self.reply.as_ref().is_some_and(AdmissionReply::expired) {
                             retire(ui, self.request.id);
                             return;
                         }
@@ -670,6 +690,9 @@ impl Tune {
                     );
                 },
             );
+        }
+        if let Some(reply) = self.reply {
+            reply.deliver(channel);
         }
         PlayAdmission::Admitted
     }
@@ -937,9 +960,10 @@ fn admit_and_reserve_for_play(
             PlayAdmission::Rejected
         }
         ViewingAdmission::ParentalRequired(required) => {
-            let search = tune.and_then(|t| t.search.clone().map(|ticket| (ticket, t.request.id)));
+            let scope =
+                tune.and_then(|t| t.reply.as_ref().map(|r| (r.ticket.clone(), t.request.id)));
             let still_current = move || {
-                if let Some((ticket, id)) = &search
+                if let Some((ticket, id)) = &scope
                     && ticket.upgrade().is_none()
                 {
                     if ui.is_live() {
@@ -1134,7 +1158,6 @@ mod tests {
     use iptv_runtime::parental::{CommittedCredential, Error};
     use nsh_core::element::create_root;
     use std::cell::{Cell, RefCell};
-    use std::rc::Rc;
     use std::task::{Context, Poll, Waker};
 
     #[derive(Default)]
@@ -1323,7 +1346,7 @@ mod tests {
             let tune = Tune {
                 request,
                 group: TuneGroup::Current,
-                search: None,
+                reply: None,
             };
             assert!(matches!(
                 prompt_for_tune(
@@ -1346,6 +1369,54 @@ mod tests {
             assert!(!player.waiting_for_admission());
             ui.dispose();
         });
+    }
+
+    #[test]
+    fn scoped_admission_reports_the_resolved_row_only_to_a_current_caller() {
+        let received = Rc::new(Cell::new(None));
+        let ticket = Rc::new(());
+        let reply = AdmissionReply {
+            ticket: Rc::downgrade(&ticket),
+            admitted: {
+                let received = received.clone();
+                Rc::new(move |row| received.set(Some(row)))
+            },
+        };
+        let delayed = reply.clone();
+        reply.deliver(3);
+        assert_eq!(received.take(), Some(3));
+        drop(ticket);
+        delayed.deliver(7);
+        assert_eq!(received.get(), None);
+    }
+
+    #[test]
+    fn expired_scope_retires_only_its_own_delayed_tune() {
+        let rt = nsh_core::element::Runtime::default();
+        let _entered = rt.enter();
+        let (ui, epoch) = create_root(|| {
+            let epoch = LiveTuneEpoch::new(1);
+            epoch.provide();
+            epoch
+        });
+        let ticket = Rc::new(());
+        let request = epoch.begin(LiveHistoryTiming::OnStart).unwrap();
+        let tune = Tune {
+            request,
+            group: TuneGroup::Current,
+            reply: Some(AdmissionReply {
+                ticket: Rc::downgrade(&ticket),
+                admitted: Rc::new(|_| panic!("expired choice was admitted")),
+            }),
+        };
+        epoch.resume();
+        drop(ticket);
+        tune.clone().dispatch(ui, 3, Playback::Live, None, false);
+        assert!(!epoch.continues(request.id));
+        let newer = epoch.begin(LiveHistoryTiming::OnStart).unwrap();
+        tune.dispatch(ui, 3, Playback::Live, None, false);
+        assert!(epoch.continues(newer.id));
+        ui.dispose();
     }
 
     #[test]

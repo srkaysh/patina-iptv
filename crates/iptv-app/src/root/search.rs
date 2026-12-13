@@ -117,7 +117,21 @@ pub(crate) fn hooks(ui: nsh_core::prelude::Owner) -> SearchHooks {
         watch: Rc::new(move |channel, playback| {
             if let crate::Playback::CatchUp { .. } = playback {
                 if let Some(search) = store(ui) {
-                    super::live_tune::search_replay(ui, channel, playback, search.replay_ticket());
+                    super::live_tune::tune_scoped(
+                        ui,
+                        channel,
+                        playback,
+                        search.replay_ticket(),
+                        move |admitted| {
+                            search.replay_admitted();
+                            crate::guide::lists::tap(
+                                ui,
+                                admitted,
+                                crate::root::guide::focus_now(ui),
+                            );
+                            show_playback(ui);
+                        },
+                    );
                 }
                 return;
             }
@@ -132,14 +146,6 @@ pub(crate) fn hooks(ui: nsh_core::prelude::Owner) -> SearchHooks {
         open_description: Rc::new(move |origin| {
             crate::root::menu::open_description(ui, origin);
         }),
-    }
-}
-
-pub(super) fn replay_admitted(ui: Owner, channel: usize) {
-    if let Some(search) = store(ui) {
-        search.replay_admitted();
-        crate::guide::lists::tap(ui, channel, crate::root::guide::focus_now(ui));
-        show_playback(ui);
     }
 }
 

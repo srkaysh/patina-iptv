@@ -26,7 +26,9 @@ use std::time::Duration;
 use iptv_core::playback::{ErrorKind, PlaySource};
 use iptv_core::tracks::Tracks;
 use iptv_guide::EpgSchedule;
-use iptv_guide::playback::{Archive, Clock, Resolution, Unavailable};
+use iptv_guide::playback::{
+    Archive, ArchiveCheck, Clock, Resolution, ResolutionAuthority, Unavailable,
+};
 use iptv_presentation::playback::{ChannelHistory, Decision, Outcome, Reopen, Selection};
 use iptv_presentation::playback_health::Health;
 use iptv_presentation::playback_health::Retry;
@@ -741,7 +743,7 @@ pub(crate) struct PendingArchive {
     at: i64,
     offset: i32,
     pub(super) window: Option<Archive>,
-    authority: Option<iptv_guide::playback::ResolutionAuthority>,
+    authority: Option<ResolutionAuthority>,
     guide_offset: i32,
 }
 impl PendingArchive {
@@ -787,34 +789,20 @@ impl PendingArchive {
         days > 0
             && window.start <= now
             && window.start >= now.saturating_sub(i64::from(days) * iptv_epg::DAY)
-            && epg.supports_archive(local, window)
-            && epg.archive_at(local, window.start) == Some(window)
+            && epg.matches_archive(local, window, ArchiveCheck::RequireOccurrence)
+    }
+
+    pub(super) fn authority(&self) -> Option<&ResolutionAuthority> {
+        self.authority.as_ref()
+    }
+
+    /// An explicit menu choice binds the full channel even for a guide gap.
+    pub(super) fn remap_listing(&self, schedule: &dyn Schedule) -> Option<(usize, i32)> {
+        self.locate(schedule, true)
     }
 
     pub(crate) fn remap(&self, schedule: &dyn Schedule) -> Option<(usize, Playback)> {
-        let channel = schedule.find_channel(&self.key)?;
-        if guide_offset(schedule, channel) != self.guide_offset {
-            return None;
-        }
-        let authority = resolution_authority(schedule, channel);
-        match (&self.authority, &authority) {
-            (Some(before), Some(after))
-                if before.source() == after.source()
-                    && before.incarnation() == after.incarnation()
-                    && before.config() == after.config() => {}
-            (None, None) => {}
-            _ => return None,
-        }
-        if let Some(window) = self.window
-            && (authority != self.authority || !archive_current(schedule, channel, window))
-        {
-            return None;
-        }
-        let seconds = self.at.checked_sub(schedule.epoch_unix())?;
-        if self.window.is_none() && seconds.rem_euclid(60) != 0 {
-            return None;
-        }
-        let start = i32::try_from(seconds.div_euclid(60)).ok()?;
+        let (channel, start) = self.locate(schedule, self.window.is_some())?;
         Some((
             channel,
             Playback::CatchUp {
@@ -823,6 +811,33 @@ impl PendingArchive {
                 window: self.window,
             },
         ))
+    }
+
+    fn locate(&self, schedule: &dyn Schedule, require_same_channel: bool) -> Option<(usize, i32)> {
+        let channel = schedule.find_channel(&self.key)?;
+        if guide_offset(schedule, channel) != self.guide_offset {
+            return None;
+        }
+        let authority = resolution_authority(schedule, channel);
+        let matches = match (&self.authority, &authority) {
+            (Some(before), Some(after)) if !require_same_channel => before.same_source(after),
+            _ => authority == self.authority,
+        };
+        if !matches {
+            return None;
+        }
+        if let Some(window) = self.window {
+            let (epg, local) = iptv_guide::combined::epg_channel(schedule, channel)?;
+            if !epg.matches_archive(local, window, ArchiveCheck::AllowPendingPage) {
+                return None;
+            }
+        }
+        let seconds = self.at.checked_sub(schedule.epoch_unix())?;
+        if self.window.is_none() && seconds.rem_euclid(60) != 0 {
+            return None;
+        }
+        let start = i32::try_from(seconds.div_euclid(60)).ok()?;
+        Some((channel, start))
     }
 }
 
@@ -851,17 +866,6 @@ impl Stream {
         choice.offset = offset;
         choice.remap(schedule)
     }
-}
-
-/// A cold page still has to pass the exact check in `resolve_archive`.
-/// Reject a known mismatch before committing a new player session or PIN.
-fn archive_current(schedule: &dyn Schedule, channel: usize, window: Archive) -> bool {
-    let Some((epg, local)) = iptv_guide::combined::epg_channel(schedule, channel) else {
-        return false;
-    };
-    epg.supports_archive(local, window)
-        && (!epg.ensure_loaded(epg.stored_epg_time(local, window.start))
-            || epg.archive_at(local, window.start) == Some(window))
 }
 
 pub(crate) fn guide_offset(schedule: &dyn Schedule, channel: usize) -> i32 {

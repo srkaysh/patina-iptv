@@ -567,6 +567,25 @@ impl EpgSchedule {
         })
     }
 
+    /// Check the original UTC bounds before applying a seek offset.
+    /// Only provisional remapping can proceed while a page is missing.
+    pub fn matches_archive(
+        &self,
+        channel: usize,
+        window: playback::Archive,
+        check: playback::ArchiveCheck,
+    ) -> bool {
+        if !self.supports_archive(channel, window) {
+            return false;
+        }
+        if check == playback::ArchiveCheck::AllowPendingPage
+            && !self.ensure_loaded(self.stored_epg_time(channel, window.start))
+        {
+            return true;
+        }
+        self.archive_at(channel, window.start) == Some(window)
+    }
+
     /// Resolve only the original occurrence. A seek changes the requested
     /// start, never the airing against which the choice is checked.
     pub fn resolve_archive(
@@ -576,9 +595,7 @@ impl EpgSchedule {
         offset: i64,
         clock: playback::Clock,
     ) -> Option<playback::Resolution> {
-        if !self.supports_archive(channel, window)
-            || self.archive_at(channel, window.start)? != window
-        {
+        if !self.matches_archive(channel, window, playback::ArchiveCheck::RequireOccurrence) {
             return None;
         }
         let start = window.start.checked_add(offset.max(0))?;
