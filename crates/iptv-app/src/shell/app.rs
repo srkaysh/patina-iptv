@@ -213,6 +213,36 @@ pub fn App() -> impl IntoElement {
     }
 }
 
+#[derive(Debug, PartialEq)]
+enum FirstLibraryStep {
+    Wait,
+    Guide,
+    Playlists,
+}
+
+fn first_library_step(channels: bool, activity: &[PlaylistActivity]) -> FirstLibraryStep {
+    if channels {
+        FirstLibraryStep::Guide
+    } else if activity.is_empty()
+        || activity.iter().any(|status| {
+            matches!(
+                status,
+                PlaylistActivity::Running(_) | PlaylistActivity::Checking(_)
+            )
+        })
+    {
+        FirstLibraryStep::Wait
+    } else if activity
+        .iter()
+        .any(|status| *status != PlaylistActivity::Succeeded)
+    {
+        // The shown playlist may have failed while another succeeded.
+        FirstLibraryStep::Playlists
+    } else {
+        FirstLibraryStep::Guide
+    }
+}
+
 /// Constructed once after recovery; all player surfaces belong to this owner.
 fn ready_app(
     input: Stored<Option<input::InputScope>>,
@@ -360,6 +390,12 @@ fn ready_app(
         LiveNoticePort,
         crate::root::updates::hooks(ui),
     );
+    #[derive(Clone, PartialEq)]
+    enum FirstLibrary {
+        Device(String),
+        Backup,
+    }
+    let first_library = signal(None::<FirstLibrary>);
     let backup = BackupStore::new(
         LiveBackupPort::new(Rc::clone(&rt)),
         LiveTaskPort,
@@ -369,7 +405,7 @@ fn ready_app(
                 if let Some(wizard) = ui.run(WindowSet::lookup).main(|main| main.wizard)
                     && wizard.is_open_untracked()
                 {
-                    wizard.close_after_external_import();
+                    first_library.set(Some(FirstLibrary::Backup));
                 }
             }),
             request_settings_access: std::rc::Rc::new(move |done| {
@@ -645,8 +681,6 @@ fn ready_app(
             .map(|tag| iptv_sync::nearby::NearbyNetwork::loopback(&tag)),
     );
     let device_sync = DeviceSyncStore::new(Rc::new(LiveDeviceSyncPort::new(Rc::clone(&rt))));
-    // The device whose library a first run just stored.
-    let first_library = signal(None::<String>);
     rt.on_sync_status(Rc::new(move |status| {
         if let SyncPhase::Imported {
             device_name,
@@ -655,7 +689,7 @@ fn ready_app(
             && counts.playlists > 0
             && wizard.is_open_untracked()
         {
-            first_library.set(Some(device_name.clone()));
+            first_library.set(Some(FirstLibrary::Device(device_name.clone())));
             device_sync.wait_for_channels();
         }
         device_sync.on_runtime_status(status);
@@ -664,7 +698,7 @@ fn ready_app(
     // the playlists say what went wrong.
     let catalog = Rc::clone(&rt);
     effect(move || {
-        let Some(device) = first_library.get() else {
+        let Some(origin) = first_library.get() else {
             return;
         };
         shared.data_version();
@@ -675,32 +709,31 @@ fn ready_app(
             .values()
             .map(map_activity)
             .collect();
-        let finished = !activity.is_empty()
-            && !activity.iter().any(|activity| {
-                matches!(
-                    activity,
-                    PlaylistActivity::Running(_) | PlaylistActivity::Checking(_)
-                )
-            });
-        if !channels && !finished && device_sync.is_open() {
+        let step = first_library_step(channels, &activity);
+        if matches!(origin, FirstLibrary::Backup) && !wizard.is_open() {
+            first_library.set(None);
             return;
         }
-        // The one to show may have failed while another succeeded.
-        let failed = finished
-            && activity
-                .iter()
-                .any(|activity| *activity != PlaylistActivity::Succeeded);
+        if step == FirstLibraryStep::Wait
+            && (matches!(origin, FirstLibrary::Backup) || device_sync.is_open())
+        {
+            return;
+        }
         untracked(|| {
             first_library.set(None);
-            device_sync.close();
+            if matches!(origin, FirstLibrary::Device(_)) {
+                device_sync.close();
+            }
             wizard.close_after_external_import();
-            if failed && !channels {
+            if step == FirstLibraryStep::Playlists {
                 playlists.open();
             }
-            toast::notify(&trf(
-                "Library imported from {device}",
-                &[("device", (&device).into())],
-            ));
+            if let FirstLibrary::Device(device) = origin {
+                toast::notify(&trf(
+                    "Library imported from {device}",
+                    &[("device", (&device).into())],
+                ));
+            }
         });
     });
     let stores = Rc::new(crate::stores::window::MainStores {
@@ -1552,6 +1585,26 @@ pub(crate) fn pointer_moved(ui: nsh_core::prelude::Owner, e: &MouseEvent) {
 #[cfg(test)]
 mod window_test {
     use super::*;
+
+    #[test]
+    fn first_library_waits_for_refresh_and_exposes_failures_without_channels() {
+        use PlaylistActivity::{Failed, Running, Succeeded};
+        use iptv_presentation::wizard::{FailureKind, ImportFailure};
+        let failed = Failed(ImportFailure::new(FailureKind::Network));
+        assert_eq!(first_library_step(false, &[]), FirstLibraryStep::Wait);
+        assert_eq!(
+            first_library_step(false, &[failed, Running(None)]),
+            FirstLibraryStep::Wait
+        );
+        assert_eq!(
+            first_library_step(false, &[failed, Succeeded]),
+            FirstLibraryStep::Playlists
+        );
+        assert_eq!(
+            first_library_step(true, &[failed, Running(None)]),
+            FirstLibraryStep::Guide
+        );
+    }
 
     #[derive(Clone)]
     struct SecondaryConstructionProbe(Rc<dyn Fn(Owner)>);

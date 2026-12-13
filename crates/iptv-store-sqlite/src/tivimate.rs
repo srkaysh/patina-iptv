@@ -1,7 +1,7 @@
 //! Read a standalone TiviMate database in isolation. Only source settings
 //! and stable provider identities cross into the live library.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io::Read;
 
 use iptv_core::add_playlist::{UrlScheme, validate_url};
@@ -188,6 +188,23 @@ pub fn read(mut input: impl Read, size: usize) -> Result<Migration> {
     Ok(migration)
 }
 
+#[derive(PartialEq, Eq, Hash)]
+enum SourceKey {
+    Playlist(SecretUrl),
+    Account(String, Secret),
+}
+
+fn source_key(config: &SourceConfig) -> Option<SourceKey> {
+    match config {
+        SourceConfig::M3u(list) => list.location.http_identity().map(SourceKey::Playlist),
+        SourceConfig::Xtream(xc) => Some(SourceKey::Account(
+            xtream::normalize_server_url(&xc.server_url).ok()?,
+            xc.username.trimmed(),
+        )),
+        _ => None,
+    }
+}
+
 impl Store {
     /// Append new playlists atomically. Re-importing leaves user edits alone.
     /// Build the caller's library snapshot before committing, so a failed
@@ -203,31 +220,18 @@ impl Store {
             &self.conn,
             rusqlite::TransactionBehavior::Immediate,
         )?;
-        let mut existing = Vec::new();
+        let mut existing = HashSet::new();
         for summary in self.sources()? {
             if let Some(stored) = self.source(summary.id)? {
-                let mut config = stored.source.config;
-                if let SourceConfig::Xtream(xc) = &mut config
-                    && let Ok(normalized) = xtream::normalize_server_url(&xc.server_url)
-                {
-                    xc.server_url = normalized;
-                }
-                existing.push(config);
+                existing.extend(source_key(&stored.source.config));
             }
         }
         let mut added = Vec::new();
         for list in migration.playlists {
-            if existing
-                .iter()
-                .any(|config| match (config, &list.source.config) {
-                    (SourceConfig::M3u(a), SourceConfig::M3u(b)) => a.location == b.location,
-                    (SourceConfig::Xtream(a), SourceConfig::Xtream(b)) => {
-                        a.server_url == b.server_url
-                            && a.username.expose().trim() == b.username.expose()
-                    }
-                    _ => false,
-                })
-            {
+            let Some(key) = source_key(&list.source.config) else {
+                continue;
+            };
+            if !existing.insert(key) {
                 continue;
             }
             let id = crate::sources::add_source_in(&tx, &list.source, now)?;
@@ -240,7 +244,6 @@ impl Store {
                     params![id.0, group.as_str(), true],
                 )?;
             }
-            existing.push(list.source.config);
             added.push(id);
         }
         let snapshot = snapshot(self)?;

@@ -198,6 +198,12 @@ mod tests {
             .replace_catalog(ids[0], &[group], &[], &[], &[])
             .unwrap();
         assert!(store.library_groups(ids[0]).unwrap()[0].hidden);
+        let mut playlist = store.source(ids[1]).unwrap().unwrap().source;
+        let SourceConfig::M3u(list) = &mut playlist.config else {
+            panic!("expected M3U")
+        };
+        list.location = iptv_providers::SecretUrl::new("https://EXAMPLE.INVALID:443/list.m3u");
+        store.update_source(ids[1], &playlist).unwrap();
         xc.server_url.push_str("/player_api.php");
         store
             .update_source(
