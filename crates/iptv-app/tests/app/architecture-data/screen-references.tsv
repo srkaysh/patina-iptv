@@ -13,6 +13,7 @@ Overlay::CastPairing	shell/app.rs	1
 Overlay::CastPairing	shell/back.rs	1
 Overlay::CastPairing	shell/input/modal_actions.rs	3
 Overlay::CastPairing	shell/overlays.rs	2
+Overlay::ChannelList	playback/player_keys.rs	1
 Overlay::ChannelList	root/channels_list.rs	1
 Overlay::ChannelList	shell/back.rs	1
 Overlay::ChannelList	shell/input.rs	1

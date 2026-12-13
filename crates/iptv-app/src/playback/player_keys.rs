@@ -4,7 +4,7 @@
 //! | --- | --- | --- |
 //! | OK on TV | play bar | the recently watched strip (live; else the play bar) |
 //! | Menu | control strip (again: hide) | – |
-//! | Up / Down | next / previous channel (`remote.player_up_down`: the channel list) | repeats |
+//! | Up / Down | next / previous channel (`remote.player_up_down`: the channel list); on demand: playback controls | repeats |
 //! | Left | channel list over the video | channel list beside it |
 //! | Right | most recent channel | History |
 //! | Info | info card (again, or over the play bar: the program's details) | – |
@@ -14,7 +14,9 @@
 //! Up/Down still zap. In a replay the `catchup.seek_keys` seek instead
 //! (held: faster, `seek.rs`), the card showing its seek bar.
 
-use iptv_nav::{Action, Context, Press, RemoteKey, seek_arrows, seek_key, up_down_key};
+use iptv_nav::{
+    Action, Context, Press, RemoteKey, on_demand_up_down_key, seek_arrows, seek_key, up_down_key,
+};
 use iptv_presentation::channel_list::ListMode;
 use iptv_presentation::panels::{Control, Pick, QuickAction};
 use iptv_presentation::zap::{ZapOrigin, zap_from_list};
@@ -33,15 +35,19 @@ pub(crate) fn remap(
     if !matches!(ctx, Context::Player | Context::Controls) {
         return action;
     }
+    let on_demand = crate::playback::on_demand::active(*ui);
     let replay = matches!(
         crate::root::player::playback_untracked(*ui),
         Playback::CatchUp { .. }
-    ) || crate::playback::on_demand::active(*ui);
+    ) || on_demand;
     let action = if replay && ctx == Context::Player {
         seek_key(seek_scheme(), key, action)
     } else {
         action
     };
+    if on_demand {
+        return on_demand_up_down_key(key, action);
+    }
     up_down_key(
         crate::wiring::settings::choice(iptv_settings::keys::PLAYER_UP_DOWN),
         key,
@@ -252,6 +258,13 @@ pub(crate) fn zap(ui: nsh_core::prelude::Owner, step: isize) {
 /// The channel [`zap`] by `step` goes to, if any: also what a swipe over
 /// the video shows before it is released (`touch_zap.rs`).
 pub(crate) fn zap_target(ui: nsh_core::prelude::Owner, step: isize) -> Option<usize> {
+    if crate::root::chrome::mode_untracked(ui) == ViewMode::Fullscreen
+        && crate::playback::on_demand::active(ui)
+        && crate::wiring::navigation::top_overlay(ui)
+            != Some(crate::kit::overlay::Overlay::ChannelList)
+    {
+        return None;
+    }
     let list = crate::root::guide::list_rc(ui);
     let playing = if crate::root::chrome::mode_untracked(ui) != ViewMode::Fullscreen {
         crate::guide::lists::focused_channel(ui)
@@ -504,5 +517,21 @@ mod tests {
         // A seek (Down/Up in a replay) stays a seek.
         let seek = Some(Action::TimeBarBack);
         assert_eq!(up_down_key("channel_list", RemoteKey::Down, seek), seek);
+    }
+
+    #[test]
+    fn on_demand_up_down_open_controls_without_overriding_seeks_or_channel_keys() {
+        let (up, down) = (Some(Action::ChannelUp), Some(Action::ChannelDown));
+        let controls = Some(Action::ShowControls);
+        assert_eq!(on_demand_up_down_key(RemoteKey::Up, up), controls);
+        assert_eq!(on_demand_up_down_key(RemoteKey::Down, down), controls);
+        // Channel+/− and Page keys are not remapped to controls (zap_target ignores them).
+        assert_eq!(on_demand_up_down_key(RemoteKey::ChannelUp, up), up);
+        assert_eq!(on_demand_up_down_key(RemoteKey::PageDown, down), down);
+        // Down/Up configured as seek keys remain seeks.
+        let back = Some(Action::TimeBarBack);
+        let forward = Some(Action::TimeBarForward);
+        assert_eq!(on_demand_up_down_key(RemoteKey::Down, back), back);
+        assert_eq!(on_demand_up_down_key(RemoteKey::Up, forward), forward);
     }
 }

@@ -37,3 +37,17 @@ pub fn up_down_key(choice: &str, key: RemoteKey, action: Option<Action>) -> Opti
         _ => action,
     }
 }
+
+/// Up/Down over on-demand video (movies, series, recordings): open the
+/// playback controls instead of switching to a live TV channel.
+///
+/// Seek bindings (`seek_keys = down_up`) run first and turn Up/Down into
+/// time-bar seeks, which this function preserves.
+pub fn on_demand_up_down_key(key: RemoteKey, action: Option<Action>) -> Option<Action> {
+    match (key, action) {
+        (RemoteKey::Up | RemoteKey::Down, Some(Action::ChannelUp | Action::ChannelDown)) => {
+            Some(Action::ShowControls)
+        }
+        _ => action,
+    }
+}

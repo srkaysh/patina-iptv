@@ -617,3 +617,92 @@ fn explicit_next_episode_rechecks_its_pin_and_only_then_publishes_the_selected_s
     assert_eq!(player(&app), surface);
     assert_eq!(iptv_app::player_opens(0), opens + 1);
 }
+
+#[test]
+fn up_and_down_during_vod_open_controls_instead_of_switching_to_live_tv() {
+    use crate::AppHeadlessExt;
+
+    let Some(home) = isolated!() else { return };
+    let server = Server::start(&[("/player_api.php", SERIES_INFO.into())]);
+    let (_path, _series_key) = seed_series(&home, &server.base, false, Lock::None);
+    let mut app = Headless::start_controlled(engine(nsh_core::platform::Idiom::Tv)).unwrap();
+    let lifetime = crate::tv_shared_controls::record_players(&mut app);
+    step(app.wait_for_within("text:Generated group", Duration::from_secs(20)));
+
+    crate::browse_fixture::open_rail_item(&mut app, "Shows");
+    step(app.wait_for("id:vod-screen"));
+    step(app.wait_for(SERIES));
+    step(app.press(SERIES));
+    step(app.wait_for(FIRST));
+    step(app.press(FIRST));
+    step(app.wait_for_gone("id:vod-screen", Duration::from_secs(5)));
+
+    let episode_url = |url: &str| url.ends_with("/series/generated-user/generated-pass/101.mp4");
+    let played = lifetime.wait(
+        &mut app,
+        "episode 101 plays",
+        Duration::from_secs(10),
+        |l| l.sources.last().is_some_and(|url| episode_url(url)),
+    );
+    assert_eq!(played.sources.len(), 1);
+    let opens = iptv_app::player_opens(0);
+
+    // Dismiss any initial info card so keys arrive over bare full-screen VOD.
+    if app.screen().matches("id:player-card").unwrap() {
+        step(app.back());
+        step(app.wait_for_gone("id:player-card", Duration::from_secs(5)));
+    }
+    assert!(
+        !app.screen().matches("id:play-bar-layer").unwrap(),
+        "play bar starts hidden before pressing Down"
+    );
+
+    // Down over full-screen VOD opens the play bar instead of zapping to Live TV.
+    step(app.press_key("down"));
+    step(app.wait_for("id:play-bar-layer"));
+    step(app.wait_for("id:play-bar-play-pause"));
+    assert!(
+        app.screen()
+            .matches("id:play-bar-layer >> text:Generated Voyage · Generated First")
+            .unwrap(),
+        "play bar shows the episode title"
+    );
+    step(app.run_for(Duration::from_secs(2)));
+    assert_eq!(
+        iptv_app::player_opens(0),
+        opens,
+        "Down must not tune a live channel"
+    );
+    lifetime.never("Down switched away from VOD", |l| {
+        l.sources.iter().any(|url| !episode_url(url))
+    });
+
+    // Hide the play bar, then press Up: opens the play bar without zapping.
+    step(app.back());
+    step(app.wait_for_gone("id:play-bar-layer", Duration::from_secs(5)));
+    step(app.press_key("up"));
+    step(app.wait_for("id:play-bar-layer"));
+    step(app.run_for(Duration::from_secs(2)));
+    assert_eq!(
+        iptv_app::player_opens(0),
+        opens,
+        "Up must not tune a live channel"
+    );
+
+    // Hide the play bar, then press Channel+/− and PageUp/PageDown: never zap to Live TV.
+    step(app.back());
+    step(app.wait_for_gone("id:play-bar-layer", Duration::from_secs(5)));
+    for key in ["=", "-", "pageup", "pagedown"] {
+        step(app.press_key(key));
+    }
+    step(app.run_for(Duration::from_secs(2)));
+    app.assert_quiet(Duration::from_millis(50));
+    assert_eq!(
+        iptv_app::player_opens(0),
+        opens,
+        "channel keys must not leave VOD for live TV"
+    );
+    lifetime.never("any key switched away from VOD", |l| {
+        l.sources.iter().any(|url| !episode_url(url))
+    });
+}
