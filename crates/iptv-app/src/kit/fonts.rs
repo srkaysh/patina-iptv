@@ -2,7 +2,8 @@
 //! `fonts/README.md`) and the type of each text role, in sp at full size
 //! (desktop windows smaller than full screen scale them, `scale.rs`). They are
 //! registered at startup on every platform, and Roboto becomes the app's
-//! default family (the tokens' `font-sans`). Every family list ends in
+//! default family (on the Android root view or via `font-sans` elsewhere).
+//! Every family list ends in
 //! `sans-serif`: the scripts the subsets leave out (Arabic, Hebrew, CJK,
 //! Thai, Devanagari, ▶, ★, emoji) come from the system's fonts.
 
@@ -85,9 +86,13 @@ pub fn register() {
     } else {
         register_files();
     }
-    let mut tokens = (*tokens()).clone();
-    tokens.set_font(nsh_core::element::FONT_SANS, SANS);
-    set_tokens(tokens);
+    // On Android even a font-only token change replaces the native dialog
+    // buttons' focus-aware text colors. Set the font on the root view there.
+    if !crate::host::ANDROID {
+        let mut tokens = (*tokens()).clone();
+        tokens.set_font(nsh_core::element::FONT_SANS, SANS);
+        set_tokens(tokens);
+    }
 }
 
 fn register_files() {

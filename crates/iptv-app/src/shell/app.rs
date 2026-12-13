@@ -162,7 +162,13 @@ pub fn App() -> impl IntoElement {
         .id("main")
         .content(move || {
             let input = stored(None);
-            input::window(view().flex_1().test_id("remote-input-root"), input)
+            let root = view().flex_1().test_id("remote-input-root");
+            let root = if host::ANDROID {
+                root.font_family(fonts::SANS)
+            } else {
+                root
+            };
+            input::window(root, input)
                 .child(
                     view()
                         .flex_1()
