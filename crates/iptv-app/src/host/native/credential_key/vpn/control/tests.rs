@@ -179,6 +179,21 @@ fn route_loss_and_locked_restart() {
     ));
     assert_eq!(restored.set_enabled(false), VpnState::Off);
     assert!(!requested(dir.path()));
+
+    // A concurrent profile operation prevents activation. Persist the
+    // intent even while the lock is busy so a restart stays protected.
+    let lock = super::super::profile_lock(dir.path()).unwrap();
+    assert_eq!(restored.set_enabled(true), VpnState::Blocked);
+    assert!(requested(dir.path()));
+    runtime.block_on(blocked_media(
+        &server,
+        &url,
+        &stale,
+        &dir.path().join("busy.ts"),
+    ));
+    drop(lock);
+    assert_eq!(restored.set_enabled(false), VpnState::Off);
+    assert!(!requested(dir.path()));
     #[cfg(target_os = "linux")]
     if let Some(peer) = std::env::var_os("PATINA_TEST_PEER") {
         runtime.block_on(reconnect(&restored, dir.path(), peer));
@@ -214,7 +229,9 @@ async fn reconnect(control: &Control, dir: &Path, peer: std::ffi::OsString) {
     let run = |operation| super::super::run(dir, operation).unwrap();
     assert_eq!(run(Operation::Delete), Status::Empty);
     assert_eq!(run(Operation::Import(profile)), Status::Saved);
-    assert!(control.set_enabled(true).enabled());
+    let lock = super::super::profile_lock(dir).unwrap();
+    assert_eq!(control.set_enabled(true), VpnState::Blocked);
+    drop(lock);
     let mut status = control.status.clone();
     let wait = async |rx: &mut watch::Receiver<VpnState>, state| {
         tokio::time::timeout(Duration::from_secs(30), rx.wait_for(|s| *s == state))

@@ -58,8 +58,8 @@ impl VpnControl for Control {
         *self.status.borrow()
     }
 
-    // Called only from a blocking worker. The acknowledgement comes after
-    // the old worker has drained its streams and the marker is durable.
+    // Called only from a blocking worker. Drain the old streams before
+    // replying. A pending storage write is acknowledged as Blocked.
     fn set_enabled(&self, enabled: bool) -> VpnState {
         let (reply, rx) = mpsc::channel();
         if self
@@ -104,7 +104,8 @@ impl Control {
                     runtime.block_on(worker(dir, rx, tx.clone(), ready));
                 }
                 gateway::install(None);
-                drop(tx); // Signal shutdown only after the route has been retired.
+                // A failed worker must not leave Settings showing Connected.
+                tx.send_replace(VpnState::Blocked);
             });
         let _ = wait.recv();
         Self { requests, status }
@@ -117,15 +118,29 @@ pub(super) fn requested(dir: &Path) -> bool {
 }
 
 fn persist(dir: &Path, enabled: bool) -> Result<(), Unavailable> {
-    let _lock = super::profile_lock(dir)?;
     if enabled {
-        if !dir.join(FILE).is_file() {
-            return Err(Unavailable);
-        }
-        let marker = fs::File::create_new(dir.join(MARKER)).map_err(|_| Unavailable)?;
+        // Record intent before checking the profile lock. A concurrent
+        // import or deletion must not reset policy on process restart.
+        // A previous attempt may have created the marker but failed to
+        // sync it. Retrying must neither truncate nor follow a symlink.
+        use std::os::unix::fs::OpenOptionsExt;
+        let marker = fs::File::options()
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+            .open(dir.join(MARKER))
+            .map_err(|_| Unavailable)?;
         marker.sync_all().map_err(|_| Unavailable)?;
-    } else {
-        fs::remove_file(dir.join(MARKER)).map_err(|_| Unavailable)?;
+        sync(dir)?;
+        let _lock = super::profile_lock(dir)?;
+        return dir.join(FILE).is_file().then_some(()).ok_or(Unavailable);
+    }
+    let _lock = super::profile_lock(dir)?;
+    if let Err(error) = fs::remove_file(dir.join(MARKER))
+        && error.kind() != io::ErrorKind::NotFound
+    {
+        return Err(Unavailable);
     }
     sync(dir)
 }
@@ -146,12 +161,15 @@ async fn worker(
 ) {
     let mut reply = Some(ready);
     let mut enabled = requested(&dir);
+    let mut pending = false;
     loop {
         let Ok(route) = Route::bind().await else {
             return;
         };
         gateway::install(Some(route.clone()));
-        let state = if enabled {
+        let state = if pending {
+            VpnState::Blocked
+        } else if enabled {
             VpnState::Connecting
         } else {
             offline(&dir)
@@ -178,23 +196,36 @@ async fn worker(
         if enabled {
             tokio::select! {
                 () = commands => {},
-                () = protect(&dir, &route, &status) => return,
+                _ = protect(&dir, &route, &status, pending) => return,
             }
         } else if route.direct_until(commands).await.is_err() {
             return;
         }
         let Some(request) = change else { return };
-        // Failure to persist either transition leaves this process blocked
-        // whenever an enable marker might exist.
-        enabled = match persist(&dir, !enabled) {
-            Ok(()) => !enabled,
-            Err(_) => requested(&dir),
-        };
+        // Once direct streams have been retired, only an explicit and
+        // durable disable may admit direct traffic again.
+        pending = persist(&dir, !enabled).is_err();
+        enabled = pending || !enabled;
         reply = Some(request.reply);
     }
 }
 
-async fn protect(dir: &Path, route: &Route, status: &watch::Sender<VpnState>) {
+async fn protect(
+    dir: &Path,
+    route: &Route,
+    status: &watch::Sender<VpnState>,
+    pending: bool,
+) -> io::Result<()> {
+    if pending {
+        // Keep writes on this worker so a cancelled retry cannot recreate
+        // the marker after a later disable has been acknowledged.
+        loop {
+            refuse_for(route, Duration::from_secs(1)).await?;
+            if persist(dir, true).is_ok() {
+                break;
+            }
+        }
+    }
     loop {
         let path = dir.to_owned();
         let profile =
@@ -207,13 +238,17 @@ async fn protect(dir: &Path, route: &Route, status: &watch::Sender<VpnState>) {
             }
         }
         status.send_replace(VpnState::Blocked);
-        let delay = tokio::time::sleep(Duration::from_secs(10));
-        tokio::pin!(delay);
-        loop {
-            tokio::select! {
-                () = &mut delay => break,
-                accepted = route.accept() => if accepted.is_err() {return},
-            }
+        refuse_for(route, Duration::from_secs(10)).await?;
+    }
+}
+
+async fn refuse_for(route: &Route, delay: Duration) -> io::Result<()> {
+    let delay = tokio::time::sleep(delay);
+    tokio::pin!(delay);
+    loop {
+        tokio::select! {
+            () = &mut delay => return Ok(()),
+            accepted = route.accept() => drop(accepted?),
         }
     }
 }
@@ -225,7 +260,12 @@ async fn monitor(
     socket.set_nonblocking(true)?;
     let mut stream = UnixStream::from_std(socket)?;
     loop {
-        status.send_replace(engine::decode(stream.read_u8().await?)?);
+        let state = engine::decode(stream.read_u8().await?)?;
+        // Reopening the library is not proof of recovery. Keep the outage
+        // visible until an authenticated response arrives.
+        if state != VpnState::Connecting || *status.borrow() != VpnState::Blocked {
+            status.send_replace(state);
+        }
     }
 }
 

@@ -1287,3 +1287,53 @@ fn vpn_profile_import_cancel_save_and_delete() {
     step(app.wait_for("text:VPN profile deleted."));
     assert!(!path.exists());
 }
+
+#[cfg(target_os = "linux")]
+#[test]
+fn vpn_locked_startup_can_be_disabled_by_tv_remote() {
+    use nsh_core::{Checked, platform::Idiom};
+    let Some(home) = isolated!() else { return };
+    let mut fixture = crate::personalization::launch_prepared(
+        home,
+        Settings::default(),
+        true,
+        |path, _| {
+            let root = path.parent().unwrap();
+            std::fs::write(root.join("wireguard.v1"), b"unreadable").unwrap();
+            std::fs::write(root.join("vpn-enabled.v1"), []).unwrap();
+        },
+        |config| {
+            config.environment.idiom = Idiom::Tv;
+            config.environment.screen_reader = true;
+        },
+        |_| {},
+    );
+    let app = &mut fixture.app;
+    open_settings(app);
+    step(app.press_key("right"));
+    const HELP: &str = "text:Route Patina traffic through a VPN on this device.";
+    for _ in 0..10 {
+        if app.screen().matches(HELP).unwrap() {
+            break;
+        }
+        step(app.press_key("down"));
+    }
+    step(app.wait_for(HELP));
+    let check = |app: &mut Headless, label: &str, value| {
+        let target = format!("role:switch[{label}]");
+        step(app.wait_for(&target));
+        let state = app.screen().accessibility_state(&target).unwrap();
+        assert!(!state.disabled);
+        assert_eq!(state.checked, Some(value));
+    };
+    check(
+        app,
+        "Use VPN · On · VPN disconnected. Traffic blocked.",
+        Checked::True,
+    );
+    step(app.press_key("enter"));
+    check(app, "Use VPN · Off", Checked::False);
+    let dir = fixture.path.parent().unwrap();
+    assert!(!dir.join("vpn-enabled.v1").exists());
+    assert!(dir.join("wireguard.v1").is_file());
+}
