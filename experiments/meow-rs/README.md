@@ -1,0 +1,124 @@
+# Meow VPN spike
+
+This disposable workspace tests [#866](https://github.com/teng-lin/patina-iptv/issues/866)
+and the original OpenVPN request in [#735](https://github.com/teng-lin/patina-iptv/issues/735).
+No application target depends on it. Run from this directory on Linux with
+Rust 1.99.1, C/C++ build tools, CMake, Clang and the locked dependencies.
+
+```sh
+cargo +1.99.1 fmt --check
+cargo +1.99.1 clippy --locked --all-features --all-targets -- -D warnings
+cargo +1.99.1 test --locked --all-features
+cargo +1.99.1 build --release --locked
+timeout 45 target/release/patina-meow-probe
+# Also requires OpenVPN 2.7.9, OpenSSL with -not_before, Python 3.11+,
+# iproute2, /dev/net/tun and unprivileged user, network and PID namespaces.
+bash openvpn.sh
+```
+
+For Android, start a disposable x86_64 Android TV emulator. Set
+`ANDROID_SERIAL` to its emulator serial, then run `bash android.sh` here.
+The script builds both release executables, pushes them and the NDK C++
+runtime to temporary directories, runs both probes and cleans up. It requires
+the Linux dependencies above plus adb, socat, NDK 30.0.16248370, CMake
+3.31.6 and the x86_64-linux-android Rust target. The CMake wrapper selects
+the emulator ABI and disables native dependency benchmark checks.
+
+## Results on 2026-12-13
+
+| Fixture | 4 MiB download, DNS, HLS, Cast and recording | Active stream error after interruption | Fresh DNS and TCP |
+| --- | --- | --- | --- |
+| Linux x86_64 WireGuard | Passed | 6.04 s | Both timed out |
+| Android TV API 36 x86_64 WireGuard | Passed | 6.00 s | Both timed out |
+| Linux x86_64 OpenVPN over UDP | Passed | 6.00 s | Both timed out |
+| Android TV API 36 x86_64 OpenVPN over TCP via ADB | Passed | 3.5 ms | Both failed before deadline |
+
+The six-second HTTP read deadline governs silent loss. Fresh requests have a
+two-second test deadline. The TCP case received a transport error and retired
+the connected stack immediately. Times start when the client requests the
+interruption. These different transports and fixtures cannot establish a
+protocol speed ranking. WireGuard's three timed 4 MiB local transfers after
+warm-up measured 1792, 1619 and 1773 Mbps on Linux and 1008, 972 and 933 Mbps
+in the emulator in the initial runs. An earlier emulator run ranged from 181
+to 300 Mbps. Neither represents sustained TV throughput.
+
+## What runs
+
+[Shared checks](src/fixture.rs) exercise unmodified Patina clients against a
+bound loopback HTTP fixture. Each origin dial first sends a fixed DNS A query
+over tunneled UDP, checks the exact response and connects to the approved
+numeric IP through Meow. Each downloaded byte is verified. Both the playback
+relay and receiver-gated Cast relay must own the rewritten HLS segment URL
+and deliver eight intact transport packets. Live capture must save those
+packets and report the expected network failure at the finite playlist end.
+No player or real receiver is involved.
+
+**WireGuard.** The [earlier experiment](https://github.com/teng-lin/patina-iptv/tree/3de0132435acc5488d84615d0566e265131a5523/experiments/clash-rs)
+supplied the synthetic peer and media assertions. The peer counted ten DNS
+queries and ten HTTP requests before interruption. Finishing the write half
+after sending the GET fixed a ninth-dial failure with all eight peer sockets
+in FIN_WAIT_2. The peer observed the numeric canary SYN inside WireGuard.
+The host canary received zero connections. The public-only client refused
+the loopback fixture.
+
+**OpenVPN.** [The optional adapter](examples/openvpn.rs) connects
+openvpn-connect 0.1.2 external TUN callbacks to meow-wgstack 0.31.2.
+[The runner](openvpn.sh) creates an ephemeral CA and inline profile, checks
+mutual authentication and runs an OpenVPN 2.7.9 server with a TUN interface
+inside a disposable namespace. The client checks the fixed pushed address
+and DNS settings. Only packets with the synthetic tunnel source get replies
+from the [DNS and HTTP origin](examples/origin.py). The Android client uses
+a temporary ADB reverse TCP socket to reach the isolated server. The Linux
+client uses UDP inside the namespace. No host routes or Android VPN settings
+change. Certificate validity starts five minutes early to tolerate clock skew.
+
+After receiving the first chunk of a 128 MiB response, the client sends a
+tunneled UDP marker. The runner kills only the disposable OpenVPN server
+and checks its exit status. A shell “Killed” message is expected. The client
+must observe a body error, reject or time out new DNS and TCP attempts,
+then stop and join the OpenVPN worker. Both runners reject a clean EOF
+on the truncated transfer.
+
+## Limits
+
+These are standalone executables. A real app still needs a protected HTTP
+connector, full DNS and redirect validation, key storage, route transitions,
+recovery, network-wide leak checks and physical ARM TV testing. The OpenVPN
+fixture handles one synthetic certificate profile and a fixed subnet. It
+does not test arbitrary profile import, VPN reconnects or Android UDP.
+Only the WireGuard probe includes a direct-connection canary.
+
+## Dependency review
+
+`cargo +1.99.1 deny --locked --all-features --config ../../deny.toml check`
+passes bans and fails sources, licenses and advisories. The test peer pulls
+the Git dependency boring-noise, curve25519-dalek 4.1.3 (RUSTSEC-2026-0620)
+and smoltcp 0.14.0. Meow pulls smoltcp 0.13.1. Both smoltcp versions and
+managed 0.8.0 use 0BSD outside the current allowlist. OpenVPN adds unmaintained
+rustls-pemfile. Cargo can warn about openvpn-connect being used only by the
+optional example. No exceptions were added. Do not distribute this probe.
+
+## Settings and protocol coverage
+
+The WireGuard fixture implements the same [control](../../crates/iptv-core/src/vpn.rs)
+that the Settings switch reads. It starts off, rejects dials before authentication,
+and checks a tunneled DNS response before reporting Connected. The harness signals
+loss when the active transfer fails. It asserts that the blocked route rejects a
+new request, probes the underlying transport separately, then explicitly disables
+the profile. The extra DNS check accounts for 11 queries for 10 HTTP requests.
+The fixed fixture has no direct mode. Shipping hosts do not register the fixture.
+
+The optional additional-proxies feature builds VMess, VLESS including Vision,
+and Hysteria 2 alongside WireGuard. The Linux and Android TV x86_64 WireGuard
+probes passed with these features. These extra adapters have compile coverage
+only in this harness. At upstream tag v0.31.2 the following Linux test selection
+passed 190 tests across the three adapters.
+
+```sh
+# In this experiment
+cargo +1.99.1 run --locked --release --features additional-proxies
+# In a separate checkout of meow-rs at v0.31.2
+cargo +1.99.1 test --locked -p meow-proxy --no-default-features \
+  --features wireguard,vmess,vless,vless-vision,hysteria2 --lib -- \
+  vmess:: vless:: hysteria2::
+```

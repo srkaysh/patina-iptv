@@ -1,0 +1,44 @@
+[workspace]
+
+[package]
+name = "patina-meow-probe"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+base64 = "0.23"
+boringtun = { package = "boring-noise", git = "https://github.com/oxi-proxy/boring-noise.git", rev = "9ddf1b5", default-features = false, features = ["aws-lc-rs"] }
+getrandom = "0.4"
+iptv-core = { path = "../../crates/iptv-core" }
+iptv-import = { path = "../../crates/iptv-import" }
+iptv-net = { path = "../../crates/iptv-net" }
+iptv-providers = { path = "../../crates/iptv-providers" }
+meow-common = "=0.31.2"
+meow-proxy = { version = "=0.31.2", default-features = false, features = ["wireguard"] }
+smoltcp = { version = "0.14", default-features = false, features = ["std", "medium-ip", "proto-ipv4", "socket-tcp", "socket-udp"] }
+tempfile = "3"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "io-util", "net"] }
+
+[features]
+additional-proxies = ["meow-proxy/vmess", "meow-proxy/vless", "meow-proxy/vless-vision", "meow-proxy/hysteria2"]
+openvpn = ["dep:openvpn-connect", "dep:meow-wgstack", "dep:inner-stack"]
+
+[dependencies.openvpn-connect]
+version = "=0.1.2"
+features = ["external-tun", "vendor"]
+optional = true
+
+[dependencies.meow-wgstack]
+version = "=0.31.2"
+optional = true
+
+[dependencies.inner-stack]
+package = "smoltcp"
+version = "0.13.1"
+default-features = false
+optional = true
+
+[[example]]
+name = "openvpn"
+required-features = ["openvpn"]
