@@ -152,7 +152,7 @@ mod android {
     }
     pub async fn save(busy: &Busy, root: PathBuf, settings: String) -> Result<bool> {
         let request_id = next_document_request();
-        let path = root.join(format!("backup-export-{request_id}.patinabackup"));
+        let path = root.join(format!("backup-export-{request_id}.ptn"));
         let prepared = path.clone();
         busy.worker(move |archive| archive.export(&prepared, &settings))
             .await?;
@@ -187,7 +187,7 @@ mod android {
     }
     pub async fn select(root: PathBuf) -> Result<Option<ImportFile>> {
         let request_id = next_document_request();
-        let path = root.join(format!("backup-import-{request_id}.patinabackup"));
+        let path = root.join(format!("backup-import-{request_id}.ptn"));
         let mut file = ImportFile {
             path,
             name: None,
@@ -224,6 +224,48 @@ pub(crate) fn layer(_: impl Fn(bool, bool) + 'static) -> impl nsh_core::prelude:
     view().absolute().w(px(0.)).h(px(0.))
 }
 
+/// Default filename for a newly exported backup archive: local
+/// `Patina-YYYYMMDD-HHMMSS.ptn`, falling back to `Patina.ptn` if the clock is unset.
+#[cfg_attr(
+    all(not(test), target_os = "android"),
+    expect(dead_code, reason = "Android names the export in DocumentPickers")
+)]
+pub(crate) fn export_file_name(epoch_secs: Option<u64>, offset_minutes: i32) -> String {
+    match epoch_secs.filter(|&s| s > 0) {
+        Some(secs) => {
+            let local_secs = (secs as i64).saturating_add(i64::from(offset_minutes) * 60);
+            let (year, month, day, hour, min, sec) = civil_ymdhms(local_secs);
+            format!("Patina-{year:04}{month:02}{day:02}-{hour:02}{min:02}{sec:02}.ptn")
+        }
+        None => "Patina.ptn".to_owned(),
+    }
+}
+
+/// Howard Hinnant's civil-from-days algorithm (proleptic Gregorian).
+#[cfg_attr(
+    all(not(test), target_os = "android"),
+    expect(dead_code, reason = "Android names the export in DocumentPickers")
+)]
+fn civil_ymdhms(secs: i64) -> (i64, u32, u32, u32, u32, u32) {
+    let days = secs.div_euclid(86_400);
+    let rem = secs.rem_euclid(86_400) as u32;
+    let hour = rem / 3_600;
+    let min = (rem % 3_600) / 60;
+    let sec = rem % 60;
+
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = (z - era * 146_097) as u32;
+    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
+    let y = i64::from(yoe) + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = doy - (153 * mp + 2) / 5 + 1;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = if month <= 2 { y + 1 } else { y };
+    (year, month, day, hour, min, sec)
+}
+
 #[cfg(not(target_os = "android"))]
 pub(crate) async fn save_export(
     busy: &Busy,
@@ -232,10 +274,13 @@ pub(crate) async fn save_export(
     label: &'static str,
 ) -> Result<bool> {
     use nsh_core::file_dialog::{FileFilter, SaveDialog};
+    let now = crate::host::since_epoch().map(|d| d.as_secs());
+    let offset = now.map_or(0, |secs| crate::host::offset_minutes(secs as i64));
+    let file_name = export_file_name(now, offset);
     let destination = nsh_core::element::pick_save_path(
         SaveDialog::new()
-            .file_name("Patina.patinabackup")
-            .filter(FileFilter::new(label, ["patinabackup"])),
+            .file_name(&file_name)
+            .filter(FileFilter::new(label, ["ptn"])),
     )
     .await;
     let destination = match destination {
@@ -316,7 +361,7 @@ pub(crate) async fn select_import(
 ) -> Result<Option<ImportFile>> {
     use nsh_core::file_dialog::{FileFilter, OpenDialog};
     match nsh_core::element::pick_paths(
-        OpenDialog::files().filter(FileFilter::new(label, ["patinabackup"])),
+        OpenDialog::files().filter(FileFilter::new(label, ["ptn", "patinabackup"])),
     )
     .await
     {
@@ -341,13 +386,39 @@ pub(crate) async fn select_import(
 
 #[cfg(test)]
 mod tests {
-    use super::{backup_name, picked_playlist};
+    use super::{backup_name, export_file_name, picked_playlist};
+
+    #[test]
+    fn export_file_name_uses_local_date_time_and_ptn_extension() {
+        assert_eq!(
+            export_file_name(Some(1_700_000_000), 0),
+            "Patina-20231114-221320.ptn"
+        );
+        assert_eq!(
+            export_file_name(Some(1_700_000_000), -300),
+            "Patina-20231114-171320.ptn"
+        );
+        assert_eq!(
+            export_file_name(Some(1_700_000_000), 180),
+            "Patina-20231115-011320.ptn"
+        );
+        assert_eq!(
+            export_file_name(Some(1_704_067_200), 0),
+            "Patina-20240101-000000.ptn"
+        );
+        assert_eq!(
+            export_file_name(Some(1_709_164_800), 0),
+            "Patina-20240229-000000.ptn"
+        );
+        assert_eq!(export_file_name(None, 0), "Patina.ptn");
+        assert_eq!(export_file_name(Some(0), -300), "Patina.ptn");
+    }
 
     #[test]
     fn backup_names_show_only_the_safe_basename() {
         assert_eq!(
-            backup_name("/generated/path/家庭.patinabackup").as_deref(),
-            Some("家庭.patinabackup")
+            backup_name("/generated/path/家庭.ptn").as_deref(),
+            Some("家庭.ptn")
         );
         assert_eq!(
             backup_name("C:\\generated\\archive\u{202e}\n.patinabackup").as_deref(),

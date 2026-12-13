@@ -446,7 +446,8 @@ iptv-core/src/add_playlist.rs	address uses an unsupported scheme
 # The debug overlay (IPTV_DEBUG).
 iptv-app/src/guide/header.rs	keys {} · {} µs (max {})
 # The product's name and its files.
-iptv-app/src/host/backup_documents.rs	Patina.patinabackup
+iptv-app/src/host/backup_documents.rs	Patina-{year:04}{month:02}{day:02}-{hour:02}{min:02}{sec:02}.ptn
+iptv-app/src/host/backup_documents.rs	Patina.ptn
 iptv-app/src/shell/desktop.rs	Patina
 iptv-app/src/main.rs	Patina
 iptv-app/src/kit/ui_kit.rs	Patina
