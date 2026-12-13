@@ -26,7 +26,8 @@ runs:
         fi
         identity=$(printf '%s\n' "$compiler" "$clang" "$host_compiler" "$libraries" "$sdk" "${ImageOS:-}" | shasum -a 256 | cut -c1-16)
         echo "key=$identity" >> "$GITHUB_OUTPUT"
-    - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+    - id: exact
+      uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       with:
         # Fresh master candidates and PR previews share the same platform namespace.
         add-job-id-key: 'false'
@@ -43,3 +44,19 @@ runs:
         cache-on-failure: ${{ inputs.lookup-only != 'true' }}
         cache-bin: 'false'
         workspaces: crates/iptv-app/.nsh/rust-describe -> ../../../../target/desktop-cargo
+
+    # A manifest change can leave most dependencies reusable. Match rust-cache's
+    # absolute paths in order, since they also determine the archive version.
+    - name: Restore compatible macOS dependencies after an exact miss
+      if: >-
+        github.event_name == 'pull_request' && inputs.platform == 'macos' &&
+        inputs.lookup-only != 'true' && steps.exact.outputs.cache-hit == 'false'
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: |
+          ${{ env.CARGO_HOME }}/registry
+          ${{ env.CARGO_HOME }}/git
+          ${{ github.workspace }}/target/desktop-cargo
+        key: v0-rust-desktop-package-macos-v3-${{ steps.compiler.outputs.key }}-fallback
+        restore-keys: |
+          v0-rust-desktop-package-macos-v3-${{ steps.compiler.outputs.key }}-

@@ -201,6 +201,24 @@ class ToolCache(unittest.TestCase):
         self.assertNotIn("'tools/ci/check-plan.py'", setup)
         self.assertNotIn("'tools/build-windows.ps1'", setup)
 
+    def test_macos_preview_fallback_only_reads_compatible_dependencies(self):
+        cache = (ROOT / ".github/actions/desktop-cargo-cache/action.yml").read_text(encoding="utf-8")
+        exact, fallback = [step for step in steps(cache) if "uses:" in step]
+        self.assertIn("id: exact", exact)
+        self.assertIn("uses: Swatinem/rust-cache@", exact)
+        self.assertIn("cache-bin: 'false'", exact)
+        self.assertIn("uses: actions/cache/restore@", fallback)
+        self.assertIn("github.event_name == 'pull_request' && inputs.platform == 'macos' &&", fallback)
+        self.assertIn("inputs.lookup-only != 'true' && steps.exact.outputs.cache-hit == 'false'", fallback)
+        paths = fallback.split("path: |")[1].split("key:")[0].strip().splitlines()
+        self.assertEqual([path.strip() for path in paths], [
+            "${{ env.CARGO_HOME }}/registry",
+            "${{ env.CARGO_HOME }}/git",
+            "${{ github.workspace }}/target/desktop-cargo",
+        ])
+        prefix = fallback.split("restore-keys: |")[1].strip()
+        self.assertEqual(prefix, "v0-rust-desktop-package-macos-v3-${{ steps.compiler.outputs.key }}-")
+
     def test_packaging_cache_uses_the_generated_graph_on_previews_and_nightly(self):
         workflow = (ROOT / ".github/workflows/validation.yml").read_text(encoding="utf-8")
         self.assertIn("  schedule:", workflow)
