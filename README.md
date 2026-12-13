@@ -85,7 +85,7 @@ custom groups and history.
   including credentials, is encrypted with SQLCipher (browser TVs have no
   keystore; see [security](docs/security.md#samsung-tizen-host)); HTTPS is
   the default transport. Desktop and Android support whole-app backup and
-  restore with a `.patinabackup` file. Backups keep the TV guide's setup and
+  restore with a `.ptn` file (legacy `.patinabackup` files still restore). Backups keep the TV guide's setup and
   the app downloads the guide programs again after a restore.
 
 ## The play bar

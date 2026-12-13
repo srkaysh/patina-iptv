@@ -488,8 +488,30 @@ fn startup_removes_abandoned_plaintext_backup_work_only_for_this_root() {
     fs::write(stale.join("iptv.sqlite"), b"synthetic plaintext snapshot").unwrap();
     let unrelated = dir.path().join("other.backup-work-123-0");
     fs::create_dir(&unrelated).unwrap();
+    let stale_ptn_export = root.join("backup-export-1.ptn");
+    let stale_ptn_import = root.join("backup-import-2.ptn");
+    let stale_legacy_export = root.join("backup-export-3.patinabackup");
+    let stale_legacy_import = root.join("backup-import-4.patinabackup");
+    let kept_prefixed = root.join("backup-export-family.ptn");
+    let kept = root.join("user-note.ptn");
+    for file in [
+        &stale_ptn_export,
+        &stale_ptn_import,
+        &stale_legacy_export,
+        &stale_legacy_import,
+        &kept_prefixed,
+        &kept,
+    ] {
+        fs::write(file, b"synthetic").unwrap();
+    }
     activate(&root).unwrap();
     assert!(!stale.exists());
+    assert!(!stale_ptn_export.exists());
+    assert!(!stale_ptn_import.exists());
+    assert!(!stale_legacy_export.exists());
+    assert!(!stale_legacy_import.exists());
+    assert!(kept_prefixed.exists());
+    assert!(kept.exists());
     assert!(unrelated.exists());
     assert!(root.exists());
 }
@@ -703,17 +725,32 @@ fn a_failed_operation_keeps_its_cause_for_the_log_without_paths() {
     assert!(!line.contains(dir.path().to_str().unwrap()));
 
     // A rule of the backup has no cause underneath.
-    let inside = export(
-        &root,
-        &root.join("saved.patinabackup"),
-        &Settings::new().to_json_string(),
-    )
-    .unwrap_err();
-    assert_eq!(inside.cause(), Cause::Rule);
-    assert_eq!(
-        inside.to_string(),
-        "Choose a backup destination outside application storage"
-    );
+    let settings = Settings::new().to_json_string();
+    let sub = root.join("sub");
+    fs::create_dir(&sub).unwrap();
+    for rejected in [
+        root.join("saved.patinabackup"),
+        root.join("saved.ptn"),
+        root.join("backup-export-family.ptn"),
+        sub.join("backup-export-1.ptn"),
+    ] {
+        let inside = export(&root, &rejected, &settings).unwrap_err();
+        assert_eq!(inside.cause(), Cause::Rule, "{rejected:?}");
+        assert_eq!(
+            inside.to_string(),
+            "Choose a backup destination outside application storage"
+        );
+    }
+
+    // App-generated staging archives directly inside `root` are allowed for both extensions.
+    for prepared in [
+        root.join("backup-export-1.ptn"),
+        root.join("backup-export-2.patinabackup"),
+    ] {
+        export(&root, &prepared, &settings).unwrap();
+        assert!(prepared.is_file(), "{prepared:?}");
+        fs::remove_file(&prepared).unwrap();
+    }
 }
 
 /// Exits without destructors only in the explicitly selected child test.

@@ -17,6 +17,10 @@ import java.io.File
 import java.io.FileOutputStream
 import java.io.InputStream
 import java.io.OutputStream
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+import java.util.TimeZone
 import java.util.concurrent.RejectedExecutionException
 import java.util.concurrent.SynchronousQueue
 import java.util.concurrent.ThreadPoolExecutor
@@ -171,11 +175,23 @@ internal object DocumentPickers {
             "com.android.frameworkpackagestubs",
         )
 
-    fun create(): Intent =
+    fun defaultBackupTitle(
+        now: Date = Date(),
+        timeZone: TimeZone = TimeZone.getDefault(),
+    ): String =
+        if (now.time < 1_000L) {
+            "Patina.ptn"
+        } else {
+            SimpleDateFormat("'Patina-'yyyyMMdd-HHmmss'.ptn'", Locale.US)
+                .apply { this.timeZone = timeZone }
+                .format(now)
+        }
+
+    fun create(title: String = defaultBackupTitle()): Intent =
         Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
             addCategory(Intent.CATEGORY_OPENABLE)
             type = "application/octet-stream"
-            putExtra(Intent.EXTRA_TITLE, "Patina.patinabackup")
+            putExtra(Intent.EXTRA_TITLE, title)
         }
 
     fun createText(title: String): Intent =
@@ -269,7 +285,7 @@ class BackupHost(
         // Distinct from NSH's picker Fragment's own request codes.
         const val TRANSFER_BACKUP = 0x5042
         const val PICK_PLAYLIST = 0x5043
-        const val SUFFIX = ".patinabackup"
+        const val SUFFIX = ".ptn"
         const val MAX_BYTES = 8L * 1024 * 1024 * 1024
 
         // An unresponsive provider must not hold the completed copy or queue metadata
