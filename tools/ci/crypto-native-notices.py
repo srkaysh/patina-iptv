@@ -20,12 +20,12 @@ def sqlcipher_notices(source):
 
 # Rust crates that vendor a native library whose own license must ship. A
 # required one must resolve exactly once. An optional one is written when it
-# resolves (once) and skipped when nothing links it: AWS-LC left the graph with
-# the TUF client (#511), and TLS uses ring, whose crate license covers it in
-# THIRD-PARTY.html. Should a dependency bring AWS-LC back, its notice follows.
+# resolves (once) and skipped when nothing links it. The tunnel engine
+# vendors AWS-LC and BoringSSL separately from the app's TLS provider.
 NATIVE_SOURCES = [
     ("sqlcipher-src", "sqlcipher/sqlcipher.c", "SQLCipher-SQLite-NOTICES.txt", True),
     ("openssl-src", "openssl/LICENSE.txt", "OpenSSL-LICENSE.txt", True),
+    ("boring-sys", "deps/boringssl/LICENSE", "BoringSSL-LICENSE.txt", False),
     ("aws-lc-sys", "aws-lc/LICENSE", "AWS-LC-LICENSE.txt", False),
 ]
 

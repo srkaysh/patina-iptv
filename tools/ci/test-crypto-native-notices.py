@@ -44,12 +44,21 @@ class Packages(unittest.TestCase):
         ]
 
     def test_the_graph_without_aws_lc_writes_the_required_notices_only(self):
-        # The dependency graph since the TUF client left (#511): TLS uses ring.
         out = self.root / "out"
         records = notices.write_notices({"packages": self.required()}, out)
         self.assertEqual([record["package"] for record in records], ["sqlcipher-src", "openssl-src"])
         self.assertFalse((out / "AWS-LC-LICENSE.txt").exists())
         self.assertEqual(json.loads((out / "components.json").read_text()), records)
+
+    def test_engine_preserves_native_notices_beyond_the_wrapper_licenses(self):
+        packages = self.required() + [
+            self.package("boring-sys", "deps/boringssl/LICENSE", "Synthetic BoringSSL license.\n"),
+            self.package("aws-lc-sys", "aws-lc/LICENSE", "Synthetic AWS-LC license.\n")]
+        out = self.root / "out"
+        records = {row["package"]: row for row in notices.write_notices({"packages": packages}, out)}
+        self.assertEqual(records["boring-sys"]["source_file"], "deps/boringssl/LICENSE")
+        self.assertEqual((out / "BoringSSL-LICENSE.txt").read_text(), "Synthetic BoringSSL license.\n")
+        self.assertEqual((out / "AWS-LC-LICENSE.txt").read_text(), "Synthetic AWS-LC license.\n")
 
     def test_aws_lc_back_in_the_graph_brings_its_notice(self):
         packages = self.required() + [

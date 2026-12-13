@@ -63,6 +63,9 @@ done
 if [[ ${PATINA_VPN:-0} == 1 ]]; then
   IFS=, read -ra tunnel_abis <<< "$abis"
   bash "$root/tools/ci/android-tunnel.sh" "$out/jniLibs" "${tunnel_abis[@]}"
+  # libc++_shared.so comes from the NDK, outside both dependency inventories.
+  mkdir -p "$out/assets/notices"
+  cp "$ANDROID_NDK_HOME/NOTICE.toolchain" "$out/assets/notices/NDK-toolchain.txt"
 fi
 # The app's NSH assets (app.json, images, translations) as nsh packaged them.
 (cd "$out/assets" && unzip -q -o "$apk" 'assets/nsh/*' && mv assets/nsh nsh && rmdir assets)

@@ -10,6 +10,8 @@ export CARGO_PROFILE_RELEASE_LTO=false
 export CMAKE="$PWD/tools/ci/tunnel-cmake.sh"
 out=$1
 shift
+scratch=$(mktemp -d)
+trap 'rm -f "$scratch/libc++_shared.so"; rmdir "$scratch"' EXIT
 for abi in "$@"; do
   case "$abi" in
     x86_64) target=x86_64-linux-android; triple=$target ;;
@@ -29,9 +31,13 @@ for abi in "$@"; do
   if [[ "$abi" == armeabi-v7a ]]; then
     runtime="$toolchain/../sysroot/usr/lib/arm-linux-androideabi/libc++_shared.so"
   fi
-  if [[ -f "$out/$abi/libc++_shared.so" ]]; then
-    cmp "$runtime" "$out/$abi/libc++_shared.so"
+  # Gradle can package the NDK runtime unchanged, including its debug
+  # sections. Strip only a private copy and reject conflicting runtimes.
+  staged="$out/$abi/libc++_shared.so"
+  "$toolchain/llvm-strip" --strip-unneeded -o "$scratch/libc++_shared.so" "$runtime"
+  if [[ -f "$staged" ]] && ! cmp -s "$runtime" "$staged"; then
+    cmp "$scratch/libc++_shared.so" "$staged"
   else
-    cp "$runtime" "$out/$abi/"
+    cp "$scratch/libc++_shared.so" "$staged"
   fi
 done
