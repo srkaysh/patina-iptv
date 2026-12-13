@@ -167,14 +167,22 @@ impl Controller {
     }
 
     pub(super) fn sample(&mut self, output: Option<String>, token: i64, playing: bool, fps: f64) {
+        self.sample_at(Instant::now(), output, token, playing, fps);
+    }
+
+    fn sample_at(
+        &mut self,
+        now: Instant,
+        output: Option<String>,
+        token: i64,
+        playing: bool,
+        fps: f64,
+    ) {
         if !playing {
             self.cancel_pending();
         }
         let playing = playing && self.policy == RefreshPolicy::Match;
-        let Some(target) = self
-            .dwell
-            .update(Instant::now(), output, token, playing, fps)
-        else {
+        let Some(target) = self.dwell.update(now, output, token, playing, fps) else {
             return;
         };
         if self.worker.is_none() {

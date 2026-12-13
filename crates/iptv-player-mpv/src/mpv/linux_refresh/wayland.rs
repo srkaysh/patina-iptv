@@ -523,9 +523,12 @@ mod tests {
         (head_id, mode_ids)
     }
 
-    fn spawn_mock_wayland(outcome: ServerOutcome, current_is_applied: bool) -> Connection {
+    fn spawn_mock_wayland(
+        outcome: ServerOutcome,
+        current_is_applied: bool,
+    ) -> (Connection, thread::JoinHandle<()>) {
         let (client, mut server) = UnixStream::pair().unwrap();
-        thread::spawn(move || {
+        let handle = thread::spawn(move || {
             let mut registry_id = 0u32;
             let mut mgr_id = 0u32;
             let mut cfg_id = 0u32;
@@ -640,7 +643,7 @@ mod tests {
                 }
             }
         });
-        Connection::from_socket(client).unwrap()
+        (Connection::from_socket(client).unwrap(), handle)
     }
 
     #[test]
@@ -691,25 +694,31 @@ mod tests {
     fn wayland_protocol_apply_restore_and_guards() {
         assert!(apply("", 50.0, &|| true).is_none());
 
-        let conn = spawn_mock_wayland(ServerOutcome::Succeed, false);
+        let (conn, server) = spawn_mock_wayland(ServerOutcome::Succeed, false);
         let saved = change_on(conn, "DP-1", Request::Apply(50.0), &|| true).unwrap();
+        server.join().unwrap();
         assert!((saved.hz() - 50.0).abs() < 0.001);
         assert_eq!(saved.original.millihertz, 59940);
 
-        let conn = spawn_mock_wayland(ServerOutcome::Succeed, true);
+        let (conn, server) = spawn_mock_wayland(ServerOutcome::Succeed, true);
         assert!(change_on(conn, "DP-1", Request::Restore(&saved), &|| true).is_some());
+        server.join().unwrap();
 
-        let conn = spawn_mock_wayland(ServerOutcome::Fail, false);
+        let (conn, server) = spawn_mock_wayland(ServerOutcome::Fail, false);
         assert!(change_on(conn, "DP-1", Request::Apply(50.0), &|| true).is_none());
+        server.join().unwrap();
 
-        let conn = spawn_mock_wayland(ServerOutcome::DropReply, false);
+        let (conn, server) = spawn_mock_wayland(ServerOutcome::DropReply, false);
         assert!(change_on(conn, "DP-1", Request::Apply(50.0), &|| true).is_some());
+        server.join().unwrap();
 
-        let conn = spawn_mock_wayland(ServerOutcome::DropReply, true);
+        let (conn, server) = spawn_mock_wayland(ServerOutcome::DropReply, true);
         assert!(change_on(conn, "DP-1", Request::Restore(&saved), &|| true).is_none());
+        server.join().unwrap();
 
-        let conn = spawn_mock_wayland(ServerOutcome::Succeed, false);
+        let (conn, server) = spawn_mock_wayland(ServerOutcome::Succeed, false);
         assert!(change_on(conn, "DP-1", Request::Apply(50.0), &|| false).is_none());
+        server.join().unwrap();
 
         for outcome in [
             ServerOutcome::NoManager,
@@ -718,8 +727,9 @@ mod tests {
             ServerOutcome::HeadFinished,
             ServerOutcome::ModeFinished,
         ] {
-            let conn = spawn_mock_wayland(outcome, false);
+            let (conn, server) = spawn_mock_wayland(outcome, false);
             assert!(change_on(conn, "DP-1", Request::Apply(50.0), &|| true).is_none());
+            server.join().unwrap();
         }
     }
 }

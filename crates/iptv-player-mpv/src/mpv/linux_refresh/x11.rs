@@ -211,11 +211,17 @@ pub(super) fn apply(
     fps: f64,
     current_request: &dyn Fn() -> bool,
 ) -> Option<Saved> {
+    if connector.is_empty() {
+        return None;
+    }
     let (conn, screen) = x11rb::connect(None).ok()?;
     apply_on(&conn, screen, connector, fps, current_request)
 }
 
 pub(super) fn restore(saved: Saved) -> bool {
+    if saved.connector.is_empty() {
+        return false;
+    }
     let Ok((conn, screen)) = x11rb::connect(None) else {
         return false;
     };
@@ -312,7 +318,12 @@ mod tests {
         }
     }
 
-    fn spawn_mock_x11(cfg: MockX11Config) -> x11rb::rust_connection::RustConnection {
+    fn spawn_mock_x11(
+        cfg: MockX11Config,
+    ) -> (
+        x11rb::rust_connection::RustConnection,
+        std::thread::JoinHandle<()>,
+    ) {
         use std::io::{Read, Write};
         use std::os::unix::net::UnixStream;
         use std::thread;
@@ -323,7 +334,7 @@ mod tests {
         use x11rb::x11_utils::Serialize;
 
         let (client, mut server) = UnixStream::pair().unwrap();
-        thread::spawn(move || {
+        let handle = thread::spawn(move || {
             // Read X11 client setup request: 12-byte header + padded auth name & data
             let mut hdr = [0u8; 12];
             server.read_exact(&mut hdr).unwrap();
@@ -538,12 +549,15 @@ mod tests {
             }
         });
         let (stream, _) = DefaultStream::from_unix_stream(client).unwrap();
-        RustConnection::connect_to_stream(stream, 0).unwrap()
+        (
+            RustConnection::connect_to_stream(stream, 0).unwrap(),
+            handle,
+        )
     }
 
     #[test]
     fn x11_protocol_apply_restore_and_guards() {
-        let conn = spawn_mock_x11(MockX11Config::default());
+        let (conn, server) = spawn_mock_x11(MockX11Config::default());
         assert!(Monitor::read(&conn, 0, "").is_none());
         assert!(Monitor::read(&conn, 0, "XWAYLAND0").is_none());
         assert!(Monitor::read(&conn, 0, "UNKNOWN").is_none());
@@ -551,12 +565,16 @@ mod tests {
         let saved = apply_on(&conn, 0, "DP-1", 50.0, &|| true).unwrap();
         assert!((saved.hz() - 50.0).abs() < 0.001);
         assert!(apply_on(&conn, 0, "DP-1", 50.0, &|| false).is_none());
+        drop(conn);
+        server.join().unwrap();
 
-        let conn_restore = spawn_mock_x11(MockX11Config {
+        let (conn_restore, server) = spawn_mock_x11(MockX11Config {
             current_mode: 5,
             ..Default::default()
         });
         assert!(restore_on(&conn_restore, 0, saved));
+        drop(conn_restore);
+        server.join().unwrap();
 
         for cfg in [
             MockX11Config {
@@ -580,8 +598,10 @@ mod tests {
                 ..Default::default()
             },
         ] {
-            let conn = spawn_mock_x11(cfg);
+            let (conn, server) = spawn_mock_x11(cfg);
             assert!(apply_on(&conn, 0, "DP-1", 50.0, &|| true).is_none());
+            drop(conn);
+            server.join().unwrap();
         }
     }
 }

@@ -171,24 +171,19 @@ fn controller_lifecycle_starts_worker_cancels_pending_and_stops_on_drop() {
     controller.set_policy(RefreshPolicy::Match);
     assert!(controller.enabled());
 
-    // Pre-seed a matured candidate so sample() triggers a dispatch immediately
-    // without waiting real wall-clock dwell time, using a non-matching output
-    // prefix so the real backend never touches a live display server.
+    // Advance an explicit timestamp rather than subtracting from Instant::now(),
+    // using a non-matching output prefix so the backend never touches a display server.
+    let now = Instant::now();
     let output = "test:none".to_string();
-    controller.dwell.candidate = Some((
-        1,
-        Some(Target {
-            output: output.clone(),
-            fps: 50.0,
-        }),
-        Instant::now() - DWELL,
-    ));
-    controller.sample(Some(output.clone()), 1, true, 50.0);
+    controller.sample_at(now, Some(output.clone()), 1, true, 50.0);
+    assert!(controller.worker.is_none());
+
+    controller.sample_at(now + DWELL, Some(output.clone()), 1, true, 50.0);
     assert!(controller.worker.is_some());
     assert!(controller.current.is_some());
 
     // Pausing cancels the pending request without tearing down the worker.
-    controller.sample(Some(output), 1, false, 50.0);
+    controller.sample_at(now + DWELL, Some(output), 1, false, 50.0);
     assert!(controller.current.is_none());
 
     // Turning the policy off releases the active request and keeps shutdown bounded.
