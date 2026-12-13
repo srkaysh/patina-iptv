@@ -273,10 +273,9 @@ pub(crate) fn set_in(
     })
 }
 
-/// Turns on the parental `switches`, all or none, and waits until they are
-/// saved. Allowed without the PIN: it only ever protects more.
-#[cfg(feature = "native")]
-pub(crate) async fn protect(
+/// Saves an authorized batch in one settings write. The caller must check
+/// each key or prove the change can only strengthen parental restrictions.
+pub(crate) async fn save_switches(
     owner: &std::rc::Rc<super::Runtime>,
     switches: Vec<(&'static str, Value)>,
 ) -> Result<(), SaveError> {

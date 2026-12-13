@@ -66,6 +66,7 @@ enum State {
     SettingsPlayBar,
     SyncImport,
     SyncShare,
+    SyncSetup,
     RecentStrip,
 }
 
@@ -101,6 +102,7 @@ const STATES: &[(&str, State)] = &[
     ("settings-play-bar", State::SettingsPlayBar),
     ("sync-import", State::SyncImport),
     ("sync-share", State::SyncShare),
+    ("sync-setup", State::SyncSetup),
     ("recent-strip", State::RecentStrip),
 ];
 
@@ -215,7 +217,7 @@ fn PageFixture(props: PageFixtureProps) -> impl IntoElement {
                 | State::SettingsPlayBar => {
                     mount_settings(state, settings, tasks, kit, touch).into_element()
                 }
-                State::SyncImport | State::SyncShare => {
+                State::SyncImport | State::SyncShare | State::SyncSetup => {
                     mount_sync(state, tasks, kit, touch).into_element()
                 }
                 State::RecentStrip => mount_recent_strip(kit, touch).into_element(),
@@ -393,6 +395,12 @@ impl DeviceSyncPort for FixtureSyncPort {
     fn show_code(&self, _role: SyncRole) {}
     fn answer(&self, _id: u64, _approve: bool) {}
     fn find_devices(&self, _role: SyncRole) {}
+    fn send_setup(
+        &self,
+        _: crate::stores::device_sync::SetupTarget,
+        _: crate::stores::device_sync::Extras,
+    ) {
+    }
     fn use_code(&self, _role: SyncRole, _code: &str) {}
     fn connect(&self, _id: &str, _number: Option<String>) {}
     fn cancel(&self) {}
@@ -424,7 +432,7 @@ impl DeviceSyncPort for FixtureSyncPort {
 }
 
 fn mount_sync(state: State, tasks: FixtureTasks, kit: Kit, touch: TouchHook) -> impl IntoElement {
-    let share = matches!(state, State::SyncShare);
+    let share = matches!(state, State::SyncShare | State::SyncSetup);
     // Not a code any device accepts.
     let ticket = "PATINA-SYNC:SYNTHETIC".to_owned();
     let (phase, found) = if share {
@@ -459,6 +467,11 @@ fn mount_sync(state: State, tasks: FixtureTasks, kit: Kit, touch: TouchHook) -> 
     }));
     if share {
         store.open_share();
+        if matches!(state, State::SyncSetup) {
+            use crate::stores::device_sync::{SyncCategory, SyncFocus};
+            store.press(&SyncFocus::Toggle(SyncCategory::Guide));
+            store.press(&SyncFocus::Toggle(SyncCategory::Profile));
+        }
     } else {
         store.open_import();
     }

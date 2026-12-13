@@ -16,7 +16,7 @@ use zeroize::Zeroizing;
 const CONTEXT: &[u8] = b"patina/device/wireguard/v1";
 use iptv_runtime::storage::VPN_PROFILE as FILE;
 const SALT: usize = 32;
-const LIMIT: usize = MAX_BYTES + SALT + aead::NONCE_LEN + 16;
+const LIMIT: usize = MAX_BYTES + 4096 + 2 + SALT + aead::NONCE_LEN + 16;
 
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) struct Unavailable;
@@ -59,7 +59,7 @@ fn key(root: &[u8], salt: &[u8]) -> Result<aead::LessSafeKey> {
 }
 
 fn seal(root: &[u8], raw: &[u8]) -> Result<Zeroizing<Vec<u8>>> {
-    Profile::parse(raw).map_err(|_| Unavailable)?;
+    Profile::parse(split_record(raw)?.1).map_err(|_| Unavailable)?;
     let mut header = [0; SALT + aead::NONCE_LEN];
     getrandom::fill(&mut header).map_err(|_| Unavailable)?;
     let (salt, iv) = header.split_at(SALT);
@@ -81,7 +81,26 @@ fn load(dir: &Path, root: &[u8]) -> Result<Profile> {
     Profile::parse(&raw_profile(dir, root)?).map_err(|_| Unavailable)
 }
 
+// Bare profiles remain readable. The encrypted envelope is only constructed
+// locally, so a downloaded file can never redirect future refreshes.
+fn split_record(record: &[u8]) -> Result<(Option<&str>, &[u8])> {
+    let Some(rest) = record.strip_prefix(&[0]) else {
+        return Ok((None, record));
+    };
+    let end = rest.iter().position(|b| *b == 0).ok_or(Unavailable)?;
+    let url = std::str::from_utf8(&rest[..end]).map_err(|_| Unavailable)?;
+    if !iptv_net::vpn_profile::subscription_url(url) {
+        return Err(Unavailable);
+    }
+    Ok((Some(url), &rest[end + 1..]))
+}
+
 fn raw_profile(dir: &Path, root: &[u8]) -> Result<Zeroizing<Vec<u8>>> {
+    let record = read_record(dir, root)?;
+    Ok(Zeroizing::new(split_record(&record)?.1.to_vec()))
+}
+
+fn read_record(dir: &Path, root: &[u8]) -> Result<Zeroizing<Vec<u8>>> {
     let mut bytes = Zeroizing::new(Vec::with_capacity(LIMIT + 1));
     let file = OpenOptions::new()
         .read(true)
@@ -110,12 +129,21 @@ fn raw_profile(dir: &Path, root: &[u8]) -> Result<Zeroizing<Vec<u8>>> {
 }
 
 fn save(dir: &Path, root: &[u8], raw: &[u8]) -> Result<()> {
+    Profile::parse(raw).map_err(|_| Unavailable)?;
+    publish(dir, root, raw, false)
+}
+
+fn publish(dir: &Path, root: &[u8], raw: &[u8], replace: bool) -> Result<()> {
     let sealed = seal(root, raw)?;
     let mut tmp = tempfile::NamedTempFile::new_in(dir).map_err(|_| Unavailable)?;
     tmp.write_all(&sealed).map_err(|_| Unavailable)?;
     tmp.as_file().sync_all().map_err(|_| Unavailable)?;
-    tmp.persist_noclobber(dir.join(FILE))
-        .map_err(|_| Unavailable)?;
+    if replace {
+        tmp.persist(dir.join(FILE))
+    } else {
+        tmp.persist_noclobber(dir.join(FILE))
+    }
+    .map_err(|_| Unavailable)?;
     sync(dir)?;
     load(dir, root).map(drop)
 }
@@ -141,6 +169,34 @@ fn profile_lock(dir: &Path) -> Result<File> {
     Ok(lock)
 }
 
+fn inspect(dir: &Path, root: &[u8]) -> Result<Status> {
+    let data = read_record(dir, root)?;
+    let (url, raw) = split_record(&data)?;
+    Profile::parse(raw).map_err(|_| Unavailable)?;
+    Ok(match url {
+        Some(url) => {
+            Status::Subscribed(crate::host::vpn::SecretUrl(Zeroizing::new(url.to_owned())))
+        }
+        None => Status::Saved,
+    })
+}
+
+fn subscribe(dir: &Path, root: &[u8], url: &str, raw: &[u8], replace: bool) -> Result<()> {
+    Profile::parse(raw).map_err(|_| Unavailable)?;
+    if !iptv_net::vpn_profile::subscription_url(url) {
+        return Err(Unavailable);
+    }
+    if replace && split_record(&read_record(dir, root)?)?.0 != Some(url) {
+        return Err(Unavailable);
+    }
+    let mut data = Zeroizing::new(Vec::with_capacity(url.len() + raw.len() + 2));
+    data.push(0);
+    data.extend_from_slice(url.as_bytes());
+    data.push(0);
+    data.extend_from_slice(raw);
+    publish(dir, root, &data, replace)
+}
+
 pub(crate) fn run(dir: &Path, op: Operation) -> Result<Status> {
     let _lock = profile_lock(dir)?;
     let path = dir.join(FILE);
@@ -152,11 +208,14 @@ pub(crate) fn run(dir: &Path, op: Operation) -> Result<Status> {
             if !path.try_exists().map_err(|_| Unavailable)? {
                 return Ok(Status::Empty);
             }
-            Ok(if root_secret().and_then(|root| load(dir, &root)).is_ok() {
-                Status::Saved
-            } else {
-                Status::Unreadable
-            })
+            Ok(root_secret()
+                .and_then(|root| inspect(dir, &root))
+                .unwrap_or(Status::Unreadable))
+        }
+        Operation::Subscribe { url, raw, replace } => {
+            subscribe(dir, &root_secret()?, &url.0, &raw, replace)?;
+            control::refresh();
+            Ok(Status::Saved)
         }
         Operation::Import(raw) => {
             save(dir, &root_secret()?, &raw)?;
@@ -186,6 +245,22 @@ mod tests {
             STANDARD.encode([4; 32])
         );
         let root = [7; 32];
+        let subscription = tempfile::tempdir().unwrap();
+        let sub = subscription.path();
+        let url = "https://feed.test/synthetic";
+        subscribe(sub, &root, url, raw.as_bytes(), false).unwrap();
+        let before = fs::read(sub.join(FILE)).unwrap();
+        assert!(!before.windows(url.len()).any(|w| w == url.as_bytes()));
+        assert!(subscribe(sub, &root, url, b"bad", true).is_err());
+        assert!(subscribe(sub, &root, "https://other.test/", raw.as_bytes(), true).is_err());
+        assert_eq!(fs::read(sub.join(FILE)).unwrap(), before);
+        let updated = raw.replace("51820", "51821");
+        subscribe(sub, &root, url, updated.as_bytes(), true).unwrap();
+        assert!(raw_profile(sub, &root).unwrap().as_slice() == updated.as_bytes());
+        assert!(matches!(
+            inspect(sub, &root).unwrap(),
+            Status::Subscribed(_)
+        ));
         assert!(save(dir.path(), &root, b"bad").is_err());
         assert!(!path.exists());
         save(dir.path(), &root, raw.as_bytes()).unwrap();

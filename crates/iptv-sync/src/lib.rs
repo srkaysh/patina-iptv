@@ -24,8 +24,8 @@ pub use model::{
     SyncedVodProgress, SyncedWatchHistory, SyncedWatchTime,
 };
 pub use protocol::{
-    AuthProof, MAX_CONTROL_FRAME_BYTES, MAX_FRAME_BYTES, Refusal, SYNC_ALPN, WIRE_VERSION,
-    WireMessage, decode_body, encode_frame,
+    AuthProof, DeviceSetup, GuideChoices, MAX_CONTROL_FRAME_BYTES, MAX_FRAME_BYTES, Refusal,
+    SYNC_ALPN, WIRE_VERSION, WireMessage, decode_body, encode_frame,
 };
 pub use ticket::{
     MAX_DEVICE_NAME_CHARS, MAX_DIRECT_ADDRS, MAX_TICKET_LEN, SyncTicket, TICKET_PREFIX, TOKEN_LEN,

@@ -1,4 +1,4 @@
-//! One fixed outbound. No subscription, arbitrary transport or routing rules.
+//! One fixed outbound. No arbitrary transport or routing rules.
 pub use crate::wireguard::MAX_BYTES;
 use crate::wireguard::{self, Invalid, unicast};
 use std::net::{IpAddr, SocketAddr};
@@ -220,6 +220,30 @@ fn uuid(text: &str) -> Result<Zeroizing<[u8; 16]>, Invalid> {
         return Err(Invalid::Key);
     }
     Ok(bytes)
+}
+
+/// Subscription URLs are secrets. Accept only direct HTTPS fetches with a
+/// bounded, single-profile response. The network adapter enforces public DNS.
+pub fn subscription_url(text: &str) -> bool {
+    if text.len() > 4096
+        || !text.starts_with("https://")
+        || text.contains(['\\', '#'])
+        || text.chars().any(|c| c.is_control() || c.is_whitespace())
+    {
+        return false;
+    }
+    let Ok(url) = url::Url::parse(text) else {
+        return false;
+    };
+    url.has_host()
+        && url.username().is_empty()
+        && url.password().is_none()
+        && !text[8..]
+            .split(['/', '?'])
+            .next()
+            .unwrap_or_default()
+            .contains('@')
+        && !text[8..].starts_with('/')
 }
 
 #[cfg(test)]

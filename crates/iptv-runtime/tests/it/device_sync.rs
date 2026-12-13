@@ -465,3 +465,71 @@ fn unusable_input_fails_with_its_reason_and_a_scope_change_ends_sharing() {
     sharer.set_sync_scope(nothing);
     assert_eq!(phase(&sharer), SyncPhase::Idle);
 }
+
+#[test]
+fn the_receiving_tv_reviews_setup_before_the_library_changes() {
+    use iptv_settings::keys;
+    use iptv_sync::{DeviceSetup, GuideChoices};
+
+    for accept in [false, true] {
+        let (phone, tv) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let tasks = Rc::new(LocalTasks::default());
+        let sender = device(phone.path(), Some("phone"), None, &tasks);
+        let receiver = device(tv.path(), None, None, &tasks);
+        let before = receiver.setting_flag(keys::SHOW_RECENT);
+        let owner = Rc::downgrade(&receiver);
+        let reviewed = Rc::new(std::cell::Cell::new(false));
+        let seen = Rc::clone(&reviewed);
+        receiver.receive_setup(
+            "TV".into(),
+            Some(Box::new(move |setup, counts| {
+                Box::pin(async move {
+                    let owner = owner.upgrade().unwrap();
+                    assert_eq!(counts, ONE_OF_EACH);
+                    assert!(playlists(owner.data_dir()).is_empty());
+                    assert!(setup.profile.as_deref() == Some("synthetic"));
+                    seen.set(true);
+                    accept
+                        && owner
+                            .apply_guide_choices(setup.guide.unwrap(), owner.sync_generation())
+                            .await
+                })
+            })),
+        );
+        tasks.run_until(WAIT, || {
+            matches!(phase(&receiver), SyncPhase::Receiving { .. })
+        });
+        let SyncPhase::Receiving { ticket, .. } = phase(&receiver) else {
+            unreachable!()
+        };
+        sender.send_setup(
+            &ticket,
+            "Phone".into(),
+            Some(DeviceSetup {
+                guide: Some(GuideChoices {
+                    favorites: true,
+                    recent: !before,
+                    all_channels: true,
+                }),
+                profile: Some("synthetic".into()),
+            }),
+        );
+        tasks.run_until(WAIT, || {
+            matches!(
+                phase(&receiver),
+                SyncPhase::Imported { .. } | SyncPhase::Failed(_)
+            ) && matches!(
+                phase(&sender),
+                SyncPhase::Shared { .. } | SyncPhase::Failed(_)
+            )
+        });
+        assert!(reviewed.get());
+        assert_eq!(matches!(phase(&sender), SyncPhase::Shared { .. }), accept);
+        assert_eq!(
+            matches!(phase(&receiver), SyncPhase::Imported { .. }),
+            accept
+        );
+        assert_eq!(playlists(tv.path()).len(), usize::from(accept));
+        assert_eq!(receiver.setting_flag(keys::SHOW_RECENT), before != accept);
+    }
+}

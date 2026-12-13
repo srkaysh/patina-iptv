@@ -19,6 +19,7 @@ use tokio::task::JoinSet;
 use tokio::time::timeout;
 use zeroize::Zeroizing;
 
+use crate::DeviceSetup;
 use crate::SyncError;
 use crate::model::{SyncCounts, SyncScope, SyncState};
 use crate::nearby::NearbyDevice;
@@ -514,6 +515,7 @@ fn dial_address(id: EndpointId, relay: Option<&str>, addrs: &[SocketAddr]) -> En
 /// A library that arrived. The sharing device waits for
 /// [`finish`](Self::finish) to learn whether it was stored.
 pub struct Import {
+    pub setup: Option<DeviceSetup>,
     pub device_name: String,
     pub scope: SyncScope,
     pub state: SyncState,
@@ -523,6 +525,7 @@ pub struct Import {
 
 /// A library as it came off the wire, and where to confirm it.
 struct Received {
+    setup: Option<DeviceSetup>,
     device_name: String,
     scope: SyncScope,
     state: SyncState,
@@ -532,6 +535,7 @@ struct Received {
 impl Received {
     fn into_import(self, endpoint: Endpoint) -> Import {
         Import {
+            setup: self.setup,
             device_name: sanitize_device_name(&self.device_name),
             scope: self.scope,
             // The sharer already limits it; never store more than it declared.
@@ -641,6 +645,7 @@ async fn fetch(
             scope,
             state,
         } => Ok(Received {
+            setup: None,
             device_name,
             scope,
             state,
@@ -799,7 +804,8 @@ impl Reception {
         };
         let _ = self.events.send(Some(device_name));
         match self.take_library(&mut send, &mut recv).await {
-            Ok((device_name, scope, state)) => Ok(Received {
+            Ok((device_name, scope, state, setup)) => Ok(Received {
+                setup,
                 device_name,
                 scope,
                 state,
@@ -870,7 +876,7 @@ impl Reception {
         &self,
         send: &mut SendStream,
         recv: &mut RecvStream,
-    ) -> Result<(String, SyncScope, SyncState), SyncError> {
+    ) -> Result<(String, SyncScope, SyncState, Option<DeviceSetup>), SyncError> {
         let ready = WireMessage::Ready {
             device_name: self.ticket.device_name.clone(),
         };
@@ -885,7 +891,13 @@ impl Reception {
                 device_name,
                 scope,
                 state,
-            } => Ok((device_name, scope, state)),
+            } => Ok((device_name, scope, state, None)),
+            WireMessage::Setup {
+                device_name,
+                scope,
+                state,
+                setup,
+            } => Ok((device_name, scope, state, Some(setup))),
             _ => Err(SyncError::Protocol("expected a library")),
         }
     }
@@ -946,16 +958,29 @@ pub enum SendTarget {
     },
 }
 
+/// Explicit extras for a transfer initiated by the sender.
+pub struct Transfer {
+    pub state: SyncState,
+    pub setup: Option<DeviceSetup>,
+}
+
+impl From<SyncState> for Transfer {
+    fn from(state: SyncState) -> Self {
+        Self { state, setup: None }
+    }
+}
+
 /// Brings what `scope` includes of this device's library to `target`.
 pub async fn send(
     mode: TransportMode,
     target: &SendTarget,
-    state: SyncState,
+    transfer: impl Into<Transfer>,
     scope: SyncScope,
     device_name: &str,
     connect_timeout: Duration,
     cancel: SyncCancel,
 ) -> Result<Shared, SyncError> {
+    let Transfer { state, setup } = transfer.into();
     let address = match target {
         SendTarget::Ticket(ticket) => ticket_address(ticket, TicketPurpose::Receive)?,
         SendTarget::Nearby { device, .. } => nearby_address(device, TicketPurpose::Receive)?,
@@ -969,10 +994,18 @@ pub async fn send(
             .map_err(|_| SyncError::Timeout)??;
         let state = state.filtered(scope);
         let counts = SyncCounts::from(&state);
-        let library = WireMessage::Library {
-            device_name,
-            scope,
-            state,
+        let library = match setup {
+            Some(setup) => WireMessage::Setup {
+                device_name,
+                scope,
+                state,
+                setup,
+            },
+            None => WireMessage::Library {
+                device_name,
+                scope,
+                state,
+            },
         };
         bring(stream, &library).await?;
         Ok(Shared {

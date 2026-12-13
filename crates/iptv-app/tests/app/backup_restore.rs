@@ -1337,3 +1337,53 @@ fn vpn_locked_startup_can_be_disabled_by_tv_remote() {
     assert!(!dir.join("vpn-enabled.v1").exists());
     assert!(dir.join("wireguard.v1").is_file());
 }
+
+#[cfg(target_os = "linux")]
+#[test]
+fn vpn_subscription_selects_only_the_reviewed_server() {
+    use nsh_core::{ImageData, picker::PickedFile};
+    let Some(home) = isolated!() else { return };
+    let mut fixture = crate::personalization::start(home, Settings::default(), true);
+    let path = fixture.path.parent().unwrap().join("wireguard.v1");
+    let app = &mut fixture.app;
+    app.on_pick(|_| {
+        let feed=br#"{"outbounds":[{"type":"direct"},{"type":"shadowsocks","tag":"North","server":"192.0.2.1","server_port":443,"method":"aes-256-gcm","password":"generated-secret"}]}"#;
+        vec![PickedFile::new("synthetic.json","application/json",ImageData::new(feed.to_vec()))]
+    });
+    app.answer_dialogs_myself();
+    open_settings(app);
+    step(app.press("text:VPN profile"));
+    let wait = |app: &mut Headless, title: &str| {
+        step(app.wait_for_dialog(title, Duration::from_secs(5)));
+    };
+    let press = |app: &mut Headless, label: &str| {
+        step(app.answer_dialog(DialogAnswer::Press(label.to_owned())));
+    };
+    wait(app, "VPN profile");
+    press(app, "Choose file…");
+    wait(app, "Servers · 1\nUnsupported · 1");
+    press(app, "1 · Shadowsocks North");
+    wait(app, "VPN profile");
+    assert_eq!(
+        app.pending_dialog().unwrap().message.as_deref(),
+        Some("Enter a DNS server IP reachable through this proxy.")
+    );
+    step(app.answer_dialog(DialogAnswer::TypeAndPress {
+        text: "192.0.2.53".into(),
+        button: "Continue".into(),
+    }));
+    wait(app, "VPN profile");
+    assert_eq!(
+        app.pending_dialog().unwrap().message.as_deref(),
+        Some("Save this Shadowsocks profile on this device? The VPN will stay off.")
+    );
+    assert!(!path.exists());
+    press(app, "Save");
+    step(app.wait_for("text:Profile saved. VPN is off."));
+    let sealed = std::fs::read(path).unwrap();
+    assert!(
+        !sealed
+            .windows(b"generated-secret".len())
+            .any(|w| w == b"generated-secret")
+    );
+}

@@ -95,6 +95,7 @@ device_sync	current_status
 device_sync	find_devices
 device_sync	has_text
 device_sync	leave
+device_sync	send_setup
 device_sync	set_scope
 device_sync	share_text
 device_sync	show_code

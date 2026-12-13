@@ -103,6 +103,7 @@ impl Screen {
         if !matches!(
             stage,
             SyncStage::Starting
+                | SyncStage::Setup
                 | SyncStage::Code
                 | SyncStage::Scan
                 | SyncStage::Finder
@@ -127,7 +128,10 @@ impl Screen {
                 .child(when(
                     move || {
                         store.nearby().is_some_and(|found| !found.is_empty())
-                            && matches!(store.stage(), SyncStage::Starting | SyncStage::Code)
+                            && matches!(
+                                store.stage(),
+                                SyncStage::Starting | SyncStage::Code | SyncStage::Setup
+                            )
                     },
                     move || self.devices(|| tr("Waiting for your library")),
                 ))
@@ -155,6 +159,8 @@ impl Screen {
                     SyncCategory::Playlists => tr("Playlists and logins"),
                     SyncCategory::Favorites => tr("Favorites and groups"),
                     SyncCategory::History => tr("Watch history"),
+                    SyncCategory::Guide => tr("Guide settings"),
+                    SyncCategory::Profile => tr("VPN profile"),
                 };
                 row.child(
                     self.button(SyncFocus::Toggle(category), move || {
@@ -297,6 +303,17 @@ impl Screen {
                 .child(self.picture(view().bg(rgb(WHITE))))
                 .child(self.line(|| tr("Preparing the code…").to_owned()))
                 .child(self.row([self.close()])),
+            SyncStage::Setup => column
+                .child(self.headline(|| tr("Library setup").to_owned()))
+                .child(self.line(|| tr("Scan the TV code or choose a nearby device.").to_owned()))
+                .child(self.row_with_text(
+                    (store.camera() != SyncCamera::Unavailable).then(|| {
+                        self.button(SyncFocus::ScanCode, || tr("Scan code"))
+                            .test_id("sync-scan-code")
+                    }),
+                    self.paste(),
+                ))
+                .child(self.notice()),
             SyncStage::Code => {
                 // Another offer, after a choice on the left, shows its own code.
                 let SyncCode::Shown {
@@ -339,7 +356,7 @@ impl Screen {
             }
             SyncStage::Scan => column
                 .child(self.viewfinder(|| {
-                    tr("Point the camera at the code on the other device. Your library goes there by itself.")
+                    tr("Point the camera at the code on the other device.")
                 }))
                 .child(self.row([
                     self.button(SyncFocus::Cancel, || tr("Show my code"))

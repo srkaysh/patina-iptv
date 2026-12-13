@@ -627,3 +627,43 @@ fn a_device_between_the_two_fails_even_with_the_right_number() {
     assert!(a.sharer == b.sharer && a.receiver == b.receiver);
     assert!(a.sharer != a.receiver, "one proof cannot be sent back");
 }
+
+#[tokio::test]
+async fn setup_travels_only_with_the_selected_library_categories() {
+    let (ticket, _events, served) = receiver(WAIT).await;
+    let sending = tokio::spawn(async move {
+        let transfer = Transfer {
+            state: library(),
+            setup: Some(DeviceSetup {
+                profile: Some("synthetic".into()),
+                guide: Some(crate::GuideChoices {
+                    favorites: true,
+                    recent: false,
+                    all_channels: true,
+                }),
+            }),
+        };
+        let scope = SyncScope {
+            watch_history: false,
+            ..SyncScope::ALL
+        };
+        send(
+            TransportMode::LoopbackOnly,
+            &SendTarget::Ticket(ticket),
+            transfer,
+            scope,
+            "Phone",
+            WAIT,
+            SyncCancel::new(),
+        )
+        .await
+    });
+    let import = timeout(WAIT, served).await.unwrap().unwrap().unwrap();
+    assert_eq!(import.state.sources.len(), 1);
+    assert!(import.state.watch_history.is_empty());
+    let setup = import.setup.as_ref().unwrap();
+    assert!(setup.profile.as_deref() == Some("synthetic"));
+    assert!(!setup.guide.unwrap().recent);
+    import.finish(false).await;
+    assert!(sending.await.unwrap().is_err());
+}
