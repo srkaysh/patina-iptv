@@ -175,6 +175,22 @@ on activation and restart. It checks a local provider listener for direct
 connections. The opt-in run also checks the same HTTP client and Media3 relay
 across a peer outage, then verifies every recorded packet after recovery.
 
+The opt-in peer run also restarts the protected client in a fresh process
+using the same encrypted profile. To count direct packets during this run
+and simulate network interface replacement, run from the repository root
+with the pinned Linux mpv runtime, Python 3, iproute2, nftables, dummy
+interfaces and unprivileged user, mount and network namespaces available.
+
+```sh
+(cd experiments/meow-rs && cargo build --locked --release)
+bash experiments/meow-rs/egress.sh
+```
+
+The isolated network counts deliberate DNS and IPv4/IPv6 provider probes
+before resetting its counters. It then observes DNS ports 53, 853 and 5353
+and the synthetic provider on TCP port 8080 without filtering packets.
+The check covers these Linux paths only.
+
 ## Paced native library check
 
 On a disposable x86_64 Android TV emulator, set ANDROID_SERIAL and run

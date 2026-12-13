@@ -57,6 +57,11 @@ async fn blocked_media(server: &TcpListener, url: &str, stale: &PlaybackRelay, p
 
 #[test]
 fn route_loss_and_locked_restart() {
+    #[cfg(target_os = "linux")]
+    if let Some(dir) = std::env::var_os("PATINA_ROUTE_RESTART_DIR") {
+        restart_protected(Path::new(&dir));
+        return;
+    }
     const CHILD: &str = "PATINA_ROUTE_TEST_CHILD";
     if std::env::var_os(CHILD).is_none() {
         let result = std::process::Command::new(std::env::current_exe().unwrap())
@@ -196,14 +201,14 @@ fn route_loss_and_locked_restart() {
     assert!(!requested(dir.path()));
     #[cfg(target_os = "linux")]
     if let Some(peer) = std::env::var_os("PATINA_TEST_PEER") {
-        runtime.block_on(reconnect(&restored, dir.path(), peer));
+        runtime.block_on(reconnect(restored, dir.path(), peer));
     }
 }
 
 // Opt-in network namespace fixture. It keeps the experimental peer and
 // its dependencies out of Patina and runs the packaged library interface.
 #[cfg(target_os = "linux")]
-async fn reconnect(control: &Control, dir: &Path, peer: std::ffi::OsString) {
+async fn reconnect(control: Control, dir: &Path, peer: std::ffi::OsString) {
     use crate::host::vpn::{Operation, Status};
     use std::process::{Command, Stdio};
     use zeroize::Zeroizing;
@@ -233,12 +238,6 @@ async fn reconnect(control: &Control, dir: &Path, peer: std::ffi::OsString) {
     assert_eq!(control.set_enabled(true), VpnState::Blocked);
     drop(lock);
     let mut status = control.status.clone();
-    let wait = async |rx: &mut watch::Receiver<VpnState>, state| {
-        tokio::time::timeout(Duration::from_secs(30), rx.wait_for(|s| *s == state))
-            .await
-            .unwrap()
-            .unwrap();
-    };
     wait(&mut status, VpnState::Connected).await;
     let client = NetClient::new(NetConfig::default()).unwrap();
     let fetch = async || {
@@ -272,7 +271,98 @@ async fn reconnect(control: &Control, dir: &Path, peer: std::ffi::OsString) {
         assert_eq!(packet[..4], [0x47, 0x1f, 0xff, 0x10]);
         assert_eq!(packet[4..], [0x5a; 184]);
     }
-    assert_eq!(control.set_enabled(false), VpnState::Off);
+    // The harness owns both synthetic interfaces. The app keeps the same
+    // endpoint, client and relay across loss of the original interface.
+    if let Some(handoff) = std::env::var_os("PATINA_TEST_HANDOFF") {
+        let change = |step: &str| {
+            assert!(
+                Command::new("bash")
+                    .arg(&handoff)
+                    .arg(step)
+                    .status()
+                    .unwrap()
+                    .success()
+            )
+        };
+        change("disconnect");
+        wait(&mut status, VpnState::Blocked).await;
+        assert!(fetch().await.is_err());
+        assert_eq!(player_status(&relay).await, 502);
+        change("reconnect");
+        wait(&mut status, VpnState::Connected).await;
+        assert_eq!(fetch().await.unwrap().body, vec![0x5a; 4096]);
+        assert_eq!(player_status(&relay).await, 200);
+    }
+
+    // Shut down without disabling. Restart in a new process, leaving only
+    // the encrypted profile, requested policy and synthetic peer in place.
+    drop(control);
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while status.changed().await.is_ok() {}
+    })
+    .await
+    .unwrap();
+    assert!(requested(dir));
+    let result = Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            &format!(
+                "{}::route_loss_and_locked_restart",
+                module_path!().split_once("::").unwrap().1
+            ),
+        ])
+        .env("PATINA_ROUTE_RESTART_DIR", dir)
+        .output()
+        .unwrap();
+    assert!(
+        result.status.success() && String::from_utf8_lossy(&result.stdout).contains("1 passed"),
+        "{result:?}"
+    );
+    assert!(requested(dir));
+    let restored = Control::start(dir.to_owned());
+    assert!(restored.state().enabled());
+    assert_eq!(restored.set_enabled(false), VpnState::Off);
     fixture.write_u8(0).await.unwrap();
     assert!(child.wait().unwrap().success());
+}
+
+#[cfg(target_os = "linux")]
+async fn wait(rx: &mut watch::Receiver<VpnState>, state: VpnState) {
+    tokio::time::timeout(Duration::from_secs(30), rx.wait_for(|s| *s == state))
+        .await
+        .unwrap()
+        .unwrap();
+}
+
+#[cfg(target_os = "linux")]
+fn restart_protected(dir: &Path) {
+    assert!(requested(dir));
+    crate::host::credential_key::install_test_key([7; 32]);
+    let control = Control::start(dir.to_owned());
+    assert!(control.state().enabled());
+    let mut status = control.status.clone();
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap()
+        .block_on(async {
+            let client = NetClient::new(NetConfig::default()).unwrap();
+            // A startup request may race authentication. Either fail closed
+            // or deliver the authenticated peer's exact payload.
+            let fetch = async || {
+                client
+                    .fetch(HttpRequest::get("http://stream.test:8080/bytes/4096"))
+                    .await
+            };
+            if let Ok(reply) = fetch().await {
+                assert_eq!(reply.body, vec![0x5a; 4096]);
+            }
+            wait(&mut status, VpnState::Connected).await;
+            assert_eq!(fetch().await.unwrap().body, vec![0x5a; 4096]);
+            let policy = crate::host::transport::policy(false);
+            let media =
+                PlaybackRelay::start_media3("http://stream.test:8080/stream.m3u8", &[], policy)
+                    .unwrap();
+            assert_eq!(player_status(&media).await, 200);
+        });
 }
