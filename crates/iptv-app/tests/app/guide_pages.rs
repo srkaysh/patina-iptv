@@ -59,7 +59,7 @@ fn older_days_are_read_in_when_browsing_back() {
         viewport: Size::new(px(1280.0), px(720.0)),
         ..EngineConfig::new(Root::of::<iptv_app::App>())
     };
-    let mut app = Headless::start(config).unwrap();
+    let mut app = Headless::start_controlled(config).unwrap();
     app.on_pick(move |_| {
         vec![PickedFile::new(
             "synthetic.m3u",
@@ -77,7 +77,7 @@ fn older_days_are_read_in_when_browsing_back() {
     step(app.press("text:Choose a file…"));
     step(app.wait_for("text:synthetic.m3u"));
     step(app.press("text:Add playlist"));
-    step(app.wait_for_within("text:Playlist added", IMPORT));
+    step(app.wait_for_import("text:Playlist added"));
     step(app.press("text:Watch"));
 
     // Now: the day held with the guide.
@@ -103,4 +103,16 @@ fn older_days_are_read_in_when_browsing_back() {
     // Back again: the day (dropped meanwhile) is read in again.
     back(&mut app);
     step(app.wait_for_within("text:Archive Show", Duration::from_secs(5)));
+
+    // The differential run compares only synthetic programme membership,
+    // independent of generated timestamps, viewport geometry and node IDs.
+    if let Some(path) = std::env::var_os("IPTV_TEST_GUIDE_OUTCOME") {
+        let state = [
+            "text:Recent Show",
+            "text:Archive Show",
+            "text:No information",
+        ]
+        .map(|selector| app.screen().matches(selector).unwrap());
+        std::fs::write(path, serde_json::to_vec(&state).unwrap()).unwrap();
+    }
 }

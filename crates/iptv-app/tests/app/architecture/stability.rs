@@ -437,96 +437,135 @@ fn unused_screen_wait_until_detector_follows_helpers_and_reports_unknown_forms()
     assert_eq!(screen_ignoring(source), (2, 2));
 }
 
-/// Exact sorted list of files in `tests/app/` that still call
-/// `Headless::start` or `Headless::start_with_text_engine` (system clock).
-///
-/// Shrink-only: new test files must use `Headless::start_controlled`, and
-/// whenever a file is converted off the system clock, remove it from this list.
-const SYSTEM_CLOCK_HEADLESS_START_FILES: &[&str] = &[
-    "accessibility_visibility.rs",
-    "archive_external.rs",
-    "backup_restore.rs",
-    "boundary_delay.rs",
-    "cold_start.rs",
-    "cold_start_slow_provider.rs",
-    "combined_playlists.rs",
-    "combined_resume.rs",
-    "corrupt_library_recovery.rs",
-    "cov_mpv_pip_window.rs",
-    "cov_nav.rs",
-    "cov_nav_touch.rs",
-    "cov_settings_screen.rs",
-    "cov_settings_wizard.rs",
-    "cov_sources.rs",
-    "desktop_workflows.rs",
-    "device_sync.rs",
-    "guide_look.rs",
-    "guide_nav.rs",
-    "guide_pages.rs",
-    "guide_player_windows.rs",
-    "headless.rs",
-    "headless_contract.rs",
-    "isolated.rs",
-    "library_cached_epg.rs",
-    "multiview_menu.rs",
-    "pane_collapse.rs",
-    "parental.rs",
-    "personalization.rs",
-    "personalization_overlay.rs",
-    "pointer.rs",
-    "recorder_startup.rs",
-    "recordings.rs",
-    "recordings_transport.rs",
-    "screens_look.rs",
-    "search_history.rs",
-    "stalker_cancel.rs",
-    "store_latency.rs",
-    "support.rs",
-    "tablet_journey.rs",
-    "tablet_rows.rs",
-    "tv_player.rs",
-    "vod_episode_end.rs",
-    "vod_finished_back.rs",
-    "vod_library.rs",
-    "window_store_workflows.rs",
-];
-
-fn calls_system_clock_headless_start(source: &str) -> bool {
-    let tokens = rust_tokens(source);
-    tokens.windows(4).any(|window| {
-        window[0] == "Headless"
-            && window[1] == "::"
-            && matches!(window[2], "start" | "start_with_text_engine")
-            && matches!(window[3], "(" | "::")
-    })
+/// Keep legacy waits local to the function that needs them. Removing a sleep
+/// in one scenario must never buy a sleep in another, even in the same file.
+fn stability_counts(file: &Scanned<'_>) -> BTreeMap<String, usize> {
+    let mut counts = BTreeMap::new();
+    for i in 0..file.tokens.len() {
+        let rest = &file.tokens[i..];
+        let rule = match rest {
+            [
+                "Headless",
+                "::",
+                "start" | "start_with_text_engine",
+                "(" | "::",
+                ..,
+            ] => "system-clock",
+            ["sleep", "(", ..] if i == 0 || !matches!(file.tokens[i - 1], "." | "fn") => "sleep",
+            [".", "idle", "(", ..] => "idle",
+            ["occupy_writer", "(", ..] => "timed-writer",
+            [".", "notify_waiters", "(", ..] => "notify-waiters",
+            ["Instant", "::", "now", "(", ")", "+", duration @ ..]
+                if duration.starts_with(&["Duration", "::"])
+                    || duration.starts_with(&["std", "::", "time", "::", "Duration", "::"]) =>
+            {
+                "unscaled-deadline"
+            }
+            ["#", "[", "ignore", ..] => "ignore",
+            _ => continue,
+        };
+        let function = if rule == "ignore" {
+            file.fns.iter().find(|item| item.body.0 > i)
+        } else {
+            file.enclosing(i)
+        };
+        let name = function.map_or("<module>", |item| item.name);
+        *counts
+            .entry(format!("{}::{name} {rule}", file.name))
+            .or_default() += 1;
+    }
+    counts
 }
 
 #[test]
-fn system_clock_headless_start_files_only_shrink() {
+fn stability_exceptions_only_shrink() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/app");
-    let mut files = Vec::new();
-    sources(&root, &mut files);
-    files.sort();
-    let mut actual = Vec::new();
-    for file in files {
-        let name = file_name(&root, &file);
-        if is_architecture_source(&name) {
-            continue;
-        }
-        let source = std::fs::read_to_string(&file).unwrap();
-        if calls_system_clock_headless_start(&source) {
-            actual.push(name);
+    let mut paths = Vec::new();
+    sources(&root, &mut paths);
+    let mut actual = BTreeMap::new();
+    for path in paths {
+        let name = file_name(&root, &path);
+        if !is_architecture_source(&name) {
+            let source = std::fs::read_to_string(path).unwrap();
+            actual.extend(stability_counts(&Scanned::new(name, &source)));
         }
     }
-    let expected: Vec<String> = SYSTEM_CLOCK_HEADLESS_START_FILES
+    let expected = TEST_STABILITY
         .iter()
-        .map(|&name| name.to_owned())
+        .map(|&(key, n)| (key.to_owned(), n))
         .collect();
+    if bless_counts("test-stability", &expected, &actual, true) {
+        return;
+    }
+    let mut changes = Vec::new();
+    for (key, n) in &actual {
+        if *n > expected.get(key).copied().unwrap_or_default() {
+            changes.push(format!("{key}\t{n}"));
+        }
+    }
+    assert!(
+        changes.is_empty(),
+        "New stability exceptions in tests/app (docs/test-stability.md):\n{}\n\
+         Use start_controlled, wait_for/wait_outside, assert_quiet for quiescence, \
+         hold_writer, watch, or scaled_duration. Keep scenarios enabled.",
+        changes.join("\n")
+    );
+    let stale: Vec<_> = expected
+        .iter()
+        .filter(|(key, n)| actual.get(*key) != Some(n))
+        .collect();
+    assert!(
+        stale.is_empty(),
+        "Shrink test-stability.tsv with IPTV_ARCHITECTURE_BLESS=1: {stale:?}"
+    );
+}
+
+#[test]
+fn stability_counts_distinguish_scenarios_and_skip_safe_forms() {
+    let source = r#"
+        #[ignore = "example"]
+        fn old() {
+            Headless::start_with_text_engine::<Engine, _>(cfg, f);
+            std::thread::sleep(d);
+            sleep(d);
+            app.idle(d);
+            iptv_app::occupy_writer(d);
+            latch.notify_waiters();
+            let end = std::time::Instant::now() + Duration::from_secs(2);
+        }
+        fn new() {
+            crate::Headless::start(cfg);
+            thread::sleep(d);
+            let end = Instant::now() + std::time::Duration::from_secs(3);
+        }
+        fn safe() {
+            // Headless::start(cfg);
+            let example = "app.idle(d); #[ignore] sleep(d)";
+            Headless::start_controlled(cfg);
+            app.wait_outside("ready", WAIT, || ready());
+            let end = Instant::now() + crate::isolated::scaled_duration(d);
+            let gate = iptv_app::hold_writer();
+        }
+    "#;
+    let counts = stability_counts(&Scanned::new("case.rs".into(), source));
+    let expected = [
+        ("old ignore", 1),
+        ("old system-clock", 1),
+        ("old sleep", 2),
+        ("old idle", 1),
+        ("old timed-writer", 1),
+        ("old notify-waiters", 1),
+        ("old unscaled-deadline", 1),
+        ("new system-clock", 1),
+        ("new sleep", 1),
+        ("new unscaled-deadline", 1),
+    ];
     assert_eq!(
-        actual, expected,
-        "tests/app files calling `Headless::start` / `Headless::start_with_text_engine` \
-         must only shrink; use `Headless::start_controlled` for new files and remove \
-         converted files from `SYSTEM_CLOCK_HEADLESS_START_FILES`"
+        counts,
+        expected
+            .into_iter()
+            .map(|(key, n)| (format!("case.rs::{key}"), n))
+            .collect()
     );
 }
 
@@ -633,46 +672,6 @@ fn observer_lock_detector_counts_observers_not_locks() {
         journey.observe("key_to_mounted_frame_max_us", maximum);
     "#;
     assert_eq!(observers_locking_state(source), 2);
-}
-
-/// Shrink-only cap on `thread::sleep` calls across `tests/app/` (excluding
-/// harness internals `isolated.rs` and `support.rs`). Prefer deterministic
-/// waits (`wait_outside`, `wait_for*`, manual-clock `run_for`) or latches.
-const TEST_THREAD_SLEEP_LIMIT: usize = 21;
-
-fn count_thread_sleeps(source: &str) -> usize {
-    let tokens = rust_tokens(source);
-    let mut count = 0usize;
-    let mut i = 0usize;
-    while i + 1 < tokens.len() {
-        if tokens[i] == "sleep" && tokens[i + 1] == "(" && (i == 0 || tokens[i - 1] != ".") {
-            count += 1;
-        }
-        i += 1;
-    }
-    count
-}
-
-#[test]
-fn test_thread_sleep_count_only_shrinks() {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/app");
-    let mut files = Vec::new();
-    sources(&root, &mut files);
-    files.sort();
-    let mut total = 0usize;
-    for file in files {
-        let name = file_name(&root, &file);
-        if is_architecture_source(&name) || matches!(name.as_str(), "isolated.rs" | "support.rs") {
-            continue;
-        }
-        let source = std::fs::read_to_string(&file).unwrap();
-        total += count_thread_sleeps(&source);
-    }
-    assert_eq!(
-        total, TEST_THREAD_SLEEP_LIMIT,
-        "tests/app has {total} `thread::sleep` call(s); expected \
-         {TEST_THREAD_SLEEP_LIMIT} (use `wait_outside`/`run_for` or lower the limit)"
-    );
 }
 
 /// Loops in `tests/app/` that move the app clock until something holds:
@@ -1234,9 +1233,6 @@ fn shows_selector_detector_catches_screen_and_raw_headless_forms() {
 #[test]
 fn stability_ratchet_detectors_handle_comments_and_paths() {
     let source = r#"
-        // std::thread::sleep(Duration::from_secs(1));
-        std::thread::sleep(Duration::from_millis(5));
-        thread::sleep(Duration::from_millis(5));
         // nsh_testing::Headless::start(cfg);
         use nsh_testing::Headless;
         use nsh_testing::{Headless as RawHeadless};
@@ -1246,14 +1242,6 @@ fn stability_ratchet_detectors_handle_comments_and_paths() {
         RawHeadless::start_with_text_engine(cfg, f);
         crate::headless::Headless::start(cfg);
     "#;
-    assert_eq!(count_thread_sleeps(source), 2);
-    assert!(calls_system_clock_headless_start(source));
-    assert!(calls_system_clock_headless_start(
-        "Headless::start_with_text_engine::<Engine, _>(cfg, f);"
-    ));
-    assert!(!calls_system_clock_headless_start(
-        "// Headless::start(cfg);\nHeadless::start_controlled(cfg);"
-    ));
     assert_eq!(direct_nsh_headless_starts(source), 4);
 
     let nav_source = r#"

@@ -82,7 +82,10 @@ sweeps.
       || !iptv_app::player_has_source(0),
   ));
   ```
-  Reserve `.idle(duration)` strictly for negative/quiescence assertions *after* any triggering transition has already been acknowledged.
+  For a negative assertion after the transition has been acknowledged, use
+  `app.assert_quiet(duration)` (import `crate::AppHeadlessExt`) and check the
+  negative condition. This helper asserts that UI batches went quiet within
+  NSH's limit. Background workers may still be running.
 - **Historical examples:** `guide_player_windows.rs`, `desktop_workflows.rs`, `pip_control.rs`, `parental.rs`, `multiview_heard.rs`, `cov_mpv_pip_window.rs`.
 
 ### 3. Manual clock advancing while waiting on async workers (`iptv-app`)
@@ -193,11 +196,94 @@ sweeps.
 
 ## Automated Guardrails & Verification
 
-- **Source-scanning stability ratchets** live in `crates/iptv-app/tests/app/architecture/stability.rs` and run in `architecture::`:
-  - `wait_until_never_ignores_screen`
-  - `app_tests_start_headless_through_wrapper`
-  - Shrink-only caps on `system_clock_headless_start_files_only_shrink`, `thread::sleep`, `clock_moving_wait_loops`, and `observers_record_into_recorded_state` (shrink the list/constant whenever you convert files or remove occurrences).
-- **Boundary-delay testing:** Reproduce and verify async boundary races locally with:
+The Linux validation plan runs the app architecture tests. Run just the
+stability checks locally with
+
+```bash
+cargo test --locked -p iptv-app --features test-support --test app -- architecture::stability::
+```
+
+The [source checks](../crates/iptv-app/tests/app/architecture/stability.rs)
+scan `crates/iptv-app/tests/app/` outside the architecture checks themselves.
+
+| What fails | What to use |
+| --- | --- |
+| A `wait_until` predicate that ignores the screen or cannot be resolved | `wait_outside` for external state, a screen-reading closure for UI |
+| Direct NSH Headless use, including in app source | Patina's `Headless` wrapper |
+| Selector literals in plain-text `shows` calls | `screen().matches(...)` |
+| Conditional polling loops that move app time | Advance a known timer once, then wait on the result |
+| More observers locking private state in a file | `recorded::Recorded` |
+| New `Headless::start` or `start_with_text_engine` calls | `start_controlled` or `start_controlled_with_text_engine` |
+| New free-function `sleep` or direct `.idle` calls | Wait on the post-condition, or use `assert_quiet` for UI quiescence |
+| New `Instant::now() + Duration::…` deadlines | `crate::isolated::scaled_duration` or a scaled harness wait |
+| New `occupy_writer` or `.notify_waiters()` calls | `hold_writer` or a watch channel |
+| New `#[ignore]` attributes | Keep the scenario enabled and fix the race |
+
+The last five rows use [test-stability.tsv](../crates/iptv-app/tests/app/architecture-data/test-stability.tsv).
+Each count belongs to a file, function name and rule. After removing legacy
+calls, run the following command and review the deletions. It refuses new
+entries and increases. For a rename, move the existing entry with the function.
+
+```bash
+IPTV_ARCHITECTURE_BLESS=1 cargo test --locked -p iptv-app --features test-support --test app -- architecture::stability::stability_exceptions_only_shrink
+```
+
+These checks recognize source patterns. Aliases and indirect calls can escape
+them. Reviewers still need to verify that the target changed after the action,
+the wait observes the right state, and a timeout increase or retry does not
+hide a race. For flake fixes, include the category and fail-before/pass-after
+evidence in the PR.
+
+### Runtime checks
+
+The Linux `cargo test` parent counts uncontrolled starts in each isolated
+child, including starts inside shared fixtures. A new scenario gets zero.
+When converting a scenario, lower its count or remove its row from
+[uncontrolled-starts.tsv](../crates/iptv-app/tests/app/architecture-data/uncontrolled-starts.tsv).
+A filtered run checks only the scenarios it executes. Nextest runs without
+this parent. On every platform, successful real-time waits on a paused
+clock reject unexpected changes in app time after startup.
+
+To audit a passing scenario and reproduce its delay sequence, run
+
+```bash
+out=$(mktemp -d)
+mkdir "$out/hits"
+IPTV_TEST_STABILITY_DIR="$out/audit" IPTV_TEST_BOUNDARY_DELAY_LOG="$out/hits" \
+  IPTV_TEST_BOUNDARY_DELAY_MS=60 IPTV_TEST_BOUNDARY_DELAY_SEED=48291 \
+  cargo test --locked -p iptv-app --features test-support --test app -- \
+  --exact guide_pages::older_days_are_read_in_when_browsing_back
+```
+
+Each audit file contains JSON lines for one process. The start record
+identifies the scenario. Other records include an action, category, source
+location when available and the number of armed runtime delays. No screen
+text or selector is recorded. Review these as clues, even on passing runs.
+
+- Category 4 compares the first direct `id:` wait after a wrapped press,
+  drag, key or Back action against the earlier visible node and test ID.
+  A control can intentionally persist. Other NSH actions can bypass the
+  wrapper.
+- Categories 2 and 3 report overlap between injected runtime delays and
+  UI quiescence, teardown or explicit clock advancement. The count covers
+  the process's armed runtime hooks only. DNS and uninstrumented workers
+  are outside that count.
+- Without a seed the delay is fixed. With an unsigned seed the chosen delay
+  ranges from zero through the configured maximum. Hit logs record the
+  actual delay, seed, operation, phase, surface, occurrence and outcome.
+  Reusing the same seed and filters reproduces delays for the same sequence
+  of hits. OS scheduling and the order in which workers arrive can vary.
+
+Validation compares the guide's final programme membership under zero delay
+and seeded mixed delays. Linux runtime tests use Loom to explore the worker
+gate's release and acknowledgement orderings. PR and nightly boundary sweeps
+upload audit files alongside hit logs. The scheduled run also exercises
+guide, casting, picker and DNS scenarios with the workflow run ID as seed.
+
+### Boundary-delay testing
+
+Reproduce and verify async boundary races locally with
+
   ```bash
   IPTV_TEST_BOUNDARY_DELAY_MS=250 IPTV_TEST_BOUNDARY_DELAY_OPERATION=<seam> \
     cargo test --locked -p iptv-app --features test-support --test app -- <scenario> --exact

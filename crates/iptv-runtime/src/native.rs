@@ -10,6 +10,8 @@
 pub mod app_updates;
 pub(crate) mod execution;
 pub(crate) mod network;
+#[cfg(feature = "test-support")]
+pub(crate) use iptv_net::jitter;
 
 use std::{
     path::{Path, PathBuf},

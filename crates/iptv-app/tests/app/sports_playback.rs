@@ -1540,8 +1540,12 @@ fn kickoff_watch_is_reachable_by_remote_in_the_hub() {
             .is_ok_and(|state| state.selected)
     }));
     step(app.back());
-    step(app.wait_for("id:sports-screen"));
-    assert!(!app.screen().accessibility_state(watch).unwrap().selected);
+    step(app.wait_until("Back clears Watch focus", WAIT, |screen| {
+        screen
+            .accessibility_state(watch)
+            .is_ok_and(|state| !state.selected)
+    }));
+    assert!(app.screen().matches("id:sports-screen").unwrap());
     step(app.remote_tap(RemoteKey::Down));
     let opens = iptv_app::player_opens(0);
     step(app.remote_tap(RemoteKey::Ok));

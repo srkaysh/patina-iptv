@@ -25,3 +25,11 @@ use limits::{struct_fields, ui_parameter_functions};
 use lists::*;
 use paths::*;
 use source::*;
+
+/// Count actual calls from shared fixtures as well as direct calls.
+#[cfg(target_os = "linux")]
+pub(crate) fn uncontrolled_starts(scenario: &str) -> usize {
+    UNCONTROLLED_STARTS
+        .binary_search_by_key(&scenario, |&(name, _)| name)
+        .map_or(0, |i| UNCONTROLLED_STARTS[i].1)
+}

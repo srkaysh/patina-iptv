@@ -2794,6 +2794,7 @@ fn a_lost_tv_can_be_rediscovered_and_recast_from_the_guide_without_local_playbac
     );
     show_controls_afresh(app);
     step(app.press("id:play-bar-back"));
+    step(app.wait_for_gone("id:play-bar-back", Duration::from_secs(5)));
     step(app.wait_for("id:guide-preview"));
     fake.offline.store(true, Ordering::SeqCst);
     fake.states

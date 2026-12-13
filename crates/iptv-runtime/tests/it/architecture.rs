@@ -45,7 +45,7 @@ const DEPENDENCIES: &[&str] = &[
 const NATIVE_ONLY: &[&str] = &["native.rs", "native/", "recordings.rs", "recordings/"];
 
 /// Test-only additions.
-const DEV_DEPENDENCIES: &[&str] = &["rusqlite", "tempfile"];
+const DEV_DEPENDENCIES: &[&str] = &["loom", "rusqlite", "tempfile"];
 
 /// Shipped runtime modules that may name the store adapter. Test fixtures
 /// are tracked separately below.
@@ -221,7 +221,7 @@ fn manifest() -> (BTreeSet<String>, BTreeSet<String>) {
         else {
             continue;
         };
-        if section == "dev-dependencies" {
+        if section == "dev-dependencies" || section.ends_with(".dev-dependencies") {
             dev.insert(name.to_owned());
         } else if section.ends_with("dependencies") {
             normal.insert(name.to_owned());
