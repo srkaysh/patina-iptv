@@ -8,6 +8,7 @@ pub(crate) fn policy_for(
     allow_https_downgrade: bool,
 ) -> iptv_net::playback::PlaybackPolicy {
     iptv_net::playback::PlaybackPolicy {
+        tunnel: None,
         public_only,
         allow_https_downgrade,
         // Play through the same extra trust anchors the importer uses. This

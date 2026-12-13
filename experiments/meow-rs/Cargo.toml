@@ -13,7 +13,7 @@ boringtun = { package = "boring-noise", git = "https://github.com/oxi-proxy/bori
 getrandom = "0.4"
 iptv-core = { path = "../../crates/iptv-core" }
 iptv-import = { path = "../../crates/iptv-import" }
-iptv-net = { path = "../../crates/iptv-net" }
+iptv-net = { path = "../../crates/iptv-net", features = ["vpn"] }
 iptv-providers = { path = "../../crates/iptv-providers" }
 meow-common = "=0.31.2"
 meow-proxy = { version = "=0.31.2", default-features = false, features = ["wireguard"] }

@@ -171,16 +171,10 @@ async fn exercise(
         .map_err(|_| "UDP bind reply")?
         .map_err(|_| "UDP bind")?;
     let (dials, requests) = mpsc::channel::<TcpDialReply>(1);
-    let listener = tokio::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0))
-        .await
-        .map_err(|_| "bind")?;
-    let root = format!(
-        "http://{}",
-        listener.local_addr().map_err(|_| "listener address")?
-    );
-    let client = fixture::probe_client()?;
+    let route = iptv_net::tunnel::Route::bind().await.map_err(|_| "bind")?;
+    let root = "http://stream.test:8080";
+    let client = fixture::probe_client(Some(&route))?;
     let dial = async || {
-        fixture::verify_dns(dns.as_ref()).await?;
         let (tx, rx) = oneshot::channel();
         dials.send(tx).await.map_err(|_| "stack closed")?;
         rx.await
@@ -188,6 +182,12 @@ async fn exercise(
             .map_err(|_| "TCP dial")
     };
     let checks = async {
+        let mut restricted = iptv_providers::HttpRequest::get(format!("{root}/bytes/{SAMPLE}"));
+        restricted.public_only = true;
+        if client.fetch(restricted).await.is_ok() {
+            return Err("private DNS accepted");
+        }
+
         let response = client
             .fetch(iptv_providers::HttpRequest::get(format!(
                 "{root}/bytes/{SAMPLE}"
@@ -201,7 +201,7 @@ async fn exercise(
             return Err("incorrect download");
         }
         println!("tunneled DNS and 4 MiB HTTP body verified");
-        fixture::media(&client, &root).await?;
+        fixture::media(&fixture::probe_client(None)?, root, Some(&route)).await?;
         println!("OpenVPN playback, Cast and recording verified");
         let mut stream = client
             .fetch_stream(iptv_providers::HttpRequest::get(format!(
@@ -253,7 +253,7 @@ async fn exercise(
         tokio::select! {
             _ = stopped.recv() => Ok(()),
             result = pump(io, stack, dev, incoming, requests) => result,
-            result = fixture::serve(&listener, dial) => result,
+            result = fixture::serve(&route,dial,async || fixture::verify_dns(dns.as_ref()).await) => result,
         }
     };
     let run = async {

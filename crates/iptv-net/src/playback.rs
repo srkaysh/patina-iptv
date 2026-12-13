@@ -95,6 +95,8 @@ pub fn use_inline_relay_runtime() -> InlineRelayGuard {
 /// exact origin; derived or redirected resources still require public hosts.
 #[derive(Clone, PartialEq, Eq)]
 pub struct PlaybackPolicy {
+    /// Route upstream requests only. Player and recording hops stay local.
+    pub tunnel: Option<crate::tunnel::Route>,
     pub public_only: bool,
     /// Opt-in to follow HTTPS-to-HTTP redirects on media streams.
     pub allow_https_downgrade: bool,
@@ -109,6 +111,7 @@ pub struct PlaybackPolicy {
 impl Default for PlaybackPolicy {
     fn default() -> Self {
         Self {
+            tunnel: None,
             public_only: true,
             allow_https_downgrade: false,
             extra_roots_der: Vec::new(),
@@ -942,13 +945,17 @@ impl PlaybackRelay {
                 .connect_timeout(Duration::from_secs(8))
                 .read_timeout(UPSTREAM_READ_TIMEOUT))
         };
-        let client = crate::system_dns(builder()?)
-            .build()
-            .map_err(crate::error::from_reqwest)?;
-        let public_client = builder()?
-            .dns_resolver(Arc::new(crate::PublicResolver))
-            .build()
-            .map_err(crate::error::from_reqwest)?;
+        let upstream = |public_only| {
+            let base = builder()?;
+            let routed = match &policy.tunnel {
+                Some(route) => route.apply(base, public_only)?,
+                None if public_only => base.dns_resolver(Arc::new(crate::PublicResolver)),
+                None => crate::system_dns(base),
+            };
+            routed.build().map_err(crate::error::from_reqwest)
+        };
+        let client = upstream(false)?;
+        let public_client = upstream(true)?;
         let request = client
             .get(root.clone())
             .build()

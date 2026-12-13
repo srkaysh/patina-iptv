@@ -5,7 +5,7 @@ use control::Profile;
 use fixture::{Check, LIMIT, ORIGIN, SAMPLE, media, probe_client, serve};
 use iptv_core::vpn::{VpnControl, VpnState};
 use iptv_import::BodyStream;
-use iptv_net::{FetchErrorKind, NetClient};
+use iptv_net::{NetClient, tunnel::Route};
 use iptv_providers::HttpRequest;
 mod peer;
 
@@ -17,7 +17,7 @@ use std::{
     net::{Ipv4Addr, SocketAddr, TcpListener},
     time::{Duration, Instant},
 };
-use tokio::{net::TcpListener as AsyncListener, time::timeout};
+use tokio::time::timeout;
 fn adapter(peer: &Peer) -> Check<WireGuardAdapter> {
     // Exercise the same import contract with generated peer keys. The
     // synthetic peer listens on loopback, outside the production format.
@@ -68,6 +68,7 @@ async fn resolve(tunnel: &WireGuardAdapter) -> Check<Metadata> {
 async fn exercise(
     client: &NetClient,
     root: &str,
+    route: &Route,
     profile: &Profile,
     peer: &mut Peer,
     canary: SocketAddr,
@@ -78,10 +79,8 @@ async fn exercise(
     let url = format!("{root}/bytes/{SAMPLE}");
     let mut restricted = HttpRequest::get(&url);
     restricted.public_only = true;
-    if !matches!(client.fetch(restricted).await,Err(e) if e.kind==FetchErrorKind::InvalidRequest)
-        || peer.requests() != 0
-    {
-        return Err("public-only accepted loopback");
+    if client.fetch(restricted).await.is_ok() || peer.dns_queries() != 2 || peer.requests() != 0 {
+        return Err("restricted DNS was bypassed or private address accepted");
     }
     let domain = Metadata {
         host: "stream.test".into(),
@@ -101,7 +100,7 @@ async fn exercise(
             || response.body.len() != SAMPLE
             || response.body.iter().any(|&b| b != 0x5a)
             || peer.requests() != sample + 1
-            || peer.dns_queries() != sample + 2
+            || peer.dns_queries() != sample + 3
         {
             return Err("download verification");
         }
@@ -112,13 +111,13 @@ async fn exercise(
             );
         }
     }
-    media(client, root).await?;
+    media(&probe_client(None)?, root, Some(route)).await?;
     println!(
         "playback, Cast and recording verified, DNS={} HTTP={}",
         peer.dns_queries(),
         peer.requests()
     );
-    if peer.requests() < 10 || peer.dns_queries() != peer.requests() + 1 {
+    if peer.requests() < 10 || peer.dns_queries() != peer.requests() + 2 {
         return Err("missing tunneled traffic");
     }
 
@@ -175,11 +174,9 @@ async fn main() -> Check {
     let canary = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).map_err(|_| "canary")?;
     canary.set_nonblocking(true).map_err(|_| "nonblocking")?;
     let addr = canary.local_addr().map_err(|_| "canary address")?;
-    let listener = AsyncListener::bind((Ipv4Addr::LOCALHOST, 0))
-        .await
-        .map_err(|_| "bind")?;
-    let root = format!("http://{}", listener.local_addr().map_err(|_| "address")?);
-    let client = probe_client()?;
+    let route = Route::bind().await.map_err(|_| "bind")?;
+    let root = "http://stream.test:8080";
+    let client = probe_client(Some(&route))?;
     let mut peer = Peer::start()?;
     let profile = Profile::new(adapter(&peer)?);
     assert_eq!(profile.state(), VpnState::Off);
@@ -191,8 +188,8 @@ async fn main() -> Check {
         .map_err(|_| "authentication deadline")??;
     assert_eq!(profile.state(), VpnState::Connected);
     let result = tokio::select! {
-        res = serve(&listener, async || profile.dial().await) => res,
-        res = exercise(&client, &root, &profile, &mut peer, addr) => res,
+        res = serve(&route, async || profile.dial().await,async || resolve(profile.adapter()).await.map(drop)) => res,
+        res = exercise(&client, root, &route, &profile, &mut peer, addr) => res,
         _ = tokio::time::sleep(LIMIT) => Err("probe deadline"),
     };
     assert_eq!(profile.set_enabled(false), VpnState::Off);

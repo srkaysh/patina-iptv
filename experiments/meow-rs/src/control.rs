@@ -56,7 +56,7 @@ impl Profile {
         if self.state() != VpnState::Connected {
             return Err("route unavailable");
         }
-        let target = resolve(&self.tunnel).await?;
+        let target = crate::destination((crate::ORIGIN, 8080).into(), meow_common::Network::Tcp);
         self.tunnel.dial_tcp(&target).await.map_err(|_| "TCP dial")
     }
 

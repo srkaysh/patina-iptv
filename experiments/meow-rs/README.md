@@ -44,8 +44,12 @@ to 300 Mbps. Neither represents sustained TV throughput.
 
 ## What runs
 
-[Shared checks](src/fixture.rs) exercise unmodified Patina clients against a
-bound loopback HTTP fixture. Each origin dial first sends a fixed DNS A query
+[Shared checks](src/fixture.rs) exercise the provider and playback clients with
+the optional [tunnel route](../../crates/iptv-net/src/tunnel.rs). The client uses
+the original synthetic hostname and an authenticated SOCKS5h listener on
+loopback. Its local resolver refuses every lookup. The listener accepts only
+stream.test on port 8080, verifies the Host header and rejects proxy credentials
+on the HTTP request. Each origin dial first sends a fixed DNS A query
 over tunneled UDP, checks the exact response and connects to the approved
 numeric IP through Meow. Each downloaded byte is verified. Both the playback
 relay and receiver-gated Cast relay must own the rewritten HLS segment URL
@@ -54,12 +58,12 @@ packets and report the expected network failure at the finite playlist end.
 No player or real receiver is involved.
 
 **WireGuard.** The [earlier experiment](https://github.com/teng-lin/patina-iptv/tree/3de0132435acc5488d84615d0566e265131a5523/experiments/clash-rs)
-supplied the synthetic peer and media assertions. The peer counted ten DNS
+supplied the synthetic peer and media assertions. The peer counted twelve DNS
 queries and ten HTTP requests before interruption. Finishing the write half
 after sending the GET fixed a ninth-dial failure with all eight peer sockets
 in FIN_WAIT_2. The peer observed the numeric canary SYN inside WireGuard.
 The host canary received zero connections. The public-only client refused
-the loopback fixture.
+the private address returned by tunneled DNS before any HTTP request.
 
 **OpenVPN.** [The optional adapter](examples/openvpn.rs) connects
 openvpn-connect 0.1.2 external TUN callbacks to meow-wgstack 0.31.2.
@@ -81,8 +85,9 @@ on the truncated transfer.
 
 ## Limits
 
-These are standalone executables. A real app still needs a protected HTTP
-connector, full DNS and redirect validation, key storage, route transitions,
+These are standalone executables. The app now has profile import and a route
+parameter for provider and media clients. Shipping hosts still need the engine,
+full DNS and redirect validation, route transitions,
 recovery, network-wide leak checks and physical ARM TV testing. The OpenVPN
 fixture handles one synthetic certificate profile and a fixed subnet. It
 does not test arbitrary profile import, VPN reconnects or Android UDP.
@@ -105,7 +110,8 @@ that the Settings switch reads. It starts off, rejects dials before authenticati
 and checks a tunneled DNS response before reporting Connected. The harness signals
 loss when the active transfer fails. It asserts that the blocked route rejects a
 new request, probes the underlying transport separately, then explicitly disables
-the profile. The extra DNS check accounts for 11 queries for 10 HTTP requests.
+the profile. Initial authentication and the rejected public-only request account
+for the two extra DNS queries before the interrupted transfer.
 The fixed fixture has no direct mode. Shipping hosts do not register the fixture.
 
 The optional additional-proxies feature builds VMess, VLESS including Vision,

@@ -8,6 +8,8 @@ publish.workspace = true
 license.workspace = true
 
 [features]
+# The isolated Meow harness opts in. No shipping host binds a route.
+vpn = ["reqwest/socks"]
 # Exposes the HLS and DASH manifest rewriters to the fuzz crate
 # (`playback::fuzzing`). Nothing else enables it.
 fuzzing = []

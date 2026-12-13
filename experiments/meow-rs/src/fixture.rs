@@ -3,20 +3,21 @@ use iptv_net::{
     NetClient, NetConfig,
     playback::{CastRelayFormat, PlaybackPolicy, PlaybackRelay},
     recording,
+    tunnel::Route,
 };
 use iptv_providers::HttpRequest;
 use std::{net::Ipv4Addr, time::Duration};
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
-    net::{TcpListener as AsyncListener, TcpStream},
+    net::TcpStream,
 };
 pub type Check<T = ()> = Result<T, &'static str>;
 pub const LIMIT: Duration = Duration::from_secs(30);
 pub const SAMPLE: usize = 4 * 1024 * 1024;
 
-fn policy() -> PlaybackPolicy {
+fn policy(route: Option<&Route>) -> PlaybackPolicy {
     PlaybackPolicy {
-        // The source is our own numeric loopback tunnel, never a content-supplied URL.
+        tunnel: route.cloned(),
         public_only: false,
         ..Default::default()
     }
@@ -46,12 +47,12 @@ fn verify_ts(bytes: &[u8]) -> Check {
     Ok(())
 }
 
-async fn playback(client: &NetClient, source: &str, cast: bool) -> Check {
+async fn playback(client: &NetClient, source: &str, cast: bool, route: Option<&Route>) -> Check {
     let (relay, manifest) = if cast {
         let (relay, mut admission) = PlaybackRelay::start_cast(
             source,
             &[],
-            policy(),
+            policy(route),
             (Ipv4Addr::LOCALHOST, 0).into(),
             Ipv4Addr::LOCALHOST.into(),
             CastRelayFormat::Hls,
@@ -64,7 +65,7 @@ async fn playback(client: &NetClient, source: &str, cast: bool) -> Check {
         }
         (relay, manifest?)
     } else {
-        let relay = PlaybackRelay::start_with_policy(source, &[], policy())
+        let relay = PlaybackRelay::start_with_policy(source, &[], policy(route))
             .map_err(|_| "playback relay startup")?;
         let manifest = get(client, relay.url()).await?;
         (relay, manifest)
@@ -99,23 +100,24 @@ async fn headers(socket: &mut TcpStream) -> Check<Vec<u8>> {
     Err("missing or oversized headers")
 }
 
-pub async fn media(client: &NetClient, root: &str) -> Check {
+pub async fn media(client: &NetClient, root: &str, route: Option<&Route>) -> Check {
     let source = format!("{root}/stream.m3u8");
-    playback(client, &source, false).await?;
-    playback(client, &source, true).await?;
+    playback(client, &source, false, route).await?;
+    playback(client, &source, true, route).await?;
     let dir = tempfile::tempdir_in(".").map_err(|_| "need a writable working directory")?;
     let file = dir.path().join("recording.ts");
     // Live capture treats ENDLIST as early EOF. Only accept this outcome
     // together with the complete, byte-for-byte recording below.
-    let result = recording::capture(&source, &[], policy(), &file, 1024 * 1024).await;
+    let result = recording::capture(&source, &[], policy(route), &file, 1024 * 1024).await;
     if result != Err(recording::Failure::Network) {
         return Err("expected live capture to stop at ENDLIST");
     }
     verify_ts(&std::fs::read(file).map_err(|_| "missing recording")?)
 }
 
-pub fn probe_client() -> Check<NetClient> {
+pub fn probe_client(route: Option<&Route>) -> Check<NetClient> {
     NetClient::new(NetConfig {
+        tunnel: route.cloned(),
         max_redirects: 0,
         read_timeout: Duration::from_secs(6),
         request_timeout: LIMIT,
@@ -184,15 +186,50 @@ pub async fn verify_dns(udp: &dyn meow_common::ProxyPacketConn) -> Check {
     }
     Ok(())
 }
-// Patina's HTTP clients need a URL. Keep one loopback fixture bound throughout.
-// Never use the caller's host or accept arbitrary destinations.
+// Accept only the synthetic hostname and port. DNS and TCP cross the tunnel.
 pub async fn serve(
-    listener: &AsyncListener,
+    route: &Route,
     mut dial: impl AsyncFnMut() -> Check<Box<dyn meow_common::ProxyConn>>,
+    mut resolve: impl AsyncFnMut() -> Check,
 ) -> Check {
     loop {
-        let (mut downstream, _) = listener.accept().await.map_err(|_| "accept")?;
+        let mut downstream = route.accept().await.map_err(|_| "accept")?;
+        let policy = route
+            .authenticate(&mut downstream)
+            .await
+            .map_err(|_| "auth")?;
+        let expected = b"\x05\x01\x00\x03\x0bstream.test\x1f\x90";
+        let mut data = [0; 18];
+        downstream
+            .read_exact(&mut data)
+            .await
+            .map_err(|_| "missing CONNECT")?;
+        if &data != expected {
+            return Err("destination mismatch");
+        }
+        // verify_dns checks every byte of the reply, including its only A record.
+        resolve().await?;
+        let target = (ORIGIN, 8080).into();
+        if policy.pin(vec![target]).is_err() {
+            downstream
+                .write_all(&[5, 2, 0, 1, 0, 0, 0, 0, 0, 0])
+                .await
+                .map_err(|_| "deny")?;
+            continue;
+        }
+        let mut upstream = dial().await?;
+        downstream
+            .write_all(&[5, 0, 0, 1, 0, 0, 0, 0, 0, 0])
+            .await
+            .map_err(|_| "ready")?;
         let request = headers(&mut downstream).await?;
+        let text = std::str::from_utf8(&request)
+            .map_err(|_| "headers")?
+            .to_ascii_lowercase();
+        if !text.contains("\r\nhost: stream.test:8080\r\n") || text.contains("proxy-authorization:")
+        {
+            return Err("host or credential leak");
+        }
         let media = media_response(&request);
         if media.is_none()
             && !request.starts_with(b"GET /bytes/4194304 HTTP/1.1\r\n")
@@ -200,7 +237,6 @@ pub async fn serve(
         {
             return Err("unexpected path");
         }
-        let mut upstream = dial().await?;
         upstream
             .write_all(&request)
             .await
