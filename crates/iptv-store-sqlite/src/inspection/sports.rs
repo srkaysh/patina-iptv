@@ -81,10 +81,39 @@ impl Store {
         window: TimeWindow,
         now: i64,
         channel: Option<&ChannelRef>,
+        filters: (
+            impl Fn(&SportsDescriptionInput<'_>) -> bool,
+            impl Fn(&str, Option<&str>, &str, Option<&str>, i64) -> bool,
+            impl Fn(&str, &str) -> bool,
+        ),
+    ) -> Result<(SportsEvidence, Vec<SportsAiring>)> {
+        self.sports_evidence_by_priority(
+            query,
+            window,
+            now,
+            channel,
+            filters,
+            (|_, _, _, _| 0, || true, || true),
+        )
+    }
+
+    /// Lower priority numbers are read first across eligible sources. Stopping between
+    /// channels preserves completed evidence but never certifies full coverage.
+    pub fn sports_evidence_by_priority(
+        &self,
+        query: &Query,
+        window: TimeWindow,
+        now: i64,
+        channel: Option<&ChannelRef>,
         (wants_description, retain, supplement): (
             impl Fn(&SportsDescriptionInput<'_>) -> bool,
             impl Fn(&str, Option<&str>, &str, Option<&str>, i64) -> bool,
             impl Fn(&str, &str) -> bool,
+        ),
+        (mut priority, keep_scanning, keep_reading): (
+            impl FnMut(&ChannelRef, Option<&str>, Option<&str>, Option<&str>) -> u8,
+            impl Fn() -> bool,
+            impl Fn() -> bool,
         ),
     ) -> Result<(SportsEvidence, Vec<SportsAiring>)> {
         if !window.valid()
@@ -130,15 +159,46 @@ impl Store {
                 },
             };
             let mut additional_listings = Vec::new();
-            let mut channels_examined = 0;
+            let mut retained = 0;
             let mut eligible = false;
-            for source in ids {
-                let remaining = MAX_CHANNELS - channels_examined;
-                if remaining == 0 || output.airings.len() == MAX_AIRINGS {
+            let mut batches = BTreeMap::new();
+            for (position, source) in ids.into_iter().enumerate() {
+                let blocks = store.guide_blocks(source)?;
+                // Stream the eligible metadata before the program read. Retain at most
+                // MAX_CHANNELS, allowing a later preferred feed to evict a lower rank.
+                if !store.sports_channels(source, channel, &keep_scanning, |row| {
+                    if blocks.channel(row.key.content.as_str())
+                        != iptv_core::organization::Block::None
+                    {
+                        return;
+                    }
+                    let rank = priority(
+                        &row.key,
+                        row.group_name.as_deref(),
+                        row.station_name.as_deref(),
+                        row.epg_id.as_deref(),
+                    );
+                    batches
+                        .entry((rank, position, source))
+                        .or_insert_with(Vec::new)
+                        .push(row);
+                    if retained < MAX_CHANNELS {
+                        retained += 1;
+                    } else {
+                        output.complete = false;
+                        if let Some(mut last) = batches.last_entry() {
+                            last.get_mut().pop();
+                            if last.get().is_empty() {
+                                last.remove();
+                            }
+                        }
+                    }
+                })? {
                     output.complete = false;
                     break;
                 }
-                let selected = store.sports_channels(source, channel, remaining + 1)?;
+            }
+            'batches: for ((_, _, source), selected) in batches {
                 let (source_name, incarnation): (String, String) = store.conn.query_row(
                     "SELECT s.name, r.incarnation FROM sources s
                      JOIN guide_revisions r ON r.source_id=s.id WHERE s.id=?1",
@@ -153,7 +213,6 @@ impl Store {
                     incarnation,
                     source_name,
                     feeds: BTreeMap::new(),
-                    hard_blocks: store.guide_blocks(source)?,
                     output: &mut output,
                     wants_description: &wants_description,
                     retain: &retain,
@@ -162,18 +221,12 @@ impl Store {
                     program_query: &program_query,
                     eligible: &mut eligible,
                 };
-                let limited = selected.len() > remaining;
-                for selected in selected.into_iter().take(remaining) {
-                    channels_examined += 1;
-                    if builder.output.airings.len() == MAX_AIRINGS {
+                for selected in selected {
+                    if builder.output.airings.len() == MAX_AIRINGS || !keep_reading() {
                         builder.output.complete = false;
-                        break;
+                        break 'batches;
                     }
                     builder.channel(selected)?;
-                }
-                if limited {
-                    output.complete = false;
-                    break;
                 }
             }
             output.complete &= eligible;
@@ -199,8 +252,9 @@ impl Store {
         &self,
         source: SourceId,
         channel: Option<&ChannelRef>,
-        limit: usize,
-    ) -> crate::Result<Vec<SelectedChannel>> {
+        keep_scanning: impl Fn() -> bool,
+        mut visit: impl FnMut(SelectedChannel),
+    ) -> crate::Result<bool> {
         let mut args = vec![
             Value::Integer(source.0),
             Value::Text(
@@ -208,7 +262,6 @@ impl Store {
                     .map_or("", |channel| channel.content.as_str())
                     .to_owned(),
             ),
-            Value::Integer(limit as i64),
         ];
         let allowed = self.inspection_live_filter("ch", "o", &mut args);
         let requested = if channel.is_some() {
@@ -229,7 +282,7 @@ impl Store {
                                 THEN json_extract(ch.group_ids,'$[0]') END
              WHERE ch.source_id=?1 AND {requested}
                    AND COALESCE(o.hidden,0)=0 AND ({allowed})
-             ORDER BY ch.id LIMIT ?3"
+             ORDER BY ch.id"
         ))?;
         let rows = statement.query_map(params_from_iter(args), |row| {
             Ok(SelectedChannel {
@@ -244,7 +297,13 @@ impl Store {
                 group_name: row.get(5)?,
             })
         })?;
-        Ok(rows.collect::<std::result::Result<_, _>>()?)
+        for row in rows {
+            if !keep_scanning() {
+                return Ok(false);
+            }
+            visit(row?);
+        }
+        Ok(true)
     }
 
     /// Reads the profile's Sports organization preferences.
@@ -269,6 +328,11 @@ impl Store {
             .into_iter()
             .map(TeamKey::into_canonical)
             .filter(|team| seen.insert(team.clone()))
+            .collect();
+        preferences.team_channels = preferences
+            .team_channels
+            .into_iter()
+            .map(|(team, channel)| (team.into_canonical(), channel))
             .collect();
         preferences.hidden_teams = preferences
             .hidden_teams
@@ -422,7 +486,6 @@ struct Collect<'a> {
     additional_listings: &'a mut Vec<SportsAiring>,
     program_query: &'a str,
     eligible: &'a mut bool,
-    hard_blocks: iptv_core::organization::Blocks,
 }
 
 struct Binding {
@@ -546,11 +609,6 @@ impl Collect<'_> {
     }
 
     fn channel(&mut self, selected: SelectedChannel) -> crate::Result<()> {
-        if self.hard_blocks.channel(selected.key.content.as_str())
-            != iptv_core::organization::Block::None
-        {
-            return Ok(());
-        }
         *self.eligible = true;
         let mut occupied = Vec::new();
         let unlisted = self.collect_airings(&selected, &mut occupied)?;
@@ -622,13 +680,12 @@ impl Collect<'_> {
             let sub_title = sub_title.filter(|value| !value.trim().is_empty());
             // A team hint must not replace a scheduled program, even when the
             // sports filter drops it. Keep only bounded, merged time ranges.
-            if selected.group_name.is_some()
-                && (oversized_subtitle
-                    || length > MAX_TITLE as i64
-                    || broadcast == iptv_epg::Broadcast::PreviouslyShown
-                    || sub_title.is_some()
-                    || title.trim().eq_ignore_ascii_case("off air")
-                    || usable_title(&title, selected.station_name.as_deref().unwrap_or_default()))
+            if oversized_subtitle
+                || length > MAX_TITLE as i64
+                || broadcast == iptv_epg::Broadcast::PreviouslyShown
+                || sub_title.is_some()
+                || title.trim().eq_ignore_ascii_case("off air")
+                || usable_title(&title, selected.station_name.as_deref().unwrap_or_default())
             {
                 if let Some(last) = occupied.last_mut()
                     && from <= last.to

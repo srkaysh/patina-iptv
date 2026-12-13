@@ -30,6 +30,10 @@ pub enum Panel {
         team: TeamKey,
         game: Option<EventKey>,
     },
+    /// Review or save all unique channel matches for a league.
+    TeamChannels(LeagueKey),
+    /// Select a preferred team feed without changing airing verification.
+    PreferredChannel { team: TeamKey, page: usize },
     /// The hidden leagues and teams, to show again.
     Hidden,
 }
@@ -56,23 +60,26 @@ pub enum PanelTag {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct ChannelRank {
     pub trusted: bool,
+    pub preferred: bool,
     pub favorite: bool,
     pub plays: u32,
     pub number: Option<u32>,
 }
 
-/// Orders trusted airings first, then favorites, play frequency and channel number.
+/// Orders trusted airings first, then preferred team feeds, favorites, play frequency and channel number.
 pub fn rank_channels<T>(channels: &mut [T], rank: impl Fn(&T) -> ChannelRank) {
     use std::cmp::Reverse;
     channels.sort_by_cached_key(|channel| {
         let ChannelRank {
             trusted,
+            preferred,
             favorite,
             plays,
             number,
         } = rank(channel);
         (
             !trusted,
+            !preferred,
             !favorite,
             Reverse(plays),
             number.is_none(),
@@ -140,6 +147,7 @@ mod tests {
         // The viewer's confirmed channel receives the same trust as guide evidence.
         let rank = |trusted, favorite, plays, number| ChannelRank {
             trusted,
+            preferred: false,
             favorite,
             plays,
             number,

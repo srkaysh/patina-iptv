@@ -1,7 +1,8 @@
 //! ESPN broadcaster metadata can suggest local channels without creating airing proof.
 use super::{SportsOption, SportsSnapshot, automatic, directory, fixtures};
 use crate::inspection::SportsChannel;
-use crate::sports::local;
+use crate::sports::{TeamFeed, local};
+use iptv_core::live::Identity;
 use iptv_core::sports::{
     BroadcastOffer, EventKey, EventStatus, FixtureRef, Interval, TeamKey, WatchStatus,
     leagues::matchup_for,
@@ -311,25 +312,108 @@ fn numbered_slot(name: &str) -> bool {
     })
 }
 
-// Only the provider's original group and station may identify a team.
-// Guide aliases and viewer renames can describe a different broadcast.
-fn dedicated_team(row: &SportsChannel) -> Option<TeamKey> {
-    fn without_country(label: &str) -> &str {
-        label
-            .split_once(' ')
-            .filter(|(prefix, _)| country(prefix).is_some())
-            .map_or(label, |(_, rest)| rest)
-    }
-    let group = iptv_search::fold(row.group_name.as_deref()?);
-    let directory::GuideLeague::Competition(league) =
-        directory::category_league(without_country(&group))?
+fn without_country(label: &str) -> &str {
+    label
+        .split_once(' ')
+        .filter(|(prefix, _)| country(prefix).is_some())
+        .map_or(label, |(_, rest)| rest)
+}
+
+fn group_league(group: &str) -> Option<&'static str> {
+    let group = iptv_search::fold(group);
+    let label = without_country(&group);
+    let league_name = label
+        .strip_suffix(" team channels")
+        .or_else(|| label.strip_suffix(" teams"))
+        .unwrap_or(label);
+    let directory::GuideLeague::Competition(league) = directory::category_league(league_name)?
     else {
         return None;
     };
-    let station = iptv_search::fold(row.station_name.as_deref()?);
+    Some(league.key)
+}
+
+/// The scan order is a retrieval hint only. Cache group classification for
+/// this authorized read so a renamed group cannot inherit an old decision.
+pub(in crate::sports) fn scan_priority(
+    games: &[Game],
+) -> impl FnMut(Option<&str>, Option<&str>, Option<&str>) -> u8 + use<> {
+    let mut leagues = BTreeSet::new();
+    let mut stations = BTreeSet::new();
+    for game in games.iter().filter(|game| game.upcoming_or_live) {
+        leagues.insert(game.identity.league.clone());
+        for offer in &game.offers {
+            stations.extend(Offer::new(offer).keys);
+        }
+    }
+    let mut groups = BTreeMap::<String, u8>::new();
+    move |group, station, epg_id| {
+        if epg_id
+            .and_then(|id| id.rsplit_once('.'))
+            .is_some_and(|(_, league)| leagues.contains(&league.to_ascii_lowercase()))
+        {
+            return 0;
+        }
+        let group = group.unwrap_or_default();
+        let rank = groups.get(group).copied().unwrap_or_else(|| {
+            let rank = match group_league(group) {
+                Some(key) if leagues.contains(key) => 0,
+                Some(_) => 2,
+                None => {
+                    let words = iptv_search::tokens(group);
+                    if words.iter().any(|word| leagues.contains(word)) {
+                        1
+                    } else if words
+                        .iter()
+                        .any(|word| matches!(word.as_str(), "sports" | "sport"))
+                    {
+                        2
+                    } else {
+                        3
+                    }
+                }
+            };
+            groups.insert(group.to_owned(), rank);
+            rank
+        });
+        if rank != 0
+            && !stations.is_empty()
+            && station.is_some_and(|name| stations.contains(&Label::new(name).station.name))
+        {
+            return 1;
+        }
+        rank
+    }
+}
+
+// A guide ID is a team hint, never proof of an airing. Conflicting original
+// labels must not silently select either team. Ignore viewer renames.
+pub(in crate::sports) fn dedicated_team(row: &SportsChannel) -> Option<TeamKey> {
+    team_hint(
+        row.group_name.as_deref(),
+        row.station_name.as_deref(),
+        row.epg_id.as_deref(),
+    )
+}
+
+pub(in crate::sports) fn team_hint(
+    group: Option<&str>,
+    station: Option<&str>,
+    epg_id: Option<&str>,
+) -> Option<TeamKey> {
+    let from_id = epg_id.and_then(directory::team_from_epg_id);
+    let group = group.and_then(group_league);
+    let league = group.or_else(|| from_id.as_ref()?.key.league())?;
+    if from_id
+        .as_ref()
+        .is_some_and(|team| team.key.league() != Some(league))
+    {
+        return None;
+    }
+    let station = iptv_search::fold(station?);
     let mut name = without_country(&station);
     if let Some((prefix, rest)) = directory::title_league(name) {
-        if !prefix.accepts(league.key) {
+        if !prefix.accepts(league) {
             return None;
         }
         name = rest;
@@ -340,7 +424,13 @@ fn dedicated_team(row: &SportsChannel) -> Option<TeamKey> {
         }
         name = rest;
     }
-    Some(directory::team_from_name(league.key, name)?.key)
+    let from_name = directory::team_from_name(league, name);
+    match (from_id, from_name) {
+        (Some(id), Some(label)) if id.key != label.key => None,
+        (Some(id), _) => Some(id.key),
+        (None, Some(label)) => Some(label.key),
+        _ => None,
+    }
 }
 
 struct Offer {
@@ -456,14 +546,34 @@ fn match_offer(channel: &Channel<'_>, alias: &Label, offer: &Offer) -> Option<Ra
     })
 }
 
+#[cfg(test)]
 pub(in crate::sports) fn collect<'a>(
     games: Vec<Game>,
     guide_window: Interval,
     rows: &[SportsChannel],
     choices: impl IntoIterator<Item = &'a SportsOption>,
 ) -> Vec<Suggestions> {
-    if !games.iter().any(|game| game.upcoming_or_live) {
-        return Vec::new();
+    collect_with_feeds(
+        games,
+        guide_window,
+        rows,
+        choices,
+        &BTreeMap::new(),
+        &mut Vec::new(),
+    )
+}
+
+pub(in crate::sports) fn collect_with_feeds<'a>(
+    games: Vec<Game>,
+    guide_window: Interval,
+    rows: &[SportsChannel],
+    choices: impl IntoIterator<Item = &'a SportsOption>,
+    preferred: &BTreeMap<TeamKey, Identity>,
+    feeds: &mut Vec<TeamFeed>,
+) -> Vec<Suggestions> {
+    let mut mapped = std::collections::HashMap::<&Identity, Vec<&TeamKey>>::new();
+    for (team, channel) in preferred {
+        mapped.entry(channel).or_default().push(team);
     }
     let offers: Vec<Vec<_>> = games
         .iter()
@@ -475,6 +585,13 @@ pub(in crate::sports) fn collect<'a>(
         .flat_map(|offer| &offer.keys)
         .collect();
     let channels: Vec<_> = rows.iter().map(Channel::new).collect();
+    let choices: Vec<_> = choices.into_iter().collect();
+    let listed: std::collections::HashSet<_> = choices
+        .iter()
+        .map(|choice| &choice.option.channel)
+        .collect();
+    let mut priority = scan_priority(&games);
+    let mut preferred_indices = BTreeMap::new();
     let mut by_team = BTreeMap::<TeamKey, Vec<usize>>::new();
     let mut by_station = BTreeMap::<&str, Vec<(usize, &Label)>>::new();
     let mut fixtures_by_matchup = BTreeMap::<Matchup, Vec<usize>>::new();
@@ -505,8 +622,41 @@ pub(in crate::sports) fn collect<'a>(
             slots_by_fixture[*first].push(index);
         }
         if !channel.event_slot {
-            if let Some(team) = dedicated_team(channel.row) {
-                by_team.entry(team).or_default().push(index);
+            let row = channel.row;
+            let identity = Identity {
+                source: row.key.source.0,
+                incarnation: row.source_incarnation.clone(),
+                channel: row.key.content.to_string(),
+            };
+            let detected = dedicated_team(row);
+            if let Some(team) = &detected {
+                by_team.entry(team.clone()).or_default().push(index);
+            }
+            if let Some(teams) = mapped.get(&identity) {
+                for &team in teams {
+                    if detected.is_none() {
+                        by_team.entry(team.clone()).or_default().push(index);
+                    }
+                    if detected.as_ref().is_none_or(|known| known == team) {
+                        preferred_indices.insert(team, index);
+                    }
+                }
+            }
+            if detected.is_some()
+                || mapped.contains_key(&identity)
+                || priority(
+                    row.group_name.as_deref(),
+                    row.station_name.as_deref(),
+                    row.epg_id.as_deref(),
+                ) < 3
+                || listed.contains(&identity)
+            {
+                feeds.push(TeamFeed {
+                    channel: identity,
+                    name: row.name.clone(),
+                    source: row.source_name.clone(),
+                    team: detected,
+                });
             }
             for alias in std::iter::once(&channel.label).chain(&channel.aliases) {
                 if wanted.contains(&alias.station.name) {
@@ -586,7 +736,14 @@ pub(in crate::sports) fn collect<'a>(
         }
 
         let mut ranked: Vec<_> = matches.into_iter().collect();
-        ranked.sort_unstable_by_key(|&(index, rank)| (Reverse(rank), &channels[index].row.key));
+        ranked.sort_unstable_by_key(|&(index, rank)| {
+            let preferred = game
+                .teams
+                .iter()
+                .flatten()
+                .any(|team| preferred_indices.get(team) == Some(&index));
+            (!preferred, Reverse(rank), &channels[index].row.key)
+        });
         let existing = |index: usize| {
             let key = &channels[index].row.key;
             by_channel.get(&(key.source.0, key.content.as_str()))

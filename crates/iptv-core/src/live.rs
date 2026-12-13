@@ -3,7 +3,7 @@
 
 /// Numeric playlist IDs may be reused. Only the same durable incarnation and
 /// channel can share an incoming stream; transport/auth checks remain required.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub struct Identity {
     pub source: i64,
     pub incarnation: String,

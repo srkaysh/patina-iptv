@@ -663,11 +663,16 @@ fn a_shifted_display_alias_does_not_verify_as_the_live_match() {
         let mut evidence = case.evidence(now);
         evidence.channels[0].name = display.into();
         evidence.airings[0].channel_name = display.into();
-        let (mut snapshot, _) =
-            super::project_guide(evidence, window, now, &retrieval, Vec::new(), |_| {
-                Ok::<_, Infallible>(false)
-            })
-            .unwrap();
+        let (mut snapshot, _) = super::project_guide(
+            evidence,
+            window,
+            now,
+            &retrieval,
+            Vec::new(),
+            &Default::default(),
+            |_| Ok::<_, Infallible>(false),
+        )
+        .unwrap();
         super::finish_snapshot(&mut snapshot, observed, Vec::new(), now);
         let verified = snapshot
             .options
@@ -2004,11 +2009,16 @@ fn guide_candidate_corpus_matches_status_time_and_spoiler_rules() {
                 airing.from,
             )
         });
-        let (mut snapshot, _) =
-            super::project_guide(evidence, window, now, &retrieval, Vec::new(), |_| {
-                Ok::<_, Infallible>(false)
-            })
-            .unwrap();
+        let (mut snapshot, _) = super::project_guide(
+            evidence,
+            window,
+            now,
+            &retrieval,
+            Vec::new(),
+            &Default::default(),
+            |_| Ok::<_, Infallible>(false),
+        )
+        .unwrap();
         super::finish_snapshot(&mut snapshot, observed, Vec::new(), now);
         let choices: Vec<_> = snapshot
             .options
@@ -2091,11 +2101,16 @@ fn guide_candidates_are_removed_by_verified_coverage_for_the_event_or_channel() 
             ..case
         };
         evidence.airings.extend(verified.evidence(now).airings);
-        let (mut snapshot, _) =
-            super::project_guide(evidence, window, now, &retrieval, Vec::new(), |_| {
-                Ok::<_, Infallible>(false)
-            })
-            .unwrap();
+        let (mut snapshot, _) = super::project_guide(
+            evidence,
+            window,
+            now,
+            &retrieval,
+            Vec::new(),
+            &Default::default(),
+            |_| Ok::<_, Infallible>(false),
+        )
+        .unwrap();
         super::finish_snapshot(&mut snapshot, observed, Vec::new(), now);
         assert!(snapshot.options.iter().any(|choice| {
             choice.option.event == target && choice.option.status == WatchStatus::Confirmed
@@ -2152,11 +2167,16 @@ fn guide_candidate_survives_the_end_of_a_verified_listing() {
         let retrieval = super::retrieval::Retrieval::new(observed.fresh_records());
         let mut evidence = candidate.evidence(now);
         evidence.airings.extend(short.evidence(now).airings);
-        let (mut snapshot, _) =
-            super::project_guide(evidence, window, now, &retrieval, Vec::new(), |_| {
-                Ok::<_, Infallible>(false)
-            })
-            .unwrap();
+        let (mut snapshot, _) = super::project_guide(
+            evidence,
+            window,
+            now,
+            &retrieval,
+            Vec::new(),
+            &Default::default(),
+            |_| Ok::<_, Infallible>(false),
+        )
+        .unwrap();
         super::finish_snapshot(&mut snapshot, observed, Vec::new(), now);
         let verified = snapshot
             .options
@@ -2210,11 +2230,16 @@ fn final_keeps_an_ended_archive_candidate_when_a_verified_listing_is_still_on_ai
     let retrieval = super::retrieval::Retrieval::new(observed.fresh_records());
     let mut evidence = candidate.evidence(now);
     evidence.airings.extend(linear.evidence(now).airings);
-    let (mut snapshot, _) =
-        super::project_guide(evidence, window, now, &retrieval, Vec::new(), |_| {
-            Ok::<_, Infallible>(false)
-        })
-        .unwrap();
+    let (mut snapshot, _) = super::project_guide(
+        evidence,
+        window,
+        now,
+        &retrieval,
+        Vec::new(),
+        &Default::default(),
+        |_| Ok::<_, Infallible>(false),
+    )
+    .unwrap();
     super::finish_snapshot(&mut snapshot, observed, Vec::new(), now);
 
     assert!(snapshot.options.iter().any(|choice| {
@@ -2256,11 +2281,16 @@ fn replay_subtitles_exclude_guide_candidates() {
         let retrieval = super::retrieval::Retrieval::new(observed.fresh_records());
         let mut evidence = case.evidence(now);
         evidence.airings[0].sub_title = Some(subtitle.into());
-        let (mut snapshot, _) =
-            super::project_guide(evidence, window, now, &retrieval, Vec::new(), |_| {
-                Ok::<_, Infallible>(false)
-            })
-            .unwrap();
+        let (mut snapshot, _) = super::project_guide(
+            evidence,
+            window,
+            now,
+            &retrieval,
+            Vec::new(),
+            &Default::default(),
+            |_| Ok::<_, Infallible>(false),
+        )
+        .unwrap();
         super::finish_snapshot(&mut snapshot, observed, Vec::new(), now);
         let listed = snapshot
             .options
@@ -2309,11 +2339,16 @@ fn guide_cup_fixture_is_never_a_league_watch_option() {
         .push(iptv_library::inspection::SportsPreference::Team(
             team.0.clone(),
         ));
-    let (mut snapshot, _) =
-        super::project_guide(evidence, window, now, &retrieval, Vec::new(), |_| {
-            Ok::<_, Infallible>(false)
-        })
-        .unwrap();
+    let (mut snapshot, _) = super::project_guide(
+        evidence,
+        window,
+        now,
+        &retrieval,
+        Vec::new(),
+        &Default::default(),
+        |_| Ok::<_, Infallible>(false),
+    )
+    .unwrap();
     super::finish_snapshot(&mut snapshot, observed, Vec::new(), now);
     assert_eq!(
         snapshot.events.len(),
@@ -2328,4 +2363,58 @@ fn guide_cup_fixture_is_never_a_league_watch_option() {
     assert_eq!(cup.title, case.title);
     assert_eq!(cup.channel.channel, case.channel);
     assert_eq!(cup.airing.start(), case.start());
+}
+
+#[test]
+fn both_team_feeds_confirm_the_same_game_from_long_live_listings() {
+    let mut case = cases(CORPUS).find(|case| case.id == "suffix-live").unwrap();
+    case.stop_offset = Some(210);
+    case.channel = "US | NBA Northport";
+    let window = Interval::new(case.kickoff - DAY, case.kickoff + DAY).unwrap();
+    let now = case.kickoff + 128 * MINUTE;
+    let (target, observed) = case.fixtures(window);
+    let mut evidence = case.evidence(now);
+    case.channel = "US | NBA Lake City";
+    let other = case.evidence(now);
+    evidence.channels.extend(other.channels);
+    evidence.airings.extend(other.airings);
+    for (i, (c, a)) in evidence
+        .channels
+        .iter_mut()
+        .zip(&mut evidence.airings)
+        .enumerate()
+    {
+        c.group_name = Some("USA | NBA".into());
+        c.occupied.push(iptv_library::inspection::TimeWindow {
+            from: a.from,
+            to: a.to,
+        });
+        a.station.as_mut().unwrap().epg_channel = format!("demo-{i}");
+        c.epg_id = Some(format!("demo-{i}"));
+    }
+    let search = super::retrieval::Retrieval::new(observed.fresh_records());
+    assert!(search.retains_listing(case.title, None, "", None, case.kickoff));
+    let games = fixture_links::broadcasters::games(&observed, now);
+    let (mut snapshot, hints) = super::project_guide(
+        evidence,
+        window,
+        now,
+        &search,
+        games,
+        &Default::default(),
+        |_| Ok::<_, Infallible>(false),
+    )
+    .unwrap();
+    snapshot.fixture_approvals =
+        fixture_links::pending_automatic_approvals(&snapshot, &observed, now);
+    super::finish_snapshot(&mut snapshot, observed, hints, now);
+    let key = snapshot.links.canonical(&target).unwrap_or(&target);
+    assert_eq!(
+        snapshot
+            .options
+            .iter()
+            .filter(|c| c.option.confirms_live(key, now))
+            .count(),
+        2
+    );
 }

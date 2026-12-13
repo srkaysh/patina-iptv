@@ -110,6 +110,11 @@ pub enum SportsItem {
     /// Adds a team or a league to Favorites, or asks before removing it.
     Favorite(u64),
     TeamOptions(u64),
+    TeamChannels,
+    SaveTeamChannels(u64),
+    PreferredChannel(u64),
+    PreferFeed(u64),
+    AutomaticFeed,
     /// Shows or hides this game's score only.
     Score,
     Guide,

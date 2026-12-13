@@ -201,6 +201,11 @@ fn a_team_needs_a_unique_original_station_in_the_group_roster() {
         dedicated_team(&row),
         Some(directory::team_from_name("nfl", "Northport").unwrap().key)
     );
+    row.group_name = Some("USA | NFL Team Channels".into());
+    assert_eq!(
+        dedicated_team(&row),
+        Some(directory::team_from_name("nfl", "Northport").unwrap().key)
+    );
     row.station_name = None;
     assert_eq!(dedicated_team(&row), None);
     assert_eq!(
@@ -240,4 +245,156 @@ fn only_team_inference_requires_a_full_unoccupied_guide_window() {
                 .any(|choice| choice.option.channel.channel == "affiliate")
         );
     }
+}
+
+#[test]
+fn scan_orders_league_and_announced_affiliate_before_generic_channels() {
+    let record = fixture("generated-game", 1_600);
+    let key = record.event.key.clone();
+    let schedule = observed(vec![record]);
+    let mut priority = scan_priority(&games(&schedule, 1_000));
+    let league = priority(Some("UK | Premier League"), Some("Mossgate"), None);
+    let affiliate = priority(None, Some("US | KQZX-TV HD"), None);
+    let sports = priority(Some("Generated Sports"), None, None);
+    let other = priority(Some("Generated Movies"), None, None);
+    assert!(league < sports && affiliate < sports && sports < other);
+    let mut snapshot = SportsSnapshot::default();
+    super::super::project(&mut snapshot, schedule, 1_000);
+    assert_eq!(
+        snapshot.broadcast_networks(&key),
+        ["Generated Over-Air Network"]
+    );
+    assert!(snapshot.options.is_empty());
+}
+
+#[test]
+fn league_qualified_guide_ids_require_unique_uncontested_full_names() {
+    let mut row = channel("generated", "Local Arena HD");
+    row.epg_id = Some("BriarHarborGlimmers.NBA".into());
+    let team = directory::team_from_name("nba", "Briar Harbor Glimmers")
+        .unwrap()
+        .key;
+    assert_eq!(dedicated_team(&row), Some(team.clone()));
+    row.group_name = Some("NFL".into());
+    assert_eq!(dedicated_team(&row), None);
+    row.group_name = Some("NBA".into());
+    row.station_name = Some("NBA Northport".into());
+    assert_eq!(dedicated_team(&row), None);
+    row.station_name = Some("Local Arena".into());
+    for label in [
+        "BriarHarbor.nba",
+        "Glimmers.nba",
+        "BriarHarborGlimmers.other",
+    ] {
+        row.epg_id = Some(label.into());
+        assert_eq!(dedicated_team(&row), None);
+    }
+}
+
+#[test]
+fn a_saved_feed_needs_its_original_incarnation_and_an_open_guide_slot() {
+    let fixture = team_fixture("one", 1600);
+    let team = fixture.event.participants[0].key.clone();
+    let observed = observed(vec![fixture]);
+    let mut row = channel("feed", "Generated Network");
+    let preferred = [(
+        team,
+        Identity {
+            source: 1,
+            incarnation: row.source_incarnation.clone(),
+            channel: "feed".into(),
+        },
+    )]
+    .into();
+    let suggestions = |row: &SportsChannel| {
+        let hints = collect_with_feeds(
+            games(&observed, 1000),
+            guide_window(),
+            std::slice::from_ref(row),
+            &[],
+            &preferred,
+            &mut Vec::new(),
+        );
+        current(hints, &observed, 1000)
+    };
+    let choices = suggestions(&row);
+    assert_eq!(choices.len(), 1);
+    assert_eq!(choices[0].option.status, WatchStatus::Possible);
+    row.occupied.push(iptv_library::inspection::TimeWindow {
+        from: 1600,
+        to: 2200,
+    });
+    assert!(suggestions(&row).is_empty());
+    row.occupied.clear();
+    row.source_incarnation = "replacement".into();
+    assert!(suggestions(&row).is_empty());
+}
+
+#[test]
+fn a_saved_edition_survives_quality_deduplication() {
+    let fixture = team_fixture("one", 1600);
+    let team = fixture.event.participants[1].key.clone();
+    let schedule = observed(vec![fixture]);
+    let rows = [
+        grouped("sd", "EPL", "Mossgate SD"),
+        grouped("hd", "EPL", "Mossgate 4K"),
+    ];
+    let preferred = [(
+        team,
+        Identity {
+            source: 1,
+            incarnation: rows[0].source_incarnation.clone(),
+            channel: "sd".into(),
+        },
+    )]
+    .into();
+    let hints = collect_with_feeds(
+        games(&schedule, 1000),
+        guide_window(),
+        &rows,
+        &[],
+        &preferred,
+        &mut Vec::new(),
+    );
+    let choices = current(hints, &schedule, 1000);
+    assert_eq!(choices[0].option.channel.channel, "sd");
+}
+
+#[test]
+fn a_second_edition_outside_the_read_window_prevents_automatic_mapping() {
+    let fixture = team_fixture("one", 1600);
+    let team = fixture.event.participants[1].key.clone();
+    let schedule = observed(vec![fixture]);
+    let rows = [grouped("sd", "EPL", "Mossgate SD")];
+    let mut snapshot = SportsSnapshot::default();
+    collect_with_feeds(
+        games(&schedule, 1000),
+        guide_window(),
+        &rows,
+        &[],
+        &BTreeMap::new(),
+        &mut snapshot.team_feeds,
+    );
+    assert!(snapshot.detected_team_channels().contains_key(&team));
+    snapshot.ambiguous_feeds.insert(team);
+    assert!(snapshot.detected_team_channels().is_empty());
+}
+
+#[test]
+fn a_replay_using_the_same_guide_id_is_not_a_second_edition() {
+    let mut live = channel("live", "Local Arena HD");
+    live.epg_id = Some("BriarHarborGlimmers.NBA".into());
+    let mut replay = channel("delayed", "Local Arena Replay");
+    replay.epg_id.clone_from(&live.epg_id);
+    let team = dedicated_team(&live).unwrap();
+    let mut snapshot = SportsSnapshot::default();
+    collect_with_feeds(
+        vec![],
+        guide_window(),
+        &[live, replay],
+        &[],
+        &BTreeMap::new(),
+        &mut snapshot.team_feeds,
+    );
+    assert_eq!(snapshot.detected_team_channels()[&team].channel, "live");
 }

@@ -106,6 +106,8 @@ pub struct BrowsePreferences {
     pub hidden_leagues: std::collections::BTreeSet<LeagueKey>,
     /// Explicitly ordered team keys. Newly discovered teams follow this list.
     pub team_order: Vec<TeamKey>,
+    /// Preferred live feed per team, scoped to a particular playlist incarnation.
+    pub team_channels: std::collections::BTreeMap<TeamKey, crate::live::Identity>,
     /// Hidden team identities and their last display names, for restoring them off-season.
     pub hidden_teams: std::collections::BTreeMap<TeamKey, String>,
 }

@@ -20,6 +20,8 @@ use iptv_presentation::sports::{
     MatchupLabels, PanelLine, PanelOutcome, PanelRows, PanelTag, looks_scored,
 };
 
+use iptv_runtime::sports::TeamFeed;
+
 const CHANNEL_LIMIT: usize = 3;
 
 fn channel_offset(page: usize, count: usize) -> usize {
@@ -111,6 +113,8 @@ impl SportsStore {
     /// The rows of a Sports panel, or none once its subject is gone.
     pub(crate) fn panel_rows(self, panel: &Panel) -> Option<PanelRows> {
         match panel {
+            Panel::TeamChannels(league) => self.team_channel_rows(league),
+            Panel::PreferredChannel { team, page } => self.feed_rows(team, *page),
             Panel::Game {
                 event,
                 team,
@@ -127,6 +131,9 @@ impl SportsStore {
     /// Acts on a Sports panel's row.
     pub(crate) fn panel_choose(self, panel: &Panel, item: SportsItem) -> PanelOutcome {
         match panel {
+            Panel::TeamChannels(_) | Panel::PreferredChannel { .. } => {
+                self.choose_feed(panel, item)
+            }
             Panel::Game {
                 event,
                 team,
@@ -214,6 +221,16 @@ impl SportsStore {
             }
         });
         rows.heading(Heading::WhereToWatch);
+        if matches!(event.status, EventStatus::Scheduled | EventStatus::Live) {
+            self.snapshot.with(|snapshot| {
+                if let Some(names) = snapshot.broadcast_networks.get(key) {
+                    rows.note(&trf(
+                        "Broadcast on {networks}",
+                        &[("networks", names.as_str().into())],
+                    ));
+                }
+            });
+        }
         if only_guesses && guesses > 0 && !finished {
             rows.heading(Heading::NotSure);
         }
@@ -1032,6 +1049,8 @@ impl SportsStore {
                 .to_owned(),
                 OptionAction::Earlier => tr("Move up").to_owned(),
                 OptionAction::Later => tr("Move down").to_owned(),
+                OptionAction::TeamChannels => tr("Team channels").to_owned(),
+                OptionAction::PreferredChannel(_) => tr("Preferred channel").to_owned(),
                 OptionAction::ManageHidden => tr("Manage hidden items").to_owned(),
                 OptionAction::ShowLeague(league) => {
                     trf("Show {name}", &[("name", league_name(league).into())])
@@ -1497,9 +1516,224 @@ fn option_item(action: &OptionAction) -> SportsItem {
         OptionAction::Hide => SportsItem::Hide,
         OptionAction::Earlier => SportsItem::Earlier,
         OptionAction::Later => SportsItem::Later,
+        OptionAction::TeamChannels => SportsItem::TeamChannels,
+        OptionAction::PreferredChannel(team) => SportsItem::PreferredChannel(id(team)),
         OptionAction::ManageHidden => SportsItem::ManageHidden,
         OptionAction::ShowLeague(league) => SportsItem::Show(id(league)),
         OptionAction::ShowTeam(team) => SportsItem::Show(id(team)),
         OptionAction::GameDetails(_) => SportsItem::GameDetails,
+    }
+}
+
+// Team feed preferences change ranking only. The runtime owns airing evidence.
+const FEED_PAGE: usize = 12;
+
+fn suggestions(
+    store: SportsStore,
+    snapshot: &Snapshot,
+    league: &LeagueKey,
+    prefs: &BrowsePreferences,
+) -> BTreeMap<TeamKey, Identity> {
+    snapshot
+        .detected_channels
+        .iter()
+        .filter(|(key, id)| {
+            store.channel_availability(id) == Some(true)
+                && key.league() == Some(&league.0)
+                && !prefs.team_channels.contains_key(*key)
+        })
+        .map(|(key, feed)| (key.clone(), feed.clone()))
+        .collect()
+}
+
+fn candidates<'a>(
+    store: SportsStore,
+    snapshot: &'a Snapshot,
+    team: &TeamKey,
+    current: Option<&Identity>,
+) -> Vec<&'a TeamFeed> {
+    let mut feeds: Vec<_> = snapshot
+        .team_feeds
+        .iter()
+        .filter(|feed| store.eligible_feed(feed, team))
+        .collect();
+    feeds.sort_by_key(|feed| {
+        (
+            Some(&feed.channel) != current,
+            feed.team.as_ref() != Some(team),
+            &feed.name,
+            &feed.source,
+        )
+    });
+    feeds
+}
+
+impl SportsStore {
+    fn team_channel_rows(self, league: &LeagueKey) -> Option<PanelRows> {
+        let snapshot = self.snapshot();
+        let prefs = self.organization.get()?;
+        let mut rows = Rows::default();
+        let missing = suggestions(self, &snapshot, league, &prefs);
+        if !missing.is_empty() {
+            rows.titled(
+                SportsItem::SaveTeamChannels(id(&missing)),
+                tr("Save suggested channels").into(),
+            );
+        }
+        for (team, detected) in &snapshot.detected_channels {
+            if team.league() != Some(&league.0) || self.channel_availability(detected) != Some(true)
+            {
+                continue;
+            }
+            let preferred = prefs.team_channels.get(team);
+            let feed = snapshot.team_feeds.iter().find(|feed| {
+                &feed.channel == preferred.unwrap_or(detected) && self.eligible_feed(feed, team)
+            });
+            let subtitle = feed.map_or_else(
+                || tr("Unavailable").into(),
+                |f| score_safe_channel(&f.name, || None),
+            );
+            rows.action(
+                SportsItem::PreferredChannel(id(team)),
+                PanelLine {
+                    title: self.team_name(team),
+                    subtitle,
+                    hint: Some(
+                        tr(if preferred.is_some() {
+                            "Preferred channel"
+                        } else {
+                            "Automatic"
+                        })
+                        .into(),
+                    ),
+                    ..PanelLine::default()
+                },
+            );
+        }
+        (!rows.rows.is_empty()).then(|| PanelRows {
+            kicker: league_name(league).to_owned(),
+            title: tr("Team channels").into(),
+            rows: rows.rows,
+            ..PanelRows::default()
+        })
+    }
+
+    fn feed_rows(self, team: &TeamKey, page: usize) -> Option<PanelRows> {
+        let snapshot = self.snapshot();
+        let prefs = self.organization.get()?;
+        let current = prefs.team_channels.get(team);
+        let feeds = candidates(self, &snapshot, team, current);
+        let first = page.min(feeds.len().saturating_sub(1) / FEED_PAGE) * FEED_PAGE;
+        let mut rows = Rows::default();
+        rows.titled(SportsItem::AutomaticFeed, tr("Automatic").into());
+        for feed in feeds.iter().skip(first).take(FEED_PAGE) {
+            rows.action(
+                SportsItem::PreferFeed(id(&feed.channel)),
+                PanelLine {
+                    title: score_safe_channel(&feed.name, || None),
+                    subtitle: feed.source.clone(),
+                    hint: (current == Some(&feed.channel))
+                        .then(|| tr("Preferred channel").to_owned()),
+                    ..PanelLine::default()
+                },
+            );
+        }
+        if first + FEED_PAGE < feeds.len() {
+            rows.titled(SportsItem::ShowMoreChannels, tr("Next").into());
+        }
+        if first > 0 {
+            rows.titled(SportsItem::PreviousChannels, tr("Previous").into());
+        }
+        Some(PanelRows {
+            kicker: self.team_name(team),
+            title: tr("Preferred channel").into(),
+            initial: current
+                .filter(|_| {
+                    first == 0 && feeds.first().is_some_and(|f| Some(&f.channel) == current)
+                })
+                .map(|key| SportsItem::PreferFeed(id(key))),
+            rows: rows.rows,
+            ..PanelRows::default()
+        })
+    }
+
+    fn choose_feed(self, panel: &Panel, item: SportsItem) -> PanelOutcome {
+        let Some(current) = self.organization.get_untracked() else {
+            return PanelOutcome::Stay;
+        };
+        if self.organization_pending.get_untracked() {
+            return PanelOutcome::Stay;
+        }
+        let mut prefs = (*current).clone();
+        let snapshot = self.snapshot();
+        match panel {
+            Panel::TeamChannels(league) => {
+                if let SportsItem::PreferredChannel(key) = item
+                    && let Some(team) = snapshot
+                        .detected_channels
+                        .keys()
+                        .find(|t| t.league() == Some(&league.0) && id(t) == key)
+                    && snapshot
+                        .detected_channels
+                        .get(team)
+                        .is_some_and(|id| self.channel_availability(id) == Some(true))
+                {
+                    return PanelOutcome::Open(Panel::PreferredChannel {
+                        team: team.clone(),
+                        page: 0,
+                    });
+                }
+                let missing = suggestions(self, &snapshot, league, &prefs);
+                if missing.is_empty() || item != SportsItem::SaveTeamChannels(id(&missing)) {
+                    return PanelOutcome::Stay;
+                }
+                prefs.team_channels.extend(missing);
+            }
+            Panel::PreferredChannel { team, page } => {
+                let feeds = candidates(self, &snapshot, team, prefs.team_channels.get(team));
+                let page = (*page).min(feeds.len().saturating_sub(1) / FEED_PAGE);
+                match item {
+                    SportsItem::AutomaticFeed => {
+                        prefs.team_channels.remove(team);
+                    }
+                    SportsItem::PreferFeed(key) => {
+                        let Some(feed) = feeds
+                            .iter()
+                            .skip(page * FEED_PAGE)
+                            .take(FEED_PAGE)
+                            .find(|f| id(&f.channel) == key)
+                        else {
+                            return PanelOutcome::Stay;
+                        };
+                        prefs
+                            .team_channels
+                            .insert(team.clone(), feed.channel.clone());
+                    }
+                    SportsItem::ShowMoreChannels | SportsItem::PreviousChannels => {
+                        let next = if item == SportsItem::ShowMoreChannels {
+                            page.saturating_add(1)
+                        } else {
+                            page.saturating_sub(1)
+                        };
+                        let Some(feed) = feeds.get(next.saturating_mul(FEED_PAGE)) else {
+                            return PanelOutcome::Stay;
+                        };
+                        return PanelOutcome::ChangeChannelPage(
+                            Panel::PreferredChannel {
+                                team: team.clone(),
+                                page: next,
+                            },
+                            Some(SportsItem::PreferFeed(id(&feed.channel))),
+                        );
+                    }
+                    _ => return PanelOutcome::Stay,
+                }
+            }
+            _ => return PanelOutcome::Stay,
+        }
+        if prefs != *current {
+            self.save_organization(prefs, true);
+        }
+        PanelOutcome::Back
     }
 }

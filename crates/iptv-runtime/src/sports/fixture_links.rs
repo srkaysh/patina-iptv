@@ -265,21 +265,33 @@ pub(super) fn project(snapshot: &mut SportsSnapshot, fixtures: fixtures::Observa
         .fresh_records()
         .map(|record| record.identity.clone())
         .collect();
-    snapshot.reminder_fixtures = fixtures
-        .fresh_records()
-        .filter_map(|record| {
-            let event = &record.event;
-            let key = match links.canonical(&event.key) {
-                Some(key) if key != &event.key => {
-                    published_mappings.get(&(record.identity.clone(), key.clone()))?;
-                    key
+    for record in fixtures.fresh_records() {
+        let event = &record.event;
+        let key = match links.canonical(&event.key) {
+            Some(key) if key != &event.key => {
+                if !published_mappings.contains_key(&(record.identity.clone(), key.clone())) {
+                    continue;
                 }
-                _ if !local_events.contains(&event.key) => &event.key,
-                _ => return None,
-            };
-            Some((key.clone(), (event.interval?, event.status)))
-        })
-        .collect();
+                key
+            }
+            _ if !local_events.contains(&event.key) => &event.key,
+            _ => continue,
+        };
+        if let Some(interval) = event.interval {
+            snapshot
+                .reminder_fixtures
+                .insert(key.clone(), (interval, event.status));
+        }
+        for offer in &record.broadcasts {
+            let networks = snapshot.broadcast_networks.entry(key.clone()).or_default();
+            if !networks
+                .iter()
+                .any(|name| name.eq_ignore_ascii_case(&offer.network))
+            {
+                networks.push(offer.network.clone());
+            }
+        }
+    }
     for record in fixtures.records {
         let fixture_event = &record.event;
         let artwork_observation = match fixtures.coverage.get(&fixture_event.league) {

@@ -956,6 +956,7 @@ fn a_live_games_panel_lists_its_channels_verified_first_and_the_score_last() {
             let verified = choice(&live, "Generated Local 4");
             store.publish(Some(Snapshot {
                 events: vec![live.clone()],
+                broadcast_networks: [(live.key.clone(), "Generated Sports".into())].into(),
                 options: vec![unsure.clone(), verified.clone()],
                 ..Snapshot::default()
             }));
@@ -963,6 +964,7 @@ fn a_live_games_panel_lists_its_channels_verified_first_and_the_score_last() {
             let titles: Vec<_> = lines.iter().map(|(_, title)| title.as_str()).collect();
             let at = |title: &str| titles.iter().position(|t| *t == title).expect(title);
             assert_eq!(titles[0], "WhereToWatch");
+            assert_eq!(titles[1], "Broadcast on Generated Sports");
             assert!(
                 !titles.contains(&"Juniper"),
                 "the header already names the team"
@@ -3086,4 +3088,106 @@ fn finished_replays_follow_the_selected_airing_across_reorder_and_removal() {
             assert_eq!(plays.borrow()[1], (early.option, PlaybackIntent::StartOver));
         },
     );
+}
+
+#[test]
+fn team_feeds_bulk_save_individual_override_and_reset_keep_trust_first() {
+    let tasks = Rc::new(Tasks::default());
+    let allowed = Rc::new(std::cell::Cell::new(true));
+    let access = allowed.clone();
+    with_store(
+        Hooks {
+            spawn: tasks.spawn(),
+            channel_available: Rc::new(move |_| Some(access.get())),
+            ..Default::default()
+        },
+        |store| {
+            let mut live = event("live", -120, EventStatus::Live);
+            live.league = LeagueKey("nba".into());
+            let team = TeamKey("nba:northport".into());
+            live.participants[0].key = team.clone();
+            let mut other = choice(&live, "Generated Network");
+            other.plays = 9;
+            let primary = choice(&live, "Generated Team");
+            let mut possible = choice(&live, "Generated Candidate");
+            possible.option.status = WatchStatus::Possible;
+            let feeds = [&primary, &other, &possible]
+                .into_iter()
+                .map(|c| iptv_runtime::sports::TeamFeed {
+                    channel: c.option.channel.clone(),
+                    name: c.option.name.clone(),
+                    source: c.source.clone(),
+                    team: (c == &primary).then_some(team.clone()),
+                })
+                .collect();
+            store.publish(Some(Snapshot {
+                events: vec![live.clone()],
+                options: vec![other.clone(), primary.clone(), possible.clone()],
+                team_feeds: feeds,
+                detected_channels: [(team.clone(), primary.option.channel.clone())].into(),
+                ..Default::default()
+            }));
+            let group = Panel::Group(GroupKey::League(live.league.clone()));
+            let PanelOutcome::Open(bulk) = choose(store, &group, "Team channels") else {
+                panic!("expected league review")
+            };
+            let preferred = || {
+                store
+                    .preferred_live_choice(&live.key)
+                    .unwrap()
+                    .option
+                    .channel
+            };
+            assert_eq!(preferred(), primary.option.channel);
+            choose(store, &bulk, "Save suggested channels");
+            assert_eq!(poll(&mut tasks.take_one()), Poll::Ready(()));
+            assert!(!actions(store, &bulk).contains(&"Save suggested channels".to_string()));
+            let PanelOutcome::Open(panel) = choose(
+                store,
+                &Panel::Team {
+                    team: team.clone(),
+                    game: None,
+                },
+                "Preferred channel",
+            ) else {
+                panic!("expected picker")
+            };
+            choose(store, &panel, "Generated Network");
+            assert_eq!(poll(&mut tasks.take_one()), Poll::Ready(()));
+            assert_eq!(preferred(), other.option.channel);
+            choose(store, &panel, "Generated Candidate");
+            assert_eq!(poll(&mut tasks.take_one()), Poll::Ready(()));
+            assert_ne!(
+                store.choices(&live.key, ChoiceOrder::PANEL)[0]
+                    .option
+                    .status,
+                WatchStatus::Possible
+            );
+            choose(store, &panel, "Automatic");
+            assert_eq!(poll(&mut tasks.take_one()), Poll::Ready(()));
+            assert_eq!(preferred(), primary.option.channel);
+            allowed.set(false);
+            assert!(!actions(store, &panel).contains(&"Generated Network".into()));
+            assert!(store.panel_rows(&bulk).is_none());
+            assert!(store.preferred_live_choice(&live.key).is_none());
+        },
+    );
+}
+
+#[test]
+fn a_preferred_live_only_feed_keeps_the_hidden_scores_start_over_prompt() {
+    with_store(Hooks::default(), |store| {
+        let live = event("generated", -600, EventStatus::Live);
+        let team = live.participants[0].key.clone();
+        let preferred = choice(&live, "Generated Live");
+        let mut archive = choice(&live, "Generated Archive");
+        archive.start_over = true;
+        store.publish(Some(Snapshot {
+            events: vec![live.clone()],
+            detected_channels: [(team, preferred.option.channel.clone())].into(),
+            options: vec![preferred, archive.clone()],
+            ..Snapshot::default()
+        }));
+        assert_eq!(store.preferred_live_choice(&live.key), Some(archive));
+    });
 }

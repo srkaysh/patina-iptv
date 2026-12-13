@@ -309,18 +309,53 @@ pub(super) fn mount(kit: Kit, touch: TouchHook, state: super::State) -> impl Int
         snapshot.directory = [(league.clone(), teams)].into();
         snapshot.follows.teams = [harbor.key].into();
     }
+    if matches!(state, State::SportsDetails) {
+        snapshot.broadcast_networks.insert(
+            EventKey(focused_game.into()),
+            "Arena Sports · City TV".into(),
+        );
+    }
+    if matches!(state, State::SportsTeamChannels) {
+        for (i, team) in snapshot
+            .events
+            .iter()
+            .flat_map(|event| &event.participants)
+            .enumerate()
+        {
+            let channel = Identity {
+                source: 1,
+                incarnation: "generated".into(),
+                channel: format!("demo-{i}"),
+            };
+            snapshot
+                .detected_channels
+                .insert(team.key.clone(), channel.clone());
+            snapshot.team_feeds.push(iptv_runtime::sports::TeamFeed {
+                channel,
+                name: format!("Arena {}", i + 1),
+                source: "Generated".into(),
+                team: Some(team.key.clone()),
+            });
+        }
+    }
     store.publish(Some(snapshot));
     store.show(true);
     if matches!(state, State::SportsScores) {
         store.control(SportsControl::Scores);
     }
-    store.select_group(GroupKey::League(league));
+    store.select_group(GroupKey::League(league.clone()));
     store.focus_event(
         Some(&RowKey::Team(focused_team)),
         &EventKey(focused_game.to_owned()),
     );
     if matches!(state, State::SportsDetails) {
         store.key(Action::ShowMenu);
+    }
+    if matches!(state, State::SportsTeamChannels) {
+        menu.open_sports(
+            iptv_presentation::sports::Panel::TeamChannels(league),
+            false,
+        );
     }
     for (key, action) in [
         ("left", Action::MoveLeft),

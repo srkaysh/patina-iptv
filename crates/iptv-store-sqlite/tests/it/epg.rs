@@ -93,12 +93,26 @@ fn sports_channels_with_multiple_groups_do_not_inherit_an_arbitrary_league() {
 
 #[test]
 fn sports_evidence_fetches_only_requested_descriptions_using_the_unshifted_start() {
+    check_sports_descriptions(false);
+}
+
+#[test]
+fn multiple_groups_still_record_occupancy_for_filtered_programs() {
+    check_sports_descriptions(true);
+}
+
+fn check_sports_descriptions(multiple: bool) {
     use iptv_core::organization::GroupPreference;
     use iptv_library::GuideSource;
     use iptv_library::inspection::{Query, TimeWindow};
 
     let (mut store, source, _) = store_with_sources();
-    let catalog = common::catalog(1, 1, "generated");
+    let mut catalog = common::catalog(1, 2, "generated");
+    if multiple {
+        catalog.channels[0]
+            .groups
+            .push(catalog.groups[1].id.clone());
+    }
     common::replace(&mut store, source, &catalog);
     let channel = &catalog.channels[0];
     let epg_id = channel.epg_id.as_deref().unwrap();
@@ -116,14 +130,15 @@ fn sports_evidence_fetches_only_requested_descriptions_using_the_unshifted_start
             }],
         )
         .unwrap();
-    store
-        .set_guide_group_preference(
-            source,
-            channel.groups[0].as_str(),
-            GroupPreference::EpgOffsetMinutes(30),
-        )
-        .unwrap();
-
+    if !multiple {
+        store
+            .set_guide_group_preference(
+                source,
+                channel.groups[0].as_str(),
+                GroupPreference::EpgOffsetMinutes(30),
+            )
+            .unwrap();
+    }
     let mut feed = SourceBuilder::new(config.id, 1, StoreOptions::default(), NOW);
     let long = "é".repeat(513);
     for (index, title, description) in [
@@ -157,7 +172,7 @@ fn sports_evidence_fetches_only_requested_descriptions_using_the_unshifted_start
     );
     staged::replace_epg(&mut store, source, &guide, &[meta(config)], 0).unwrap();
 
-    let offset = H / 2;
+    let offset = if multiple { 0 } else { H / 2 };
     let (evidence, listings) = store
         .sports_evidence_and_listings(
             &Query::source(source),
@@ -739,4 +754,38 @@ fn nested_epg_snapshots_share_the_caller_and_recover_after_read_errors() {
         .set_favorite(source, &catalog.channels[0].id, true)
         .unwrap();
     assert!(store.is_favorite(source, &catalog.channels[0].id).unwrap());
+}
+
+#[test]
+fn partial_sports_scan_keeps_prioritized_channels_and_marks_coverage_incomplete() {
+    use iptv_library::inspection::{Query, TimeWindow};
+    let (mut store, first, source) = store_with_sources();
+    common::replace(&mut store, first, &common::catalog(1, 1, "other"));
+    let mut query = Query::source(source);
+    query.scope = iptv_library::inspection::SourceScope::Selected(vec![first, source]);
+    let mut catalog = common::catalog(3, 1, "generated");
+    catalog.channels[2].name = "Generated Network".into();
+    common::replace(&mut store, source, &catalog);
+    let remaining = std::cell::Cell::new(1usize);
+    let (evidence, _) = store
+        .sports_evidence_by_priority(
+            &query,
+            TimeWindow {
+                from: NOW,
+                to: NOW + H,
+            },
+            NOW,
+            None,
+            (|_| false, |_, _, _, _, _| true, |_, _| false),
+            (
+                |_, _, station, _| u8::from(station != Some("Generated Network")),
+                || true,
+                || remaining.replace(0) > 0,
+            ),
+        )
+        .unwrap()
+        .unwrap();
+    assert!(!evidence.complete);
+    assert_eq!(evidence.channels.len(), 1);
+    assert_eq!(evidence.channels[0].key.content, catalog.channels[2].id);
 }

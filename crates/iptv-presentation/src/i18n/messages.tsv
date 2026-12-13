@@ -2086,6 +2086,11 @@ Current-time line	Línea de la hora actual	Ligne de l’heure actuelle	Linie fü
 In the time bar	En la barra de tiempo	Dans la barre horaire	In der Zeitleiste	Nella barra del tempo	Na barra de tempo	На шкале времени	在时间栏中	在時間列中	時間バーに表示	시간 표시줄에 표시
 Across the grid	En toda la cuadrícula	Sur toute la grille	Über das gesamte Raster	Su tutta la griglia	Em toda a grelha	Через всю сетку	贯穿整个网格	貫穿整個網格	グリッド全体に表示	격자 전체에 표시
 Choose where the current-time line appears in the guide.	Elige dónde aparece la línea de la hora actual en la guía.	Choisissez où la ligne de l’heure actuelle s’affiche dans le guide.	Wähle, wo die Linie für die aktuelle Uhrzeit im Programmführer erscheint.	Scegli dove mostrare la linea dell’ora attuale nella guida.	Escolhe onde aparece a linha da hora atual no guia.	Выберите, где в телегиде отображается линия текущего времени.	选择当前时间线在节目指南中的显示位置。	選擇目前時間線在節目指南中的顯示位置。	ガイドで現在時刻の線を表示する場所を選びます。	가이드에서 현재 시각 표시선을 표시할 위치를 선택합니다.
+Preferred channel	Canal preferido	Chaîne préférée	Bevorzugter Sender	Canale preferito	Canal preferido	Предпочитаемый канал	首选频道	偏好頻道	優先チャンネル	선호 채널
+Team channels	Canales de equipos	Chaînes des équipes	Teamkanäle	Canali delle squadre	Canais das equipas	Каналы команд	球队频道	球隊頻道	チーム別チャンネル	팀 채널
+Save suggested channels	Guardar canales sugeridos	Enregistrer les chaînes suggérées	Vorgeschlagene Sender speichern	Salva i canali suggeriti	Guardar canais sugeridos	Сохранить предложенные каналы	保存推荐频道	儲存建議頻道	候補のチャンネルを保存	추천 채널 저장
+Unavailable	No disponible	Indisponible	Nicht verfügbar	Non disponibile	Indisponível	Недоступно	不可用	無法使用	利用不可	사용할 수 없음
+Broadcast on {networks}	Emisión en {networks}	Diffusion sur {networks}	Übertragung auf {networks}	In onda su {networks}	Transmissão em {networks}	Трансляция на {networks}	播出平台 {networks}	播出平台 {networks}	放送局 {networks}	중계 {networks}
 Live games	Partidos en directo	Matchs en direct	Live-Spiele	Partite in diretta	Jogos em direto	Матчи в эфире	直播比赛	直播比賽	ライブ中の試合	라이브 경기
 Not verified	Sin verificar	Non vérifié	Nicht bestätigt	Non verificato	Não verificado	Не подтверждено	未确认	未確認	未確認	미확인
 Confirmed on this TV	Confirmado en este televisor	Confirmé sur ce téléviseur	Auf diesem Fernseher bestätigt	Confermato su questa TV	Confirmado nesta TV	Подтверждено на этом телевизоре	已在此电视确认	已在這台電視確認	このテレビで確認済み	이 TV에서 확인됨

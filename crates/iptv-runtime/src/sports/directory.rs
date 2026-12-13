@@ -309,6 +309,21 @@ pub fn listed_teams(league_key: &LeagueKey, empty_rows: EmptyRows) -> Vec<Team> 
     entries.map(|entry| team_value(league, entry)).collect()
 }
 
+/// A league suffix scopes compact XMLTV IDs. Require a unique full roster
+/// name, since abbreviations and mascots also occur on unrelated stations.
+pub(super) fn team_from_epg_id(id: &str) -> Option<Team> {
+    let (name, suffix) = id.trim().rsplit_once('.')?;
+    let scope = league(&suffix.to_ascii_lowercase())?;
+    let compact = |text: &str| iptv_search::fold(text).replace(' ', "");
+    let name = compact(name);
+    if name.is_empty() || !scope.supports_exact_team_identity() {
+        return None;
+    }
+    let mut matches = teams(scope).filter(|entry| compact(entry.name) == name);
+    let entry = matches.next()?;
+    matches.next().is_none().then(|| team_value(scope, entry))
+}
+
 pub(super) fn team_from_name(league: &str, name: &str) -> Option<Team> {
     team(league, &iptv_search::fold(name))
 }

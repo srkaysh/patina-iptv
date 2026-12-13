@@ -196,6 +196,7 @@ pub(super) fn consolidate(snapshot: &mut SportsSnapshot) -> BTreeMap<EventKey, E
         snapshot.search.remove(&key);
         snapshot.fixture_events.remove(&key);
         snapshot.fixture_event_labels.remove(&key);
+        snapshot.broadcast_networks.remove(&key);
         snapshot.venue_roles.remove(&key);
     }
     for (original, target) in &aliases {
