@@ -2072,3 +2072,6 @@ fn dropping_a_render_owner_waits_for_its_pending_control_command_in_a_bounded_ch
         "synthetic pending-control hold={held:?}, component removal={elapsed:?}; production deadlock not established"
     );
 }
+
+#[path = "handoff_tests.rs"]
+mod handoff_tests;
