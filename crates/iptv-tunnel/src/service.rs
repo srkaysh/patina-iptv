@@ -478,6 +478,57 @@ mod tests {
         assert!(validate(&query, reply).is_err());
     }
 
+    #[tokio::test]
+    async fn plaintext_peer_cannot_activate_tls_profiles() {
+        let uuid = "UUID=01234567-89ab-4cde-abcd-0123456789ab";
+        for (protocol, auth) in [
+            ("VMess", uuid),
+            ("VLESS", uuid),
+            ("SOCKS5", "Username=generated\nPassword=generated-secret"),
+            (
+                "HTTP CONNECT",
+                "Username=generated\nPassword=generated-secret",
+            ),
+        ] {
+            let peer = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let raw = format!(
+                "[{protocol}]\nEndpoint=192.0.2.1:443\nDNS=192.0.2.2\nServerName=edge.test\n{auth}"
+            );
+            let Profile::Proxy(mut profile) = Profile::parse(raw.as_bytes()).unwrap() else {
+                panic!()
+            };
+            profile.endpoint = peer.local_addr().unwrap();
+            let service =
+                Service::attach(Profile::Proxy(profile), Route::bind().await.unwrap()).unwrap();
+            let mut state = service.subscribe();
+            let client = iptv_net::NetClient::new(iptv_net::NetConfig {
+                tunnel: Some(service.route()),
+                ..Default::default()
+            })
+            .unwrap();
+            timeout(CONNECT, async {
+                let (mut socket, _) = peer.accept().await.unwrap();
+                // TLS handshake record. Keep the peer open until the client
+                // has tried to use the pending route.
+                assert_eq!(socket.read_u8().await.unwrap(), 0x16, "{protocol}");
+                let request = || iptv_providers::HttpRequest::get("http://stream.test:8080/mock");
+                assert!(client.fetch(request()).await.is_err());
+                assert_eq!(service.state(), VpnState::Connecting);
+                socket.write_all(b"HTTP/1.1 200 OK\r\n\r\n").await.unwrap();
+                drop(socket);
+                let result = state
+                    .wait_for(|s| *s != VpnState::Connecting)
+                    .await
+                    .unwrap();
+                assert_eq!(*result, VpnState::Blocked, "{protocol}");
+                drop(result);
+                assert!(client.fetch(request()).await.is_err());
+            })
+            .await
+            .unwrap();
+        }
+    }
+
     // experiments/meow-rs/proxies.py supplies the loopback inbounds.
     // Exercise construction unconditionally, including in offline unit CI.
     #[tokio::test]
@@ -528,6 +579,7 @@ mod tests {
         if fixture.is_some() {
             assert_eq!(ports.len(), profiles.len());
         }
+        let mut running = Vec::new();
         for (i, (protocol, credential)) in profiles.iter().enumerate() {
             let port = ports.get(i).copied().unwrap_or(443);
             let raw =
@@ -582,9 +634,40 @@ mod tests {
             assert_eq!(public(&rebind, "mock").await.unwrap().body, b"patina");
             assert!(public(&rebind, "mock").await.is_err());
             assert!(public("public", "jump").await.is_err());
+            running.push((protocol, port, status, client, task));
+            println!("{protocol} authenticated DNS and HTTP passed");
+        }
+        if running.is_empty() {
+            return;
+        }
+        // Suspend all inbounds together. The fixture acknowledges the OS
+        // process state before we observe each real heartbeat and reconnect.
+        let mut control = TcpStream::connect(("127.0.0.1", 18082)).await.unwrap();
+        for (command, expected) in [(b'-', VpnState::Blocked), (b'+', VpnState::Connected)] {
+            control.write_u8(command).await.unwrap();
+            assert_eq!(
+                timeout(CONNECT, control.read_u8()).await.unwrap().unwrap(),
+                command
+            );
+            timeout(Duration::from_secs(45), async {
+                for (protocol, port, status, client, _) in &mut running {
+                    status.wait_for(|state| *state == expected).await.unwrap();
+                    let request = iptv_providers::HttpRequest::get("http://stream.test:8080/mock");
+                    let result = timeout(CONNECT, client.fetch(request)).await.unwrap();
+                    if expected == VpnState::Blocked {
+                        assert!(result.is_err(), "{protocol} port {port} bypassed outage");
+                    } else {
+                        assert_eq!(result.unwrap().body, b"patina", "{protocol} port {port}");
+                    }
+                    println!("{protocol} port {port} {expected:?} passed");
+                }
+            })
+            .await
+            .unwrap();
+        }
+        for (_, _, _, _, task) in running {
             task.abort();
             assert!(task.await.unwrap_err().is_cancelled());
-            println!("{protocol} authenticated DNS and HTTP passed");
         }
     }
 }

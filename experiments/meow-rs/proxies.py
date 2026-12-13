@@ -8,6 +8,7 @@ import json
 import os
 from pathlib import Path
 import select
+import signal
 import socket
 import socketserver
 import ssl
@@ -101,6 +102,25 @@ class Echo(socketserver.BaseRequestHandler):
                                      b"Connection: close\r\n\r\npatina")
 
 
+class PeerControl(socketserver.BaseRequestHandler):
+    """Only the test-owned child process is suspended, never the test network."""
+    def handle(self):
+        peer = self.server.peer
+        if self.request.recv(1) != b"-":
+            return
+        peer.send_signal(signal.SIGSTOP)
+        try:
+            _, status = os.waitpid(peer.pid, os.WUNTRACED)
+            if not os.WIFSTOPPED(status):
+                return
+            self.request.sendall(b"-")
+            if self.request.recv(1) != b"+":
+                return
+        finally:
+            peer.send_signal(signal.SIGCONT)
+        self.request.sendall(b"+")
+
+
 def check(tmp, dns, echo, socks):
     cert = tmp / "test.pem"
     key = tmp / "test.key"
@@ -162,11 +182,18 @@ def check(tmp, dns, echo, socks):
             drain.start()
             env = dict(os.environ, PATINA_TEST_PROXY_PIN=pin,
                        PATINA_TEST_PROXY_PORTS=",".join(map(str, ports)))
-            subprocess.run(["cargo", "test", "--offline", "--locked", "-p", "iptv-tunnel",
-                            "--lib", "--", "proxy_profiles", "--nocapture"],
-                           cwd=Path(__file__).resolve().parents[2], env=env, check=True)
+            with socketserver.TCPServer(("127.0.0.1", 18082), PeerControl) as control:
+                control.peer = proc
+                threading.Thread(target=control.serve_forever, daemon=True).start()
+                try:
+                    subprocess.run(["cargo", "test", "--offline", "--locked", "-p", "iptv-tunnel",
+                                    "--lib", "--", "proxy_profiles", "--nocapture"],
+                                   cwd=Path(__file__).resolve().parents[2], env=env, check=True)
+                finally:
+                    control.shutdown()
             expected = [f"host: {name}.test:8080\r\n".encode() for i in range(len(ports))
                         for name in ("stream", "public", "six", f"rebind{i}", "public")]
+            expected.extend([b"host: stream.test:8080\r\n"] * len(ports))
             if hits != expected:
                 raise RuntimeError("unexpected upstream request count or Host header")
             # A and AAAA are concurrent. Count by type without assuming
@@ -174,6 +201,7 @@ def check(tmp, dns, echo, socks):
             lookups = [name for i in range(len(ports))
                        for name in ("stream", "public", "six", "stream", "mixed", "dual",
                                     "empty", f"rebind{i}", f"rebind{i}", "public", "stream")]
+            lookups.extend(["stream"] * len(ports))
             if Counter(questions) != Counter((name, kind) for name in lookups for kind in (1, 28)):
                 raise RuntimeError("unexpected DNS question or missing policy check")
         finally:

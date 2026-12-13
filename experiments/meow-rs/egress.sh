@@ -3,18 +3,26 @@
 # Nothing in the namespace can reach a real resolver, provider or VPN.
 set -euo pipefail
 cd "$(dirname "$0")/../.."
-export LD_LIBRARY_PATH="$PWD/target/mpv-runtime-linux/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
-test -s "$PWD/target/mpv-runtime-linux/lib/libmpv.so.2"
-export PATINA_TEST_ENGINE="$PWD/target/debug/libiptv_tunnel.so"
-export PATINA_TEST_PEER="$PWD/experiments/meow-rs/target/release/patina-meow-probe"
-test -x "$PATINA_TEST_PEER"
-cargo build --locked -p iptv-tunnel
-binary=$(cargo test --locked -p iptv-app --features vpn,test-support --lib --no-run --message-format=json |
-  python3 -c 'import json,sys
+if [[ $# == 1 && $1 == --proxies ]]; then
+    cargo test --locked -p iptv-tunnel --lib --no-run
+    binary=--proxies
+elif [[ $# == 0 ]]; then
+    export LD_LIBRARY_PATH="$PWD/target/mpv-runtime-linux/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+    test -s "$PWD/target/mpv-runtime-linux/lib/libmpv.so.2"
+    export PATINA_TEST_ENGINE="$PWD/target/debug/libiptv_tunnel.so"
+    export PATINA_TEST_PEER="$PWD/experiments/meow-rs/target/release/patina-meow-probe"
+    test -x "$PATINA_TEST_PEER"
+    cargo build --locked -p iptv-tunnel
+    binary=$(cargo test --locked -p iptv-app --features vpn,test-support --lib --no-run --message-format=json |
+      python3 -c 'import json,sys
 paths = [m["executable"] for m in map(json.loads,sys.stdin)
          if m.get("executable") and m["target"]["name"] == "iptv_app" and m["profile"]["test"]]
 assert len(paths) == 1
 print(paths[0])')
+else
+    echo "Usage: $0 [--proxies]" >&2
+    exit 2
+fi
 
 # Keep all route, interface, resolver and packet-counter changes inside
 # unshare. The counters observe packets, they never drop or redirect any.
@@ -63,8 +71,15 @@ print(c["dns"],c["provider"])'
 }
 [[ $(counts) == "1 2" ]]
 nft reset counters table inet patina >/dev/null
-export PATINA_TEST_HANDOFF="$scratch/handoff"
-cat > "$PATINA_TEST_HANDOFF" <<'CHANGE'
+if [[ $1 == --proxies ]]; then
+    # Route every simulated DNS and HTTP destination back into this
+    # namespace so direct packets are observable even without a default route.
+    ip route add local default dev lo
+    ip -6 route add local default dev lo
+    timeout 150 python3 experiments/meow-rs/proxies.py --isolated
+else
+    export PATINA_TEST_HANDOFF="$scratch/handoff"
+    cat > "$PATINA_TEST_HANDOFF" <<'CHANGE'
 set -euo pipefail
 case "$1" in
     disconnect) ip link del first ;;
@@ -72,9 +87,10 @@ case "$1" in
     *) exit 2 ;;
 esac
 CHANGE
-timeout 150 "$1" --exact host::native::credential_key::vpn::control::tests::route_loss_and_locked_restart | tee "$scratch/result"
-grep -q '1 passed' "$scratch/result"
-ip -4 addr show dev second | grep -q '192.0.2.1/32'
+    timeout 150 "$1" --exact host::native::credential_key::vpn::control::tests::route_loss_and_locked_restart | tee "$scratch/result"
+    grep -q '1 passed' "$scratch/result"
+    ip -4 addr show dev second | grep -q '192.0.2.1/32'
+fi
 observed=$(counts)
 printf 'Direct DNS and provider packets: %s\n' "$observed"
 [[ $observed == "0 0" ]]

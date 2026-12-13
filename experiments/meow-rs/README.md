@@ -142,7 +142,14 @@ and IPv6 answers are routed to the same local echo server as the private
 answer. Each configuration must reject mixed and empty answers, a public
 address that becomes private on the second request and a redirect to a
 private destination. The fixture checks A and AAAA counts plus the exact
-upstream requests. No installed proxy binary is needed for the normal unit suite.
+upstream requests. It then suspends the test-owned sing-box process and waits
+for confirmation from the OS. Each of the 11 adapters must report Blocked and
+reject a request. After the process resumes, every adapter must authenticate
+again and fetch the expected response through the original client.
+
+The ordinary unit suite needs no installed proxy binary. It constructs all
+11 adapters and checks that a plaintext response cannot activate the four
+TCP profiles requiring TLS, including during the initial handshake.
 
 ## App controller and private library
 
@@ -189,7 +196,11 @@ bash experiments/meow-rs/egress.sh
 The isolated network counts deliberate DNS and IPv4/IPv6 provider probes
 before resetting its counters. It then observes DNS ports 53, 853 and 5353
 and the synthetic provider on TCP port 8080 without filtering packets.
-The check covers these Linux paths only.
+Run `bash experiments/meow-rs/egress.sh --proxies` with the sing-box fixture
+prerequisites above to apply the same counters to the proxy outage test.
+This mode uses local routes in the private namespace for all simulated
+destinations. It needs neither mpv nor the WireGuard peer executable.
+Both checks cover the named Linux paths only.
 
 ## Paced native library check
 
