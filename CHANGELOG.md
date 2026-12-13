@@ -5,6 +5,34 @@ All notable changes to Patina IPTV are recorded here. The format follows
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html). While the version
 is below 1.0, a minor release may change behavior.
 
+## [0.2.4-beta.4] - 2026-12-13
+
+Enable **Sports Hub** in **Settings → Sports** to use the Sports features below.
+
+### Added
+
+- Game details show announced broadcasters. You can save preferred channels
+  for individual teams or a whole league. <!-- #914 -->
+
+### Changed
+
+- Sports Hub opens at **Now**. The arrows for earlier and later games stay
+  on the same row as the game. <!-- #915 -->
+
+### Fixed
+
+- Sports can resume a game after a blocked guide selection. Multiview tiles
+  now wait their turn for a PIN while the main channel opens. <!-- #912 -->
+- **Lock now** cancels pending parental checks, and you can retry a PIN
+  after a temporary lock. <!-- #912 -->
+- You can rename a masked channel to “Channel”. <!-- #912 -->
+- Hidden scores stay hidden next to resolution tags, and episode numbers
+  are less likely to be mistaken for scores. <!-- #912 -->
+
+<!-- skipped:
+#913 internal replay and guide refactoring and recording tests
+-->
+
 ## [0.2.4-beta.3] - 2026-12-12
 
 Enable **Sports Hub** in **Settings → Sports** to use the Sports features below.
@@ -1335,6 +1363,7 @@ First public release, for Android TV and tablets, Linux and macOS.
 - Packages: a signed Android APK, Linux `.deb`, `.rpm`, pacman package and
   AppImage, and an ad hoc signed macOS disk image.
 
+[0.2.4-beta.4]: https://github.com/teng-lin/patina-iptv/compare/v0.2.4-beta.3...v0.2.4-beta.4
 [0.2.4-beta.3]: https://github.com/teng-lin/patina-iptv/compare/v0.2.4-beta.2...v0.2.4-beta.3
 [0.2.4-beta.2]: https://github.com/teng-lin/patina-iptv/compare/v0.2.4-beta.1...v0.2.4-beta.2
 [0.2.4-beta.1]: https://github.com/teng-lin/patina-iptv/compare/v0.2.3...v0.2.4-beta.1
