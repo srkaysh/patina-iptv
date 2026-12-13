@@ -51,7 +51,7 @@ fn mount_state(idiom: Idiom, state: &str) -> Headless {
     };
     config.environment.idiom = idiom;
     config.environment.os = match idiom {
-        Idiom::Tv => Os::Android,
+        Idiom::Tv | Idiom::Pad => Os::Android,
         _ => Os::Linux,
     };
     Headless::start_controlled(config).unwrap()
@@ -187,7 +187,39 @@ fn timeline_draws_the_now_rule_behind_game_text() {
 #[test]
 fn a_game_outside_the_visible_hours_is_an_edge_chip_that_jumps_to_it() {
     let Some(_home) = isolated!() else { return };
-    let mut app = open_state(Idiom::Desktop, "sports-guide-logos");
+    check_edge_chip(Idiom::Desktop);
+}
+
+#[test]
+fn tablet_arrows_share_the_game_row() {
+    let Some(_home) = isolated!() else { return };
+    check_edge_chip(Idiom::Pad);
+    let mut app = open_state(Idiom::Pad, "sports-guide-overlap");
+    step(app.set_viewport(Size::new(px(500.0), px(450.0))));
+    let screen = app.screen();
+    let row = "id:sports-team-row >> nth=0";
+    let bounds = |selector: &str| {
+        let node = screen
+            .layout(&format!("{row} >> {selector}"))
+            .unwrap()
+            .unwrap();
+        assert!(
+            !node.hidden && node.bounds.size.width >= px(48.0),
+            "{selector} {:?}",
+            node.bounds
+        );
+        node.bounds
+    };
+    let before = bounds("role:button[/^Northport – Pine Ridge/]");
+    let game = bounds("role:cell[/^Northport – Lake City/]");
+    let after = bounds("id:sports-edge-chip >> nth=1");
+    assert!(after.origin.x + after.size.width <= px(500.0));
+    assert!(before.origin.x + before.size.width <= game.origin.x);
+    assert!(game.origin.x + game.size.width <= after.origin.x);
+}
+
+fn check_edge_chip(idiom: Idiom) {
+    let mut app = open_state(idiom, "sports-guide-logos");
     wait_text(&mut app, "sports-team-name", "Summit");
     let chip = "id:sports-edge-chip";
     let screen = app.screen();
@@ -199,6 +231,9 @@ fn a_game_outside_the_visible_hours_is_an_edge_chip_that_jumps_to_it() {
         .filter(|node| !node.hidden && node.test_id.as_deref() == Some("sports-edge-chip"));
     let mut same_lane = 0;
     for chip in chips {
+        if idiom == Idiom::Pad {
+            assert!(chip.bounds.size.width >= px(48.0), "{:?}", chip.bounds);
+        }
         for game in nodes.iter().filter(|node| {
             !node.hidden
                 && node.test_id.as_deref() == Some("sports-game")
@@ -301,7 +336,7 @@ fn overlapping_listings_keep_team_and_game_focus_in_a_single_row() {
             node.parent == column.parent && node.test_id.as_deref() == Some("sports-team-programs")
         })
         .unwrap();
-    let games: Vec<_> = nodes
+    let mut games: Vec<_> = nodes
         .iter()
         .filter(|node| {
             node.parent == programs.id
@@ -309,6 +344,8 @@ fn overlapping_listings_keep_team_and_game_focus_in_a_single_row() {
                 && node.test_id.as_deref() == Some("sports-game")
         })
         .collect();
+    // The selected game paints last. Navigate and activate by kickoff order.
+    games.sort_by(|a, b| a.bounds.origin.x.0.total_cmp(&b.bounds.origin.x.0));
     let [first, second] = games.as_slice() else {
         panic!("the Northport row should contain exactly two games");
     };
@@ -385,7 +422,6 @@ fn each_team_has_one_timeline_row_in_today_favorites_and_league() {
                 let selector = format!("id:sports-team-row >> role:button[{team}]");
                 assert_eq!(screen.count(&selector).unwrap(), 1, "{team} in {group}");
             }
-            // Edge chips may have a separate lane. The games themselves share one.
             let nodes = screen.layout_nodes();
             for programs in nodes.iter().filter(|node| {
                 !node.hidden && node.test_id.as_deref() == Some("sports-team-programs")

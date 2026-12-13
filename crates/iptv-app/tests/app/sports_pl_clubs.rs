@@ -329,6 +329,7 @@ fn the_finished_panel_hides_a_relocked_replay_in_the_cached_snapshot() {
     let final_row = "id:sports-team-row >> nth=0 >> role:cell[/Abbotsleigh – Kestrel Park Rangers.*Full time.*Replay until/]";
     let replay = "id:menu-panel >> role:menuitem[/^Watch from kick-off.*Meridian Sport 1/]";
     open_rail_item(app, "Sports hub");
+    reveal_finished_game(app);
     selected(app, game_row);
     step(app.press_key("enter"));
     step(app.wait_for(replay));
@@ -349,6 +350,7 @@ fn the_finished_panel_hides_a_relocked_replay_in_the_cached_snapshot() {
     step(app.run_for(DELAY));
     wait_open(app, opens);
     open_rail_item(app, "Sports hub");
+    reveal_finished_game(app);
     selected(app, game_row);
     let has_cached_expiry = app.screen().matches(final_row).unwrap();
     step(app.press_key("enter"));
@@ -614,6 +616,7 @@ fn finished_club_stays_first_without_a_score_after_replay_expiry() {
     let (mut fixture, _server, _) = launch(home, scenario, "ABB", None);
     let app = &mut fixture.app;
     open_rail_item(app, "Sports hub");
+    reveal_finished_game(app);
     let final_row = "id:sports-team-row >> nth=0 >> role:cell[/Abbotsleigh – Kestrel Park Rangers.*Full time.*Replay until/]";
     selected(app, final_row);
     let timeline = app
@@ -657,6 +660,12 @@ fn finished_club_stays_first_without_a_score_after_replay_expiry() {
         "Abbotsleigh – Riverhall Borough",
     );
     step(app.wait_for_gone(expired, WAIT));
+}
+
+fn reveal_finished_game(app: &mut Headless) {
+    let arrow = "id:sports-team-row >> nth=0 >> role:button[/Abbotsleigh – Kestrel Park Rangers/]";
+    selected(app, arrow);
+    step(app.press(arrow));
 }
 
 fn wait_watch_state(app: &mut Headless, words: &str) {

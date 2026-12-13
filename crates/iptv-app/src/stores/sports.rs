@@ -516,6 +516,12 @@ impl SportsStore {
     pub(crate) fn show(self, focus_followed: bool) {
         if !self.open.get_untracked() {
             batch(|| {
+                if focus_followed {
+                    // A fresh visit starts at Now. Returns from a game keep their destination.
+                    let group = self.focus.get_untracked().group;
+                    self.focus.set(Focus::new(group, self.now.get_untracked()));
+                    self.request_pan(None);
+                }
                 self.entry_focus_pending.replace(focus_followed);
                 self.panel.set(Pane::Grid);
                 self.reconcile();
@@ -1471,7 +1477,8 @@ impl SportsStore {
         }
         batch(|| {
             self.entry_focus_pending.replace(loading);
-            self.request_pan(Some(focus.anchor));
+            // A followed row can arrive after the grid mounts. Keep the ruler at Now.
+            self.request_pan((!open_hub).then_some(focus.anchor));
             self.focus.set(focus);
             if matches!(self.pane(), Pane::Controls(SportsControl::Refresh)) {
                 self.panel.set(Pane::Grid);

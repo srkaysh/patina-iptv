@@ -578,6 +578,9 @@ fn groups(store: SportsStore, kit: Kit, touch: TouchHook, size: Scale) -> View {
     view()
         .test_id("sports-groups")
         .w(move || size.px(GROUP_WIDTH))
+        .style_when(ui_kit::touch_surface, |style| {
+            style.max_w(move || px(crate::kit::viewport::size().width.0 * 0.30))
+        })
         .flex_shrink_0()
         .px(move || size.px(8.0))
         .pb(move || size.px(4.0))

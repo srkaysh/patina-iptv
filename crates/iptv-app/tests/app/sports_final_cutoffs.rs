@@ -5,7 +5,7 @@ use std::time::{Duration, UNIX_EPOCH};
 use iptv_core::sports::{TeamKey, leagues};
 use iptv_library::inspection::SportsPreference;
 use iptv_settings::{Settings, Value, keys};
-use nsh_core::platform::Idiom;
+use nsh_core::{Size, platform::Idiom, prelude::px};
 
 use crate::{
     Headless,
@@ -16,6 +16,7 @@ use crate::{
 };
 
 const DAY: i64 = 86_400;
+const FINAL_ARROW: &str = "id:sports-team-row >> nth=0 >> role:button[/Birch Athletic/]";
 const FINAL_ROW: &str = "id:sports-team-row >> nth=0 >> role:cell[/Birch Athletic/]";
 
 fn check(here: &str, league: &str, kickoff: bool, league_tab: Option<&str>) {
@@ -80,13 +81,15 @@ fn check(here: &str, league: &str, kickoff: bool, league_tab: Option<&str>) {
     let app = &mut fixture.app;
 
     open_rail_item(app, "Sports hub");
-    assert_final_focused(app);
+    assert_final_focused(app, FINAL_ARROW);
+    step(app.set_viewport(Size::new(px(1100.0), px(650.0))));
+    assert_final_focused(app, FINAL_ARROW);
     step(app.fast_forward(Duration::from_secs((cutoff - before - 1) as u64)));
-    assert_final_focused(app);
+    assert_final_focused(app, FINAL_ARROW);
     if let Some(league_tab) = league_tab {
         for tab in [league_tab, "Favorites", "Today"] {
             enter_tab(app, tab);
-            assert_final_focused(app);
+            assert_final_focused(app, FINAL_ROW);
         }
     }
     step(app.run_for(Duration::from_secs(1)));
@@ -100,17 +103,18 @@ fn check(here: &str, league: &str, kickoff: bool, league_tab: Option<&str>) {
         enter_tab(app, "Today");
         step(app.wait_for_gone(FINAL_ROW, WAIT));
     }
+    step(app.wait_for_gone(FINAL_ARROW, WAIT));
     step(app.back());
     step(app.wait_for_gone("id:sports-screen", WAIT));
     open_rail_item(app, "Sports hub");
     wait_for_focused(app, "Elm Rovers");
 }
 
-fn assert_final_focused(app: &mut Headless) {
+fn assert_final_focused(app: &mut Headless, selector: &str) {
     wait_for_focused(app, "Birch Athletic");
-    step(app.wait_until(FINAL_ROW, WAIT, |screen| {
+    step(app.wait_until(selector, WAIT, |screen| {
         screen
-            .accessibility_state(FINAL_ROW)
+            .accessibility_state(selector)
             .is_ok_and(|state| state.selected)
     }));
 }
