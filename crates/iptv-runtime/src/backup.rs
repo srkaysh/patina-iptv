@@ -47,6 +47,21 @@ use iptv_import::backup_manifest::{
     self, MAX_BYTES, MAX_FILES, MAX_MANIFEST, allowed, entry_limit,
 };
 static SEQUENCE: AtomicU64 = AtomicU64::new(0);
+/// Returns true if `name` matches an app-generated staging archive
+/// (`<prefix><digits>.ptn` or legacy `.patinabackup`).
+fn is_generated_document_name(name: &str, prefix: &str) -> bool {
+    let Some(rest) = name.strip_prefix(prefix) else {
+        return false;
+    };
+    let Some(id) = rest
+        .strip_suffix(".ptn")
+        .or_else(|| rest.strip_suffix(".patinabackup"))
+    else {
+        return false;
+    };
+    !id.is_empty() && id.bytes().all(|b| b.is_ascii_digit())
+}
+
 #[cfg(target_os = "android")]
 pub fn next_document_request() -> String {
     SEQUENCE.fetch_add(1, Ordering::Relaxed).to_string()
@@ -512,7 +527,7 @@ fn export(services: &Services, destination: &Path, settings: &str) -> Result<()>
         && absolute_destination
             .file_name()
             .and_then(|n| n.to_str())
-            .is_some_and(|n| n.starts_with("backup-export-") && n.ends_with(".patinabackup"));
+            .is_some_and(|n| is_generated_document_name(n, "backup-export-"));
     if absolute_destination.starts_with(&canonical_root) && !is_prepared_export {
         return Err("Choose a backup destination outside application storage".into());
     }
@@ -1166,8 +1181,8 @@ fn prepare_and_install_locked(
         for entry in entries.flatten() {
             let name = entry.file_name();
             let name = name.to_string_lossy();
-            if (name.starts_with("backup-export-") || name.starts_with("backup-import-"))
-                && name.ends_with(".patinabackup")
+            if is_generated_document_name(&name, "backup-export-")
+                || is_generated_document_name(&name, "backup-import-")
             {
                 let _ = fs::remove_file(entry.path());
             }
@@ -1783,7 +1798,7 @@ pub enum RecoveryRestoreError {
     Backup(Error),
 }
 
-/// Validates a `.patinabackup` archive completely before modifying anything,
+/// Validates a `.ptn` (or legacy `.patinabackup`) archive completely before modifying anything,
 /// moves the positively-corrupt library aside into `<data_dir>/recovered/`, and
 /// activates the validated backup so reopening loads the restored library.
 pub fn restore_backup_into_empty_library(

@@ -227,8 +227,12 @@ impl BackupPort for LiveBackupPort {
         let runtime = Rc::clone(&self.runtime);
         let root = runtime.data_dir().to_path_buf();
         Box::pin(async move {
-            match documents::select_import(root, tr("Patina / TiviMate"), &["patinabackup", "tmb"])
-                .await
+            match documents::select_import(
+                root,
+                tr("Patina / TiviMate"),
+                &["ptn", "patinabackup", "tmb"],
+            )
+            .await
             {
                 Ok(Some(mut file)) => Some(SelectedBackup {
                     unnamed_tivimate: file.name.is_none()

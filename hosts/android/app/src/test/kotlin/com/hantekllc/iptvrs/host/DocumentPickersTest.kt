@@ -5,6 +5,8 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.util.Date
+import java.util.TimeZone
 
 class DocumentPickersTest {
     @Test fun noResolvingActivityIsNoPicker() {
@@ -46,5 +48,33 @@ class DocumentPickersTest {
         assertEquals(255, DocumentPickers.basename("a".repeat(300))!!.length)
         val name = DocumentPickers.basename("a".repeat(254) + "\uD83D\uDCFA.m3u")!!
         assertEquals("a".repeat(254), name)
+    }
+
+    @Test fun defaultBackupTitleUsesDateTimeAndPtnExtension() {
+        val instant = Date(1_700_000_000_000L)
+        assertEquals(
+            "Patina-20231114-221320.ptn",
+            DocumentPickers.defaultBackupTitle(instant, TimeZone.getTimeZone("UTC")),
+        )
+        assertEquals(
+            "Patina-20231114-171320.ptn",
+            DocumentPickers.defaultBackupTitle(instant, TimeZone.getTimeZone("GMT-05:00")),
+        )
+        assertEquals(
+            "Patina-20231115-011320.ptn",
+            DocumentPickers.defaultBackupTitle(instant, TimeZone.getTimeZone("GMT+03:00")),
+        )
+        assertEquals(
+            "Patina.ptn",
+            DocumentPickers.defaultBackupTitle(Date(0L), TimeZone.getTimeZone("UTC")),
+        )
+        assertEquals(
+            "Patina.ptn",
+            DocumentPickers.defaultBackupTitle(Date(0L), TimeZone.getTimeZone("GMT-05:00")),
+        )
+        assertEquals(
+            "Patina.ptn",
+            DocumentPickers.defaultBackupTitle(Date(-1_000L), TimeZone.getTimeZone("UTC")),
+        )
     }
 }

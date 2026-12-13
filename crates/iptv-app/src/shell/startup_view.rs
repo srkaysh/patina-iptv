@@ -357,7 +357,7 @@ fn run_effect(ui_owner: Owner, effect: Effect) {
                 let file = match crate::host::backup_documents::select_import(
                     root.clone(),
                     label,
-                    &["patinabackup"],
+                    &["ptn", "patinabackup"],
                 )
                 .await
                 {
