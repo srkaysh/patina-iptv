@@ -91,6 +91,12 @@ impl std::fmt::Debug for ResolutionAuthority {
     }
 }
 impl ResolutionAuthority {
+    /// A minute-based retry may follow updated channel metadata, but never
+    /// a recreated source or a change of connection details.
+    pub fn same_source(&self, other: &Self) -> bool {
+        self.source == other.source
+    }
+
     pub fn source(&self) -> i64 {
         self.source.source
     }
@@ -269,6 +275,14 @@ pub struct Clock {
 pub struct Archive {
     pub start: i64,
     pub end: i64,
+}
+
+/// A missing guide page can defer a replay decision during remapping.
+/// Admission and stream resolution must verify the exact airing.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ArchiveCheck {
+    AllowPendingPage,
+    RequireOccurrence,
 }
 
 /// The result of [`resolve`].
