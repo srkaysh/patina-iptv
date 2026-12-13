@@ -1020,6 +1020,7 @@ def build_target_env(
         "IPTV_TEST_BOUNDARY_DELAY_SCENARIO",
         "IPTV_TEST_BOUNDARY_DELAY_SURFACE",
         "IPTV_TEST_BOUNDARY_DELAY_OCCURRENCE",
+        "IPTV_TEST_BOUNDARY_DELAY_SEED",
         PHASE_SELECTOR_ENV,
     ):
         env.pop(key, None)

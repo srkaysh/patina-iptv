@@ -107,6 +107,34 @@ fn an_affiliate_and_a_named_slot_can_suggest_feeds_but_a_rematch_makes_the_slot_
         .map(|hint| hint.choice.option.channel.channel.as_str())
         .collect();
     assert_eq!(channels, ["named-slot", "affiliate"]);
+    let exclusions = rows
+        .iter()
+        .take(3)
+        .map(|r| {
+            (
+                r.key.clone(),
+                vec![Binding {
+                    subject: iptv_core::sports::mappings::Subject {
+                        source: 1,
+                        incarnation: r.source_incarnation.clone(),
+                        item: Item::Channel(r.key.content.to_string()),
+                    },
+                    target: Target::League(first.event.league.clone()),
+                    priority: Priority::Ignore,
+                }],
+            )
+        })
+        .collect();
+    let ignored = collect_with_feeds(
+        games(&single, now),
+        guide_window(),
+        &rows,
+        &[],
+        &BTreeMap::new(),
+        &exclusions,
+        &mut Vec::new(),
+    );
+    assert!(current(ignored, &single, now).is_empty());
 
     let second = fixture("generated-rematch", 1_600 + 3 * 86_400);
     let ambiguous = observed(vec![first, second]);
@@ -313,6 +341,7 @@ fn a_saved_feed_needs_its_original_incarnation_and_an_open_guide_slot() {
             std::slice::from_ref(row),
             &[],
             &preferred,
+            &BTreeMap::new(),
             &mut Vec::new(),
         );
         current(hints, &observed, 1000)
@@ -348,16 +377,44 @@ fn a_saved_edition_survives_quality_deduplication() {
         },
     )]
     .into();
-    let hints = collect_with_feeds(
-        games(&schedule, 1000),
-        guide_window(),
-        &rows,
-        &[],
-        &preferred,
-        &mut Vec::new(),
-    );
-    let choices = current(hints, &schedule, 1000);
-    assert_eq!(choices[0].option.channel.channel, "sd");
+    let group = Binding {
+        subject: iptv_core::sports::mappings::Subject {
+            source: 1,
+            incarnation: rows[0].source_incarnation.clone(),
+            item: Item::Group("generated".into()),
+        },
+        target: Target::League(LeagueKey("premier-league".into())),
+        priority: Priority::Preferred,
+    };
+    let rules = rows
+        .iter()
+        .map(|r| (r.key.clone(), vec![group.clone()]))
+        .collect();
+    let ignored = rows
+        .iter()
+        .map(|r| {
+            (
+                r.key.clone(),
+                vec![Binding {
+                    priority: Priority::Ignore,
+                    ..group.clone()
+                }],
+            )
+        })
+        .collect();
+    for assignments in [&BTreeMap::new(), &rules, &ignored] {
+        let hints = collect_with_feeds(
+            games(&schedule, 1000),
+            guide_window(),
+            &rows,
+            &[],
+            &preferred,
+            assignments,
+            &mut Vec::new(),
+        );
+        let choices = current(hints, &schedule, 1000);
+        assert_eq!(choices[0].option.channel.channel, "sd");
+    }
 }
 
 #[test]
@@ -372,6 +429,7 @@ fn a_second_edition_outside_the_read_window_prevents_automatic_mapping() {
         guide_window(),
         &rows,
         &[],
+        &BTreeMap::new(),
         &BTreeMap::new(),
         &mut snapshot.team_feeds,
     );
@@ -394,7 +452,130 @@ fn a_replay_using_the_same_guide_id_is_not_a_second_edition() {
         &[live, replay],
         &[],
         &BTreeMap::new(),
+        &BTreeMap::new(),
         &mut snapshot.team_feeds,
     );
     assert_eq!(snapshot.detected_team_channels()[&team].channel, "live");
+}
+
+#[test]
+fn manual_group_and_station_hints_stay_scoped_and_never_verify_a_game() {
+    use crate::sports::mappings::Index;
+    use iptv_core::sports::mappings::Subject;
+    let fixture = team_fixture("one", 1600);
+    let team = fixture.event.participants[1].key.clone();
+    let schedule = observed(vec![fixture]);
+    let rows = [
+        channel("one", "Local One"),
+        channel("two", "Local Two"),
+        channel("other", "Unrelated"),
+    ];
+    let rule = |item, target, priority| Binding {
+        subject: Subject {
+            source: 1,
+            incarnation: rows[0].source_incarnation.clone(),
+            item,
+        },
+        target,
+        priority,
+    };
+    let rules = [
+        rule(
+            Item::Group("generated".into()),
+            Target::Team(team),
+            Priority::Fallback,
+        ),
+        rule(
+            Item::Channel("two".into()),
+            Target::League(LeagueKey("premier-league".into())),
+            Priority::Preferred,
+        ),
+        rule(
+            Item::Channel("other".into()),
+            Target::Sport("basketball".into()),
+            Priority::Preferred,
+        ),
+    ];
+    let active = active_targets(&games(&schedule, 1000));
+    assert_eq!(
+        crate::sports::mappings::scan_rank(&rules[2..], &active),
+        None
+    );
+    assert_eq!(crate::sports::mappings::scan_rank(&rules, &active), Some(1));
+    let index = Index::new(&rules);
+    assert!(
+        index
+            .resolve(&rows[1].key, "new-incarnation", &[])
+            .is_empty()
+    );
+    let assignments = rows
+        .iter()
+        .map(|r| {
+            let groups = if r.key.content.as_str() == "one" {
+                vec!["secondary".into(), "generated".into()]
+            } else {
+                vec![]
+            };
+            (
+                r.key.clone(),
+                index.resolve(&r.key, &r.source_incarnation, &groups),
+            )
+        })
+        .collect();
+    let hints = collect_with_feeds(
+        games(&schedule, 1000),
+        guide_window(),
+        &rows,
+        &[],
+        &BTreeMap::new(),
+        &assignments,
+        &mut Vec::new(),
+    );
+    let choices = current(hints, &schedule, 1000);
+    assert_eq!(
+        choices
+            .iter()
+            .map(|c| c.option.channel.channel.as_str())
+            .collect::<Vec<_>>(),
+        ["two", "one"]
+    );
+    assert!(
+        choices
+            .iter()
+            .all(|c| c.option.status == WatchStatus::Possible)
+    );
+}
+
+#[test]
+fn league_mapping_supplies_roster_and_respects_station_exclusions() {
+    use iptv_core::sports::mappings::Subject;
+    let team = directory::team_from_name("nfl", "Northport").unwrap().key;
+    let mut rule = Binding {
+        subject: Subject {
+            source: 1,
+            incarnation: "generated".into(),
+            item: Item::Group("local".into()),
+        },
+        target: Target::League(LeagueKey("nfl".into())),
+        priority: Priority::Preferred,
+    };
+    for name in ["Local", "NFL"] {
+        assert_eq!(
+            mapped_team_hint(
+                Some(name),
+                Some("Northport"),
+                None,
+                std::slice::from_ref(&rule)
+            ),
+            Some(team.clone())
+        );
+    }
+    let group = rule.clone();
+    rule.subject.item = Item::Channel("one".into());
+    rule.target = Target::Team(team);
+    rule.priority = Priority::Ignore;
+    assert_eq!(
+        mapped_team_hint(Some("Local"), Some("Northport"), None, &[group, rule]),
+        None
+    );
 }

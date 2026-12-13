@@ -27,6 +27,8 @@ const LOG_ENV: &str = "IPTV_TEST_BOUNDARY_DELAY_LOG";
 pub(crate) struct Config {
     pub(crate) enabled: bool,
     pub(crate) delay_ms: u64,
+    /// Optional deterministic jitter seed.
+    pub(crate) seed: Option<u64>,
     pub(crate) current_scenario: Option<String>,
     pub(crate) scenario: Vec<String>,
     pub(crate) operation: Vec<String>,
@@ -45,7 +47,17 @@ impl Config {
     where
         F: Fn(&str) -> Option<String>,
     {
-        let mut cfg = Self::default();
+        let mut cfg = Self {
+            seed: lookup("IPTV_TEST_BOUNDARY_DELAY_SEED")
+                .filter(|value| !value.trim().is_empty())
+                .map(|value| {
+                    value
+                        .trim()
+                        .parse()
+                        .expect("IPTV_TEST_BOUNDARY_DELAY_SEED must be an unsigned integer")
+                }),
+            ..Self::default()
+        };
         let mut delay_specified = false;
 
         if let Some(spec) = lookup(SPEC_ENV) {
@@ -222,14 +234,23 @@ impl Controller {
             .duration_since(UNIX_EPOCH)
             .map_or(0, |d| d.as_millis() as u64);
 
+        let delay_ms = crate::jitter::delay_ms(
+            self.config.delay_ms,
+            self.config.seed,
+            self.config.current_scenario.as_deref(),
+            "dns",
+            phase,
+            None,
+            occurrence,
+        );
         Some(Armed {
             controller: self,
-            delay_ms: self.config.delay_ms,
+            delay_ms,
             record: Some(Record {
                 scenario: self.config.current_scenario.clone(),
                 phase: phase.to_owned(),
                 occurrence,
-                delay_ms: self.config.delay_ms,
+                delay_ms,
                 armed_at_ms,
             }),
         })
@@ -257,6 +278,9 @@ impl Controller {
         }
 
         let mut line = String::from("{");
+        if let Some(seed) = self.config.seed {
+            line.push_str(&format!("\"seed\":{seed},"));
+        }
         if let Some(scenario) = record.scenario {
             line.push_str("\"scenario\":");
             push_json_string(&mut line, &scenario);

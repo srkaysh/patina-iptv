@@ -520,6 +520,7 @@ const CONDITIONS: &[(&str, &str)] = &[
 const COMMANDS: &[(&str, &str, &[&str])] = &[
     ("general.vpn_profile", "", &[]),
     ("general.vpn", "", &[]),
+    ("sports.mappings", "", &[]),
     ("general.backup", "", &[]),
     ("general.restore", "cr", &[]),
     ("general.reset_watch_time", "c", &[]),

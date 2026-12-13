@@ -58,7 +58,6 @@ impl Artwork {
     pub(super) fn retire(&self) {
         if let Some(cache) = self.cache.get() {
             cache.set_visibility(ArtworkVisibility::Hidden);
-            cache.set_policy(None);
         }
     }
 
@@ -98,7 +97,7 @@ impl Artwork {
             if let Some((priority, _)) = cached {
                 logos.truncate(priority);
             }
-            logos.retain(iptv_runtime::sports::fixtures::TeamLogo::has_current_metadata);
+
             if logos.is_empty() {
                 return;
             }
@@ -106,6 +105,21 @@ impl Artwork {
             let cache = cache.clone();
             // NSH cancels this task when the virtual row unmounts or its team changes.
             drop(spawn(async move {
+                // Try all local fallbacks before waiting behind network work.
+                for (at, logo) in logos.iter().enumerate() {
+                    let now = crate::kit::clock::wall_unix();
+                    if let Some(hit) = cache.restore_team_logo(logo, now).await {
+                        shown.set(Some(
+                            crate::kit::content_image::data_uri(hit.image.bytes()).into(),
+                        ));
+                        logos.truncate(at + usize::from(hit.stale));
+                        break;
+                    }
+                }
+                logos.retain(iptv_runtime::sports::fixtures::TeamLogo::has_current_metadata);
+                if logos.is_empty() {
+                    return;
+                }
                 let Ok(_permit) = artwork.requests.acquire().await else {
                     return;
                 };

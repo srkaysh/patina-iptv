@@ -170,28 +170,6 @@ where
     })
 }
 
-#[cfg(feature = "native")]
-pub(crate) fn sports_guide_evidence(
-    store: &iptv_store_sqlite::Store,
-    query: &Query,
-    window: iptv_core::sports::Interval,
-    now: i64,
-    wants_description: impl Fn(&SportsDescriptionInput<'_>) -> bool,
-    retain: impl Fn(&str, Option<&str>, &str, Option<&str>, i64) -> bool,
-) -> iptv_store_sqlite::Result<InspectionResult<SportsEvidence>> {
-    store.sports_evidence_with_descriptions(
-        query,
-        TimeWindow {
-            from: window.start(),
-            to: window.end(),
-        },
-        now,
-        None,
-        wants_description,
-        retain,
-    )
-}
-
 /// A standalone, read-only connection for an aggregate Sports report.
 #[cfg(feature = "native")]
 pub(crate) struct SportsReportCatalog(iptv_store_sqlite::Store);
@@ -228,6 +206,22 @@ pub(crate) struct SportsReportRead<'a>(&'a iptv_store_sqlite::Store);
 
 #[cfg(feature = "native")]
 impl SportsReportRead<'_> {
+    pub(crate) fn preferences(
+        &self,
+    ) -> InspectionResult<(
+        iptv_core::sports::BrowsePreferences,
+        Vec<iptv_core::sports::mappings::Binding>,
+    )> {
+        Ok((
+            self.0
+                .sports_browse_preferences()
+                .map_err(|_| InspectionError::Storage)?,
+            self.0
+                .sports_mappings()
+                .map_err(|_| InspectionError::Storage)?,
+        ))
+    }
+
     pub(crate) fn guide(
         &self,
         query: &Query,
@@ -235,9 +229,29 @@ impl SportsReportRead<'_> {
         now: i64,
         wants_description: impl Fn(&SportsDescriptionInput<'_>) -> bool,
         retain: impl Fn(&str, Option<&str>, &str, Option<&str>, i64) -> bool,
+        priority: impl FnMut(
+            &ChannelRef,
+            &str,
+            &[String],
+            Option<&str>,
+            Option<&str>,
+            Option<&str>,
+        ) -> u8,
     ) -> InspectionResult<SportsEvidence> {
-        sports_guide_evidence(self.0, query, window, now, wants_description, retain)
+        self.0
+            .sports_evidence_by_priority(
+                query,
+                TimeWindow {
+                    from: window.start(),
+                    to: window.end(),
+                },
+                now,
+                None,
+                (wants_description, retain, |_, _| false),
+                (priority, || true, || true),
+            )
             .map_err(|_| InspectionError::Storage)?
+            .map(|(evidence, _)| evidence)
     }
 
     pub(crate) fn dismissed(&self, dismissal: &SportsDismissal) -> InspectionResult<bool> {
@@ -279,7 +293,9 @@ where
     query_with_deadline(owner, control, QUERY_DEADLINE, operation)
 }
 
-fn inspection_access(snapshot: &crate::parental::Snapshot) -> iptv_store_sqlite::InspectionAccess {
+pub(crate) fn inspection_access(
+    snapshot: &crate::parental::Snapshot,
+) -> iptv_store_sqlite::InspectionAccess {
     use iptv_core::parental::ContentKind;
     use std::sync::atomic::Ordering;
 
@@ -289,7 +305,12 @@ fn inspection_access(snapshot: &crate::parental::Snapshot) -> iptv_store_sqlite:
         unrestricted: !snapshot.access.policy.protects(ContentKind::Live)
             || (current && snapshot.access.all_content_granted(now)),
         grants: if current {
-            snapshot.access.content_grants().cloned().collect()
+            snapshot
+                .access
+                .content_grants()
+                .filter(|grant| snapshot.access.granted(grant, now))
+                .cloned()
+                .collect()
         } else {
             Vec::new()
         },

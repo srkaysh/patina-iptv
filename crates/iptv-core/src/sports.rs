@@ -5,6 +5,7 @@ pub mod editions;
 mod evidence;
 pub mod identity;
 pub mod leagues;
+pub mod mappings;
 pub mod profile;
 pub mod reminders;
 mod spoilers;

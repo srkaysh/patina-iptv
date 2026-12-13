@@ -179,6 +179,13 @@ pub fn run_with_env(here: &str, overrides: &[(&str, &str)]) -> Option<Home> {
     if let Ok(scale) = std::env::var("IPTV_TEST_WAIT_SCALE") {
         cmd.env("IPTV_TEST_WAIT_SCALE", scale);
     }
+    #[cfg(target_os = "linux")]
+    let starts = dir.path().join("uncontrolled-starts");
+    #[cfg(target_os = "linux")]
+    {
+        std::fs::write(&starts, []).unwrap();
+        cmd.env("IPTV_RS_TEST_UNCONTROLLED_STARTS", &starts);
+    }
     cmd.envs(overrides.iter().copied());
     let started = Instant::now();
     let stall_monitor = StallMonitor::start();
@@ -209,6 +216,15 @@ pub fn run_with_env(here: &str, overrides: &[(&str, &str)]) -> Option<Home> {
         max_gap.as_millis()
     );
     assert!(ran.exists(), "{name}: the child process ran no such test");
+    #[cfg(target_os = "linux")]
+    {
+        let expected = crate::architecture::uncontrolled_starts(name);
+        let actual = std::fs::read(starts).unwrap().len();
+        assert_eq!(
+            actual, expected,
+            "{name}: uncontrolled starts (including shared fixtures). Use Headless::start_controlled and lower uncontrolled-starts.tsv after conversion"
+        );
+    }
     None
 }
 

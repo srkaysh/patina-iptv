@@ -456,7 +456,16 @@ fn cold_start(home: crate::isolated::Home, hold_preparation: bool) {
         iptv_app::player_opens(0) - opens,
     );
     step(app.back());
-    step(app.wait_for_within("id:guide-preview", IMPORT));
+    // The guide is already mounted underneath full-screen video.
+    step(
+        app.wait_until("video returned to the guide preview", IMPORT, |screen| {
+            screen.layout_nodes().iter().any(|node| {
+                node.test_id.as_deref() == Some("video-player")
+                    && node.bounds.size.width.0 > 0.0
+                    && node.bounds.size.width.0 < 1280.0
+            })
+        }),
+    );
     step(app.wait_for_within("text:Now Show", IMPORT));
     assert_eq!(
         iptv_app::player_opens(0),

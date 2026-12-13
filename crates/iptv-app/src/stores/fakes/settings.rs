@@ -1,5 +1,6 @@
 //! In-memory settings port for store tests and page fixtures.
 
+use iptv_core::sports::mappings::{Binding, Entry, Priority, Subject, Target as MappingTarget};
 use std::{rc::Rc, sync::Arc};
 
 use iptv_core::vpn::VpnState;
@@ -18,6 +19,7 @@ use crate::stores::{
 pub(crate) struct FakeSettingsPort {
     values: Signal<Arc<Settings>>,
     pub(crate) vpn: Signal<VpnState>,
+    mappings: Signal<Vec<Binding>>,
     pub(crate) advanced: bool,
     pub(crate) history_clear_saved: bool,
     #[cfg(test)]
@@ -29,6 +31,7 @@ impl FakeSettingsPort {
         Self {
             values,
             vpn: nsh_core::prelude::signal(VpnState::default()),
+            mappings: nsh_core::prelude::signal(Vec::new()),
             advanced: false,
             history_clear_saved: true,
             #[cfg(test)]
@@ -56,6 +59,63 @@ impl SettingsPort for FakeSettingsPort {
         Box::pin(async move { state })
     }
 
+    fn mapping_catalog(&self) -> BoxFuture<Option<Vec<Entry>>> {
+        use iptv_core::sports::{LeagueKey, mappings::Item};
+        let rules = self.mappings.get_untracked();
+        Box::pin(async move {
+            let mut entries = vec![
+                Entry {
+                    subject: Subject {
+                        source: 1,
+                        incarnation: "fixture".into(),
+                        item: Item::Group("arena".into()),
+                    },
+                    name: "Arena Basketball".into(),
+                    source_name: "Demo".into(),
+                    detected: Some(MappingTarget::League(LeagueKey("nba".into()))),
+                    rules: vec![],
+                },
+                Entry {
+                    subject: Subject {
+                        source: 1,
+                        incarnation: "fixture".into(),
+                        item: Item::Channel("city".into()),
+                    },
+                    name: "City TV".into(),
+                    source_name: "Demo".into(),
+                    detected: None,
+                    rules: vec![],
+                },
+            ];
+            for rule in rules {
+                if let Some(entry) = entries.iter_mut().find(|e| e.subject == rule.subject) {
+                    entry.rules.push(rule);
+                }
+            }
+            Some(entries)
+        })
+    }
+    fn set_mapping(
+        &self,
+        subject: Subject,
+        target: MappingTarget,
+        priority: Option<Priority>,
+    ) -> BoxFuture<bool> {
+        let rules = self.mappings;
+        Box::pin(async move {
+            rules.update(|rules| {
+                rules.retain(|r| r.subject != subject || r.target != target);
+                if let Some(priority) = priority {
+                    rules.push(Binding {
+                        subject,
+                        target,
+                        priority,
+                    });
+                }
+            });
+            true
+        })
+    }
     fn settings(&self) -> Arc<Settings> {
         self.values.get()
     }
@@ -93,6 +153,7 @@ impl SettingsPort for FakeSettingsPort {
             | "player.play_bar_search"
             | "player.play_bar_record"
             | "player.play_bar_multiview"
+            | "sports.mappings"
             | "sports.enabled"
             | "guide.espn_fixtures" => Offer::Active,
             _ => Offer::Hidden,
@@ -184,6 +245,7 @@ impl SettingsPort for FakeSettingsPort {
 
 pub(crate) fn hooks() -> SettingsHooks {
     SettingsHooks {
+        mappings_changed: Rc::new(|| {}),
         request_parental_settings: Rc::new(|run| run()),
         protected_settings: Rc::new(|run| run()),
         settings_guarded: Rc::new(|run| run()),

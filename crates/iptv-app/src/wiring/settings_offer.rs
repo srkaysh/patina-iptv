@@ -70,6 +70,7 @@ pub const WIRED: &[&str] = &[
 pub const COMMANDS: &[&str] = &[
     "general.vpn_profile",
     "general.vpn",
+    "sports.mappings",
     "history.clear",
     "search.clear_history",
     "parental.change_pin",
@@ -259,6 +260,7 @@ fn by_device(device: Device, key: &str) -> Option<Offer> {
 /// or tablet whose host reported the window (`pip::offers_on_leave`): never on a TV.
 pub fn offer(device: Device, key: &str) -> Offer {
     if [
+        "sports.mappings",
         keys::SPORTS_ENABLED.as_str(),
         keys::SPORTS_ESPN_FIXTURES.as_str(),
     ]

@@ -1,5 +1,8 @@
 //! Feature store for the settings screen (`screens/settings_view.rs`).
 
+mod mappings;
+use iptv_core::sports::mappings::{Entry, Priority, Subject, Target as MappingTarget};
+use mappings::{MappingControls, MappingView};
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -207,6 +210,13 @@ pub(crate) trait SettingsPort {
     fn manage_vpn_profile(&self) -> BoxFuture<()>;
     fn vpn_state(&self) -> VpnState;
     fn set_vpn_enabled(&self, enabled: bool) -> BoxFuture<VpnState>;
+    fn mapping_catalog(&self) -> BoxFuture<Option<Vec<Entry>>>;
+    fn set_mapping(
+        &self,
+        subject: Subject,
+        target: MappingTarget,
+        priority: Option<Priority>,
+    ) -> BoxFuture<bool>;
     fn settings(&self) -> Arc<Settings>;
     fn set_setting(&self, key: &str, value: Value) -> Result<(), SaveError>;
     fn offer(&self, key: &str) -> Offer;
@@ -241,6 +251,7 @@ pub(crate) type ChangePinCallback = Rc<dyn Fn(Box<dyn Fn() -> bool>)>;
 /// Root-wired hooks for cross-owner actions needed by [`SettingsStore`].
 #[derive(Clone)]
 pub(crate) struct SettingsHooks {
+    pub(crate) mappings_changed: Rc<dyn Fn()>,
     pub(crate) request_parental_settings: GuardedCallback,
     pub(crate) protected_settings: GuardedCallback,
     pub(crate) settings_guarded: GuardedCallback,
@@ -317,6 +328,8 @@ pub(crate) fn confirm_question_for(key: &str, restore_pending: bool) -> &'static
 pub(crate) struct SettingsStore {
     owner: Owner,
     screen: Signal<Option<Screen>>,
+    mapping: Signal<Option<mappings::EditorState>>,
+    mapping_version: Signal<u64>,
     last_page: Signal<&'static str>,
     revision: Signal<u64>,
     port: Stored<Rc<dyn SettingsPort>>,
@@ -337,6 +350,8 @@ impl SettingsStore {
         Self {
             owner: Owner::current(),
             screen: signal(None),
+            mapping: signal(None),
+            mapping_version: signal(0),
             last_page: signal("general"),
             revision: signal(0),
             port: stored(Rc::new(port) as Rc<dyn SettingsPort>),
@@ -379,6 +394,12 @@ impl SettingsStore {
     }
 
     fn editing_text(&self) -> bool {
+        if self
+            .mapping
+            .with_untracked(|m| m.as_ref().is_some_and(|m| m.text().is_some()))
+        {
+            return true;
+        }
         self.screen.with_untracked(|s| {
             s.as_ref()
                 .is_some_and(|s| matches!(s.editor(), Some(Editor::Text { .. })))
@@ -483,6 +504,12 @@ impl SettingsStore {
         if !self.screen.with_untracked(Option::is_some) {
             return;
         }
+        if self.mapping.with_untracked(Option::is_some) {
+            if self.editing_text() {
+                self.keyboard().dismiss_keyboard();
+            }
+            self.mapping.set(None);
+        }
         let rows = self.playlist_rows();
         let port = self.port();
         let settings = port.settings();
@@ -547,6 +574,7 @@ impl SettingsStore {
         if self.screen.with_untracked(Option::is_some) {
             log::info!("iptv settings: close");
         }
+        self.mapping.set(None);
         self.screen.set(None);
         if typing {
             self.keyboard().dismiss_keyboard();
@@ -590,6 +618,10 @@ impl SettingsStore {
         let Some(key) = screen_key(action) else {
             return;
         };
+        if self.mapping.with_untracked(Option::is_some) {
+            self.mapping_key(key, None);
+            return;
+        }
         let typing = self.editing_text();
         let mut effect = Effect::None;
         let port = self.port();
@@ -616,6 +648,7 @@ impl SettingsStore {
     }
 
     pub(crate) fn tap_page(&self, index: usize) {
+        self.mapping.set(None);
         self.screen.update(|s| {
             if let Some(s) = s {
                 s.tap_page(index);
@@ -624,6 +657,10 @@ impl SettingsStore {
     }
 
     pub(crate) fn tap_row(&self, id: RowId) {
+        if let RowId::Mapping(row) = id {
+            self.mapping_key(Key::Ok, Some(row));
+            return;
+        }
         let typing = self.editing_text();
         let mut effect = Effect::None;
         let port = self.port();
@@ -679,6 +716,10 @@ impl SettingsStore {
     }
 
     pub(crate) fn editor_action(&self, action: EditorAction) {
+        if self.mapping.with_untracked(Option::is_some) {
+            self.mapping_text(action);
+            return;
+        }
         let typing = self.editing_text();
         let mut effect = Effect::None;
         self.screen.update(|s| {
@@ -737,6 +778,9 @@ impl SettingsStore {
     }
 
     pub(crate) fn focused_row(&self) -> Option<(RowId, Option<PlaylistControl>)> {
+        if let Some(id) = self.mapping.with(|m| m.as_ref().and_then(|m| m.focused())) {
+            return Some((id, None));
+        }
         self.screen.with(|s| {
             s.as_ref().and_then(|s| {
                 (s.pane() == Pane::Rows && s.editor().is_none())
@@ -748,6 +792,9 @@ impl SettingsStore {
     }
 
     pub(crate) fn rows_view(&self) -> Vec<SettingsRowView> {
+        if let Some(rows) = self.mapping.with(|m| m.as_ref().map(|m| m.rows())) {
+            return rows;
+        }
         self.revision.get();
         let port = self.port();
         let hooks = self.hooks();
@@ -901,6 +948,12 @@ impl SettingsStore {
     }
 
     pub(crate) fn editor_kind(&self) -> Option<EditorKind> {
+        if self
+            .mapping
+            .with(|m| m.as_ref().is_some_and(|m| m.text().is_some()))
+        {
+            return Some(EditorKind::Text);
+        }
         self.screen.with(|s| {
             s.as_ref().and_then(|s| {
                 s.editor().map(|e| match e {
@@ -973,6 +1026,13 @@ impl SettingsStore {
     }
 
     pub(crate) fn text_editor(&self) -> Option<TextEditorView> {
+        if let Some(text) = self.mapping.with(|m| m.as_ref()?.text().map(str::to_owned)) {
+            return Some(TextEditorView {
+                subject: tr("Search"),
+                text,
+                invalid: false,
+            });
+        }
         self.screen.with(|s| {
             let e = s.as_ref()?.editor()?;
             let Editor::Text { text, invalid, .. } = e else {
@@ -1001,6 +1061,9 @@ impl SettingsStore {
     }
 
     pub(crate) fn footer_text(&self) -> String {
+        if let Some(text) = self.mapping.with(|m| m.as_ref().map(|m| m.footer())) {
+            return text;
+        }
         self.revision.get();
         let port = self.port();
         let hooks = self.hooks();
@@ -1189,6 +1252,7 @@ impl SettingsStore {
                     }
                 }));
             }
+            "sports.mappings" => self.open_mappings(),
             "history.clear" => {
                 (hooks.reset_watch_history)();
                 let saved = port.clear_watch_history();

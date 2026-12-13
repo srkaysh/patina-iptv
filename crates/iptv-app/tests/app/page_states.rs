@@ -198,6 +198,14 @@ fn sports_compact_agenda_opens_an_empty_teams_next_game() {
 }
 
 #[test]
+fn settings_sports_mappings_loads_provider_lists() {
+    let Some(_home) = isolated!() else { return };
+    let mut app = open("settings-sports-mappings", "text:Review mappings");
+    app.press("text:All channels").unwrap();
+    app.wait_for("text:City TV").unwrap();
+}
+
+#[test]
 fn settings_general_can_open_appearance() {
     let Some(_home) = isolated!() else { return };
     let general = "text:Play the last channel on start";

@@ -306,6 +306,7 @@ settings	clear_watch_history
 settings	guide_status
 settings	is_linux
 settings	manage_vpn_profile
+settings	mapping_catalog
 settings	notify_raw
 settings	offer
 settings	open_url
@@ -317,6 +318,7 @@ settings	refresh_all_playlists
 settings	refresh_watch_order
 settings	restore_is_pending
 settings	run_diagnostics
+settings	set_mapping
 settings	set_setting
 settings	set_vpn_enabled
 settings	settings

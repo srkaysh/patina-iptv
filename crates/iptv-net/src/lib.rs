@@ -43,6 +43,8 @@ mod cross_origin;
 mod dns_delay;
 mod error;
 mod file;
+#[cfg(feature = "test-support")]
+pub mod jitter;
 pub mod live;
 pub mod playback;
 pub mod recording;

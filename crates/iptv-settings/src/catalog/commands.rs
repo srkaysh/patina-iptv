@@ -67,6 +67,7 @@ impl Command {
 use Section as S;
 
 pub static COMMANDS: &[Command] = &[
+    Command::new(S::Sports, "", "sports.mappings", key("Choose preferred and fallback channels or groups for sports, leagues and teams.")),
     Command::new(
         S::General,
         "network",

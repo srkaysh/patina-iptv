@@ -5,6 +5,163 @@ All notable changes to Patina IPTV are recorded here. The format follows
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html). While the version
 is below 1.0, a minor release may change behavior.
 
+## [0.2.4] - 2026-12-13
+
+The macOS and Windows downloads are preview builds. Enable **Sports Hub** in
+**Settings → Sports** to use the Sports features below.
+
+### Added
+
+- **Sports**, a guide to live games (**Settings → Sports → Sports Hub**, off
+  by default, currently covering NFL, NBA, college football, and Premier
+  League). It loads ESPN schedules and team logos, finds the channel in your
+  guide that shows each game, and lets you watch, start over, record, or set
+  a kickoff reminder. <!-- #765 #806 #824 -->
+- Watch NFL, NBA, college football, and Premier League games through Live TV's
+  own surfaces (play bar, context menu, Recently watched strip, and banner),
+  with saved-team rows, bye weeks, cup listings, and spoiler-free replay
+  options. Open Sports from the Live TV, Movies, and Shows sidebars, favorite
+  or hide teams and leagues, and open games full screen from **Watch live**,
+  **Start from beginning**, or the preview. <!-- #808 #813 #823 #840 #857 #872 #888 #891 #915 -->
+- Game details show announced broadcasters. Save preferred channels for
+  individual teams or a whole league, or assign provider channels and groups
+  to sports, leagues, or teams as preferred or fallback feeds in
+  **Settings → Sports → Sports mappings**. Sports can also suggest dedicated
+  home and away team channels when the guide has a gap. <!-- #902 #914 #919 -->
+- Full-screen playback can match more film and TV frame rates, with a new
+  desktop option and better handling of uneven motion on Android TV (including
+  trying another compatible display mode) and mobile devices. <!-- #897 #904 -->
+- Customize the full-screen play bar in **Settings → Playback → Play bar**.
+  Add Search and hide Display, Record, or Multiview. <!-- #780 -->
+- Add an Emby server from Add playlist to watch its movies and shows in Patina.
+  Resume positions and watched status sync with Emby, and failed updates retry
+  when you reopen details with playback idle. <!-- #763 #791 -->
+- Support for XZ-compressed XMLTV program guides and M3U playlists (`.xml.xz`,
+  `.m3u.xz`), detected automatically from the file contents. <!-- #756 -->
+- Enter an optional box serial number when adding a Stalker portal that
+  requires one. <!-- #819 -->
+- Rename a channel or restore its provider name directly from the Guide's
+  channel menu. <!-- #834 -->
+- Choose whether the Guide's current-time line is hidden, stays in the time
+  bar, or runs across the grid. <!-- #831 -->
+- **The guide opens on** setting (**Settings → Appearance → Categories**,
+  **All channels** by default). Choose **Favorites** to start on your favorite
+  channels; without any favorites, the guide opens on All channels. <!-- #777 #789 #797 -->
+- Open a trailer from a movie's details when its playlist provides a trailer
+  link. <!-- #835 -->
+- On a TV, hold OK over live TV to open a strip of recently watched channels,
+  with the TV guide first and a button that clears the list last. Press Info
+  again over the info card or the play bar to read the program's details, or
+  bind any key in **Settings → Remote control**. <!-- #776 -->
+
+### Changed
+
+- Sports finds the channel for many more games by reading more guide title and
+  subtitle formats, including team names in descriptions and college rankings,
+  and leaves ambiguous listings unmatched instead of guessing. The guide also
+  marks live airings even when the feed uses a stylized title marker. <!-- #786 #811 -->
+- Sports reuses team logos across restarts and keeps saved logos visible when a
+  refresh fails. <!-- #807 #918 -->
+- Tap a favorite's star in the Guide to remove it, and use **Undo** to put it
+  back in its previous place. <!-- #832 -->
+- Patina suggests an editable XMLTV guide link when you add an Xtream-style M3U
+  playlist link. <!-- #852 -->
+
+### Fixed
+
+- Closed captions on North American channels (CC1 to CC4, carried in the video)
+  now appear in the subtitle list and show on screen. On Android, a stream lists
+  detected CEA-608 services and keeps declared digital CEA-708 captions in
+  direct MPEG-TS streams. Updated desktop players list each detected CC1–CC4
+  service separately; older desktop players label their caption track CC. <!-- #775 #778 #781 #791 -->
+- With Sports scores hidden, the **Next** line no longer shows results for
+  teams outside the Sports snapshot, **Recently watched** no longer shows result
+  titles after a relaunch, hidden scores stay hidden next to resolution tags,
+  and episode numbers are less likely to be mistaken for scores. <!-- #901 #912 -->
+- Sports can expand a verified live preview after reopening the hub without
+  falsely reporting that the airing changed, and can resume a game after a
+  blocked guide selection or canceled replacement-channel PIN. <!-- #870 #887 #912 -->
+- Multiview tiles wait their turn for a PIN while the main channel opens,
+  approving a protected channel opens it in the intended player window or tile,
+  dismissing a PIN keeps a previously paused tile paused, **Lock now** cancels
+  pending parental checks, and you can retry a PIN after a temporary lock. <!-- #906 #912 -->
+- You can rename a masked channel to “Channel”. <!-- #912 -->
+- A delayed channel switch can no longer follow a replaced playlist, tapping a
+  guide row during a channel list refresh no longer plays another channel, and
+  Search checks whether a program is still live or available for replay when you
+  select it. <!-- #816 #899 -->
+- Replays and episodes stay on the selection you made when the guide or episode
+  list changes during loading or PIN entry, and Record, Cancel, and Delete
+  commands keep the program you selected. <!-- #893 #907 -->
+- Choosing a TV stays tied to that receiver when discovery refreshes, canceled
+  pairing actions no longer restart an import or show stale copy feedback,
+  pending playlist edits or removals are discarded if another playlist takes
+  their place, and outdated confirmations are ignored for backups, imports,
+  shortcuts, and update offers. <!-- #898 #900 #905 -->
+- The Guide keeps your group order when a playlist refresh changes the
+  provider's ordering, channel logos keep loading during guide refreshes, and
+  turning the only playlist back on in Settings restores its channels. <!-- #796 #822 #859 -->
+- Live HLS can recover from temporary provider errors during an expected pause
+  between segments, and fixed stale video in part of the screen when switching
+  to a lower-resolution H.264 stream on Android emulators. <!-- #826 #890 -->
+- With **Play last channel** enabled, Patina opens the last channel full screen
+  while the guide loads, including in All playlists; with it off, Patina opens
+  the guide and shows saved channels while listings load, with a five-second
+  limit on the startup splash. <!-- #761 -->
+- With **Channel numbers** turned off, channel numbers no longer appear in
+  overlays, banners, the play bar, multiview, History, swipe previews, or search
+  results. <!-- #777 -->
+- Held remote keys no longer change channels or navigate back after closing
+  program details, and the remote editor shows TV-only bindings as defaults on
+  other devices. <!-- #815 -->
+- Picture in picture from the main window floats and stays above other windows
+  on Hyprland and restores the previous layout on exit. <!-- #759 -->
+- On Linux, library recovery explains when the system keyring is missing or
+  locked, and new libraries can explicitly use a local file key when the keyring
+  is unavailable. <!-- #757 -->
+- On Linux and Windows, Patina no longer sometimes crashes as it quits. <!-- #810 -->
+- You can retry clearing Recently watched in a browser if the save fails, and
+  headless TUI snapshots wait for the demo guide to load and use an isolated
+  temporary profile. <!-- #829 #856 -->
+
+<!-- skipped:
+#754 NSH dependency pin and version bump
+#758 tests: guide waits and sweep exceptions
+#769 developer setup: macOS local build and docs
+#779 contributor docs and tooling
+#783 Sports internals: provider adaptation contracts
+#784 tests: Sports matching corpus
+#785 Sports internals: source profiles, not yet exposed
+#788 developer tooling: macOS packaging script
+#794 tests: recorded player state
+#795 CI: architecture counts report
+#798 tests: native channel wait
+#799 tests: app coverage
+#800 fixes to Sports search before release, and a test fixture
+#801 tests: Sports contract coverage
+#803 tests: headless harness timeout messages
+#804 tests: Sports matching corpus expansion
+#812 CI: Windows lane split
+#817 release tooling: changelog written at release time
+#818 tests: SQLCipher init coverage
+#821 wizard test stability
+#825 tablet gesture test stability
+#827 macOS release packaging verification
+#828 CI coverage floor calibration
+#830 CI flaky-test reporting
+#836 repository review configuration
+#837 Cast picker test stability
+#842 guide scroll-cost test stability
+#849 developer Sports coverage diagnostic
+#853 README screenshots
+#855 macOS packaging, release notes, and trailer preview tooling
+#896 NBA scenario clock test stability
+#903 CI draft deferral and Android smoke build sharing
+#908 late PIN window test stability
+#909 Linux display refresh protocol and controller tests
+#913 internal replay and guide refactoring and recording tests
+-->
+
 ## [0.2.4-beta.4] - 2026-12-13
 
 Enable **Sports Hub** in **Settings → Sports** to use the Sports features below.
@@ -1363,6 +1520,7 @@ First public release, for Android TV and tablets, Linux and macOS.
 - Packages: a signed Android APK, Linux `.deb`, `.rpm`, pacman package and
   AppImage, and an ad hoc signed macOS disk image.
 
+[0.2.4]: https://github.com/teng-lin/patina-iptv/compare/v0.2.3...v0.2.4
 [0.2.4-beta.4]: https://github.com/teng-lin/patina-iptv/compare/v0.2.4-beta.3...v0.2.4-beta.4
 [0.2.4-beta.3]: https://github.com/teng-lin/patina-iptv/compare/v0.2.4-beta.2...v0.2.4-beta.3
 [0.2.4-beta.2]: https://github.com/teng-lin/patina-iptv/compare/v0.2.4-beta.1...v0.2.4-beta.2

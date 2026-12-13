@@ -3576,7 +3576,11 @@ fn missing_favorites_are_shown_and_removed_on_request() {
         "text:Remove 1 favorite that isn't in Alpha's latest update? If the provider brings it back, it won't be a favorite.",
     ));
     step(app.press("id:chooser-layer >> text:Keep favorites"));
-    step(app.wait_for(banner));
+    step(app.wait_for_gone(
+        "id:chooser-layer >> text:Keep favorites",
+        Duration::from_secs(5),
+    ));
+    assert!(app.screen().matches(banner).unwrap());
     assert_eq!(saved_favorites(&path, alpha).len(), 3);
     step(app.press("id:missing-favorites-review"));
     step(app.press("id:chooser-layer >> text:Remove 1"));

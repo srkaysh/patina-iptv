@@ -1008,6 +1008,7 @@ root/settings_screen.rs	root::search::clear_history
 root/settings_screen.rs	root::shared::data_version
 root/settings_screen.rs	root::shared::library_version
 root/settings_screen.rs	root::shared::settings_version
+root/settings_screen.rs	root::sports::mappings_changed
 root/settings_screen.rs	root::updates::open
 root/settings_screen.rs	stores::playlists::PlaylistsStore
 root/settings_screen.rs	stores::settings_screen::BackupCommand

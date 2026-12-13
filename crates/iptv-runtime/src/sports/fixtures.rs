@@ -13,9 +13,10 @@ pub use super::fixture_links::FixtureLinkApproval;
 #[cfg(all(test, feature = "native"))]
 pub(super) use artwork::assert_retained_logo_cache_reuse;
 pub use artwork::{
-    ArtworkCache, ArtworkPolicy, ArtworkProbe, ArtworkVisibility, TeamLogo, VettedArtwork,
+    ArtworkCache, ArtworkPolicy, ArtworkProbe, ArtworkVisibility, RestoredLogo, TeamLogo,
+    VettedArtwork,
 };
-pub(super) use artwork::{TeamLogoObservation, TeamLogoSource};
+pub(super) use artwork::{ArtworkRegistry, TeamLogoObservation, TeamLogoSource};
 pub(crate) use cache::Cache;
 #[cfg(test)]
 pub(super) use scoreboard::parse_scoreboard_for;
@@ -474,6 +475,9 @@ impl Runtime {
             let enabled = self.sports_state().fixtures.enabled();
             self.sports_state()
                 .fixtures
+                .consent(consent, &self.services());
+            self.sports_state()
+                .artwork
                 .consent(consent, &self.services());
             if enabled && consent == FixtureConsent::Disabled {
                 self.sports_state().reminders.retire();

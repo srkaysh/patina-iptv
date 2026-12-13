@@ -344,7 +344,13 @@ fn no_record_now(app: &mut Headless, path: &std::path::Path) {
     step(app.press_remote(RemoteKey::Record));
     if shown(app, "id:play-bar-details") {
         step(app.press("id:play-bar-details"));
-        step(app.wait_for("id:description-layer"));
+        step(app.wait_until("program details visible", WAIT, |screen| {
+            screen
+                .view_style("id:description-layer")
+                .ok()
+                .flatten()
+                .is_some_and(|style| style.effective_opacity > 0.0)
+        }));
         assert!(!shown(app, "id:description-layer >> label:Record"));
         step(app.press_remote(RemoteKey::Record));
     }

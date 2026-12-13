@@ -61,6 +61,8 @@ pub struct Config {
     pub enabled: bool,
     /// Real-time delay in milliseconds.
     pub delay_ms: u64,
+    /// Optional deterministic jitter seed.
+    pub seed: Option<u64>,
     /// Current scenario name (recorded in logs and matched against `scenario`).
     pub current_scenario: Option<String>,
     /// Optional scenario filter patterns.
@@ -88,7 +90,17 @@ impl Config {
     where
         F: Fn(&str) -> Option<String>,
     {
-        let mut cfg = Self::default();
+        let mut cfg = Self {
+            seed: lookup("IPTV_TEST_BOUNDARY_DELAY_SEED")
+                .filter(|value| !value.trim().is_empty())
+                .map(|value| {
+                    value
+                        .trim()
+                        .parse()
+                        .expect("IPTV_TEST_BOUNDARY_DELAY_SEED must be an unsigned integer")
+                }),
+            ..Self::default()
+        };
         let mut delay_specified = false;
 
         if let Some(spec) = lookup(SPEC_ENV) {
@@ -255,6 +267,7 @@ impl Drop for BoundaryHold {
 /// recording JSONL hit records.
 pub struct Controller {
     config: Config,
+    pending: AtomicUsize,
     matched_count: AtomicUsize,
     per_key_counts: Mutex<HashMap<OccurrenceKey, usize>>,
     log_lock: Mutex<()>,
@@ -269,6 +282,7 @@ impl Controller {
     pub fn new(config: Config) -> Self {
         Self {
             config,
+            pending: AtomicUsize::new(0),
             matched_count: AtomicUsize::new(0),
             per_key_counts: Mutex::new(HashMap::new()),
             log_lock: Mutex::new(()),
@@ -334,16 +348,28 @@ impl Controller {
 
         let armed_at_ms = crate::time::since_epoch().as_millis() as u64;
 
+        let delay_ms = self.config.delay_ms;
+        #[cfg(feature = "native")]
+        let delay_ms = crate::native::jitter::delay_ms(
+            delay_ms,
+            self.config.seed,
+            self.config.current_scenario.as_deref(),
+            operation,
+            phase,
+            surface,
+            occurrence,
+        );
+        self.pending.fetch_add(1, Ordering::Relaxed);
         Some(Armed {
             controller: self,
-            delay_ms: self.config.delay_ms,
+            delay_ms,
             record: Some(Record {
                 scenario: self.config.current_scenario.clone(),
                 operation: operation.to_owned(),
                 phase: phase.to_owned(),
                 surface,
                 occurrence,
-                delay_ms: self.config.delay_ms,
+                delay_ms,
                 armed_at_ms,
             }),
         })
@@ -460,6 +486,9 @@ impl Controller {
             let _ = std::fs::create_dir_all(parent);
         }
         let mut obj = serde_json::Map::new();
+        if let Some(seed) = self.config.seed {
+            obj.insert("seed".into(), serde_json::Value::from(seed));
+        }
         if let Some(scenario) = record.scenario {
             obj.insert("scenario".into(), serde_json::Value::String(scenario));
         }
@@ -538,6 +567,7 @@ impl Armed<'_> {
 
 impl Drop for Armed<'_> {
     fn drop(&mut self) {
+        self.controller.pending.fetch_sub(1, Ordering::Relaxed);
         if let Some(record) = self.record.take() {
             self.controller.write_record(record, "cancelled");
         }
@@ -545,6 +575,13 @@ impl Drop for Armed<'_> {
 }
 
 static GLOBAL: OnceLock<Controller> = OnceLock::new();
+
+/// Number of currently armed runtime delays in this process, for diagnostics only.
+pub fn pending_delays() -> usize {
+    GLOBAL
+        .get()
+        .map_or(0, |controller| controller.pending.load(Ordering::Relaxed))
+}
 
 fn global() -> &'static Controller {
     GLOBAL.get_or_init(Controller::from_env)
@@ -687,6 +724,8 @@ mod tests {
     fn disabled_when_unset_and_enabled_for_zero_delay_with_log() {
         let disabled = Config::from_lookup(map_lookup(&[]));
         assert!(!disabled.enabled);
+        let blank = Config::from_lookup(map_lookup(&[("IPTV_TEST_BOUNDARY_DELAY_SEED", "  ")]));
+        assert_eq!(blank.seed, None);
 
         let zero_no_log = Config::from_lookup(map_lookup(&[(DELAY_MS_ENV, "0")]));
         assert!(!zero_no_log.enabled);
@@ -786,6 +825,21 @@ mod tests {
         assert_eq!(records[0]["occurrence"], 1);
         assert_eq!(records[0]["delay_ms"], 5000);
         assert_eq!(records[0]["outcome"], "cancelled");
+    }
+
+    #[test]
+    fn pending_count_tracks_completion_and_cancellation() {
+        let controller = Controller::new(Config::from_lookup(map_lookup(&[
+            (DELAY_MS_ENV, "100"),
+            ("IPTV_TEST_BOUNDARY_DELAY_SEED", "42"),
+        ])));
+        let first = controller.arm("cast", "load", None).unwrap();
+        let second = controller.arm("store_results", "read", None).unwrap();
+        assert_eq!(controller.pending.load(Ordering::Relaxed), 2);
+        first.complete();
+        assert_eq!(controller.pending.load(Ordering::Relaxed), 1);
+        drop(second);
+        assert_eq!(controller.pending.load(Ordering::Relaxed), 0);
     }
 
     #[test]

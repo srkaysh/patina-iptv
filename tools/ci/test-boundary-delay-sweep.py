@@ -232,6 +232,7 @@ class TargetPlanning(unittest.TestCase):
             base_env={
                 "PATH": "/usr/bin",
                 "IPTV_TEST_BOUNDARY_DELAY_OCCURRENCE": "9",
+                "IPTV_TEST_BOUNDARY_DELAY_SEED": "42",
                 "IPTV_TEST_BOUNDARY_DELAY": "ms=1",
             },
         )
@@ -240,6 +241,7 @@ class TargetPlanning(unittest.TestCase):
         self.assertEqual(env[sweep.PHASE_SELECTOR_ENV], "native.load")
         self.assertEqual(env[sweep.LOG_ENV], str(log_dir))
         self.assertNotIn("IPTV_TEST_BOUNDARY_DELAY_OCCURRENCE", env)
+        self.assertNotIn("IPTV_TEST_BOUNDARY_DELAY_SEED", env)
         self.assertNotIn("IPTV_TEST_BOUNDARY_DELAY", env)
 
 

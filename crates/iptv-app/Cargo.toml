@@ -116,7 +116,7 @@ iptv-runtime = { workspace = true, features = ["test-support"] }
 syn = { version = "2", default-features = false, features = ["clone-impls", "full", "parsing", "visit"] }
 rcgen = { version = "0.13", default-features = false, features = ["ring"] }
 iptv-store-sqlite.workspace = true
-iptv-test-headless.workspace = true
+iptv-test-headless = { workspace = true, features = ["boundary-audit"] }
 rusqlite.workspace = true
 # Headless runs of the app: what a press reaches (tests/app/pointer.rs).
 nsh-engine.workspace = true

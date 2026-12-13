@@ -192,7 +192,10 @@ fn rows_list(
             list.scroll_to_index(i as u32, percentage(0.5), px(0.0), false);
         }
     });
-    let page = computed(move || store.current_page_key());
+    let page = computed(move || {
+        let first = rows.with(|items| items.first().and_then(|row| row.id));
+        (store.current_page_key(), first)
+    });
     effect(move || {
         page.get();
         list.scroll_to_index(0, percentage(0.0), px(0.0), false);
