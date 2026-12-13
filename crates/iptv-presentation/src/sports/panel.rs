@@ -61,6 +61,8 @@ pub enum PanelTag {
 pub struct ChannelRank {
     pub trusted: bool,
     pub preferred: bool,
+    pub pinned: bool,
+    pub mapping: Option<iptv_core::sports::mappings::Priority>,
     pub favorite: bool,
     pub plays: u32,
     pub number: Option<u32>,
@@ -73,12 +75,22 @@ pub fn rank_channels<T>(channels: &mut [T], rank: impl Fn(&T) -> ChannelRank) {
         let ChannelRank {
             trusted,
             preferred,
+            pinned,
+            mapping,
             favorite,
             plays,
             number,
         } = rank(channel);
         (
             !trusted,
+            !pinned,
+            match mapping {
+                Some(iptv_core::sports::mappings::Priority::Preferred) => 0,
+                None if preferred => 1,
+                Some(iptv_core::sports::mappings::Priority::Fallback) => 2,
+                None => 3,
+                Some(iptv_core::sports::mappings::Priority::Ignore) => 4,
+            },
             !preferred,
             !favorite,
             Reverse(plays),
@@ -148,6 +160,8 @@ mod tests {
         let rank = |trusted, favorite, plays, number| ChannelRank {
             trusted,
             preferred: false,
+            pinned: false,
+            mapping: None,
             favorite,
             plays,
             number,
@@ -172,6 +186,35 @@ mod tests {
                 "without a number",
                 "unverified favorite",
                 "unverified",
+            ]
+        );
+    }
+
+    #[test]
+    fn verified_feeds_outrank_unverified_preferences() {
+        use iptv_core::sports::mappings::Priority::*;
+        let mut rows = [
+            (false, Some(Preferred)),
+            (true, None),
+            (true, Some(Fallback)),
+            (true, Some(Preferred)),
+        ];
+        rank_channels(&mut rows, |&(trusted, mapping)| ChannelRank {
+            trusted,
+            mapping,
+            preferred: false,
+            pinned: false,
+            favorite: false,
+            plays: 0,
+            number: None,
+        });
+        assert_eq!(
+            rows,
+            [
+                (true, Some(Preferred)),
+                (true, Some(Fallback)),
+                (true, None),
+                (false, Some(Preferred))
             ]
         );
     }

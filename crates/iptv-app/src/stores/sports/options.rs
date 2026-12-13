@@ -39,7 +39,16 @@ pub(crate) enum OptionAction {
 }
 
 impl SportsStore {
-    pub(crate) fn restore_organization(self, preferences: Option<BrowsePreferences>) {
+    pub(crate) fn restore_organization(
+        self,
+        preferences: Option<BrowsePreferences>,
+        invalidate: bool,
+    ) {
+        if invalidate {
+            self.organization_loaded.replace(false);
+            self.organization.set(None);
+            return;
+        }
         let first_read = !self.organization_loaded.replace(true);
         if self.organization.with_untracked(Option::is_none)
             && let Some(preferences) = preferences

@@ -9,6 +9,9 @@ pub(crate) mod fence;
 mod fixture_links;
 pub mod fixtures;
 mod local;
+mod mappings;
+use iptv_core::sports::mappings::Binding;
+use mappings::FeedPlan;
 #[cfg(test)]
 mod matching_corpus_tests;
 pub(crate) mod reminders;
@@ -148,6 +151,8 @@ pub struct SportsSnapshot {
     pub events: Vec<Event>,
     /// Available choices for team channel preferences.
     pub team_feeds: Vec<TeamFeed>,
+    /// Explicit assignments for guide channels in this lineup.
+    pub feed_rules: HashMap<iptv_core::live::Identity, Vec<Binding>>,
     ambiguous_feeds: BTreeSet<TeamKey>,
     /// Candidate airings scoped to source, incarnation, event and evidence.
     pub options: Vec<SportsOption>,
@@ -695,17 +700,30 @@ fn project_guide<E>(
     now: i64,
     retrieval: &retrieval::Retrieval<'_>,
     broadcasts: Vec<broadcasters::Game>,
-    preferred: &BTreeMap<TeamKey, iptv_core::live::Identity>,
+    plan: &FeedPlan,
     dismissed: impl FnMut(&SportsDismissal) -> Result<bool, E>,
 ) -> Result<(SportsSnapshot, Vec<broadcasters::Suggestions>), E> {
     let (mut snapshot, channels, paused_choices) =
         local::project_with_fixtures(evidence, window, now, retrieval, league_enabled, dismissed)?;
+    for row in &channels {
+        if let Some(rules) = plan.channels.get(&row.key) {
+            snapshot.feed_rules.insert(
+                iptv_core::live::Identity {
+                    source: row.key.source.0,
+                    incarnation: row.source_incarnation.clone(),
+                    channel: row.key.content.to_string(),
+                },
+                rules.clone(),
+            );
+        }
+    }
     let hints = broadcasters::collect_with_feeds(
         broadcasts,
         window,
         &channels,
         snapshot.options.iter().chain(&paused_choices),
-        preferred,
+        &plan.preferred,
+        &plan.channels,
         &mut snapshot.team_feeds,
     );
     Ok((snapshot, hints))
@@ -767,10 +785,14 @@ impl Runtime {
                 // Many guide rows repeat a title and category across time slots.
                 let last_listing = RefCell::new(None::<(String, String, bool)>);
                 let preferred = store.sports_browse_preferences()?.team_channels;
+                let rules = store.sports_mappings()?;
+                let index = mappings::Index::new(&rules);
+                let mut channels = BTreeMap::new();
                 let priority_ids: HashSet<_> = preferred
                     .values()
-                    .map(|id| (id.source, id.channel.as_str()))
+                    .map(|id| (id.source, id.incarnation.as_str(), id.channel.as_str()))
                     .collect();
+                let active = broadcasters::active_targets(&broadcasts);
                 let mut priority = broadcasters::scan_priority(&broadcasts);
                 // Unread editions can make a match ambiguous. Scanned rows go
                 // through the normal replay and event-slot filters below.
@@ -803,14 +825,25 @@ impl Runtime {
                         },
                     ),
                     (
-                        |key, group, station, epg_id| {
-                            if let Some(team) = broadcasters::team_hint(group, station, epg_id) {
+                        |key, incarnation, groups, group, station, epg_id| {
+                            let bindings = index.resolve(key, incarnation, groups);
+                            if let Some(team) =
+                                broadcasters::mapped_team_hint(group, station, epg_id, &bindings)
+                            {
                                 *unread.entry(team).or_insert(0usize) += 1;
                             }
-                            if priority_ids.contains(&(key.source.0, key.content.as_str())) {
+                            let manual = mappings::scan_rank(&bindings, &active);
+                            if !bindings.is_empty() {
+                                channels.insert(key.clone(), bindings);
+                            }
+                            if priority_ids.contains(&(
+                                key.source.0,
+                                incarnation,
+                                key.content.as_str(),
+                            )) {
                                 0
                             } else {
-                                priority(group, station, epg_id) + 1
+                                manual.unwrap_or_else(|| priority(group, station, epg_id) + 5)
                             }
                         },
                         || {
@@ -832,8 +865,12 @@ impl Runtime {
                     return Ok(Err(InspectionError::Deadline));
                 }
                 for row in &evidence.channels {
-                    if let Some(team) = broadcasters::dedicated_team(row)
-                        && let Some(count) = unread.get_mut(&team)
+                    if let Some(team) = broadcasters::mapped_team_hint(
+                        row.group_name.as_deref(),
+                        row.station_name.as_deref(),
+                        row.epg_id.as_deref(),
+                        channels.get(&row.key).map_or(&[][..], Vec::as_slice),
+                    ) && let Some(count) = unread.get_mut(&team)
                     {
                         *count = count.saturating_sub(1);
                     }
@@ -850,7 +887,10 @@ impl Runtime {
                     now,
                     &retrieval,
                     broadcasts,
-                    &preferred,
+                    &FeedPlan {
+                        preferred,
+                        channels,
+                    },
                     |dismissal| store.sports_dismissed(dismissal),
                 )?;
 

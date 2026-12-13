@@ -236,7 +236,7 @@ fn read_profile(
             now,
             &retrieval,
             broadcasters::games(&observed, now),
-            &BTreeMap::new(),
+            &Default::default(),
             |dismissal| store.dismissed(dismissal),
         )?;
         if !observed.coverage.is_empty() {

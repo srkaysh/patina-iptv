@@ -420,15 +420,16 @@ pub(crate) fn panel_state_for_league(event: &Event, now: i64) -> String {
     }
 }
 
+pub(crate) fn sport_label(league: leagues::EspnLeague) -> Option<&'static str> {
+    let league_label = league.sport_name()?;
+    Some(tr(league_label))
+}
+
 fn sport_name(event: &Event) -> &str {
-    if let Some(league_label) = leagues::league(&event.league.0)
+    leagues::league(&event.league.0)
         .and_then(|league| league.espn)
-        .and_then(leagues::EspnLeague::sport_name)
-    {
-        tr(league_label)
-    } else {
-        league_name(&event.league)
-    }
+        .and_then(sport_label)
+        .unwrap_or_else(|| league_name(&event.league))
 }
 
 pub(crate) fn game_guide_title(event: &Event, at: i64) -> String {

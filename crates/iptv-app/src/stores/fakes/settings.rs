@@ -1,5 +1,6 @@
 //! In-memory settings port for store tests and page fixtures.
 
+use iptv_core::sports::mappings::{Entry, Priority, Subject, Target as MappingTarget};
 use std::{rc::Rc, sync::Arc};
 
 use iptv_library::{Playlist, SourceId};
@@ -35,6 +36,38 @@ impl FakeSettingsPort {
 }
 
 impl SettingsPort for FakeSettingsPort {
+    fn mapping_catalog(&self) -> BoxFuture<Option<Vec<Entry>>> {
+        use iptv_core::sports::{LeagueKey, mappings::Item};
+        Box::pin(async {
+            Some(vec![
+                Entry {
+                    subject: Subject {
+                        source: 1,
+                        incarnation: "fixture".into(),
+                        item: Item::Group("arena".into()),
+                    },
+                    name: "Arena Basketball".into(),
+                    source_name: "Demo".into(),
+                    detected: Some(MappingTarget::League(LeagueKey("nba".into()))),
+                    rules: vec![],
+                },
+                Entry {
+                    subject: Subject {
+                        source: 1,
+                        incarnation: "fixture".into(),
+                        item: Item::Channel("city".into()),
+                    },
+                    name: "City TV".into(),
+                    source_name: "Demo".into(),
+                    detected: None,
+                    rules: vec![],
+                },
+            ])
+        })
+    }
+    fn set_mapping(&self, _: Subject, _: MappingTarget, _: Option<Priority>) -> BoxFuture<bool> {
+        Box::pin(async { true })
+    }
     fn settings(&self) -> Arc<Settings> {
         self.values.get()
     }
@@ -62,6 +95,7 @@ impl SettingsPort for FakeSettingsPort {
             | "player.play_bar_search"
             | "player.play_bar_record"
             | "player.play_bar_multiview"
+            | "sports.mappings"
             | "sports.enabled"
             | "guide.espn_fixtures" => Offer::Active,
             _ => Offer::Hidden,
@@ -153,6 +187,7 @@ impl SettingsPort for FakeSettingsPort {
 
 pub(crate) fn hooks() -> SettingsHooks {
     SettingsHooks {
+        mappings_changed: Rc::new(|| {}),
         request_parental_settings: Rc::new(|run| run()),
         protected_settings: Rc::new(|run| run()),
         settings_guarded: Rc::new(|run| run()),

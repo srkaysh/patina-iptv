@@ -518,6 +518,7 @@ const CONDITIONS: &[(&str, &str)] = &[
 /// `(key, flags, resets)` in catalog order; flags: `c` asks for
 /// confirmation, `r` requires a restart.
 const COMMANDS: &[(&str, &str, &[&str])] = &[
+    ("sports.mappings", "", &[]),
     ("general.backup", "", &[]),
     ("general.restore", "cr", &[]),
     ("general.reset_watch_time", "c", &[]),

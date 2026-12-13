@@ -76,6 +76,7 @@ fake-store	stores/remote_editor.rs	tests::confirmation_only_covers_the_bindings_
 fake-store	stores/remote_editor.rs	tests::inactive_tv_binding_is_default_but_can_be_cleared
 fake-store	stores/remote_editor.rs	tests::override_conflicts_are_scoped_to_context_key_and_press
 fake-store	stores/settings_screen.rs	tests::clearing_watch_history_refreshes_on_success_and_reports_failure
+fake-store	stores/settings_screen/mappings.rs	tests::search_assign_review_and_remove_a_provider_mapping
 fake-store	stores/vod.rs	tests::a_late_catalog_reply_cannot_replace_the_newly_opened_shelf
 fake-store	stores/vod.rs	tests::blocking_details_refreshes_the_list_after_queued_progress_commits
 fake-store	stores/vod.rs	tests::blocking_details_reloads_continue_watching_after_playback

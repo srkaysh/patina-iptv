@@ -778,7 +778,7 @@ fn partial_sports_scan_keeps_prioritized_channels_and_marks_coverage_incomplete(
             None,
             (|_| false, |_, _, _, _, _| true, |_, _| false),
             (
-                |_, _, station, _| u8::from(station != Some("Generated Network")),
+                |_, _, _, _, station, _| u8::from(station != Some("Generated Network")),
                 || true,
                 || remaining.replace(0) > 0,
             ),
