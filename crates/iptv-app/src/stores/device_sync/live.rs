@@ -118,7 +118,7 @@ async fn review(
     runtime: &Rc<Runtime>,
     mut setup: DeviceSetup,
     counts: SyncCounts,
-) -> Result<iptv_runtime::sync::ApplySetup, super::SyncFailure> {
+) -> Result<BoxFuture<Result<(), super::SyncFailure>>, super::SyncFailure> {
     let generation = runtime.sync_generation();
     let mut lines = Vec::new();
     if !counts.is_empty() {
