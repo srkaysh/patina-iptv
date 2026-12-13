@@ -18,13 +18,17 @@ use std::{
     time::{Duration, Instant},
 };
 use tokio::time::timeout;
-fn imported(peer: &Peer) -> Check<iptv_net::wireguard::Profile> {
+fn config(peer: &Peer) -> zeroize::Zeroizing<String> {
     // Exercise the same import contract with generated peer keys. The
     // synthetic peer listens on loopback, outside the production format.
     use std::fmt::Write;
     let mut input = zeroize::Zeroizing::new(String::with_capacity(512));
     write!(&mut *input, "[Interface]\nPrivateKey={}\nAddress=10.73.5.2/32\nDNS=10.73.5.1\n[Peer]\nPublicKey={}\nAllowedIPs=0.0.0.0/0\nEndpoint=192.0.2.1:{}",peer.private_key(), peer.public_key(),peer.port()).unwrap();
-    let profile = iptv_net::wireguard::Profile::parse(input.as_bytes()).map_err(|_| "import")?;
+    input
+}
+fn imported(peer: &Peer) -> Check<iptv_net::wireguard::Profile> {
+    let profile =
+        iptv_net::wireguard::Profile::parse(config(peer).as_bytes()).map_err(|_| "import")?;
     assert_eq!(profile.dns.as_slice(), &[std::net::IpAddr::V4(ORIGIN)]);
     Ok(profile)
 }
@@ -173,8 +177,47 @@ async fn exercise(
     Ok(())
 }
 
+// The app test owns the other end of this private socket. No generated
+// keys in command arguments, files or console output.
+#[cfg(target_os = "linux")]
+fn app_peer() -> Check {
+    use std::io::{Read, Write};
+    use std::os::{fd::AsFd, unix::net::UnixStream};
+    let fd = std::io::stdin()
+        .as_fd()
+        .try_clone_to_owned()
+        .map_err(|_| "peer control")?;
+    let mut control = UnixStream::from(fd);
+    control
+        .peer_addr()
+        .map_err(|_| "expected a private socket")?;
+    let mut peer = Peer::bind(Ipv4Addr::new(192, 0, 2, 1))?;
+    let raw = config(&peer);
+    control
+        .write_all(&(raw.len() as u16).to_be_bytes())
+        .and_then(|_| control.write_all(raw.as_bytes()))
+        .map_err(|_| "peer profile")?;
+    drop(raw);
+    loop {
+        let mut command = [0];
+        control
+            .read_exact(&mut command)
+            .map_err(|_| "peer command")?;
+        match command[0] {
+            0 => return peer.stop(),
+            1 => peer.offline(true),
+            2 => peer.offline(false),
+            _ => return Err("peer command"),
+        }
+    }
+}
+
 #[tokio::main(worker_threads = 2)]
 async fn main() -> Check {
+    #[cfg(target_os = "linux")]
+    if std::env::args().nth(1).as_deref() == Some("--app-peer") {
+        return app_peer();
+    }
     if std::env::args().nth(1).as_deref() == Some("--service") {
         return service_reconnect().await;
     }

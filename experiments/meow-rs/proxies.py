@@ -1,7 +1,9 @@
 """Run the native protocol adapters against local sing-box 1.14.9 inbounds."""
 
 import base64
+from collections import Counter, deque
 import hashlib
+import ipaddress
 import json
 import os
 from pathlib import Path
@@ -15,16 +17,39 @@ import tempfile
 import threading
 
 
+# These addresses exist only as DNS data. The isolated proxy rewrites
+# all three to the local echo server, so a bad policy would return HTTP 200.
+PUBLIC = "23.45.67.89"
+PUBLIC6 = "2600:abcd:1234::1"
+PRIVATE = "192.0.2.3"
+rebound = set()
+hits = []
+questions = []
+
+
 def dns_reply(query):
-    # NODATA for the root health probe and AAAA. Only stream.test has an A.
     question = query[12:]
     header = query[:2] + b"\x81\x80" + query[4:6]
-    if question == b"\x06stream\x04test\x00\x00\x01\x00\x01":
-        return (header + b"\0\1" + query[8:] +
-                bytes.fromhex("c00c00010001000000010004c0000203"))
-    if question in (bytes.fromhex("0000060001"), b"\x06stream\x04test\x00\x00\x1c\x00\x01"):
+    if question == bytes.fromhex("0000060001"):
         return header + query[6:]
-    raise ValueError("unexpected DNS question")
+    size = question[0]
+    name = question[1:1 + size].decode("ascii")
+    if question[1 + size:-4] != b"\x04test\0" or question[-2:] != b"\0\1":
+        raise ValueError("unexpected DNS question")
+    kind = int.from_bytes(question[-4:-2], "big")
+    records = {"stream": [PRIVATE], "public": [PUBLIC], "six": [PUBLIC6],
+               "mixed": [PUBLIC, PRIVATE], "dual": [PUBLIC, "fd00::1"], "empty": []}
+    if name.startswith("rebind") and name[6:].isdecimal():
+        records[name] = [PRIVATE if name in rebound else PUBLIC]
+        if kind == 1:
+            rebound.add(name)
+    questions.append((name, kind))
+    answers = []
+    for address in map(ipaddress.ip_address, records[name]):
+        if kind == (1 if address.version == 4 else 28):
+            answers.append(b"\xc0\x0c" + question[-4:] + bytes(4) +
+                           len(address.packed).to_bytes(2, "big") + address.packed)
+    return header + len(answers).to_bytes(2, "big") + query[8:] + b"".join(answers)
 
 
 class DNS(socketserver.BaseRequestHandler):
@@ -60,12 +85,18 @@ class SocksTLS(socketserver.BaseRequestHandler):
 class Echo(socketserver.BaseRequestHandler):
     def handle(self):
         with self.request.makefile("rb") as stream:
-            if stream.readline(256) != b"GET /mock HTTP/1.1\r\n":
+            request = stream.readline(256)
+            if request not in (b"GET /mock HTTP/1.1\r\n", b"GET /jump HTTP/1.1\r\n"):
                 return
             headers = []
             while (line := stream.readline(4096)) and line != b"\r\n":
                 headers.append(line.lower())
-            if b"host: stream.test:8080\r\n" in headers:
+            host = next(h for h in headers if h.startswith(b"host: "))
+            hits.append(host)
+            if request.startswith(b"GET /jump "):
+                self.request.sendall(b"HTTP/1.1 302 Found\r\nLocation: http://stream.test:8080/mock\r\n"
+                                     b"Content-Length: 0\r\nConnection: close\r\n\r\n")
+            else:
                 self.request.sendall(b"HTTP/1.1 200 OK\r\nContent-Length: 6\r\n"
                                      b"Connection: close\r\n\r\npatina")
 
@@ -80,10 +111,12 @@ def check(tmp, dns, echo, socks):
     pin = hashlib.sha256(ssl.PEM_cert_to_DER_cert(cert.read_text())).hexdigest()
     config = {"inbounds": [], "outbounds": [{"type": "direct", "tag": "mock"}],
               "route": {"rules": [
-                  {"ip_cidr": [ip + "/32"], "port": remote, "action": "route",
+                  {"ip_cidr": addresses, "port": remote, "action": "route",
                    "outbound": "mock", "override_address": "127.0.0.1",
                    "override_port": local.server_address[1]}
-                  for ip, remote, local in [("192.0.2.2", 53, dns), ("192.0.2.3", 8080, echo)]
+                  for addresses, remote, local in [
+                      (["192.0.2.2/32"], 53, dns),
+                      ([PRIVATE + "/32", PUBLIC + "/32", PUBLIC6 + "/128"], 8080, echo)]
               ] + [{"action": "reject"}]}}
     ports = []
     socks.context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
@@ -117,19 +150,43 @@ def check(tmp, dns, echo, socks):
     path.write_text(json.dumps(config))
     with subprocess.Popen(["sing-box", "run", "-c", path], stderr=subprocess.PIPE,
                           text=True) as proc:
+        drain = None
         try:
             for line in proc.stderr:
                 if "sing-box started" in line:
                     break
             else:
                 raise RuntimeError("mock failed to start")
+            # Continue draining the proxy log during the larger DNS matrix.
+            drain = threading.Thread(target=deque, args=(proc.stderr, 0))
+            drain.start()
             env = dict(os.environ, PATINA_TEST_PROXY_PIN=pin,
                        PATINA_TEST_PROXY_PORTS=",".join(map(str, ports)))
             subprocess.run(["cargo", "test", "--offline", "--locked", "-p", "iptv-tunnel",
                             "--lib", "--", "proxy_profiles", "--nocapture"],
                            cwd=Path(__file__).resolve().parents[2], env=env, check=True)
+            expected = [f"host: {name}.test:8080\r\n".encode() for i in range(len(ports))
+                        for name in ("stream", "public", "six", f"rebind{i}", "public")]
+            if hits != expected:
+                raise RuntimeError("unexpected upstream request count or Host header")
+            # A and AAAA are concurrent. Count by type without assuming
+            # arrival order. The redirect must repeat both lookups.
+            lookups = [name for i in range(len(ports))
+                       for name in ("stream", "public", "six", "stream", "mixed", "dual",
+                                    "empty", f"rebind{i}", f"rebind{i}", "public", "stream")]
+            if Counter(questions) != Counter((name, kind) for name in lookups for kind in (1, 28)):
+                raise RuntimeError("unexpected DNS question or missing policy check")
         finally:
             proc.terminate()
+            try:
+                proc.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                proc.wait()
+                raise
+            finally:
+                if drain is not None:
+                    drain.join()
 
 
 if __name__ == "__main__":

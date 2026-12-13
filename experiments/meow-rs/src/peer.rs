@@ -33,6 +33,9 @@ pub struct Peer {
 
 impl Peer {
     pub fn start() -> Result<Self, &'static str> {
+        Self::bind(Ipv4Addr::LOCALHOST)
+    }
+    pub fn bind(address: Ipv4Addr) -> Result<Self, &'static str> {
         fn secret() -> Result<StaticSecret, &'static str> {
             let mut bytes = [0; 32];
             getrandom::fill(&mut bytes).map_err(|_| "key generation failed")?;
@@ -43,7 +46,7 @@ impl Peer {
         let client_private = BASE64_STANDARD.encode(client.to_bytes());
         let server_public = BASE64_STANDARD.encode(PublicKey::from(&server).as_bytes());
         let tunnel = Tunn::new(server, PublicKey::from(&client), None, None, 1, None);
-        let socket = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).map_err(|_| "peer bind failed")?;
+        let socket = UdpSocket::bind((address, 0)).map_err(|_| "peer bind failed")?;
         let port = socket
             .local_addr()
             .map_err(|_| "peer address unavailable")?
@@ -131,6 +134,7 @@ fn canary_syn(packet: &[u8]) -> Option<u16> {
 }
 
 fn serve(socket: UdpSocket, mut tunnel: Tunn, state: &State) -> io::Result<()> {
+    let local = socket.local_addr()?.ip();
     let mut origin = origin::Origin::new();
     let mut client = None;
     let mut datagram = [0; 2048];
@@ -138,7 +142,7 @@ fn serve(socket: UdpSocket, mut tunnel: Tunn, state: &State) -> io::Result<()> {
     let mut last_tick = Instant::now();
     while !state.stopped.load(Ordering::Acquire) {
         match socket.recv_from(&mut datagram) {
-            Ok((size, from)) if from.ip().is_loopback() && size != 0 => {
+            Ok((size, from)) if from.ip() == local && size != 0 => {
                 if state.offline.load(Ordering::Acquire) {
                     continue;
                 }

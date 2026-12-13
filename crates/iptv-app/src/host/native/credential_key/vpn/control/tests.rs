@@ -1,0 +1,261 @@
+use super::*;
+use iptv_net::{NetClient, NetConfig, playback::PlaybackRelay, recording};
+use iptv_providers::HttpRequest;
+use std::net::TcpListener;
+use tokio::io::AsyncWriteExt;
+
+// Use the same loopback hop as the native player. NetClient here
+// would test the gateway twice and could mask a bypass in the relay.
+async fn player_status(relay: &PlaybackRelay) -> u16 {
+    let (host, path) = relay
+        .url()
+        .strip_prefix("http://")
+        .unwrap()
+        .split_once('/')
+        .unwrap();
+    let addr: std::net::SocketAddr = host.parse().unwrap();
+    assert!(addr.ip().is_loopback());
+    let mut socket = tokio::net::TcpStream::connect(addr).await.unwrap();
+    socket
+        .write_all(
+            format!("GET /{path} HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\n\r\n").as_bytes(),
+        )
+        .await
+        .unwrap();
+    let mut line = String::new();
+    use tokio::io::AsyncBufReadExt;
+    tokio::io::BufReader::new(socket)
+        .read_line(&mut line)
+        .await
+        .unwrap();
+    line.split_whitespace().nth(1).unwrap().parse().unwrap()
+}
+
+async fn blocked_media(server: &TcpListener, url: &str, stale: &PlaybackRelay, path: &Path) {
+    let listener = tokio::net::TcpListener::from_std(server.try_clone().unwrap()).unwrap();
+    // Permit private addresses so public-only validation cannot make
+    // this pass when the provider connection bypasses the route.
+    let policy = crate::host::transport::policy(false);
+    let media = PlaybackRelay::start_media3(url, &[], policy.clone()).unwrap();
+    let probes = async {
+        assert_eq!(player_status(stale).await, 502);
+        assert_eq!(player_status(&media).await, 502);
+        assert_eq!(
+            recording::capture(url, &[], policy, path, 1024 * 1024).await,
+            Err(recording::Failure::Network)
+        );
+    };
+    tokio::select! {
+        result = listener.accept() => panic!("unexpected provider connection: {result:?}"),
+        result = tokio::time::timeout(Duration::from_secs(5), probes) => result.unwrap(),
+    }
+    assert_eq!(
+        server.accept().unwrap_err().kind(),
+        io::ErrorKind::WouldBlock
+    );
+}
+
+#[test]
+fn route_loss_and_locked_restart() {
+    const CHILD: &str = "PATINA_ROUTE_TEST_CHILD";
+    if std::env::var_os(CHILD).is_none() {
+        let result = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                &format!(
+                    "{}::route_loss_and_locked_restart",
+                    module_path!().split_once("::").unwrap().1
+                ),
+            ])
+            .env(CHILD, "1")
+            .output()
+            .unwrap();
+        assert!(
+            result.status.success() && String::from_utf8_lossy(&result.stdout).contains("1 passed"),
+            "{result:?}"
+        );
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let control = Control::start(dir.path().to_owned());
+    assert_eq!(control.state(), VpnState::MissingProfile);
+    assert_eq!(control.set_enabled(true), VpnState::MissingProfile);
+    fs::write(dir.path().join(FILE), b"unreadable").unwrap();
+    let server = TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}/canary", server.local_addr().unwrap());
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let client = || NetClient::new(NetConfig::default()).unwrap();
+    let get = |net: &NetClient| runtime.block_on(net.fetch(HttpRequest::get(&url)));
+    let old = client();
+    let stale =
+        PlaybackRelay::start_with_policy(&url, &[], crate::host::transport::policy(false)).unwrap();
+    server.set_nonblocking(true).unwrap();
+    runtime.block_on(async {
+        let listener = tokio::net::TcpListener::from_std(server.try_clone().unwrap()).unwrap();
+        // Observe the exact request and shutdown of its keep-alive
+        // socket. A lost request must not strand a blocking accept.
+        let mut media = [0x5a; 188 * 8];
+        for packet in media.as_chunks_mut::<188>().0 {
+            packet[..4].copy_from_slice(&[0x47, 0x1f, 0xff, 0x10]);
+        }
+        let respond = async || {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut headers = Vec::new();
+            while !headers.ends_with(b"\r\n\r\n") {
+                headers.push(socket.read_u8().await.unwrap());
+                assert!(headers.len() < 8192);
+            }
+            assert!(headers.starts_with(b"GET /canary HTTP/1.1\r\n"));
+            socket
+                .write_all(
+                    format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: video/mp2t\r\nContent-Length: {}\r\n\r\n",
+                        media.len()
+                    )
+                    .as_bytes(),
+                )
+                .await
+                .unwrap();
+            socket.write_all(&media).await.unwrap();
+            socket
+        };
+        let serve = async {
+            // Prove that the same relay can reach this provider before
+            // activation, using its original request path.
+            let _media = respond().await;
+            let mut http = respond().await;
+            assert_eq!(http.read(&mut [0; 1]).await.unwrap(), 0);
+        };
+        let enable = async {
+            assert_eq!(player_status(&stale).await, 200);
+            assert_eq!(old.fetch(HttpRequest::get(&url)).await.unwrap().body, media);
+            assert!(control.set_enabled(true).enabled());
+        };
+        tokio::time::timeout(Duration::from_secs(5), async {
+            tokio::join!(serve, enable);
+        })
+        .await
+        .unwrap();
+    });
+    assert!(requested(dir.path()));
+    assert!(get(&old).is_err());
+    assert!(get(&client()).is_err());
+    assert!(super::super::run(dir.path(), crate::host::vpn::Operation::Delete).is_err());
+    let mut status = control.status.clone();
+    runtime.block_on(async {
+        tokio::time::timeout(
+            Duration::from_secs(5),
+            status.wait_for(|s| *s == VpnState::Blocked),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+    });
+    runtime.block_on(blocked_media(
+        &server,
+        &url,
+        &stale,
+        &dir.path().join("enabled.ts"),
+    ));
+    drop(control);
+    runtime.block_on(async {
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while status.changed().await.is_ok() {}
+        })
+        .await
+        .unwrap();
+    });
+    let restored = Control::start(dir.path().to_owned());
+    assert!(restored.state().enabled());
+    assert!(get(&client()).is_err());
+    runtime.block_on(blocked_media(
+        &server,
+        &url,
+        &stale,
+        &dir.path().join("restored.ts"),
+    ));
+    assert_eq!(restored.set_enabled(false), VpnState::Off);
+    assert!(!requested(dir.path()));
+    #[cfg(target_os = "linux")]
+    if let Some(peer) = std::env::var_os("PATINA_TEST_PEER") {
+        runtime.block_on(reconnect(&restored, dir.path(), peer));
+    }
+}
+
+// Opt-in network namespace fixture. It keeps the experimental peer and
+// its dependencies out of Patina and runs the packaged library interface.
+#[cfg(target_os = "linux")]
+async fn reconnect(control: &Control, dir: &Path, peer: std::ffi::OsString) {
+    use crate::host::vpn::{Operation, Status};
+    use std::process::{Command, Stdio};
+    use zeroize::Zeroizing;
+
+    let (local, remote) = std::os::unix::net::UnixStream::pair().unwrap();
+    let mut child = Command::new(peer)
+        .arg("--app-peer")
+        .stdin(Stdio::from(std::os::fd::OwnedFd::from(remote)))
+        .spawn()
+        .unwrap();
+    local.set_nonblocking(true).unwrap();
+    let mut fixture = UnixStream::from_std(local).unwrap();
+    let profile = tokio::time::timeout(Duration::from_secs(5), async {
+        let len = usize::from(fixture.read_u16().await.unwrap());
+        assert!(len <= iptv_net::vpn_profile::MAX_BYTES);
+        let mut raw = Zeroizing::new(vec![0; len]);
+        fixture.read_exact(&mut raw).await.unwrap();
+        raw
+    })
+    .await
+    .unwrap();
+    crate::host::credential_key::install_test_key([7; 32]);
+    let run = |operation| super::super::run(dir, operation).unwrap();
+    assert_eq!(run(Operation::Delete), Status::Empty);
+    assert_eq!(run(Operation::Import(profile)), Status::Saved);
+    assert!(control.set_enabled(true).enabled());
+    let mut status = control.status.clone();
+    let wait = async |rx: &mut watch::Receiver<VpnState>, state| {
+        tokio::time::timeout(Duration::from_secs(30), rx.wait_for(|s| *s == state))
+            .await
+            .unwrap()
+            .unwrap();
+    };
+    wait(&mut status, VpnState::Connected).await;
+    let client = NetClient::new(NetConfig::default()).unwrap();
+    let fetch = async || {
+        client
+            .fetch(HttpRequest::get("http://stream.test:8080/bytes/4096"))
+            .await
+    };
+    assert_eq!(fetch().await.unwrap().body, vec![0x5a; 4096]);
+    let source = "http://stream.test:8080/stream.m3u8";
+    let policy = crate::host::transport::policy(false);
+    let relay = PlaybackRelay::start_media3(source, &[], policy.clone()).unwrap();
+    assert_eq!(player_status(&relay).await, 200);
+    fixture.write_u8(1).await.unwrap();
+    wait(&mut status, VpnState::Blocked).await;
+    assert!(fetch().await.is_err());
+    assert_eq!(player_status(&relay).await, 502);
+    fixture.write_u8(2).await.unwrap();
+    wait(&mut status, VpnState::Connected).await;
+    assert_eq!(fetch().await.unwrap().body, vec![0x5a; 4096]);
+    assert_eq!(player_status(&relay).await, 200);
+    let file = dir.join("recovered.ts");
+    // A live recording treats ENDLIST as early EOF, even when the last
+    // segment arrived intact. Check all eight packets independently.
+    assert_eq!(
+        recording::capture(source, &[], policy, &file, 1024 * 1024).await,
+        Err(recording::Failure::Network)
+    );
+    let bytes = fs::read(file).unwrap();
+    assert_eq!(bytes.len(), 8 * 188);
+    for packet in bytes.as_chunks::<188>().0 {
+        assert_eq!(packet[..4], [0x47, 0x1f, 0xff, 0x10]);
+        assert_eq!(packet[4..], [0x5a; 184]);
+    }
+    assert_eq!(control.set_enabled(false), VpnState::Off);
+    fixture.write_u8(0).await.unwrap();
+    assert!(child.wait().unwrap().success());
+}

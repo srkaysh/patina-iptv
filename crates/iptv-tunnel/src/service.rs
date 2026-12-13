@@ -561,6 +561,24 @@ mod tests {
                 .unwrap()
                 .unwrap();
             assert_eq!(response.body, b"patina");
+            // Each response closes its connection. Force a new resolution on
+            // the second visit and on the cross-origin redirect.
+            let public = async |host: &str, path: &str| {
+                let mut request =
+                    iptv_providers::HttpRequest::get(format!("http://{host}.test:8080/{path}"));
+                request.public_only = true;
+                timeout(CONNECT, client.fetch(request)).await.unwrap()
+            };
+            for host in ["public", "six"] {
+                assert_eq!(public(host, "mock").await.unwrap().body, b"patina");
+            }
+            for host in ["stream", "mixed", "dual", "empty"] {
+                assert!(public(host, "mock").await.is_err(), "{protocol} {host}");
+            }
+            let rebind = format!("rebind{i}");
+            assert_eq!(public(&rebind, "mock").await.unwrap().body, b"patina");
+            assert!(public(&rebind, "mock").await.is_err());
+            assert!(public("public", "jump").await.is_err());
             task.abort();
             assert!(task.await.unwrap_err().is_cancelled());
             println!("{protocol} authenticated DNS and HTTP passed");

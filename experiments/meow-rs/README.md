@@ -137,5 +137,40 @@ Build the locked iptv-tunnel tests first so Cargo can work offline. The script
 starts a private loopback network with synthetic TCP and DNS servers. It checks
 VMess, VLESS, Hysteria 2, SOCKS5 and HTTP CONNECT over TLS, and six Shadowsocks
 methods. A temporary certificate is pinned only by the test. The mock server
-rejects every destination except the two test services. No installed proxy
-binary is needed for the normal unit suite.
+rejects every destination except the two test services. Public-shaped IPv4
+and IPv6 answers are routed to the same local echo server as the private
+answer. Each configuration must reject mixed and empty answers, a public
+address that becomes private on the second request and a redirect to a
+private destination. The fixture checks A and AAAA counts plus the exact
+upstream requests. No installed proxy binary is needed for the normal unit suite.
+
+## App controller and private library
+
+Run from the repository root on Linux with the pinned player runtime installed.
+Build the peer first. The test starts it with a private socket for the generated
+profile and outage commands. A new network namespace holds only loopback and
+a documentation address for the peer. The application uses its own encrypted
+profile store, activation marker, route selection and dynamically loaded engine.
+The experiment supplies no Rust code to the app binary.
+
+```sh
+set -e
+export LD_LIBRARY_PATH="$PWD/target/mpv-runtime-linux/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+(cd experiments/meow-rs && cargo build --locked --release)
+cargo build --locked -p iptv-tunnel
+cargo test --locked -p iptv-app --features vpn,test-support --lib --no-run
+export PATINA_TEST_ENGINE="$PWD/target/debug/libiptv_tunnel.so"
+export PATINA_TEST_PEER="$PWD/experiments/meow-rs/target/release/patina-meow-probe"
+unshare --user --map-root-user --net bash -ec '
+    ip link set lo up
+    ip addr add 192.0.2.1/32 dev lo
+    PATINA_TEST_LOCAL_IPV4=192.0.2.1 cargo test --offline --locked \
+        -p iptv-app --features vpn,test-support --lib -- vpn:: vpn_needs_a_profile
+'
+```
+
+Without the optional peer, the isolated test still verifies that an unreadable
+profile blocks old and new playback sessions, ordinary requests and recording
+on activation and restart. It checks a local provider listener for direct
+connections. The opt-in run also checks the same HTTP client and Media3 relay
+across a peer outage, then verifies every recorded packet after recovery.
