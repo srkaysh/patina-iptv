@@ -24,7 +24,7 @@ use std::time::{Duration, Instant};
 
 use super::ffi;
 use super::handle::Mpv;
-use super::stats::PlaybackStats;
+use super::stats::{EntryContext, PlaybackEvent, PlaybackStats, SeekStatus};
 
 /// mpv's warning level: what the failure clues read.
 const LOG_WARN: c_int = 30;
@@ -301,7 +301,7 @@ fn run(
         let cmds = queue.lock().map(|mut q| std::mem::take(&mut *q));
         let mut sent = false;
         for cmd in cmds.unwrap_or_default() {
-            for note in execute(mpv, cmd, bridge) {
+            for note in execute(mpv, cmd, bridge, &stats) {
                 sent |= tx.send(note).is_ok();
             }
         }
@@ -331,6 +331,27 @@ fn run(
                         .is_some_and(|relay| relay.owns_url(&path));
                     // Worker-only unit fixtures synthesize tones without IO.
                     let allowed = allowed || (cfg!(test) && path.starts_with("av://lavfi:"));
+                    let retired = !allowed && bridge.retired(&path);
+                    let spare_prefetch =
+                        allowed && bridge.spare.is_some() && bridge.started == bridge.current;
+                    let hook_entry = if !allowed {
+                        None
+                    } else if spare_prefetch {
+                        bridge.spare
+                    } else {
+                        bridge.current
+                    };
+                    stats.record_event(
+                        bridge.playback_diagnostics,
+                        None,
+                        bridge.entry_context(hook_entry),
+                        PlaybackEvent::OnLoadHook {
+                            allowed,
+                            retired,
+                            spare_prefetch,
+                            started_entry: bridge.started,
+                        },
+                    );
                     if !allowed {
                         let denied = mpv.try_set(
                             "stream-open-filename",
@@ -351,7 +372,7 @@ fn run(
                             bridge.retire_transport();
                             continue;
                         }
-                        if !bridge.retired(&path) {
+                        if !retired {
                             sent |= tx
                                 .send(Note::TransportError(
                                     "ERROR_CODE_PARSING_CONTAINER_UNSUPPORTED",
@@ -375,7 +396,7 @@ fn run(
                     {
                         sent |= tx.send(Note::TransportError(code)).is_ok();
                     }
-                    if let Some(note) = bridge.event(mpv, ev).or_else(|| convert(mpv, ev)) {
+                    if let Some(note) = bridge.event(mpv, ev, &stats).or_else(|| convert(mpv, ev)) {
                         stats.note(&note);
                         sent |= tx.send(note).is_ok();
                     }
@@ -392,7 +413,7 @@ fn run(
 }
 
 /// Runs `cmd`; what it answers.
-fn execute(mpv: &Mpv, cmd: Cmd, bridge: &mut Bridge) -> Vec<Note> {
+fn execute(mpv: &Mpv, cmd: Cmd, bridge: &mut Bridge, stats: &PlaybackStats) -> Vec<Note> {
     match cmd {
         Cmd::PlaybackDiagnostics(enabled) => {
             bridge.playback_diagnostics = enabled;
@@ -517,9 +538,23 @@ fn execute(mpv: &Mpv, cmd: Cmd, bridge: &mut Bridge) -> Vec<Note> {
             let id = ok.then(|| last_entry(mpv)).flatten();
             bridge.load_request = Some(load.clone());
             bridge.load(url, live, id);
+            stats.record_event(
+                bridge.playback_diagnostics,
+                None,
+                bridge.entry_context(id),
+                PlaybackEvent::Load {
+                    accepted: id.is_some(),
+                },
+            );
             vec![Note::Loading { load, entry: id }]
         }
         Cmd::Stop => {
+            stats.record_event(
+                bridge.playback_diagnostics,
+                None,
+                bridge.entry_context(bridge.started.or(bridge.current)),
+                PlaybackEvent::Stop,
+            );
             mpv.command(&["stop"]);
             bridge.retire_transport();
             bridge.load(String::new(), false, None);
@@ -565,7 +600,7 @@ fn execute(mpv: &Mpv, cmd: Cmd, bridge: &mut Bridge) -> Vec<Note> {
             .into_iter()
             .collect(),
         Cmd::Seek { id, ms } => {
-            if bridge.seek(mpv, id, ms) {
+            if bridge.seek(mpv, id, ms, stats) {
                 Vec::new()
             } else {
                 vec![Note::TransportError("ERROR_CODE_IO_UNSPECIFIED")]
@@ -673,13 +708,17 @@ struct Bridge {
     retired_prefixes: std::collections::VecDeque<String>,
     /// The request that produced current/spare, retained after Loading.
     load_request: Option<LoadId>,
-    /// The live stream's address (`None`: nothing live is loaded).
+    /// The live stream's address (`None`: nothing live is bridged).
     url: Option<String>,
+    /// Whether the current load is a live stream, regardless of bridge eligibility.
+    live: bool,
     /// The entry that plays it, and its spare.
     current: Option<i64>,
     spare: Option<i64>,
     /// The entry mpv started last.
     started: Option<i64>,
+    /// The entry that has already completed its initial playback restart.
+    restarted_entry: Option<i64>,
     /// When the current entry started playing.
     since: Option<Instant>,
     /// Only acknowledge positions after SEEK -> PLAYBACK_RESTART. Coalesce
@@ -721,18 +760,40 @@ impl Bridge {
             retired_prefixes: std::collections::VecDeque::new(),
             load_request: None,
             url: None,
+            live: false,
             current: None,
             spare: None,
             started: None,
+            restarted_entry: None,
             since: None,
             pending_seek: None,
             queued_seek: None,
         }
     }
 
-    fn seek(&mut self, mpv: &Mpv, id: u64, ms: u64) -> bool {
+    fn entry_context(&self, entry: Option<i64>) -> EntryContext {
+        EntryContext {
+            entry,
+            current_entry: self.current,
+            spare_entry: self.spare,
+            live: self.live,
+        }
+    }
+
+    fn seek(&mut self, mpv: &Mpv, id: u64, ms: u64, stats: &PlaybackStats) -> bool {
+        let active_entry = self.started.or(self.current);
         if self.pending_seek.is_some() {
             self.queued_seek = Some((id, ms));
+            stats.record_event(
+                self.playback_diagnostics,
+                self.guarded.then_some(mpv),
+                self.entry_context(active_entry),
+                PlaybackEvent::SeekCmd {
+                    status: SeekStatus::Queued,
+                    seek_id: id,
+                    target_ms: ms,
+                },
+            );
             return true;
         }
         if !mpv.command(&[
@@ -740,62 +801,118 @@ impl Bridge {
             &format!("{:.3}", ms as f64 / 1000.0),
             "absolute+exact",
         ]) {
+            stats.record_event(
+                self.playback_diagnostics,
+                self.guarded.then_some(mpv),
+                self.entry_context(active_entry),
+                PlaybackEvent::SeekCmd {
+                    status: SeekStatus::Failed,
+                    seek_id: id,
+                    target_ms: ms,
+                },
+            );
             return false;
         }
         self.pending_seek = Some((id, false));
+        stats.record_event(
+            self.playback_diagnostics,
+            self.guarded.then_some(mpv),
+            self.entry_context(active_entry),
+            PlaybackEvent::SeekCmd {
+                status: SeekStatus::Sent,
+                seek_id: id,
+                target_ms: ms,
+            },
+        );
         true
     }
 
     /// A load replaced the playlist (or a stop cleared it).
     fn load(&mut self, url: String, live: bool, entry: Option<i64>) {
+        self.live = live && entry.is_some();
         self.url = (live && self.enabled && entry.is_some()).then_some(url);
         self.current = entry;
         self.spare = None;
+        self.restarted_entry = None;
         self.since = None;
         self.pending_seek = None;
         self.queued_seek = None;
     }
 
     /// Bridging takes these events first; `Some` replaces their note.
-    fn event(&mut self, mpv: &Mpv, ev: &ffi::mpv_event) -> Option<Note> {
+    fn event(&mut self, mpv: &Mpv, ev: &ffi::mpv_event, stats: &PlaybackStats) -> Option<Note> {
         match ev.event_id {
             ffi::MPV_EVENT_START_FILE => {
                 // SAFETY: the data type mpv documents for the event.
                 // SAFETY: mpv supplies the documented event payload until the next wait_event call.
                 let s = unsafe { &*(ev.data as *const ffi::mpv_event_start_file) };
                 self.started = Some(s.playlist_entry_id);
+                stats.record_event(
+                    self.playback_diagnostics,
+                    None,
+                    self.entry_context(Some(s.playlist_entry_id)),
+                    PlaybackEvent::StartFile,
+                );
                 None
             }
             ffi::MPV_EVENT_SEEK => {
                 if let Some((_, started)) = self.pending_seek.as_mut() {
                     *started = true;
                 }
+                let pending_seek_id = self.pending_seek.map(|(id, _)| id);
+                stats.record_event(
+                    self.playback_diagnostics,
+                    self.guarded.then_some(mpv),
+                    self.entry_context(self.started.or(self.current)),
+                    PlaybackEvent::Seek { pending_seek_id },
+                );
                 None
             }
             ffi::MPV_EVENT_PLAYBACK_RESTART => {
-                if self.pending_seek.is_some_and(|(_, started)| started) {
+                let completed_seek_id = self
+                    .pending_seek
+                    .and_then(|(id, started)| started.then_some(id));
+                let pending_seek_id = self.pending_seek.map(|(id, _)| id);
+                let spontaneous = completed_seek_id.is_none()
+                    && pending_seek_id.is_none()
+                    && self.started.is_some()
+                    && self.restarted_entry == self.started;
+                if self.started.is_some() {
+                    self.restarted_entry = self.started;
+                }
+                stats.record_event(
+                    self.playback_diagnostics,
+                    self.guarded.then_some(mpv),
+                    self.entry_context(self.started.or(self.current)),
+                    PlaybackEvent::PlaybackRestart {
+                        completed_seek_id,
+                        pending_seek_id,
+                        spontaneous,
+                    },
+                );
+                if completed_seek_id.is_some() {
                     self.pending_seek = None;
                     if let Some((id, ms)) = self.queued_seek.take()
-                        && !self.seek(mpv, id, ms)
+                        && !self.seek(mpv, id, ms, stats)
                     {
                         return Some(Note::TransportError("ERROR_CODE_IO_UNSPECIFIED"));
                     }
                 }
-                self.restarted(mpv);
+                self.restarted(mpv, stats);
                 None
             }
             ffi::MPV_EVENT_END_FILE => {
                 // SAFETY: as above.
                 // SAFETY: mpv supplies the documented event payload until the next wait_event call.
                 let e = unsafe { &*(ev.data as *const ffi::mpv_event_end_file) };
-                self.ended(mpv, e.playlist_entry_id, e.reason)
+                self.ended(mpv, e.playlist_entry_id, e.reason, e.error, stats)
             }
             _ => None,
         }
     }
 
     /// The current live entry plays: it gets a spare.
-    fn restarted(&mut self, mpv: &Mpv) {
+    fn restarted(&mut self, mpv: &Mpv, stats: &PlaybackStats) {
         let Some(url) = &self.url else { return };
         if self.current.is_none() || self.started != self.current {
             return;
@@ -814,6 +931,15 @@ impl Bridge {
             .as_ref()
             .is_none_or(|relay| native_guard(mpv, relay.prefix(), SPARE_OPTIONS));
         if !guarded {
+            stats.record_event(
+                self.playback_diagnostics,
+                None,
+                self.entry_context(self.current),
+                PlaybackEvent::SpareAppended {
+                    ok: false,
+                    guarded: false,
+                },
+            );
             return;
         }
         if self.transport.is_none() {
@@ -822,22 +948,114 @@ impl Bridge {
         if mpv.command(&["loadfile", url, "append"]) {
             self.spare = last_entry(mpv);
         }
+        stats.record_event(
+            self.playback_diagnostics,
+            None,
+            self.entry_context(self.current),
+            PlaybackEvent::SpareAppended {
+                ok: self.spare.is_some(),
+                guarded: true,
+            },
+        );
     }
 
     /// The current entry ended: read to its end after it played a while,
     /// it hands over to its spare; any other end drops the spare (mpv
     /// stops instead of going on to it) and is reported as before.
-    fn ended(&mut self, mpv: &Mpv, entry: i64, reason: c_int) -> Option<Note> {
+    fn ended(
+        &mut self,
+        mpv: &Mpv,
+        entry: i64,
+        reason: c_int,
+        error: c_int,
+        stats: &PlaybackStats,
+    ) -> Option<Note> {
+        let elapsed_ms = |played: Option<Duration>| {
+            played.map(|d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
+        };
         if self.current != Some(entry) {
+            stats.record_event(
+                self.playback_diagnostics,
+                self.guarded.then_some(mpv),
+                self.entry_context(Some(entry)),
+                PlaybackEvent::EndFile {
+                    reason,
+                    error,
+                    bridged: false,
+                    played_ms: None,
+                },
+            );
             return None;
         }
-        let spare = self.spare.take()?;
+        let Some(spare) = self.spare.take() else {
+            if stats.events_enabled(self.playback_diagnostics) {
+                let played_ms = elapsed_ms(self.since.map(|t| t.elapsed()));
+                stats.record_event(
+                    self.playback_diagnostics,
+                    self.guarded.then_some(mpv),
+                    self.entry_context(Some(entry)),
+                    PlaybackEvent::EndFile {
+                        reason,
+                        error,
+                        bridged: false,
+                        played_ms,
+                    },
+                );
+            }
+            return None;
+        };
         let played = self.since.take().map(|t| t.elapsed());
+        let played_ms = elapsed_ms(played);
         if reason == ffi::MPV_END_FILE_REASON_EOF && played.is_some_and(|p| p >= MIN_BRIDGED) {
             self.current = Some(spare);
+            let ctx = self.entry_context(Some(entry));
+            stats.record_event(
+                self.playback_diagnostics,
+                None,
+                ctx,
+                PlaybackEvent::SpareHandoff {
+                    from_entry: entry,
+                    to_entry: spare,
+                    played_ms,
+                },
+            );
+            stats.record_event(
+                self.playback_diagnostics,
+                self.guarded.then_some(mpv),
+                ctx,
+                PlaybackEvent::EndFile {
+                    reason,
+                    error,
+                    bridged: true,
+                    played_ms,
+                },
+            );
             return Some(Note::Bridged(spare));
         }
         remove_entry(mpv, spare);
+        let ctx = self.entry_context(Some(entry));
+        stats.record_event(
+            self.playback_diagnostics,
+            None,
+            ctx,
+            PlaybackEvent::SpareDropped {
+                from_entry: entry,
+                dropped_spare: spare,
+                reason,
+                played_ms,
+            },
+        );
+        stats.record_event(
+            self.playback_diagnostics,
+            self.guarded.then_some(mpv),
+            ctx,
+            PlaybackEvent::EndFile {
+                reason,
+                error,
+                bridged: false,
+                played_ms,
+            },
+        );
         None
     }
 }
@@ -973,9 +1191,37 @@ mod tests {
                         return notes;
                     }
                 }
-                Err(RecvTimeoutError::Timeout) => panic!("timed out; {} notes", notes.len()),
+                Err(RecvTimeoutError::Timeout) => {
+                    let kinds: Vec<&'static str> = notes.iter().map(note_kind).collect();
+                    panic!("timed out; {} notes: {kinds:?}", notes.len());
+                }
                 Err(e) => panic!("{e}"),
             }
+        }
+    }
+
+    fn note_kind(note: &Note) -> &'static str {
+        match note {
+            Note::Loading { .. } => "Loading",
+            Note::LoadRejected { .. } => "LoadRejected",
+            Note::GuardFailed { .. } => "GuardFailed",
+            Note::TransportError(_) => "TransportError",
+            Note::Started(_) => "Started",
+            Note::Ended { .. } => "Ended",
+            Note::Bridged(_) => "Bridged",
+            Note::Restarted { .. } => "Restarted",
+            Note::Buffering(_) => "Buffering",
+            Note::Width(_) => "Width",
+            Note::Height(_) => "Height",
+            Note::Aspect(_) => "Aspect",
+            Note::Log { .. } => "Log",
+            Note::Position(_) => "Position",
+            #[cfg(not(target_os = "ios"))]
+            Note::Cadence(_, _) => "Cadence",
+            Note::Timeline { .. } => "Timeline",
+            Note::Tracks(_) => "Tracks",
+            Note::Fps(_) => "Fps",
+            Note::Channels(_) => "Channels",
         }
     }
 
@@ -1247,6 +1493,7 @@ mod tests {
         );
         let retired = bridge.transport.as_ref().unwrap().url().to_owned();
         let mpv = mpv();
+        let stats = PlaybackStats::new(0);
         execute(
             &mpv,
             Cmd::Http {
@@ -1255,6 +1502,7 @@ mod tests {
                 fields: vec!["Authorization: synthetic-new-identity".into()],
             },
             &mut bridge,
+            &stats,
         );
         assert!(bridge.transport.is_none());
         assert!(
@@ -1419,6 +1667,7 @@ mod tests {
             bridge.guarded = fault.is_some();
             bridge.guard_fault = fault;
             let request = LoadId::new();
+            let stats = PlaybackStats::new(0);
             let notes = execute(
                 &mpv,
                 Cmd::Load {
@@ -1430,6 +1679,7 @@ mod tests {
                     options: super::super::map::load_options(false, false),
                 },
                 &mut bridge,
+                &stats,
             );
             assert_eq!(notes.len(), 1, "one completion per refused command");
             assert!(matches!(&notes[0], Note::LoadRejected { load, code }
@@ -1483,6 +1733,7 @@ mod tests {
     #[test]
     fn the_bridge_keeps_to_its_entry() {
         let mpv = mpv();
+        let stats = PlaybackStats::new(0);
         let mut bridge = Bridge::new();
         bridge.enabled = false;
         bridge.load("http://stream.example.test/live.ts".into(), true, Some(1));
@@ -1495,29 +1746,29 @@ mod tests {
         // Not the current entry, or no spare: not the bridge's.
         assert!(
             bridge
-                .ended(&mpv, 2, ffi::MPV_END_FILE_REASON_EOF)
+                .ended(&mpv, 2, ffi::MPV_END_FILE_REASON_EOF, 0, &stats)
                 .is_none()
         );
         assert!(
             bridge
-                .ended(&mpv, 1, ffi::MPV_END_FILE_REASON_EOF)
+                .ended(&mpv, 1, ffi::MPV_END_FILE_REASON_EOF, 0, &stats)
                 .is_none()
         );
         // Restarts of another entry make no spare.
         bridge.started = Some(3);
-        bridge.restarted(&mpv);
+        bridge.restarted(&mpv, &stats);
         assert_eq!((bridge.spare, bridge.since), (None, None));
         // A restart of the current entry that has its spare (a rebuffer):
         // timed from then, no second spare.
         bridge.started = Some(1);
         bridge.spare = Some(9);
-        bridge.restarted(&mpv);
+        bridge.restarted(&mpv, &stats);
         assert!(bridge.since.is_some());
         assert_eq!(mpv.get_i64(c"playlist-count"), Some(0));
         // A spare and long enough: the bridge.
         bridge.since = Instant::now().checked_sub(MIN_BRIDGED);
         assert!(matches!(
-            bridge.ended(&mpv, 1, ffi::MPV_END_FILE_REASON_EOF),
+            bridge.ended(&mpv, 1, ffi::MPV_END_FILE_REASON_EOF, 0, &stats),
             Some(Note::Bridged(9))
         ));
         assert_eq!(bridge.current, Some(9));
@@ -1526,7 +1777,7 @@ mod tests {
         bridge.since = Instant::now().checked_sub(MIN_BRIDGED);
         assert!(
             bridge
-                .ended(&mpv, 9, ffi::MPV_END_FILE_REASON_ERROR)
+                .ended(&mpv, 9, ffi::MPV_END_FILE_REASON_ERROR, -13, &stats)
                 .is_none()
         );
         assert_eq!(bridge.spare, None);
@@ -1620,5 +1871,413 @@ mod tests {
             Some(Note::Log { warn: true, .. })
         ));
         assert!(convert(&mpv, &event(99, 0, std::ptr::null_mut())).is_none());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn playback_diagnostics_trace_discontinuity_seek_and_spare_lifecycle() {
+        const CHILD: &str = "IPTV_PLAYBACK_TRACE_TEST_CHILD";
+        if std::env::var_os(CHILD).is_none() {
+            let mut child = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "mpv::worker::tests::playback_diagnostics_trace_discontinuity_seek_and_spare_lifecycle",
+                ])
+                .env(CHILD, "1")
+                .env_remove("IPTV_RS_PLAYBACK_STATS")
+                .env_remove("IPTV_RS_LIVE_BRIDGE")
+                .spawn()
+                .expect("spawn child test");
+            let deadline = Instant::now() + PATIENCE * 2;
+            loop {
+                if let Some(status) = child.try_wait().expect("poll child test") {
+                    assert!(
+                        status.success(),
+                        "playback diagnostics child test failed: {status}"
+                    );
+                    return;
+                }
+                if Instant::now() >= deadline {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    panic!("playback diagnostics child test exceeded deadline");
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        }
+
+        use serde_json::Value;
+        use std::io::{Read, Write};
+
+        struct CaptureLog(Mutex<Vec<(String, Value)>>);
+        impl log::Log for CaptureLog {
+            fn enabled(&self, metadata: &log::Metadata<'_>) -> bool {
+                matches!(
+                    metadata.target(),
+                    "iptv_player_mpv::playback_stats" | "iptv_player_mpv::playback_events"
+                )
+            }
+            fn log(&self, record: &log::Record<'_>) {
+                if self.enabled(record.metadata()) {
+                    let parsed: Value = serde_json::from_str(&record.args().to_string())
+                        .expect("diagnostic record must be valid JSON");
+                    self.0
+                        .lock()
+                        .unwrap()
+                        .push((record.target().to_owned(), parsed));
+                }
+            }
+            fn flush(&self) {}
+        }
+        static LOG: CaptureLog = CaptureLog(Mutex::new(Vec::new()));
+        log::set_logger(&LOG).unwrap();
+        log::set_max_level(log::LevelFilter::Info);
+
+        let take_records = || std::mem::take(&mut *LOG.0.lock().unwrap());
+
+        // 1. Diagnostics off: zero records emitted across load, seek, and stop.
+        {
+            let mpv = mpv();
+            let worker = Worker::spawn(mpv, 1, || {});
+            worker.send(load(tone(5.0), false));
+            notes_until(&worker, |n| matches!(n, Note::Restarted { .. }));
+            worker.send(Cmd::Seek { id: 1, ms: 1000 });
+            notes_until(&worker, |n| matches!(n, Note::Restarted { .. }));
+            worker.send(Cmd::Stop);
+            notes_until(&worker, ended);
+            assert!(
+                take_records().is_empty(),
+                "no diagnostic records may be emitted when diagnostics are disabled"
+            );
+        }
+
+        // 2. Explicit seek lifecycle on a non-live stream with diagnostics enabled.
+        {
+            let mpv = mpv();
+            let worker = Worker::spawn(mpv, 2, || {});
+            worker.send(Cmd::PlaybackDiagnostics(true));
+            worker.send(load(tone(8.0), false));
+            let notes = notes_until(&worker, |n| matches!(n, Note::Restarted { .. }));
+            let entry = loaded(&notes).expect("entry id");
+            worker.send(Cmd::Seek { id: 7, ms: 2500 });
+            notes_until(&worker, |n| matches!(n, Note::Restarted { .. }));
+            worker.send(Cmd::Stop);
+            notes_until(&worker, ended);
+
+            let records = take_records();
+            let events: Vec<&Value> = records
+                .iter()
+                .filter(|(t, _)| t == "iptv_player_mpv::playback_events")
+                .map(|(_, v)| v)
+                .collect();
+            assert!(
+                events.iter().any(|e| {
+                    e["event"] == "load" && e["accepted"] == true && e["entry"] == entry
+                })
+            );
+            assert!(
+                events
+                    .iter()
+                    .any(|e| e["event"] == "start_file" && e["entry"] == entry)
+            );
+            assert!(events.iter().any(|e| {
+                e["event"] == "seek_cmd"
+                    && e["status"] == "sent"
+                    && e["seek_id"] == 7
+                    && e["target_ms"] == 2500
+                    && e["entry"] == entry
+            }));
+            assert!(events.iter().any(|e| {
+                e["event"] == "seek" && e["pending_seek_id"] == 7 && e["entry"] == entry
+            }));
+            assert!(events.iter().any(|e| {
+                e["event"] == "playback_restart"
+                    && e["completed_seek_id"] == 7
+                    && e["spontaneous"] == false
+                    && e["entry"] == entry
+            }));
+            assert!(
+                events
+                    .iter()
+                    .any(|e| e["event"] == "stop" && e["entry"] == entry)
+            );
+            assert!(events.iter().any(|e| {
+                e["event"] == "end_file" && e["reason_name"] == "stop" && e["entry"] == entry
+            }));
+        }
+
+        // 2b. Bridge handoff, queued/failed seek, and IPTV_RS_LIVE_BRIDGE=0 live identity.
+        {
+            let mpv = mpv();
+            let stats = PlaybackStats::new(22);
+            let mut bridge = Bridge::new();
+            bridge.playback_diagnostics = true;
+            bridge.enabled = false;
+            bridge.load("http://stream.example.test/live.ts".into(), true, Some(10));
+            assert!(bridge.entry_context(Some(10)).live);
+            bridge.enabled = true;
+            bridge.load("http://stream.example.test/live.ts".into(), true, Some(11));
+            bridge.spare = Some(12);
+            bridge.since = Instant::now().checked_sub(MIN_BRIDGED);
+            assert!(matches!(
+                bridge.ended(&mpv, 11, ffi::MPV_END_FILE_REASON_EOF, 0, &stats),
+                Some(Note::Bridged(12))
+            ));
+            // Idle handle: seek fails, and a pending seek queues a second one.
+            assert!(!bridge.seek(&mpv, 1, 500, &stats));
+            bridge.pending_seek = Some((2, false));
+            assert!(bridge.seek(&mpv, 3, 1500, &stats));
+            let records = take_records();
+            let events: Vec<&Value> = records
+                .iter()
+                .filter(|(t, _)| t == "iptv_player_mpv::playback_events")
+                .map(|(_, v)| v)
+                .collect();
+            assert!(events.iter().any(|e| {
+                e["event"] == "spare_handoff" && e["from_entry"] == 11 && e["to_entry"] == 12
+            }));
+            assert!(
+                events.iter().any(|e| {
+                    e["event"] == "end_file" && e["bridged"] == true && e["entry"] == 11
+                })
+            );
+            assert!(events.iter().any(|e| {
+                e["event"] == "seek_cmd" && e["status"] == "failed" && e["seek_id"] == 1
+            }));
+            assert!(events.iter().any(|e| {
+                e["event"] == "seek_cmd" && e["status"] == "queued" && e["seek_id"] == 3
+            }));
+        }
+
+        // 3. Synthetic live MPEG-TS with a 20s backward PTS discontinuity (no seek sent).
+        let dir = tempfile::tempdir().unwrap();
+        let seg1 = dir.path().join("seg1.ts");
+        let seg2 = dir.path().join("seg2.ts");
+        let run_ffmpeg = |offset: &str, out: &std::path::Path| -> Option<()> {
+            let status = std::process::Command::new("ffmpeg")
+                .args([
+                    "-nostdin",
+                    "-loglevel",
+                    "error",
+                    "-f",
+                    "lavfi",
+                    "-i",
+                    "color=c=blue:s=160x90:r=30:d=1.5",
+                    "-f",
+                    "lavfi",
+                    "-i",
+                    "sine=f=440:r=48000:d=1.5",
+                    "-c:v",
+                    "mpeg2video",
+                    "-c:a",
+                    "aac",
+                    "-output_ts_offset",
+                    offset,
+                    "-f",
+                    "mpegts",
+                ])
+                .arg(out)
+                .status()
+                .ok()?;
+            status.success().then_some(())
+        };
+        if run_ffmpeg("100", &seg1).is_none() || run_ffmpeg("80", &seg2).is_none() {
+            assert!(
+                std::env::var("IPTV_REQUIRE_PLAYER_TESTS").as_deref() != Ok("1"),
+                "ffmpeg required for synthetic PTS discontinuity test"
+            );
+            return;
+        }
+        let mut combined = std::fs::read(&seg1).unwrap();
+        combined.extend_from_slice(&std::fs::read(&seg2).unwrap());
+        let payload = Arc::new(combined);
+
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let address = listener.local_addr().unwrap();
+        let stop_server = Arc::new(AtomicBool::new(false));
+        let stop_flag = stop_server.clone();
+        let server = std::thread::spawn(move || {
+            let mut served = 0usize;
+            while !stop_flag.load(Ordering::Acquire) {
+                let Ok((mut stream, _)) = listener.accept() else {
+                    std::thread::sleep(Duration::from_millis(5));
+                    continue;
+                };
+                stream.set_nonblocking(false).unwrap();
+                let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
+                let _ = stream.set_write_timeout(Some(Duration::from_secs(2)));
+                let mut req = [0_u8; 2048];
+                let _ = stream.read(&mut req);
+                served += 1;
+                if served == 1 {
+                    let header = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: video/mp2t\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                        payload.len()
+                    );
+                    let _ = stream
+                        .write_all(header.as_bytes())
+                        .and_then(|()| stream.write_all(&payload));
+                } else {
+                    // Bound responses so a slow CI runner cannot spin in a spare handoff loop.
+                    let _ = stream.write_all(
+                        b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                    );
+                }
+            }
+        });
+
+        struct ServerGuard(Arc<AtomicBool>, Option<std::thread::JoinHandle<()>>);
+        impl Drop for ServerGuard {
+            fn drop(&mut self) {
+                self.0.store(true, Ordering::Release);
+                if let Some(handle) = self.1.take() {
+                    let _ = handle.join();
+                }
+            }
+        }
+        let _server_guard = ServerGuard(stop_server, Some(server));
+
+        fn local_policy(public_only: bool) -> iptv_net::playback::PlaybackPolicy {
+            iptv_net::playback::PlaybackPolicy {
+                public_only,
+                ..Default::default()
+            }
+        }
+        let previous = super::super::POLICY.replace(local_policy);
+        let mpv = mpv();
+        mpv.set("vo", "null");
+        let worker = Worker::spawn(mpv, 3, || {});
+        super::super::POLICY.set(previous);
+
+        let secret_token = "synthetic-secret-token-do-not-log";
+        worker.send(Cmd::PlaybackDiagnostics(true));
+        worker.send(Cmd::Load {
+            load: LoadId::new(),
+            public_only: false,
+            allow_https_downgrade: false,
+            url: format!("http://{address}/live.ts?token={secret_token}"),
+            live: true,
+            options: super::super::map::load_options(true, false),
+        });
+        // Total duration is 3.0s (< MIN_BRIDGED = 5s) so the live entry drops
+        // its spare and ends cleanly rather than looping on spare handoffs.
+        // Fail fast if the runtime lacks patina-relay-guard-v1 instead of
+        // waiting out the full timeout.
+        let notes = notes_until(&worker, |n| {
+            matches!(
+                n,
+                Note::Ended { .. }
+                    | Note::Bridged(_)
+                    | Note::LoadRejected { .. }
+                    | Note::Loading { entry: None, .. }
+            )
+        });
+        assert!(
+            !notes.iter().any(|n| matches!(n, Note::LoadRejected { .. })),
+            "HTTP live load was rejected (ensure pinned libmpv with patina-relay-guard-v1 is on LD_LIBRARY_PATH): {:?}",
+            notes.iter().map(note_kind).collect::<Vec<_>>()
+        );
+        let entry = loaded(&notes).expect("live entry id");
+        let bridged = notes.iter().any(|n| matches!(n, Note::Bridged(_)));
+        if bridged {
+            worker.send(Cmd::Stop);
+            notes_until(&worker, ended);
+        } else {
+            assert!(
+                notes.iter().any(ended),
+                "expected live entry EOF: {:?}",
+                notes.iter().map(note_kind).collect::<Vec<_>>()
+            );
+        }
+
+        drop(_server_guard);
+
+        let records = take_records();
+        for (_, rec) in &records {
+            let serialized = rec.to_string();
+            assert!(
+                !serialized.contains(secret_token) && !serialized.contains("127.0.0.1"),
+                "diagnostic record must never leak URLs or tokens: {serialized}"
+            );
+        }
+
+        let events: Vec<&Value> = records
+            .iter()
+            .filter(|(t, _)| t == "iptv_player_mpv::playback_events")
+            .map(|(_, v)| v)
+            .collect();
+        assert!(
+            !events
+                .iter()
+                .any(|e| matches!(e["event"].as_str(), Some("seek_cmd" | "seek"))),
+            "no seek may be recorded for a live PTS discontinuity"
+        );
+        assert!(
+            events.iter().any(|e| {
+                e["event"] == "on_load_hook"
+                    && e["allowed"] == true
+                    && e["spare_prefetch"] == false
+                    && e["entry"] == entry
+            }),
+            "initial live on_load_hook must be recorded: {events:?}"
+        );
+        assert!(
+            events.iter().any(|e| {
+                e["event"] == "spare_appended"
+                    && e["ok"] == true
+                    && e["entry"] == entry
+                    && e["spare_entry"].as_i64().is_some()
+            }),
+            "live entry must record spare_appended: {events:?}"
+        );
+        assert!(
+            events.iter().any(|e| {
+                e["event"] == "playback_restart"
+                    && e["spontaneous"] == true
+                    && e["completed_seek_id"].is_null()
+                    && e["entry"] == entry
+            }),
+            "backward PTS discontinuity must record a spontaneous playback_restart on the same entry: {events:?}"
+        );
+        if bridged {
+            assert!(
+                events
+                    .iter()
+                    .any(|e| e["event"] == "spare_handoff" && e["from_entry"] == entry),
+                "bridged live EOF must record spare_handoff: {events:?}"
+            );
+        } else {
+            assert!(
+                events.iter().any(|e| {
+                    e["event"] == "spare_dropped"
+                        && e["from_entry"] == entry
+                        && e["reason_name"] == "eof"
+                }),
+                "short live EOF must record spare_dropped: {events:?}"
+            );
+        }
+        assert!(
+            events.iter().any(|e| {
+                e["event"] == "end_file"
+                    && e["reason_name"] == "eof"
+                    && e["bridged"] == bridged
+                    && e["entry"] == entry
+            }),
+            "live EOF must be recorded: {events:?}"
+        );
+        let stats_samples: Vec<&Value> = records
+            .iter()
+            .filter(|(t, _)| t == "iptv_player_mpv::playback_stats")
+            .map(|(_, v)| v)
+            .collect();
+        assert!(
+            stats_samples.iter().any(|s| {
+                s["entry"] == entry
+                    && s["time_pos"].as_f64().is_some()
+                    && s["audio_pts"].as_f64().is_some()
+            }),
+            "periodic playback_stats must include time_pos and audio_pts: {stats_samples:?}"
+        );
     }
 }
