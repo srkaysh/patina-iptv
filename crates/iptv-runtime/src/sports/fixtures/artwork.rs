@@ -1,5 +1,8 @@
 //! Owner-local, rights-gated raster artwork for visible Sports rows.
 
+#[cfg(feature = "native")]
+mod disk;
+
 use std::collections::{BTreeMap, VecDeque};
 use std::fmt;
 use std::future::{Future, pending, poll_fn};
@@ -285,6 +288,7 @@ struct Entry {
     asset: Asset,
     loaded: Option<VettedArtwork>,
     fetched: i64,
+    expires: i64,
 }
 
 impl Entry {
@@ -294,7 +298,7 @@ impl Entry {
         } else {
             FAILURE_TTL
         };
-        (0..ttl).contains(&now.saturating_sub(self.fetched))
+        now < self.expires && (0..ttl).contains(&now.saturating_sub(self.fetched))
     }
 
     fn size(&self) -> usize {
@@ -310,11 +314,12 @@ struct Flight {
 
 impl State {
     fn cached(&mut self, asset: &Asset, now: i64) -> Option<Option<VettedArtwork>> {
-        self.entries.retain(|entry| entry.valid(now));
+        self.entries
+            .retain(|entry| entry.fetched > now || entry.valid(now));
         let at = self
             .entries
             .iter()
-            .position(|entry| &entry.asset == asset)?;
+            .position(|entry| &entry.asset == asset && entry.fetched <= now)?;
         let cached = self.entries.remove(at)?;
         let result = cached.loaded.clone();
         self.entries.push_back(cached);
@@ -322,12 +327,24 @@ impl State {
     }
 
     fn retain_result(&mut self, asset: Asset, loaded: Option<VettedArtwork>, fetched: i64) {
-        self.entries
-            .retain(|entry| entry.valid(fetched) && entry.asset != asset);
+        self.retain_until(asset, loaded, fetched, i64::MAX);
+    }
+
+    fn retain_until(
+        &mut self,
+        asset: Asset,
+        loaded: Option<VettedArtwork>,
+        fetched: i64,
+        expires: i64,
+    ) {
+        self.entries.retain(|entry| {
+            entry.asset != asset && (entry.fetched > fetched || entry.valid(fetched))
+        });
         let newest = Entry {
             asset,
             loaded,
             fetched,
+            expires,
         };
         let mut total = self.entries.iter().map(Entry::size).sum::<usize>() + newest.size();
         while total > CACHE_BYTES || self.entries.len() >= MAX_ENTRIES {
@@ -371,6 +388,8 @@ struct Transport {
     client: Arc<OnceLock<Result<Client, FixtureError>>>,
     permits: Arc<Semaphore>,
     probe: ArtworkProbe,
+    #[cfg(feature = "native")]
+    reads: Arc<Semaphore>,
 }
 
 impl Transport {
@@ -426,6 +445,10 @@ async fn download(
         bytes.extend_from_slice(&chunk);
     }
 
+    vet(bytes, probe)
+}
+
+fn vet(bytes: Vec<u8>, probe: ArtworkProbe) -> Result<VettedArtwork, FixtureError> {
     if !(bytes.starts_with(b"\x89PNG\r\n\x1a\n")
         || bytes.starts_with(b"\xff\xd8\xff")
         || (bytes.starts_with(b"RIFF") && bytes.get(8..12) == Some(b"WEBP")))
@@ -452,8 +475,65 @@ fn network_error(error: iptv_import::FetchError) -> FixtureError {
     }
 }
 
+/// A locally available team logo and its refresh status.
+#[derive(Debug)]
+pub struct RestoredLogo {
+    /// Vetted bytes that can be displayed immediately.
+    pub image: VettedArtwork,
+    /// Refresh when current metadata permits it and no retry cooldown applies.
+    pub stale: bool,
+}
+
+/// Weak handles let consent changes cancel active rows even before the UI
+/// observes the new setting. They do not extend the lifetime of the cache.
+#[derive(Default)]
+pub(in crate::sports) struct ArtworkRegistry {
+    caches: std::cell::RefCell<Vec<Weak<Mutex<State>>>>,
+    purged: std::cell::Cell<bool>,
+}
+
+impl ArtworkRegistry {
+    fn track(&self, cache: &ArtworkCache) {
+        self.purged.set(false);
+        let mut caches = self.caches.borrow_mut();
+        caches.retain(|weak| weak.strong_count() > 0);
+        caches.push(Arc::downgrade(&cache.state));
+    }
+
+    pub(super) fn consent(&self, consent: super::FixtureConsent, owner: &Services) {
+        if consent == super::FixtureConsent::OptedIn {
+            self.purged.set(false);
+            return;
+        }
+        let mut purge = !self.purged.replace(true);
+        let caches: Vec<_> = self
+            .caches
+            .borrow()
+            .iter()
+            .filter_map(Weak::upgrade)
+            .collect();
+        for cache in caches {
+            if let Ok(mut state) = cache.lock()
+                && state.policy.take().is_some()
+            {
+                purge = true;
+                state.entries.clear();
+                let flights = state.invalidate();
+                drop(state);
+                cancel_flights(flights);
+            }
+        }
+        if purge {
+            #[cfg(feature = "native")]
+            disk::purge(owner);
+            #[cfg(not(feature = "native"))]
+            let _ = owner;
+        }
+    }
+}
+
 /// One renderer-facing cache tied to a runtime owner. Construct once for the
-/// owner and share it across rows. Nothing is written to profile storage.
+/// owner and share it across rows. Native owners also keep a bounded private disk cache.
 #[derive(Clone)]
 pub struct ArtworkCache {
     owner: Services,
@@ -473,6 +553,21 @@ impl ArtworkCache {
     /// Reads already vetted bytes for a projected team logo.
     pub fn cached_team_logo(&self, logo: &TeamLogo, now: i64) -> Option<VettedArtwork> {
         self.cached(&logo.provider, &logo.candidate, TeamLogo::REVISION, now)
+    }
+
+    /// Restores a logo without network access. Fresh hits also populate RAM.
+    /// A stale hit can be displayed while a current observation refreshes it.
+    pub async fn restore_team_logo(&self, logo: &TeamLogo, now: i64) -> Option<RestoredLogo> {
+        if let Some(image) = self.cached_team_logo(logo, now) {
+            return Some(RestoredLogo {
+                image,
+                stale: false,
+            });
+        }
+        #[cfg(feature = "native")]
+        return self.restore_disk(logo, now).await;
+        #[cfg(not(feature = "native"))]
+        None
     }
 
     /// Resolves a projected team logo through the approved provider and origin policy.
@@ -501,6 +596,8 @@ impl ArtworkCache {
                 client: Arc::new(OnceLock::new()),
                 permits: Arc::new(Semaphore::new(PARALLEL)),
                 probe,
+                #[cfg(feature = "native")]
+                reads: Arc::new(Semaphore::new(PARALLEL)),
             }),
             state: Arc::new(Mutex::new(state)),
         };
@@ -535,6 +632,10 @@ impl ArtworkCache {
         let flights = if let Ok(mut state) = self.state.lock() {
             if state.policy == policy {
                 return;
+            }
+            #[cfg(feature = "native")]
+            if state.policy.is_some() && self.owner.is_current() {
+                disk::purge(&self.owner);
             }
             state.policy = policy;
             state.entries.clear();
@@ -743,6 +844,12 @@ impl Work {
             .timeout_at(until, attempt)
             .await
             .unwrap_or(Some(Err(FixtureError::Transport)));
+        #[cfg(feature = "native")]
+        if let Some(Ok(Some(image))) = &loaded
+            && self.asset.revision == TeamLogo::REVISION
+        {
+            self.save_disk(&owner, image).await;
+        }
         let Some(state) = self.state.upgrade() else {
             return;
         };
@@ -817,7 +924,9 @@ impl Runtime {
         let network = Some(Arc::new(crate::native::network::NativeNetwork) as Arc<dyn Network>);
         #[cfg(not(feature = "native"))]
         let network = None;
-        ArtworkCache::new(self.services(), network, probe)
+        let cache = ArtworkCache::new(self.services(), network, probe);
+        self.sports_state().artwork.track(&cache);
+        cache
     }
 }
 
@@ -953,6 +1062,7 @@ mod tests {
             started,
         };
         let cache = ArtworkCache::new(owner.services(), Some(Arc::new(client)), png_size);
+        owner.sports_state().artwork.track(&cache);
         cache.set_policy(Some(policy("review-1")));
         cache.set_visibility(ArtworkVisibility::Visible);
         (cache, observe)
@@ -990,6 +1100,270 @@ mod tests {
             .await
             .expect("request started")
             .expect("test client")
+    }
+
+    fn logo() -> TeamLogo {
+        TeamLogo::new(
+            PROVIDER,
+            candidate("generated.png"),
+            TeamLogoSource::Scoreboard,
+            TeamLogoObservation::Current,
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn restart_reuses_fresh_artwork_and_refreshes_stale_bytes_without_losing_the_offline_copy() {
+        let (directory, owner, executor) = runtime();
+        let current = logo();
+        let mut retained = current.clone();
+        retained.observation = TeamLogoObservation::Retained;
+        let (cache, _observe) = setup(&owner, vec![Script::Ready(Response::good())]);
+        let expected = executor
+            .block_on(cache.fetch_team_logo(&current, NOW))
+            .unwrap()
+            .unwrap();
+        cache.set_visibility(ArtworkVisibility::Hidden);
+        assert!(owner.flush_files(DEADLINE));
+        drop(cache);
+        drop(owner);
+
+        let restarted = Runtime::new(Ports::new(directory.path().into(), |_| {
+            Ok(DatabaseKey::from_bytes([0x76; 32]))
+        }));
+        restarted.start_services();
+        let (cache, mut observe) = setup(
+            &restarted,
+            vec![
+                Script::Ready(Response {
+                    status: 503,
+                    ..Response::good()
+                }),
+                Script::Ready(Response {
+                    bytes: png(64, 96),
+                    ..Response::good()
+                }),
+            ],
+        );
+        executor.block_on(async {
+            let stale = NOW + 30 * 86_400;
+            let mut variant = current.clone();
+            variant.candidate.variant = None;
+            let mut team = current.clone();
+            team.candidate.team = TeamKey("other".into());
+            let mut url = current.clone();
+            url.candidate.href.push('x');
+            for changed in [variant, team, url] {
+                assert!(cache.restore_team_logo(&changed, NOW).await.is_none());
+            }
+            assert_eq!(
+                cache
+                    .restore_team_logo(&retained, stale - 1)
+                    .await
+                    .unwrap()
+                    .image,
+                expected
+            );
+            assert_eq!(
+                cache
+                    .fetch_team_logo(&current, stale - 1)
+                    .await
+                    .unwrap()
+                    .as_ref(),
+                Some(&expected)
+            );
+            assert!(cache.cached_team_logo(&current, stale).is_none());
+            assert_eq!(
+                cache
+                    .restore_team_logo(&current, stale)
+                    .await
+                    .unwrap()
+                    .image,
+                expected
+            );
+            assert!(observe.try_recv().is_err());
+            assert_eq!(cache.fetch_team_logo(&current, stale).await, Ok(None));
+            assert!(observe.try_recv().is_ok());
+            assert_eq!(
+                cache
+                    .restore_team_logo(&retained, stale + 1)
+                    .await
+                    .map(|hit| hit.image),
+                Some(expected)
+            );
+            assert_eq!(cache.fetch_team_logo(&current, stale + 1).await, Ok(None));
+            assert!(observe.try_recv().is_err());
+            let refreshed = cache
+                .fetch_team_logo(&current, stale + FAILURE_TTL)
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(refreshed.dimensions(), (64, 96));
+            assert!(observe.try_recv().is_ok());
+            let (reopened, _requests) = setup(&restarted, vec![]);
+            assert_eq!(
+                reopened
+                    .restore_team_logo(&current, stale + FAILURE_TTL)
+                    .await
+                    .map(|hit| hit.image),
+                Some(refreshed)
+            );
+            reopened.set_policy(None);
+            reopened.set_policy(Some(policy("review-1")));
+            assert!(
+                reopened
+                    .restore_team_logo(&current, stale + FAILURE_TTL)
+                    .await
+                    .is_none()
+            );
+        });
+    }
+
+    #[test]
+    fn delayed_disk_hit_preserves_a_newer_retry_cooldown() {
+        let (_directory, owner, executor) = runtime();
+        let (cache, _observe) = setup(&owner, vec![Script::Ready(Response::good())]);
+        let current = logo();
+        executor.block_on(async {
+            let image = cache.fetch_team_logo(&current, NOW).await.unwrap().unwrap();
+            let (cache, mut observe) = setup(&owner, vec![]);
+            let reads = &cache.transport.as_ref().unwrap().reads;
+            let held = reads.acquire_many(PARALLEL as u32).await.unwrap();
+            let mut restore = pin!(cache.restore_team_logo(&current, NOW));
+            let mut cx = Context::from_waker(Waker::noop());
+            assert!(restore.as_mut().poll(&mut cx).is_pending());
+            let asset = Asset::from_candidate(&current.candidate, TeamLogo::REVISION).unwrap();
+            cache
+                .state
+                .lock()
+                .unwrap()
+                .retain_result(asset, None, NOW + 1);
+            drop(held);
+            let hit = restore.await.unwrap();
+            assert_eq!(hit.image, image);
+            assert!(!hit.stale);
+            assert_eq!(cache.fetch_team_logo(&current, NOW + 2).await, Ok(None));
+            assert!(observe.try_recv().is_err());
+        });
+    }
+
+    #[test]
+    fn revoking_fixture_consent_cancels_pending_artwork_before_a_late_response() {
+        let (directory, owner, executor) = runtime();
+        let (send, held) = oneshot::channel();
+        let (cache, mut observe) = setup(&owner, vec![Script::Held(held)]);
+        let current = logo();
+        executor.block_on(async {
+            let mut request = pin!(cache.fetch_team_logo(&current, NOW));
+            let mut cx = Context::from_waker(Waker::noop());
+            assert!(request.as_mut().poll(&mut cx).is_pending());
+            started(&mut observe).await;
+            owner.set_sports_fixture_consent(crate::sports::fixtures::FixtureConsent::Disabled);
+            let _ = send.send(Response::good());
+            assert_eq!(request.await, Err(FixtureError::Canceled));
+        });
+        assert!(owner.flush_files(DEADLINE));
+        assert!(
+            !std::fs::read_dir(directory.path())
+                .unwrap()
+                .flatten()
+                .any(|file| file
+                    .file_name()
+                    .to_string_lossy()
+                    .starts_with("sports-logos-"))
+        );
+    }
+
+    #[test]
+    fn disabling_again_purges_logos_even_after_the_renderer_was_dropped() {
+        use crate::sports::fixtures::FixtureConsent;
+        let (_directory, owner, executor) = runtime();
+        assert!(owner.configure_espn_sports());
+        let (cache, _observe) = setup(&owner, vec![Script::Ready(Response::good())]);
+        owner.set_sports_fixture_consent(FixtureConsent::Disabled);
+        owner.set_sports_fixture_consent(FixtureConsent::OptedIn);
+        cache.set_policy(Some(policy("review-1")));
+        executor
+            .block_on(cache.fetch_team_logo(&logo(), NOW))
+            .unwrap()
+            .unwrap();
+        assert!(owner.flush_files(DEADLINE));
+        drop(cache);
+        owner.set_sports_fixture_consent(FixtureConsent::Disabled);
+        assert!(owner.flush_files(DEADLINE));
+        let (cache, _observe) = setup(&owner, vec![]);
+        assert!(
+            executor
+                .block_on(cache.restore_team_logo(&logo(), NOW))
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn disabling_fixtures_before_opening_sports_removes_previous_logos() {
+        let (directory, owner, executor) = runtime();
+        let (cache, _observe) = setup(&owner, vec![Script::Ready(Response::good())]);
+        executor
+            .block_on(cache.fetch_team_logo(&logo(), NOW))
+            .unwrap()
+            .unwrap();
+        assert!(owner.flush_files(DEADLINE));
+        drop(cache);
+        drop(owner);
+
+        let orphan = directory.path().join("sports-logos-v1-0.bin.tmp");
+        std::fs::write(&orphan, png(32, 48)).unwrap();
+        let restarted = Runtime::new(Ports::new(directory.path().into(), |_| {
+            Ok(DatabaseKey::from_bytes([0x76; 32]))
+        }));
+        restarted.start_services();
+        assert!(restarted.configure_espn_sports());
+        restarted.set_sports_fixture_consent(crate::sports::fixtures::FixtureConsent::Disabled);
+        assert!(restarted.flush_files(DEADLINE));
+        assert!(!orphan.exists());
+        let (cache, _observe) = setup(&restarted, vec![]);
+        assert!(
+            executor
+                .block_on(cache.restore_team_logo(&logo(), NOW))
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn corrupted_disk_logo_is_a_miss_and_the_network_can_repair_it() {
+        let (directory, owner, executor) = runtime();
+        let (cache, _observe) = setup(&owner, vec![Script::Ready(Response::good())]);
+        executor
+            .block_on(cache.fetch_team_logo(&logo(), NOW))
+            .unwrap()
+            .unwrap();
+        assert!(owner.flush_files(DEADLINE));
+        let path = std::fs::read_dir(directory.path())
+            .unwrap()
+            .flatten()
+            .find(|file| {
+                file.file_name()
+                    .to_string_lossy()
+                    .starts_with("sports-logos-")
+            })
+            .unwrap()
+            .path();
+        let mut damaged = std::fs::read(&path).unwrap();
+        *damaged.last_mut().unwrap() ^= 1;
+        std::fs::write(path, damaged).unwrap();
+        let (cache, mut observe) = setup(&owner, vec![Script::Ready(Response::good())]);
+        assert!(
+            executor
+                .block_on(cache.restore_team_logo(&logo(), NOW))
+                .is_none()
+        );
+        assert!(
+            executor
+                .block_on(cache.fetch_team_logo(&logo(), NOW))
+                .unwrap()
+                .is_some()
+        );
+        assert!(observe.try_recv().is_ok());
     }
 
     #[test]

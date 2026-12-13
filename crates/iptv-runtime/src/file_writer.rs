@@ -239,8 +239,13 @@ impl Files {
     /// The content `path` will have: queued content first, else the file.
     /// `None` for no file (or one that cannot be read).
     pub(crate) fn read(&self, path: &Path) -> Option<Vec<u8>> {
+        self.read_limited(path, u64::MAX)
+    }
+
+    pub(crate) fn read_limited(&self, path: &Path, limit: u64) -> Option<Vec<u8>> {
+        use std::io::Read;
         if let Some(host) = &self.host {
-            return host.read(path);
+            return host.read(path).filter(|bytes| bytes.len() as u64 <= limit);
         }
         // Nothing was ever queued: no writer thread is started for a read.
         let queued = self.writer.get().and_then(|writer| {
@@ -258,8 +263,19 @@ impl Files {
                 })
         });
         match queued {
-            Some(content) => content,
-            None => std::fs::read(path).ok(),
+            Some(content) => content.filter(|bytes| bytes.len() as u64 <= limit),
+            None => {
+                if limit == u64::MAX {
+                    return std::fs::read(path).ok();
+                }
+                let mut bytes = Vec::new();
+                std::fs::File::open(path)
+                    .ok()?
+                    .take(limit.saturating_add(1))
+                    .read_to_end(&mut bytes)
+                    .ok()?;
+                (bytes.len() as u64 <= limit).then_some(bytes)
+            }
         }
     }
 
@@ -387,7 +403,7 @@ fn unlink(path: &Path) -> Result<(), WriteError> {
 }
 
 /// `settings.json` → `settings.json.tmp`.
-fn temporary(path: &Path) -> PathBuf {
+pub(crate) fn temporary(path: &Path) -> PathBuf {
     let mut name = path.as_os_str().to_owned();
     name.push(".tmp");
     PathBuf::from(name)
