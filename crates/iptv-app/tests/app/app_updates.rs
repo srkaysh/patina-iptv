@@ -1081,6 +1081,12 @@ fn update_notice_accept_requires_the_settings_pin_and_cancellation_keeps_the_not
         step(app.press_key(digit));
     }
     step(app.press("id:parental-layer >> text:Continue"));
+    // The notice hides behind the PIN prompt before verification starts.
+    // Wait for the verifier to finish before measuring the update handoff.
+    step(app.wait_for_gone(
+        "id:parental-layer >> text:Enter parental PIN",
+        Duration::from_secs(20),
+    ));
     step(app.wait_for_gone("id:app-update-notice", Duration::from_secs(20)));
     let expected_url = yes_opens("9.8.7");
     step(app.wait_until(

@@ -1,7 +1,7 @@
 //! Feature store for application update discovery, release notes, launch
 //! notice, and native package installer prompts.
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::future::Future;
 use std::pin::Pin;
 use std::rc::Rc;
@@ -22,7 +22,7 @@ use crate::stores::ports::{BoxFuture, NoticePort, StoreNotice, TaskPort};
 /// Active native installer prompt awaiting a user choice.
 pub(crate) struct PendingPrompt {
     pub(crate) prompt: Prompt,
-    reply: Cell<Option<oneshot::Sender<Option<&'static str>>>>,
+    reply: RefCell<Option<oneshot::Sender<Option<&'static str>>>>,
 }
 
 impl PendingPrompt {
@@ -230,7 +230,7 @@ impl UpdatePrompts for StorePrompts {
                 store.prompt_scroll.reset();
                 store.prompt.set(Some(Rc::new(PendingPrompt {
                     prompt,
-                    reply: Cell::new(Some(send)),
+                    reply: RefCell::new(Some(send)),
                 })));
             });
             reply.await.ok().flatten()
@@ -846,10 +846,31 @@ impl UpdatesStore {
         self.acknowledge();
     }
 
+    // A background check or a channel change can replace the offered package
+    // while settings access is pending. A ready installer is a different choice
+    // from starting a download, even for the same release.
+    fn notice_target(&self) -> Option<(Channel, ReleaseCheck, bool)> {
+        let snapshot = self.snapshot();
+        let cached = snapshot.cached?;
+        let ready = self.pending_ready();
+        if self.dialog_open.get_untracked()
+            || !self.port().available()
+            || self.download_blocked()
+            || (snapshot.notice.as_ref() != Some(&cached)
+                && (!ready || self.pending_dismissed.get_untracked()))
+        {
+            return None;
+        }
+        Some((self.port().channel(), cached, ready))
+    }
+
     pub(crate) fn accept_notice(&self) {
+        let Some(target) = self.notice_target() else {
+            return;
+        };
         let store = *self;
         (self.hooks().settings_guarded)(Box::new(move || {
-            if !store.owner.is_live() {
+            if !store.owner.is_live() || store.notice_target() != Some(target) {
                 return;
             }
             let port = store.port();
@@ -895,6 +916,16 @@ impl UpdatesStore {
     }
 
     pub(crate) fn activate_prompt(&self, prompt: &PendingPrompt, at: usize) {
+        if !self.owner.is_live()
+            || !self.prompt.with_untracked(|current| {
+                current
+                    .as_deref()
+                    .is_some_and(|active| std::ptr::eq(active, prompt))
+            })
+            || prompt.reply.borrow().is_none()
+        {
+            return;
+        }
         match prompt.prompt.actions.get(at) {
             Some(PromptAction::Answer { id, .. }) => prompt.respond(Some(id)),
             Some(PromptAction::CopyCommand(command)) => {

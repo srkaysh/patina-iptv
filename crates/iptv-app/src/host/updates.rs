@@ -87,7 +87,7 @@ pub(crate) enum PromptAction {
         label: &'static str,
     },
     #[cfg_attr(
-        not(target_os = "linux"),
+        not(any(test, target_os = "linux")),
         expect(
             dead_code,
             reason = "Linux package instructions can copy an install command"

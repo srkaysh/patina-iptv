@@ -121,6 +121,7 @@ struct WizardDeps {
 pub(crate) struct WizardStore {
     owner: Owner,
     open: Signal<Option<Open>>,
+    form_revision: Signal<u64>,
     deps: Stored<WizardDeps>,
 }
 
@@ -136,6 +137,7 @@ impl WizardStore {
         Self {
             owner: Owner::current(),
             open: signal(None),
+            form_revision: signal(0),
             deps: stored(WizardDeps {
                 port: Rc::new(port),
                 tasks: Rc::new(tasks),
@@ -183,7 +185,19 @@ impl WizardStore {
         true
     }
 
+    // A chooser, clipboard or PIN reply belongs to the form action that
+    // requested it. Import progress and cancellation use the runtime ImportId.
+    fn advance_form(&self) {
+        self.form_revision
+            .update(|revision| *revision = revision.wrapping_add(1));
+    }
+
+    fn current_form(&self, revision: u64) -> bool {
+        self.owner.is_live() && self.form_revision.get_untracked() == revision
+    }
+
     fn open_with(&self, mut wizard: Wizard) {
+        self.advance_form();
         let (picks_files, _) = (self.hooks().restore_availability)();
         wizard.set_files(picks_files);
         if let Some(Step::Processing { id, .. } | Step::Canceling { id }) = self.read(Wizard::step)
@@ -219,7 +233,12 @@ impl WizardStore {
         }
         if self.deps().parental_settings_blocked() {
             let store = *self;
-            (self.hooks().request_settings_access)(Box::new(move || store.open_add()));
+            let revision = self.form_revision.get_untracked();
+            (self.hooks().request_settings_access)(Box::new(move || {
+                if store.current_form(revision) {
+                    store.open_add();
+                }
+            }));
             return;
         }
         if !self.is_open() {
@@ -233,6 +252,7 @@ impl WizardStore {
 
     /// Closes the wizard when playlists arrive from another flow (e.g. Device Sync).
     pub(crate) fn close_after_external_import(&self) {
+        self.advance_form();
         if !self.is_open() {
             return;
         }
@@ -251,6 +271,9 @@ impl WizardStore {
 
     /// Updates host document-picker availability while the wizard is open.
     pub(crate) fn set_pickers(&self, files: bool, restore: bool) {
+        if !files && untracked(|| self.kind()) == Some(PlaylistKind::M3uFile) {
+            self.advance_form();
+        }
         self.open.update(|open| {
             if let Some(open) = open {
                 open.wizard.set_restore(restore);
@@ -275,6 +298,16 @@ impl WizardStore {
         if !self.owner.is_live() {
             return;
         }
+        if matches!(
+            &event,
+            WizardEvent::Ok
+                | WizardEvent::Tap(_)
+                | WizardEvent::Back
+                | WizardEvent::Paste
+                | WizardEvent::SetField { .. }
+        ) {
+            self.advance_form();
+        }
         let submit = matches!(&event, WizardEvent::Tap(Target::Submit))
             || (matches!(&event, WizardEvent::Ok)
                 && self
@@ -282,7 +315,12 @@ impl WizardStore {
                     .unwrap_or(false));
         if submit && self.deps().parental_settings_blocked() {
             let store = *self;
-            (self.hooks().request_settings_access)(Box::new(move || store.send(event)));
+            let revision = self.form_revision.get_untracked();
+            (self.hooks().request_settings_access)(Box::new(move || {
+                if store.current_form(revision) {
+                    store.send(WizardEvent::Tap(Target::Submit));
+                }
+            }));
             return;
         }
         let mut effect = None;
@@ -324,11 +362,14 @@ impl WizardStore {
 
     fn perform(&self, effect: WizardEffect) {
         let store = *self;
+        let revision = self.form_revision.get_untracked();
         match effect {
             WizardEffect::SyncDevice => {
                 if self.deps().parental_settings_blocked() {
                     (self.hooks().request_settings_access)(Box::new(move || {
-                        (store.hooks().request_sync)();
+                        if store.current_form(revision) {
+                            (store.hooks().request_sync)();
+                        }
                     }));
                 } else {
                     (self.hooks().request_sync)();
@@ -347,7 +388,13 @@ impl WizardStore {
             WizardEffect::ReadClipboard { field } => {
                 let clipboard = self.clipboard();
                 self.tasks().spawn(Box::pin(async move {
+                    if !store.current_form(revision) {
+                        return;
+                    }
                     let text = clipboard.read_text().await;
+                    if !store.current_form(revision) {
+                        return;
+                    }
                     store.send(WizardEvent::ClipboardText {
                         field,
                         text: Some(text),
@@ -357,7 +404,14 @@ impl WizardStore {
             WizardEffect::PickFile => {
                 let port = self.deps();
                 self.tasks().spawn(Box::pin(async move {
-                    let event = match port.choose_playlist_file().await {
+                    if !store.current_form(revision) {
+                        return;
+                    }
+                    let chosen = port.choose_playlist_file().await;
+                    if !store.current_form(revision) {
+                        return;
+                    }
+                    let event = match chosen {
                         Some(PickedPlaylistFile {
                             path,
                             origin: Some(origin),
@@ -629,7 +683,7 @@ mod tests {
         parental_blocked: Cell<bool>,
         parental_closed: Cell<usize>,
         clipboard: RefCell<String>,
-        picked_file: RefCell<Option<PickedPlaylistFile>>,
+        picked_file: RefCell<Option<futures_channel::oneshot::Receiver<PickedPlaylistFile>>>,
         notices: RefCell<Vec<StoreNotice>>,
         keyboard_dismissed: Cell<usize>,
         pending_access: RefCell<Option<Box<dyn FnOnce()>>>,
@@ -680,8 +734,8 @@ mod tests {
             "Playlist".to_owned()
         }
         fn choose_playlist_file(&self) -> BoxFuture<Option<PickedPlaylistFile>> {
-            let file = self.0.picked_file.borrow().clone();
-            Box::pin(async move { file })
+            let file = self.0.picked_file.borrow_mut().take();
+            Box::pin(async move { file?.await.ok() })
         }
         fn start_import(
             &self,
@@ -820,6 +874,83 @@ mod tests {
                 "http://dev.example/list.m3u"
             );
             assert!(store.form_state(PlaylistKind::M3uUrl).has_http_url);
+        });
+    }
+
+    #[test]
+    fn delayed_form_actions_cannot_change_a_new_draft() {
+        in_root(|| {
+            let state = FakeState::new();
+            let store = make_store(&state);
+            store.open_add();
+            *state.clipboard.borrow_mut() = "https://example.test/old.m3u".into();
+            store.send(WizardEvent::Tap(Target::PastePlaylistLink));
+            let url = "https://example.test/current.m3u";
+            store.send(WizardEvent::SetField {
+                field: Field::PlaylistUrl,
+                value: url.into(),
+            });
+            state.drain_tasks();
+            assert_eq!(store.field_state(Field::PlaylistUrl).0, url);
+
+            state.parental_blocked.set(true);
+            store.send(WizardEvent::Tap(Target::Submit));
+            let submit = state.pending_access.borrow_mut().take().expect("gate");
+            state.parental_blocked.set(false);
+            store.close_after_external_import();
+            store.open_add();
+            store.send(WizardEvent::SetField {
+                field: Field::PlaylistUrl,
+                value: "https://example.test/reopened.m3u".into(),
+            });
+            submit();
+            assert_eq!(state.next_import.get(), 0);
+
+            let file_form = || {
+                store.send(WizardEvent::Tap(Target::SourceType));
+                store.send(WizardEvent::Tap(Target::Kind(PlaylistKind::M3uFile)));
+                assert_eq!(
+                    store.screen(),
+                    Some(WizardScreen::Form(PlaylistKind::M3uFile))
+                );
+            };
+            file_form();
+            let pick = || {
+                let (send, reply) = futures_channel::oneshot::channel();
+                *state.picked_file.borrow_mut() = Some(reply);
+                store.send(WizardEvent::Tap(Target::Field(Field::PlaylistFile)));
+                let mut tasks = state.tasks.borrow_mut();
+                let task = tasks.last_mut().expect("picker task");
+                assert!(
+                    task.as_mut()
+                        .poll(&mut Context::from_waker(Waker::noop()))
+                        .is_pending()
+                );
+                send
+            };
+            let pending = pick();
+            store.close_after_external_import();
+            store.open_add();
+            file_form();
+            pending
+                .send(PickedPlaylistFile {
+                    path: "/generated/old.m3u".into(),
+                    origin: None,
+                })
+                .unwrap();
+            state.drain_tasks();
+            assert!(store.field_state(Field::PlaylistFile).0.is_empty());
+            pick()
+                .send(PickedPlaylistFile {
+                    path: "/generated/current.m3u".into(),
+                    origin: None,
+                })
+                .unwrap();
+            state.drain_tasks();
+            assert_eq!(
+                store.field_state(Field::PlaylistFile).0,
+                "/generated/current.m3u"
+            );
         });
     }
 

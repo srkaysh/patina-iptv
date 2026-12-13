@@ -262,7 +262,7 @@ fn backup_restore_review_schedule_and_cancel_flows() {
         // Move focus with keys, then schedule restore.
         store.key(Action::MoveLeft);
         assert_eq!(store.view().unwrap().focus, RestoreChoice::Schedule);
-        assert!(store.choose(RestoreChoice::Schedule));
+        assert!(store.choose(store.review_id().unwrap(), RestoreChoice::Schedule));
         tasks.poll_all();
         assert!(!store.is_open());
         assert!(state.calls.borrow().iter().any(|c| c == "stage_restore"));
@@ -276,6 +276,56 @@ fn backup_restore_review_schedule_and_cancel_flows() {
         tasks.poll_all();
         assert!(!store.is_open());
         assert!(!state.calls.borrow().iter().any(|c| c == "stage_restore"));
+    });
+}
+
+#[test]
+fn backup_stale_review_buttons_cannot_answer_a_reopened_file() {
+    with_store(|_owner, store, state, tasks| {
+        store.request_restore();
+        let first = store.review_id().unwrap();
+        assert!(store.back());
+        tasks.poll_all();
+
+        store.request_restore();
+        let second = store.review_id().unwrap();
+        assert_ne!(first, second);
+        assert!(!store.choose(first, RestoreChoice::Schedule));
+        assert!(!store.choose(first, RestoreChoice::Cancel));
+        tasks.poll_all();
+        assert_eq!(store.review_id(), Some(second));
+        assert!(!state.calls.borrow().iter().any(|c| c == "stage_restore"));
+        assert!(store.choose(second, RestoreChoice::Schedule));
+        assert!(!store.choose(second, RestoreChoice::Schedule));
+        tasks.poll_all();
+        assert_eq!(
+            state
+                .calls
+                .borrow()
+                .iter()
+                .filter(|c| *c == "stage_restore")
+                .count(),
+            1
+        );
+    });
+}
+
+#[test]
+fn backup_without_a_picker_can_cancel_but_cannot_replace_a_pending_restore() {
+    with_store(|_owner, store, state, _tasks| {
+        state.is_android.set(true);
+        state.restore_pending.set(true);
+        assert_eq!(
+            store.report_pickers(false, false),
+            Some((Pickers::NONE, true))
+        );
+        state.pending_action.set(PendingRestoreAction::Replace);
+        store.request_restore();
+        assert!(!store.is_open());
+        assert!(!state.calls.borrow().iter().any(|c| c == "select_import"));
+        state.pending_action.set(PendingRestoreAction::Cancel);
+        store.request_restore();
+        assert!(state.calls.borrow().iter().any(|c| c == "cancel_scheduled"));
     });
 }
 
@@ -295,10 +345,16 @@ fn backup_disposed_owner_ignores_commands() {
             BackupHooks::default(),
         )
     });
+    store.request_restore();
+    let id = store.review_id().unwrap();
+    assert!(store.choose(id, RestoreChoice::Schedule));
+    state.calls.borrow_mut().clear();
     owner.dispose();
+    QueueTasks(pending).poll_all();
+    assert!(state.notices.borrow().is_empty());
     assert!(!store.is_open());
     assert!(!store.back());
-    assert!(!store.choose(RestoreChoice::Schedule));
+    assert!(!store.choose(id, RestoreChoice::Schedule));
     store.export();
     assert!(state.calls.borrow().is_empty());
 }
@@ -332,7 +388,7 @@ fn backup_export_and_restore_failure_paths() {
         store.request_restore();
         tasks.poll_all();
         assert!(store.is_open());
-        assert!(store.choose(RestoreChoice::Schedule));
+        assert!(store.choose(store.review_id().unwrap(), RestoreChoice::Schedule));
         tasks.poll_all();
         assert!(state.calls.borrow().iter().any(|c| c == "stage_restore"));
         assert!(!state.calls.borrow().iter().any(|c| c == "offer_restart"));
