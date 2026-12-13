@@ -5,7 +5,6 @@ use super::{
 };
 use sha2::{Digest, Sha256};
 use std::path::PathBuf;
-use std::sync::Mutex;
 
 const FRESH: i64 = 30 * 24 * 60 * 60;
 const HEADER: usize = 32 + 8 + 4 + 32;
@@ -172,11 +171,11 @@ impl Work {
         let now = self.now;
         let image = image.clone();
         let writer = owner.clone();
+        let updates = self.transport.updates.clone();
         let _ = owner
             .spawn_blocking(move || {
                 // Serialize read/modify/queue. Files::read_limited sees pending writes.
-                static UPDATE: Mutex<()> = Mutex::new(());
-                let _guard = UPDATE.lock().ok()?;
+                let _guard = updates.lock().ok()?;
                 let key = key(state.lock().ok()?.policy.as_ref()?, &asset);
                 let (path, previous) = bucket(&writer, &key);
                 let content = prepend(&previous, &key, now, image.bytes());

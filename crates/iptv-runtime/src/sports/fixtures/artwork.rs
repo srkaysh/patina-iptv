@@ -390,6 +390,8 @@ struct Transport {
     probe: ArtworkProbe,
     #[cfg(feature = "native")]
     reads: Arc<Semaphore>,
+    #[cfg(feature = "native")]
+    updates: Arc<Mutex<()>>,
 }
 
 impl Transport {
@@ -490,6 +492,8 @@ pub struct RestoredLogo {
 pub(in crate::sports) struct ArtworkRegistry {
     caches: std::cell::RefCell<Vec<Weak<Mutex<State>>>>,
     purged: std::cell::Cell<bool>,
+    #[cfg(feature = "native")]
+    updates: Arc<Mutex<()>>,
 }
 
 impl ArtworkRegistry {
@@ -586,7 +590,9 @@ impl ArtworkCache {
         }
     }
 
-    fn new(owner: Services, network: Option<Arc<dyn Network>>, probe: ArtworkProbe) -> Self {
+    fn new(runtime: &Runtime, network: Option<Arc<dyn Network>>, probe: ArtworkProbe) -> Self {
+        let owner = runtime.services();
+        let registry = &runtime.sports_state().artwork;
         let state = State::default();
         let lifetime = state.lifetime.clone();
         let cache = Self {
@@ -598,6 +604,8 @@ impl ArtworkCache {
                 probe,
                 #[cfg(feature = "native")]
                 reads: Arc::new(Semaphore::new(PARALLEL)),
+                #[cfg(feature = "native")]
+                updates: registry.updates.clone(),
             }),
             state: Arc::new(Mutex::new(state)),
         };
@@ -618,6 +626,7 @@ impl ArtworkCache {
                 }
             }));
         }
+        registry.track(&cache);
         cache
     }
 
@@ -924,9 +933,7 @@ impl Runtime {
         let network = Some(Arc::new(crate::native::network::NativeNetwork) as Arc<dyn Network>);
         #[cfg(not(feature = "native"))]
         let network = None;
-        let cache = ArtworkCache::new(self.services(), network, probe);
-        self.sports_state().artwork.track(&cache);
-        cache
+        ArtworkCache::new(self, network, probe)
     }
 }
 
@@ -1061,8 +1068,7 @@ mod tests {
             responses: Arc::new(Mutex::new(scripts.into())),
             started,
         };
-        let cache = ArtworkCache::new(owner.services(), Some(Arc::new(client)), png_size);
-        owner.sports_state().artwork.track(&cache);
+        let cache = ArtworkCache::new(owner, Some(Arc::new(client)), png_size);
         cache.set_policy(Some(policy("review-1")));
         cache.set_visibility(ArtworkVisibility::Visible);
         (cache, observe)
@@ -1458,7 +1464,7 @@ mod tests {
     fn exact_origin_and_provider_are_required_before_opening_transport() {
         let (_directory, owner, executor) = runtime();
         let (cache, mut observe) = setup(&owner, vec![Script::Ready(Response::good())]);
-        let unsupported = ArtworkCache::new(owner.services(), None, png_size);
+        let unsupported = ArtworkCache::new(&owner, None, png_size);
         unsupported.set_policy(Some(policy("review-1")));
         unsupported.set_visibility(ArtworkVisibility::Visible);
         assert_eq!(
