@@ -58,6 +58,7 @@ pub fn team_enabled(key: &TeamKey) -> bool {
 #[derive(Default)]
 pub(super) struct State {
     fixtures: fixtures::Cache,
+    artwork: fixtures::ArtworkRegistry,
     dismissals: fence::State,
     reminders: reminders::State,
     confirmations: std::cell::RefCell<iptv_core::sports::confirmations::Confirmations>,
