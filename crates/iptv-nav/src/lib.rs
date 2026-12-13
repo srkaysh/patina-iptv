@@ -18,7 +18,7 @@ pub use back::BackGuard;
 pub use hold::{Decision, HeldPresses};
 pub use key::RemoteKey;
 pub use keymap::{Action, Binding, Context, Keymap, Profile};
-pub use player::{seek_arrows, seek_key, up_down_key};
+pub use player::{on_demand_up_down_key, seek_arrows, seek_key, up_down_key};
 pub use press::{
     DEFAULT_LONG_PRESS_MS, NO_REPEAT_HOLD_FALLBACK_MS, Phase, Press, PressDetector, SourceTime,
 };

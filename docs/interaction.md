@@ -644,6 +644,8 @@ As full-screen live, except:
 |---|---|---|
 | Left / Right (`catchup.seek_keys`: Left/Right, the default) | Choose a seek one time-bar step back or on, shown on the card's bar; it starts after a short pause, or at once on OK | Repeats the step, faster (no hold action) |
 | Down / Up (`catchup.seek_keys`: Down/Up) | As Left / Right above, instead of zapping | As above |
+| Up / Down (on demand, when not seeking) | Opens the play bar (controls) instead of zapping to live TV | – |
+| Ch+ / Ch− and Page Up / Down (on demand) | – (does not leave on-demand playback for live TV) | – |
 | OK | Starts a pending seek at once or opens the play bar with Play/pause focused | Same as tap |
 | Rewind / Fast-forward | Seek back / on | Repeats |
 | ⏭ (Next) | Back to live (a replay) | – |
