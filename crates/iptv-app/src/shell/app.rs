@@ -775,7 +775,7 @@ fn ready_app(
     input.replace(Some(input::bind(ui)));
     #[cfg(feature = "test-support")]
     performance_probe::bind(ui);
-    runtime_wiring::start(ui, diagnostics, startup_pending);
+    runtime_wiring::start(ui, diagnostics, startup_pending, settings_store);
     guide_clock::start(ui);
     updates.bind();
     player::bind(ui);

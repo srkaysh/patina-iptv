@@ -1309,6 +1309,9 @@ fn vpn_locked_startup_can_be_disabled_by_tv_remote() {
         |_| {},
     );
     let app = &mut fixture.app;
+    // The watcher must announce the asynchronous failure before the first
+    // remote interaction. Opening Settings itself re-reads the route state.
+    step(app.wait_for("id:app-notice >> text:VPN disconnected. Traffic blocked."));
     open_settings(app);
     step(app.press_key("right"));
     const HELP: &str = "text:Route Patina traffic through a VPN on this device.";

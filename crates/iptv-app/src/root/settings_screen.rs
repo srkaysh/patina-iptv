@@ -103,32 +103,6 @@ pub(crate) fn build_settings_store(
         LiveKeyboardPort,
         hooks,
     );
-    if let Some(mut status) = crate::host::vpn::changes() {
-        crate::wiring::tasks::spawn_in_app(async move {
-            use crate::kit::i18n::tr;
-            use iptv_core::vpn::VpnState;
-            let mut previous = VpnState::Unavailable;
-            while ui.is_live() {
-                let current = *status.borrow_and_update();
-                if current != previous {
-                    store.on_external_changed();
-                    match current {
-                        VpnState::Blocked => {
-                            crate::kit::toast::notify(tr("VPN disconnected. Traffic blocked."))
-                        }
-                        VpnState::Connected if previous == VpnState::Blocked => {
-                            crate::kit::toast::notify(tr("VPN connected"))
-                        }
-                        _ => {}
-                    }
-                    previous = current;
-                }
-                if status.changed().await.is_err() {
-                    break;
-                }
-            }
-        });
-    }
     nsh_core::prelude::effect(move || {
         crate::root::shared::settings_version(ui);
         crate::root::shared::data_version(ui);

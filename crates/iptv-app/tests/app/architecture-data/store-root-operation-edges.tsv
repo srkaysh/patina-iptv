@@ -1852,6 +1852,7 @@ wiring/runtime_wiring.rs	root::live_tune::bind
 wiring/runtime_wiring.rs	root::player::playing_untracked
 wiring/runtime_wiring.rs	root::recordings::bind
 wiring/runtime_wiring.rs	root::search::load_saved_history
+wiring/runtime_wiring.rs	stores::settings_screen::SettingsStore
 wiring/settings_offer.rs	root::backup::offered
 wiring/settings_offer.rs	root::backup::pickers
 wiring/settings_wiring.rs	root::guide::GuideCommand
