@@ -68,6 +68,7 @@ pub const WIRED: &[&str] = &[
 
 /// The commands the app runs (`settings_view::run`).
 pub const COMMANDS: &[&str] = &[
+    "general.vpn_profile",
     "general.vpn",
     "history.clear",
     "search.clear_history",
@@ -287,7 +288,7 @@ pub fn offer(device: Device, key: &str) -> Offer {
     {
         return Offer::Hidden;
     }
-    if key == "general.vpn"
+    if matches!(key, "general.vpn" | "general.vpn_profile")
         && (crate::host::is_tui_mode()
             || !matches!(
                 host.platform,
@@ -496,6 +497,7 @@ mod tests {
         let mut device = devices()[0];
         for platform in [Platform::Android, Platform::Linux] {
             device.host.platform = platform;
+            assert_eq!(offer(device, "general.vpn_profile"), Offer::Active);
             assert_eq!(offer(device, "general.vpn"), Offer::Active);
         }
         for platform in [
@@ -505,6 +507,7 @@ mod tests {
             Platform::Windows,
         ] {
             device.host.platform = platform;
+            assert_eq!(offer(device, "general.vpn_profile"), Offer::Hidden);
             assert_eq!(offer(device, "general.vpn"), Offer::Hidden);
         }
     }

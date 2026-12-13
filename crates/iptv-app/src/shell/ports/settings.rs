@@ -1,5 +1,7 @@
 //! Live shell port for `SettingsStore`.
 
+mod vpn;
+
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -27,6 +29,11 @@ impl LiveSettingsPort {
 }
 
 impl SettingsPort for LiveSettingsPort {
+    fn manage_vpn_profile(&self) -> BoxFuture<()> {
+        let runtime = Rc::clone(&self.runtime);
+        Box::pin(async move { vpn::manage(&runtime).await })
+    }
+
     fn vpn_state(&self) -> VpnState {
         self.runtime
             .network()
@@ -53,7 +60,10 @@ impl SettingsPort for LiveSettingsPort {
         let offer = crate::wiring::settings_offer::offer_now(key);
         if key == "general.vpn"
             && offer == Offer::Active
-            && self.vpn_state() == VpnState::MissingProfile
+            && matches!(
+                self.vpn_state(),
+                VpnState::Unavailable | VpnState::MissingProfile
+            )
         {
             Offer::ReadOnly
         } else {

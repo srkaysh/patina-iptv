@@ -38,6 +38,10 @@ impl FakeSettingsPort {
 }
 
 impl SettingsPort for FakeSettingsPort {
+    fn manage_vpn_profile(&self) -> BoxFuture<()> {
+        Box::pin(std::future::ready(()))
+    }
+
     fn vpn_state(&self) -> VpnState {
         self.vpn.get()
     }
@@ -72,8 +76,16 @@ impl SettingsPort for FakeSettingsPort {
             {
                 Offer::Advanced
             }
-            "general.vpn" if self.vpn_state() == VpnState::MissingProfile => Offer::ReadOnly,
+            "general.vpn"
+                if matches!(
+                    self.vpn_state(),
+                    VpnState::Unavailable | VpnState::MissingProfile
+                ) =>
+            {
+                Offer::ReadOnly
+            }
             "general.resume_last_channel"
+            | "general.vpn_profile"
             | "general.vpn"
             | "appearance.font_size"
             | "history.clear"

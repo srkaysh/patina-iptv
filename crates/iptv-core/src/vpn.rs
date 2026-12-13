@@ -4,6 +4,7 @@
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum VpnState {
     #[default]
+    Unavailable,
     MissingProfile,
     Off,
     Connecting,

@@ -304,6 +304,7 @@ settings	clear_guide_data
 settings	clear_watch_history
 settings	guide_status
 settings	is_linux
+settings	manage_vpn_profile
 settings	notify_raw
 settings	offer
 settings	open_url

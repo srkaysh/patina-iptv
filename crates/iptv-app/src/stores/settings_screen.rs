@@ -204,6 +204,7 @@ pub(crate) struct ConfirmEditorView {
 
 /// Narrow runtime and host port for [`SettingsStore`].
 pub(crate) trait SettingsPort {
+    fn manage_vpn_profile(&self) -> BoxFuture<()>;
     fn vpn_state(&self) -> VpnState;
     fn set_vpn_enabled(&self, enabled: bool) -> VpnState;
     fn settings(&self) -> Arc<Settings>;
@@ -842,6 +843,7 @@ impl SettingsStore {
                             kind: SettingsRowKind::Switch { on },
                             title: words::label(c.key).to_owned(),
                             note: match state {
+                                VpnState::Unavailable => tr("Not available yet"),
                                 VpnState::MissingProfile => tr("VPN profile required"),
                                 VpnState::Off => "",
                                 VpnState::Connecting => tr("Connecting…"),
@@ -1157,8 +1159,20 @@ impl SettingsStore {
             return;
         }
         match key {
+            "general.vpn_profile" => {
+                let task = port.manage_vpn_profile();
+                self.tasks().spawn(Box::pin(async move {
+                    task.await;
+                    if store.owner.is_live() {
+                        store.on_external_changed();
+                    }
+                }));
+            }
             "general.vpn" => {
                 let state = port.vpn_state();
+                if state == VpnState::Unavailable {
+                    return;
+                }
                 if state == VpnState::MissingProfile
                     || port.set_vpn_enabled(!state.enabled()) == VpnState::MissingProfile
                 {
@@ -1292,6 +1306,9 @@ mod tests {
                 assert!(matches!(row.kind, SettingsRowKind::Switch { on: actual } if actual == on));
                 assert_eq!(row.note, note);
             };
+            check(false, tr("Not available yet"));
+            store.tap_row(id);
+            port.vpn.set(VpnState::MissingProfile);
             check(false, tr("VPN profile required"));
             store.tap_row(id);
             check(false, tr("VPN profile required"));

@@ -18,6 +18,10 @@ fuzzing = []
 test-support = []
 
 [dependencies]
+base64 = "0.22"
+curve25519-dalek = { version = "5", default-features = false }
+ipnet = "2"
+zeroize = "1.8"
 iptv-providers.workspace = true
 iptv-import.workspace = true
 log.workspace = true

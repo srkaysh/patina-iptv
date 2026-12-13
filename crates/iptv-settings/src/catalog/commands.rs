@@ -70,6 +70,12 @@ pub static COMMANDS: &[Command] = &[
     Command::new(
         S::General,
         "network",
+        "general.vpn_profile",
+        key("Import or delete a WireGuard profile on this device."),
+    ),
+    Command::new(
+        S::General,
+        "network",
         "general.vpn",
         key("Route Patina traffic through a VPN on this device."),
     ),

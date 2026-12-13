@@ -518,6 +518,7 @@ const CONDITIONS: &[(&str, &str)] = &[
 /// `(key, flags, resets)` in catalog order; flags: `c` asks for
 /// confirmation, `r` requires a restart.
 const COMMANDS: &[(&str, &str, &[&str])] = &[
+    ("general.vpn_profile", "", &[]),
     ("general.vpn", "", &[]),
     ("general.backup", "", &[]),
     ("general.restore", "cr", &[]),

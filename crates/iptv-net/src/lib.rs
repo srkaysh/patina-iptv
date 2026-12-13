@@ -61,3 +61,4 @@ pub use iptv_import::{FetchError, FetchErrorKind, StreamingResponse};
 mod public_resolver;
 pub use public_resolver::PublicResolver;
 pub(crate) use public_resolver::system_dns;
+pub mod wireguard;

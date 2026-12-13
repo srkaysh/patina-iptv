@@ -1530,9 +1530,12 @@ dependencies = [
 name = "iptv-net"
 version = "0.2.4-beta.4"
 dependencies = [
+ "base64 0.22.1",
  "chrono",
  "cookie_store",
+ "curve25519-dalek 5.1.0",
  "getrandom 0.4.4",
+ "ipnet",
  "iptv-import",
  "iptv-providers",
  "libc",
@@ -1544,6 +1547,7 @@ dependencies = [
  "tokio",
  "url",
  "webpki-roots",
+ "zeroize",
 ]
 
 [[package]]
@@ -2243,6 +2247,7 @@ dependencies = [
  "smoltcp 0.14.0",
  "tempfile",
  "tokio",
+ "zeroize",
 ]
 
 [[package]]

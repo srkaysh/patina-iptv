@@ -2917,6 +2917,7 @@ dependencies = [
  "objc2-foundation",
  "objc2-ui-kit",
  "rcgen",
+ "ring",
  "rusqlite",
  "serde_json",
  "syn 2.0.119",
@@ -3023,13 +3024,16 @@ version = "0.2.4-beta.4"
 name = "iptv-net"
 version = "0.2.4-beta.4"
 dependencies = [
+ "base64 0.22.1",
  "chrono",
  "cookie_store",
+ "curve25519-dalek",
  "flate2",
  "getrandom 0.4.4",
  "http-body-util",
  "hyper",
  "hyper-util",
+ "ipnet",
  "iptv-epg",
  "iptv-import",
  "iptv-providers",
@@ -3045,6 +3049,7 @@ dependencies = [
  "tokio-rustls",
  "url",
  "webpki-roots 1.0.11",
+ "zeroize",
 ]
 
 [[package]]

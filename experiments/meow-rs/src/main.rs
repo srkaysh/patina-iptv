@@ -8,7 +8,7 @@ use iptv_import::BodyStream;
 use iptv_net::{FetchErrorKind, NetClient};
 use iptv_providers::HttpRequest;
 mod peer;
-use base64::prelude::*;
+
 use meow_common::{Metadata, Network, ProxyAdapter};
 use meow_proxy::{WireGuardAdapter, WireGuardConfig};
 use peer::Peer;
@@ -19,31 +19,28 @@ use std::{
 };
 use tokio::{net::TcpListener as AsyncListener, time::timeout};
 fn adapter(peer: &Peer) -> Check<WireGuardAdapter> {
-    let key = |s: &str| {
-        BASE64_STANDARD
-            .decode(s)
-            .ok()
-            .and_then(|v| v.try_into().ok())
-            .ok_or("fixture key")
-    };
+    // Exercise the same import contract with generated peer keys. The
+    // synthetic peer listens on loopback, outside the production format.
+    use std::fmt::Write;
+    let mut input = zeroize::Zeroizing::new(String::with_capacity(512));
+    write!(&mut *input, "[Interface]\nPrivateKey={}\nAddress=10.73.5.2/32\nDNS=10.73.5.1\n[Peer]\nPublicKey={}\nAllowedIPs=0.0.0.0/0\nEndpoint=192.0.2.1:{}",peer.private_key(), peer.public_key(),peer.port()).unwrap();
+    let profile = iptv_net::wireguard::Profile::parse(input.as_bytes()).map_err(|_| "import")?;
+    assert_eq!(profile.dns.as_slice(), &[std::net::IpAddr::V4(ORIGIN)]);
     WireGuardAdapter::new(WireGuardConfig {
         name: "fixture".into(),
         server: Ipv4Addr::LOCALHOST.to_string(),
-        port: peer.port(),
-        private_key: key(peer.private_key())?,
-        public_key: key(peer.public_key())?,
-        pre_shared_key: None,
-        ip: Some(Ipv4Addr::new(10, 73, 5, 2)),
-        ipv6: None,
-        allowed_ips: vec![
-            "10.73.5.1/32".parse().unwrap(),
-            "127.0.0.1/32".parse().unwrap(),
-        ],
+        port: profile.endpoint.port(),
+        private_key: *profile.private_key,
+        public_key: profile.public_key,
+        pre_shared_key: profile.preshared_key.as_deref().copied(),
+        ip: Some(profile.ipv4),
+        ipv6: profile.ipv6,
+        allowed_ips: vec!["0.0.0.0/0".parse().unwrap()],
         reserved: None,
-        mtu: 1420,
+        mtu: profile.mtu,
         udp: true,
         remote_dns_resolve: false,
-        persistent_keepalive: 0,
+        persistent_keepalive: profile.keepalive,
         dns: vec![],
     })
     .map_err(|_| "adapter initialization")

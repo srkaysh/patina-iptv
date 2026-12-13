@@ -1221,3 +1221,69 @@ fn root_disposal_and_engine_drop_with_pending_backup_do_not_invoke_ui_callbacks(
         "second accepted favorite write must persist across engine destruction"
     );
 }
+
+#[cfg(target_os = "linux")]
+#[test]
+fn vpn_profile_import_cancel_save_and_delete() {
+    use base64::{Engine, engine::general_purpose::STANDARD};
+    use nsh_core::{ImageData, picker::PickedFile};
+    let Some(home) = isolated!() else { return };
+    let mut fixture = crate::personalization::start(home, Settings::default(), true);
+    let dir = fixture.path.parent().unwrap();
+    let path = dir.join("wireguard.v1");
+    let app = &mut fixture.app;
+    let private = STANDARD.encode([3; 32]);
+    let raw = format!(
+        "[Interface]\nPrivateKey={private}\nDNS=10.0.0.1\nAddress=10.0.0.2/32\n[Peer]\nPublicKey={}\nAllowedIPs=0.0.0.0/0\nEndpoint=192.0.2.1:51820",
+        STANDARD.encode([4; 32])
+    );
+    app.on_pick(move |_| {
+        vec![PickedFile::new(
+            "synthetic.conf",
+            "text/plain",
+            ImageData::new(raw.clone().into_bytes()),
+        )]
+    });
+    app.answer_dialogs_myself();
+    open_settings(app);
+    let profile = |app: &mut Headless| {
+        step(app.press("text:VPN profile"));
+        step(app.wait_for_dialog("VPN profile", Duration::from_secs(5)));
+    };
+    let press = |app: &mut Headless, label: &str| {
+        step(app.answer_dialog(DialogAnswer::Press(label.to_owned())));
+    };
+    for action in ["Cancel", "Save"] {
+        profile(app);
+        press(app, "Choose file…");
+        step(app.wait_for_dialog("VPN profile", Duration::from_secs(5)));
+        assert_eq!(
+            app.pending_dialog().unwrap().message.as_deref(),
+            Some("Save this WireGuard profile on this device? The VPN will stay off.")
+        );
+        press(app, action);
+        if action == "Cancel" {
+            assert!(!path.exists());
+        }
+    }
+    step(app.wait_for("text:WireGuard profile saved. VPN is off."));
+    let sealed = std::fs::read(&path).unwrap();
+    assert!(
+        !sealed
+            .windows(private.len())
+            .any(|w| w == private.as_bytes())
+    );
+    let settings = std::fs::read_to_string(dir.join("settings.json")).unwrap();
+    assert!(!settings.contains(&private) && !settings.contains("general.vpn"));
+    profile(app);
+    assert_eq!(
+        app.pending_dialog().unwrap().message.as_deref(),
+        Some("A WireGuard profile is saved on this device. Delete it?")
+    );
+    press(app, "Cancel");
+    assert_eq!(std::fs::read(&path).unwrap(), sealed);
+    profile(app);
+    press(app, "Delete");
+    step(app.wait_for("text:VPN profile deleted."));
+    assert!(!path.exists());
+}
