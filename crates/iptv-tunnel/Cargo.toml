@@ -9,7 +9,9 @@ license.workspace = true
 [lib]
 crate-type = ["cdylib", "rlib"]
 
-[dependencies]
+# Only these hosts load this private library. Workspace-wide checks on
+# other platforms must not build its native crypto toolchain.
+[target.'cfg(any(target_os = "android", target_os = "linux"))'.dependencies]
 iptv-net = { workspace = true, features = ["vpn"] }
 tokio = { version = "1", features = ["io-util", "net", "rt", "sync", "time", "macros"] }
 zeroize = "1.8"
@@ -19,7 +21,7 @@ meow-proxy = { version = "=0.31.2", default-features = false, features = ["wireg
 hickory-proto = { version = "0.26", default-features = false, features = ["std"] }
 iptv-core = { workspace = true }
 
-[dev-dependencies]
+[target.'cfg(any(target_os = "android", target_os = "linux"))'.dev-dependencies]
 iptv-providers.workspace = true
 
 [lints]

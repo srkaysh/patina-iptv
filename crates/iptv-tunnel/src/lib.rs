@@ -1,9 +1,10 @@
 //! Private native library. Never link the engine's BoringSSL into SQLCipher's
 //! OpenSSL image. Only owned file descriptors cross the versioned C ABI.
+#![cfg(any(target_os = "android", target_os = "linux"))]
+
 mod service;
 pub use service::Service;
 
-#[cfg(unix)]
 mod native {
     use super::Service;
     use iptv_core::vpn::VpnState;
