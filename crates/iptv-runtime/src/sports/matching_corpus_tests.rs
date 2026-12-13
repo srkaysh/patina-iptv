@@ -162,6 +162,8 @@ impl<'a> Case<'a> {
                 source_name: "Generated Sports lineup".into(),
                 name: self.channel.into(),
                 station_name: Some(self.channel.into()),
+                group_name: None,
+                occupied: Vec::new(),
                 epg_id: Some("generated-station".into()),
                 epg_name: Some(self.channel.into()),
                 unlisted,
@@ -463,7 +465,7 @@ fn score_case(case: &Case<'_>, score: &mut Score) -> &'static str {
     )
     .unwrap();
     let games = fixture_links::broadcasters::games(&observed, now);
-    let hints = fixture_links::broadcasters::collect(games, &channels, &snapshot.options);
+    let hints = fixture_links::broadcasters::collect(games, window, &channels, &snapshot.options);
     // Mirror a successful owner ledger write before publishing the fixture links.
     snapshot.fixture_approvals =
         fixture_links::pending_automatic_approvals(&snapshot, &observed, now);

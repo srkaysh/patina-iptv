@@ -1427,7 +1427,9 @@ fn espn_broadcasters_suggest_eligible_lineup_feeds_without_watch_authority() {
 
     let mut app = App::new();
     let stations = [
-        (ARENA[0], "Generated First Run", None),
+        (ARENA[0], "NBA Northport HD", None),
+        ("team-copy", "NBA Northport SD", None),
+        ("team-away", "NBA Lake City", None),
         ("affiliate-hd", "US | Generated North English HD", None),
         ("affiliate-sd", "US | Generated North English SD", None),
         (
@@ -1462,7 +1464,11 @@ fn espn_broadcasters_suggest_eligible_lineup_feeds_without_watch_authority() {
         ("conflicting-game", "Generated Conflict HD", None),
         ("conflicting-copy", "Generated Conflict SD", None),
         ("paused-game", "Generated Baseball HD", None),
-        ("verified-copy", "Generated First Run UHD", None),
+        (
+            "verified-copy",
+            "NBA Northport UHD",
+            Some("Generated First Run"),
+        ),
         (
             "local-market",
             "Generated Channel 11",
@@ -1486,6 +1492,7 @@ fn espn_broadcasters_suggest_eligible_lineup_feeds_without_watch_authority() {
         ),
     ];
     app.catalog = common::catalog(stations.len(), 1, "generated");
+    app.catalog.groups[0].name = "NBA".into();
     for (channel, (id, name, epg_name)) in app.catalog.channels.iter_mut().zip(stations) {
         channel.id = ContentId::from_stored(id);
         channel.name = name.into();
@@ -1624,6 +1631,7 @@ fn espn_broadcasters_suggest_eligible_lineup_feeds_without_watch_authority() {
             "local-market",
             "named-event-slot",
             "spanish",
+            "team-away",
         ])
     );
     assert_eq!(suggested.len(), choices.len() - 1);
@@ -1654,6 +1662,7 @@ fn espn_broadcasters_suggest_eligible_lineup_feeds_without_watch_authority() {
     assert!(without_fixtures.options.iter().all(|choice| {
         choice.option.channel.channel != "affiliate-hd"
             && choice.option.channel.channel != "named-event-slot"
+            && choice.option.channel.channel != "team-away"
     }));
 }
 
