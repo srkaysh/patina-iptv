@@ -20,6 +20,8 @@ host/native/casting/android.rs	LEASES	The JNI class handle and non-owning callba
 host/native/casting/android.rs	NEXT_LEASE	The JNI class handle and non-owning callback IDs of Android's Cast foreground service.
 host/native/credential_key.rs	TEST_KEY	Synthetic test key injection.
 host/native/credential_key/android.rs	KEY	Android keystore handle.
+host/native/credential_key/vpn/control.rs	CONTROL	Native routing worker handle shared by the Android recording service, JNI playback and the UI runtime.
+host/native/credential_key/vpn/engine.rs	ENTRY	Process-lifetime native library entry point shared across profile changes.
 host/native/diagnostics.rs	ACTIVATED	Process-wide forwarding diagnostic logger, panic hook and rotating log handles.
 host/native/diagnostics.rs	ANDROID_INIT	Process-wide forwarding diagnostic logger, panic hook and rotating log handles.
 host/native/diagnostics.rs	ENV_LOGGER	Process-wide forwarding diagnostic logger, panic hook and rotating log handles.

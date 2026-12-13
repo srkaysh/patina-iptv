@@ -8,6 +8,10 @@ on:
       windows:
         type: boolean
         default: true
+      android-vpn:
+        description: Include the opt-in VPN engine in unsigned Android packages
+        type: boolean
+        default: false
   workflow_call:
     inputs:
       prepared-linux-tools:
@@ -94,6 +98,8 @@ jobs:
           path: dist/Patina-*-windows-x86_64-setup.exe
           if-no-files-found: error
   android-native:
+    env:
+      PATINA_VPN: ${{ inputs.android-vpn && '1' || '0' }}
     needs: dispatch-plan
     if: ${{ !cancelled() && (inputs.android || needs.dispatch-plan.outputs.android == 'true') }}
     strategy:
@@ -149,6 +155,8 @@ jobs:
           overwrite: true
           retention-days: 7
   android-package:
+    env:
+      PATINA_VPN: ${{ inputs.android-vpn && '1' || '0' }}
     needs: android-native
     # Reusable callers skip dispatch-plan. Gate assembly on the ABI matrix itself.
     if: ${{ !cancelled() && needs.android-native.result == 'success' }}

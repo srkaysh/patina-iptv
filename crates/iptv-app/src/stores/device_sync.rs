@@ -15,11 +15,12 @@ use std::rc::Rc;
 use iptv_core::capabilities::{FormFactor, Platform};
 use iptv_nav::Action;
 pub(crate) use iptv_runtime::model::{
-    SyncCounts, SyncDevice, SyncFailure, SyncPhase, SyncScope, SyncStatus, TicketPurpose,
+    SyncCounts, SyncDevice, SyncFailure, SyncPhase, SyncScope, SyncStatus,
 };
 use nsh_core::prelude::*;
 
-use crate::host::qr_scan::{self, CameraKind, PhotoScan, ScannerEvent};
+mod live;
+use crate::host::qr_scan::{CameraKind, PhotoScan, ScannerEvent};
 use crate::kit::i18n::tr;
 use crate::stores::ports::BoxFuture;
 
@@ -38,24 +39,63 @@ pub(crate) enum SyncCategory {
     Playlists,
     Favorites,
     History,
+    Guide,
+    Profile,
+}
+
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct Extras {
+    guide: bool,
+    profile: bool,
+}
+
+pub(crate) enum SetupTarget {
+    Ticket(zeroize::Zeroizing<String>),
+    Nearby {
+        id: String,
+        name: String,
+        number: String,
+    },
+}
+
+impl Extras {
+    fn any(self) -> bool {
+        self.guide || self.profile
+    }
 }
 
 impl SyncCategory {
-    pub(crate) const ALL: [Self; 3] = [Self::Playlists, Self::Favorites, Self::History];
+    pub(crate) const ALL: [Self; 5] = [
+        Self::Playlists,
+        Self::Favorites,
+        Self::History,
+        Self::Guide,
+        Self::Profile,
+    ];
 
-    fn included(self, scope: SyncScope) -> bool {
+    pub(crate) const VISIBLE: &'static [Self] = if crate::host::vpn::PROFILE_SHARING {
+        &Self::ALL
+    } else {
+        &[Self::Playlists, Self::Favorites, Self::History, Self::Guide]
+    };
+
+    fn included(self, scope: SyncScope, extras: Extras) -> bool {
         match self {
             Self::Playlists => scope.playlists,
             Self::Favorites => scope.favorites_and_organization,
             Self::History => scope.watch_history,
+            Self::Guide => extras.guide,
+            Self::Profile => extras.profile,
         }
     }
 
-    fn toggled(self, mut scope: SyncScope) -> SyncScope {
+    fn toggled(self, mut scope: SyncScope, extras: &mut Extras) -> SyncScope {
         let included = match self {
             Self::Playlists => &mut scope.playlists,
             Self::Favorites => &mut scope.favorites_and_organization,
             Self::History => &mut scope.watch_history,
+            Self::Guide => &mut extras.guide,
+            Self::Profile => &mut extras.profile,
         };
         *included = !*included;
         scope
@@ -81,6 +121,7 @@ pub(crate) enum SyncCamera {
 pub(crate) enum SyncStage {
     /// Share: the code is on its way.
     Starting,
+    Setup,
     /// Share: the code is on screen.
     Code,
     /// Share: a nearby device waits for the user's answer.
@@ -184,6 +225,7 @@ pub(crate) trait DeviceSyncPort {
     fn find_devices(&self, role: SyncRole);
     /// Sends to the device showing `code` on Share, imports from it on Import.
     fn use_code(&self, role: SyncRole, code: &str);
+    fn send_setup(&self, target: SetupTarget, extras: Extras);
     /// Imports from a nearby device, or sends to the one that shows `number`.
     fn connect(&self, id: &str, number: Option<String>);
     /// Ends the running share or import.
@@ -211,105 +253,6 @@ impl LiveDeviceSyncPort {
     }
 }
 
-impl DeviceSyncPort for LiveDeviceSyncPort {
-    fn current_status(&self) -> SyncStatus {
-        self.runtime.sync_status()
-    }
-
-    fn set_scope(&self, scope: SyncScope) {
-        self.runtime.set_sync_scope(scope);
-    }
-
-    fn show_code(&self, role: SyncRole) {
-        match role {
-            SyncRole::Share => self.runtime.share_library(device_name()),
-            SyncRole::Import => self.runtime.receive_library(device_name()),
-        }
-    }
-
-    fn answer(&self, id: u64, approve: bool) {
-        self.runtime.answer_sync_request(id, approve);
-    }
-
-    fn find_devices(&self, role: SyncRole) {
-        self.runtime.find_sync_devices(match role {
-            SyncRole::Share => TicketPurpose::Receive,
-            SyncRole::Import => TicketPurpose::Share,
-        });
-    }
-
-    fn use_code(&self, role: SyncRole, code: &str) {
-        match role {
-            SyncRole::Share => self.runtime.send_with_code(code, device_name()),
-            SyncRole::Import => self.runtime.import_with_code(code, device_name()),
-        }
-    }
-
-    fn connect(&self, id: &str, number: Option<String>) {
-        match number {
-            Some(number) => self.runtime.send_to_device(id, number, device_name()),
-            None => self.runtime.import_from_device(id, device_name()),
-        }
-    }
-
-    fn cancel(&self) {
-        self.runtime.cancel_sync();
-    }
-
-    fn leave(&self) {
-        self.runtime.leave_sync();
-    }
-
-    fn has_text(&self) -> bool {
-        crate::wiring::device::host().form_factor != FormFactor::Tv
-    }
-
-    fn camera(&self) -> BoxFuture<CameraKind> {
-        let host = crate::wiring::device::host();
-        Box::pin(async move {
-            match (host.platform, host.form_factor) {
-                (_, FormFactor::Tv) => CameraKind::None,
-                (Platform::Ipad, _) if qr_scan::photo_available().await => CameraKind::Photo,
-                (Platform::Ipad, _) => CameraKind::None,
-                (Platform::Android, _) | (_, FormFactor::Phone | FormFactor::Tablet) => {
-                    CameraKind::Viewfinder
-                }
-                _ => CameraKind::None,
-            }
-        })
-    }
-
-    fn take_photo(&self) -> BoxFuture<PhotoScan> {
-        Box::pin(qr_scan::take_photo())
-    }
-
-    fn can_share_text(&self) -> BoxFuture<bool> {
-        Box::pin(qr_scan::share_available())
-    }
-
-    fn share_text(&self, text: String) -> BoxFuture<bool> {
-        let title = tr("Patina library code").to_owned();
-        Box::pin(qr_scan::share_text(title, text))
-    }
-
-    fn copy_text(&self, text: String) -> BoxFuture<bool> {
-        Box::pin(async move {
-            !matches!(
-                set_clipboard_text(text).await,
-                nsh_core::element::ClipboardWrite::Failed
-            )
-        })
-    }
-
-    fn copied_text(&self) -> BoxFuture<String> {
-        Box::pin(clipboard_text())
-    }
-
-    fn spawn(&self, task: BoxFuture<()>) {
-        drop(spawn(task));
-    }
-}
-
 /// Reactive state of the Share and Import screens.
 #[derive(Clone, Copy)]
 pub(crate) struct DeviceSyncStore {
@@ -321,6 +264,7 @@ pub(crate) struct DeviceSyncStore {
     /// A photo, paste or copy can outlive the choice within the same screen.
     choice: Signal<u64>,
     scope: Signal<SyncScope>,
+    extras: Signal<Extras>,
     phase: Signal<SyncPhase>,
     nearby: Signal<Vec<SyncDevice>>,
     searching: Signal<bool>,
@@ -351,6 +295,7 @@ impl DeviceSyncStore {
             opening: signal(0),
             choice: signal(0),
             scope: signal(initial.scope),
+            extras: signal(Extras::default()),
             phase: signal(initial.phase),
             nearby: signal(initial.nearby),
             searching: signal(initial.searching),
@@ -385,9 +330,9 @@ impl DeviceSyncStore {
     }
 
     /// What a share can take along, and whether it does.
-    pub(crate) fn categories(self) -> [(SyncCategory, bool); 3] {
+    pub(crate) fn categories(self) -> [(SyncCategory, bool); 5] {
         let scope = self.scope.get();
-        SyncCategory::ALL.map(|category| (category, category.included(scope)))
+        SyncCategory::ALL.map(|category| (category, category.included(scope, self.extras.get())))
     }
 
     pub(crate) fn stage(self) -> SyncStage {
@@ -396,6 +341,15 @@ impl DeviceSyncStore {
         let stage = self.phase.with(|phase| stage(role, phase, loading));
         if role == SyncRole::Import {
             return stage;
+        }
+        if self.extras.get().any() && matches!(stage, SyncStage::Starting | SyncStage::Code) {
+            return if self.pairing.with(Option::is_some) {
+                SyncStage::Number
+            } else if self.scanning.get() {
+                SyncStage::Scan
+            } else {
+                SyncStage::Setup
+            };
         }
         match stage {
             // A wrong number is corrected where it was typed, and this side's
@@ -546,6 +500,7 @@ impl DeviceSyncStore {
         self.copied.set(false);
         self.notice.set(None);
         self.reveal.set(false);
+        self.extras.set(Extras::default());
         self.role.set(Some(role));
         let port = self.port();
         self.has_text.set(port.has_text());
@@ -597,7 +552,16 @@ impl DeviceSyncStore {
     /// A code the camera read or the user pasted.
     fn use_code(self, code: &str) {
         if let Some(role) = self.role.get_untracked() {
-            self.port().use_code(role, code);
+            let extras = self.extras.get_untracked();
+            if role == SyncRole::Share && extras.any() {
+                self.forget_entry();
+                self.port().send_setup(
+                    SetupTarget::Ticket(zeroize::Zeroizing::new(code.to_owned())),
+                    extras,
+                );
+            } else {
+                self.port().use_code(role, code);
+            }
         }
     }
 
@@ -660,7 +624,10 @@ impl DeviceSyncStore {
                 changed = !(chose && offers(&before) && offers(&now));
             }
             match now {
-                SyncStage::Shared => self.forget_entry(),
+                SyncStage::Shared => {
+                    self.extras.set(Extras::default());
+                    self.forget_entry();
+                }
                 // Not a wrong number: that stays in the entry.
                 SyncStage::Failed(_) => {
                     self.pairing.set(None);
@@ -755,15 +722,22 @@ impl DeviceSyncStore {
         let port = self.port();
         match target {
             SyncFocus::Toggle(category) => {
-                let scope = category.toggled(self.scope.get_untracked());
+                let mut extras = self.extras.get_untracked();
+                let scope = category.toggled(self.scope.get_untracked(), &mut extras);
+                self.extras.set(extras);
                 // Ends the session, so the old code stops working at once.
                 port.set_scope(scope);
-                port.show_code(SyncRole::Share);
+                // Only an outgoing transfer to a receiving ticket may carry extras.
+                if !extras.any() {
+                    port.show_code(SyncRole::Share);
+                }
+                self.rest_focus();
             }
             SyncFocus::Decline(id) => port.answer(*id, false),
             SyncFocus::Approve(id) => port.answer(*id, true),
             SyncFocus::SendCode => self.send_code(),
             SyncFocus::Again => match self.role.get_untracked() {
+                Some(SyncRole::Share) if self.extras.get_untracked().any() => port.cancel(),
                 Some(SyncRole::Share) => port.show_code(SyncRole::Share),
                 _ => self.look_again(),
             },
@@ -797,7 +771,11 @@ impl DeviceSyncStore {
                 self.forget_entry();
                 // A try with the number, or time, ended this side's own code.
                 if matches!(self.phase.get_untracked(), SyncPhase::Failed(_)) {
-                    port.show_code(SyncRole::Share);
+                    if self.extras.get_untracked().any() {
+                        port.cancel();
+                    } else {
+                        port.show_code(SyncRole::Share);
+                    }
                 }
                 self.focus.set(self.resting_focus());
             }
@@ -831,7 +809,21 @@ impl DeviceSyncStore {
             let renewed = || nearby.iter().find(|d| d.device_name == device.device_name);
             same.or_else(renewed).map(|d| d.id.clone())
         });
-        self.port().connect(&id.unwrap_or(device.id), Some(number));
+        let id = id.unwrap_or(device.id);
+        let extras = self.extras.get_untracked();
+        if extras.any() {
+            self.forget_entry();
+            self.port().send_setup(
+                SetupTarget::Nearby {
+                    id,
+                    name: device.device_name,
+                    number,
+                },
+                extras,
+            );
+        } else {
+            self.port().connect(&id, Some(number));
+        }
     }
 
     fn take_photo(self) {
@@ -878,7 +870,7 @@ impl DeviceSyncStore {
 
     /// The controls on screen, in reading order.
     fn order(self) -> Vec<SyncFocus> {
-        let toggles = SyncCategory::ALL.map(SyncFocus::Toggle);
+        let toggles = SyncCategory::VISIBLE.iter().copied().map(SyncFocus::Toggle);
         let text = self.has_text.get_untracked();
         let can_scan = self.camera.get_untracked() != SyncCamera::Unavailable;
         let mut order = Vec::new();
@@ -899,6 +891,12 @@ impl DeviceSyncStore {
                     SyncFocus::Cancel,
                 ]);
                 return order;
+            }
+            SyncStage::Setup => {
+                order.extend(devices);
+                order.extend(toggles);
+                order.extend(can_scan.then_some(SyncFocus::ScanCode));
+                order.extend(text.then_some(SyncFocus::PasteCode));
             }
             SyncStage::Code => {
                 order.extend(devices);
@@ -944,7 +942,7 @@ impl DeviceSyncStore {
         match untracked(|| self.stage()) {
             SyncStage::Asked(id) => SyncFocus::Decline(id),
             SyncStage::Importing => SyncFocus::Cancel,
-            SyncStage::Failed(SyncFailure::EmptyScope) => {
+            SyncStage::Setup | SyncStage::Failed(SyncFailure::EmptyScope) => {
                 SyncFocus::Toggle(SyncCategory::Playlists)
             }
             SyncStage::Failed(_) => SyncFocus::Again,
@@ -1151,6 +1149,9 @@ mod tests {
         fn find_devices(&self, _role: SyncRole) {
             self.note("find");
         }
+        fn send_setup(&self, _target: SetupTarget, extras: Extras) {
+            self.note(format!("setup {} {}", extras.guide, extras.profile));
+        }
         fn use_code(&self, role: SyncRole, code: &str) {
             let sent = if role == SyncRole::Share {
                 "send to "
@@ -1292,6 +1293,37 @@ mod tests {
             );
             store.on_scanner(ScannerEvent::Code("seen".to_owned()));
             assert!(port.calls().is_empty());
+        });
+    }
+
+    #[test]
+    fn setup_is_opt_in_and_resets_when_share_reopens() {
+        with_store(CameraKind::Viewfinder, |store, port| {
+            store.open_share();
+            port.run_tasks();
+            report(store, sharing(None));
+            assert!(!store.extras.get().any());
+            port.calls();
+            store.press(&SyncFocus::Toggle(SyncCategory::Profile));
+            store.press(&SyncFocus::Toggle(SyncCategory::Guide));
+            assert_eq!(store.stage(), SyncStage::Setup);
+            assert!(!port.calls().contains(&"share".to_owned()));
+            store.press(&SyncFocus::ScanCode);
+            store.on_scanner(ScannerEvent::Code("synthetic".to_owned()));
+            store.on_scanner(ScannerEvent::Code("late".to_owned()));
+            assert_eq!(port.calls(), ["setup true true"]);
+            store.close();
+            store.open_share();
+            assert!(!store.extras.get().any());
+            store.on_runtime_status(found(&["a"]));
+            store.press(&SyncFocus::Toggle(SyncCategory::Guide));
+            store.press(&SyncFocus::Device("a".to_owned()));
+            assert_eq!(store.stage(), SyncStage::Number);
+            port.calls();
+            for digit in [4, 8, 2, 9, 1, 3] {
+                store.key(Action::Digit(digit));
+            }
+            assert_eq!(port.calls(), ["setup true false"]);
         });
     }
 

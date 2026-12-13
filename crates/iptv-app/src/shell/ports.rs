@@ -25,6 +25,7 @@ pub(crate) mod search;
 pub(crate) mod settings;
 pub(crate) mod updates;
 pub(crate) mod vod;
+pub(crate) mod vpn;
 pub(crate) mod wizard;
 
 use crate::kit::i18n::{tr, trf};

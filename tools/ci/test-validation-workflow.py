@@ -591,6 +591,15 @@ class Workflows(unittest.TestCase):
         self.assertIn('needs: dispatch-plan', desktop)
         self.assertIn('fromJSON(inputs.desktop-matrix || needs.dispatch-plan.outputs.desktop', desktop)
 
+    def test_android_vpn_candidate_is_manual_and_checked_during_assembly(self):
+        unsigned = (ROOT / '.github/workflows/unsigned-candidate.yml').read_text()
+        manual, reusable = unsigned.split('  workflow_call:', 1)
+        self.assertRegex(manual, r'android-vpn:\n +description: [^\n]+\n +type: boolean\n +default: false')
+        self.assertNotIn('android-vpn:', reusable.split('permissions:', 1)[0])
+        jobs = module('test-release-workflow').jobs(ROOT / '.github/workflows/unsigned-candidate.yml')
+        for job in ('android-native', 'android-package'):
+            self.assertIn("PATINA_VPN: ${{ inputs.android-vpn && '1' || '0' }}", jobs[job].split('    steps:', 1)[0])
+
     def test_candidate_android_assembly_uses_the_native_matrix_result(self):
         expressions = module('test-release-workflow')
         workflow = ROOT / '.github/workflows/unsigned-candidate.yml'

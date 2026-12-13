@@ -8,6 +8,8 @@ publish.workspace = true
 license.workspace = true
 
 [features]
+# Authenticated local handoff only. The engine links separately from SQLCipher.
+vpn = ["reqwest/socks"]
 # Exposes the HLS and DASH manifest rewriters to the fuzz crate
 # (`playback::fuzzing`). Nothing else enables it.
 fuzzing = []
@@ -18,6 +20,13 @@ fuzzing = []
 test-support = []
 
 [dependencies]
+serde_json.workspace = true
+percent-encoding.workspace = true
+serde-saphyr = { version = "1.3.0", default-features = false, features = ["deserialize"] }
+base64 = "0.22"
+curve25519-dalek = { version = "5", default-features = false }
+ipnet = "2"
+zeroize = "1.8"
 iptv-providers.workspace = true
 iptv-import.workspace = true
 log.workspace = true

@@ -18,6 +18,8 @@ iptv-sqlcipher-init = 91.1
 iptv-store-sqlite = 93.5
 iptv-sync = 92.2
 iptv-tui = 84.1
+# The synthetic peer and private library run separately from unit coverage.
+iptv-tunnel = 43.1
 # The wasm-only host bindings (exports and imports) run on the TV only.
 iptv-web = 91.5
 nsh-tv = 93.2

@@ -262,10 +262,11 @@ fn navigation(store: SportsStore, kit: Kit, touch: TouchHook, size: Scale) -> im
 }
 
 fn groups(store: SportsStore, touch: TouchHook, size: Scale) -> impl IntoElement {
+    let groups = computed(move || store.groups());
     strip(size)
         .test_id("sports-agenda-groups")
         .child(dynamic(move || {
-            row(size).children(store.groups().into_iter().map(move |group| {
+            row(size).children(groups.get().into_iter().map(move |group| {
                 let label = group.clone();
                 let selected = group.clone();
                 let menu_group = group.clone();

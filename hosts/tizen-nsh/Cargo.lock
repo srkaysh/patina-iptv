@@ -2554,7 +2554,7 @@ checksum = "791930b43c0d5973160d90a8f3894509f2b273430f5c5c73b668636d0287c5c0"
 
 [[package]]
 name = "iptv-app"
-version = "0.2.4"
+version = "0.2.5"
 dependencies = [
  "base64 0.22.1",
  "block2",
@@ -2588,6 +2588,7 @@ dependencies = [
  "jni 0.21.1",
  "keyring",
  "libc",
+ "libloading",
  "log",
  "nsh-base",
  "nsh-core",
@@ -2600,6 +2601,7 @@ dependencies = [
  "objc2",
  "objc2-foundation",
  "objc2-ui-kit",
+ "ring",
  "serde_json",
  "sys-locale",
  "tempfile",
@@ -2609,7 +2611,7 @@ dependencies = [
 
 [[package]]
 name = "iptv-cast"
-version = "0.2.4"
+version = "0.2.5"
 dependencies = [
  "adts-reader",
  "dbus",
@@ -2640,7 +2642,7 @@ dependencies = [
 
 [[package]]
 name = "iptv-core"
-version = "0.2.4"
+version = "0.2.5"
 dependencies = [
  "chrono",
  "regex",
@@ -2651,7 +2653,7 @@ dependencies = [
 
 [[package]]
 name = "iptv-epg"
-version = "0.2.4"
+version = "0.2.5"
 dependencies = [
  "flate2",
  "iptv-core",
@@ -2663,7 +2665,7 @@ dependencies = [
 
 [[package]]
 name = "iptv-guide"
-version = "0.2.4"
+version = "0.2.5"
 dependencies = [
  "iptv-core",
  "iptv-epg",
@@ -2672,7 +2674,7 @@ dependencies = [
 
 [[package]]
 name = "iptv-import"
-version = "0.2.4"
+version = "0.2.5"
 dependencies = [
  "flate2",
  "iptv-core",
@@ -2687,7 +2689,7 @@ dependencies = [
 
 [[package]]
 name = "iptv-library"
-version = "0.2.4"
+version = "0.2.5"
 dependencies = [
  "iptv-epg",
  "iptv-providers",
@@ -2695,31 +2697,38 @@ dependencies = [
 
 [[package]]
 name = "iptv-nav"
-version = "0.2.4"
+version = "0.2.5"
 
 [[package]]
 name = "iptv-net"
-version = "0.2.4"
+version = "0.2.5"
 dependencies = [
+ "base64 0.22.1",
  "chrono",
  "cookie_store",
+ "curve25519-dalek",
  "getrandom 0.4.3",
+ "ipnet",
  "iptv-import",
  "iptv-providers",
  "libc",
  "log",
+ "percent-encoding",
  "quick-xml 0.42.0",
  "reqwest",
  "rustls",
+ "serde-saphyr",
+ "serde_json",
  "subtle",
  "tokio",
  "url",
  "webpki-roots",
+ "zeroize",
 ]
 
 [[package]]
 name = "iptv-player-mpv"
-version = "0.2.4"
+version = "0.2.5"
 dependencies = [
  "dispatch2",
  "iptv-core",
@@ -2749,7 +2758,7 @@ dependencies = [
 
 [[package]]
 name = "iptv-presentation"
-version = "0.2.4"
+version = "0.2.5"
 dependencies = [
  "iptv-core",
  "iptv-epg",
@@ -2763,7 +2772,7 @@ dependencies = [
 
 [[package]]
 name = "iptv-providers"
-version = "0.2.4"
+version = "0.2.5"
 dependencies = [
  "iptv-core",
  "percent-encoding",
@@ -2777,7 +2786,7 @@ dependencies = [
 
 [[package]]
 name = "iptv-runtime"
-version = "0.2.4"
+version = "0.2.5"
 dependencies = [
  "aes",
  "chrono",
@@ -2815,7 +2824,7 @@ dependencies = [
 
 [[package]]
 name = "iptv-search"
-version = "0.2.4"
+version = "0.2.5"
 dependencies = [
  "iptv-core",
  "iptv-epg",
@@ -2824,21 +2833,21 @@ dependencies = [
 
 [[package]]
 name = "iptv-settings"
-version = "0.2.4"
+version = "0.2.5"
 dependencies = [
  "serde_json",
 ]
 
 [[package]]
 name = "iptv-sqlcipher-init"
-version = "0.2.4"
+version = "0.2.5"
 dependencies = [
  "rusqlite",
 ]
 
 [[package]]
 name = "iptv-store-sqlite"
-version = "0.2.4"
+version = "0.2.5"
 dependencies = [
  "iptv-core",
  "iptv-epg",
@@ -2858,7 +2867,7 @@ dependencies = [
 
 [[package]]
 name = "iptv-sync"
-version = "0.2.4"
+version = "0.2.5"
 dependencies = [
  "blake3",
  "data-encoding",
@@ -2879,7 +2888,7 @@ dependencies = [
 
 [[package]]
 name = "iptv-web"
-version = "0.2.4"
+version = "0.2.5"
 dependencies = [
  "futures-channel",
  "iptv-core",
@@ -3245,6 +3254,16 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "328c4789d42200f1eeec05bd86c9c13c7f091d2ba9a6ea35acdf51f31bc0f043"
 dependencies = [
  "pkg-config",
+]
+
+[[package]]
+name = "libloading"
+version = "0.8.9"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d7c4b02199fee7c5d21a5ae7d8cfa79a6ef5bb2fc834d6e9058e89c825efdc55"
+dependencies = [
+ "cfg-if",
+ "windows-link 0.2.1",
 ]
 
 [[package]]
@@ -4556,7 +4575,7 @@ dependencies = [
 
 [[package]]
 name = "patina-tizen"
-version = "0.2.4"
+version = "0.2.5"
 dependencies = [
  "iptv-app",
  "nsh-core",

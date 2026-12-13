@@ -6,6 +6,7 @@ use mappings::{MappingControls, MappingView};
 use std::rc::Rc;
 use std::sync::Arc;
 
+use iptv_core::vpn::VpnState;
 use iptv_nav::Action;
 use iptv_presentation::settings as presentation_settings;
 use iptv_runtime::data::Playlist;
@@ -206,6 +207,9 @@ pub(crate) struct ConfirmEditorView {
 
 /// Narrow runtime and host port for [`SettingsStore`].
 pub(crate) trait SettingsPort {
+    fn manage_vpn_profile(&self) -> BoxFuture<()>;
+    fn vpn_state(&self) -> VpnState;
+    fn set_vpn_enabled(&self, enabled: bool) -> BoxFuture<VpnState>;
     fn mapping_catalog(&self) -> BoxFuture<Option<Vec<Entry>>>;
     fn set_mapping(
         &self,
@@ -215,7 +219,20 @@ pub(crate) trait SettingsPort {
     ) -> BoxFuture<bool>;
     fn settings(&self) -> Arc<Settings>;
     fn set_setting(&self, key: &str, value: Value) -> Result<(), SaveError>;
-    fn offer(&self, key: &str) -> Offer;
+    fn platform_offer(&self, key: &str) -> Offer;
+    fn offer(&self, key: &str) -> Offer {
+        let offer = self.platform_offer(key);
+        if key != "general.vpn" || offer != Offer::Active {
+            return offer;
+        }
+        match self.vpn_state() {
+            // A retained enable marker still installs a blocked controller,
+            // so users can turn protection off after an engine downgrade.
+            VpnState::Unavailable => Offer::Hidden,
+            VpnState::MissingProfile => Offer::ReadOnly,
+            _ => offer,
+        }
+    }
     fn playlists(&self) -> Vec<Playlist>;
     fn toggle_playlist_enabled(&self, id: SourceId) -> BoxFuture<Result<(), bool>>;
     fn parental_has_pin(&self) -> bool;
@@ -878,6 +895,27 @@ impl SettingsStore {
                             lit,
                         }
                     }
+                    Row::Command(c) if c.key == "general.vpn" => {
+                        let state = port.vpn_state();
+                        let on = state.enabled();
+                        SettingsRowView {
+                            id,
+                            kind: SettingsRowKind::Switch { on },
+                            title: words::label(c.key).to_owned(),
+                            note: match state {
+                                VpnState::Unavailable => tr("Not available yet"),
+                                VpnState::MissingProfile => tr("VPN profile required"),
+                                VpnState::Off => "",
+                                VpnState::Connecting => tr("Connecting…"),
+                                VpnState::Connected => tr("VPN connected"),
+                                VpnState::Blocked => tr("VPN disconnected. Traffic blocked."),
+                            }
+                            .to_owned(),
+                            value: if on { tr("On") } else { tr("Off") }.to_owned(),
+                            swatch: None,
+                            lit,
+                        }
+                    }
                     Row::Command(c) => {
                         let note = match status {
                             Status::NotYet => tr("Not available yet").to_owned(),
@@ -1200,6 +1238,36 @@ impl SettingsStore {
             return;
         }
         match key {
+            "general.vpn_profile" => {
+                let task = port.manage_vpn_profile();
+                self.tasks().spawn(Box::pin(async move {
+                    task.await;
+                    if store.owner.is_live() {
+                        store.on_external_changed();
+                    }
+                }));
+            }
+            "general.vpn" => {
+                let state = port.vpn_state();
+                if state == VpnState::Unavailable {
+                    return;
+                }
+                if state == VpnState::MissingProfile {
+                    port.notify_raw(tr("VPN profile required"));
+                    return;
+                }
+                let task = port.set_vpn_enabled(!state.enabled());
+                let port = Rc::clone(&port);
+                self.tasks().spawn(Box::pin(async move {
+                    let state = task.await;
+                    if store.owner.is_live() {
+                        if state == VpnState::MissingProfile {
+                            port.notify_raw(tr("VPN profile required"));
+                        }
+                        store.on_external_changed();
+                    }
+                }));
+            }
             "sports.mappings" => self.open_mappings(),
             "history.clear" => {
                 (hooks.reset_watch_history)();
@@ -1299,6 +1367,59 @@ mod tests {
 
     use super::*;
     use crate::stores::fakes::{guide_assign::FakePort, settings as fake_settings};
+
+    #[test]
+    fn vpn_needs_a_profile_and_stays_enabled_while_blocked() {
+        let runtime = nsh_core::element::Runtime::default();
+        let _entered = runtime.enter();
+        let (owner, ()) = create_root(|| {
+            let values = signal(Arc::new(Settings::new()));
+            let original = values.get_untracked();
+            let port = fake_settings::FakeSettingsPort::new(values);
+            let host = Rc::new(FakePort::default());
+            let store = SettingsStore::new(
+                port,
+                Rc::clone(&host),
+                Rc::clone(&host),
+                host,
+                fake_settings::hooks(),
+            );
+            store.open();
+            let id = RowId::Key("general.vpn");
+            let check = |on: bool, note: &str| {
+                let row = store
+                    .rows_view()
+                    .into_iter()
+                    .find(|row| row.id == Some(id))
+                    .unwrap();
+                assert!(matches!(row.kind, SettingsRowKind::Switch { on: actual } if actual == on));
+                assert_eq!(row.note, note);
+            };
+            assert!(!store.rows_view().iter().any(|row| row.id == Some(id)));
+            assert!(
+                store
+                    .rows_view()
+                    .iter()
+                    .any(|row| { row.id == Some(RowId::Key("general.vpn_profile")) })
+            );
+            port.vpn.set(VpnState::MissingProfile);
+            check(false, tr("VPN profile required"));
+            store.tap_row(id);
+            check(false, tr("VPN profile required"));
+            port.vpn.set(VpnState::Off);
+            check(false, "");
+            store.tap_row(id);
+            check(true, tr("Connecting…"));
+            port.vpn.set(VpnState::Connected);
+            check(true, tr("VPN connected"));
+            port.vpn.set(VpnState::Blocked);
+            check(true, tr("VPN disconnected. Traffic blocked."));
+            store.tap_row(id);
+            check(false, "");
+            assert!(Arc::ptr_eq(&original, &values.get_untracked()));
+        });
+        owner.dispose();
+    }
 
     #[test]
     fn clearing_watch_history_refreshes_on_success_and_reports_failure() {

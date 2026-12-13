@@ -491,35 +491,34 @@ fn header_details(store: SportsStore, kit: Kit, touch: TouchHook, size: Scale) -
 }
 
 fn actions(store: SportsStore, touch: TouchHook, size: Scale) -> impl IntoElement {
-    dynamic(move || {
+    let controls = computed(move || {
         let next_schedule = store.hub_header().next_schedule;
+        store
+            .controls()
+            .into_iter()
+            .filter(|action| !timeline::schedule_line_control(action, next_schedule.as_ref()))
+            .collect::<Vec<_>>()
+    });
+    dynamic(move || {
         view()
             .w_full()
             .min_w(px(0.0))
             .flex_row()
             .flex_wrap()
             .gap(move || size.px(6.0))
-            .children(
-                store
-                    .controls()
-                    .into_iter()
-                    .filter(|action| {
-                        !timeline::schedule_line_control(action, next_schedule.as_ref())
-                    })
-                    .map(move |action| {
-                        let label_action = action.clone();
-                        let selected = action.clone();
-                        control(
-                            size,
-                            touch,
-                            move || control_label(&label_action, store),
-                            move || store.pane() == Pane::Controls(selected.clone()),
-                            move || store.control(action.clone()),
-                        )
-                        .flex_shrink_0()
-                        .max_w(percentage(1.0))
-                    }),
-            )
+            .children(controls.get().into_iter().map(move |action| {
+                let label_action = action.clone();
+                let selected = action.clone();
+                control(
+                    size,
+                    touch,
+                    move || control_label(&label_action, store),
+                    move || store.pane() == Pane::Controls(selected.clone()),
+                    move || store.control(action.clone()),
+                )
+                .flex_shrink_0()
+                .max_w(percentage(1.0))
+            }))
     })
 }
 
@@ -575,6 +574,7 @@ fn header_time(event: &Event, scores: Scores, now: i64) -> String {
 }
 
 fn groups(store: SportsStore, kit: Kit, touch: TouchHook, size: Scale) -> View {
+    let groups = computed(move || store.groups());
     view()
         .test_id("sports-groups")
         .w(move || size.px(GROUP_WIDTH))
@@ -585,7 +585,7 @@ fn groups(store: SportsStore, kit: Kit, touch: TouchHook, size: Scale) -> View {
         .px(move || size.px(8.0))
         .pb(move || size.px(4.0))
         .child(scroll().flex_1().scrollbar(false).child(dynamic(move || {
-            view().children(store.groups().into_iter().map(move |group| {
+            view().children(groups.get().into_iter().map(move |group| {
                 let g = group.clone();
                 let selected = computed(move || store.focus().group == g);
                 let group_name = group.clone();

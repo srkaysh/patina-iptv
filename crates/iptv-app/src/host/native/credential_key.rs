@@ -25,12 +25,12 @@ pub(in crate::host) use file_key::enable;
 mod android;
 
 #[cfg(feature = "test-support")]
-static TEST_KEY: std::sync::OnceLock<DatabaseKey> = std::sync::OnceLock::new();
+static TEST_KEY: std::sync::OnceLock<zeroize::Zeroizing<[u8; 32]>> = std::sync::OnceLock::new();
 
 /// Explicit synthetic key injection, absent from production builds.
 #[cfg(feature = "test-support")]
 pub fn install_test_key(bytes: [u8; 32]) {
-    let _ = TEST_KEY.set(DatabaseKey::from_bytes(bytes));
+    let _ = TEST_KEY.set(zeroize::Zeroizing::new(bytes));
 }
 
 /// Bind the key broker to the profile, including requests for staged databases.
@@ -49,6 +49,15 @@ pub(super) fn broker(
     }
 }
 
+#[cfg(all(target_os = "linux", not(feature = "test-support")))]
+fn catalog_entry() -> Result<Entry, keyring::Error> {
+    Entry::new(
+        "org.iptv-rs.database",
+        "catalog-v1",
+        "Patina catalog key".to_owned(),
+    )
+}
+
 /// Reads a provisioned key without opening the catalog's key lock or creating an entry.
 #[cfg(target_os = "linux")]
 pub(super) fn existing_database_key(directory: &Path) -> Result<DatabaseKey, Error> {
@@ -61,14 +70,12 @@ pub(super) fn existing_database_key(directory: &Path) -> Result<DatabaseKey, Err
         if let Some(key) = file_key::read(directory)? {
             return Ok(key);
         }
-        let secret = Entry::new(
-            "org.iptv-rs.database",
-            "catalog-v1",
-            "Patina catalog key".to_owned(),
-        )
-        .and_then(|entry| entry.get_secret())
-        .map(zeroize::Zeroizing::new)
-        .map_err(|_| Error::key_unavailable("the provisioned database key could not be read"))?;
+        let secret = catalog_entry()
+            .and_then(|entry| entry.get_secret())
+            .map(zeroize::Zeroizing::new)
+            .map_err(|_| {
+                Error::key_unavailable("the provisioned database key could not be read")
+            })?;
         decode_key(&secret)
     }
 }
@@ -79,9 +86,12 @@ pub(crate) fn database_key(path: &Path) -> Result<DatabaseKey, Error> {
     #[cfg(feature = "test-support")]
     {
         let _ = path;
-        TEST_KEY.get().cloned().ok_or(Error::key_unavailable(
-            "synthetic database key was not installed",
-        ))
+        TEST_KEY
+            .get()
+            .map(|key| DatabaseKey::from_bytes(**key))
+            .ok_or(Error::key_unavailable(
+                "synthetic database key was not installed",
+            ))
     }
     #[cfg(not(feature = "test-support"))]
     {
@@ -142,11 +152,7 @@ fn platform_key(
         return Ok(key);
     }
     #[cfg(target_os = "linux")]
-    let entry = Entry::new(
-        "org.iptv-rs.database",
-        "catalog-v1",
-        "Patina catalog key".to_owned(),
-    );
+    let entry = catalog_entry();
     #[cfg(not(target_os = "linux"))]
     let entry = Entry::new("org.iptv-rs.database", "catalog-v1");
     let entry = entry.map_err(|error| {
@@ -480,3 +486,6 @@ mod tests {
         assert!(restored.drain_services());
     }
 }
+
+#[cfg(any(target_os = "android", target_os = "linux"))]
+pub(crate) mod vpn;

@@ -47,3 +47,7 @@ pub extern "system" fn Java_com_hantekllc_iptvrs_host_CredentialKey_installDatab
         0
     })
 }
+
+pub(super) fn vpn_root() -> Option<&'static [u8]> {
+    KEY.get().map(|key| key.as_slice())
+}

@@ -95,6 +95,7 @@ device_sync	current_status
 device_sync	find_devices
 device_sync	has_text
 device_sync	leave
+device_sync	send_setup
 device_sync	set_scope
 device_sync	share_text
 device_sync	show_code
@@ -304,6 +305,7 @@ settings	clear_guide_data
 settings	clear_watch_history
 settings	guide_status
 settings	is_linux
+settings	manage_vpn_profile
 settings	mapping_catalog
 settings	notify_raw
 settings	offer
@@ -311,6 +313,7 @@ settings	open_url
 settings	parental_content_closed
 settings	parental_has_pin
 settings	parental_settings_allowed
+settings	platform_offer
 settings	playlists
 settings	refresh_all_playlists
 settings	refresh_watch_order
@@ -318,6 +321,7 @@ settings	restore_is_pending
 settings	run_diagnostics
 settings	set_mapping
 settings	set_setting
+settings	set_vpn_enabled
 settings	settings
 settings	shown_source
 settings	shown_sources_summary
@@ -326,6 +330,7 @@ settings	system_never_matches_frame_rate
 settings	text_factor
 settings	toggle_playlist_enabled
 settings	update_guide_now
+settings	vpn_state
 updates	acknowledge
 updates	automatic_install_supported
 updates	available

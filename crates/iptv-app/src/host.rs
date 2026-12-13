@@ -20,6 +20,7 @@ mod native;
 pub(crate) mod playlist_files;
 pub(crate) mod qr_scan;
 pub(crate) mod updates;
+pub(crate) mod vpn;
 #[cfg(not(target_family = "wasm"))]
 pub(crate) use native::*;
 

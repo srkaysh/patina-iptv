@@ -51,6 +51,9 @@ jobs:
           bash tools/ci/check-android.sh armv7-linux-androideabi
   android:
     name: android-packaging
+    # Exercise both ARM engines and the APK notice checks in debug packaging.
+    env:
+      PATINA_VPN: '1'
     if: inputs.package == true
     runs-on: ubuntu-24.04
     timeout-minutes: 60

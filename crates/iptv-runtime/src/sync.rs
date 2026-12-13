@@ -25,6 +25,17 @@ pub use crate::model::{
 };
 use crate::{Runtime, RuntimeEvent};
 
+/// The host saves the approved setup only after any library merge succeeds.
+pub type ApplySetup = std::pin::Pin<Box<dyn Future<Output = Result<(), SyncFailure>>>>;
+
+/// The host reviews an incoming setup before any library changes.
+pub type ReviewSetup = Box<
+    dyn FnOnce(
+        iptv_sync::DeviceSetup,
+        SyncCounts,
+    ) -> std::pin::Pin<Box<dyn Future<Output = Result<ApplySetup, SyncFailure>>>>,
+>;
+
 /// How long a code stays valid.
 #[cfg(feature = "native")]
 const SHARE_LIFETIME: Duration = Duration::from_secs(300);
@@ -135,6 +146,11 @@ impl Runtime {
         }
     }
 
+    /// Guards a pending setup dialog against leaving the screen or changing scope.
+    pub fn sync_generation(&self) -> u64 {
+        self.backup.sync.inner.borrow().generation
+    }
+
     /// Returns the current sync status snapshot.
     #[must_use]
     pub fn sync_status(&self) -> SyncStatus {
@@ -175,7 +191,23 @@ impl Runtime {
     pub fn find_sync_devices(self: &Rc<Self>, _purpose: TicketPurpose) {}
     pub fn import_with_code(self: &Rc<Self>, _code: &str, _device_name: String) {}
     pub fn receive_library(self: &Rc<Self>, _device_name: String) {}
+    pub fn receive_setup(self: &Rc<Self>, _device_name: String, _review: Option<ReviewSetup>) {}
+    pub fn send_setup(
+        self: &Rc<Self>,
+        _code: &str,
+        _device_name: String,
+        _setup: Option<iptv_sync::DeviceSetup>,
+    ) {
+    }
     pub fn send_with_code(self: &Rc<Self>, _code: &str, _device_name: String) {}
+    pub fn send_setup_to_device(
+        self: &Rc<Self>,
+        _id: &str,
+        _number: String,
+        _device_name: String,
+        _setup: Option<iptv_sync::DeviceSetup>,
+    ) {
+    }
     pub fn send_to_device(self: &Rc<Self>, _id: &str, _number: String, _device_name: String) {}
     pub fn import_from_device(self: &Rc<Self>, _id: &str, _device_name: String) {}
 }
@@ -190,6 +222,13 @@ impl Runtime {
     }
 
     fn sync_network(&self) -> (TransportMode, Option<NearbyNetwork>) {
+        if self
+            .network()
+            .vpn()
+            .is_some_and(|vpn| vpn.state().enabled())
+        {
+            return (TransportMode::Network, None);
+        }
         #[cfg(feature = "test-support")]
         if let Some(nearby) = &self.backup.sync.inner.borrow().test_network {
             return (TransportMode::LoopbackOnly, nearby.clone());
@@ -202,6 +241,17 @@ impl Runtime {
     /// Starts a session in `phase`, ending the one before: its generation and
     /// cancellation. `None` while parental controls keep the library closed.
     fn begin_sync(&self, phase: SyncPhase) -> Option<(u64, SyncCancel)> {
+        if self
+            .network()
+            .vpn()
+            .is_some_and(|vpn| vpn.state().enabled())
+        {
+            self.update_sync(|inner| {
+                inner.end_session();
+                inner.status.phase = SyncPhase::Failed(SyncFailure::Unreachable);
+            });
+            return None;
+        }
         let locked = self.parental_has_pin() && !self.parental_settings_allowed();
         let cancel = SyncCancel::new();
         self.update_sync(|inner| {
@@ -244,9 +294,16 @@ impl Runtime {
         self.parental_refresh_targets(Vec::new()).await.is_ok() && self.parental_settings_allowed()
     }
 
-    async fn library_to_share(&self, scope: SyncScope) -> Result<SyncState, SyncFailure> {
+    async fn library_to_share(
+        &self,
+        scope: SyncScope,
+        allow_empty: bool,
+    ) -> Result<SyncState, SyncFailure> {
         if !self.library_open().await {
             return Err(SyncFailure::Locked);
+        }
+        if !scope.any() && allow_empty {
+            return Ok(SyncState::empty());
         }
         let mut state = self
             .services()
@@ -256,7 +313,7 @@ impl Runtime {
                 log::warn!("iptv sync: could not read the library: {err}");
                 SyncFailure::LibraryReadFailed
             })?;
-        if SyncCounts::from(&state).is_empty() {
+        if !allow_empty && SyncCounts::from(&state).is_empty() {
             return Err(SyncFailure::NothingToShare);
         }
         let policy = crate::parental::policy_settings(&self.settings());
@@ -284,7 +341,7 @@ impl Runtime {
             let all = Value::Enum("blocked_content_and_settings".into());
             switches.push((keys::PARENTAL_REQUIRE_PIN_FOR.as_str(), all));
         }
-        crate::settings::protect(self, switches).await
+        crate::settings::save_switches(self, switches).await
     }
 
     /// Shares this device's library: shows a one-time code and announces the
@@ -301,11 +358,14 @@ impl Runtime {
         let services = self.services();
         let owner = Rc::clone(self);
         self.spawn(async move {
-            let state = match owner.library_to_share(scope).await {
+            let state = match owner.library_to_share(scope, false).await {
                 Ok(state) => state,
                 Err(reason) => return owner.fail_sync(generation, reason),
             };
 
+            if cancel.is_canceled() {
+                return;
+            }
             let device_name = iptv_sync::sanitize_device_name(&device_name);
             let (events, mut happened) = tokio::sync::mpsc::unbounded_channel();
             let name = device_name.clone();
@@ -456,17 +516,36 @@ impl Runtime {
 
     /// Sends this library to the device whose code was scanned.
     pub fn send_with_code(self: &Rc<Self>, code: &str, device_name: String) {
+        self.send_setup(code, device_name, None);
+    }
+
+    pub fn send_setup(
+        self: &Rc<Self>,
+        code: &str,
+        device_name: String,
+        setup: Option<iptv_sync::DeviceSetup>,
+    ) {
         let ticket = match SyncTicket::decode(code) {
             Ok(ticket) if ticket.purpose == TicketPurpose::Receive => ticket,
             Ok(_) => return self.reject_code(&SyncError::WrongDirection),
             Err(err) => return self.reject_code(&err),
         };
         let device = ticket.device_name.clone();
-        self.send_library(SendTarget::Ticket(ticket), device, device_name);
+        self.send_library(SendTarget::Ticket(ticket), device, device_name, setup);
     }
 
     /// Sends this library to the nearby device `id`, which shows `number`.
     pub fn send_to_device(self: &Rc<Self>, id: &str, number: String, device_name: String) {
+        self.send_setup_to_device(id, number, device_name, None);
+    }
+
+    pub fn send_setup_to_device(
+        self: &Rc<Self>,
+        id: &str,
+        number: String,
+        device_name: String,
+        setup: Option<iptv_sync::DeviceSetup>,
+    ) {
         let device = {
             let inner = self.backup.sync.inner.borrow();
             inner.devices.iter().find(|d| d.endpoint_id == id).cloned()
@@ -475,32 +554,46 @@ impl Runtime {
             return self.reject_code(&SyncError::Timeout);
         };
         let name = device.device_name.clone();
-        self.send_library(SendTarget::Nearby { device, number }, name, device_name);
+        self.send_library(
+            SendTarget::Nearby { device, number },
+            name,
+            device_name,
+            setup,
+        );
     }
 
-    fn send_library(self: &Rc<Self>, target: SendTarget, device: String, device_name: String) {
+    fn send_library(
+        self: &Rc<Self>,
+        target: SendTarget,
+        device: String,
+        device_name: String,
+        setup: Option<iptv_sync::DeviceSetup>,
+    ) {
         let Some((generation, cancel)) = self.begin_sync(SyncPhase::Sending {
             device_name: device,
         }) else {
             return;
         };
         let scope = self.sync_status().scope;
-        if !scope.any() {
+        if !scope.any() && setup.is_none() {
             return self.fail_sync(generation, SyncFailure::EmptyScope);
         }
         let (mode, _) = self.sync_network();
         let services = self.services();
         let owner = Rc::clone(self);
         self.spawn(async move {
-            let state = match owner.library_to_share(scope).await {
+            let state = match owner.library_to_share(scope, setup.is_some()).await {
                 Ok(state) => state,
                 Err(reason) => return owner.fail_sync(generation, reason),
             };
+            if cancel.is_canceled() {
+                return;
+            }
             let sent = services.spawn(async move {
                 transport::send(
                     mode,
                     &target,
-                    state,
+                    transport::Transfer { state, setup },
                     scope,
                     &device_name,
                     CONNECT_TIMEOUT,
@@ -529,6 +622,10 @@ impl Runtime {
     /// it to type, and new ones whenever they run out, until a library arrived
     /// or the session ends.
     pub fn receive_library(self: &Rc<Self>, device_name: String) {
+        self.receive_setup(device_name, None);
+    }
+
+    pub fn receive_setup(self: &Rc<Self>, device_name: String, review: Option<ReviewSetup>) {
         let Some((generation, cancel)) = self.begin_sync(SyncPhase::StartingReceive) else {
             return;
         };
@@ -594,7 +691,57 @@ impl Runtime {
                     _ => return owner.finish_sync(generation, SyncPhase::Idle),
                 }
             };
-            owner.store_import(generation, cancel, import).await;
+            let mut import = import;
+            let mut commit = None;
+            if let Some(setup) = import.setup.take() {
+                if !import.scope.any() {
+                    import.state = SyncState::empty();
+                }
+                let accepted = match review {
+                    Some(review) if owner.library_open().await && !cancel.is_canceled() => {
+                        tokio::select! {
+                            biased;
+                            () = cancel.cancelled() => Err(SyncFailure::Declined),
+                            () = import.sender_gone() => Err(SyncFailure::Unreachable),
+                            accepted = review(setup, SyncCounts::from(&import.state)) => accepted,
+                        }
+                    }
+                    _ => Err(SyncFailure::Locked),
+                };
+                let apply = match accepted {
+                    Ok(apply) => apply,
+                    Err(reason) => {
+                        if reason == SyncFailure::Declined {
+                            drop(services.spawn(import.decline()));
+                        } else {
+                            drop(services.spawn(import.finish(false)));
+                        }
+                        return owner.fail_sync(generation, reason);
+                    }
+                };
+                if cancel.is_canceled() {
+                    drop(services.spawn(import.finish(false)));
+                    return;
+                }
+                if !import.scope.any() {
+                    let device_name = import.device_name.clone();
+                    let counts = SyncCounts::from(&import.state);
+                    if let Err(reason) = apply.await {
+                        drop(services.spawn(import.finish(false)));
+                        return owner.fail_sync(generation, reason);
+                    }
+                    drop(services.spawn(import.finish(true)));
+                    return owner.finish_sync(
+                        generation,
+                        SyncPhase::Imported {
+                            device_name,
+                            counts,
+                        },
+                    );
+                }
+                commit = Some(apply);
+            }
+            owner.store_import(generation, cancel, import, commit).await;
         });
     }
 
@@ -650,7 +797,7 @@ impl Runtime {
                 }
                 Err(_) => return owner.fail_sync(generation, SyncFailure::Unreachable),
             };
-            owner.store_import(generation, cancel, import).await;
+            owner.store_import(generation, cancel, import, None).await;
         });
     }
 
@@ -659,6 +806,7 @@ impl Runtime {
         generation: u64,
         cancel: SyncCancel,
         mut import: transport::Import,
+        commit: Option<ApplySetup>,
     ) {
         let services = self.services();
         let state = std::mem::take(&mut import.state);
@@ -684,7 +832,18 @@ impl Runtime {
                 store.merge_and_apply_sync_state(&state, scope).map(Some)
             })
             .await;
-        drop(services.spawn(import.finish(matches!(applied, Ok(Some(_))))));
+        let setup = match (&applied, commit) {
+            (Ok(Some(_)), Some(apply)) if self.sync_generation() == generation => {
+                tokio::select! {
+                    biased;
+                    () = import.sender_gone() => Err(SyncFailure::Unreachable),
+                    result = apply => result,
+                }
+            }
+            (_, Some(_)) => Err(SyncFailure::LibrarySaveFailed),
+            (_, None) => Ok(()),
+        };
+        drop(services.spawn(import.finish(matches!(applied, Ok(Some(_))) && setup.is_ok())));
         let (applied, summary) = match applied {
             Ok(Some(applied)) => applied,
             Ok(None) => return,
@@ -703,9 +862,12 @@ impl Runtime {
         if sources_changed && let Ok(snapshot) = crate::library::snapshot(self).await {
             crate::library::install(self, snapshot);
         }
-        let imported = SyncPhase::Imported {
-            device_name,
-            counts: summary.into(),
+        let imported = match setup {
+            Ok(()) => SyncPhase::Imported {
+                device_name,
+                counts: summary.into(),
+            },
+            Err(reason) => SyncPhase::Failed(reason),
         };
         self.update_sync(|inner| {
             // Giving up came too late for it, unless something else runs now.
@@ -778,5 +940,32 @@ fn failure(err: &SyncError) -> SyncFailure {
         | SyncError::Transport(_)
         | SyncError::Timeout
         | SyncError::Canceled => SyncFailure::Unreachable,
+    }
+}
+
+impl Runtime {
+    /// Only the three guide visibility choices are portable.
+    pub async fn apply_guide_choices(
+        self: &Rc<Self>,
+        choices: iptv_sync::GuideChoices,
+        generation: u64,
+    ) -> bool {
+        use iptv_settings::{Value, keys};
+        let changes = vec![
+            (
+                keys::SHOW_FAVORITES.as_str(),
+                Value::Bool(choices.favorites),
+            ),
+            (keys::SHOW_RECENT.as_str(), Value::Bool(choices.recent)),
+            (
+                keys::SHOW_ALL_CHANNELS.as_str(),
+                Value::Bool(choices.all_channels),
+            ),
+        ];
+        self.sync_generation() == generation
+            && changes
+                .iter()
+                .all(|(key, _)| self.check_setting_write(key).is_ok())
+            && crate::settings::save_switches(self, changes).await.is_ok()
     }
 }

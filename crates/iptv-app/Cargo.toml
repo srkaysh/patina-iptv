@@ -15,6 +15,8 @@ path = "src/main.rs"
 test = false
 
 [features]
+# Linux development builds include the separately built engine.
+vpn = []
 # Enables the local Sports preview on landscape desktops and Android TV.
 sports-hub = []
 # Synthetic fixture transport and key injection; never enabled in packages.
@@ -72,6 +74,12 @@ iptv-store-sqlite.workspace = true
 # Artwork headers (NSH's own probe is native only).
 imagesize = "0.15"
 
+[target.'cfg(any(target_os = "android", target_os = "linux"))'.dependencies]
+libloading = "0.8"
+iptv-net = { workspace = true, features = ["vpn"] }
+ring = "0.17"
+tempfile.workspace = true
+
 [target.'cfg(target_os = "android")'.dependencies]
 jni = "0.21"
 
@@ -88,7 +96,6 @@ dbus-secret-service = { version = "4.1", features = ["crypto-rust"] }
 dbus = "0.9"
 # Direct Cargo builds need SVG and WebP rendering for desktop controls and artwork.
 nsh-platform-linux = { workspace = true, features = ["svg", "webp"] }
-tempfile = "3"
 keyring = { version = "3.6.3", default-features = false, features = ["sync-secret-service", "crypto-rust"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]

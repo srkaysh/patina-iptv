@@ -942,6 +942,7 @@ impl RecordingVerifier {
 
 fn test_policy() -> PlaybackPolicy {
     PlaybackPolicy {
+        tunnel: None,
         public_only: false,
         allow_https_downgrade: false,
         extra_roots_der: Vec::new(),

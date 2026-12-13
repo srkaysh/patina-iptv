@@ -56,6 +56,8 @@ pub struct NetConfig {
     /// (privacy, a filtered network) cannot rely on this field alone. The
     /// app sets no proxy.
     pub proxy: Option<String>,
+    /// Private tunnel for both trusted and public-only clients.
+    pub tunnel: Option<crate::tunnel::Route>,
     /// Explicit synthetic fixture escape hatch; absent from release builds.
     #[cfg(debug_assertions)]
     pub allow_private_fixture: bool,
@@ -75,6 +77,7 @@ impl Default for NetConfig {
             extra_roots_der: Vec::new(),
             allow_files: true,
             proxy: None,
+            tunnel: None,
             #[cfg(debug_assertions)]
             allow_private_fixture: false,
         }
@@ -118,6 +121,12 @@ impl std::fmt::Debug for NetClient {
 
 impl NetClient {
     pub fn new(config: NetConfig) -> Result<Self, FetchError> {
+        #[cfg(feature = "vpn")]
+        let config = {
+            let mut value = config;
+            value.tunnel = crate::tunnel::gateway::select(value.tunnel)?;
+            value
+        };
         let client = Self::http_client(&config, false, true)?;
         let public_client = Self::http_client(&config, true, true)?;
         Ok(Self {
@@ -145,6 +154,18 @@ impl NetClient {
             .gzip(decode_gzip)
             .deflate(true)
             .no_proxy();
+        if let Some(route) = &config.tunnel {
+            if config.proxy.is_some() {
+                return Err(FetchError::new(
+                    FetchErrorKind::InvalidRequest,
+                    "conflicting network routes",
+                ));
+            }
+            return route
+                .apply(builder, public_only)?
+                .build()
+                .map_err(from_reqwest);
+        }
         if public_only {
             builder = builder.dns_resolver(Arc::new(crate::PublicResolver));
         } else if config.proxy.is_none() {
@@ -245,6 +266,8 @@ impl NetClient {
                 },
             });
         }
+        #[cfg(feature = "vpn")]
+        crate::tunnel::gateway::ensure_current(&self.config.tunnel)?;
         let preserve_gzip = request.preserve_gzip;
         let shown = request.redacted_url();
         let req = self.build(request)?;
@@ -272,6 +295,8 @@ impl NetClient {
             self.config.max_redirects,
             self.config.redirect_hosts.as_deref(),
             &shown,
+            #[cfg(feature = "vpn")]
+            &self.config.tunnel,
         )
         .await
         .map_err(redirect::ExecuteError::into_fetch_error)
