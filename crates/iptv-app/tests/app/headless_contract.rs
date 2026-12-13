@@ -266,16 +266,22 @@ fn audit_reports_only_the_first_wait_on_a_persistent_control() {
         return;
     }
     let dir = tempfile::tempdir().unwrap();
-    let status = std::process::Command::new(std::env::current_exe().unwrap())
+    let output = std::process::Command::new(std::env::current_exe().unwrap())
         .args([
             "--exact",
             "headless_contract::audit_reports_only_the_first_wait_on_a_persistent_control",
         ])
         .env(CHILD, "1")
         .env("IPTV_TEST_STABILITY_DIR", dir.path())
-        .status()
+        .output()
         .unwrap();
-    assert!(status.success());
+    assert!(
+        output.status.success(),
+        "audit child failed with {}\n{}\n{}",
+        output.status,
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
     let file = std::fs::read_dir(dir.path())
         .unwrap()
         .next()
