@@ -174,3 +174,39 @@ profile blocks old and new playback sessions, ordinary requests and recording
 on activation and restart. It checks a local provider listener for direct
 connections. The opt-in run also checks the same HTTP client and Media3 relay
 across a peer outage, then verifies every recorded packet after recovery.
+
+## Paced native library check
+
+On a disposable x86_64 Android TV emulator, set ANDROID_SERIAL and run
+`bash android.sh --library` after staging the engine with tools/sync-host.sh.
+The peer binds the emulator’s own address and accepts datagrams only from
+that address. The probe loads the staged libiptv_tunnel.so, hands it the
+listener and control socket, and exercises HLS, Cast relay and recording.
+It fetches sixty 4 MiB responses at two-second intervals, checks all bytes,
+then simulates a silent peer and verifies blocking and recovery. The pacing
+models traffic. Status checks wait on the control socket. Run this separately
+from unit tests. Timing depends on the device and has no pass threshold.
+
+For Linux, use the builds from the preceding section. From the repository root,
+run the probe in a private network namespace with the trusted local build.
+
+```sh
+probe="$PWD/experiments/meow-rs/target/release/patina-meow-probe"
+(cd target/debug && unshare --user --map-root-user --net bash -ec '
+    ip link set lo up
+    ip addr add 192.0.2.1/32 dev lo
+    timeout 240 "$0" --library 192.0.2.1
+' "$probe")
+```
+
+### Physical Android TV result
+
+On 2026-12-13 the 32-bit ARM library on a Chromecast running Android 14
+(API 34, about 2 GB RAM) verified 240 MiB in 118.28 seconds. The slowest
+4 MiB transfer took 0.35 seconds. After loss the request failed, then
+the same client worked again. HLS, Cast relay and recording checks passed
+before and after the outage. The library's SHA-256 was
+`6a96573739a9541e0ac61af521c9be25c6f813ebf99e81c9312780e31a5e60f0`.
+The peer and library ran together on the TV in a temporary directory.
+This measures local transport under a paced load. Player decoding,
+remote controls, internet throughput and device sleep need separate checks.

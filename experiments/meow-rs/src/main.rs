@@ -1,4 +1,4 @@
-//! End-to-end loopback probe. Never accepts a configuration or a remote address.
+//! End-to-end probe. Every endpoint is bound locally before use.
 mod control;
 mod fixture;
 use control::Profile;
@@ -7,6 +7,8 @@ use iptv_core::vpn::{VpnControl, VpnState};
 use iptv_import::BodyStream;
 use iptv_net::{NetClient, tunnel::Route};
 use iptv_providers::HttpRequest;
+#[cfg(unix)]
+mod library;
 mod peer;
 
 use meow_common::{Metadata, Network, ProxyAdapter};
@@ -18,17 +20,18 @@ use std::{
     time::{Duration, Instant},
 };
 use tokio::time::timeout;
-fn config(peer: &Peer) -> zeroize::Zeroizing<String> {
+const FIXTURE: Ipv4Addr = Ipv4Addr::new(192, 0, 2, 1);
+fn config(peer: &Peer, local: Ipv4Addr) -> zeroize::Zeroizing<String> {
     // Exercise the same import contract with generated peer keys. The
     // synthetic peer listens on loopback, outside the production format.
     use std::fmt::Write;
     let mut input = zeroize::Zeroizing::new(String::with_capacity(512));
-    write!(&mut *input, "[Interface]\nPrivateKey={}\nAddress=10.73.5.2/32\nDNS=10.73.5.1\n[Peer]\nPublicKey={}\nAllowedIPs=0.0.0.0/0\nEndpoint=192.0.2.1:{}",peer.private_key(), peer.public_key(),peer.port()).unwrap();
+    write!(&mut *input, "[Interface]\nPrivateKey={}\nAddress=10.73.5.2/32\nDNS=10.73.5.1\n[Peer]\nPublicKey={}\nAllowedIPs=0.0.0.0/0\nEndpoint={local}:{}",peer.private_key(), peer.public_key(),peer.port()).unwrap();
     input
 }
 fn imported(peer: &Peer) -> Check<iptv_net::wireguard::Profile> {
-    let profile =
-        iptv_net::wireguard::Profile::parse(config(peer).as_bytes()).map_err(|_| "import")?;
+    let profile = iptv_net::wireguard::Profile::parse(config(peer, FIXTURE).as_bytes())
+        .map_err(|_| "import")?;
     assert_eq!(profile.dns.as_slice(), &[std::net::IpAddr::V4(ORIGIN)]);
     Ok(profile)
 }
@@ -191,8 +194,8 @@ fn app_peer() -> Check {
     control
         .peer_addr()
         .map_err(|_| "expected a private socket")?;
-    let mut peer = Peer::bind(Ipv4Addr::new(192, 0, 2, 1))?;
-    let raw = config(&peer);
+    let mut peer = Peer::bind(FIXTURE)?;
+    let raw = config(&peer, FIXTURE);
     control
         .write_all(&(raw.len() as u16).to_be_bytes())
         .and_then(|_| control.write_all(raw.as_bytes()))
@@ -217,6 +220,10 @@ async fn main() -> Check {
     #[cfg(target_os = "linux")]
     if std::env::args().nth(1).as_deref() == Some("--app-peer") {
         return app_peer();
+    }
+    #[cfg(unix)]
+    if std::env::args().nth(1).as_deref() == Some("--library") {
+        return library::run().await;
     }
     if std::env::args().nth(1).as_deref() == Some("--service") {
         return service_reconnect().await;

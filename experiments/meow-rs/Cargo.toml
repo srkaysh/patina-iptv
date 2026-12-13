@@ -11,6 +11,7 @@ base64 = "0.23"
 zeroize = "1.8"
 boringtun = { package = "boring-noise", git = "https://github.com/oxi-proxy/boring-noise.git", rev = "9ddf1b5", default-features = false, features = ["aws-lc-rs"] }
 getrandom = "0.4"
+libloading = "0.8"
 iptv-tunnel = { path = "../../crates/iptv-tunnel" }
 iptv-core = { path = "../../crates/iptv-core" }
 iptv-import = { path = "../../crates/iptv-import" }
