@@ -574,7 +574,7 @@ checksum = "791930b43c0d5973160d90a8f3894509f2b273430f5c5c73b668636d0287c5c0"
 
 [[package]]
 name = "iptv-core"
-version = "0.2.4-beta.2"
+version = "0.2.4-beta.3"
 dependencies = [
  "chrono",
  "regex",
@@ -585,7 +585,7 @@ dependencies = [
 
 [[package]]
 name = "iptv-epg"
-version = "0.2.4-beta.2"
+version = "0.2.4-beta.3"
 dependencies = [
  "flate2",
  "iptv-core",
@@ -597,7 +597,7 @@ dependencies = [
 
 [[package]]
 name = "iptv-import"
-version = "0.2.4-beta.2"
+version = "0.2.4-beta.3"
 dependencies = [
  "flate2",
  "iptv-core",
@@ -623,7 +623,7 @@ dependencies = [
 
 [[package]]
 name = "iptv-library"
-version = "0.2.4-beta.2"
+version = "0.2.4-beta.3"
 dependencies = [
  "iptv-epg",
  "iptv-providers",
@@ -631,7 +631,7 @@ dependencies = [
 
 [[package]]
 name = "iptv-net"
-version = "0.2.4-beta.2"
+version = "0.2.4-beta.3"
 dependencies = [
  "chrono",
  "cookie_store",
@@ -651,7 +651,7 @@ dependencies = [
 
 [[package]]
 name = "iptv-providers"
-version = "0.2.4-beta.2"
+version = "0.2.4-beta.3"
 dependencies = [
  "iptv-core",
  "percent-encoding",
@@ -665,7 +665,7 @@ dependencies = [
 
 [[package]]
 name = "iptv-settings"
-version = "0.2.4-beta.2"
+version = "0.2.4-beta.3"
 dependencies = [
  "serde_json",
 ]

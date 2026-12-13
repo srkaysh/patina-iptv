@@ -28,7 +28,7 @@ members = [
 exclude = ["crates/iptv-app/.nsh"]
 
 [workspace.package]
-version = "0.2.4-beta.2"
+version = "0.2.4-beta.3"
 edition = "2024"
 # The toolchain pinned in rust-toolchain.toml: the only one CI builds and tests.
 rust-version = "1.99.1"
