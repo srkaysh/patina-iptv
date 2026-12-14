@@ -155,6 +155,8 @@ async fn serve(
             if read == 0 {
                 return Err(std::io::ErrorKind::UnexpectedEof.into());
             }
+            #[cfg(test)]
+            let _writing = tests::BodyWrite::begin(&output.observer);
             output.send(&mut stream, &buffer[..read]).await?;
             remaining -= read as u64;
         }
@@ -166,6 +168,8 @@ const WRITE_IDLE: Duration = Duration::from_secs(15);
 #[cfg(any(test, feature = "test-support"))]
 #[derive(Default)]
 struct WriteCounts {
+    #[cfg(test)]
+    writing: std::sync::atomic::AtomicUsize,
     timeouts: std::sync::atomic::AtomicUsize,
     ranges: std::sync::atomic::AtomicUsize,
 }
@@ -277,6 +281,93 @@ mod tests {
         for range in ["bytes=100-", "bytes=30-20", "bytes=-0", "bytes=0-1,3-4"] {
             assert_eq!(byte_range(Some(range), 100), None);
         }
+    }
+
+    pub(super) struct BodyWrite(std::sync::Arc<WriteCounts>);
+    impl BodyWrite {
+        pub(super) fn begin(observer: &WriteObserver) -> Self {
+            observer
+                .counts
+                .writing
+                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            Self(observer.counts.clone())
+        }
+    }
+    impl Drop for BodyWrite {
+        fn drop(&mut self) {
+            self.0
+                .writing
+                .fetch_sub(1, std::sync::atomic::Ordering::Relaxed);
+        }
+    }
+
+    #[tokio::test]
+    async fn four_stalled_recording_clients_expire_and_a_paused_player_can_reopen_a_range() {
+        let mut random = [0; 16];
+        getrandom::fill(&mut random).unwrap();
+        let path = std::env::temp_dir().join(format!("patina-stalled-clients-{random:x?}"));
+        std::fs::File::create(&path)
+            .unwrap()
+            .set_len(128 * 1024 * 1024)
+            .unwrap();
+        let relay = RecordingFile::start(path.clone()).unwrap();
+        let _ = rustls::crypto::ring::default_provider().install_default();
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        let mut stalled = Vec::new();
+        for _ in 0..4 {
+            let response =
+                tokio::time::timeout(Duration::from_secs(2), client.get(&relay.url).send())
+                    .await
+                    .unwrap()
+                    .unwrap();
+            assert_eq!(response.status(), 200);
+            stalled.push(response);
+        }
+        let range = || {
+            client
+                .get(&relay.url)
+                .timeout(Duration::from_secs(2))
+                .header("Range", "bytes=10-19")
+                .send()
+        };
+        let refused = range().await.expect_err("all four slots must be occupied");
+        assert!(
+            !refused.is_timeout(),
+            "a fifth client must be rejected promptly"
+        );
+
+        // With a single-threaded runtime we can only observe a body write
+        // between its polls. Keep real time for the blocking file reads.
+        tokio::time::timeout(Duration::from_secs(3), async {
+            while relay
+                .observation
+                .counts
+                .writing
+                .load(std::sync::atomic::Ordering::Relaxed)
+                != 4
+            {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("all four body writes must be pending");
+        tokio::time::pause();
+        tokio::time::advance(Duration::from_secs(16)).await;
+        tokio::time::resume();
+        tokio::time::timeout(Duration::from_secs(3), async {
+            while relay.write_timeouts() == 0 {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("a stalled write must expire");
+        let response = range().await.unwrap();
+        assert_eq!(response.status(), 206);
+        assert_eq!(response.headers()["Content-Range"], "bytes 10-19/134217728");
+        assert_eq!(response.bytes().await.unwrap().as_ref(), &[0; 10]);
+        drop(stalled);
+        drop(relay);
+        std::fs::remove_file(path).unwrap();
     }
 
     struct Trickle {

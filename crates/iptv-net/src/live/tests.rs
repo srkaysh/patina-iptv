@@ -673,7 +673,7 @@ async fn an_hls_input_is_ready_with_its_first_packets_before_the_segment_ends() 
     // The player joins at the latest PAT, the segment's first packet.
     let mut reader = input.subscribe();
     assert_eq!(&reader.next().await.unwrap()[..], &first_packets()[..]);
-    release.notify_waiters();
+    release.notify_one();
     assert_eq!(&reader.next().await.unwrap()[..], &packet(2).repeat(6)[..]);
     assert_eq!(validated.await, Ok(()), "the whole segment was valid");
     drop(reader);

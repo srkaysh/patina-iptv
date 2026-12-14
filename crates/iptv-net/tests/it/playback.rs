@@ -648,8 +648,11 @@ async fn relay_addresses_keep_the_shape_the_android_guard_admits() {
 
 #[tokio::test]
 async fn relay_preserves_ranges_and_cancels_retired_streams() {
-    let origin = TestServer::http(|request| {
+    let arrived = std::sync::Arc::new(tokio::sync::Notify::new());
+    let started = arrived.clone();
+    let origin = TestServer::http(move |request| {
         if request.path == "/slow.ts" {
+            started.notify_one();
             return Resp::ok("later").delayed(std::time::Duration::from_secs(20));
         }
         assert_eq!(request.header("range"), Some("bytes=2-4"));
@@ -674,7 +677,10 @@ async fn relay_preserves_ranges_and_cancels_retired_streams() {
     let relay = fixture_relay(&origin.url("/slow.ts"), &identity());
     let url = relay.url().to_owned();
     let request = tokio::spawn(async move { reqwest::get(url).await });
-    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    // A connection refused before reaching the upstream would also be an error.
+    tokio::time::timeout(std::time::Duration::from_secs(2), arrived.notified())
+        .await
+        .expect("the slow request must be in flight before retiring the relay");
     drop(relay);
     assert!(
         tokio::time::timeout(std::time::Duration::from_secs(2), request)
