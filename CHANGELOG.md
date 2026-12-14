@@ -41,6 +41,12 @@ The macOS and Windows downloads are preview builds.
 #928 internal opt-in libmpv playback diagnostic tracing
 #931 tests only: live handoff continuity and overlap regression suite
 #932 CI: reuse compatible macOS runner dependency cache
+#934 internal: TV VPN import error handling and Emby test stability follow-up
+#935 CI: make coverage, fuzz, and stress lanes advisory in validation gate
+#936 internal: keep VPN policy consistent across library restores
+#937 tests only: raise unit coverage for iptv-player-mpv and iptv-tunnel
+#938 CI: keep VPN validation builds locked across version bumps
+#939 tests only: AirPlay handoff wait stability
 -->
 
 ## [0.2.4] - 2026-12-13
