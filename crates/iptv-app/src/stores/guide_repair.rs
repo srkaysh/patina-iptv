@@ -77,6 +77,14 @@ struct GuideRepairDeps {
     hooks: GuideRepairHooks,
 }
 
+#[derive(PartialEq, Eq)]
+struct PinContext {
+    source: SourceId,
+    generation: u64,
+    preview: Option<(String, [u8; 32])>,
+    commit: Option<String>,
+}
+
 /// Store for the batch guide repair screen.
 #[derive(Clone, Copy)]
 pub(crate) struct GuideRepairStore {
@@ -323,30 +331,34 @@ impl GuideRepairStore {
         }));
     }
 
+    fn pin_context(&self) -> Option<PinContext> {
+        self.state(|s| {
+            s.open.then(|| PinContext {
+                source: s.request.source,
+                generation: s.generation,
+                preview: s.preview.as_ref().map(|p| (p.id.clone(), p.digest)),
+                commit: s.commit_id(),
+            })
+        })
+        .flatten()
+    }
+
     // Read-only previews and history entries carry no settings authorization.
     // Check again at mutation admission, including after the PIN prompt resumes.
     fn request_settings_pin(&self, retry: fn(GuideRepairStore)) -> bool {
+        let Some(expected) = self.pin_context() else {
+            return true;
+        };
         let required = self.port().settings_pin_required();
         if required {
             let store = *self;
-            let expected = self.state(|s| {
-                (
-                    s.request.source,
-                    s.generation,
-                    s.preview.as_ref().map(|p| (p.id.clone(), p.digest)),
-                    s.commit_id(),
-                )
-            });
+            let cancel = self
+                .cancel
+                .with(|token| token.get_or_insert_with(CancelToken::new).clone());
             (self.hooks().protected_settings)(Box::new(move || {
                 if store.owner.is_live()
-                    && store.state(|s| {
-                        (
-                            s.request.source,
-                            s.generation,
-                            s.preview.as_ref().map(|p| (p.id.clone(), p.digest)),
-                            s.commit_id(),
-                        )
-                    }) == expected
+                    && !cancel.is_canceled()
+                    && store.pin_context().as_ref() == Some(&expected)
                 {
                     retry(store);
                 }
@@ -497,10 +509,9 @@ impl GuideRepairStore {
             }
             Row::Cancel => {
                 if let Some(id) = self.state(Screen::commit_id).flatten() {
-                    match self.port().cancel_operation(&id) {
-                        Ok(()) => self.status(Some(id)),
-                        Err(error) => self.update(|s| s.report_error(Some(error))),
-                    }
+                    let result = self.port().cancel_operation(&id);
+                    self.update(|s| s.report_error(result.err()));
+                    self.status(Some(id));
                 }
             }
         }
@@ -608,6 +619,7 @@ mod tests {
         page_requests: RefCell<Vec<PageRequest>>,
         page_result: RefCell<Option<model::Result<model::Preview>>>,
         apply_calls: RefCell<Vec<(String, [u8; 32])>>,
+        undo_calls: RefCell<Vec<String>>,
         operation: RefCell<Option<model::Operation>>,
         status_calls: RefCell<Vec<String>>,
         cancel_calls: RefCell<Vec<String>>,
@@ -706,9 +718,10 @@ mod tests {
         }
         fn undo_repair(
             &self,
-            _id: String,
+            id: String,
             _cancel: CancelToken,
         ) -> BoxFuture<model::Result<model::Outcome>> {
+            self.0.undo_calls.borrow_mut().push(id);
             Box::pin(async { Err(model::Error::CommitMissing) })
         }
         fn plan_page(
@@ -1042,6 +1055,175 @@ mod tests {
                     .flatten(),
                 Some(canceled)
             );
+        });
+    }
+
+    fn operation(id: &str) -> model::Operation {
+        model::Operation {
+            id: id.into(),
+            commit: model::Commit {
+                id: id.into(),
+                source: SourceId(1),
+                created_at: WINDOW.from,
+                undo_expires_at: WINDOW.to,
+                undone: false,
+                revisions: model::Revisions {
+                    mapping: 2,
+                    configuration: 3,
+                },
+                added_feeds: Vec::new(),
+            },
+            phase: model::OperationPhase::ReadyToVerify,
+            effective: model::Effective::Installed,
+            verification: None,
+        }
+    }
+
+    #[test]
+    fn delayed_pin_callback_ignores_closed_changed_or_reopened_screen() {
+        with_store(|store, state| {
+            // 1. Apply: close while PIN prompt is pending -> callback must not apply.
+            store.add(channel(1, "channel-a"), model::Target::Automatic, WINDOW);
+            state.drain();
+            let first_plan = plan("plan-one");
+            state.preview_result.replace(Some(first_plan.clone()));
+            store.activate(Row::Preview);
+            state.drain();
+
+            state.pin_required.set(true);
+            store.activate(Row::Apply);
+            let pending_closed = state
+                .pending_pin
+                .borrow_mut()
+                .take()
+                .expect("apply pin callback");
+            store.close();
+            state.pin_required.set(false);
+            pending_closed();
+            state.drain();
+            assert!(state.apply_calls.borrow().is_empty());
+
+            // 2. Apply: close and reopen while PIN prompt is pending -> callback must not apply.
+            store.reopen();
+            state.preview_result.replace(Some(first_plan.clone()));
+            store.activate(Row::Preview);
+            state.drain();
+            state.pin_required.set(true);
+            store.activate(Row::Apply);
+            let pending_reopened = state
+                .pending_pin
+                .borrow_mut()
+                .take()
+                .expect("reopen apply pin callback");
+            store.close();
+            store.reopen();
+            state.pin_required.set(false);
+            pending_reopened();
+            state.drain();
+            assert!(state.apply_calls.borrow().is_empty());
+
+            // 3. Apply: change to a different preview while PIN prompt is pending -> must not apply.
+            state.preview_result.replace(Some(first_plan.clone()));
+            store.activate(Row::Preview);
+            state.drain();
+            state.pin_required.set(true);
+            store.activate(Row::Apply);
+            let pending_changed = state
+                .pending_pin
+                .borrow_mut()
+                .take()
+                .expect("changed apply pin callback");
+            let mut second_plan = plan("plan-two");
+            second_plan.digest = [9; 32];
+            state.preview_result.replace(Some(second_plan.clone()));
+            store.activate(Row::Preview);
+            state.drain();
+            state.pin_required.set(false);
+            pending_changed();
+            state.drain();
+            assert!(state.apply_calls.borrow().is_empty());
+
+            // 4. Apply: unchanged open screen -> callback DOES trigger apply.
+            state.pin_required.set(true);
+            store.activate(Row::Apply);
+            let pending_valid = state
+                .pending_pin
+                .borrow_mut()
+                .take()
+                .expect("valid apply pin callback");
+            state.pin_required.set(false);
+            pending_valid();
+            state.drain();
+            assert_eq!(
+                *state.apply_calls.borrow(),
+                [(second_plan.id.clone(), second_plan.digest)]
+            );
+
+            // 5. Undo: close, reopen, or switch commit while PIN prompt is pending -> must not undo.
+            let commit_a = operation("commit-a");
+            state.operation.replace(Some(commit_a.clone()));
+            store.activate(Row::History(commit_a.id.clone()));
+            state.drain();
+
+            state.pin_required.set(true);
+            store.activate(Row::Undo);
+            let undo_closed = state
+                .pending_pin
+                .borrow_mut()
+                .take()
+                .expect("undo close pin callback");
+            store.close();
+            state.pin_required.set(false);
+            undo_closed();
+            state.drain();
+            assert!(state.undo_calls.borrow().is_empty());
+
+            store.reopen();
+            state.operation.replace(Some(commit_a.clone()));
+            store.activate(Row::History(commit_a.id.clone()));
+            state.drain();
+            state.pin_required.set(true);
+            store.activate(Row::Undo);
+            let undo_reopened = state
+                .pending_pin
+                .borrow_mut()
+                .take()
+                .expect("undo reopen pin callback");
+            store.close();
+            store.reopen();
+            state.pin_required.set(false);
+            undo_reopened();
+            state.drain();
+            assert!(state.undo_calls.borrow().is_empty());
+
+            state.pin_required.set(true);
+            store.activate(Row::Undo);
+            let undo_changed = state
+                .pending_pin
+                .borrow_mut()
+                .take()
+                .expect("undo changed commit pin callback");
+            let commit_b = operation("commit-b");
+            state.operation.replace(Some(commit_b.clone()));
+            store.activate(Row::History(commit_b.id.clone()));
+            state.drain();
+            state.pin_required.set(false);
+            undo_changed();
+            state.drain();
+            assert!(state.undo_calls.borrow().is_empty());
+
+            // 6. Undo: unchanged open screen -> callback DOES trigger undo for commit-b.
+            state.pin_required.set(true);
+            store.activate(Row::Undo);
+            let undo_valid = state
+                .pending_pin
+                .borrow_mut()
+                .take()
+                .expect("valid undo pin callback");
+            state.pin_required.set(false);
+            undo_valid();
+            state.drain();
+            assert_eq!(*state.undo_calls.borrow(), [commit_b.id]);
         });
     }
 }

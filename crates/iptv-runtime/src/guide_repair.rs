@@ -493,7 +493,18 @@ impl Runtime {
                 if let Err(error) = write::begin(&writer_phase, &token, deadline) {
                     return Ok(Err(error));
                 }
-                let saved = store.apply_guide_repair(&id_for_write, &digest, &worker_plan.batch)?;
+                let saved = store.apply_guide_repair_checked(
+                    &id_for_write,
+                    &digest,
+                    &worker_plan.batch,
+                    |has_pin| {
+                        crate::store_service::ParentalRepo::settings_write_allowed(
+                            has_pin,
+                            &access,
+                            &services_for_write.settings(),
+                        )
+                    },
+                )?;
                 let result = committed(saved);
                 writer_phase.store(
                     if result.is_ok() { 2 } else { 3 },
@@ -590,7 +601,13 @@ impl Runtime {
                 if let Err(error) = write::begin(&writer_phase, &token, deadline) {
                     return Ok(Err(error));
                 }
-                let result = match store.undo_guide_repair(&id)? {
+                let result = match store.undo_guide_repair_checked(&id, |has_pin| {
+                    crate::store_service::ParentalRepo::settings_write_allowed(
+                        has_pin,
+                        &access,
+                        &services_for_write.settings(),
+                    )
+                })? {
                     RepairResult::Expired => Err(Error::UndoExpired),
                     result => committed(result),
                 };

@@ -2232,3 +2232,169 @@ fn queued_apply_and_undo_reject_after_mid_flight_parental_lock_even_if_reunlocke
         Some(Some(EpgOverride::Disabled))
     );
 }
+
+#[test]
+fn apply_and_undo_recheck_stale_grant_after_acquiring_sqlite_immediate_lock() {
+    let fixture = Fixture::new();
+    let pin = iptv_core::parental::Pin::parse("1234").unwrap();
+    fixture
+        .drive(fixture.owner.parental_change_pin(None, pin.clone()))
+        .unwrap();
+    fixture
+        .owner
+        .set_setting(
+            iptv_settings::keys::PARENTAL_REQUIRE_PIN_FOR.as_str(),
+            iptv_settings::Value::choice("blocked_content_and_settings"),
+        )
+        .unwrap();
+    fixture
+        .drive(
+            fixture
+                .owner
+                .parental_authorize(iptv_core::parental::Target::settings(), pin.clone()),
+        )
+        .unwrap();
+
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let local = tokio::task::LocalSet::new();
+
+    // 1. Hold a real SQLite IMMEDIATE write lock on a second connection so
+    // `apply_guide_repair` passes the pre-lock check while unlocked and blocks
+    // acquiring SQLite's IMMEDIATE transaction lock. Revoke the grant while
+    // that SQLite lock is held, then release the lock.
+    let plan = fixture.preview(fixture.request("amber", Target::NoGuide));
+    let apply_result = local.block_on(&rt, async {
+        let mut holder_store = fixture.store();
+        let (held_tx, held_rx) = mpsc::channel();
+        let (release_tx, release_rx) = mpsc::channel();
+        let holder = std::thread::spawn(move || {
+            let _ = holder_store.undo_guide_repair_checked("lock-holder", |_| {
+                let _ = held_tx.send(());
+                let _ = release_rx.recv();
+                false
+            });
+        });
+        held_rx.recv().unwrap();
+
+        let owner = fixture.owner.clone();
+        let plan_id = plan.id.clone();
+        let plan_digest = plan.digest;
+        let handle = tokio::task::spawn_local(async move {
+            owner
+                .apply_guide_repair(plan_id, plan_digest, InspectionControl::default())
+                .await
+        });
+
+        // Probe the writer lane until a probe sits pending behind the blocked
+        // `apply_guide_repair` writer job (proving it is inside SQLite's
+        // IMMEDIATE lock wait, after pre-lock checks).
+        let mut pending_probe = None;
+        tokio::time::timeout(Duration::from_secs(10), async {
+            loop {
+                let mut probe = Box::pin(fixture.owner.services().call(|_| Ok(())));
+                tokio::task::yield_now().await;
+                if fixture.owner.store_queue_stats()[0].pending >= 1 {
+                    pending_probe = Some(probe);
+                    break;
+                }
+                let _ = probe.as_mut().await;
+            }
+        })
+        .await
+        .expect("apply writer job did not block on SQLite IMMEDIATE lock");
+
+        fixture.owner.parental_lock();
+        release_tx.send(()).unwrap();
+        holder.join().unwrap();
+        if let Some(probe) = pending_probe {
+            let _ = probe.await;
+        }
+        tokio::time::timeout(Duration::from_secs(10), handle)
+            .await
+            .expect("apply task timed out")
+            .unwrap()
+    });
+    assert_eq!(
+        apply_result,
+        Err(Error::Inspection(InspectionError::PermissionDenied))
+    );
+    assert_eq!(
+        fixture
+            .store()
+            .repair_mapping(fixture.source, &ContentId::from_stored("amber"))
+            .unwrap(),
+        Some(None)
+    );
+
+    // 2. Re-unlock, apply cleanly, then verify `undo_guide_repair` also
+    // re-checks the stale grant after acquiring SQLite's IMMEDIATE lock.
+    fixture
+        .drive(
+            fixture
+                .owner
+                .parental_authorize(iptv_core::parental::Target::settings(), pin),
+        )
+        .unwrap();
+    let saved = fixture.apply(&plan);
+    let undo_result = local.block_on(&rt, async {
+        let mut holder_store = fixture.store();
+        let (held_tx, held_rx) = mpsc::channel();
+        let (release_tx, release_rx) = mpsc::channel();
+        let holder = std::thread::spawn(move || {
+            let _ = holder_store.undo_guide_repair_checked("lock-holder", |_| {
+                let _ = held_tx.send(());
+                let _ = release_rx.recv();
+                false
+            });
+        });
+        held_rx.recv().unwrap();
+
+        let owner = fixture.owner.clone();
+        let commit_id = saved.commit.id.clone();
+        let handle = tokio::task::spawn_local(async move {
+            owner
+                .undo_guide_repair(commit_id, InspectionControl::default())
+                .await
+        });
+
+        let mut pending_probe = None;
+        tokio::time::timeout(Duration::from_secs(10), async {
+            loop {
+                let mut probe = Box::pin(fixture.owner.services().call(|_| Ok(())));
+                tokio::task::yield_now().await;
+                if fixture.owner.store_queue_stats()[0].pending >= 1 {
+                    pending_probe = Some(probe);
+                    break;
+                }
+                let _ = probe.as_mut().await;
+            }
+        })
+        .await
+        .expect("undo writer job did not block on SQLite IMMEDIATE lock");
+
+        fixture.owner.parental_lock();
+        release_tx.send(()).unwrap();
+        holder.join().unwrap();
+        if let Some(probe) = pending_probe {
+            let _ = probe.await;
+        }
+        tokio::time::timeout(Duration::from_secs(10), handle)
+            .await
+            .expect("undo task timed out")
+            .unwrap()
+    });
+    assert_eq!(
+        undo_result,
+        Err(Error::Inspection(InspectionError::PermissionDenied))
+    );
+    assert_eq!(
+        fixture
+            .store()
+            .repair_mapping(fixture.source, &ContentId::from_stored("amber"))
+            .unwrap(),
+        Some(Some(EpgOverride::Disabled))
+    );
+}

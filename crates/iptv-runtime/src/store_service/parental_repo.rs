@@ -264,6 +264,24 @@ impl ParentalRepo {
             .await
     }
 
+    pub(crate) fn settings_write_allowed(
+        has_pin: bool,
+        snapshot: &Snapshot,
+        settings: &iptv_settings::Settings,
+    ) -> bool {
+        let policy = policy_settings(settings);
+        if !policy.settings {
+            return true;
+        }
+        if policy != snapshot.access.policy || !snapshot.policy_current() {
+            return false;
+        }
+        !has_pin
+            || (snapshot.epoch.load(Ordering::SeqCst) == snapshot.at
+                && snapshot.settings_epoch.load(Ordering::SeqCst) == snapshot.settings_at
+                && snapshot.access.granted(&Target::settings(), now_ms()))
+    }
+
     pub(crate) fn require_settings_write(
         store: &Store,
         snapshot: &Snapshot,
