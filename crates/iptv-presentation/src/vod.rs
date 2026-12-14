@@ -723,14 +723,20 @@ impl Screen {
     /// focus so OK repeats it; otherwise the focus stays where it was (the
     /// focused title, a loaded page, the Play button).
     pub fn fail(&mut self, message: impl Into<String>, operation: Operation) {
-        self.busy = false;
-        self.search_closed_pending = false;
-        self.error = Some(message.into());
+        self.fail_without_retry(message);
         self.retry = Some(operation);
         if self.details.is_none() && self.cards.is_empty() {
             self.control = Control::Retry;
         }
     }
+    /// Report a failure for which a new title selection is needed.
+    pub fn fail_without_retry(&mut self, message: impl Into<String>) {
+        self.busy = false;
+        self.search_closed_pending = false;
+        self.error = Some(message.into());
+        self.retry = None;
+    }
+
     /// Retry: the failed operation, for the shell to run again. Its error
     /// stays shown until that operation starts.
     pub fn retry_operation(&self) -> Option<Operation> {

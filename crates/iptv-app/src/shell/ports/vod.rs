@@ -126,7 +126,7 @@ impl VodPort for LiveVodPort {
         let runtime = Rc::clone(&self.runtime);
         Box::pin(async move {
             runtime
-                .vod_details_attempt(key)
+                .vod_details_attempt(key, None)
                 .await
                 .map_err(|(error, incarnation)| {
                     (message(&error, VodMessage::DetailsUnavailable), incarnation)
@@ -157,13 +157,15 @@ impl VodPort for LiveVodPort {
         &self,
         key: Key,
         incarnation: String,
-    ) -> BoxFuture<Result<Details, VodMessage>> {
+    ) -> BoxFuture<Result<Details, DetailsFailure>> {
         let runtime = Rc::clone(&self.runtime);
         Box::pin(async move {
             runtime
-                .vod_retry_details(key, incarnation)
+                .vod_details_attempt(key, Some(incarnation))
                 .await
-                .map_err(|error| message(&error, VodMessage::DetailsUnavailable))
+                .map_err(|(error, recovery)| {
+                    (message(&error, VodMessage::DetailsUnavailable), recovery)
+                })
         })
     }
 

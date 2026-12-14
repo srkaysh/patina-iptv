@@ -32,6 +32,7 @@ pub(crate) struct FakeVodState {
     pub(crate) play_reply: Option<futures_channel::oneshot::Receiver<()>>,
     pub(crate) incarnation_reply: Option<futures_channel::oneshot::Receiver<bool>>,
     pub(crate) retry_details: Option<Details>,
+    pub(crate) retry_failure: Option<DetailsFailure>,
     pub(crate) plays: Vec<(Key, bool)>,
     pub(crate) autoplay: bool,
     pub(crate) parental_reply: Option<futures_channel::oneshot::Receiver<bool>>,
@@ -147,7 +148,10 @@ impl VodPort for FakeVodPort {
                 episodes: Vec::new(),
                 resume_episode: None,
             })
-            .ok_or((VodMessage::DetailsUnavailable, None))
+            .ok_or((
+                VodMessage::DetailsUnavailable,
+                iptv_core::vod::DetailsRecovery::SelectAgain,
+            ))
         })
     }
     fn vod_preview(
@@ -174,10 +178,19 @@ impl VodPort for FakeVodPort {
     fn vod_retry_details(
         &self,
         _key: Key,
-        _incarnation: String,
-    ) -> BoxFuture<Result<Details, VodMessage>> {
-        let details = self.0.borrow_mut().retry_details.take();
-        Box::pin(async move { details.ok_or(VodMessage::DetailsUnavailable) })
+        incarnation: String,
+    ) -> BoxFuture<Result<Details, DetailsFailure>> {
+        let mut state = self.0.borrow_mut();
+        let details = state.retry_details.take();
+        let failure = state.retry_failure.take();
+        Box::pin(async move {
+            details.ok_or_else(|| {
+                failure.unwrap_or((
+                    VodMessage::DetailsUnavailable,
+                    iptv_core::vod::DetailsRecovery::Retry(incarnation),
+                ))
+            })
+        })
     }
     fn vod_play(
         &self,

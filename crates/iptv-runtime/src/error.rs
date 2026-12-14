@@ -65,6 +65,10 @@ impl Error {
         matches!(self.0, ErrorKind::ProviderCapacity)
     }
 
+    pub(crate) fn source_not_found(&self) -> bool {
+        matches!(self.0, ErrorKind::Storage(AdapterError::SourceNotFound(_)))
+    }
+
     /// The typed reason a recording request was refused.
     pub fn recording_request_refusal(&self) -> Option<RequestRefusal> {
         #[cfg(feature = "native")]

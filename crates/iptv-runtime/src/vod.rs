@@ -218,6 +218,23 @@ fn session_matches(
         })
     })
 }
+const PLAYLIST_CHANGED: &str = "Playlist changed";
+
+fn details_failure(
+    error: Error,
+    attempted: Option<String>,
+) -> (Error, iptv_core::vod::DetailsRecovery) {
+    use iptv_core::vod::DetailsRecovery;
+
+    let recovery =
+        if error.source_not_found() || error.unavailable_reason() == Some(PLAYLIST_CHANGED) {
+            DetailsRecovery::PlaylistChanged
+        } else {
+            attempted.map_or(DetailsRecovery::SelectAgain, DetailsRecovery::Retry)
+        };
+    (error, recovery)
+}
+
 fn unavailable() -> Error {
     Error::unavailable("On-demand content unavailable; refresh the playlist and try again")
 }
@@ -507,14 +524,28 @@ impl Runtime {
             .await
     }
 
-    /// Open details and retain the attempted source identity on failure so a
-    /// subsequent Retry can use `vod_retry_details`. If no source snapshot
-    /// was available, there is no identity to retry safely.
-    pub async fn vod_details_attempt(&self, key: Key) -> Result<Details, (Error, Option<String>)> {
-        let mut attempted = None;
-        self.vod_details_for(key, None, true, CancelToken::new(), Some(&mut attempted))
-            .await
-            .map_err(|error| (error, attempted))
+    /// Open Details with recovery tied to the attempted source. The displayed
+    /// library supplies fallback evidence before authorization and the store read.
+    /// Without a published identity, capture it before any other asynchronous
+    /// work. A Retry always supplies its original identity for the credential
+    /// snapshot to validate.
+    pub async fn vod_details_attempt(
+        &self,
+        key: Key,
+        expected: Option<String>,
+    ) -> Result<Details, (Error, iptv_core::vod::DetailsRecovery)> {
+        let mut attempted = expected
+            .clone()
+            .or_else(|| self.playlist_incarnation(SourceId(key.source)));
+        self.vod_details_for(
+            key,
+            expected,
+            true,
+            CancelToken::new(),
+            Some(&mut attempted),
+        )
+        .await
+        .map_err(|error| details_failure(error, attempted))
     }
     /// Focused-poster metadata uses the same parental/source checks, without
     /// registering playback locators or displacing an active title's cache.
@@ -535,16 +566,29 @@ impl Runtime {
     async fn vod_details_for(
         &self,
         key: Key,
-        expected: Option<String>,
+        mut expected: Option<String>,
         retain_playback: bool,
         cancel: CancelToken,
-        attempted: Option<&mut Option<String>>,
+        mut attempted: Option<&mut Option<String>>,
     ) -> Result<Details, Error> {
         if cancel.is_canceled() {
             return Err(unavailable());
         }
         let series_read =
             (retain_playback && key.kind == Kind::Series).then(|| self.vod.begin_series_read(&key));
+        // Reserve the series before the cold identity lookup can yield, so
+        // an older request cannot register after a newer one.
+        if let Some(captured) = attempted.as_deref_mut()
+            && captured.is_none()
+        {
+            let source = SourceId(key.source);
+            let identity = self
+                .services()
+                .read(move |store| store.source_incarnation(source))
+                .await?;
+            expected = Some(identity.clone());
+            *captured = Some(identity);
+        }
         self.parental_check(&target(&key))
             .await
             .map_err(|_| unavailable())?;
@@ -555,35 +599,41 @@ impl Runtime {
         }
         let services = self.services();
         let lookup = key.clone();
-        let (incarnation, entry) = services
+        let capture = attempted.is_some();
+        let (identified, snapshot) = services
             .read(move |s| {
-                s.vod_read_snapshot(|s| {
+                // Retain identity if a later read in this transaction fails.
+                // Keep the actual read result intact so a failed snapshot rolls back.
+                let mut identified = None;
+                let snapshot = s.vod_read_snapshot(|s| {
                     let incarnation = s.source_incarnation(SourceId(lookup.source))?;
                     if expected.as_ref().is_some_and(|value| *value != incarnation) {
+                        return Err(iptv_store_sqlite::StoreError::Unavailable(PLAYLIST_CHANGED));
+                    }
+                    if capture {
+                        identified = Some(incarnation.clone());
+                    }
+                    if !s.source_policy(SourceId(lookup.source))?.enabled {
                         return Err(iptv_store_sqlite::StoreError::Unavailable(
-                            "Playlist changed",
+                            "Playlist disabled",
                         ));
                     }
-                    let entry = if s.source_policy(SourceId(lookup.source))?.enabled {
-                        Some((
-                            s.source(SourceId(lookup.source))?,
-                            s.vod_card(&lookup)?,
-                            s.vod_locator(&lookup)?,
-                            s.vod_series_provider_id(&lookup)?,
-                            s.vod_episode_numbers(&lookup)?,
-                        ))
-                    } else {
-                        None
-                    };
+                    let entry = (
+                        s.source(SourceId(lookup.source))?,
+                        s.vod_card(&lookup)?,
+                        s.vod_locator(&lookup)?,
+                        s.vod_series_provider_id(&lookup)?,
+                        s.vod_episode_numbers(&lookup)?,
+                    );
                     Ok((incarnation, entry))
-                })
+                });
+                Ok((identified, snapshot))
             })
             .await?;
-        if let Some(attempted) = attempted {
-            *attempted = Some(incarnation.clone());
+        if let (Some(attempted), Some(identified)) = (attempted, identified) {
+            *attempted = Some(identified);
         }
-        let (source, item, locator, provider, embedded) =
-            entry.ok_or_else(|| Error::unavailable("Playlist disabled"))?;
+        let (incarnation, (source, item, locator, provider, embedded)) = snapshot?;
         let config = source.ok_or_else(unavailable)?.source.config;
         let mut item = item.ok_or_else(unavailable)?;
         let existing_session = self.vod_session(key.source, &config);
@@ -958,9 +1008,11 @@ url,
         let current = self
             .services()
             .read(move |s| {
-                Ok(s.source_incarnation(SourceId(lookup.source))
-                    .is_ok_and(|v| v == incarnation)
-                    && s.source_policy(SourceId(lookup.source))?.enabled)
+                let source = SourceId(lookup.source);
+                if s.source_incarnation(source)? != incarnation {
+                    return Err(iptv_store_sqlite::StoreError::Unavailable(PLAYLIST_CHANGED));
+                }
+                Ok(s.source_policy(source)?.enabled)
             })
             .await?;
         // Keep the source read last, then check access without yielding:
@@ -2106,6 +2158,7 @@ mod tests {
 
     #[test]
     fn retry_cannot_contact_credentials_changed_after_its_preflight() {
+        use iptv_core::vod::DetailsRecovery;
         use iptv_providers::{
             HttpResponse, Secret,
             model::{Source, XtreamCredentials},
@@ -2145,6 +2198,7 @@ mod tests {
             .replace_catalog(source, &[], &[], &[], &series.items)
             .unwrap();
         let incarnation = store.source_incarnation(source).unwrap();
+        let stored_source = store.source(source).unwrap().unwrap();
         let key = Key {
             source: source.0,
             kind: Kind::Series,
@@ -2157,6 +2211,47 @@ mod tests {
         )));
         owner.bind_tasks(drop, |_| Box::pin(std::future::pending()));
         owner.start_services();
+
+        // The first Details read must reserve the series before waiting on
+        // a cold source lookup. A later request for the same series owns
+        // the next ticket, even if both await the same stalled reader.
+        let services = owner.services();
+        let (entered, waiting) = std::sync::mpsc::channel();
+        let (release, blocked) = std::sync::mpsc::channel();
+        let held = services.read(move |_| {
+            entered.send(()).unwrap();
+            let _ = blocked.recv();
+            Ok(())
+        });
+        waiting.recv_timeout(Duration::from_secs(5)).unwrap();
+        assert!(owner.playlist_incarnation(source).is_none());
+        {
+            let mut context = std::task::Context::from_waker(std::task::Waker::noop());
+            let mut first = std::pin::pin!(owner.vod_details_attempt(key.clone(), None));
+            assert!(first.as_mut().poll(&mut context).is_pending());
+            let first_ticket = owner
+                .vod
+                .series_reads
+                .lock()
+                .unwrap()
+                .get(&key)
+                .cloned()
+                .expect("cold Details registers its series ticket before the identity read");
+            let mut second = std::pin::pin!(owner.vod_details_attempt(key.clone(), None));
+            assert!(second.as_mut().poll(&mut context).is_pending());
+            let second_ticket = owner
+                .vod
+                .series_reads
+                .lock()
+                .unwrap()
+                .get(&key)
+                .cloned()
+                .unwrap();
+            assert!(!first_ticket.ptr_eq(&second_ticket));
+        }
+        release.send(()).unwrap();
+        services.block_on(held).unwrap();
+
         assert!(
             owner
                 .services()
@@ -2166,6 +2261,37 @@ mod tests {
         let sql = rusqlite::Connection::open(directory.path().join("iptv.sqlite")).unwrap();
         let key_literal = format!("x'{}'", "72".repeat(32));
         sql.pragma_update(None, "key", key_literal).unwrap();
+        sql.execute_batch("ALTER TABLE parental_security RENAME TO generated_parental_failure")
+            .unwrap();
+        let from_disk = owner
+            .services()
+            .block_on(owner.vod_details_attempt(key.clone(), None))
+            .unwrap_err();
+        sql.execute_batch("ALTER TABLE guide_revisions RENAME TO generated_unknown_identity")
+            .unwrap();
+        let unbound = owner
+            .services()
+            .block_on(owner.vod_details_attempt(key.clone(), None))
+            .unwrap_err();
+        sql.execute_batch("ALTER TABLE generated_unknown_identity RENAME TO guide_revisions")
+            .unwrap();
+        crate::library::install(
+            &owner,
+            crate::LibrarySnapshot {
+                details: [(source, stored_source)].into(),
+                ..Default::default()
+            },
+        );
+        let bound = owner
+            .services()
+            .block_on(owner.vod_details_attempt(key.clone(), None))
+            .unwrap_err();
+        sql.execute_batch("ALTER TABLE generated_parental_failure RENAME TO parental_security")
+            .unwrap();
+        assert_eq!(from_disk.1, DetailsRecovery::Retry(incarnation.clone()));
+        assert_eq!(unbound.1, DetailsRecovery::SelectAgain);
+        assert_eq!(bound.1, DetailsRecovery::Retry(incarnation.clone()));
+
         // A temporarily unavailable incarnation lookup is not evidence of
         // replacement. Restore the fixture before proving the next retry.
         sql.execute_batch("ALTER TABLE guide_revisions RENAME TO generated_delayed_revisions")
@@ -2200,12 +2326,20 @@ mod tests {
                 store.update_source(source, &changed)
             }))
             .unwrap();
-        assert!(
-            owner
-                .services()
-                .block_on(owner.vod_retry_details(key.clone(), incarnation))
-                .is_err()
-        );
+        let stale = owner
+            .services()
+            .block_on(owner.vod_details_attempt(key.clone(), Some(incarnation)))
+            .unwrap_err();
+        assert_eq!(stale.1, DetailsRecovery::PlaylistChanged);
+        let missing = Key {
+            source: i64::MAX,
+            ..key.clone()
+        };
+        let missing = owner
+            .services()
+            .block_on(owner.vod_details_attempt(missing, None))
+            .unwrap_err();
+        assert_eq!(missing.1, DetailsRecovery::PlaylistChanged);
         assert!(
             matches!(listener.accept(), Err(error)
             if error.kind() == std::io::ErrorKind::WouldBlock),
