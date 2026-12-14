@@ -1398,6 +1398,51 @@ class Aggregate(unittest.TestCase):
         for tier in ("full", "release"):
             with self.assertRaises(ValueError):
                 v.select([], tier, draft=True)
+
+    def test_advisory_lanes_warn_without_blocking_but_fail_closed_when_missing_or_skipped(self):
+        for tier in ("full", "release"):
+            plan = v.select([], tier)
+            for lane in v.ADVISORY_LANES:
+                self.assertTrue(bool(plan[lane]), f"{tier}:{lane}")
+                for result in ("failure", "cancelled"):
+                    needs = self.successful_needs(plan)
+                    needs[lane]["result"] = result
+                    self.assertEqual(v.gate(plan, needs), [], f"{tier}:{lane} {result} should be advisory")
+                    self.assertEqual(
+                        v.advisory_warnings(plan, needs),
+                        [f"advisory {lane}: {result} (non-blocking)"],
+                    )
+                for bad in ("skipped", ""):
+                    needs = self.successful_needs(plan)
+                    needs[lane]["result"] = bad
+                    self.assertTrue(v.gate(plan, needs), f"{tier}:{lane} {bad!r} must still fail closed")
+        # PR tier also treats selected advisory lanes (e.g. fuzz, stress) as non-blocking.
+        ready = v.select([".github/actions/setup/action.yml"])
+        for lane in ("fuzz", "stress"):
+            self.assertTrue(bool(ready[lane]), lane)
+            needs = self.successful_needs(ready)
+            needs[lane]["result"] = "failure"
+            self.assertEqual(v.gate(ready, needs), [])
+            self.assertEqual(v.advisory_warnings(ready, needs), [f"advisory {lane}: failure (non-blocking)"])
+        # Core blocking lanes still fail the gate.
+        needs = self.successful_needs(ready)
+        needs["host"]["result"] = "failure"
+        self.assertIn("selected host: failure", v.gate(ready, needs))
+        # main() exits 0 and records the advisory warning in GITHUB_STEP_SUMMARY.
+        release = v.select([], "release")
+        needs = self.successful_needs(release)
+        needs["coverage"]["result"] = "failure"
+        with tempfile.TemporaryDirectory() as temp:
+            summary = Path(temp) / "summary.md"
+            env = {
+                "PLAN": v.json.dumps(release),
+                "NEEDS": v.json.dumps(needs),
+                "GITHUB_STEP_SUMMARY": str(summary),
+            }
+            with mock.patch.dict(os.environ, env, clear=True), mock.patch("sys.argv", ["plan", "gate"]):
+                with redirect_stderr(io.StringIO()):
+                    self.assertFalse(v.main())
+            self.assertIn("advisory coverage: failure (non-blocking)", summary.read_text())
         with self.assertRaises(ValueError):
             v.select([], draft="true")
         for plan in ({**self.plan, "draft": "yes"}, {**self.plan, "deferred": ["host"]},

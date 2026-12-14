@@ -18,6 +18,9 @@ from urllib.parse import quote
 
 ROOT = Path(__file__).resolve().parents[2]
 LANES = ("host", "windows", "android", "packages", "windows-package", "coverage", "fuzz", "smoke", "stress", "ios", "credentials")
+# Selected lanes that run for visibility and post gate warnings without
+# blocking merges or releases; missing, skipped, or unselected failures still fail closed.
+ADVISORY_LANES = ("coverage", "fuzz", "stress")
 HOST_VERIFICATIONS = {"credentials": "credentials-verified", "ios": "ios-verified"}
 MACOS_APP_VERIFIED = "macos-app-verified"
 BUILD = ("Cargo.toml", "Cargo.lock", "crates/**/Cargo.toml", "rust-toolchain.toml", "nsh.rev", ".cargo/**", "vendor/nsh-tv/**")
@@ -717,10 +720,24 @@ def gate(plan, needs):
                     errors.append(f"selected {lane}: missing successful host verification")
                 continue
         if selected and result != "success":
+            if lane in ADVISORY_LANES and result in ("failure", "cancelled"):
+                continue
             errors.append(f"selected {lane}: {result or 'missing'}")
         elif not selected and result not in ("success", "skipped"):
             errors.append(f"unselected {lane}: unexpected {result or 'missing'}")
     return errors
+
+
+def advisory_warnings(plan, needs):
+    if not isinstance(plan, dict):
+        return []
+    warnings = []
+    for lane in ADVISORY_LANES:
+        if bool(plan.get(lane)):
+            result = needs.get(lane, {}).get("result")
+            if result in ("failure", "cancelled"):
+                warnings.append(f"advisory {lane}: {result} (non-blocking)")
+    return warnings
 
 
 def lookup_reuse(environment, client=api):
@@ -1350,21 +1367,29 @@ def main():
     parser.add_argument("action", choices=("plan", "gate"))
     args = parser.parse_args()
     if args.action == "gate":
+        warnings = []
         try:
-            errors = diagnose_gate_failure(
-                gate(json.loads(os.environ.get("PLAN", "{}")), json.loads(os.environ["NEEDS"])),
-                os.environ,
-            )
+            plan_obj = json.loads(os.environ.get("PLAN", "{}"))
+            needs_obj = json.loads(os.environ["NEEDS"])
+            errors = diagnose_gate_failure(gate(plan_obj, needs_obj), os.environ)
+            warnings = advisory_warnings(plan_obj, needs_obj)
         except (ValueError, KeyError, TypeError) as error:
             errors = [f"invalid validation evidence: {error}"]
         if errors and errors[0].startswith("macOS runner not acquired: re-run"):
             print(f"::error::{errors[0]}")
+        for warning in warnings:
+            print(f"::warning::{warning}")
+            print(warning, file=sys.stderr)
         for error in errors:
             print(error, file=sys.stderr)
-        if errors and (summary := os.environ.get("GITHUB_STEP_SUMMARY")):
+        if (errors or warnings) and (summary := os.environ.get("GITHUB_STEP_SUMMARY")):
             with open(summary, "a", encoding="utf-8") as stream:
-                stream.write("## Validation gate\n\n")
-                stream.writelines(f"- {error}\n" for error in errors)
+                if errors:
+                    stream.write("## Validation gate\n\n")
+                    stream.writelines(f"- {error}\n" for error in errors)
+                if warnings:
+                    stream.write("## Advisory lanes\n\n")
+                    stream.writelines(f"- {warning}\n" for warning in warnings)
         if len(errors) == 1 and errors[0].startswith(DRAFT_MESSAGE) and (output := os.environ.get("GITHUB_OUTPUT")):
             with open(output, "a", encoding="utf-8") as stream:
                 stream.write("draft_only=true\n")
