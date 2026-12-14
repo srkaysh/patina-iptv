@@ -303,11 +303,8 @@ fn airplay_avahi_keeps_late_items_after_all_for_now_and_resolves_cross_family_ad
                     server
                         .send(Message::new_signal(&*path, BROWSER, "AllForNow").unwrap())
                         .unwrap();
-                    server
-                        .send(m.method_return().append1(path.clone()))
-                        .unwrap();
-                    server.channel().flush();
-                    std::thread::sleep(Duration::from_millis(20));
+                    // Queue the late item after AllForNow before releasing the
+                    // browser reply so scheduling cannot consume the grace period.
                     server
                         .send(
                             Message::new_signal(&*path, BROWSER, "ItemNew")
@@ -316,6 +313,7 @@ fn airplay_avahi_keeps_late_items_after_all_for_now_and_resolves_cross_family_ad
                                 .append3(AIRPLAY_SERVICE, "local", 0_u32),
                         )
                         .unwrap();
+                    server.send(m.method_return().append1(path)).unwrap();
                     server.channel().flush();
                 }
                 Some("ServiceResolverNew") => {

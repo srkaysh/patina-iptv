@@ -26,8 +26,14 @@ static SERIAL: Mutex<()> = Mutex::new(());
 /// load (nothing waits for it unless something is wrong).
 const PATIENCE: Duration = Duration::from_secs(60);
 
-fn assert_child_succeeds(mut child: std::process::Child, timeout: Duration, scenario: &str) {
-    let deadline = Instant::now() + timeout;
+fn assert_child_succeeds(
+    mut child: std::process::Child,
+    timeout: Duration,
+    scenario: &str,
+    mut teardown: Option<&Path>,
+) {
+    let mut deadline = Instant::now() + timeout;
+    let mut phase = if teardown.is_some() { "setup" } else { "child" };
     loop {
         if let Some(status) = child
             .try_wait()
@@ -36,10 +42,15 @@ fn assert_child_succeeds(mut child: std::process::Child, timeout: Duration, scen
             assert!(status.success(), "{scenario} child failed: {status}");
             return;
         }
+        if teardown.is_some_and(Path::exists) {
+            teardown = None;
+            phase = "teardown";
+            deadline = Instant::now() + Duration::from_secs(30);
+        }
         if Instant::now() >= deadline {
             let _ = child.kill();
             let _ = child.wait();
-            panic!("{scenario} exceeded its child deadline");
+            panic!("{scenario} exceeded its {phase} deadline");
         }
         std::thread::sleep(Duration::from_millis(10));
     }
@@ -328,6 +339,20 @@ enum Answer {
 struct Server {
     port: u16,
     heads: Arc<Mutex<Vec<String>>>,
+    stop: Arc<AtomicBool>,
+    worker: Option<std::thread::JoinHandle<()>>,
+}
+
+impl Drop for Server {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Release);
+        let worker = self.worker.take().unwrap();
+        worker.thread().unpark();
+        let result = worker.join();
+        if !std::thread::panicking() {
+            result.unwrap();
+        }
+    }
 }
 
 impl Server {
@@ -335,15 +360,41 @@ impl Server {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let port = listener.local_addr().unwrap().port();
         let heads = Arc::new(Mutex::new(Vec::new()));
-        let routes = Arc::new(routes);
+        listener.set_nonblocking(true).unwrap();
+        let stop = Arc::new(AtomicBool::new(false));
+        let stopping = stop.clone();
         let kept = heads.clone();
-        std::thread::spawn(move || {
-            for conn in listener.incoming().flatten() {
-                let (routes, heads) = (routes.clone(), kept.clone());
-                std::thread::spawn(move || answer(conn, &routes, &heads));
-            }
+        let worker = std::thread::spawn(move || {
+            std::thread::scope(|scope| {
+                let mut sockets = Vec::new();
+                let routes = &routes;
+                let heads = &kept;
+                while !stopping.load(Ordering::Acquire) {
+                    match listener.accept() {
+                        Ok((stream, _)) => {
+                            let stream = Arc::new(stream);
+                            sockets.push(Arc::downgrade(&stream));
+                            scope.spawn(move || answer(&stream, routes, heads));
+                        }
+                        Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                            std::thread::park_timeout(Duration::from_millis(5));
+                        }
+                        Err(e) => panic!("fixture accept: {e}"),
+                    }
+                }
+                // Wake blocked readers and writers before the scope joins them.
+                // Weak handles let finished responses close normally.
+                for stream in sockets.into_iter().filter_map(|socket| socket.upgrade()) {
+                    let _ = stream.shutdown(std::net::Shutdown::Both);
+                }
+            });
         });
-        Server { port, heads }
+        Server {
+            port,
+            heads,
+            stop,
+            worker: Some(worker),
+        }
     }
 
     fn url(&self, path: &str) -> String {
@@ -362,7 +413,37 @@ impl Server {
     }
 }
 
-fn answer(mut conn: TcpStream, routes: &[(&'static str, Answer)], heads: &Mutex<Vec<String>>) {
+#[test]
+fn dropping_the_server_joins_handlers_even_with_an_incomplete_request() {
+    let server = Server::start(vec![]);
+    let heads = Arc::downgrade(&server.heads);
+    let connect = || TcpStream::connect(("127.0.0.1", server.port)).unwrap();
+    let mut partial = connect();
+    partial.write_all(b"GET /partial").unwrap();
+
+    // Serving a later request proves the listener accepted the partial one.
+    let mut next = connect();
+    next.set_read_timeout(Some(PATIENCE)).unwrap();
+    next.write_all(b"GET /next HTTP/1.1\r\n\r\n").unwrap();
+    let mut response = String::new();
+    next.read_to_string(&mut response).unwrap();
+    assert!(response.starts_with("HTTP/1.1 404"));
+    // A regression must fail even if a handler waits forever for the rest.
+    let (done, stopped) = std::sync::mpsc::channel();
+    let worker = std::thread::spawn(move || {
+        drop(server);
+        let _ = done.send(());
+    });
+    stopped.recv_timeout(PATIENCE).expect("server shutdown");
+    worker.join().unwrap();
+    assert!(
+        heads.upgrade().is_none(),
+        "server still owns the request log"
+    );
+    drop(partial);
+}
+
+fn answer(mut conn: &TcpStream, routes: &[(&'static str, Answer)], heads: &Mutex<Vec<String>>) {
     let mut buf = Vec::new();
     let mut chunk = [0_u8; 4096];
     while !buf.windows(4).any(|w| w == b"\r\n\r\n") {
@@ -596,7 +677,7 @@ fn playback_stats_report_the_active_video() {
             if mode == "environment" {
                 cmd.env("IPTV_RS_PLAYBACK_STATS", "1");
             }
-            assert_child_succeeds(cmd.spawn().unwrap(), PATIENCE * 2, "playback stats");
+            assert_child_succeeds(cmd.spawn().unwrap(), PATIENCE * 2, "playback stats", None);
         }
         return;
     }
@@ -1991,19 +2072,23 @@ fn a_recording_resumes_by_range_after_its_paused_writer_expires() {
 fn dropping_a_render_owner_waits_for_its_pending_control_command_in_a_bounded_child() {
     let _serial = serial();
     const CHILD: &str = "IPTV_PENDING_CONTROL_DROP_CHILD";
-    if std::env::var_os(CHILD).is_none() {
+    let Some(marker) = std::env::var_os(CHILD) else {
+        let dir = tempfile::tempdir().unwrap();
+        let marker = dir.path().join("teardown");
         let child = std::process::Command::new(std::env::current_exe().unwrap())
             .args(["--exact", "mpv::tests::dropping_a_render_owner_waits_for_its_pending_control_command_in_a_bounded_child", "--nocapture"])
-            .env(CHILD, "1")
+            .env(CHILD, &marker)
             .spawn()
             .unwrap();
         assert_child_succeeds(
             child,
-            Duration::from_secs(30),
+            // Allow for fixture creation and both PATIENCE waits before teardown.
+            PATIENCE * 3,
             "pending-control component removal",
+            Some(&marker),
         );
         return;
-    }
+    };
     let Some((dir, gpu)) = rig() else { return };
     let Some(red) = clip(dir.path(), "red", 3.0) else {
         return;
@@ -2020,6 +2105,9 @@ fn dropping_a_render_owner_waits_for_its_pending_control_command_in_a_bounded_ch
     player.wait_picture(&gpu, "pending-control fixture", |pixel| pixel[0] > 100);
     assert!(!player.inner.render.get().is_null());
     let native = Arc::downgrade(player.inner.mpv.as_ref().unwrap());
+    // Only the parent bounds this handshake. A delayed participant must not
+    // release the hold before the owner enters Worker::drop.
+    std::fs::File::create_new(marker).unwrap();
     let (entered, pending) = std::sync::mpsc::channel();
     let (release, held) = std::sync::mpsc::channel();
     let (dropping, join_entered) = std::sync::mpsc::channel();
@@ -2032,12 +2120,12 @@ fn dropping_a_render_owner_waits_for_its_pending_control_command_in_a_bounded_ch
             release: held,
         });
     }
-    pending.recv_timeout(Duration::from_secs(2)).unwrap();
+    pending.recv().unwrap();
     let finished = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let observed_finished = finished.clone();
     let held_native = native.clone();
     let releaser = std::thread::spawn(move || {
-        join_entered.recv_timeout(Duration::from_secs(2)).unwrap();
+        join_entered.recv().unwrap();
         // The UI is inside Worker::drop, which still precedes free_render and
         // the final native owner release. An independent thread bounds the hold.
         let started = Instant::now();

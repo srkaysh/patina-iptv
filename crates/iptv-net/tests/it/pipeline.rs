@@ -4,7 +4,7 @@
 use crate::support;
 
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use iptv_epg::{ChannelKey, FeedId, Overrides};
 use iptv_import::{
@@ -380,12 +380,13 @@ async fn failures_over_the_network_are_typed() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn spawned_import_is_send_and_cancels_mid_download() {
-    // A playlist that trickles in over ~10 s.
-    let body = synth::m3u(2000, 8, None, "http://127.0.0.1:1");
-    let pieces: Vec<Vec<u8>> = body.as_bytes().chunks(4096).map(<[u8]>::to_vec).collect();
-    let server =
-        TestServer::http(move |_| Resp::ok("").chunked(pieces.clone(), Duration::from_millis(200)))
-            .await;
+    // Send enough bytes for an intermediate progress report, then hold back
+    // the final chunk so cancellation must interrupt the download.
+    let body = synth::m3u(2000, 8, None, "http://127.0.0.1:1").into_bytes();
+    let server = TestServer::http(move |_| {
+        Resp::ok("").chunked(vec![body.clone()], Duration::from_secs(20))
+    })
+    .await;
     let net = NetClient::new(iptv_net::NetConfig {
         allow_private_fixture: true,
         ..Default::default()
@@ -397,24 +398,23 @@ async fn spawned_import_is_send_and_cancels_mid_download() {
         let (net, cancel, cfg) = (net.clone(), cancel.clone(), m3u(server.url("/slow.m3u")));
         tokio::spawn(async move {
             let mut on = move |p: &Progress| {
-                let _ = tx.send(p.bytes);
+                if p.bytes > 0 {
+                    let _ = tx.send(());
+                }
             };
             import_source(&net, &cfg, &ImportOptions::new(NOW), &mut on, &cancel).await
         })
     };
-    let _ = rx.recv().await;
-    tokio::time::sleep(Duration::from_millis(300)).await;
-    let started = Instant::now();
-    cancel.cancel();
-    let result = tokio::time::timeout(Duration::from_secs(2), task)
+    tokio::time::timeout(Duration::from_secs(5), rx.recv())
         .await
-        .unwrap()
+        .expect("expected download progress")
+        .expect("import ended before receiving body bytes");
+    cancel.cancel();
+    let result = tokio::time::timeout(Duration::from_secs(1), task)
+        .await
+        .expect("cancel does not wait for the body")
         .unwrap();
     assert_eq!(result.unwrap_err(), ImportError::Canceled);
-    assert!(
-        started.elapsed() < Duration::from_secs(1),
-        "cancel does not wait for the body"
-    );
 }
 
 #[tokio::test]

@@ -653,6 +653,7 @@ fn finished_club_stays_first_without_a_score_after_replay_expiry() {
     step(app.wait_for_gone("id:sports-screen", WAIT));
     step(app.fast_forward(Duration::from_secs(2 * 3_600)));
     open_rail_item(app, "Sports hub");
+    step(app.wait_for("id:sports-screen"));
     crate::sports_ui::wait_text(
         app,
         "sports-focused-event",

@@ -23,7 +23,6 @@ pub(in crate::airplay) async fn serve(
     mut control: Wire,
     shared: &[u8],
     origin: SocketAddr,
-    expected_timing_port: u16,
     ending: ReceiverEnding,
 ) {
     let event_socket = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -39,9 +38,6 @@ pub(in crate::airplay) async fn serve(
         .as_unsigned_integer()
         .unwrap() as u16;
     assert_ne!(timing_port, 0);
-    if expected_timing_port != 0 {
-        assert_eq!(timing_port, expected_timing_port);
-    }
     let client_timing = SocketAddr::from(([127, 0, 0, 1], timing_port));
     let timing = UdpSocket::bind("127.0.0.1:0").await.unwrap();
     let mut request = [0; 32];

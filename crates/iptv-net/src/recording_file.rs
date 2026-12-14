@@ -155,6 +155,8 @@ async fn serve(
             if read == 0 {
                 return Err(std::io::ErrorKind::UnexpectedEof.into());
             }
+            #[cfg(test)]
+            let _writing = tests::BodyWrite::begin(&output.observer);
             output.send(&mut stream, &buffer[..read]).await?;
             remaining -= read as u64;
         }
@@ -166,6 +168,8 @@ const WRITE_IDLE: Duration = Duration::from_secs(15);
 #[cfg(any(test, feature = "test-support"))]
 #[derive(Default)]
 struct WriteCounts {
+    #[cfg(test)]
+    writing: std::sync::atomic::AtomicUsize,
     timeouts: std::sync::atomic::AtomicUsize,
     ranges: std::sync::atomic::AtomicUsize,
 }
@@ -277,6 +281,133 @@ mod tests {
         for range in ["bytes=100-", "bytes=30-20", "bytes=-0", "bytes=0-1,3-4"] {
             assert_eq!(byte_range(Some(range), 100), None);
         }
+    }
+
+    pub(super) struct BodyWrite(std::sync::Arc<WriteCounts>);
+    impl BodyWrite {
+        pub(super) fn begin(observer: &WriteObserver) -> Self {
+            observer
+                .counts
+                .writing
+                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            Self(observer.counts.clone())
+        }
+    }
+    impl Drop for BodyWrite {
+        fn drop(&mut self) {
+            self.0
+                .writing
+                .fetch_sub(1, std::sync::atomic::Ordering::Relaxed);
+        }
+    }
+
+    #[tokio::test]
+    async fn four_stalled_recording_clients_expire_and_a_paused_player_can_reopen_a_range() {
+        use std::io::ErrorKind;
+        use tokio::net::{TcpSocket, TcpStream};
+
+        // Keep the sockets unread after the status line. A background HTTP
+        // client could keep draining the body even while the test is idle.
+        async fn request(url: &url::Url, range: &str) -> std::io::Result<TcpStream> {
+            let socket = TcpSocket::new_v4()?;
+            socket.set_recv_buffer_size(4096)?;
+            let mut stream = socket
+                .connect(([127, 0, 0, 1], url.port().unwrap()).into())
+                .await?;
+            let get = format!(
+                "GET {} HTTP/1.1\r\nHost: localhost\r\n{range}\r\n",
+                url.path()
+            );
+            stream.write_all(get.as_bytes()).await?;
+            Ok(stream)
+        }
+
+        struct Media(PathBuf);
+        impl Drop for Media {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_file(&self.0);
+            }
+        }
+        let mut random = [0; 16];
+        getrandom::fill(&mut random).unwrap();
+        let name = format!("patina-stalled-{:032x}", u128::from_le_bytes(random));
+        let file = Media(std::env::temp_dir().join(name));
+        std::fs::File::create_new(&file.0)
+            .unwrap()
+            .set_len(128 * 1024 * 1024)
+            .unwrap();
+        let relay = RecordingFile::start(file.0.clone()).unwrap();
+        let url = url::Url::parse(&relay.url).unwrap();
+        let mut stalled = Vec::new();
+        for _ in 0..4 {
+            let stream = tokio::time::timeout(Duration::from_secs(2), async {
+                let mut stream = request(&url, "").await.unwrap();
+                let mut status = [0; 17];
+                stream.read_exact(&mut status).await.unwrap();
+                assert_eq!(&status, b"HTTP/1.1 200 OK\r\n");
+                stream
+            })
+            .await
+            .unwrap();
+            stalled.push(stream);
+        }
+        let range = || async {
+            let mut stream = request(&url, "Range: bytes=10-19\r\n").await?;
+            let mut response = Vec::new();
+            stream.read_to_end(&mut response).await?;
+            Ok::<_, std::io::Error>(response)
+        };
+        match tokio::time::timeout(Duration::from_secs(2), range())
+            .await
+            .unwrap()
+        {
+            Ok(bytes) => assert!(bytes.is_empty(), "all four slots should be occupied"),
+            Err(error) => assert!(
+                matches!(
+                    error.kind(),
+                    ErrorKind::ConnectionReset
+                        | ErrorKind::ConnectionAborted
+                        | ErrorKind::BrokenPipe
+                ),
+                "{error}"
+            ),
+        }
+
+        // With a single-threaded runtime we can only observe a body write
+        // between its polls. Keep real time for the blocking file reads.
+        tokio::time::timeout(Duration::from_secs(3), async {
+            while relay
+                .observation
+                .counts
+                .writing
+                .load(std::sync::atomic::Ordering::Relaxed)
+                != 4
+            {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("all four body writes must be pending");
+        tokio::time::pause();
+        tokio::time::advance(Duration::from_secs(16)).await;
+        tokio::time::resume();
+        tokio::time::timeout(Duration::from_secs(3), async {
+            while relay.write_timeouts() == 0 {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("a stalled write must expire");
+        let response = tokio::time::timeout(Duration::from_secs(2), range())
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(response.starts_with(b"HTTP/1.1 206 Partial Content\r\n"));
+        assert!(
+            String::from_utf8_lossy(&response).contains("Content-Range: bytes 10-19/134217728\r\n")
+        );
+        assert!(response.ends_with(&[0; 10]));
+        drop(stalled);
     }
 
     struct Trickle {

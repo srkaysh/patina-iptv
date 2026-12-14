@@ -340,9 +340,15 @@ fn a_new_phone_that_sees_the_code_lands_in_the_guide_with_no_further_press() {
     finished(&mut app, "the other device to be done", &other.shared);
     // The playlist is there, but nothing to watch yet.
     step(app.wait_for_within("id:sync-loading", WAIT));
-    for empty in ["text:Channel 1", "text:This group has no channels"] {
-        assert!(!app.screen().matches(empty).unwrap(), "{empty} is no guide");
-    }
+    assert!(!app.screen().matches("text:Channel 1").unwrap());
+    // The guide's empty message stays mounted behind the Import screen.
+    // It must not be exposed to the viewer while the provider is loading.
+    assert!(
+        app.screen()
+            .accessibility(Some("text:This group has no channels."))
+            .unwrap()
+            .is_none()
+    );
     drop(answer);
     lands_in_the_guide(&mut app);
     assert!(other.number.try_recv().is_err(), "nobody had to approve");

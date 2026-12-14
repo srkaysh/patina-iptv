@@ -132,14 +132,7 @@ async fn guest_playback_encrypts_control_and_events_without_saving_a_pairing() {
             let (finish, gate) = oneshot::channel();
             let server = tokio::spawn(async move {
                 let (control, shared) = accessory.transient(ProofReply::Valid).await;
-                serve(
-                    control,
-                    &shared,
-                    upstream,
-                    0,
-                    ReceiverEnding::PlayToEnd(gate),
-                )
-                .await;
+                serve(control, &shared, upstream, ReceiverEnding::PlayToEnd(gate)).await;
             });
 
             let store = TestStore::default();
@@ -361,6 +354,14 @@ async fn advertised_pin_requirement_requests_approval_without_trying_guest() {
         .unwrap();
 }
 
+// Each test owns a current-thread runtime. Compare against the idle client
+// so a leaked timing task is detectable without trying to reclaim its port.
+fn live_tasks() -> usize {
+    tokio::runtime::Handle::current()
+        .metrics()
+        .num_alive_tasks()
+}
+
 #[tokio::test]
 async fn receiver_can_fetch_before_load_reply_and_cancel_joins_all_transports() {
     timeout(Duration::from_secs(10), async {
@@ -368,9 +369,8 @@ async fn receiver_can_fetch_before_load_reply_and_cancel_joins_all_transports() 
         let address = accessory.address();
         let origin = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let upstream = origin.local_addr().unwrap();
-        let udp = UdpSocket::bind("127.0.0.1:0").await.unwrap();
-        let port = udp.local_addr().unwrap().port();
-        drop(udp);
+        let cast = client(address, 0, TestStore::default());
+        let idle_tasks = live_tasks();
         let server = tokio::spawn(async move {
             let (public, id) = accessory.pair_for_cast().await.unwrap();
             let (control, shared) = accessory.verify(&public, &id).await.unwrap();
@@ -378,13 +378,11 @@ async fn receiver_can_fetch_before_load_reply_and_cancel_joins_all_transports() 
                 control,
                 &shared,
                 upstream,
-                port,
                 ReceiverEnding::CloseWithLoadPending,
             )
             .await;
         });
 
-        let cast = client(address, port, TestStore::default());
         let route = discovered(&cast).await;
         let connection = paired_connection(&cast, &route).await;
         let session = connection
@@ -404,7 +402,7 @@ async fn receiver_can_fetch_before_load_reply_and_cancel_joins_all_transports() 
         assert_eq!(last.link(), Link::Disconnected);
         assert!(updates.next().await.is_none());
         server.await.unwrap();
-        UdpSocket::bind(("127.0.0.1", port)).await.unwrap();
+        assert_eq!(live_tasks(), idle_tasks);
     })
     .await
     .unwrap();
@@ -417,9 +415,6 @@ async fn vod_reports_owned_playback_and_reuses_saved_identity_in_a_fresh_client(
         let address = accessory.address();
         let origin = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let upstream = origin.local_addr().unwrap();
-        let udp = UdpSocket::bind("127.0.0.1:0").await.unwrap();
-        let port = udp.local_addr().unwrap().port();
-        drop(udp);
         let (finish, gate) = oneshot::channel();
         let server = tokio::spawn(async move {
             let (public, id) = accessory.pair_for_cast().await.unwrap();
@@ -428,7 +423,6 @@ async fn vod_reports_owned_playback_and_reuses_saved_identity_in_a_fresh_client(
                 control,
                 &shared,
                 upstream,
-                port,
                 ReceiverEnding::PauseResumeThenEnd(gate),
             )
             .await;
@@ -437,7 +431,7 @@ async fn vod_reports_owned_playback_and_reuses_saved_identity_in_a_fresh_client(
         });
 
         let store = TestStore::default();
-        let cast = client(address, port, store.clone());
+        let cast = client(address, 0, store.clone());
         let route = discovered(&cast).await;
         let mut session = paired_connection(&cast, &route)
             .await
@@ -487,7 +481,7 @@ async fn vod_reports_owned_playback_and_reuses_saved_identity_in_a_fresh_client(
         assert_eq!(session.stop().await.unwrap(), StopOutcome::AlreadyEnded);
         drop(cast);
 
-        let cast = client(address, port, store);
+        let cast = client(address, 0, store);
         let route = discovered(&cast).await;
         let Connect::Ready(verified) = cast.connect(&route).await.unwrap() else {
             panic!("restarted client must verify the stored pairing");
@@ -507,10 +501,9 @@ async fn feedback_runs_during_playback_and_explicit_retirement_closes_without_gl
         let address = accessory.address();
         let origin = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let upstream = origin.local_addr().unwrap();
-        let udp = UdpSocket::bind("127.0.0.1:0").await.unwrap();
-        let port = udp.local_addr().unwrap().port();
-        drop(udp);
         let (reply, replied) = oneshot::channel();
+        let cast = client(address, 0, TestStore::default());
+        let idle_tasks = live_tasks();
         let server = tokio::spawn(async move {
             let (public, id) = accessory.pair_for_cast().await.unwrap();
             let (control, shared) = accessory.verify(&public, &id).await.unwrap();
@@ -518,12 +511,10 @@ async fn feedback_runs_during_playback_and_explicit_retirement_closes_without_gl
                 control,
                 &shared,
                 upstream,
-                port,
                 ReceiverEnding::AwaitTransportClose(reply),
             )
             .await;
         });
-        let cast = client(address, port, TestStore::default());
         let route = discovered(&cast).await;
         let session = paired_connection(&cast, &route)
             .await
@@ -535,7 +526,7 @@ async fn feedback_runs_during_playback_and_explicit_retirement_closes_without_gl
         replied.await.unwrap();
         assert_eq!(session.stop().await.unwrap(), StopOutcome::TransportClosed);
         server.await.unwrap();
-        UdpSocket::bind(("127.0.0.1", port)).await.unwrap();
+        assert_eq!(live_tasks(), idle_tasks);
     })
     .await
     .unwrap();
@@ -555,7 +546,6 @@ async fn playback_and_stop_reported_before_the_insert_reply_are_preserved() {
                 control,
                 &shared,
                 upstream,
-                0,
                 ReceiverEnding::EndBeforeLoadReply,
             )
             .await;
@@ -853,9 +843,6 @@ async fn receiver_refusal_after_fetch_preserves_delivery_uncertainty() {
         let address = accessory.address();
         let origin = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let upstream = origin.local_addr().unwrap();
-        let udp = UdpSocket::bind("127.0.0.1:0").await.unwrap();
-        let port = udp.local_addr().unwrap().port();
-        drop(udp);
         let server = tokio::spawn(async move {
             let (public, id) = accessory.pair_for_cast().await.unwrap();
             let (control, shared) = accessory.verify(&public, &id).await.unwrap();
@@ -863,12 +850,11 @@ async fn receiver_refusal_after_fetch_preserves_delivery_uncertainty() {
                 control,
                 &shared,
                 upstream,
-                port,
                 ReceiverEnding::RefuseLoadAfterRequest,
             )
             .await;
         });
-        let cast = client(address, port, TestStore::default());
+        let cast = client(address, 0, TestStore::default());
         let route = discovered(&cast).await;
         let session = paired_connection(&cast, &route)
             .await
@@ -933,9 +919,6 @@ async fn exercise_transport_loss(lose_control: bool) {
         let address = accessory.address();
         let origin = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let upstream = origin.local_addr().unwrap();
-        let udp = UdpSocket::bind("127.0.0.1:0").await.unwrap();
-        let port = udp.local_addr().unwrap().port();
-        drop(udp);
         let (disconnect, gate) = oneshot::channel();
         let server = tokio::spawn(async move {
             let (public, id) = accessory.pair_for_cast().await.unwrap();
@@ -944,7 +927,6 @@ async fn exercise_transport_loss(lose_control: bool) {
                 control,
                 &shared,
                 upstream,
-                port,
                 if lose_control {
                     ReceiverEnding::LoseControlTransport(gate)
                 } else {
@@ -954,7 +936,7 @@ async fn exercise_transport_loss(lose_control: bool) {
             .await;
         });
 
-        let cast = client(address, port, TestStore::default());
+        let cast = client(address, 0, TestStore::default());
         let route = discovered(&cast).await;
         let session = paired_connection(&cast, &route)
             .await

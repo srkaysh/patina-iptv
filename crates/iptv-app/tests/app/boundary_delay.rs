@@ -328,7 +328,17 @@ fn file_pick_arrives_after_input_step_settles() {
     );
     hold.release();
 
-    // The subsequent wait receives and answers the late pick.
+    // The screen wait must answer the late request through on_pick. The
+    // filename appears only after the app also saves its private copy.
+    step(
+        app.wait_until("late playlist file request", nsh_testing::WAIT, |screen| {
+            !screen.picks().is_empty()
+        }),
+    );
+    assert!(
+        app.pending_pick().is_none(),
+        "late pick was left unanswered"
+    );
     step(app.wait_for("text:synthetic.m3u"));
     assert_eq!(
         app.picks().len(),

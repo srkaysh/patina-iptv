@@ -29,7 +29,7 @@ fn recording_capture_failures_have_translations() {
 #[derive(Clone, Copy)]
 pub(crate) enum GuideFixture {
     Listing(&'static str),
-    Gap,
+    GapAfterMinutes(i64),
 }
 
 pub(crate) fn fixture(
@@ -44,6 +44,33 @@ pub(crate) fn fixture(
     Option<(i64, i64)>,
 ) {
     fixture_in(home, idiom, media_url, guide_fixture, "en")
+}
+
+/// Keep real disk admission at most 240 MB on small temporary volumes. Wait
+/// for the airing before Record can pick a placeholder or the hour fallback.
+pub(super) fn capture_fixture(
+    home: &crate::isolated::Home,
+    idiom: Idiom,
+    media_url: &str,
+) -> (Headless, std::path::PathBuf, i64) {
+    let (mut app, path, _, next) = fixture(
+        home,
+        idiom,
+        media_url,
+        Some(GuideFixture::GapAfterMinutes(4)),
+    );
+    let (end, _) = next.expect("the next guide slot starts when the airing ends");
+    step(app.wait_for_within("role:cell[Generated live program]", Duration::from_secs(20)));
+    (app, path, end)
+}
+
+#[track_caller]
+pub(super) fn assert_capture_end(path: &std::path::Path, end: i64) {
+    let snapshot = jobs(path);
+    assert!(!snapshot.is_empty());
+    for job in snapshot {
+        assert_eq!(job.request.end, end, "Record now uses the seeded airing");
+    }
 }
 
 fn fixture_in(
@@ -127,8 +154,8 @@ fn fixture_with_seed(
                 let start = now / 60 * 60 + 1200;
                 (start, start + 2700)
             }
-            GuideFixture::Gap => {
-                let start = now.div_euclid(60) * 60 + 1200;
+            GuideFixture::GapAfterMinutes(minutes) => {
+                let start = now.div_euclid(60) * 60 + minutes * 60;
                 let end = start.div_euclid(3600) * 3600 + 3600;
                 (start, end)
             }
@@ -409,7 +436,7 @@ fn future_program(home: crate::isolated::Home, idiom: Idiom, listing: GuideFixtu
     step(app.wait_for("text:Generated live program"));
     let title = match listing {
         GuideFixture::Listing(title) => title,
-        GuideFixture::Gap => "No information",
+        GuideFixture::GapAfterMinutes(_) => "No information",
     };
     step(app.wait_for(&format!("text:{title}")));
     step(app.press_key("right"));
@@ -498,7 +525,7 @@ fn long_press_on_a_future_program_offers_no_scheduling() {
 #[test]
 fn a_future_guide_gap_offers_no_scheduling() {
     let Some(home) = isolated!() else { return };
-    future_program(home, Idiom::Desktop, GuideFixture::Gap);
+    future_program(home, Idiom::Desktop, GuideFixture::GapAfterMinutes(20));
 }
 
 fn stored_title_in_japanese_guide(home: crate::isolated::Home, title: &'static str) {
@@ -565,12 +592,7 @@ fn long_press_on_a_current_program_offers_record_now_in_the_channel_menu() {
 fn details_record_on_a_current_program_records_now_without_a_form() {
     let Some(home) = isolated!() else { return };
     let (url, server) = local_capture();
-    let (mut app, path, _, _) = fixture(
-        &home,
-        Idiom::Pad,
-        &url,
-        Some(GuideFixture::Listing("Generated future program")),
-    );
+    let (mut app, path, end) = capture_fixture(&home, Idiom::Pad, &url);
     step(app.wait_for("text:Generated live program"));
     let started = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -585,6 +607,7 @@ fn details_record_on_a_current_program_records_now_without_a_form() {
     refresh_after_capture(&mut app, &home, &path);
     let job = jobs(&path).remove(0);
     assert_eq!(job.request.title, "Generated live program");
+    assert_eq!(job.request.end, end);
     assert!(job.request.start <= started + 60, "it records now");
     assert!(!app.screen().matches("id:recordings-screen").unwrap());
     crate::browse_fixture::open_rail_item(&mut app, "Recordings");
@@ -813,7 +836,7 @@ fn play_bar_records_immediately_without_a_form_or_reopening_the_player() {
     let (url, server) = local_capture();
     // Start and Stop wait on the recorder in real time. Keep the play bar's
     // idle timer paused so its toggle stays available during those waits.
-    let (mut app, path, _, _) = fixture(&home, Idiom::Pad, &url, None);
+    let (mut app, path, end) = capture_fixture(&home, Idiom::Pad, &url);
     let observation = RecordNowObservation::new(&path);
     step(app.press("text:A"));
     step(app.press("text:A"));
@@ -862,6 +885,7 @@ fn play_bar_records_immediately_without_a_form_or_reopening_the_player() {
     let [job] = active_jobs.as_slice() else {
         panic!("one recording job after Start; {}", observation.report());
     };
+    assert_eq!(job.request.end, end);
     let spool = iptv_runtime::recordings::media_directory(&home.data_dir())
         .join(format!("{}.part", job.id.0));
     while !std::fs::metadata(&spool).is_ok_and(|file| file.is_file() && file.len() >= 188) {
@@ -930,7 +954,7 @@ fn play_bar_records_immediately_without_a_form_or_reopening_the_player() {
 fn a_recordings_screen_opened_during_record_now_stays_open_after_save() {
     let Some(home) = isolated!() else { return };
     let (url, server) = local_capture();
-    let (mut app, path, _, _) = fixture(&home, Idiom::Pad, &url, None);
+    let (mut app, path, end) = capture_fixture(&home, Idiom::Pad, &url);
     step(app.press("text:A"));
     step(app.press("text:A"));
     step(app.wait_for_within("text:▶", Duration::from_secs(15)));
@@ -951,6 +975,7 @@ fn a_recordings_screen_opened_during_record_now_stays_open_after_save() {
     assert!(!app.screen().matches("id:recording-job").unwrap());
     drop(pending);
     refresh_after_capture(&mut app, &home, &path);
+    assert_capture_end(&path, end);
     step(app.wait_for_within("id:recording-job", Duration::from_secs(15)));
     assert!(app.screen().matches("id:recordings-screen").unwrap());
     step(app.wait_for_within("label:/^Recording ·/", Duration::from_secs(15)));
@@ -1061,12 +1086,7 @@ fn record_key_and_channel_menu_start_and_stop_a_program_on_now() {
     use iptv_core::recording::Status;
     let Some(home) = isolated!() else { return };
     let (url, server) = local_capture();
-    let (mut app, path, _, _) = fixture(
-        &home,
-        Idiom::Pad,
-        &url,
-        Some(GuideFixture::Listing("Generated future program")),
-    );
+    let (mut app, path, end) = capture_fixture(&home, Idiom::Pad, &url);
     // A badge prefixes the title while a job covers it.
     let live = "role:cell[/Generated live program$/]";
     let stop = "id:menu-panel >> label:/^Stop recording · Generated live program/";
@@ -1107,6 +1127,7 @@ fn record_key_and_channel_menu_start_and_stop_a_program_on_now() {
     wait_for_jobs(&mut app, &path, "Record now starts a new job", |jobs| {
         jobs.len() == 2 && jobs.iter().any(|j| j.status.active())
     });
+    assert_capture_end(&path, end);
     wait_for_menu_jobs(&mut app, &home, &[Status::Recording]);
     channel_menu_offering(&mut app, live, stop);
     step(app.press(stop));

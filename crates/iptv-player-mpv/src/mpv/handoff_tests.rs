@@ -127,23 +127,22 @@ fn numbered_ts_segments(dir: &Path, count: usize) -> Option<Vec<Vec<u8>>> {
         }
     };
 
-    if let Some(mut stdin) = child.stdin.take() {
-        'feed: for id in 0..count {
-            let rgb = segment_rgb(id);
-            let mut frame = Vec::with_capacity(SEG_W * SEG_H * 3);
-            for _ in 0..(SEG_W * SEG_H) {
-                frame.extend_from_slice(&rgb);
-            }
-            for _ in 0..SEG_FPS {
-                if let Err(e) = stdin.write_all(&frame) {
-                    assert_eq!(e.kind(), ErrorKind::BrokenPipe, "write frame: {e}");
-                    break 'feed;
+    // Drain stderr while feeding raw frames. Either pipe can fill first.
+    let mut stdin = child.stdin.take().expect("piped ffmpeg input");
+    let output = std::thread::scope(|scope| {
+        scope.spawn(move || {
+            for id in 0..count {
+                let frame = segment_rgb(id).repeat(SEG_W * SEG_H);
+                for _ in 0..SEG_FPS {
+                    if let Err(e) = stdin.write_all(&frame) {
+                        assert_eq!(e.kind(), ErrorKind::BrokenPipe, "write frame: {e}");
+                        return;
+                    }
                 }
             }
-        }
-    }
-
-    let output = child.wait_with_output().expect("wait ffmpeg");
+        });
+        child.wait_with_output().expect("wait ffmpeg")
+    });
     if !output.status.success() {
         unavailable(&format!(
             "ffmpeg: {}",

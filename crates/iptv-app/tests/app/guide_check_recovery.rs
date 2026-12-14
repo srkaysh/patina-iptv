@@ -997,18 +997,22 @@ fn manual_guide_updates_keep_the_backoff_across_a_failed_refresh_and_a_failed_ad
             }),
     );
     // The refresh fails under the Add's generation.
+    let finished = iptv_runtime::boundary_delay::hold_next("import_finished", "refresh");
     playlist.serve("#EXTM3U\n".to_owned());
-    let (data, source) = (s.data.clone(), s.source);
-    step(
-        s.app
-            .run_until("the failed refresh was noted", IMPORT, |_| {
-                let sources = store(&data).sources().unwrap();
-                let noted = sources.iter().find(|stored| stored.id == source);
-                noted.is_some_and(|stored| stored.import.last_error.is_some())
-            }),
+    // The store records the failure before the import decides whether to arm a timer.
+    step(s.app.run_until("the failed refresh finished", IMPORT, |_| {
+        finished.is_entered()
+    }));
+    assert!(
+        store(&s.data)
+            .sources()
+            .unwrap()
+            .iter()
+            .any(|stored| stored.id == s.source && stored.import.last_error.is_some()),
+        "the failed refresh was noted"
     );
-    s.settle();
     assert!(!s.pending(), "not set under the Add's generation");
+    finished.release();
     second.serve("not a playlist".to_owned());
     s.until_pending("the failed Add left the playlist its back-off");
     s.leave_wizard(&second.link);

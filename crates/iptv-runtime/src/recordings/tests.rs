@@ -1420,24 +1420,27 @@ async fn an_accepted_capture_waits_for_the_host_without_blocking_the_ui_executor
     let owner = Runtime::new(ports);
     owner.start_services();
     let mut request = seed(&owner, "https://example.test/generated.ts").await;
-    // Record now: the host is told a capture is due.
+    // The seed ends two hours from now. Keep the real space check small.
     request.start = now();
+    request.end = request.start + 20;
+    let end = request.end;
     let mut accepted = Box::pin(owner.schedule_recording(request));
     tokio::select! {
         result=&mut accepted=>panic!("capture acknowledged before the host applied it: {result:?}"),
         _=async {while !gate.entered.load(Ordering::SeqCst) {tokio::time::sleep(Duration::from_millis(10)).await;}}=>{},
         _=tokio::time::sleep(Duration::from_secs(3))=>panic!("the host was not told"),
     }
+    let jobs = owner
+        .services()
+        .read(|store| store.recording_jobs())
+        .await
+        .unwrap();
     assert_eq!(
-        owner
-            .services()
-            .read(|store| store.recording_jobs())
-            .await
-            .unwrap()
-            .len(),
+        jobs.len(),
         1,
         "intent is durable while the host call is still blocked"
     );
+    assert_eq!(jobs[0].request.end, end);
     assert!(
         tokio::time::timeout(Duration::from_millis(50), accepted.as_mut())
             .await

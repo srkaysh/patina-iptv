@@ -447,66 +447,6 @@ async fn recording_head_invalid_ranges_and_unknown_capabilities_have_bounded_res
 }
 
 #[tokio::test]
-async fn four_stalled_recording_clients_expire_and_a_paused_player_can_reopen_a_range() {
-    let path = output("stalled-clients");
-    std::fs::File::create(&path)
-        .unwrap()
-        .set_len(128 * 1024 * 1024)
-        .unwrap();
-    let relay = RecordingFile::start(path.clone()).unwrap();
-    let mut stalled = Vec::new();
-    for _ in 0..4 {
-        let mut socket = recording_socket(&relay.url, "GET", None).await.unwrap();
-        assert!(
-            recording_head(&mut socket)
-                .await
-                .starts_with(b"HTTP/1.1 200 OK\r\n")
-        );
-        stalled.push(socket);
-    }
-    // Let the local send buffers fill before advancing the idle clock. The
-    // sockets remain owned and unread throughout the later successful request.
-    tokio::time::sleep(Duration::from_millis(300)).await;
-    match recording_response(&relay.url, "GET", Some("bytes=10-19")).await {
-        Ok(bytes) => assert!(
-            bytes.is_empty(),
-            "all four serving slots should be occupied"
-        ),
-        Err(error) => assert!(matches!(
-            error.kind(),
-            std::io::ErrorKind::ConnectionReset
-                | std::io::ErrorKind::ConnectionAborted
-                | std::io::ErrorKind::BrokenPipe
-        )),
-    }
-    tokio::time::pause();
-    tokio::time::advance(Duration::from_secs(16)).await;
-    for _ in 0..20 {
-        tokio::task::yield_now().await;
-    }
-    tokio::time::resume();
-    let response = tokio::time::timeout(Duration::from_secs(3), async {
-        loop {
-            if let Ok(response) = recording_response(&relay.url, "GET", Some("bytes=10-19")).await
-                && response.starts_with(b"HTTP/1.1 206 Partial Content\r\n")
-            {
-                break response;
-            }
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
-    })
-    .await
-    .expect("expired clients must release a serving slot");
-    assert!(response.ends_with(&[0; 10]));
-    assert!(
-        String::from_utf8_lossy(&response).contains("Content-Range: bytes 10-19/134217728\r\n")
-    );
-    drop(stalled);
-    drop(relay);
-    std::fs::remove_file(path).unwrap();
-}
-
-#[tokio::test]
 async fn dropping_recording_transport_cancels_stalled_body_tasks_and_listener() {
     use tokio::io::AsyncReadExt;
     let path = output("cancel-stalled-clients");

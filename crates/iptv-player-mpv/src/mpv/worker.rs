@@ -451,9 +451,8 @@ fn execute(mpv: &Mpv, cmd: Cmd, bridge: &mut Bridge, stats: &PlaybackStats) -> V
         #[cfg(all(test, target_os = "linux"))]
         Cmd::Hold { entered, release } => {
             entered.send(()).unwrap();
-            release
-                .recv_timeout(std::time::Duration::from_secs(5))
-                .expect("bounded synthetic control release");
+            // The test parent supervises the entire drop handshake.
+            release.recv().expect("synthetic control release");
             Vec::new()
         }
         Cmd::Load {

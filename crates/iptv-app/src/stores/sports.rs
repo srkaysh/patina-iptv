@@ -1463,7 +1463,7 @@ impl SportsStore {
         }
         let loading = focus.event.is_none()
             && absences.iter().any(|row| {
-                focus.row.as_ref() == Some(&row.row_key()) && self.fixture_row_loading(row)
+                focus.row.as_ref() == Some(&row.row_key()) && self.fixture_row_awaiting_entry(row)
             });
         let today = self.today.get_untracked();
         if open_hub
@@ -1908,11 +1908,8 @@ impl SportsStore {
             .collect()
     }
 
-    fn fixture_row_loading(self, absence: &Absence) -> bool {
+    fn fixture_row_uncertified(self, absence: &Absence) -> bool {
         Schedule::for_league(&absence.league.0).followed_matchday
-            && self
-                .fixture_requests
-                .with(|requests| requests.pending.contains(&absence.league))
             && !self.snapshot.with(|snapshot| {
                 covers(
                     snapshot.complete_fixture_windows.get(&absence.league),
@@ -1921,17 +1918,25 @@ impl SportsStore {
             })
     }
 
+    fn fixture_row_loading(self, absence: &Absence) -> bool {
+        self.fixture_row_uncertified(absence)
+            && self
+                .fixture_requests
+                .with(|requests| requests.pending.contains(&absence.league))
+    }
+
+    fn fixture_row_awaiting_entry(self, absence: &Absence) -> bool {
+        self.fixture_row_loading(absence)
+            || (!self.open.get_untracked()
+                && self.fixture_enabled()
+                && self.fixture_row_uncertified(absence))
+    }
+
     fn fixture_row_failed(self, absence: &Absence) -> bool {
-        Schedule::for_league(&absence.league.0).followed_matchday
+        self.fixture_row_uncertified(absence)
             && self
                 .fixture_requests
                 .with(|requests| requests.failed.contains(&absence.league))
-            && !self.snapshot.with(|snapshot| {
-                covers(
-                    snapshot.complete_fixture_windows.get(&absence.league),
-                    absence.interval,
-                )
-            })
     }
 
     fn league_absences(
