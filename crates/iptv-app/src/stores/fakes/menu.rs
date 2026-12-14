@@ -98,7 +98,12 @@ impl MenuPort for FakeMenuPort {
         Box::pin(async { Err(()) })
     }
 
-    fn reset_group_name(&self, _source: SourceId, _id: String) -> BoxFuture<Result<(), ()>> {
+    fn reset_group_name(
+        &self,
+        _source: SourceId,
+        _incarnation: String,
+        _id: String,
+    ) -> BoxFuture<Result<(), ()>> {
         Box::pin(async { Err(()) })
     }
 

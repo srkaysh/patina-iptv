@@ -10,7 +10,7 @@ use iptv_core::vpn::VpnState;
 use iptv_nav::Action;
 use iptv_presentation::settings as presentation_settings;
 use iptv_runtime::data::Playlist;
-use iptv_runtime::model::{GuideStatus, SaveError, SaveFailure, SourceId};
+use iptv_runtime::model::{GuideStatus, SaveError, SourceId};
 use iptv_settings::schema::ValueType;
 use iptv_settings::{Section, Settings, Target, Value, keys};
 use nsh_core::prelude::*;
@@ -472,19 +472,7 @@ impl SettingsStore {
     }
 
     pub(crate) fn notify_setting_error(&self, error: SaveError) {
-        let port = self.port();
-        match error {
-            SaveError::ParentalLocked => {
-                port.notify_raw(tr("Unlock parental controls before changing settings"))
-            }
-            SaveError::Storage(_) => {
-                port.notify_raw(words::save_failure(SaveFailure::NotPublished))
-            }
-            SaveError::Durability(_) => {
-                port.notify_raw(words::save_failure(SaveFailure::DurabilityUnconfirmed))
-            }
-            SaveError::Invalid(_) => port.notify_raw(&error.to_string()),
-        }
+        self.port().notify_raw(&words::save_error(&error));
     }
 
     pub(crate) fn on_external_changed(&self) {

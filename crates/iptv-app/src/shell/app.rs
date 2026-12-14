@@ -439,8 +439,8 @@ fn ready_app(
         LiveTaskPort,
         LiveKeyboardPort,
         CustomGroupsHooks {
-            protected_settings: std::rc::Rc::new(move |done| {
-                parental.protected_settings(done);
+            protected_settings_if: std::rc::Rc::new(move |current, done| {
+                parental.protected_settings_if(current, done);
             }),
             open_reorder: std::rc::Rc::new(move |source, group| {
                 organization.open_mode(
