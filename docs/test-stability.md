@@ -111,6 +111,11 @@ sweeps.
   `… >> text:Refreshed channel` showing never happened in 5000 ms; the app clock is paused and the next app timer is due in 100 ms of app time: if the awaited result needs app time, use run_until or wait_for_import (docs/test-stability.md category 3); on screen: […]
   ```
   The note does not prove the timer was the cause: Patina nearly always has some app timer pending. If the awaited result needs app time, switch to `run_until` or `wait_for_import`. If it does not, the wait is short of real-time work instead. A due time of 100 ms is the import progress loop's `PROGRESS_FRAME`. Waits never end early on this: NSH cannot see Patina's Tokio, SQLite, or mock-server work, so a quiet screen with a pending timer can still be about to change.
+- **Combined playlist refresh.** The All playlists grid can already show a
+  cached channel while a replacement account import waits for its next 100 ms
+  progress frame. In `combined_playlists.rs`, use `wait_for_import` for the
+  newly imported row. Keep the original request held until the replacement
+  publishes so the test still proves that the app replaced the pending import.
 - **Play Bar recording toggle.** The Record control is unavailable while Stop
   is pending. A system-clock test can let the Play Bar auto-hide before the
   completed job reaches the UI. In
@@ -193,6 +198,18 @@ sweeps.
   synthetic image held open by DiskImages.
 
 ---
+
+### 11. Platform-specific capabilities and observations
+- **Check the capability before waiting for a notice.** In `archive_external.rs`,
+  the fake handler controls availability only on hosts that support external
+  playback (Linux and Android). macOS and Windows go straight to internal
+  playback. Check the captured channel and restart on every host. Wait for the
+  fallback notice and its expiry only where the handoff can be attempted.
+- **Read live recording metadata from the file handle.** In `two_roots.rs`,
+  Windows directory enumeration can return an old size while the recorder
+  still has the file open. Use the directory entry to find the partial file,
+  then open it and check its length on the handle. Wait for both a media packet
+  and the recording inhibitor before closing the first window.
 
 ## Automated Guardrails & Verification
 
