@@ -60,9 +60,22 @@ impl GuideSourceWrites {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub(crate) enum SwitchIntent {
+    #[default]
+    None,
+    Single,
+    Combined,
+    Startup,
+}
+
 pub(crate) struct State {
     pub(super) activity: RefCell<BTreeMap<SourceId, model::Activity>>,
     pub(super) generation: Slot<Cell<u64>>,
+    pub(super) generation_owner: Cell<Option<SourceId>>,
+    pub(super) switch_ticket: Cell<u64>,
+    pub(super) switch_committed: Cell<u64>,
+    pub(super) switch_intent: Cell<SwitchIntent>,
     pub(super) imports: Slot<RefCell<HashMap<SourceId, (u64, CancelToken)>>>,
     pub(super) attempts: Slot<RefCell<HashMap<SourceId, i64>>>,
     pub(super) tickets: Slot<Cell<u64>>,
@@ -87,6 +100,10 @@ impl State {
         Self {
             activity: RefCell::default(),
             generation: Slot::default(),
+            generation_owner: Cell::new(None),
+            switch_ticket: Cell::new(0),
+            switch_committed: Cell::new(0),
+            switch_intent: Cell::new(SwitchIntent::None),
             imports: Slot::default(),
             attempts: Slot::default(),
             tickets: Slot::default(),

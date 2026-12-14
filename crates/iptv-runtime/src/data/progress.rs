@@ -51,7 +51,9 @@ pub(crate) fn start_import_with(
     );
     let shows = purpose.shows() && !combined::active(owner);
     let generation = if shows {
-        next_generation(owner, owner.catalog.shown_source())
+        let generation = next_generation(owner, owner.catalog.shown_source());
+        owner.imports.generation_owner.set(import_source);
+        generation
     } else {
         owner.imports.generation.with(Cell::get)
     };

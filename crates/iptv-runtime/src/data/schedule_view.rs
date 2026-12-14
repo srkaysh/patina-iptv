@@ -200,6 +200,7 @@ pub(super) fn join_after_add(
                 return;
             };
             let enabled = |id| playlists.iter().any(|p| p.id == id && p.policy.enabled);
+            note_switch_committed(&owner);
             source_changed(&owner, None);
             crate::stored::note_shown(&owner, None);
             crate::library::set_all(&owner, true);
@@ -295,31 +296,63 @@ pub fn has_multiple_enabled(owner: &Rc<crate::Runtime>) -> bool {
         .is_ok_and(|sources| sources.iter().filter(|s| s.policy.enabled).take(2).count() == 2)
 }
 
+#[derive(Clone, Copy)]
+pub(super) enum SwitchAllFence {
+    Startup {
+        startup_ticket: u64,
+        committed_ticket: u64,
+    },
+    User {
+        ticket: u64,
+    },
+}
+
 pub(super) fn start_combined(
     owner: &Rc<crate::Runtime>,
     services: crate::store_service::Services,
     startup_ticket: u64,
+    committed_ticket: u64,
 ) {
+    if !services.is_current()
+        || owner.imports.startup_generation.get() != startup_ticket
+        || owner.imports.switch_committed.get() != committed_ticket
+    {
+        return;
+    }
+    owner
+        .imports
+        .switch_intent
+        .set(crate::import_state::SwitchIntent::Combined);
     owner.imports.resume.with(|r| r.set(true));
     // Startup precedes user edits; install the empty real guide at once.
     owner.spawn({
         let owner = owner.clone();
         async move {
-            if !services.is_current() || owner.imports.startup_generation.get() != startup_ticket {
-                return;
-            }
-            switch_all_ready(&owner).await;
+            switch_all_ready(
+                &owner,
+                &services,
+                SwitchAllFence::Startup {
+                    startup_ticket,
+                    committed_ticket,
+                },
+            )
+            .await;
         }
     });
 }
 
 pub fn switch_all(owner: &Rc<crate::Runtime>) {
+    let ticket = next_switch_ticket(owner, crate::import_state::SwitchIntent::Combined);
+    let services = owner.services();
     owner.spawn({
         let owner = owner.clone();
         async move {
             if crate::favorites::flush(&owner).await {
-                switch_all_ready(&owner).await;
+                switch_all_ready(&owner, &services, SwitchAllFence::User { ticket }).await;
             } else {
+                if !services.is_current() || owner.imports.switch_ticket.get() != ticket {
+                    return;
+                }
                 owner.emit(crate::RuntimeEvent::Notify(
                     "Recent changes could not be saved; try again",
                 ));
@@ -327,18 +360,50 @@ pub fn switch_all(owner: &Rc<crate::Runtime>) {
         }
     });
 }
-pub(super) async fn switch_all_ready(owner: &Rc<crate::Runtime>) {
-    let generation = owner.imports.generation.with(Cell::get);
-    if combined::active(owner) {
+
+pub(super) async fn switch_all_ready(
+    owner: &Rc<crate::Runtime>,
+    services: &crate::store_service::Services,
+    fence: SwitchAllFence,
+) {
+    let startup_current = || match fence {
+        SwitchAllFence::Startup { startup_ticket, .. } => {
+            owner.imports.startup_generation.get() == startup_ticket
+        }
+        SwitchAllFence::User { .. } => true,
+    };
+    let is_current = || match fence {
+        SwitchAllFence::Startup {
+            startup_ticket,
+            committed_ticket,
+        } => {
+            services.is_current()
+                && owner.imports.startup_generation.get() == startup_ticket
+                && owner.imports.switch_committed.get() == committed_ticket
+        }
+        SwitchAllFence::User { ticket } => {
+            services.is_current() && owner.imports.switch_ticket.get() == ticket
+        }
+    };
+    let already_active = || matches!(fence, SwitchAllFence::User { .. }) && combined::active(owner);
+    if !is_current() || already_active() {
         return;
     }
     if let Err(e) = crate::library::save_all(owner, true).await {
         log::warn!("iptv combined: cannot save browsing mode: {e}");
         return;
     }
-    if owner.imports.generation.with(Cell::get) != generation || combined::active(owner) {
+    if !is_current() || already_active() {
+        if matches!(fence, SwitchAllFence::User { .. })
+            && services.is_current()
+            && !combined::active(owner)
+            && owner.imports.switch_intent.get() == crate::import_state::SwitchIntent::Single
+        {
+            persist_browsing_mode(owner, false);
+        }
         return;
     }
+    note_switch_committed(owner);
     let generation = next_generation(owner, None);
     combined::reset_single(owner);
     source_changed(owner, None);
@@ -349,7 +414,11 @@ pub(super) async fn switch_all_ready(owner: &Rc<crate::Runtime>) {
     combined::reset_epoch(owner, now_unix());
     if owner.imports.resume.get() {
         opening::resume_combined(owner, generation).await;
-        if owner.browser_generation() != generation || !combined::active(owner) {
+        if !services.is_current()
+            || !startup_current()
+            || owner.browser_generation() != generation
+            || !combined::active(owner)
+        {
             return;
         }
     }
@@ -366,17 +435,21 @@ pub(super) async fn switch_all_ready(owner: &Rc<crate::Runtime>) {
     }
 }
 
-pub(super) fn leave_combined(owner: &Rc<crate::Runtime>) {
-    combined::reset_single(owner);
-    owner.imports.resume.with(|r| r.set(false));
-    crate::library::set_all(owner, false);
-    combined::clear_parts(owner);
-    let saved = crate::library::save_all(owner, false);
+pub(super) fn persist_browsing_mode(owner: &Rc<crate::Runtime>, all: bool) {
+    let saved = crate::library::save_all(owner, all);
     owner.spawn(async move {
         if let Err(error) = saved.await {
             log::warn!("iptv combined: cannot save browsing mode: {error}");
         }
     });
+}
+
+pub(super) fn leave_combined(owner: &Rc<crate::Runtime>) {
+    combined::reset_single(owner);
+    owner.imports.resume.with(|r| r.set(false));
+    crate::library::set_all(owner, false);
+    combined::clear_parts(owner);
+    persist_browsing_mode(owner, false);
 }
 
 /// Exits combined mode cleanly when deleting down to one enabled playlist,
@@ -441,6 +514,7 @@ pub(super) async fn leave_combined_to_single(owner: &Rc<crate::Runtime>, source:
     }
     let cached = prepared.and_then(|install_favorites| Some((cached_ready()?, install_favorites)));
     let limit = combined::connection_limit(owner, source);
+    note_switch_committed(owner);
     combined::reset_single(owner);
     owner.imports.resume.with(|r| r.set(false));
     crate::library::set_all(owner, false);
