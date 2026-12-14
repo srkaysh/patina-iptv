@@ -89,9 +89,10 @@ impl GuideRepairPort for LiveGuideRepairPort {
         digest: [u8; 32],
         cancel: CancelToken,
     ) -> BoxFuture<model::Result<model::Outcome>> {
-        let rt = Rc::clone(&self.runtime);
-        let control = Self::control(cancel);
-        Box::pin(async move { rt.apply_guide_repair(id, digest, control).await })
+        Box::pin(
+            self.runtime
+                .apply_guide_repair(id, digest, Self::control(cancel)),
+        )
     }
 
     fn operation_status(&self, id: String) -> BoxFuture<model::Result<model::Operation>> {
@@ -115,9 +116,7 @@ impl GuideRepairPort for LiveGuideRepairPort {
         id: String,
         cancel: CancelToken,
     ) -> BoxFuture<model::Result<model::Outcome>> {
-        let rt = Rc::clone(&self.runtime);
-        let control = Self::control(cancel);
-        Box::pin(async move { rt.undo_guide_repair(id, control).await })
+        Box::pin(self.runtime.undo_guide_repair(id, Self::control(cancel)))
     }
 
     fn plan_page(
