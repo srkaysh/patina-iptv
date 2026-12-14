@@ -14,7 +14,7 @@ use std::{
 use zeroize::Zeroizing;
 
 const CONTEXT: &[u8] = b"patina/device/wireguard/v1";
-use iptv_runtime::storage::VPN_PROFILE as FILE;
+use iptv_runtime::storage::{VPN_PROFILE as FILE, with_directory_replacement};
 const SALT: usize = 32;
 const LIMIT: usize = MAX_BYTES + 4096 + 2 + SALT + aead::NONCE_LEN + 16;
 
@@ -204,17 +204,29 @@ pub(crate) struct Reservation {
     raw: Zeroizing<Vec<u8>>,
 }
 
+// Acquire the file lock only after entering the restore guard. Otherwise a
+// directory swap can leave us holding a lock on the previous profile slot.
+fn with_slot<T>(dir: &Path, action: impl FnOnce(File) -> Result<T>) -> Result<T> {
+    with_directory_replacement(dir, || {
+        let lock = profile_lock(dir)?;
+        if control::requested_locked(dir) {
+            return Err(Unavailable);
+        }
+        action(lock)
+    })
+}
+
 pub(crate) fn reserve(dir: &Path, raw: Zeroizing<Vec<u8>>) -> Result<Reservation> {
-    let lock = profile_lock(dir)?;
-    if control::requested(dir)
-        || !matches!(fs::symlink_metadata(dir.join(FILE)), Err(e) if e.kind() == std::io::ErrorKind::NotFound)
-    {
-        return Err(Unavailable);
-    }
     Profile::parse(&raw).map_err(|_| Unavailable)?;
-    // Check the device key now, without retaining it across the library merge.
+    // Fetch keys outside the restore guard and never keep one across a merge.
     root_secret()?;
-    Ok(Reservation { lock, raw })
+    with_slot(dir, |lock| {
+        if !matches!(fs::symlink_metadata(dir.join(FILE)), Err(e) if e.kind() == std::io::ErrorKind::NotFound)
+        {
+            return Err(Unavailable);
+        }
+        Ok(Reservation { lock, raw })
+    })
 }
 
 fn commit(dir: &Path, reserved: Reservation) -> Result<Status> {
@@ -222,10 +234,12 @@ fn commit(dir: &Path, reserved: Reservation) -> Result<Status> {
     let root = root_secret()?;
     // A restore can swap the directory while merging or fetching the key.
     // Keep the identity check and publication in one critical section.
-    iptv_runtime::storage::with_directory_replacement(dir, || {
+    with_directory_replacement(dir, || {
         let held = reserved.lock.metadata().map_err(|_| Unavailable)?;
         let current = fs::symlink_metadata(dir.join(LOCK)).map_err(|_| Unavailable)?;
-        if (held.dev(), held.ino()) != (current.dev(), current.ino()) || control::requested(dir) {
+        if (held.dev(), held.ino()) != (current.dev(), current.ino())
+            || control::requested_locked(dir)
+        {
             return Err(Unavailable);
         }
         save(dir, &root, &reserved.raw)
@@ -235,16 +249,10 @@ fn commit(dir: &Path, reserved: Reservation) -> Result<Status> {
 }
 
 pub(crate) fn run(dir: &Path, op: Operation) -> Result<Status> {
-    let _lock = match &op {
-        Operation::Reserved(_) => None,
-        _ => Some(profile_lock(dir)?),
-    };
     let path = dir.join(FILE);
-    if !matches!(op, Operation::Inspect) && control::requested(dir) {
-        return Err(Unavailable);
-    }
     match op {
         Operation::Inspect => {
+            let _lock = profile_lock(dir)?;
             if !path.try_exists().map_err(|_| Unavailable)? {
                 return Ok(Status::Empty);
             }
@@ -253,19 +261,23 @@ pub(crate) fn run(dir: &Path, op: Operation) -> Result<Status> {
                 .unwrap_or(Status::Unreadable))
         }
         Operation::Subscribe { url, raw, replace } => {
-            subscribe(dir, &root_secret()?, &url.0, &raw, replace)?;
+            let root = root_secret()?;
+            with_slot(dir, |_lock| subscribe(dir, &root, &url.0, &raw, replace))?;
             control::refresh();
             Ok(Status::Saved)
         }
         Operation::Reserved(reserved) => commit(dir, reserved),
         Operation::Import(raw) => {
-            save(dir, &root_secret()?, &raw)?;
+            let root = root_secret()?;
+            with_slot(dir, |_lock| save(dir, &root, &raw))?;
             control::refresh();
             Ok(Status::Saved)
         }
         Operation::Delete => {
-            fs::remove_file(path).map_err(|_| Unavailable)?;
-            sync(dir)?;
+            with_slot(dir, |_lock| {
+                fs::remove_file(path).map_err(|_| Unavailable)?;
+                sync(dir)
+            })?;
             control::refresh();
             Ok(Status::Empty)
         }

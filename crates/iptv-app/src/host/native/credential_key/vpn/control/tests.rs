@@ -38,6 +38,8 @@ async fn blocked_media(server: &TcpListener, url: &str, stale: &PlaybackRelay, p
     let policy = crate::host::transport::policy(false);
     let media = PlaybackRelay::start_media3(url, &[], policy.clone()).unwrap();
     let probes = async {
+        let client = NetClient::new(NetConfig::default()).unwrap();
+        assert!(client.fetch(HttpRequest::get(url)).await.is_err());
         assert_eq!(player_status(stale).await, 502);
         assert_eq!(player_status(&media).await, 502);
         assert_eq!(
@@ -81,7 +83,8 @@ fn route_loss_and_locked_restart() {
         );
         return;
     }
-    let dir = tempfile::tempdir().unwrap();
+    let parent = tempfile::tempdir().unwrap();
+    let dir = tempfile::tempdir_in(parent.path()).unwrap();
     let control = Control::start(dir.path().to_owned());
     assert_eq!(control.state(), VpnState::MissingProfile);
     assert_eq!(control.set_enabled(true), VpnState::MissingProfile);
@@ -173,6 +176,12 @@ fn route_loss_and_locked_restart() {
         .await
         .unwrap();
     });
+    // Restore installed a fresh root but has yet to move device-only files.
+    let previous = iptv_runtime::storage::sibling(dir.path(), "restore-previous");
+    fs::create_dir(&previous).unwrap();
+    for name in [MARKER, FILE] {
+        fs::rename(dir.path().join(name), previous.join(name)).unwrap();
+    }
     let restored = Control::start(dir.path().to_owned());
     assert!(restored.state().enabled());
     assert!(get(&client()).is_err());
@@ -182,6 +191,22 @@ fn route_loss_and_locked_restart() {
         &stale,
         &dir.path().join("restored.ts"),
     ));
+    // A disable must not open a direct listener while startup would still
+    // find the old marker and re-enable protection on the next run.
+    assert_eq!(restored.set_enabled(false), VpnState::Blocked);
+    assert!(requested(dir.path()));
+    runtime.block_on(blocked_media(
+        &server,
+        &url,
+        &stale,
+        &dir.path().join("interrupted.ts"),
+    ));
+    iptv_runtime::storage::with_directory_replacement(dir.path(), || {
+        for name in [MARKER, FILE] {
+            fs::rename(previous.join(name), dir.path().join(name)).unwrap();
+        }
+        fs::remove_dir(previous).unwrap();
+    });
     assert_eq!(restored.set_enabled(false), VpnState::Off);
     assert!(!requested(dir.path()));
 
