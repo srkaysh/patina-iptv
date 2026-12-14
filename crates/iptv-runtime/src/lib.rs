@@ -283,25 +283,27 @@ impl Runtime {
         self.inspection.renew();
     }
     fn cancel_active_imports(&self) {
-        if let Some((_, cancel)) = self.imports.wizard_import.borrow_mut().take() {
-            cancel.cancel();
-        }
-        for (_, cancel) in self.imports.imports.borrow().values() {
-            cancel.cancel();
-        }
-        for completion in self
-            .imports
-            .completions
-            .borrow()
-            .values()
-            .filter_map(Weak::upgrade)
+        if let Ok(mut wizard) = self.imports.wizard_import.try_borrow_mut()
+            && let Some((_, cancel)) = wizard.take()
         {
-            completion.cancel.cancel();
-            completion.guide.cancel();
+            cancel.cancel();
         }
-        for (_, work) in self.imports.updating.borrow().iter() {
-            work.cancel.cancel();
-            work.guide.cancel();
+        if let Ok(imports) = self.imports.imports.try_borrow() {
+            for (_, cancel) in imports.values() {
+                cancel.cancel();
+            }
+        }
+        if let Ok(completions) = self.imports.completions.try_borrow() {
+            for completion in completions.values().filter_map(Weak::upgrade) {
+                completion.cancel.cancel();
+                completion.guide.cancel();
+            }
+        }
+        if let Ok(updating) = self.imports.updating.try_borrow() {
+            for (_, work) in updating.iter() {
+                work.cancel.cancel();
+                work.guide.cancel();
+            }
         }
     }
 

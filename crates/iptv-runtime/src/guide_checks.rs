@@ -230,7 +230,9 @@ impl crate::Runtime {
         self.imports.guide_checks.borrow_mut().owe(source, at);
     }
     pub fn cancel_guide_checks(&self) {
-        self.imports.guide_checks.borrow_mut().clear(None);
+        if let Ok(mut checks) = self.imports.guide_checks.try_borrow_mut() {
+            checks.clear(None);
+        }
     }
     /// A new generation begins while `shown` is on screen (see
     /// `GuideChecks::clear`).

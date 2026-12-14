@@ -1876,10 +1876,12 @@ mod shutdown_tests {
             .recv_timeout(std::time::Duration::from_secs(5))
             .expect("held worker did not open CatalogStage");
 
+        // Use a small non-zero limit so idle store lanes drain cleanly while
+        // the held CatalogStage worker exceeds the deadline.
         owner
             .store
             .hooks
-            .set_drain_limit(Some(std::time::Duration::ZERO));
+            .set_drain_limit(Some(std::time::Duration::from_millis(80)));
         let drained = owner.drain_services();
         // Verify specifically that the pool itself still reports undrained while
         // the CatalogStage worker is held (independent of store-lane timeout).
@@ -2199,8 +2201,6 @@ mod shutdown_tests {
         crate::library::track_import(&owner, SourceId(30), &completion);
 
         let services = owner.services();
-        let cancel_guard = services.track_import_cancel(cancel.clone());
-        let guide_guard = services.track_import_cancel(guide.clone());
         let (entered_tx, entered_rx) = mpsc::channel();
         let finished = Arc::new(AtomicBool::new(false));
         let observed_cancel = Arc::new(AtomicBool::new(false));
@@ -2209,22 +2209,27 @@ mod shutdown_tests {
         let cancel_worker = cancel.clone();
         let guide_worker = guide.clone();
 
-        assert!(services.submit(true, move || {
-            let (_cancel_guard, _guide_guard) = (cancel_guard, guide_guard);
-            entered_tx.send(()).unwrap();
-            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
-            while !cancel_worker.is_canceled()
-                && !guide_worker.is_canceled()
-                && std::time::Instant::now() < deadline
-            {
-                std::thread::yield_now();
-            }
-            observed_cancel_worker.store(
-                cancel_worker.is_canceled() || guide_worker.is_canceled(),
-                Ordering::SeqCst,
-            );
-            finished_worker.store(true, Ordering::SeqCst);
-        }));
+        assert!(services.submit_import(
+            true,
+            None,
+            [cancel.clone(), guide.clone()],
+            move |_| async move {
+                entered_tx.send(()).unwrap();
+                let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+                while !cancel_worker.is_canceled()
+                    && !guide_worker.is_canceled()
+                    && std::time::Instant::now() < deadline
+                {
+                    std::thread::yield_now();
+                }
+                observed_cancel_worker.store(
+                    cancel_worker.is_canceled() || guide_worker.is_canceled(),
+                    Ordering::SeqCst,
+                );
+                finished_worker.store(true, Ordering::SeqCst);
+            },
+            || {},
+        ));
         entered_rx
             .recv_timeout(std::time::Duration::from_secs(5))
             .expect("guide worker did not start");
@@ -2340,14 +2345,18 @@ mod shutdown_tests {
         }
 
         let queued_cancel = CancelToken::new();
-        let queued_guard = services.track_import_cancel(queued_cancel.clone());
         let queued_ran = Arc::new(AtomicBool::new(false));
         let queued_ran_worker = Arc::clone(&queued_ran);
+        assert!(services.submit_import(
+            false,
+            None,
+            [queued_cancel.clone()],
+            move |_| async move {
+                queued_ran_worker.store(true, Ordering::SeqCst);
+            },
+            || {},
+        ));
         assert_eq!(owner.store.tracked_import_cancels(), 1);
-        assert!(services.submit(false, move || {
-            let _guard = queued_guard;
-            queued_ran_worker.store(true, Ordering::SeqCst);
-        }));
 
         // Closing the pool drops the queued closure (and its ImportCancelGuard)
         // outside Pool's state lock, canceling its token and removing it from
@@ -2361,5 +2370,108 @@ mod shutdown_tests {
             let _ = tx.send(());
         }
         assert!(owner.drain_services());
+    }
+
+    #[test]
+    fn drain_services_cancels_and_drains_real_submit_import_pipeline() {
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+        use std::sync::{
+            Arc,
+            atomic::{AtomicBool, Ordering},
+            mpsc,
+        };
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let (connected_tx, connected_rx) = mpsc::channel();
+        let (stop_tx, stop_rx) = mpsc::channel();
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut buf = [0u8; 1024];
+            let _ = stream.read(&mut buf);
+            let _ = stream.write_all(
+                b"HTTP/1.1 200 OK\r\nContent-Type: audio/x-mpegurl\r\n\r\n#EXTM3U\n#EXTINF:-1,Synthetic Channel\nhttp://127.0.0.1:1/stream\n",
+            );
+            let _ = stream.flush();
+            let _ = connected_tx.send(());
+            // Keep the HTTP body open until the test finishes so the real
+            // pipeline worker stays mid-import until shutdown cancels it.
+            let _ = stop_rx.recv();
+        });
+
+        let directory = tempfile::tempdir().unwrap();
+        let owner = Runtime::new(Ports::new(directory.path().into(), |_| {
+            Ok(crate::model::DatabaseKey::from_bytes([0x74; 32]))
+        }));
+        owner.start_services();
+
+        let job = super::Job {
+            source: iptv_providers::model::Source {
+                name: "Synthetic".into(),
+                config: iptv_providers::model::SourceConfig::M3u(
+                    iptv_providers::model::M3uSourceConfig {
+                        location: iptv_providers::SecretUrl::new(format!(
+                            "http://{addr}/synthetic.m3u"
+                        )),
+                        user_agent: None,
+                        referrer: None,
+                        origin: None,
+                    },
+                ),
+            },
+            epg_url: None,
+            stored: None,
+            purpose: super::Purpose::Add,
+            edit: false,
+        };
+
+        let cancel = CancelToken::new();
+        let revoked = CancelToken::new();
+        let cancel_worker = cancel.clone();
+        let revoked_worker = revoked.clone();
+        let authorization = owner.parental_snapshot();
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        let finished = Arc::new(AtomicBool::new(false));
+        let finished_worker = Arc::clone(&finished);
+
+        // Do not register `cancel` in `owner.imports` — proves that
+        // `Services::submit_import`'s internal cancel tracking alone cancels
+        // and drains the real `imports::pipeline` worker on shutdown.
+        assert!(owner.services().submit_import(
+            true,
+            None,
+            [cancel.clone(), revoked.clone()],
+            move |worker| async move {
+                super::pipeline(
+                    &worker,
+                    job,
+                    &tx,
+                    &cancel_worker,
+                    &revoked_worker,
+                    &authorization,
+                    None,
+                )
+                .await;
+                finished_worker.store(true, Ordering::SeqCst);
+            },
+            || panic!("native test host should have import workers"),
+        ));
+
+        connected_rx
+            .recv_timeout(std::time::Duration::from_secs(5))
+            .expect("real imports::pipeline worker did not connect to mock server");
+
+        let drained = owner.drain_services();
+        let _ = stop_tx.send(());
+        server.join().unwrap();
+
+        assert!(
+            drained,
+            "drain_services must cancel and drain real submit_import pipeline worker"
+        );
+        assert!(cancel.is_canceled() && revoked.is_canceled());
+        assert!(finished.load(Ordering::SeqCst));
+        assert_eq!(owner.store.tracked_import_cancels(), 0);
     }
 }

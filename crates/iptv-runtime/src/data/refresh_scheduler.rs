@@ -695,12 +695,11 @@ pub(super) async fn read_guide(
         owner.end_guide_check(source);
         return;
     }
-    let cancel_guard = services.track_import_cancel(cancel.clone());
     if !services.submit_import(
         source_is_visible(owner, source),
         None,
+        [cancel.clone()],
         move |worker| async move {
-            let _cancel_guard = cancel_guard;
             guide_pipeline(&worker, source, &tx, read, &cancel).await;
         },
         move || {

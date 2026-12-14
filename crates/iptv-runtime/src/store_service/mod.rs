@@ -247,9 +247,6 @@ impl Epochs {
     }
 }
 
-/// The services of one application owner: its two store lanes, file
-/// writer, task executor, refresh pool, settings and platform ports.
-/// Nothing here is process-wide: a second owner has its own.
 #[derive(Default)]
 enum PoolSlot {
     #[default]
@@ -266,7 +263,7 @@ struct Pools {
     next_cancel_id: u64,
 }
 
-pub(crate) struct ImportCancelGuard {
+struct ImportCancelGuard {
     service: Arc<Service>,
     id: Option<u64>,
 }
@@ -284,6 +281,9 @@ impl Drop for ImportCancelGuard {
     }
 }
 
+/// The services of one application owner: its two store lanes, file
+/// writer, task executor, refresh pool, settings and platform ports.
+/// Nothing here is process-wide: a second owner has its own.
 pub(crate) struct Service {
     ports: crate::Ports,
     /// The lanes share the writer's connection (`Execution::shares_connection`):
@@ -969,12 +969,10 @@ impl Services {
         crate::execution::timeout(self.service.tasks(), limit, future).await
     }
 
-    /// Queues refresh `work` on the owner's bounded pool; false when it is
-    /// full. Work for the visible source precedes background work.
     /// Tracks a worker-lifetime cancellation token independently of UI
     /// completion handles so shutdown still cancels in-flight guide work if
     /// UI tasks were disposed first.
-    pub(crate) fn track_import_cancel(&self, cancel: CancelToken) -> ImportCancelGuard {
+    fn track_import_cancel(&self, cancel: CancelToken) -> ImportCancelGuard {
         let mut pools = self
             .service
             .pool
@@ -997,6 +995,8 @@ impl Services {
         }
     }
 
+    /// Queues refresh `work` on the owner's bounded pool; false when it is
+    /// full. Work for the visible source precedes background work.
     pub(crate) fn submit(&self, visible: bool, work: impl FnOnce() + Send + 'static) -> bool {
         #[cfg(feature = "test-support")]
         if self.service.hooks.refuse() {
@@ -1058,6 +1058,7 @@ impl Services {
         &self,
         visible: bool,
         cancel_while_queued: Option<CancelToken>,
+        cancels: impl IntoIterator<Item = CancelToken>,
         work: impl FnOnce(Services) -> F + Send + 'static,
         unavailable: impl FnOnce() + Send + 'static,
     ) -> bool
@@ -1069,8 +1070,13 @@ impl Services {
                 unavailable();
                 return true;
             }
+            let cancel_guards: Vec<ImportCancelGuard> = cancels
+                .into_iter()
+                .map(|cancel| self.track_import_cancel(cancel))
+                .collect();
             let worker = self.clone();
             return self.submit(visible, move || {
+                let _cancel_guards = cancel_guards;
                 let services = worker.clone();
                 if worker.try_block_on(work(services)).is_none() {
                     unavailable();
@@ -1079,8 +1085,13 @@ impl Services {
         }
         #[cfg(not(feature = "native"))]
         if self.can_import() {
+            let cancel_guards: Vec<ImportCancelGuard> = cancels
+                .into_iter()
+                .map(|cancel| self.track_import_cancel(cancel))
+                .collect();
             let accepted = self.clone();
             drop(self.spawn(async move {
+                let _cancel_guards = cancel_guards;
                 let service = accepted.service.clone();
                 let turn = cooperative_import_turn(
                     &service.cooperative_imports,
@@ -1093,7 +1104,7 @@ impl Services {
             }));
             return true;
         }
-        let _ = (visible, cancel_while_queued, work, unavailable);
+        let _ = (visible, cancel_while_queued, cancels, work, unavailable);
         false
     }
 
@@ -1881,6 +1892,7 @@ mod tests {
         assert!(services.submit_import(
             true,
             None,
+            [],
             |_| async {},
             move || {
                 reported.store(true, Ordering::SeqCst);
