@@ -21,6 +21,24 @@ pub(crate) fn revision(row: &rusqlite::Row<'_>, index: usize) -> rusqlite::Resul
     })
 }
 
+pub(crate) fn ensure_source_incarnation(
+    conn: &rusqlite::Connection,
+    source: SourceId,
+    expected: &str,
+) -> Result<()> {
+    let actual: Option<String> = conn
+        .query_row(
+            "SELECT incarnation FROM guide_revisions WHERE source_id = ?1",
+            [source.0],
+            |row| row.get(0),
+        )
+        .optional()?;
+    match actual {
+        Some(actual) if actual == expected => Ok(()),
+        _ => Err(StoreError::SourceNotFound(source)),
+    }
+}
+
 impl Store {
     /// Stable across ordinary owner restart; changes if a source row is reused.
     pub fn source_incarnation(&self, source: SourceId) -> Result<String> {

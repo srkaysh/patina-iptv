@@ -109,6 +109,7 @@ epg_sources	imports_enabled
 epg_sources	local_offset_minutes
 epg_sources	needs_parental_for_edit
 epg_sources	parental_content_closed
+epg_sources	playlist_incarnation
 epg_sources	playlist_name
 epg_sources	refresh_guide_status
 epg_sources	source_lines

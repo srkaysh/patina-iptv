@@ -39,6 +39,7 @@ impl FakePort {
     pub(crate) fn push_channel(&self, playlist: SourceId, key: &str, name: &str) {
         self.resolved.borrow_mut().push_back(Some(ResolvedChannel {
             playlist,
+            incarnation: Some(format!("inc-{}", playlist.0)),
             key: key.to_owned(),
             name: name.to_owned(),
         }));
@@ -91,6 +92,7 @@ impl GuideAssignPort for Rc<FakePort> {
     fn choose(
         &self,
         playlist: SourceId,
+        _incarnation: Option<String>,
         key: String,
         choice: Choice,
         on_done: Box<dyn FnOnce(Applied)>,

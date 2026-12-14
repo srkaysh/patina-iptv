@@ -872,6 +872,144 @@ fn a_reused_playlist_id_cannot_receive_queued_rename_or_delete() {
     );
 }
 
+#[test]
+fn a_reused_playlist_id_cannot_receive_queued_guide_edits_clear_or_choice() {
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_secs() as i64;
+    let server = Server::new(now);
+    let host = Host::new();
+    let owner = &host.owner;
+    let (_, channel) = import_fixture(&host, &server, now);
+    let id = channel.source;
+    let expected = owner.playlist_incarnation(id).unwrap();
+
+    let writer = owner.host_handle().hold_writer().unwrap();
+    assert!(writer.wait_entered(Duration::from_secs(5)));
+
+    let edit_op = data::guides::Edit::Add {
+        url: server.url("/stale-guide.xml"),
+        name: Some("Generated stale feed".into()),
+    };
+    let mut edit = std::pin::pin!(data::edit_guides(owner, id, &edit_op));
+    host.drive(poll_fn(|cx| {
+        assert!(edit.as_mut().poll(cx).is_pending());
+        Poll::Ready(())
+    }));
+
+    let clear_done = Rc::new(Cell::new(None));
+    let clear_reply = clear_done.clone();
+    assert!(data::clear_source_guide(owner, id, move |ok| {
+        clear_reply.set(Some(ok));
+    }));
+
+    let assign_done = Rc::new(Cell::new(None));
+    let assign_reply = assign_done.clone();
+    data::assign::choose(
+        owner,
+        id,
+        channel.content.as_str().to_owned(),
+        data::assign::Choice::NoGuide,
+        move |applied| {
+            assign_reply.set(Some(applied));
+        },
+    );
+
+    let mut store = iptv_store_sqlite::Store::open_encrypted(
+        host._directory.path().join("iptv.sqlite"),
+        &DatabaseKey::from_bytes(KEY),
+    )
+    .unwrap();
+    assert!(store.delete_source(id).unwrap());
+    let replacement = crate::common::m3u_source("Generated guide replacement");
+    assert_eq!(store.add_source(&replacement).unwrap(), id);
+    assert_ne!(store.source_incarnation(id).unwrap(), expected);
+    // Record EPG state for the replacement so a stale clear would delete it.
+    store
+        .record_epg_failure(id, iptv_store_sqlite::ImportErrorKind::Network)
+        .unwrap();
+    assert!(store.guide_sources(id).unwrap().is_empty());
+    assert!(store.epg_overrides(id).unwrap().is_empty());
+    assert!(store.epg_guide(id).unwrap().is_some());
+
+    writer.release();
+    assert!(host.drive(edit).is_err());
+    host.until(|| clear_done.get().is_some() && assign_done.get().is_some());
+    assert_eq!(clear_done.get(), Some(false));
+    assert_eq!(assign_done.get(), Some(data::assign::Applied::Failed));
+
+    assert!(
+        store.guide_sources(id).unwrap().is_empty(),
+        "stale feed edit mutated replacement playlist"
+    );
+    assert!(
+        store.epg_overrides(id).unwrap().is_empty(),
+        "stale channel guide choice mutated replacement playlist"
+    );
+    assert!(
+        store.epg_guide(id).unwrap().is_some(),
+        "stale guide clear wiped replacement playlist EPG"
+    );
+
+    // Reload the snapshot to the replacement playlist, start a refresh on it,
+    // and confirm stale-incarnation clear/choice calls do not cancel that work.
+    data::refresh_guide_status(owner);
+    host.until(|| {
+        owner
+            .playlist_incarnation(id)
+            .is_some_and(|current| current != expected)
+    });
+    let (requested, respond) = server.hold_next_guide();
+    let replacement_feed = data::guides::Edit::Add {
+        url: server.url("/guide.xml"),
+        name: Some("Generated replacement feed".into()),
+    };
+    assert!(
+        host.drive(data::edit_guides(owner, id, &replacement_feed))
+            .unwrap()
+    );
+    let update_done = Rc::new(Cell::new(None));
+    let update_reply = update_done.clone();
+    assert!(data::update_source_guide(owner, id, move |ok| {
+        update_reply.set(Some(ok));
+    }));
+    host.until(|| requested.load(Ordering::Acquire));
+    assert!(
+        owner.pending_import_completion(id).is_some(),
+        "replacement guide update must be tracked"
+    );
+
+    let stale_clear = Rc::new(Cell::new(None));
+    let stale_clear_reply = stale_clear.clone();
+    assert!(data::clear_source_guide_if_current(
+        owner,
+        id,
+        &expected,
+        move |ok| stale_clear_reply.set(Some(ok)),
+    ));
+    let stale_choice = Rc::new(Cell::new(None));
+    let stale_choice_reply = stale_choice.clone();
+    data::assign::choose_if_current(
+        owner,
+        id,
+        &expected,
+        channel.content.as_str().to_owned(),
+        data::assign::Choice::NoGuide,
+        move |applied| stale_choice_reply.set(Some(applied)),
+    );
+    host.until(|| stale_clear.get().is_some() && stale_choice.get().is_some());
+    assert_eq!(stale_clear.get(), Some(false));
+    assert_eq!(stale_choice.get(), Some(data::assign::Applied::Failed));
+    assert!(
+        owner.pending_import_completion(id).is_some(),
+        "stale guide action canceled the replacement playlist's active guide update"
+    );
+    let _ = respond.send(());
+    host.until(|| update_done.get().is_some());
+    assert_eq!(update_done.get(), Some(true));
+}
+
 fn assert_stale_edit_canceled(host: &Host, id: iptv_library::SourceId, original: Source) {
     let owner = &host.owner;
     let result = Rc::new(Cell::new(None));

@@ -810,9 +810,17 @@ impl Runtime {
     ) {
         let services = self.services();
         let state = std::mem::take(&mut import.state);
+        if self.restore_is_pending() {
+            drop(services.spawn(import.finish(false)));
+            return self.fail_sync(generation, SyncFailure::LibrarySaveFailed);
+        }
         if !self.library_open().await {
             drop(services.spawn(import.finish(false)));
             return self.fail_sync(generation, SyncFailure::Locked);
+        }
+        if self.restore_is_pending() {
+            drop(services.spawn(import.finish(false)));
+            return self.fail_sync(generation, SyncFailure::LibrarySaveFailed);
         }
         // First, so that nothing is stored that its locks do not protect.
         if !cancel.is_canceled()
@@ -822,18 +830,29 @@ impl Runtime {
             drop(services.spawn(import.finish(false)));
             return self.fail_sync(generation, SyncFailure::LibrarySaveFailed);
         }
+        enum MergeOutcome<T> {
+            Canceled,
+            RestorePending,
+            Applied(T),
+        }
         let scope = import.scope;
         let device_name = import.device_name.clone();
+        let data_dir = services.directory().to_owned();
         let applied = services
             .call(move |store| {
                 if cancel.is_canceled() {
-                    return Ok(None);
+                    return Ok(MergeOutcome::Canceled);
                 }
-                store.merge_and_apply_sync_state(&state, scope).map(Some)
+                if crate::backup::is_pending(&data_dir) {
+                    return Ok(MergeOutcome::RestorePending);
+                }
+                store
+                    .merge_and_apply_sync_state(&state, scope)
+                    .map(MergeOutcome::Applied)
             })
             .await;
         let setup = match (&applied, commit) {
-            (Ok(Some(_)), Some(apply)) if self.sync_generation() == generation => {
+            (Ok(MergeOutcome::Applied(_)), Some(apply)) if self.sync_generation() == generation => {
                 tokio::select! {
                     biased;
                     () = import.sender_gone() => Err(SyncFailure::Unreachable),
@@ -843,24 +862,42 @@ impl Runtime {
             (_, Some(_)) => Err(SyncFailure::LibrarySaveFailed),
             (_, None) => Ok(()),
         };
-        drop(services.spawn(import.finish(matches!(applied, Ok(Some(_))) && setup.is_ok())));
+        drop(services.spawn(
+            import.finish(matches!(applied, Ok(MergeOutcome::Applied(_))) && setup.is_ok()),
+        ));
         let (applied, summary) = match applied {
-            Ok(Some(applied)) => applied,
-            Ok(None) => return,
+            Ok(MergeOutcome::Applied(applied)) => applied,
+            Ok(MergeOutcome::Canceled) => return,
+            Ok(MergeOutcome::RestorePending) => {
+                return self.fail_sync(generation, SyncFailure::LibrarySaveFailed);
+            }
             Err(err) => {
                 log::warn!("iptv sync: could not store the library: {err}");
                 return self.fail_sync(generation, SyncFailure::LibrarySaveFailed);
             }
         };
 
-        // It is stored: show it even if the screen was left meanwhile.
+        // It is stored: show it even if the screen was left meanwhile,
+        // unless this owner epoch was retired.
+        if !services.is_current() {
+            return;
+        }
         if self.parental_refresh().await.is_err() {
             log::warn!("iptv sync: could not refresh the parental locks");
         }
+        if !services.is_current() {
+            return;
+        }
         let sources_changed =
             !applied.added_source_ids.is_empty() || !applied.updated_source_ids.is_empty();
-        if sources_changed && let Ok(snapshot) = crate::library::snapshot(self).await {
-            crate::library::install(self, snapshot);
+        if sources_changed {
+            let snapshot = crate::library::snapshot(self).await;
+            if !services.is_current() {
+                return;
+            }
+            if let Ok(snapshot) = snapshot {
+                crate::library::install(self, snapshot);
+            }
         }
         let imported = match setup {
             Ok(()) => SyncPhase::Imported {

@@ -568,3 +568,49 @@ fn the_receiving_tv_reviews_setup_before_the_library_changes() {
         assert_eq!(receiver.setting_flag(keys::SHOW_RECENT), before != accept);
     }
 }
+
+#[test]
+fn a_queued_restore_blocks_incoming_device_sync_import() {
+    let tasks = Rc::new(LocalTasks::default());
+    let phone = tempfile::tempdir().unwrap();
+    let tv_root = tempfile::tempdir().unwrap();
+    let tv_dir = tv_root.path().join("data");
+    std::fs::create_dir_all(&tv_dir).unwrap();
+    let sender = device(phone.path(), Some("Generated shared"), None, &tasks);
+    let receiver = device(&tv_dir, None, None, &tasks);
+
+    // Stage the pending-restore marker inside tv_root so TempDir cleans it on drop.
+    let pending = iptv_runtime::backup::sibling(&tv_dir, "restore-pending");
+    std::fs::create_dir_all(&pending).unwrap();
+    assert!(receiver.restore_is_pending());
+
+    receiver.receive_library("TV".into());
+    tasks.run_until(WAIT, || {
+        matches!(phase(&receiver), SyncPhase::Receiving { .. })
+    });
+    let SyncPhase::Receiving { ticket, .. } = phase(&receiver) else {
+        unreachable!()
+    };
+    sender.send_with_code(&ticket, "Phone".into());
+    tasks.run_until(WAIT, || {
+        matches!(
+            phase(&receiver),
+            SyncPhase::Imported { .. } | SyncPhase::Failed(_)
+        ) && matches!(
+            phase(&sender),
+            SyncPhase::Shared { .. } | SyncPhase::Failed(_)
+        )
+    });
+    assert_eq!(
+        phase(&receiver),
+        SyncPhase::Failed(SyncFailure::LibrarySaveFailed)
+    );
+    assert_eq!(
+        phase(&sender),
+        SyncPhase::Failed(SyncFailure::RemoteSaveFailed)
+    );
+    assert!(
+        playlists(&tv_dir).is_empty(),
+        "incoming device sync mutated library while a native restore was pending"
+    );
+}

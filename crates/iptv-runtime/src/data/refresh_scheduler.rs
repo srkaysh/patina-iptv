@@ -384,6 +384,17 @@ pub fn clear_source_guide(
     clear_sources(owner, vec![source], done)
 }
 
+/// Delete one playlist's stored guide only if its stored incarnation still
+/// matches `expected` (captured before a modal/PIN wait).
+pub fn clear_source_guide_if_current(
+    owner: &std::rc::Rc<crate::Runtime>,
+    source: SourceId,
+    expected: &str,
+    done: impl FnOnce(bool) + 'static,
+) -> bool {
+    clear_sources_targeted(owner, vec![(source, Some(expected.to_owned()))], true, done)
+}
+
 pub(super) fn clear_sources(
     owner: &std::rc::Rc<crate::Runtime>,
     sources: Vec<SourceId>,
@@ -392,13 +403,50 @@ pub(super) fn clear_sources(
     if sources.is_empty() {
         return false;
     }
+    let mut targets = Vec::with_capacity(sources.len());
+    let mut all_present = true;
+    for source in sources {
+        match library::captured_incarnation(owner, source) {
+            library::CapturedIncarnation::NoSnapshot => targets.push((source, None)),
+            library::CapturedIncarnation::Present(inc) => targets.push((source, Some(inc))),
+            library::CapturedIncarnation::Missing => all_present = false,
+        }
+    }
+    clear_sources_targeted(owner, targets, all_present, done)
+}
+
+fn clear_sources_targeted(
+    owner: &std::rc::Rc<crate::Runtime>,
+    targets: Vec<(SourceId, Option<String>)>,
+    mut all_present: bool,
+    done: impl FnOnce(bool) + 'static,
+) -> bool {
+    let mut live_targets = Vec::with_capacity(targets.len());
+    for (source, expected) in targets {
+        let current = expected
+            .as_deref()
+            .is_none_or(|exp| library::incarnation_matches(owner, source, exp));
+        if !current {
+            all_present = false;
+        } else {
+            live_targets.push((source, expected));
+        }
+    }
+    if live_targets.is_empty() {
+        owner.spawn(async move { done(false) });
+        return true;
+    }
     // Work under way would show the guide again or store it anew.
-    let superseded: Vec<_> = sources
+    let superseded: Vec<_> = live_targets
         .iter()
-        .map(|source| (*source, stored::supersede(owner, *source)))
+        .map(|(source, _)| (*source, stored::supersede(owner, *source)))
+        .collect();
+    let expected: std::collections::HashMap<SourceId, String> = live_targets
+        .iter()
+        .filter_map(|(source, inc)| inc.as_ref().map(|inc| (*source, inc.clone())))
         .collect();
     let generation = owner.imports.generation.with(Cell::get);
-    let saved = crate::commands::clear_guides(owner, sources);
+    let saved = crate::commands::clear_guides(owner, live_targets);
     owner.spawn({
         let owner = owner.clone();
         async move {
@@ -413,16 +461,20 @@ pub(super) fn clear_sources(
                 return done(false);
             };
             for imported in imports {
+                let still_current = expected
+                    .get(&imported.source)
+                    .is_none_or(|exp| library::incarnation_matches(&owner, imported.source, exp));
                 // Clearing an unshown playlist must not navigate to it. In
                 // All playlists every enabled child still needs its empty guide.
-                if owner.shown_source() == Some(imported.source)
-                    || combined_includes(&owner, imported.source)
+                if still_current
+                    && (owner.shown_source() == Some(imported.source)
+                        || combined_includes(&owner, imported.source))
                 {
                     show(&owner, Box::new(imported), generation, false).await;
                 }
             }
             owner.emit(crate::RuntimeEvent::LibraryChanged);
-            done(deleted);
+            done(deleted && all_present);
         }
     });
     true

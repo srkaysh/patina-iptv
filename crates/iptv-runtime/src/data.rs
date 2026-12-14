@@ -55,10 +55,11 @@ use crate::Runtime;
 use crate::imports::kept_file_name;
 pub(super) use admission::*;
 pub use admission::{
-    PlaylistVisibilityError, PlaylistVisibilityOutcome, delete, edit_guides, hide_playlist,
-    next_playlist_after_deletion, order_changed, playlist_visibility_rows, refresh, refresh_all,
-    rename, reorder, retry_startup, set_policy, set_user_agent, start, switch_to,
-    toggle_playlist_visibility, try_details, try_details_if_current, update_policy,
+    PlaylistVisibilityError, PlaylistVisibilityOutcome, delete, edit_guides,
+    edit_guides_if_current, hide_playlist, next_playlist_after_deletion, order_changed,
+    playlist_visibility_rows, refresh, refresh_all, rename, reorder, retry_startup, set_policy,
+    set_user_agent, start, switch_to, toggle_playlist_visibility, try_details,
+    try_details_if_current, update_policy,
 };
 #[cfg(feature = "native")]
 pub(crate) use admission::{activate_added, activate_after_sync};
@@ -70,7 +71,8 @@ pub use progress::start_import;
 pub(super) use progress::*;
 pub(super) use refresh_scheduler::*;
 pub use refresh_scheduler::{
-    clear_guide, clear_source_guide, refresh_guide_status, update_guide_now, update_source_guide,
+    clear_guide, clear_source_guide, clear_source_guide_if_current, refresh_guide_status,
+    update_guide_now, update_source_guide,
 };
 pub(super) use schedule_view::*;
 pub use schedule_view::{
@@ -392,6 +394,67 @@ mod playlist_lifecycle_tests {
 
             assert_eq!(owner.shown_source(), Some(shown));
             assert!(library::policy(&owner, shown).unwrap().enabled);
+        });
+    }
+
+    #[test]
+    fn a_stale_busy_refresh_failure_cannot_mark_a_replacement_playlist_failed() {
+        run(async |owner| {
+            let id = owner
+                .services()
+                .call(|store| store.add_source(&synthetic("Synthetic original")))
+                .await
+                .unwrap();
+            crate::library::install(&owner, crate::library::snapshot(&owner).await.unwrap());
+            let original = crate::library::load(&owner, id).unwrap();
+            let (_job, _cancel, report) =
+                library::prepare_import(&owner, original, Purpose::Refresh, false);
+
+            // Hold the writer while the Busy failure report queues its status write.
+            let (entered, held) = futures_channel::oneshot::channel();
+            let (release, released) = std::sync::mpsc::channel();
+            let blocker = owner.services().call(move |_| {
+                let _ = entered.send(());
+                released
+                    .recv_timeout(Duration::from_secs(10))
+                    .expect("writer was not released");
+                Ok(())
+            });
+            held.await.unwrap();
+
+            report(Update::Done(Err(
+                iptv_core::add_playlist::ImportFailure::new(FailureKind::Busy),
+            )));
+            tokio::task::yield_now().await;
+
+            // Delete and recreate under the same SourceId before the queued write runs.
+            let other = Runtime::new(crate::Ports::new(owner.data_dir().to_owned(), |_| {
+                Ok(crate::model::DatabaseKey::from_bytes([0x73; 32]))
+            }));
+            other.start_services();
+            let recreated = other
+                .services()
+                .call(move |store| {
+                    assert!(store.delete_source(id)?);
+                    store.add_source(&synthetic("Synthetic replacement"))
+                })
+                .await
+                .unwrap();
+            assert_eq!(recreated, id);
+            assert!(other.drain_services());
+
+            release.send(()).unwrap();
+            blocker.await.unwrap();
+            // Drain the writer queue behind the spawned failure task.
+            let status = owner
+                .services()
+                .call(move |store| store.import_status(id))
+                .await
+                .unwrap();
+            assert_eq!(
+                status.last_error, None,
+                "stale Busy failure stamped the replacement playlist"
+            );
         });
     }
 }

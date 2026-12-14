@@ -19,6 +19,8 @@ pub(crate) struct FakeEpgSourcesState {
     pub(crate) imports_enabled: Cell<bool>,
     pub(crate) lines: RefCell<Vec<SourceLine>>,
     pub(crate) playlist_name: RefCell<Option<String>>,
+    pub(crate) playlist_incarnation: RefCell<Option<String>>,
+    pub(crate) needs_parental: Cell<bool>,
     pub(crate) status: Cell<GuideStatusFact>,
     pub(crate) wall_unix: Cell<i64>,
     pub(crate) update_accepted: Cell<bool>,
@@ -37,6 +39,8 @@ impl Default for FakeEpgSourcesState {
             imports_enabled: Cell::new(true),
             lines: RefCell::new(Vec::new()),
             playlist_name: RefCell::new(Some("Main Playlist".to_owned())),
+            playlist_incarnation: RefCell::new(Some("inc-1".to_owned())),
+            needs_parental: Cell::new(false),
             status: Cell::new(GuideStatusFact::NotDownloaded),
             wall_unix: Cell::new(1_700_000_000),
             update_accepted: Cell::new(true),
@@ -66,6 +70,9 @@ impl EpgSourcesPort for FakeEpgSourcesPort {
     fn playlist_name(&self, _playlist: SourceId) -> Option<String> {
         self.state.playlist_name.borrow().clone()
     }
+    fn playlist_incarnation(&self, _playlist: SourceId) -> Option<String> {
+        self.state.playlist_incarnation.borrow().clone()
+    }
     fn refresh_guide_status(&self) {
         self.state
             .calls
@@ -79,9 +86,14 @@ impl EpgSourcesPort for FakeEpgSourcesPort {
             .push("parental_content_closed".to_owned());
     }
     fn needs_parental_for_edit(&self) -> bool {
-        false
+        self.state.needs_parental.get()
     }
-    fn edit_guides(&self, _playlist: SourceId, edit: GuideEdit) -> BoxFuture<Result<(), ()>> {
+    fn edit_guides(
+        &self,
+        _playlist: SourceId,
+        _incarnation: Option<String>,
+        edit: GuideEdit,
+    ) -> BoxFuture<Result<(), ()>> {
         self.state.edits.borrow_mut().push(edit);
         let fail = self.state.fail_edit.get();
         Box::pin(async move { if fail { Err(()) } else { Ok(()) } })
@@ -98,7 +110,12 @@ impl EpgSourcesPort for FakeEpgSourcesPort {
         }
         ok
     }
-    fn clear_source(&self, playlist: SourceId, on_done: Box<dyn FnOnce(bool)>) {
+    fn clear_source(
+        &self,
+        playlist: SourceId,
+        _incarnation: Option<String>,
+        on_done: Box<dyn FnOnce(bool)>,
+    ) {
         self.state
             .calls
             .borrow_mut()
@@ -234,6 +251,87 @@ fn epg_sources_edit_and_clear_failures_report_notices() {
         "failed clear_source must emit GuideDataDeleteFailed"
     );
     assert!(store.is_open());
+
+    owner.dispose();
+}
+
+#[test]
+fn epg_sources_drops_edit_and_clear_when_playlist_is_replaced_during_pin() {
+    let rt = Runtime::default();
+    let _entered = rt.enter();
+    let state = Rc::new(FakeEpgSourcesState::default());
+    state.needs_parental.set(true);
+    type PendingPinGate = (Box<dyn Fn() -> bool>, Box<dyn FnOnce()>);
+    let pending_pin: Rc<RefCell<Option<PendingPinGate>>> = Rc::new(RefCell::new(None));
+    let pin_slot = Rc::clone(&pending_pin);
+    let hooks = EpgSourcesHooks {
+        protected_settings_if: Rc::new(move |current, done| {
+            *pin_slot.borrow_mut() = Some((current, done));
+        }),
+        ..Default::default()
+    };
+    let (owner, store) = create_root(|| {
+        EpgSourcesStore::new(
+            FakeEpgSourcesPort {
+                state: Rc::clone(&state),
+            },
+            ReadyTasks,
+            QuietUi(Rc::clone(&state)),
+            QuietUi(Rc::clone(&state)),
+            hooks,
+        )
+    });
+
+    state.lines.borrow_mut().push(SourceLine {
+        source: iptv_library::guides::user_source(
+            FeedId(1),
+            iptv_providers::SecretUrl::new("http://guide.example.test/e.xml"),
+            None,
+        ),
+        result: None,
+    });
+    store.open(SourceId(1));
+
+    // Trigger edit behind PIN, then replace SourceId(1) with a new incarnation before PIN settles.
+    store.shift(FeedId(1), 1);
+    *state.playlist_incarnation.borrow_mut() = Some("inc-2".to_owned());
+    let (current, done) = pending_pin.borrow_mut().take().expect("PIN gate queued");
+    assert!(
+        !current(),
+        "PIN guard must reject a replaced playlist reusing the same SourceId"
+    );
+    // Even if a caller invokes done directly after unlocking, perform_for rechecks incarnation.
+    state.needs_parental.set(false);
+    done();
+    assert!(state.edits.borrow().is_empty());
+    assert!(state.notices.borrow().is_empty());
+    assert!(!store.is_open());
+
+    // Same guard for Effect::Clear behind PIN.
+    state.needs_parental.set(true);
+    store.open(SourceId(1));
+    store.confirm_clear(true);
+    *state.playlist_incarnation.borrow_mut() = Some("inc-3".to_owned());
+    let (current, done) = pending_pin
+        .borrow_mut()
+        .take()
+        .expect("clear PIN gate queued");
+    assert!(
+        !current(),
+        "clear PIN guard must reject a replaced playlist reusing the same SourceId"
+    );
+    state.needs_parental.set(false);
+    done();
+    assert!(
+        !state
+            .calls
+            .borrow()
+            .iter()
+            .any(|c| c.starts_with("clear_source")),
+        "stale clear must not invoke port::clear_source"
+    );
+    assert!(state.notices.borrow().is_empty());
+    assert!(!store.is_open());
 
     owner.dispose();
 }
