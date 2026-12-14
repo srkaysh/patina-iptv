@@ -12,7 +12,7 @@ mod tests;
 use crate::{Error, Runtime, store_service::Services};
 use iptv_core::{
     playback::PlaySource,
-    recording::{Job, JobId, MAX_BYTES, Request, Status},
+    recording::{CaptureSelection, Job, JobId, MAX_BYTES, Request, Status},
 };
 use iptv_import::CancelToken;
 use iptv_library::SourceId;
@@ -75,20 +75,33 @@ struct Admission {
     target: iptv_core::parental::Target,
     parental: crate::parental::Snapshot,
 }
+const RECORDING_ACCESS_CHANGED: &str = "Recording access changed";
+const STALE_RECORDING_TARGET: &str = "Saved guide channel is unavailable";
+
+fn stale_recording_selection() -> Error {
+    Error::from_recording_request_refusal(iptv_core::recording::RequestRefusal::StaleAiring)
+}
+
 impl Admission {
-    fn authorize(&self, store: &iptv_store_sqlite::Store) -> iptv_store_sqlite::Result<()> {
-        if !self.services.is_current()
-            || self.recordings.is_stopping()
-            || store.source_incarnation(self.source)? != self.incarnation
-            || !crate::store_service::ParentalRepo::native_allowed(
-                store,
-                &self.target,
-                &self.parental,
-            )?
+    fn authorize(
+        &self,
+        store: &iptv_store_sqlite::Store,
+        stale_source: &'static str,
+    ) -> iptv_store_sqlite::Result<()> {
+        use iptv_store_sqlite::StoreError;
+        if !self.services.is_current() || self.recordings.is_stopping() {
+            return Err(StoreError::Unavailable(RECORDING_ACCESS_CHANGED));
+        }
+        match store.source_incarnation(self.source) {
+            Ok(current) if current == self.incarnation => {}
+            Ok(_) | Err(StoreError::SourceNotFound(_)) => {
+                return Err(StoreError::Unavailable(stale_source));
+            }
+            Err(error) => return Err(error),
+        }
+        if !crate::store_service::ParentalRepo::native_allowed(store, &self.target, &self.parental)?
         {
-            return Err(iptv_store_sqlite::StoreError::Unavailable(
-                "Recording access changed",
-            ));
+            return Err(StoreError::Unavailable(RECORDING_ACCESS_CHANGED));
         }
         Ok(())
     }
@@ -885,12 +898,25 @@ impl Runtime {
         self.recordings.shared().lock().jobs.clone()
     }
 
-    async fn recording_admission(&self, request: &Request) -> Result<Admission, Error> {
+    async fn recording_admission(
+        &self,
+        request: &Request,
+        selected_incarnation: Option<&str>,
+    ) -> Result<Admission, Error> {
         let services = self.services();
         let source = SourceId(request.source);
         let incarnation = services
             .read(move |store| store.source_incarnation(source))
-            .await?;
+            .await;
+        let incarnation = match (selected_incarnation, incarnation) {
+            (Some(expected), Ok(current)) if expected != current => {
+                return Err(stale_recording_selection());
+            }
+            (Some(_), Err(iptv_store_sqlite::StoreError::SourceNotFound(_))) => {
+                return Err(stale_recording_selection());
+            }
+            (_, result) => result?,
+        };
         let target = iptv_core::parental::Target::live(request.source, request.channel.as_str());
         self.parental_check(&target)
             .await
@@ -910,38 +936,44 @@ impl Runtime {
     /// start time (Record now asks for now). The app offers nothing that
     /// starts later: scheduled recording is retired.
     pub async fn schedule_recording(&self, request: Request) -> Result<JobId, Error> {
-        self.schedule_capture(request, None).await
+        self.schedule_capture_with_selection(request, None).await
     }
 
+    /// Accepts an adjusted capture window for the viewer's original selection.
     pub async fn schedule_capture(
         &self,
         request: Request,
-        airing: Option<iptv_core::recording::AiringTarget>,
+        selection: CaptureSelection,
     ) -> Result<JobId, Error> {
-        const STALE: &str = "Saved guide channel is unavailable";
-        let stale = || {
-            Error::from_recording_request_refusal(iptv_core::recording::RequestRefusal::StaleAiring)
-        };
-        if let Some(target) = &airing {
-            let original = &target.original;
+        self.schedule_capture_with_selection(request, Some(selection))
+            .await
+    }
+
+    async fn schedule_capture_with_selection(
+        &self,
+        request: Request,
+        selection: Option<CaptureSelection>,
+    ) -> Result<JobId, Error> {
+        if let Some(selection) = &selection {
+            let original = selection.original();
             if request.source != original.source
                 || request.channel != original.channel
                 || request.title != original.title
-                || !(original.start..original.end).contains(&now())
+                || (matches!(selection, CaptureSelection::Airing(_))
+                    && !(original.start..original.end).contains(&now()))
             {
-                return Err(stale());
+                return Err(stale_recording_selection());
             }
         }
         request
             .validate(now())
             .map_err(Error::from_recording_request_refusal)?;
-        let admission = self.recording_admission(&request).await?;
-        if airing
-            .as_ref()
-            .is_some_and(|a| a.incarnation != admission.incarnation)
-        {
-            return Err(stale());
-        }
+        let admission = self
+            .recording_admission(
+                &request,
+                selection.as_ref().map(CaptureSelection::incarnation),
+            )
+            .await?;
         if self.recordings.shared().is_stopping() || !self.services().is_current() {
             return Err(Error::unavailable("Recording service unavailable"));
         }
@@ -998,17 +1030,27 @@ impl Runtime {
             .services()
             .call(move |store| {
                 store.schedule_recording_checked(id, &request, now(), |store| {
-                    if let Some(target) = &airing
+                    let stale_source = if selection.is_some() {
+                        STALE_RECORDING_TARGET
+                    } else {
+                        RECORDING_ACCESS_CHANGED
+                    };
+                    admission.authorize(store, stale_source)?;
+                    if let Some(CaptureSelection::Airing(target)) = &selection
                         && !store.recording_target_current(target, now())?
                     {
-                        return Err(iptv_store_sqlite::StoreError::Unavailable(STALE));
+                        return Err(iptv_store_sqlite::StoreError::Unavailable(
+                            STALE_RECORDING_TARGET,
+                        ));
                     }
-                    admission.authorize(store)
+                    Ok(())
                 })
             })
             .await
             .map_err(|err| match err {
-                iptv_store_sqlite::StoreError::Unavailable(STALE) => stale(),
+                iptv_store_sqlite::StoreError::Unavailable(STALE_RECORDING_TARGET) => {
+                    stale_recording_selection()
+                }
                 _ => Error::unavailable(
                     "Recording could not be scheduled; check the channel and recording times",
                 ),

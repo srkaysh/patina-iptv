@@ -250,6 +250,7 @@ recordings	is_ipad
 recordings	local_offset_minutes
 recordings	notify_reason
 recordings	notify_start_notice
+recordings	origin_airing
 recordings	origin_is_live
 recordings	origin_request
 recordings	performance_probe_enabled

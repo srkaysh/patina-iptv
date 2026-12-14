@@ -180,7 +180,7 @@ impl Runtime {
     pub async fn schedule_capture(
         &self,
         _request: Request,
-        _airing: Option<iptv_core::recording::AiringTarget>,
+        _selection: iptv_core::recording::CaptureSelection,
     ) -> Result<JobId, Error> {
         Err(unavailable())
     }

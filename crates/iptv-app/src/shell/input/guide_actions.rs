@@ -103,10 +103,12 @@ fn record(ui: Owner) {
     };
     let minute = crate::root::guide::focus_untracked(ui).cursor;
     let schedule = crate::wiring::runtime_owner::runtime().schedule();
-    let target = iptv_guide::combined::epg_channel(&*schedule, channel).and_then(|(epg, local)| {
-        let local_minute = epg.minute(iptv_core::guide::unix_of(&*schedule, minute));
-        epg.recording_target(local, local_minute, crate::kit::i18n::tr("No information"))
-    });
+    let target = iptv_guide::combined::recording_target(
+        &*schedule,
+        channel,
+        minute,
+        crate::kit::i18n::tr("No information"),
+    );
     let Some(target) = target else {
         crate::kit::toast::notify(crate::kit::i18n::tr("Choose an available channel"));
         return;

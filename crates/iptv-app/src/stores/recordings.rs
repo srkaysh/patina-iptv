@@ -7,7 +7,9 @@ use std::{cell::Cell, future::poll_fn, pin::pin, rc::Rc, task::Poll};
 use iptv_core::guide::Program;
 use iptv_core::on_demand::Progress;
 use iptv_core::playback::PlaySource;
-use iptv_core::recording::{Job, JobId, Request, RetiredSchedule, Status};
+use iptv_core::recording::{
+    AiringTarget, CaptureSelection, Job, JobId, Request, RetiredSchedule, Status,
+};
 use iptv_import::CancelToken;
 use iptv_library::SourceId;
 use iptv_nav::Action;
@@ -86,7 +88,7 @@ pub(crate) trait RecordingsPort {
     fn schedule_recording(
         &self,
         request: Request,
-        airing: Option<iptv_core::recording::AiringTarget>,
+        selection: CaptureSelection,
     ) -> BoxFuture<Result<(), Option<&'static str>>>;
     fn prepare_recording(&self, id: JobId) -> BoxFuture<Result<RecordingStart, ()>>;
     fn delete_recording(&self, id: JobId) -> BoxFuture<Result<(), ()>>;
@@ -101,7 +103,8 @@ pub(crate) trait RecordingsPort {
     fn channel_owner(&self, channel: usize) -> Option<(SourceId, String)>;
     fn program_window(&self, start: i32, end: i32) -> (i64, i64);
     fn origin_is_live(&self, origin: Origin, now_minute: i32) -> bool;
-    fn origin_request(&self, origin: Origin) -> Option<(Request, i64)>;
+    fn origin_request(&self, origin: Origin) -> Option<(CaptureSelection, i64)>;
+    fn origin_airing(&self, origin: Origin) -> Option<AiringTarget>;
     fn wall_unix(&self) -> i64;
     fn local_offset_minutes(&self, unix: i64) -> i32;
 }
@@ -421,7 +424,7 @@ impl RecordingsStore {
                 .notify(StoreNotice::OnlyProgramOnNowCanRecord);
             return;
         }
-        self.start_request(target.original.clone(), Some(target), current);
+        self.start_request(CaptureSelection::Airing(target), current);
     }
 
     pub(crate) fn toggle_current(&self) {
@@ -448,13 +451,15 @@ impl RecordingsStore {
         let Some(channel) = untracked(|| (self.hooks().playing_live_channel)()) else {
             return;
         };
-        self.start_origin(
-            Origin {
-                channel,
-                program_start: (self.hooks().now_minute)(),
-            },
-            false,
-        );
+        let origin = Origin {
+            channel,
+            program_start: (self.hooks().now_minute)(),
+        };
+        let Some((selection, _)) = self.port().origin_request(origin) else {
+            self.notices().notify(StoreNotice::ChooseAvailableChannel);
+            return;
+        };
+        self.start_request(selection, Rc::new(|| true));
     }
 
     pub(crate) fn record_origin(&self, origin: Origin) {
@@ -478,19 +483,15 @@ impl RecordingsStore {
                 })
             })
             .flatten();
-        let Some(request) = context.or_else(|| port.origin_request(origin).map(|(r, _)| r)) else {
+        let Some(airing) = context.or_else(|| port.origin_airing(origin)) else {
             self.notices().notify(StoreNotice::ChooseAvailableChannel);
             return;
         };
-        self.start_request(request, None, Rc::new(|| true));
+        self.record_airing(airing, Rc::new(|| true));
     }
 
-    fn start_request(
-        &self,
-        mut request: Request,
-        airing: Option<iptv_core::recording::AiringTarget>,
-        current: Rc<dyn Fn() -> bool>,
-    ) {
+    fn start_request(&self, selection: CaptureSelection, current: Rc<dyn Fn() -> bool>) {
+        let mut request = selection.original().clone();
         let port = self.port();
         if self.screen.with_untracked(|s| s.starting.is_some()) {
             return;
@@ -516,7 +517,7 @@ impl RecordingsStore {
             Box::new(move || store.owner.is_live() && still_current()),
             Box::new(move || {
                 if store.owner.is_live() && current() {
-                    store.start(request, airing);
+                    store.start(request, selection);
                 }
             }),
         );
@@ -527,7 +528,8 @@ impl RecordingsStore {
             return None;
         }
         let port = self.port();
-        let (mut request, program_start) = port.origin_request(origin)?;
+        let (selection, program_start) = port.origin_request(origin)?;
+        let mut request = selection.original().clone();
         request.start = program_start;
         if let Some(job) = occurrence_job(&request, port.recording_snapshot()) {
             let item = if job.status == Status::Recording {
@@ -567,11 +569,11 @@ impl RecordingsStore {
     }
 
     pub(crate) fn remember(&self, origin: Origin) {
-        let request = self.port().origin_request(origin).map(|(r, _)| r);
-        self.screen.update(|s| s.remember_context(origin, request));
+        let airing = self.port().origin_airing(origin);
+        self.screen.update(|s| s.remember_context(origin, airing));
     }
 
-    fn start(&self, mut request: Request, airing: Option<iptv_core::recording::AiringTarget>) {
+    fn start(&self, mut request: Request, selection: CaptureSelection) {
         if self.screen.with_untracked(|s| s.starting.is_some()) {
             return;
         }
@@ -588,7 +590,7 @@ impl RecordingsStore {
         let store = *self;
         let tasks = self.tasks();
         self.tasks().spawn(Box::pin(async move {
-            let result = port.schedule_recording(request, airing).await;
+            let result = port.schedule_recording(request, selection).await;
             match &result {
                 Ok(()) => {
                     port.notify_start_notice();
@@ -1111,7 +1113,7 @@ mod tests {
         fn schedule_recording(
             &self,
             _request: Request,
-            _airing: Option<iptv_core::recording::AiringTarget>,
+            _selection: CaptureSelection,
         ) -> BoxFuture<Result<(), Option<&'static str>>> {
             Box::pin(async { Ok(()) })
         }
@@ -1156,7 +1158,10 @@ mod tests {
         fn origin_is_live(&self, _origin: Origin, _now_minute: i32) -> bool {
             true
         }
-        fn origin_request(&self, _origin: Origin) -> Option<(Request, i64)> {
+        fn origin_request(&self, _origin: Origin) -> Option<(CaptureSelection, i64)> {
+            None
+        }
+        fn origin_airing(&self, _origin: Origin) -> Option<AiringTarget> {
             None
         }
         fn wall_unix(&self) -> i64 {

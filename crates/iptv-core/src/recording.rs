@@ -98,6 +98,45 @@ pub struct AiringTarget {
     pub listing: AiringListing,
 }
 
+// A selected listing stays typed without exposing provider text in diagnostics.
+impl std::fmt::Debug for AiringTarget {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct(stringify!(AiringTarget))
+            .field("source", &self.original.source)
+            .field("start", &self.original.start)
+            .field("end", &self.original.end)
+            .finish_non_exhaustive()
+    }
+}
+
+/// What the viewer chose before opening the parental prompt.
+#[derive(Clone, PartialEq, Eq)]
+pub enum CaptureSelection {
+    /// Record the current channel even if its guide listing is updated.
+    Channel {
+        original: Request,
+        incarnation: String,
+    },
+    /// Record the selected airing only if the listing is still current.
+    Airing(AiringTarget),
+}
+
+impl CaptureSelection {
+    pub fn original(&self) -> &Request {
+        match self {
+            Self::Channel { original, .. } => original,
+            Self::Airing(target) => &target.original,
+        }
+    }
+
+    pub fn incarnation(&self) -> &str {
+        match self {
+            Self::Channel { incarnation, .. } => incarnation,
+            Self::Airing(target) => &target.incarnation,
+        }
+    }
+}
+
 impl Request {
     pub fn validate(&self, now: i64) -> Result<(), RequestRefusal> {
         if self.source <= 0 || self.channel.is_empty() || self.channel.len() > 4096 {

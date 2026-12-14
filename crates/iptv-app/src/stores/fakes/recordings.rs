@@ -6,7 +6,9 @@ use std::task::{Context, Poll, Waker};
 
 use iptv_core::on_demand::Progress;
 use iptv_core::playback::PlaySource;
-use iptv_core::recording::{Job, JobId, Request, RetiredSchedule, Status};
+use iptv_core::recording::{
+    AiringTarget, CaptureSelection, Job, JobId, Request, RetiredSchedule, Status,
+};
 use iptv_library::SourceId;
 use iptv_nav::Action;
 use iptv_presentation::capabilities::{RecordNow, RecordingsLibrary};
@@ -109,7 +111,7 @@ impl RecordingsPort for FakeRecordingsPort {
     fn schedule_recording(
         &self,
         request: Request,
-        _airing: Option<iptv_core::recording::AiringTarget>,
+        _selection: CaptureSelection,
     ) -> BoxFuture<Result<(), Option<&'static str>>> {
         self.state
             .calls
@@ -186,7 +188,10 @@ impl RecordingsPort for FakeRecordingsPort {
     fn origin_is_live(&self, _origin: Origin, _now_minute: i32) -> bool {
         true
     }
-    fn origin_request(&self, _origin: Origin) -> Option<(Request, i64)> {
+    fn origin_request(&self, _origin: Origin) -> Option<(CaptureSelection, i64)> {
+        None
+    }
+    fn origin_airing(&self, _origin: Origin) -> Option<AiringTarget> {
         None
     }
     fn wall_unix(&self) -> i64 {

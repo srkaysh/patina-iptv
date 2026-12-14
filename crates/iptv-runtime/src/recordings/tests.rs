@@ -1637,7 +1637,7 @@ async fn a_queued_recording_rechecks_the_grant_in_the_accepting_writer() {
         .await
         .unwrap();
     let target = protect_recording(&owner, &request).await;
-    let admission = owner.recording_admission(&request).await.unwrap();
+    let admission = owner.recording_admission(&request, None).await.unwrap();
     let (entered, arrived) = std::sync::mpsc::channel();
     let (release, held) = std::sync::mpsc::channel();
     let writer = services.call(move |_| {
@@ -1650,7 +1650,7 @@ async fn a_queued_recording_rechecks_the_grant_in_the_accepting_writer() {
     let duplicate = request.clone();
     let scheduling = services.call(move |store| {
         store.schedule_recording_checked(JobId(954), &duplicate, now(), |store| {
-            accepted.authorize(store)
+            accepted.authorize(store, RECORDING_ACCESS_CHANGED)
         })
     });
     owner.parental_lock();
@@ -1669,14 +1669,14 @@ async fn a_queued_recording_rechecks_the_grant_in_the_accepting_writer() {
         .parental_authorize(target, iptv_core::parental::Pin::parse("2468").unwrap())
         .await
         .unwrap();
-    let admission = owner.recording_admission(&request).await.unwrap();
+    let admission = owner.recording_admission(&request, None).await.unwrap();
     assert_eq!(
         services
             .call(move |store| store.schedule_recording_checked(
                 JobId(957),
                 &request,
                 now(),
-                |store| admission.authorize(store)
+                |store| admission.authorize(store, STALE_RECORDING_TARGET)
             ))
             .await
             .unwrap(),
@@ -1690,7 +1690,7 @@ async fn recording_admission_cannot_follow_a_reused_numeric_source() {
     let directory = tempfile::tempdir().unwrap();
     let owner = owner(directory.path());
     let request = seed(&owner, "https://example.test/generated.ts").await;
-    let admission = owner.recording_admission(&request).await.unwrap();
+    let admission = owner.recording_admission(&request, None).await.unwrap();
     let source = SourceId(request.source);
     // A separate command was captured before the parental continuation.
     let mut immediate = request.clone();
@@ -1701,33 +1701,54 @@ async fn recording_admission_cannot_follow_a_reused_numeric_source() {
         incarnation: admission.incarnation.clone(),
         listing: iptv_core::recording::AiringListing::Unlisted,
     };
+    let config = owner
+        .services()
+        .call(move |store| {
+            let config = store.source(source)?.unwrap().source;
+            store.delete_source(source)?;
+            Ok(config)
+        })
+        .await
+        .unwrap();
+    let deleted = owner
+        .schedule_capture(
+            immediate.clone(),
+            CaptureSelection::Airing(captured.clone()),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(
+        deleted.recording_request_refusal(),
+        Some(iptv_core::recording::RequestRefusal::StaleAiring)
+    );
+
     owner.services().call(move |store| {
-        let config = store.source(source)?.unwrap().source;
-        store.delete_source(source)?;
         assert_eq!(store.add_source(&config)?, source);
         let parsed = iptv_providers::m3u::parse_m3u("#EXTM3U\n#EXTINF:-1 tvg-id=\"generated\",Generated channel\nhttps://example.test/generated.ts\n");
         store.replace_catalog(source, &parsed.groups, &parsed.channels.items, &[], &[])
     }).await.unwrap();
     let stale = owner
-        .schedule_capture(immediate, Some(captured))
+        .schedule_capture(immediate, CaptureSelection::Airing(captured))
         .await
         .unwrap_err();
     assert_eq!(
         stale.recording_request_refusal(),
         Some(iptv_core::recording::RequestRefusal::StaleAiring)
     );
-    assert!(
-        owner
-            .services()
-            .call(move |store| store.schedule_recording_checked(
-                JobId(961),
-                &request,
-                now(),
-                |store| admission.authorize(store)
-            ))
-            .await
-            .is_err()
-    );
+    let writer = owner
+        .services()
+        .call(move |store| {
+            store.schedule_recording_checked(JobId(961), &request, now(), |store| {
+                admission.authorize(store, STALE_RECORDING_TARGET)
+            })
+        })
+        .await;
+    assert!(matches!(
+        writer,
+        Err(iptv_store_sqlite::StoreError::Unavailable(
+            STALE_RECORDING_TARGET
+        ))
+    ));
     assert!(
         owner
             .services()
@@ -2052,7 +2073,8 @@ fn an_active_reservation_prevents_idle_shutdown_before_it_claims_the_job() {
 async fn a_missing_guide_listing_is_refused_at_the_accepting_write() {
     let directory = tempfile::tempdir().unwrap();
     let owner = owner(directory.path());
-    let mut request = seed(&owner, "https://example.test/generated.ts").await;
+    let media = server();
+    let mut request = seed(&owner, &media.url).await;
     request.start = now() - 30;
     request.end = now() + 120;
     let source = SourceId(request.source);
@@ -2066,8 +2088,12 @@ async fn a_missing_guide_listing_is_refused_at_the_accepting_write() {
         listing: iptv_core::recording::AiringListing::Title(request.title.clone()),
     };
     request.start = now();
+    let channel = CaptureSelection::Channel {
+        original: request.clone(),
+        incarnation: target.incarnation.clone(),
+    };
     let err = owner
-        .schedule_capture(request, Some(target))
+        .schedule_capture(request.clone(), CaptureSelection::Airing(target))
         .await
         .unwrap_err();
     assert_eq!(
@@ -2075,5 +2101,14 @@ async fn a_missing_guide_listing_is_refused_at_the_accepting_write() {
         Some(iptv_core::recording::RequestRefusal::StaleAiring)
     );
     assert!(owner.recording_jobs().await.unwrap().is_empty());
+
+    let id = owner
+        .schedule_capture(request.clone(), channel)
+        .await
+        .unwrap();
+    let saved = owner.recording_jobs().await.unwrap();
+    assert_eq!(saved.len(), 1);
+    assert_eq!((saved[0].id, &saved[0].request), (id, &request));
+    owner.stop_recording(id).await.unwrap();
     assert!(owner.drain_services());
 }
