@@ -53,6 +53,7 @@ pub use crate::imports::{ImportGuide, Job, Purpose, Update};
 use crate::Runtime;
 #[cfg(test)]
 use crate::imports::kept_file_name;
+pub(crate) use admission::is_disable_pending;
 pub(super) use admission::*;
 pub use admission::{
     PlaylistVisibilityError, PlaylistVisibilityOutcome, delete, edit_guides, hide_playlist,
