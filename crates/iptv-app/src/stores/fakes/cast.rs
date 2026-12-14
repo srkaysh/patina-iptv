@@ -24,6 +24,7 @@ use crate::stores::{
 /// Shared mutable state behind [`FakeCastPort`] so tests can configure
 /// capabilities, receivers, and inspect commands.
 pub(crate) struct FakeCastState {
+    scans: RefCell<Option<Vec<PendingScan>>>,
     pub(crate) cast_available: Cell<bool>,
     pub(crate) network_cast_available: Cell<bool>,
     pub(crate) native_cast_available: Cell<bool>,
@@ -53,6 +54,7 @@ pub(crate) struct FakeCastState {
 impl Default for FakeCastState {
     fn default() -> Self {
         Self {
+            scans: RefCell::default(),
             cast_available: Cell::new(true),
             network_cast_available: Cell::new(true),
             native_cast_available: Cell::new(false),
@@ -196,6 +198,15 @@ impl CastPort for FakeCastPort {
         &self,
         mut progress: Box<dyn FnMut(Vec<Receiver>)>,
     ) -> BoxFuture<Result<Vec<Receiver>, Error>> {
+        if let Some(scans) = self.state.scans.borrow_mut().as_mut() {
+            let (finish, result) = futures_channel::oneshot::channel();
+            scans.push(PendingScan {
+                airplay: self.airplay_casting_enabled(),
+                progress,
+                finish,
+            });
+            return Box::pin(async move { result.await.unwrap() });
+        }
         let found = self.state.discovered_receivers.borrow().clone();
         Box::pin(async move {
             progress(found.clone());
@@ -492,16 +503,16 @@ fn cast_store_firewall_setup_copies_ufw_rules_and_acknowledges() {
     });
 }
 
+#[derive(Clone, Default)]
+struct DeferredTasks(Rc<RefCell<Vec<BoxFuture<()>>>>);
+impl TaskPort for DeferredTasks {
+    fn spawn(&self, future: BoxFuture<()>) {
+        self.0.borrow_mut().push(future);
+    }
+}
+
 #[test]
 fn cast_store_reopen_while_discovering_shows_chooser_and_publishes_after_channel_change() {
-    #[derive(Clone, Default)]
-    struct DeferredTasks(Rc<RefCell<Vec<BoxFuture<()>>>>);
-    impl TaskPort for DeferredTasks {
-        fn spawn(&self, future: BoxFuture<()>) {
-            self.0.borrow_mut().push(future);
-        }
-    }
-
     let runtime = Runtime::default();
     let _entered = runtime.enter();
     let (_root, ()) = create_root(|| {
@@ -564,5 +575,233 @@ fn cast_store_reopen_while_discovering_shows_chooser_and_publishes_after_channel
             assert!(fut.as_mut().poll(&mut cx).is_ready());
         }
         assert_eq!(shown.borrow().last().unwrap(), &vec![receiver]);
+    });
+}
+
+struct PendingScan {
+    airplay: bool,
+    progress: Box<dyn FnMut(Vec<Receiver>)>,
+    finish: futures_channel::oneshot::Sender<Result<Vec<Receiver>, Error>>,
+}
+
+struct Picker {
+    store: CastStore,
+    port: FakeCastPort,
+    tasks: DeferredTasks,
+    open: Rc<Cell<bool>>,
+    shown: Rc<RefCell<Vec<Receiver>>>,
+}
+
+impl Picker {
+    fn new() -> Self {
+        let port = FakeCastPort::default();
+        port.state.scans.replace(Some(Vec::new()));
+        let tasks = DeferredTasks::default();
+        let ui = RecordingUi::default();
+        let open = Rc::new(Cell::new(false));
+        let shown = Rc::new(RefCell::new(Vec::new()));
+        let mut hooks = hooks();
+        let visible = open.clone();
+        hooks.is_cast_chooser_open = Rc::new(move || visible.get());
+        let show = open.clone();
+        let rows = shown.clone();
+        hooks.chooser = Rc::new(move |action| {
+            if let CastChooserAction::ShowReceivers(receivers, _) = action {
+                show.set(true);
+                rows.replace(receivers);
+            }
+        });
+        let store = CastStore::new(true, port.clone(), tasks.clone(), ui.clone(), ui, hooks);
+        Self {
+            store,
+            port,
+            tasks,
+            open,
+            shown,
+        }
+    }
+
+    fn reopen(&self, airplay: bool) {
+        self.open.set(false);
+        self.port.state.airplay_casting_enabled.set(airplay);
+        self.store.open();
+    }
+
+    // Poll the one task that owns the transport. A second spawn here
+    // would let two scans replace each other's native routes.
+    fn poll(&self) {
+        let mut tasks = self.tasks.0.borrow_mut();
+        assert_eq!(tasks.len(), 1);
+        if tasks[0]
+            .as_mut()
+            .poll(&mut Context::from_waker(Waker::noop()))
+            .is_ready()
+        {
+            tasks.clear();
+        }
+    }
+
+    fn next(&self) -> PendingScan {
+        self.poll();
+        let mut scans = self.port.state.scans.borrow_mut();
+        let scans = scans.as_mut().unwrap();
+        assert_eq!(scans.len(), 1);
+        scans.pop().unwrap()
+    }
+}
+
+#[test]
+fn cast_store_only_the_latest_request_can_replace_a_retiring_scan() {
+    let runtime = Runtime::default();
+    let _entered = runtime.enter();
+    let (_root, ()) = create_root(|| {
+        let old = sample_receiver("old", "Original TV");
+        let fresh = sample_receiver("fresh", "New TV");
+        for result in [
+            Ok(vec![old.clone()]),
+            Err(Error::Cancelled),
+            Err(Error::Unknown),
+        ] {
+            let p = Picker::new();
+            p.reopen(true);
+            let mut original = p.next();
+            (original.progress)(vec![old.clone()]);
+            assert_eq!(&*p.shown.borrow(), std::slice::from_ref(&old));
+            p.reopen(false);
+            p.reopen(true);
+            (original.progress)(vec![old.clone()]);
+            assert!(p.shown.borrow().is_empty());
+            original.finish.send(result).unwrap();
+            let mut current = p.next();
+            assert!(current.airplay);
+            assert!(p.shown.borrow().is_empty());
+            (current.progress)(vec![fresh.clone()]);
+            (original.progress)(vec![old.clone()]);
+            assert_eq!(&*p.shown.borrow(), std::slice::from_ref(&fresh));
+            current.finish.send(Ok(vec![fresh.clone()])).unwrap();
+            p.poll();
+            assert!(p.tasks.0.borrow().is_empty());
+            (current.progress)(vec![old.clone()]);
+            assert_eq!(&*p.shown.borrow(), std::slice::from_ref(&fresh));
+        }
+    });
+}
+
+#[test]
+fn cast_store_a_failed_mode_change_still_retires_cached_routes() {
+    let runtime = Runtime::default();
+    let _entered = runtime.enter();
+    let (_root, ()) = create_root(|| {
+        let p = Picker::new();
+        p.reopen(true);
+        let old = sample_receiver("old", "Original TV");
+        p.next().finish.send(Ok(vec![old.clone()])).unwrap();
+        p.poll();
+        assert_eq!(&*p.shown.borrow(), std::slice::from_ref(&old));
+        p.reopen(false);
+        let off = p.next();
+        assert!(!off.airplay);
+        off.finish.send(Err(Error::Unknown)).unwrap();
+        p.poll();
+        p.reopen(true);
+        let mut current = p.next();
+        assert!(p.shown.borrow().is_empty());
+        let fresh = sample_receiver("fresh", "New TV");
+        (current.progress)(vec![fresh.clone()]);
+        assert_eq!(&*p.shown.borrow(), std::slice::from_ref(&fresh));
+        current.finish.send(Ok(vec![fresh])).unwrap();
+        p.poll();
+    });
+}
+
+#[test]
+fn cast_store_queued_replacement_needs_an_open_available_picker() {
+    let runtime = Runtime::default();
+    let _entered = runtime.enter();
+    let (_root, ()) = create_root(|| {
+        enum Loss {
+            Closed,
+            Network,
+            Playback,
+        }
+        for loss in [Loss::Closed, Loss::Network, Loss::Playback] {
+            let p = Picker::new();
+            p.reopen(true);
+            let mut original = p.next();
+            p.reopen(false);
+            match loss {
+                Loss::Closed => p.open.set(false),
+                Loss::Network => {
+                    p.port.state.network_cast_available.set(false);
+                    p.store.open();
+                }
+                Loss::Playback => p.port.state.cast_available.set(false),
+            }
+            (original.progress)(vec![sample_receiver("old", "Old TV")]);
+            original.finish.send(Ok(vec![])).unwrap();
+            p.poll();
+            assert!(p.tasks.0.borrow().is_empty());
+            assert_eq!(p.open.get(), !matches!(loss, Loss::Closed));
+            assert!(p.shown.borrow().is_empty());
+            p.port.state.cast_available.set(true);
+            p.port.state.network_cast_available.set(true);
+            p.reopen(false);
+            let current = p.next();
+            assert!(!current.airplay);
+            current.finish.send(Ok(vec![])).unwrap();
+            p.poll();
+        }
+    });
+}
+
+#[test]
+fn cast_store_fixed_protocol_hosts_ignore_the_hidden_switch() {
+    let runtime = Runtime::default();
+    let _entered = runtime.enter();
+    let (_root, ()) = create_root(|| {
+        let p = Picker::new();
+        p.port.state.is_linux_or_windows.set(false);
+        p.reopen(true);
+        let mut scan = p.next();
+        let tv = sample_receiver("tv", "TV");
+        (scan.progress)(vec![tv.clone()]);
+        p.reopen(false);
+        assert_eq!(&*p.shown.borrow(), std::slice::from_ref(&tv));
+        scan.finish.send(Ok(vec![tv])).unwrap();
+        p.poll();
+        assert!(p.tasks.0.borrow().is_empty());
+    });
+}
+
+#[test]
+fn cast_store_rechecks_delayed_dispatch_and_drops_work_for_disposed_windows() {
+    let runtime = Runtime::default();
+    let _entered = runtime.enter();
+    let (owner, p) = create_root(Picker::new);
+    p.reopen(true);
+    p.port.state.airplay_casting_enabled.set(false);
+    let mut old = p.next();
+    assert!(!old.airplay);
+    p.reopen(true);
+    owner.dispose();
+    (old.progress)(vec![sample_receiver("old", "Old TV")]);
+    old.finish.send(Ok(vec![])).unwrap();
+    p.poll();
+    assert!(p.shown.borrow().is_empty());
+    assert!(p.tasks.0.borrow().is_empty());
+    assert!(p.port.state.scans.borrow().as_ref().unwrap().is_empty());
+
+    // A second owner sharing the port cannot start a competing search.
+    let (_secondary, ()) = create_root(|| {
+        let ui = RecordingUi::default();
+        let secondary = CastStore::new(
+            false,
+            p.port.clone(),
+            super::NoTasks,
+            ui.clone(),
+            ui,
+            hooks(),
+        );
+        secondary.open();
     });
 }

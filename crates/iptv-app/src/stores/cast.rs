@@ -197,6 +197,17 @@ struct Interrupted {
     content: iptv_core::parental::Target,
 }
 
+/// Only the main window owns network discovery. A new picker request can
+/// supersede a scan before its worker has stopped writing native routes.
+#[derive(Clone, Copy, Default)]
+struct Scans {
+    // None without a network port. Otherwise the effective AirPlay switch.
+    mode: Option<bool>,
+    ticket: u64,
+    // A worker can still own the transport after the picker invalidates it.
+    running: bool,
+}
+
 /// Per-window store for Cast, AirPlay, and receiver pairing prompts.
 #[derive(Clone, Copy)]
 pub(crate) struct CastStore {
@@ -217,7 +228,8 @@ pub(crate) struct CastStore {
     pairing: Stored<Option<PairingRequest>>,
     airplay_routes: Signal<bool>,
     airplay_menu: Signal<u64>,
-    cached_receivers: Stored<(bool, Vec<Receiver>)>,
+    scans: Stored<Scans>,
+    cached_receivers: Stored<Vec<Receiver>>,
     evicted_receivers: Stored<HashSet<String>>,
     pending_airplay_choice: Stored<Option<(u64, Option<String>)>>,
     deps: Stored<CastDeps>,
@@ -313,7 +325,8 @@ impl CastStore {
             pairing: stored(None),
             airplay_routes: signal(false),
             airplay_menu: signal(0),
-            cached_receivers: stored((false, Vec::new())),
+            scans: stored(Scans::default()),
+            cached_receivers: stored(Vec::new()),
             evicted_receivers: stored(HashSet::new()),
             pending_airplay_choice: stored(None),
             deps: stored(CastDeps {
@@ -478,100 +491,139 @@ impl CastStore {
         self.airplay_menu.update(|n| *n += 1);
     }
 
-    pub(crate) fn open(&self) {
+    // Only Linux and Windows use the AirPlay preference for network
+    // discovery. Other platforms have a fixed protocol set.
+    fn scan_mode(&self) -> Option<bool> {
         let port = self.port();
-        let hooks = self.hooks();
-        let airplay = port.airplay_casting_enabled();
-        let discoverable = port.network_cast_available();
-        let discovering = self.discovering.get_untracked();
-        if !discovering || !(hooks.is_cast_chooser_open)() {
-            let receivers = if discovering {
-                self.shown_receivers
-                    .with(|(_, receivers)| receivers.clone())
-            } else {
-                self.cached_receivers_for(airplay)
-            };
-            self.publish_receivers(
-                receivers,
-                if discoverable {
-                    Discovery::Looking
-                } else {
-                    Discovery::Idle
-                },
-            );
-        }
-        if !discoverable || discovering {
+        port.network_cast_available()
+            .then(|| port.is_linux_or_windows() && port.airplay_casting_enabled())
+    }
+
+    pub(crate) fn open(&self) {
+        if !self.is_main_window() {
             return;
         }
-        self.evicted_receivers.replace(HashSet::new());
-        self.state.update(|state| state.discovering = true);
-        let store = *self;
-        let showing = move || {
-            store.owner.is_live()
-                && (hooks.is_cast_chooser_open)()
-                && untracked(|| store.available())
-        };
-        let showing_progress = showing.clone();
-        let scan = port.cast_receivers_progressively(Box::new(move |found| {
-            if showing_progress() {
-                store.publish_receivers(
-                    merge_found(found, &store.cached_receivers_for(airplay)),
-                    Discovery::Looking,
-                );
+        let mode = self.scan_mode();
+        let scans = self.scans.get();
+        if scans.mode == mode && self.discovering.get_untracked() {
+            if !(self.hooks().is_cast_chooser_open)() {
+                self.publish_receivers(self.shown_receivers.get().1, Discovery::Looking);
             }
-        }));
-        self.tasks().spawn(Box::pin(async move {
-            let result = scan.await;
-            if !store.owner.is_live() {
+            return;
+        }
+
+        // Changing the native client discards its routes. Even a failed
+        // replacement means the previous completed list is no longer usable.
+        if scans.mode != mode {
+            self.cached_receivers.replace(Vec::new());
+        }
+        let discover = mode.is_some();
+        self.scans.with(|s| {
+            s.mode = mode;
+            s.ticket += 1;
+            s.running = s.running || discover;
+        });
+        self.state.update(|state| state.discovering = discover);
+        self.publish_receivers(
+            self.cached_receivers.get(),
+            if discover {
+                Discovery::Looking
+            } else {
+                Discovery::Idle
+            },
+        );
+        if discover {
+            self.evicted_receivers.replace(HashSet::new());
+            if !scans.running {
+                self.tasks().spawn(Box::pin(self.run_scans()));
+            }
+        }
+    }
+
+    fn showing_receivers(&self) -> bool {
+        (self.hooks().is_cast_chooser_open)() && untracked(|| self.available())
+    }
+
+    // Await the actual scan even after invalidation. Dropping the runtime
+    // join would detach the worker, which could overwrite the next routes.
+    async fn run_scans(self) {
+        while self.owner.is_live() {
+            let scans = self.scans.get();
+            if scans.mode.is_none() || !(self.hooks().is_cast_chooser_open)() {
+                break;
+            }
+            if scans.mode != self.scan_mode() {
+                self.open();
+                continue;
+            }
+            if !untracked(|| self.available()) {
+                self.publish_receivers(Vec::new(), Discovery::Idle);
+                break;
+            }
+            let result = self
+                .port()
+                .cast_receivers_progressively(Box::new(move |found| {
+                    if self.owner.is_live()
+                        && self.discovering.get_untracked()
+                        && self.scans.get().ticket == scans.ticket
+                        && self.scan_mode() == scans.mode
+                        && self.showing_receivers()
+                    {
+                        self.publish_receivers(
+                            self.cached_receivers
+                                .with(|cached| merge_found(found, cached)),
+                            Discovery::Looking,
+                        );
+                    }
+                }))
+                .await;
+            if !self.owner.is_live() {
                 return;
             }
-            store.state.update(|state| state.discovering = false);
+            if self.scans.get().ticket != scans.ticket {
+                // A reopen requested a different mode. Only the latest
+                // request can start, and only while its picker remains open.
+                continue;
+            }
+            if self.scan_mode() != scans.mode {
+                if self.showing_receivers() {
+                    self.open();
+                    continue;
+                }
+                self.cached_receivers.replace(Vec::new());
+                break;
+            }
             match result {
                 Ok(mut receivers) => {
-                    store.evicted_receivers.with(|evicted| {
+                    self.evicted_receivers.with(|evicted| {
                         receivers.retain(|receiver| !evicted.contains(&receiver.id));
                     });
-                    store.cached_receivers.replace((airplay, receivers.clone()));
-                    if showing() {
-                        store.publish_receivers(receivers, Discovery::Complete);
+                    self.cached_receivers.replace(receivers.clone());
+                    if self.showing_receivers() {
+                        self.publish_receivers(receivers, Discovery::Complete);
                     }
                 }
-                Err(error) if showing() => {
-                    let receivers = store
-                        .shown_receivers
-                        .with(|(_, receivers)| receivers.clone());
+                Err(error) if self.showing_receivers() => {
                     let discovery = if error == Error::Cancelled {
                         Discovery::Idle
                     } else {
                         Discovery::Failed
                     };
-                    store.publish_receivers(receivers, discovery);
+                    self.publish_receivers(self.shown_receivers.get().1, discovery);
                 }
                 Err(_) => {}
             }
-        }));
-    }
-
-    fn cached_receivers_for(&self, airplay: bool) -> Vec<Receiver> {
-        self.cached_receivers.with(|(scanned_with, cached)| {
-            if self.port().is_linux_or_windows() && *scanned_with != airplay {
-                Vec::new()
-            } else {
-                cached.clone()
-            }
-        })
+            break;
+        }
+        if self.owner.is_live() {
+            self.scans.with(|s| s.running = false);
+            self.state.update(|state| state.discovering = false);
+        }
     }
 
     fn evict_receiver(&self, receiver: &Receiver) {
-        let updated = self.cached_receivers.with(|(scanned_with, cached)| {
-            let receivers = cached
-                .iter()
-                .filter(|entry| entry.id != receiver.id)
-                .cloned()
-                .collect();
-            (*scanned_with, receivers)
-        });
-        self.cached_receivers.replace(updated);
+        self.cached_receivers
+            .with(|cached| cached.retain(|entry| entry.id != receiver.id));
         let evicted = self.evicted_receivers.with(|evicted| {
             let mut evicted = evicted.clone();
             evicted.insert(receiver.id.clone());

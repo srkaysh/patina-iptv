@@ -289,3 +289,33 @@ async fn canceled_retirement_and_stop_waiters_share_one_relay_shutdown() {
         .unwrap()
         .unwrap();
 }
+
+#[cfg(all(feature = "test-support", any(target_os = "linux", windows)))]
+#[tokio::test]
+async fn switching_discovery_protocols_retires_the_previous_native_routes() {
+    let peer = "127.0.0.1:8009".parse().unwrap();
+    let mut sender = Sender::for_loopback(peer);
+    let old = sender.discover().await.unwrap().remove(0);
+    assert!(sender.route(&old).is_ok());
+
+    // The loopback shortcut pins a single client. Exercise the normal desktop
+    // client selection while changing modes, without browsing the network.
+    sender.loopback = None;
+    sender.configure_airplay(AirPlayMode::Enabled);
+    assert!(sender.client().await.unwrap().airplay);
+    assert!(matches!(sender.route(&old), Err(Error::Unavailable)));
+    // Populate each new client through a synthetic discovery backend so
+    // both transitions begin with a selectable route.
+    sender.client.lock().await.as_mut().unwrap().cast =
+        iptv_cast::test_support::sender(peer).unwrap();
+    let enabled = sender.discover().await.unwrap().remove(0);
+    assert!(sender.route(&enabled).is_ok());
+    sender.configure_airplay(AirPlayMode::Disabled);
+    assert!(!sender.client().await.unwrap().airplay);
+    assert!(matches!(sender.route(&enabled), Err(Error::Unavailable)));
+
+    sender.client.lock().await.as_mut().unwrap().cast =
+        iptv_cast::test_support::sender(peer).unwrap();
+    let fresh = sender.discover().await.unwrap().remove(0);
+    assert!(sender.route(&fresh).is_ok());
+}
