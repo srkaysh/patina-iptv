@@ -214,6 +214,8 @@ pub(crate) enum SyncFocus {
     Close,
 }
 
+type CancelSetup = Box<dyn FnOnce()>;
+
 /// The runtime and host operations behind the screen.
 pub(crate) trait DeviceSyncPort {
     fn current_status(&self) -> SyncStatus;
@@ -225,7 +227,7 @@ pub(crate) trait DeviceSyncPort {
     fn find_devices(&self, role: SyncRole);
     /// Sends to the device showing `code` on Share, imports from it on Import.
     fn use_code(&self, role: SyncRole, code: &str);
-    fn send_setup(&self, target: SetupTarget, extras: Extras);
+    fn send_setup(&self, target: SetupTarget, extras: Extras) -> CancelSetup;
     /// Imports from a nearby device, or sends to the one that shows `number`.
     fn connect(&self, id: &str, number: Option<String>);
     /// Ends the running share or import.
@@ -263,6 +265,7 @@ pub(crate) struct DeviceSyncStore {
     opening: Signal<u64>,
     /// A photo, paste or copy can outlive the choice within the same screen.
     choice: Signal<u64>,
+    cancel_setup: Stored<Option<CancelSetup>>,
     scope: Signal<SyncScope>,
     extras: Signal<Extras>,
     phase: Signal<SyncPhase>,
@@ -294,6 +297,7 @@ impl DeviceSyncStore {
             role: signal(None),
             opening: signal(0),
             choice: signal(0),
+            cancel_setup: stored(None),
             scope: signal(initial.scope),
             extras: signal(Extras::default()),
             phase: signal(initial.phase),
@@ -554,8 +558,7 @@ impl DeviceSyncStore {
         if let Some(role) = self.role.get_untracked() {
             let extras = self.extras.get_untracked();
             if role == SyncRole::Share && extras.any() {
-                self.forget_entry();
-                self.port().send_setup(
+                self.send_setup(
                     SetupTarget::Ticket(zeroize::Zeroizing::new(code.to_owned())),
                     extras,
                 );
@@ -682,6 +685,9 @@ impl DeviceSyncStore {
     }
 
     fn end_choice(self) {
+        if let Some(cancel) = self.cancel_setup.with(Option::take) {
+            cancel();
+        }
         self.choice.update(|n| *n = n.wrapping_add(1));
     }
 
@@ -812,8 +818,7 @@ impl DeviceSyncStore {
         let id = id.unwrap_or(device.id);
         let extras = self.extras.get_untracked();
         if extras.any() {
-            self.forget_entry();
-            self.port().send_setup(
+            self.send_setup(
                 SetupTarget::Nearby {
                     id,
                     name: device.device_name,
@@ -824,6 +829,13 @@ impl DeviceSyncStore {
         } else {
             self.port().connect(&id, Some(number));
         }
+    }
+
+    fn send_setup(self, target: SetupTarget, extras: Extras) {
+        self.forget_entry();
+        // The profile chooser must outlive the scanner or number pad we just closed.
+        let cancel = self.owner.run(|| self.port().send_setup(target, extras));
+        self.cancel_setup.with(|slot| *slot = Some(cancel));
     }
 
     fn take_photo(self) {
@@ -1082,6 +1094,8 @@ mod tests {
     use super::*;
 
     struct FakePort {
+        setup_owner: Cell<Option<Owner>>,
+        canceled: Rc<Cell<bool>>,
         calls: RefCell<Vec<String>>,
         camera: Cell<CameraKind>,
         photo: RefCell<PhotoScan>,
@@ -1096,6 +1110,8 @@ mod tests {
     impl Default for FakePort {
         fn default() -> Self {
             Self {
+                setup_owner: Cell::new(None),
+                canceled: Rc::default(),
                 calls: RefCell::default(),
                 camera: Cell::new(CameraKind::None),
                 tv: Cell::new(false),
@@ -1149,8 +1165,12 @@ mod tests {
         fn find_devices(&self, _role: SyncRole) {
             self.note("find");
         }
-        fn send_setup(&self, _target: SetupTarget, extras: Extras) {
+        fn send_setup(&self, _target: SetupTarget, extras: Extras) -> CancelSetup {
+            self.setup_owner.set(Some(Owner::current()));
             self.note(format!("setup {} {}", extras.guide, extras.profile));
+            let canceled = Rc::clone(&self.canceled);
+            canceled.set(false);
+            Box::new(move || canceled.set(true))
         }
         fn use_code(&self, role: SyncRole, code: &str) {
             let sent = if role == SyncRole::Share {
@@ -1309,10 +1329,16 @@ mod tests {
             assert_eq!(store.stage(), SyncStage::Setup);
             assert!(!port.calls().contains(&"share".to_owned()));
             store.press(&SyncFocus::ScanCode);
-            store.on_scanner(ScannerEvent::Code("synthetic".to_owned()));
+            let (scanner, ()) = create_root(|| {
+                store.on_scanner(ScannerEvent::Code("synthetic".to_owned()));
+            });
+            scanner.dispose();
+            assert!(port.setup_owner.take().unwrap().is_live());
             store.on_scanner(ScannerEvent::Code("late".to_owned()));
             assert_eq!(port.calls(), ["setup true true"]);
+            assert!(!port.canceled.get());
             store.close();
+            assert!(port.canceled.get());
             store.open_share();
             assert!(!store.extras.get().any());
             store.on_runtime_status(found(&["a"]));
@@ -1320,10 +1346,17 @@ mod tests {
             store.press(&SyncFocus::Device("a".to_owned()));
             assert_eq!(store.stage(), SyncStage::Number);
             port.calls();
-            for digit in [4, 8, 2, 9, 1, 3] {
-                store.key(Action::Digit(digit));
-            }
+            let (pad, ()) = create_root(|| {
+                for digit in [4, 8, 2, 9, 1, 3] {
+                    store.key(Action::Digit(digit));
+                }
+            });
+            pad.dispose();
+            assert!(port.setup_owner.take().unwrap().is_live());
             assert_eq!(port.calls(), ["setup true false"]);
+            assert!(!port.canceled.get());
+            store.press(&SyncFocus::Toggle(SyncCategory::Guide));
+            assert!(port.canceled.get());
         });
     }
 
