@@ -263,6 +263,7 @@ impl CatalogRepo {
                     .map(|source| {
                         Ok(RefreshSource {
                             id: source.id,
+                            incarnation: store.source_incarnation(source.id)?,
                             last_attempt_at: source.import.last_attempt_at,
                             policy: store.source_policy(source.id)?,
                         })

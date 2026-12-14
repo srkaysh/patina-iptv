@@ -371,6 +371,7 @@ pub fn save_collapsed(
 fn scheduled_policy(
     owner: &super::Runtime,
     id: SourceId,
+    incarnation: &str,
     stored: SourcePolicy,
 ) -> Option<SourcePolicy> {
     if !stored.enabled {
@@ -381,28 +382,20 @@ fn scheduled_policy(
             snapshot
                 .playlists
                 .iter()
-                .find(|p| p.id == id)
-                .map(|p| (p.policy, p.incarnation.clone()))
+                .find(|p| p.id == id && p.incarnation == incarnation)
+                .map(|p| p.policy)
         })
     });
-    let policy = match snapshot_policy {
-        Some(Some((mut policy, incarnation))) => {
-            // Pending disable may veto, but a pending enable never independently
-            // authorizes a disabled source before save_visibility commits.
-            if crate::data::is_disable_pending(owner, id, Some(&incarnation)) {
-                policy.enabled = false;
-            }
-            policy
-        }
+    let mut policy = match snapshot_policy {
+        Some(Some(policy)) => policy,
         Some(None) => return None,
-        None => {
-            let mut policy = stored;
-            if crate::data::is_disable_pending(owner, id, None) {
-                policy.enabled = false;
-            }
-            policy
-        }
+        None => stored,
     };
+    // Pending disable may veto, but a pending enable never independently
+    // authorizes a disabled source before save_visibility commits.
+    if crate::data::is_disable_pending(owner, id, incarnation) {
+        policy.enabled = false;
+    }
     policy.enabled.then_some(policy)
 }
 
@@ -423,8 +416,12 @@ pub fn start_scheduler(owner: &Rc<super::Runtime>) {
                     && runtime.lifecycle.foreground().get()
                 {
                     for source in sources {
-                        let Some(policy) = scheduled_policy(&runtime, source.id, source.policy)
-                        else {
+                        let Some(current_policy) = scheduled_policy(
+                            &runtime,
+                            source.id,
+                            &source.incarnation,
+                            source.policy,
+                        ) else {
                             continue;
                         };
                         let attempted = runtime
@@ -434,7 +431,9 @@ pub fn start_scheduler(owner: &Rc<super::Runtime>) {
                             .get(&source.id)
                             .copied()
                             .or(source.last_attempt_at);
-                        if policy.due(crate::time::now_unix(), attempted, startup)
+                        let now = crate::time::now_unix();
+                        if source.policy.due(now, attempted, startup)
+                            && current_policy.due(now, attempted, startup)
                             && !running(&runtime, source.id)
                         {
                             crate::data::refresh(&runtime, source.id);
@@ -747,24 +746,176 @@ mod scheduler_tests {
             while owner.store_queue_stats()[0].pending < 1 {
                 tokio::task::yield_now().await;
             }
-            let _enable_fut = crate::data::toggle_playlist_visibility(&owner, pending_enable);
+            // Hold a second writer latch after `refresh_sources()` and before
+            // `toggle_playlist_visibility` so the visibility write cannot commit
+            // until after our scheduler assertions complete.
+            let (entered2, held2) = futures_channel::oneshot::channel();
+            let (release2, released2) = std::sync::mpsc::channel();
+            let blocker2 = owner.services().call(move |_| {
+                let _ = entered2.send(());
+                let _ = released2.recv();
+                Ok(())
+            });
+            while owner.store_queue_stats()[0].pending < 2 {
+                tokio::task::yield_now().await;
+            }
+            let enable_fut = crate::data::toggle_playlist_visibility(&owner, pending_enable);
+
+            release.send(()).unwrap();
+            blocker.await.unwrap();
+            held2.await.unwrap();
+            timer_rx.wait_for(|&count| count >= 1).await.unwrap();
+
+            {
+                let started = started.borrow();
+                assert!(
+                    !started.contains(&durable_disabled),
+                    "stale enabled snapshot must not override durable SQLite disabled state"
+                );
+                assert!(
+                    !started.contains(&pending_enable),
+                    "uncommitted pending enable must not authorize a disabled source"
+                );
+                assert!(
+                    started.contains(&active_control),
+                    "positive control: enabled due source must start"
+                );
+            }
+
+            release2.send(()).unwrap();
+            blocker2.await.unwrap();
+            let _ = enable_fut.await;
+        });
+    }
+
+    #[test]
+    fn start_scheduler_respects_durable_disabled_cadence_over_stale_due_snapshot() {
+        run(async |owner, mut timer_rx| {
+            let (durable_no_refresh, active_control) = owner
+                .services()
+                .call(|store| {
+                    let durable_no_refresh =
+                        store.add_source(&synthetic("Synthetic durable manual"))?;
+                    let active_control =
+                        store.add_source(&synthetic("Synthetic active cadence"))?;
+                    store.set_source_policy(
+                        durable_no_refresh,
+                        SourcePolicy {
+                            enabled: true,
+                            refresh_on_start: false,
+                            refresh_seconds: 0,
+                        },
+                    )?;
+                    store.set_source_policy(
+                        active_control,
+                        SourcePolicy {
+                            enabled: true,
+                            refresh_on_start: true,
+                            refresh_seconds: 3600,
+                        },
+                    )?;
+                    Ok((durable_no_refresh, active_control))
+                })
+                .await
+                .unwrap();
+
+            // Stale snapshot still claims `durable_no_refresh` has an active cadence,
+            // while SQLite already committed `refresh_on_start: false, refresh_seconds: 0`.
+            let mut stale_snapshot = snapshot(&owner).await.unwrap();
+            let row = stale_snapshot
+                .playlists
+                .iter_mut()
+                .find(|p| p.id == durable_no_refresh)
+                .unwrap();
+            row.policy.refresh_on_start = true;
+            row.policy.refresh_seconds = 3600;
+            install(&owner, stale_snapshot);
+
+            let started = Rc::new(RefCell::new(Vec::<SourceId>::new()));
+            let seen = started.clone();
+            owner.bind(move |event| {
+                if let crate::RuntimeEvent::RefreshProgress(source, Some(Activity::Running(_))) =
+                    event
+                {
+                    seen.borrow_mut().push(source);
+                }
+            });
+
+            start_scheduler(&owner);
+            timer_rx.wait_for(|&count| count >= 1).await.unwrap();
+
+            let started = started.borrow();
+            assert!(
+                !started.contains(&durable_no_refresh),
+                "stale due snapshot must not override durable disabled cadence"
+            );
+            assert!(
+                started.contains(&active_control),
+                "positive control: enabled due source must start"
+            );
+        });
+    }
+
+    #[test]
+    fn start_scheduler_skips_source_replaced_with_new_incarnation_while_refresh_sources_waits() {
+        run(async |owner, mut timer_rx| {
+            let id = owner
+                .services()
+                .call(|store| {
+                    let id = store.add_source(&synthetic("Synthetic replaced"))?;
+                    store.set_source_policy(
+                        id,
+                        SourcePolicy {
+                            enabled: true,
+                            refresh_on_start: true,
+                            refresh_seconds: 3600,
+                        },
+                    )?;
+                    Ok(id)
+                })
+                .await
+                .unwrap();
+            install(&owner, snapshot(&owner).await.unwrap());
+
+            let started = Rc::new(RefCell::new(Vec::<SourceId>::new()));
+            let seen = started.clone();
+            owner.bind(move |event| {
+                if let crate::RuntimeEvent::RefreshProgress(source, Some(Activity::Running(_))) =
+                    event
+                {
+                    seen.borrow_mut().push(source);
+                }
+            });
+
+            // Hold the writer so `start_scheduler`'s `refresh_sources().await` parks.
+            let (entered, held) = futures_channel::oneshot::channel();
+            let (release, released) = std::sync::mpsc::channel();
+            let blocker = owner.services().call(move |_| {
+                let _ = entered.send(());
+                let _ = released.recv();
+                Ok(())
+            });
+            held.await.unwrap();
+
+            start_scheduler(&owner);
+            while owner.store_queue_stats()[0].pending < 1 {
+                tokio::task::yield_now().await;
+            }
+
+            // Replace the playlist's incarnation in the installed snapshot while
+            // `refresh_sources()` is parked.
+            let mut replaced = snapshot(&owner).await.unwrap();
+            let row = replaced.playlists.iter_mut().find(|p| p.id == id).unwrap();
+            row.incarnation = format!("{}-replaced", row.incarnation);
+            install(&owner, replaced);
 
             release.send(()).unwrap();
             blocker.await.unwrap();
             timer_rx.wait_for(|&count| count >= 1).await.unwrap();
 
-            let started = started.borrow();
             assert!(
-                !started.contains(&durable_disabled),
-                "stale enabled snapshot must not override durable SQLite disabled state"
-            );
-            assert!(
-                !started.contains(&pending_enable),
-                "uncommitted pending enable must not authorize a disabled source"
-            );
-            assert!(
-                started.contains(&active_control),
-                "positive control: enabled due source must start"
+                started.borrow().is_empty(),
+                "scheduler contacted replaced incarnation for source {id:?}"
             );
         });
     }
