@@ -115,7 +115,17 @@ pub(super) trait VpnControls {
 impl SettingsStore {
     fn set_vpn_flow(&self, flow: Option<VpnFlow>) {
         self.vpn_flow.with(|f| *f.borrow_mut() = flow);
+        self.next_vpn_flow();
+        self.redraw_vpn();
+    }
+
+    /// Redraws the VPN overlay without retiring pending work.
+    fn redraw_vpn(&self) {
         self.vpn_version.update(|v| *v = v.wrapping_add(1));
+    }
+
+    fn next_vpn_flow(&self) {
+        self.vpn_flow_epoch.try_with(|e| *e = e.wrapping_add(1));
     }
 }
 
@@ -258,8 +268,9 @@ impl VpnControls for SettingsStore {
 
     fn clear_vpn_flow(&self) {
         let had = self.vpn_flow.with(|f| f.borrow_mut().take().is_some());
+        self.next_vpn_flow();
         if had {
-            self.vpn_version.update(|v| *v = v.wrapping_add(1));
+            self.redraw_vpn();
         }
     }
 
@@ -304,22 +315,16 @@ impl VpnControls for SettingsStore {
     fn open_vpn_phone_setup(&self) {
         let store = *self;
         let port = self.port();
-        let start_gen = self.vpn_version.get_untracked();
+        let start = self.vpn_ticket();
         let task = port.vpn_command(VpnCommand::StartPhoneHandoff);
         self.tasks().spawn(Box::pin(async move {
             let VpnReply::Handoff(Some(mut session)) = task.await else {
-                if store.owner.is_live()
-                    && store.is_open_untracked()
-                    && store.vpn_version.get_untracked() == start_gen
-                {
+                if store.vpn_ticket_current(start) {
                     port.notify_raw(tr("Could not start local Wi-Fi setup."));
                 }
                 return;
             };
-            if !store.owner.is_live()
-                || !store.is_open_untracked()
-                || store.vpn_version.get_untracked() != start_gen
-            {
+            if !store.vpn_ticket_current(start) {
                 return;
             }
             let short_url = session.short_url.clone();
@@ -336,7 +341,7 @@ impl VpnControls for SettingsStore {
                 focus: 0,
                 session: Some(session),
             }));
-            let session_gen = store.vpn_version.get_untracked();
+            let handoff = store.vpn_ticket();
 
             let port_rx = Rc::clone(&port);
             store.tasks().spawn(Box::pin(async move {
@@ -345,10 +350,7 @@ impl VpnControls for SettingsStore {
                     let next = futures_util::future::select(incoming.next(), &mut expired).await;
                     match next {
                         futures_util::future::Either::Left((Some(mut sub), _)) => {
-                            if !store.owner.is_live()
-                                || !store.is_open_untracked()
-                                || store.vpn_version.get_untracked() != session_gen
-                            {
+                            if !store.vpn_ticket_current(handoff) {
                                 sub.respond(Err(tr("Setup was closed.").to_owned()));
                                 break;
                             }
@@ -359,10 +361,7 @@ impl VpnControls for SettingsStore {
                                 sub.respond(Err(tr("Setup failed.").to_owned()));
                                 break;
                             };
-                            if !store.owner.is_live()
-                                || !store.is_open_untracked()
-                                || store.vpn_version.get_untracked() != session_gen
-                            {
+                            if !store.vpn_ticket_current(handoff) {
                                 sub.respond(Err(tr("Setup was closed.").to_owned()));
                                 break;
                             }
@@ -381,7 +380,7 @@ impl VpnControls for SettingsStore {
                                             *error = Some(msg);
                                         }
                                     });
-                                    store.vpn_version.update(|v| *v = v.wrapping_add(1));
+                                    store.redraw_vpn();
                                 }
                                 ImportResult::Canceled => {
                                     sub.respond(Err(tr("Canceled.").to_owned()));
@@ -390,10 +389,7 @@ impl VpnControls for SettingsStore {
                         }
                         futures_util::future::Either::Left((None, _)) => break,
                         futures_util::future::Either::Right((Ok(()), _)) => {
-                            if store.owner.is_live()
-                                && store.is_open_untracked()
-                                && store.vpn_version.get_untracked() == session_gen
-                            {
+                            if store.vpn_ticket_current(handoff) {
                                 store.vpn_flow.with(|f| {
                                     if let Some(VpnFlow::PhoneSetup {
                                         expired, session, ..
@@ -403,7 +399,7 @@ impl VpnControls for SettingsStore {
                                         *session = None;
                                     }
                                 });
-                                store.vpn_version.update(|v| *v = v.wrapping_add(1));
+                                store.redraw_vpn();
                             }
                             break;
                         }
@@ -442,13 +438,23 @@ impl VpnControls for SettingsStore {
                 }
             }
             VpnAction::SetLinkText(new_text) => {
-                self.vpn_flow.with(|f| {
-                    if let Some(VpnFlow::EnterLink { text, error, .. }) = &mut *f.borrow_mut() {
+                let was_checking = self.vpn_flow.with(|f| {
+                    if let Some(VpnFlow::EnterLink {
+                        text, error, busy, ..
+                    }) = &mut *f.borrow_mut()
+                    {
                         *text = new_text;
                         *error = None;
+                        std::mem::replace(busy, false)
+                    } else {
+                        false
                     }
                 });
-                self.vpn_version.update(|v| *v = v.wrapping_add(1));
+                if was_checking {
+                    // Editing the link abandons the check of the old text.
+                    self.next_vpn_flow();
+                }
+                self.redraw_vpn();
             }
             VpnAction::SubmitLink => {
                 let (text, custom_dns, busy) = self.vpn_flow.with(|f| match &*f.borrow() {
@@ -487,7 +493,7 @@ impl VpnControls for SettingsStore {
                                     );
                                 }
                             });
-                            self.vpn_version.update(|v| *v = v.wrapping_add(1));
+                            self.redraw_vpn();
                         }
                     }
                     return;
@@ -498,18 +504,15 @@ impl VpnControls for SettingsStore {
                         *error = None;
                     }
                 });
-                self.vpn_version.update(|v| *v = v.wrapping_add(1));
-                let submit_gen = self.vpn_version.get_untracked();
+                self.redraw_vpn();
+                let submit = self.vpn_ticket();
                 let port = self.port();
                 let task = port.vpn_command(VpnCommand::ImportText(text));
                 self.tasks().spawn(Box::pin(async move {
                     let VpnReply::Import(res) = task.await else {
                         return;
                     };
-                    if !store.owner.is_live()
-                        || !store.is_open_untracked()
-                        || store.vpn_version.get_untracked() != submit_gen
-                    {
+                    if !store.vpn_ticket_current(submit) {
                         return;
                     }
                     match res {
@@ -526,7 +529,7 @@ impl VpnControls for SettingsStore {
                                     *error = Some(msg);
                                 }
                             });
-                            store.vpn_version.update(|v| *v = v.wrapping_add(1));
+                            store.redraw_vpn();
                         }
                         ImportResult::Canceled => {
                             store.keyboard().dismiss_keyboard();
@@ -536,16 +539,21 @@ impl VpnControls for SettingsStore {
                 }));
             }
             VpnAction::ExtendPhoneSetup => {
-                self.vpn_flow.with(|f| {
+                let extended = self.vpn_flow.with(|f| {
                     if let Some(VpnFlow::PhoneSetup { session, error, .. }) = &mut *f.borrow_mut()
                         && let Some(s) = session.as_ref()
                     {
                         s.extend();
                         *error = None;
+                        true
+                    } else {
+                        false
                     }
                 });
-                self.port().notify_raw(tr("Extended for 5 more minutes."));
-                self.vpn_version.update(|v| *v = v.wrapping_add(1));
+                if extended {
+                    self.port().notify_raw(tr("Extended for 5 more minutes."));
+                }
+                self.redraw_vpn();
             }
             VpnAction::RestartPhoneSetup => {
                 self.clear_vpn_flow();
@@ -589,7 +597,7 @@ impl VpnControls for SettingsStore {
                     _ => Outcome::None,
                 });
                 match outcome {
-                    Outcome::None => self.vpn_version.update(|v| *v = v.wrapping_add(1)),
+                    Outcome::None => self.redraw_vpn(),
                     Outcome::SelectCached(idx) => {
                         self.clear_vpn_flow();
                         let port = self.port();
@@ -631,7 +639,7 @@ impl VpnControls for SettingsStore {
                         }
                     }
                 });
-                self.vpn_version.update(|v| *v = v.wrapping_add(1));
+                self.redraw_vpn();
                 let Some((pending, selected, replace)) = taken else {
                     return;
                 };
@@ -744,7 +752,7 @@ impl VpnControls for SettingsStore {
                             *cur = cur.saturating_sub(1);
                         }
                     });
-                    self.vpn_version.update(|v| *v = v.wrapping_add(1));
+                    self.redraw_vpn();
                 }
                 Key::Right | Key::Down if focus < 2 => {
                     self.vpn_flow.with(|f| {
@@ -752,7 +760,7 @@ impl VpnControls for SettingsStore {
                             *cur = (*cur + 1).min(2);
                         }
                     });
-                    self.vpn_version.update(|v| *v = v.wrapping_add(1));
+                    self.redraw_vpn();
                 }
                 Key::Ok => match focus {
                     0 if expired => self.vpn_action_inner(VpnAction::RestartPhoneSetup),
@@ -785,7 +793,7 @@ impl VpnControls for SettingsStore {
                         }
                         _ => {}
                     });
-                    self.vpn_version.update(|v| *v = v.wrapping_add(1));
+                    self.redraw_vpn();
                 }
                 Key::Down => {
                     self.vpn_flow.with(|f| match &mut *f.borrow_mut() {
@@ -807,7 +815,7 @@ impl VpnControls for SettingsStore {
                         }
                         _ => {}
                     });
-                    self.vpn_version.update(|v| *v = v.wrapping_add(1));
+                    self.redraw_vpn();
                 }
                 Key::Left if is_import => {
                     if let Some(btn) = footer_focus
@@ -821,7 +829,7 @@ impl VpnControls for SettingsStore {
                                 *ff = Some(btn - 1);
                             }
                         });
-                        self.vpn_version.update(|v| *v = v.wrapping_add(1));
+                        self.redraw_vpn();
                     }
                 }
                 Key::Right if is_import => {
@@ -836,7 +844,7 @@ impl VpnControls for SettingsStore {
                                 *ff = Some(btn + 1);
                             }
                         });
-                        self.vpn_version.update(|v| *v = v.wrapping_add(1));
+                        self.redraw_vpn();
                     }
                 }
                 Key::Ok => {
@@ -861,7 +869,7 @@ impl VpnControls for SettingsStore {
                                         *ff = Some(2);
                                     }
                                 });
-                                self.vpn_version.update(|v| *v = v.wrapping_add(1));
+                                self.redraw_vpn();
                             }
                             _ => {}
                         }

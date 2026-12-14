@@ -221,6 +221,16 @@ pub(crate) struct ConfirmEditorView {
 }
 
 /// Narrow runtime and host port for [`SettingsStore`].
+/// The Settings session and VPN flow an async VPN result belongs to.
+///
+/// Redraws (focus moves, error notes, Extend) keep a ticket valid; closing
+/// Settings or opening, closing or replacing the flow retires it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct VpnTicket {
+    session: u64,
+    flow: u64,
+}
+
 pub(crate) trait SettingsPort {
     fn vpn_state(&self) -> VpnState;
     fn vpn_command(&self, cmd: VpnCommand) -> BoxFuture<VpnReply>;
@@ -397,7 +407,12 @@ pub(crate) struct SettingsStore {
     mapping: Signal<Option<mappings::EditorState>>,
     mapping_version: Signal<u64>,
     vpn_flow: Stored<RefCell<Option<vpn::VpnFlow>>>,
+    /// Redraw trigger for the VPN overlay. Never a staleness token: focus
+    /// moves and error notes bump it while a flow's async work is pending.
     vpn_version: Signal<u64>,
+    /// Identity of the open VPN flow. Changes only when a flow opens, closes
+    /// or is replaced; async VPN results compare it through `VpnTicket`.
+    vpn_flow_epoch: Stored<u64>,
     vpn_summary: Signal<VpnSummary>,
     last_page: Signal<&'static str>,
     revision: Signal<u64>,
@@ -424,6 +439,7 @@ impl SettingsStore {
             mapping_version: signal(0),
             vpn_flow: stored(RefCell::new(None)),
             vpn_version: signal(0),
+            vpn_flow_epoch: stored(0),
             vpn_summary: signal(VpnSummary::default()),
             last_page: signal("general"),
             revision: signal(0),
@@ -499,6 +515,18 @@ impl SettingsStore {
         self.owner.is_live()
             && self.is_open_untracked()
             && self.session_epoch.try_with(|e| *e) == Some(epoch)
+    }
+
+    fn vpn_ticket(&self) -> VpnTicket {
+        VpnTicket {
+            session: self.session_epoch(),
+            flow: self.vpn_flow_epoch.try_with(|e| *e).unwrap_or(0),
+        }
+    }
+
+    fn vpn_ticket_current(&self, ticket: VpnTicket) -> bool {
+        self.is_session_current(ticket.session)
+            && self.vpn_flow_epoch.try_with(|e| *e) == Some(ticket.flow)
     }
 
     fn offer_for(&self, port: &dyn SettingsPort, key: &str) -> Offer {
@@ -1599,15 +1627,12 @@ impl SettingsStore {
                 };
                 let task = port.vpn_command(cmd);
                 let port = Rc::clone(&port);
-                let flow_gen = self.vpn_version.get_untracked();
+                let ticket = self.vpn_ticket();
                 self.tasks().spawn(Box::pin(async move {
                     let VpnReply::Import(result) = task.await else {
                         return;
                     };
-                    if !store.owner.is_live()
-                        || !store.is_open_untracked()
-                        || store.vpn_version.get_untracked() != flow_gen
-                    {
+                    if !store.vpn_ticket_current(ticket) {
                         return;
                     }
                     match result {
@@ -1959,6 +1984,10 @@ mod tests {
         shown_sources: RefCell<Vec<SourceId>>,
         saved_settings: RefCell<Vec<(String, Value)>>,
         vpn_toggles: RefCell<Vec<bool>>,
+        handoff: RefCell<Option<crate::host::vpn_handoff::HandoffSession>>,
+        raw_imports: Cell<usize>,
+        text_imports: RefCell<Vec<String>>,
+        text_replies: RefCell<Vec<futures_channel::oneshot::Sender<ImportResult>>>,
         toggled_playlists: RefCell<Vec<SourceId>>,
         cleared_history: Cell<usize>,
         cleared_guide: Cell<usize>,
@@ -1986,6 +2015,24 @@ mod tests {
                 }
                 VpnCommand::InspectSummary => {
                     Box::pin(async { VpnReply::Summary(VpnSummary::default()) })
+                }
+                VpnCommand::StartPhoneHandoff => {
+                    let session = self.0.handoff.borrow_mut().take();
+                    Box::pin(async move { VpnReply::Handoff(session) })
+                }
+                VpnCommand::ImportRaw(_) => {
+                    self.0.raw_imports.set(self.0.raw_imports.get() + 1);
+                    Box::pin(async {
+                        VpnReply::Import(ImportResult::Failed("Not a VPN link.".to_owned()))
+                    })
+                }
+                VpnCommand::ImportText(text) => {
+                    self.0.text_imports.borrow_mut().push(text);
+                    let (tx, rx) = futures_channel::oneshot::channel();
+                    self.0.text_replies.borrow_mut().push(tx);
+                    Box::pin(
+                        async move { VpnReply::Import(rx.await.unwrap_or(ImportResult::Canceled)) },
+                    )
                 }
                 _ => Box::pin(async { VpnReply::Done }),
             }
@@ -2278,6 +2325,148 @@ mod tests {
                 vec![true],
                 "PIN-deferred VPN enable must not invert to disable when VPN connected in flight"
             );
+        });
+        owner.dispose();
+    }
+
+    /// Runs spawned tasks and re-polls the pending ones on demand, so tests
+    /// can feed channels between polls.
+    #[derive(Clone, Default)]
+    struct QueuedTasks(Rc<RefCell<Vec<BoxFuture<()>>>>);
+    impl QueuedTasks {
+        fn run(&self) {
+            let waker = std::task::Waker::noop();
+            let mut cx = std::task::Context::from_waker(waker);
+            loop {
+                let pending = std::mem::take(&mut *self.0.borrow_mut());
+                if pending.is_empty() {
+                    return;
+                }
+                let mut still = Vec::new();
+                for mut fut in pending {
+                    if fut.as_mut().poll(&mut cx).is_pending() {
+                        still.push(fut);
+                    }
+                }
+                let spawned = !self.0.borrow().is_empty();
+                self.0.borrow_mut().extend(still);
+                if !spawned {
+                    return;
+                }
+            }
+        }
+    }
+    impl TaskPort for QueuedTasks {
+        fn spawn(&self, fut: BoxFuture<()>) {
+            self.0.borrow_mut().push(fut);
+        }
+    }
+
+    fn unprotected_vpn_store(state: &Rc<DeferredState>, tasks: &QueuedTasks) -> SettingsStore {
+        state.parental_has_pin.set(false);
+        let store = SettingsStore::new(
+            DeferredPort(Rc::clone(state)),
+            tasks.clone(),
+            NoNotices,
+            NoKeyboard,
+            crate::stores::fakes::settings::hooks(),
+        );
+        store.open();
+        tasks.run();
+        store
+    }
+
+    #[test]
+    fn phone_handoff_survives_remote_focus_moves() {
+        let rt = nsh_core::element::Runtime::default();
+        let _entered = rt.enter();
+        let state = protected_settings_state();
+        let tasks = QueuedTasks::default();
+        let (phone_tx, incoming) = futures_channel::mpsc::unbounded();
+        let (_expire_tx, expired) = futures_channel::oneshot::channel();
+        *state.handoff.borrow_mut() = Some(crate::host::vpn_handoff::HandoffSession::for_test(
+            incoming, expired,
+        ));
+        let (owner, ()) = nsh_core::element::create_root(|| {
+            let store = unprotected_vpn_store(&state, &tasks);
+            store.run("vpn.setup_phone");
+            tasks.run();
+            assert!(matches!(
+                store.vpn_ui_inner().editor,
+                Some(vpn::VpnEditorView::PhoneSetup { .. })
+            ));
+
+            // Remote focus moves redraw the QR screen; they must not end it.
+            store.vpn_key(Key::Down);
+            store.vpn_key(Key::Up);
+
+            for attempt in 1..=2 {
+                let (submission, mut reply) =
+                    crate::host::vpn_handoff::IncomingSubmission::for_test(b"garbage");
+                phone_tx.unbounded_send(submission).unwrap();
+                tasks.run();
+                assert_eq!(
+                    reply.try_recv().unwrap(),
+                    Some(Err("Not a VPN link.".to_owned())),
+                    "submission {attempt} must reach the importer, not 'Setup was closed.'"
+                );
+                // A failed submission redraws the error note; retries still work.
+            }
+            assert_eq!(state.raw_imports.get(), 2);
+
+            // Closing Settings retires the handoff.
+            store.close();
+            let (submission, mut reply) =
+                crate::host::vpn_handoff::IncomingSubmission::for_test(b"late");
+            phone_tx.unbounded_send(submission).unwrap();
+            tasks.run();
+            assert_eq!(
+                reply.try_recv().unwrap(),
+                Some(Err("Setup was closed.".to_owned()))
+            );
+            assert_eq!(state.raw_imports.get(), 2);
+        });
+        owner.dispose();
+    }
+
+    #[test]
+    fn editing_the_link_during_a_check_cancels_it_instead_of_sticking() {
+        let rt = nsh_core::element::Runtime::default();
+        let _entered = rt.enter();
+        let state = protected_settings_state();
+        let tasks = QueuedTasks::default();
+        let (owner, ()) = nsh_core::element::create_root(|| {
+            let store = unprotected_vpn_store(&state, &tasks);
+            store.run("vpn.enter_link");
+            store.vpn_action_inner(vpn::VpnAction::SetLinkText("vless://old".to_owned()));
+            store.vpn_action_inner(vpn::VpnAction::SubmitLink);
+            tasks.run();
+            let note = |store: &SettingsStore| match store.vpn_ui_inner().editor {
+                Some(vpn::VpnEditorView::Link { note, .. }) => note,
+                other => panic!("expected the link editor, got {other:?}"),
+            };
+            assert_eq!(note(&store), "Checking link…");
+
+            store.vpn_action_inner(vpn::VpnAction::SetLinkText("vless://new".to_owned()));
+            assert_eq!(note(&store), "", "editing must end the check");
+
+            // The old link's result arrives late and must not land on the new text.
+            let old = state.text_replies.borrow_mut().remove(0);
+            let _ = old.send(ImportResult::Failed("old link failed".to_owned()));
+            tasks.run();
+            assert_eq!(note(&store), "");
+
+            store.vpn_action_inner(vpn::VpnAction::SubmitLink);
+            tasks.run();
+            assert_eq!(
+                *state.text_imports.borrow(),
+                vec!["vless://old".to_owned(), "vless://new".to_owned()],
+                "Done must submit the edited link"
+            );
+            let new = state.text_replies.borrow_mut().remove(0);
+            let _ = new.send(ImportResult::Failed("new link failed".to_owned()));
+            tasks.run();
+            assert_eq!(note(&store), "new link failed");
         });
         owner.dispose();
     }

@@ -3,7 +3,11 @@
 //!
 //! Security properties:
 //! - Binds only while the "Set up from phone" screen is open.
-//! - Uses a fresh 128-bit one-time URL token per session (`/s/<token>`).
+//! - Uses a fresh 128-bit URL token per session (`/s/<token>`). The phone can
+//!   resubmit with it until the session closes or expires, so a mistyped link
+//!   can be corrected; nothing is saved without confirmation on this device.
+//! - Plain HTTP on the local network: the token and the submitted config are
+//!   visible to anyone sniffing that Wi-Fi.
 //! - Expires automatically after 5 minutes (extendable by the user on screen).
 //! - Never writes anything on its own; every submission is validated and
 //!   explicitly confirmed on the receiving device.
@@ -52,6 +56,43 @@ impl HandoffSession {
     }
 }
 
+#[cfg(test)]
+impl HandoffSession {
+    /// A session fed by the test instead of a LAN listener.
+    pub(crate) fn for_test(
+        incoming: futures_channel::mpsc::UnboundedReceiver<IncomingSubmission>,
+        expired: futures_channel::oneshot::Receiver<()>,
+    ) -> Self {
+        Self {
+            short_url: "http://192.0.2.1:8080/s/test".to_owned(),
+            qr_svg: String::new(),
+            #[cfg(any(target_os = "android", target_os = "linux"))]
+            extend_tx: tokio::sync::mpsc::unbounded_channel().0,
+            #[cfg(any(target_os = "android", target_os = "linux"))]
+            _cancel_tx: tokio::sync::oneshot::channel().0,
+            incoming,
+            expired,
+        }
+    }
+}
+
+#[cfg(test)]
+impl IncomingSubmission {
+    /// A phone submission and the receiver for the reply the phone would see.
+    pub(crate) fn for_test(
+        payload: &[u8],
+    ) -> (Self, futures_channel::oneshot::Receiver<Result<(), String>>) {
+        let (tx, rx) = futures_channel::oneshot::channel();
+        (
+            Self {
+                payload: Zeroizing::new(payload.to_vec()),
+                reply: Some(tx),
+            },
+            rx,
+        )
+    }
+}
+
 #[cfg(any(target_os = "android", target_os = "linux"))]
 pub(crate) async fn start(runtime: &Runtime) -> Option<HandoffSession> {
     use std::sync::Arc;
@@ -75,7 +116,12 @@ pub(crate) async fn start(runtime: &Runtime) -> Option<HandoffSession> {
 
     let path_for_server = expected_path.clone();
     drop(runtime.spawn_network(async move {
-        let ip = local_lan_ipv4().unwrap_or(std::net::Ipv4Addr::LOCALHOST);
+        // Without a LAN address the phone cannot reach this device; a
+        // localhost QR code would only send it to itself.
+        let Some(ip) = local_lan_ipv4() else {
+            let _ = bound_tx.send(None);
+            return;
+        };
         let Ok(listener) = TcpListener::bind((ip, 0)).await else {
             let _ = bound_tx.send(None);
             return;
@@ -126,11 +172,12 @@ pub(crate) async fn start(runtime: &Runtime) -> Option<HandoffSession> {
     }));
 
     let (ip, port) = bound_rx.await.ok()??;
-    let short_url = format!("http://{ip}:{port}");
-    let url = format!("{short_url}{expected_path}");
+    // Show the whole address: the server answers only the token path, so a
+    // bare `http://ip:port` typed by hand would get "Not found".
+    let url = format!("http://{ip}:{port}{expected_path}");
     let qr_svg = iptv_sync::qr::encode_qr_svg(&url).ok()?;
     Some(HandoffSession {
-        short_url,
+        short_url: url,
         qr_svg,
         extend_tx,
         _cancel_tx: cancel_tx,
