@@ -451,6 +451,8 @@ impl Service {
     }
 
     pub(crate) fn close_pool(&self) {
+        #[cfg(feature = "test-support")]
+        self.hooks.release();
         let (pools, cancels) = self.close_pool_slot();
         for cancel in cancels {
             cancel.cancel();
@@ -461,6 +463,8 @@ impl Service {
     }
 
     pub(crate) fn drain_pool(&self, deadline: Instant) -> bool {
+        #[cfg(feature = "test-support")]
+        self.hooks.release();
         let (pools, cancels) = self.close_pool_slot();
         for cancel in cancels {
             cancel.cancel();
@@ -480,6 +484,15 @@ impl Service {
             state.retired.retain(|pool| !pool.is_drained());
         }
         drained
+    }
+
+    #[cfg(test)]
+    pub(crate) fn tracked_import_cancels(&self) -> usize {
+        self.pool
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .cancels
+            .len()
     }
 
     pub(crate) fn retire(&self) {

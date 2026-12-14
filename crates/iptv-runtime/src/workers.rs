@@ -65,6 +65,7 @@ impl Pool {
             || state.closed
             || state.visible.len() + state.background.len() >= self.capacity
         {
+            drop(state);
             return false;
         }
         if visible {
@@ -78,15 +79,19 @@ impl Pool {
 }
 impl Pool {
     pub(crate) fn close(&self) {
-        let mut state = self
-            .shared
-            .state
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        state.closed = true;
-        state.visible.clear();
-        state.background.clear();
-        self.shared.ready.notify_all();
+        let (dropped_visible, dropped_background) = {
+            let mut state = self
+                .shared
+                .state
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            state.closed = true;
+            let visible = std::mem::take(&mut state.visible);
+            let background = std::mem::take(&mut state.background);
+            self.shared.ready.notify_all();
+            (visible, background)
+        };
+        drop((dropped_visible, dropped_background));
     }
 
     pub(crate) fn is_drained(&self) -> bool {
@@ -101,19 +106,18 @@ impl Pool {
     /// Stops accepting or starting queued work and waits up to `limit` for
     /// active workers to finish and release any open staging connections.
     pub(crate) fn close_and_drain(&self, limit: std::time::Duration) -> bool {
-        let mut state = self
+        let start = crate::time::Instant::now();
+        self.close();
+        let remaining = limit.saturating_sub(start.elapsed());
+        let state = self
             .shared
             .state
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        state.closed = true;
-        state.visible.clear();
-        state.background.clear();
-        self.shared.ready.notify_all();
         let (state, _) = self
             .shared
             .finished
-            .wait_timeout_while(state, limit, |state| state.active != 0)
+            .wait_timeout_while(state, remaining, |state| state.active != 0)
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         state.active == 0
     }
@@ -439,6 +443,54 @@ mod tests {
             })
         ));
         rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        assert!(pool.close_and_drain(Duration::from_secs(5)));
+    }
+
+    #[test]
+    fn close_drops_queued_work_outside_pool_state_lock() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        let pool = Arc::new(pool(1, 4));
+        let (started_tx, started_rx) = mpsc::channel();
+        let (release_tx, release_rx) = mpsc::channel();
+        let dropped = Arc::new(AtomicBool::new(false));
+
+        assert!(pool.submit(
+            true,
+            Box::new(move || {
+                started_tx.send(()).unwrap();
+                let _ = release_rx.recv();
+            })
+        ));
+        started_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+
+        struct ReentrantDrop {
+            pool: Arc<Pool>,
+            dropped: Arc<AtomicBool>,
+        }
+        impl Drop for ReentrantDrop {
+            fn drop(&mut self) {
+                // Re-entering Pool methods from a queued closure's Drop must
+                // not deadlock against shared.state.
+                assert!(!self.pool.is_drained());
+                assert!(!self.pool.submit(true, Box::new(|| {})));
+                self.dropped.store(true, Ordering::SeqCst);
+            }
+        }
+        let guard = ReentrantDrop {
+            pool: Arc::clone(&pool),
+            dropped: Arc::clone(&dropped),
+        };
+        assert!(pool.submit(
+            false,
+            Box::new(move || {
+                let _guard = guard;
+            })
+        ));
+
+        assert!(!pool.close_and_drain(Duration::ZERO));
+        assert!(dropped.load(Ordering::SeqCst));
+        let _ = release_tx.send(());
         assert!(pool.close_and_drain(Duration::from_secs(5)));
     }
 }

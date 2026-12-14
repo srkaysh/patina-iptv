@@ -1057,8 +1057,10 @@ mod shutdown_tests {
         let (entered_tx, entered_rx) = mpsc::channel();
         let stage_dropped = Arc::new(AtomicBool::new(false));
         let worker_finished = Arc::new(AtomicBool::new(false));
+        let observed_cancel = Arc::new(AtomicBool::new(false));
         let stage_dropped_worker = Arc::clone(&stage_dropped);
         let worker_finished_worker = Arc::clone(&worker_finished);
+        let observed_cancel_worker = Arc::clone(&observed_cancel);
         let cancel_worker = cancel.clone();
 
         let worker = services.clone();
@@ -1087,6 +1089,7 @@ mod shutdown_tests {
             while !cancel_worker.is_canceled() && std::time::Instant::now() < deadline {
                 std::thread::yield_now();
             }
+            observed_cancel_worker.store(cancel_worker.is_canceled(), Ordering::SeqCst);
             drop(_guard);
             worker_finished_worker.store(true, Ordering::SeqCst);
         }));
@@ -1097,6 +1100,7 @@ mod shutdown_tests {
 
         let drained = owner.drain_services();
         let canceled = cancel.is_canceled();
+        let worker_saw_cancel = observed_cancel.load(Ordering::SeqCst);
         let dropped = stage_dropped.load(Ordering::SeqCst);
         let finished = worker_finished.load(Ordering::SeqCst);
         // Always cancel so the worker exits cleanly even on a failing assertion.
@@ -1104,6 +1108,10 @@ mod shutdown_tests {
 
         assert!(drained, "cooperative import worker should drain cleanly");
         assert!(canceled, "drain_services must cancel active source imports");
+        assert!(
+            worker_saw_cancel,
+            "import worker must exit due to cancellation, not loop timeout"
+        );
         assert!(
             dropped && finished,
             "drain_services must not return while a CatalogStage import worker is still running"
@@ -1228,7 +1236,7 @@ mod shutdown_tests {
         let worker = services.clone();
         let (entered_tx, entered_rx) = mpsc::channel();
         let (proceed_tx, proceed_rx) = mpsc::channel();
-        let (calling_tx, calling_rx) = mpsc::channel();
+        let (result_tx, result_rx) = mpsc::channel();
         let finished = Arc::new(AtomicBool::new(false));
         let finished_worker = Arc::clone(&finished);
 
@@ -1241,10 +1249,10 @@ mod shutdown_tests {
                 .unwrap();
             entered_tx.send(()).unwrap();
             let _ = proceed_rx.recv();
-            calling_tx.send(()).unwrap();
             // Exercise a writer-lane call while the writer is held across
             // shutdown admission close.
-            let _ = worker.blocking(|store| store.sources());
+            let sources = worker.blocking(|store| store.sources());
+            let _ = result_tx.send(sources.map(|rows| rows.len()));
             drop(_stage);
             finished_worker.store(true, Ordering::SeqCst);
         }));
@@ -1255,9 +1263,17 @@ mod shutdown_tests {
         let writer_hold = services.hold_writer();
         assert!(writer_hold.wait_entered(std::time::Duration::from_secs(5)));
         proceed_tx.send(()).unwrap();
-        calling_rx
-            .recv_timeout(std::time::Duration::from_secs(5))
-            .expect("worker did not reach writer call");
+
+        // Wait causally until the worker's writer request is actually queued
+        // behind `writer_hold` before starting shutdown.
+        let wait_deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while owner.store.queue_stats()[0].pending == 0 {
+            assert!(
+                std::time::Instant::now() < wait_deadline,
+                "worker writer request was not enqueued behind writer_hold"
+            );
+            std::thread::yield_now();
+        }
 
         let admission_closed = owner.store.hooks.observe_admission_close();
         let releaser = std::thread::spawn(move || {
@@ -1271,6 +1287,13 @@ mod shutdown_tests {
 
         assert!(owner.drain_services());
         releaser.join().unwrap();
+        assert_eq!(
+            result_rx
+                .recv_timeout(std::time::Duration::from_secs(5))
+                .expect("worker did not report writer result")
+                .expect("writer request queued before shutdown must succeed"),
+            0
+        );
         assert!(finished.load(Ordering::SeqCst));
     }
 
@@ -1307,7 +1330,9 @@ mod shutdown_tests {
         let worker = services.clone();
         let (entered_tx, entered_rx) = mpsc::channel();
         let worker_finished = Arc::new(AtomicBool::new(false));
+        let observed_cancel = Arc::new(AtomicBool::new(false));
         let worker_finished_flag = Arc::clone(&worker_finished);
+        let observed_cancel_worker = Arc::clone(&observed_cancel);
         let cancel_worker = guide_cancel.clone();
 
         assert!(services.submit(true, move || {
@@ -1322,6 +1347,7 @@ mod shutdown_tests {
             while !cancel_worker.is_canceled() && std::time::Instant::now() < deadline {
                 std::thread::yield_now();
             }
+            observed_cancel_worker.store(cancel_worker.is_canceled(), Ordering::SeqCst);
             drop(_stage);
             worker_finished_flag.store(true, Ordering::SeqCst);
         }));
@@ -1333,6 +1359,10 @@ mod shutdown_tests {
 
         assert!(import_cancel.is_canceled());
         assert!(guide_cancel.is_canceled());
+        assert!(
+            observed_cancel.load(Ordering::SeqCst),
+            "guide worker must exit due to cancellation, not loop timeout"
+        );
         assert!(
             worker_finished.load(Ordering::SeqCst),
             "Runtime::drop must cancel guide checks and drain active pool workers"
@@ -1454,7 +1484,9 @@ mod shutdown_tests {
         let guide_guard = services.track_import_cancel(guide.clone());
         let (entered_tx, entered_rx) = mpsc::channel();
         let finished = Arc::new(AtomicBool::new(false));
+        let observed_cancel = Arc::new(AtomicBool::new(false));
         let finished_worker = Arc::clone(&finished);
+        let observed_cancel_worker = Arc::clone(&observed_cancel);
         let cancel_worker = cancel.clone();
         let guide_worker = guide.clone();
 
@@ -1468,6 +1500,10 @@ mod shutdown_tests {
             {
                 std::thread::yield_now();
             }
+            observed_cancel_worker.store(
+                cancel_worker.is_canceled() || guide_worker.is_canceled(),
+                Ordering::SeqCst,
+            );
             finished_worker.store(true, Ordering::SeqCst);
         }));
         entered_rx
@@ -1486,6 +1522,125 @@ mod shutdown_tests {
 
         assert!(drained);
         assert!(cancel_seen && guide_seen);
+        assert!(
+            observed_cancel.load(Ordering::SeqCst),
+            "guide worker must exit due to cancellation, not loop timeout"
+        );
         assert!(finished.load(Ordering::SeqCst));
+        assert_eq!(owner.store.tracked_import_cancels(), 0);
+    }
+
+    #[test]
+    #[cfg(feature = "test-support")]
+    fn drain_services_releases_held_reports_before_draining_pool() {
+        use std::sync::{
+            Arc,
+            atomic::{AtomicBool, Ordering},
+            mpsc,
+        };
+
+        let directory = tempfile::tempdir().unwrap();
+        let owner = Runtime::new(Ports::new(directory.path().into(), |_| {
+            Ok(crate::model::DatabaseKey::from_bytes([0x72; 32]))
+        }));
+        owner.start_services();
+
+        let host = owner.host_handle();
+        host.hold_reports(true);
+
+        let services = owner.services();
+        let worker = services.clone();
+        let (entered_tx, entered_rx) = mpsc::channel();
+        let finished = Arc::new(AtomicBool::new(false));
+        let finished_worker = Arc::clone(&finished);
+
+        assert!(services.submit(true, move || {
+            let _stage =
+                iptv_store_sqlite::CatalogStage::create_in_with(worker.directory(), |path| {
+                    let path = path.to_owned();
+                    worker.blocking(move |store| store.open_staging_connection(&path))
+                })
+                .unwrap();
+            entered_tx.send(()).unwrap();
+            worker.before_report();
+            drop(_stage);
+            finished_worker.store(true, Ordering::SeqCst);
+        }));
+        entered_rx
+            .recv_timeout(std::time::Duration::from_secs(5))
+            .expect("worker did not reach before_report");
+
+        let wait_deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while host.reports_waiting() == 0 {
+            assert!(
+                std::time::Instant::now() < wait_deadline,
+                "worker did not park inside before_report"
+            );
+            std::thread::yield_now();
+        }
+
+        assert!(
+            owner.drain_services(),
+            "drain_services must release held test reports before draining the refresh pool"
+        );
+        assert!(finished.load(Ordering::SeqCst));
+        assert_eq!(host.reports_waiting(), 0);
+    }
+
+    #[test]
+    fn close_pool_drops_queued_cancel_guards_without_deadlock_or_leak() {
+        use std::sync::{
+            Arc,
+            atomic::{AtomicBool, Ordering},
+            mpsc,
+        };
+
+        let directory = tempfile::tempdir().unwrap();
+        let owner = Runtime::new(Ports::new(directory.path().into(), |_| {
+            Ok(crate::model::DatabaseKey::from_bytes([0x73; 32]))
+        }));
+        owner.start_services();
+
+        let services = owner.services();
+        let (started_tx, started_rx) = mpsc::channel();
+        // Occupy both standard pool workers so the next submission stays queued.
+        let mut releasers = Vec::new();
+        for _ in 0..2 {
+            let started_tx = started_tx.clone();
+            let (tx, rx) = mpsc::channel();
+            releasers.push(tx);
+            assert!(services.submit(true, move || {
+                started_tx.send(()).unwrap();
+                let _ = rx.recv();
+            }));
+        }
+        for _ in 0..2 {
+            started_rx
+                .recv_timeout(std::time::Duration::from_secs(5))
+                .expect("occupying worker did not start");
+        }
+
+        let queued_cancel = CancelToken::new();
+        let queued_guard = services.track_import_cancel(queued_cancel.clone());
+        let queued_ran = Arc::new(AtomicBool::new(false));
+        let queued_ran_worker = Arc::clone(&queued_ran);
+        assert_eq!(owner.store.tracked_import_cancels(), 1);
+        assert!(services.submit(false, move || {
+            let _guard = queued_guard;
+            queued_ran_worker.store(true, Ordering::SeqCst);
+        }));
+
+        // Closing the pool drops the queued closure (and its ImportCancelGuard)
+        // outside Pool's state lock, canceling its token and removing it from
+        // Service's tracked list without AB-BA deadlock.
+        owner.store.close_pool();
+        assert!(queued_cancel.is_canceled());
+        assert_eq!(owner.store.tracked_import_cancels(), 0);
+        assert!(!queued_ran.load(Ordering::SeqCst));
+
+        for tx in releasers {
+            let _ = tx.send(());
+        }
+        assert!(owner.drain_services());
     }
 }
