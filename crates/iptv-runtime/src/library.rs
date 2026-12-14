@@ -368,35 +368,25 @@ pub fn save_collapsed(
         .set_collapsed_playlists(collapsed)
 }
 
-fn scheduled_policy(
+fn can_schedule(
     owner: &super::Runtime,
     id: SourceId,
     incarnation: &str,
     stored: SourcePolicy,
-) -> Option<SourcePolicy> {
-    if !stored.enabled {
-        return None;
+) -> bool {
+    // Pending disable may veto, but a pending enable never independently
+    // authorizes a disabled source before save_visibility commits.
+    if !stored.enabled || crate::data::is_disable_pending(owner, id, incarnation) {
+        return false;
     }
-    let snapshot_policy = owner.catalog.library_snapshot().with(|snapshot| {
-        snapshot.borrow().as_ref().map(|snapshot| {
+    owner.catalog.library_snapshot().with(|snapshot| {
+        snapshot.borrow().as_ref().is_none_or(|snapshot| {
             snapshot
                 .playlists
                 .iter()
-                .find(|p| p.id == id && p.incarnation == incarnation)
-                .map(|p| p.policy)
+                .any(|p| p.id == id && p.incarnation == incarnation && p.policy.enabled)
         })
-    });
-    let mut policy = match snapshot_policy {
-        Some(Some(policy)) => policy,
-        Some(None) => return None,
-        None => stored,
-    };
-    // Pending disable may veto, but a pending enable never independently
-    // authorizes a disabled source before save_visibility commits.
-    if crate::data::is_disable_pending(owner, id, incarnation) {
-        policy.enabled = false;
-    }
-    policy.enabled.then_some(policy)
+    })
 }
 
 /// Refresh policy belongs to the application; the host supplies timers and
@@ -416,14 +406,9 @@ pub fn start_scheduler(owner: &Rc<super::Runtime>) {
                     && runtime.lifecycle.foreground().get()
                 {
                     for source in sources {
-                        let Some(current_policy) = scheduled_policy(
-                            &runtime,
-                            source.id,
-                            &source.incarnation,
-                            source.policy,
-                        ) else {
+                        if !can_schedule(&runtime, source.id, &source.incarnation, source.policy) {
                             continue;
-                        };
+                        }
                         let attempted = runtime
                             .imports
                             .attempts
@@ -431,9 +416,9 @@ pub fn start_scheduler(owner: &Rc<super::Runtime>) {
                             .get(&source.id)
                             .copied()
                             .or(source.last_attempt_at);
-                        let now = crate::time::now_unix();
-                        if source.policy.due(now, attempted, startup)
-                            && current_policy.due(now, attempted, startup)
+                        if source
+                            .policy
+                            .due(crate::time::now_unix(), attempted, startup)
                             && !running(&runtime, source.id)
                         {
                             crate::data::refresh(&runtime, source.id);
