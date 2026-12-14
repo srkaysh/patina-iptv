@@ -522,6 +522,28 @@ impl Store {
         id: &ContentId,
         epg: Option<&EpgOverride>,
     ) -> Result<()> {
+        self.set_epg_override_inner(source, None, id, epg)
+    }
+
+    /// Overrides which guide the channel shows only if `source` still has
+    /// `expected` incarnation inside the same immediate writer transaction.
+    pub fn set_epg_override_if_current(
+        &mut self,
+        source: SourceId,
+        expected: &str,
+        id: &ContentId,
+        epg: Option<&EpgOverride>,
+    ) -> Result<()> {
+        self.set_epg_override_inner(source, Some(expected), id, epg)
+    }
+
+    fn set_epg_override_inner(
+        &mut self,
+        source: SourceId,
+        expected: Option<&str>,
+        id: &ContentId,
+        epg: Option<&EpgOverride>,
+    ) -> Result<()> {
         let (mode, epg_source, epg_channel) = match epg {
             None => (Value::Null, Value::Null, Value::Null),
             Some(EpgOverride::Disabled) => (Value::Text("none".into()), Value::Null, Value::Null),
@@ -538,6 +560,9 @@ impl Store {
         let tx = self
             .conn
             .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        if let Some(expected) = expected {
+            crate::guide_revisions::ensure_source_incarnation(&tx, source, expected)?;
+        }
         set_overlay_columns(
             &tx,
             source,

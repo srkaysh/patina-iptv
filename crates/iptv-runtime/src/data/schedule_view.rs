@@ -295,12 +295,19 @@ pub fn has_multiple_enabled(owner: &Rc<crate::Runtime>) -> bool {
         .is_ok_and(|sources| sources.iter().filter(|s| s.policy.enabled).take(2).count() == 2)
 }
 
-pub(super) fn start_combined(owner: &Rc<crate::Runtime>) {
+pub(super) fn start_combined(
+    owner: &Rc<crate::Runtime>,
+    services: crate::store_service::Services,
+    startup_ticket: u64,
+) {
     owner.imports.resume.with(|r| r.set(true));
     // Startup precedes user edits; install the empty real guide at once.
     owner.spawn({
         let owner = owner.clone();
         async move {
+            if !services.is_current() || owner.imports.startup_generation.get() != startup_ticket {
+                return;
+            }
             switch_all_ready(&owner).await;
         }
     });

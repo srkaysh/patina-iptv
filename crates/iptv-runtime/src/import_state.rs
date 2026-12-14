@@ -78,6 +78,7 @@ pub(crate) struct State {
     pub(super) wizard_import:
         Slot<RefCell<Option<(iptv_core::add_playlist::ImportId, CancelToken)>>>,
     pub(super) wizard_tickets: Cell<u64>,
+    pub(super) startup_generation: Cell<u64>,
     pub(super) guide_checks: RefCell<guide_checks::GuideChecks>,
 }
 
@@ -100,6 +101,7 @@ impl State {
             status_revision: Cell::new(0),
             wizard_import: Slot::default(),
             wizard_tickets: Cell::new(0),
+            startup_generation: Cell::new(0),
             guide_checks: RefCell::new(guide_checks),
         }
     }

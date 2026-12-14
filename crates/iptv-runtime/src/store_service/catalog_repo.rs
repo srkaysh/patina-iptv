@@ -565,10 +565,21 @@ impl CatalogRepo {
     pub(crate) fn edit_guide_sources(
         self,
         id: SourceId,
+        expected: String,
         edit: iptv_library::guides::Edit,
     ) -> impl Future<Output = Result<bool, StoreError>> + use<> {
         self.services
-            .call(move |store| store.edit_guide_sources(id, &edit))
+            .call(move |store| store.edit_guide_sources_if_current(id, &expected, &edit))
+    }
+
+    pub(crate) fn record_import_failure_if_current(
+        self,
+        id: SourceId,
+        expected: String,
+        kind: crate::model::ImportErrorKind,
+    ) -> impl Future<Output = Result<(), StoreError>> + use<> {
+        self.services
+            .call(move |store| store.record_import_failure_if_current(id, &expected, kind))
     }
 
     pub(crate) fn set_all_playlists(

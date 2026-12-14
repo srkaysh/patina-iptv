@@ -85,17 +85,28 @@ impl EpgRepo {
 
     pub(crate) async fn clear_guides(
         self,
-        sources: Vec<SourceId>,
+        sources: Vec<(SourceId, Option<String>)>,
     ) -> Result<(bool, Vec<RebuiltSchedule>), StoreError> {
         self.services
             .call(move |store| {
                 let mut deleted = true;
                 let mut rebuilt = Vec::new();
-                for source in sources {
-                    if let Err(error) = store.delete_epg(source) {
-                        log::warn!("iptv data: could not delete stored guide: {error}");
-                        deleted = false;
-                        continue;
+                for (source, expected) in sources {
+                    let result = match expected.as_deref() {
+                        Some(expected) => store.delete_epg_if_current(source, expected),
+                        None => store.delete_epg(source),
+                    };
+                    match result {
+                        Ok(_) => {}
+                        Err(StoreError::SourceNotFound(_)) if expected.is_some() => {
+                            deleted = false;
+                            continue;
+                        }
+                        Err(error) => {
+                            log::warn!("iptv data: could not delete stored guide: {error}");
+                            deleted = false;
+                            continue;
+                        }
                     }
                     if let Ok((groups, channels)) = catalog_in(store, source) {
                         rebuilt.push(RebuiltSchedule {
@@ -151,12 +162,21 @@ impl EpgRepo {
     pub(crate) fn save_choice(
         self,
         source: SourceId,
+        expected: Option<String>,
         key: String,
         choice: Choice,
         keep_past_days: u32,
     ) -> impl Future<Output = Result<Option<Box<RebuiltSchedule>>, StoreError>> + use<> {
-        self.services
-            .call(move |store| save_and_rebind(store, source, &key, &choice, keep_past_days))
+        self.services.call(move |store| {
+            save_and_rebind(
+                store,
+                source,
+                expected.as_deref(),
+                &key,
+                &choice,
+                keep_past_days,
+            )
+        })
     }
 
     pub(crate) async fn description(
@@ -255,13 +275,19 @@ impl EpgRepo {
 fn save_and_rebind(
     store: &mut Store,
     source: SourceId,
+    expected: Option<&str>,
     key: &str,
     choice: &Choice,
     keep_past_days: u32,
 ) -> Result<Option<Box<RebuiltSchedule>>, StoreError> {
     let content = ContentId::from_stored(key);
     let overlay = choice_overlay(choice);
-    store.set_epg_override(source, &content, overlay.as_ref())?;
+    match expected {
+        Some(expected) => {
+            store.set_epg_override_if_current(source, expected, &content, overlay.as_ref())?
+        }
+        None => store.set_epg_override(source, &content, overlay.as_ref())?,
+    }
     let rebound = (|| -> Result<Option<Box<RebuiltSchedule>>, StoreError> {
         let to = match choice {
             Choice::Automatic => return Ok(None),
@@ -280,12 +306,21 @@ fn save_and_rebind(
         };
         let fingerprint = matching.fingerprint();
         let key = ChannelKey::new(key);
-        let rebound = store.rebind_epg(
-            source,
-            &key,
-            to.as_ref().map(|(feed, channel)| (*feed, channel.as_str())),
-            fingerprint,
-        )?;
+        let rebound = match expected {
+            Some(expected) => store.rebind_epg_if_current(
+                source,
+                expected,
+                &key,
+                to.as_ref().map(|(feed, channel)| (*feed, channel.as_str())),
+                fingerprint,
+            )?,
+            None => store.rebind_epg(
+                source,
+                &key,
+                to.as_ref().map(|(feed, channel)| (*feed, channel.as_str())),
+                fingerprint,
+            )?,
+        };
         if !rebound {
             return Ok(None);
         }
@@ -303,6 +338,7 @@ fn save_and_rebind(
     })();
     match rebound {
         Ok(rebuilt) => Ok(rebuilt),
+        Err(error @ StoreError::SourceNotFound(_)) if expected.is_some() => Err(error),
         Err(error) => {
             log::warn!("iptv data: guide choice saved; cached guide could not be updated: {error}");
             Ok(None)
@@ -428,9 +464,16 @@ mod tests {
         let connection = rusqlite::Connection::open(&path).unwrap();
         connection.execute_batch("DROP TABLE epg_bindings").unwrap();
         assert!(
-            save_and_rebind(&mut store, source, "synthetic-channel", &Choice::NoGuide, 7)
-                .unwrap()
-                .is_none()
+            save_and_rebind(
+                &mut store,
+                source,
+                None,
+                "synthetic-channel",
+                &Choice::NoGuide,
+                7
+            )
+            .unwrap()
+            .is_none()
         );
         assert!(
             store

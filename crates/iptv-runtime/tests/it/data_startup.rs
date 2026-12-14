@@ -247,3 +247,47 @@ fn newer_schema_and_unavailable_store_are_reported_at_startup_and_block_import()
         }
     });
 }
+
+#[test]
+fn an_overlapping_startup_retry_fences_the_earlier_startup_result() {
+    let executor = tokio::runtime::Builder::new_current_thread()
+        .enable_time()
+        .build()
+        .unwrap();
+    tokio::task::LocalSet::new().block_on(&executor, async {
+        let directory = tempfile::tempdir().unwrap();
+        let owner = Rc::new(Runtime::new(Ports::new(
+            directory.path().to_owned(),
+            |_| Ok(iptv_runtime::model::DatabaseKey::from_bytes([0x64; 32])),
+        )));
+        let tasks = Rc::new(RefCell::new(Vec::<LocalTask>::new()));
+        let queue = tasks.clone();
+        owner.bind_tasks(
+            move |task| queue.borrow_mut().push(task),
+            |duration| Box::pin(tokio::time::sleep(duration)),
+        );
+        let events = Rc::new(RefCell::new(Vec::new()));
+        let received = events.clone();
+        owner.bind(move |event| match event {
+            RuntimeEvent::FirstRun => received.borrow_mut().push("first_run"),
+            RuntimeEvent::StoreStartupRecovered => received.borrow_mut().push("recovered"),
+            _ => {}
+        });
+        owner.start_services();
+
+        // Start initial library open, then overlap with retry_startup on the same owner.
+        iptv_runtime::data::start(&owner);
+        let first = tasks.borrow_mut().pop().unwrap();
+        iptv_runtime::data::retry_startup(&owner);
+        let second = tasks.borrow_mut().pop().unwrap();
+
+        tokio::time::timeout(Duration::from_secs(20), second)
+            .await
+            .expect("retry startup did not finish");
+        tokio::time::timeout(Duration::from_secs(20), first)
+            .await
+            .expect("superseded startup did not settle");
+        assert_eq!(&*events.borrow(), &["recovered", "first_run"]);
+        assert!(owner.drain_services());
+    });
+}

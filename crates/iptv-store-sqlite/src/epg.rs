@@ -569,9 +569,22 @@ impl Store {
     /// Deletes `source`'s stored guide ("clear EPG", or no feed is
     /// configured any more). Returns whether there was one.
     pub fn delete_epg(&mut self, source: SourceId) -> Result<bool> {
+        self.delete_epg_inner(source, None)
+    }
+
+    /// Deletes stored guide data only if `source` still has `expected`
+    /// incarnation inside the same immediate writer transaction.
+    pub fn delete_epg_if_current(&mut self, source: SourceId, expected: &str) -> Result<bool> {
+        self.delete_epg_inner(source, Some(expected))
+    }
+
+    fn delete_epg_inner(&mut self, source: SourceId, expected: Option<&str>) -> Result<bool> {
         let tx = self
             .conn
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        if let Some(expected) = expected {
+            crate::guide_revisions::ensure_source_incarnation(&tx, source, expected)?;
+        }
         delete_guide_rows(&tx, source)?;
         let n = tx.execute("DELETE FROM epg_guides WHERE source_id = ?1", [source.0])?;
         tx.commit()?;

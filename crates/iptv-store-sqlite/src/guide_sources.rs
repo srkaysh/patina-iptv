@@ -111,10 +111,33 @@ impl Store {
         source: SourceId,
         edit: &iptv_library::guides::Edit,
     ) -> Result<bool> {
+        self.edit_guide_sources_inner(source, None, edit)
+    }
+
+    /// Apply the portable edit only if `source` still has `expected` incarnation
+    /// inside the same immediate writer transaction.
+    pub fn edit_guide_sources_if_current(
+        &mut self,
+        source: SourceId,
+        expected: &str,
+        edit: &iptv_library::guides::Edit,
+    ) -> Result<bool> {
+        self.edit_guide_sources_inner(source, Some(expected), edit)
+    }
+
+    fn edit_guide_sources_inner(
+        &mut self,
+        source: SourceId,
+        expected: Option<&str>,
+        edit: &iptv_library::guides::Edit,
+    ) -> Result<bool> {
         let now = self.now();
         let tx = self
             .conn
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        if let Some(expected) = expected {
+            crate::guide_revisions::ensure_source_incarnation(&tx, source, expected)?;
+        }
         let current = guide_sources_in(&tx, source)?;
         let highest = crate::guide_repair::feed_high_water_in(&tx, source, now)?;
         let Some(updated) = iptv_library::guides::apply_with_high_water(&current, edit, highest)

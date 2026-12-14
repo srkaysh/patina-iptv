@@ -103,6 +103,8 @@ pub(super) fn prepare_import(
     edit: bool,
 ) -> (Job, CancelToken, impl Fn(Update) + 'static) {
     let id = stored.id;
+    let expected = stored.incarnation.clone();
+    let services = owner.services();
     // A mode switch can replace a still-running job for this source.
     replace_running(owner, id);
     let due = !matches!(
@@ -222,20 +224,24 @@ pub(super) fn prepare_import(
                     let unrecorded =
                         matches!(failure.kind, FailureKind::Busy | FailureKind::Storage);
                     let owner = owner.clone();
+                    let services = services.clone();
+                    let expected = expected.clone();
                     owner.clone().spawn(async move {
                         if unrecorded {
-                            let recorded = owner
-                                .services()
-                                .call(move |store| {
-                                    store.record_import_failure(
-                                        id,
-                                        crate::model::ImportErrorKind::Other,
-                                    )
-                                })
+                            let recorded = services
+                                .catalog()
+                                .record_import_failure_if_current(
+                                    id,
+                                    expected,
+                                    crate::model::ImportErrorKind::Other,
+                                )
                                 .await;
                             if let Err(error) = recorded {
                                 log::warn!("iptv library: failure not recorded: {error}");
                             }
+                        }
+                        if !services.is_current() {
+                            return;
                         }
                         // The snapshot must not keep showing an older
                         // failure's kind.
@@ -332,19 +338,60 @@ pub(super) fn order_changed(owner: &Rc<crate::Runtime>) {
     changed(owner);
 }
 
+/// Synchronous snapshot incarnation lookup for FIFO writer submissions.
+/// An absent row in an installed snapshot stays absent so queued writes cannot
+/// adopt a replacement that reused the same numeric ID.
+pub(super) enum CapturedIncarnation {
+    NoSnapshot,
+    Present(String),
+    Missing,
+}
+
+pub(super) fn captured_incarnation(owner: &crate::Runtime, id: SourceId) -> CapturedIncarnation {
+    owner.catalog.library_snapshot().with(|snapshot| {
+        let snapshot = snapshot.borrow();
+        let Some(library) = snapshot.as_ref() else {
+            return CapturedIncarnation::NoSnapshot;
+        };
+        match library.details.get(&id) {
+            Some(source) => CapturedIncarnation::Present(source.incarnation.clone()),
+            None => CapturedIncarnation::Missing,
+        }
+    })
+}
+
+pub(super) fn incarnation_matches(owner: &crate::Runtime, id: SourceId, expected: &str) -> bool {
+    match captured_incarnation(owner, id) {
+        CapturedIncarnation::NoSnapshot => true,
+        CapturedIncarnation::Present(current) => current == expected,
+        CapturedIncarnation::Missing => false,
+    }
+}
+
 /// Saves a changed guide configuration and refreshes the library metadata.
 pub(super) async fn edit_guides(
     owner: &Rc<crate::Runtime>,
     id: SourceId,
     edit: &guides::Edit,
 ) -> Result<bool, StoreError> {
+    let expected = mutation_incarnation(owner, id).await?;
+    edit_guides_if_current(owner, id, expected, edit).await
+}
+
+pub(super) async fn edit_guides_if_current(
+    owner: &Rc<crate::Runtime>,
+    id: SourceId,
+    expected: String,
+    edit: &guides::Edit,
+) -> Result<bool, StoreError> {
     let write = GuideSourceWrite::begin(owner, id);
-    let edited = crate::library::edit_guides(owner, id, edit.clone()).await?;
-    if edited {
+    let edited = crate::library::edit_guides(owner, id, expected.clone(), edit.clone()).await?;
+    let still_current = incarnation_matches(owner, id, &expected);
+    if edited && still_current {
         super::guides_changed(owner, id, write.revision);
     }
     drop(write);
-    if edited {
+    if edited && still_current {
         refresh_after_commit(owner, |_| {}).await;
     }
     Ok(edited)

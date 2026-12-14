@@ -4,6 +4,7 @@
 //! NSH owner, talks to the runtime and shell through narrow ports, and exposes
 //! typed commands and read-only fact projections (no localized wording).
 
+use std::cell::RefCell;
 use std::rc::Rc;
 
 use iptv_nav::Action;
@@ -18,6 +19,7 @@ use crate::stores::ports::{BoxFuture, KeyboardPort, NoticePort, StoreNotice, Tas
 /// Resolved playlist channel for opening the guide-data chooser.
 pub(crate) struct ResolvedChannel {
     pub(crate) playlist: SourceId,
+    pub(crate) incarnation: Option<String>,
     pub(crate) key: String,
     pub(crate) name: String,
 }
@@ -67,6 +69,7 @@ pub(crate) trait GuideAssignPort {
     fn choose(
         &self,
         playlist: SourceId,
+        incarnation: Option<String>,
         key: String,
         choice: Choice,
         on_done: Box<dyn FnOnce(Applied)>,
@@ -84,6 +87,7 @@ struct Ports {
 #[derive(Clone, Copy)]
 pub(crate) struct GuideAssignStore {
     picker: Signal<Option<Picker>>,
+    incarnation: Stored<RefCell<Option<String>>>,
     epoch: Stored<Epoch>,
     ports: Stored<Ports>,
 }
@@ -97,6 +101,7 @@ impl GuideAssignStore {
     ) -> Self {
         Self {
             picker: signal(None),
+            incarnation: stored(RefCell::new(None)),
             epoch: stored(Epoch::default()),
             ports: stored(Ports {
                 runtime: Rc::new(runtime),
@@ -129,6 +134,9 @@ impl GuideAssignStore {
             return;
         };
         let request = self.next_request();
+        let _ = self
+            .incarnation
+            .try_with(|slot| *slot.borrow_mut() = resolved.incarnation.clone());
         self.picker.set(Some(Picker::new(Subject {
             playlist: resolved.playlist,
             current: Current::default(),
@@ -359,11 +367,16 @@ impl GuideAssignStore {
             Effect::Choose(choice) => {
                 log::info!("iptv guide choice: {}", choice_name(&choice));
                 let request = self.next_request();
+                let incarnation = self
+                    .incarnation
+                    .try_with(|slot| slot.borrow().clone())
+                    .flatten();
                 let Some(runtime) = self.runtime_port() else {
                     return;
                 };
                 runtime.choose(
                     playlist,
+                    incarnation,
                     key,
                     choice,
                     Box::new(move |applied| {

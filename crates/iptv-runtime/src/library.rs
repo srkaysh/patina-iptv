@@ -317,9 +317,13 @@ pub fn delete_source(
 pub fn edit_guides(
     owner: &super::Runtime,
     id: SourceId,
+    expected: String,
     edit: iptv_library::guides::Edit,
 ) -> impl std::future::Future<Output = Result<bool, StoreError>> + use<> {
-    owner.services().catalog().edit_guide_sources(id, edit)
+    owner
+        .services()
+        .catalog()
+        .edit_guide_sources(id, expected, edit)
 }
 
 pub fn set_activity(owner: &super::Runtime, id: SourceId, activity: Option<Activity>) {

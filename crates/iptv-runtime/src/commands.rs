@@ -184,7 +184,7 @@ fn description_native(
 
 fn clear_guides_native(
     services: &Services,
-    sources: Vec<SourceId>,
+    sources: Vec<(SourceId, Option<String>)>,
 ) -> impl std::future::Future<Output = Result<(bool, Vec<super::imports::Imported>), StoreError>> + use<>
 {
     let cleared = services.epg().clear_guides(sources);
@@ -644,7 +644,7 @@ pub(crate) fn description(
 
 pub(crate) fn clear_guides(
     owner: &crate::Runtime,
-    sources: Vec<SourceId>,
+    sources: Vec<(SourceId, Option<String>)>,
 ) -> impl std::future::Future<Output = Result<(bool, Vec<super::imports::Imported>), crate::Error>> + use<>
 {
     let services = owner.services();

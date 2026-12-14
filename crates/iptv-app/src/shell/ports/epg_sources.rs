@@ -41,6 +41,10 @@ impl EpgSourcesPort for LiveEpgSourcesPort {
             .map(|p| p.name)
     }
 
+    fn playlist_incarnation(&self, playlist: SourceId) -> Option<String> {
+        self.runtime.playlist_incarnation(playlist)
+    }
+
     fn refresh_guide_status(&self) {
         iptv_runtime::data::refresh_guide_status(&self.runtime);
     }
@@ -57,10 +61,18 @@ impl EpgSourcesPort for LiveEpgSourcesPort {
             && !self.runtime.parental_settings_allowed()
     }
 
-    fn edit_guides(&self, playlist: SourceId, edit: GuideEdit) -> BoxFuture<Result<(), ()>> {
+    fn edit_guides(
+        &self,
+        playlist: SourceId,
+        incarnation: Option<String>,
+        edit: GuideEdit,
+    ) -> BoxFuture<Result<(), ()>> {
         let runtime = Rc::clone(&self.runtime);
         Box::pin(async move {
-            iptv_runtime::data::edit_guides(&runtime, playlist, &edit)
+            let Some(expected) = incarnation else {
+                return Err(());
+            };
+            iptv_runtime::data::edit_guides_if_current(&runtime, playlist, &expected, &edit)
                 .await
                 .map(|_| ())
                 .map_err(|e| {
@@ -73,8 +85,22 @@ impl EpgSourcesPort for LiveEpgSourcesPort {
         iptv_runtime::data::update_source_guide(&self.runtime, playlist, on_done)
     }
 
-    fn clear_source(&self, playlist: SourceId, on_done: Box<dyn FnOnce(bool)>) {
-        iptv_runtime::data::clear_source_guide(&self.runtime, playlist, on_done);
+    fn clear_source(
+        &self,
+        playlist: SourceId,
+        incarnation: Option<String>,
+        on_done: Box<dyn FnOnce(bool)>,
+    ) {
+        let Some(expected) = incarnation else {
+            on_done(false);
+            return;
+        };
+        iptv_runtime::data::clear_source_guide_if_current(
+            &self.runtime,
+            playlist,
+            &expected,
+            on_done,
+        );
     }
 
     fn guide_status(&self, playlist: SourceId) -> GuideStatusFact {

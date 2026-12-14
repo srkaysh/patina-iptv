@@ -4,6 +4,7 @@
 //! runtime through [`EpgSourcesPort`], and delegates cross-owner operations
 //! through [`EpgSourcesHooks`].
 
+use std::cell::RefCell;
 use std::rc::Rc;
 
 use iptv_epg::FeedId;
@@ -31,12 +32,23 @@ pub(crate) trait EpgSourcesPort {
     fn imports_enabled(&self) -> bool;
     fn source_lines(&self, playlist: SourceId) -> Vec<SourceLine>;
     fn playlist_name(&self, playlist: SourceId) -> Option<String>;
+    fn playlist_incarnation(&self, playlist: SourceId) -> Option<String>;
     fn refresh_guide_status(&self);
     fn parental_content_closed(&self);
     fn needs_parental_for_edit(&self) -> bool;
-    fn edit_guides(&self, playlist: SourceId, edit: GuideEdit) -> BoxFuture<Result<(), ()>>;
+    fn edit_guides(
+        &self,
+        playlist: SourceId,
+        incarnation: Option<String>,
+        edit: GuideEdit,
+    ) -> BoxFuture<Result<(), ()>>;
     fn update_source(&self, playlist: SourceId, on_done: Box<dyn FnOnce(bool)>) -> bool;
-    fn clear_source(&self, playlist: SourceId, on_done: Box<dyn FnOnce(bool)>);
+    fn clear_source(
+        &self,
+        playlist: SourceId,
+        incarnation: Option<String>,
+        on_done: Box<dyn FnOnce(bool)>,
+    );
     fn guide_status(&self, playlist: SourceId) -> GuideStatusFact;
     fn wall_unix(&self) -> i64;
     fn local_offset_minutes(&self, unix: i64) -> i32;
@@ -95,6 +107,7 @@ struct Deps {
 pub(crate) struct EpgSourcesStore {
     owner: Owner,
     screen: Signal<Option<Screen>>,
+    incarnation: Stored<RefCell<Option<String>>>,
     deps: Stored<Rc<Deps>>,
 }
 
@@ -109,6 +122,7 @@ impl EpgSourcesStore {
         Self {
             owner: Owner::current(),
             screen: signal(None),
+            incarnation: stored(RefCell::new(None)),
             deps: stored(Rc::new(Deps {
                 port: Rc::new(port),
                 tasks: Rc::new(tasks),
@@ -128,6 +142,9 @@ impl EpgSourcesStore {
             return;
         }
         let deps = self.deps();
+        let incarnation = deps.port.playlist_incarnation(playlist);
+        self.incarnation
+            .with(|slot| *slot.borrow_mut() = incarnation);
         let mut screen = Screen::new(playlist, deps.port.source_lines(playlist));
         if !deps.port.imports_enabled() {
             screen = screen.without_downloads();
@@ -144,6 +161,7 @@ impl EpgSourcesStore {
         }
         let deps = self.deps();
         (deps.hooks.retire_parental_gate)();
+        self.incarnation.with(|slot| *slot.borrow_mut() = None);
         self.screen.set(None);
         if !(deps.hooks.settings_is_open)() {
             deps.port.parental_content_closed();
@@ -159,6 +177,14 @@ impl EpgSourcesStore {
             .screen
             .with_untracked(|s| s.as_ref().map(Screen::playlist));
         if let Some(playlist) = playlist {
+            let expected = self.incarnation.with(|slot| slot.borrow().clone());
+            if let Some(expected) = expected
+                && self.deps().port.playlist_incarnation(playlist).as_deref()
+                    != Some(expected.as_str())
+            {
+                self.close();
+                return;
+            }
             let lines = self.deps().port.source_lines(playlist);
             self.screen.update(|s| {
                 if let Some(s) = s {
@@ -376,6 +402,11 @@ impl EpgSourcesStore {
     }
 
     fn perform(self, playlist: SourceId, effect: Effect) {
+        let incarnation = self.incarnation.with(|slot| slot.borrow().clone());
+        self.perform_for(playlist, incarnation, effect);
+    }
+
+    fn perform_for(self, playlist: SourceId, incarnation: Option<String>, effect: Effect) {
         if !self.owner.is_live() {
             return;
         }
@@ -383,22 +414,33 @@ impl EpgSourcesStore {
         if matches!(&effect, Effect::Clear | Effect::Edit(_) | Effect::Update)
             && deps.port.needs_parental_for_edit()
         {
+            let expected = incarnation.clone();
+            let port = Rc::clone(&deps.port);
             (deps.hooks.protected_settings_if)(
                 Box::new(move || {
                     self.owner.is_live()
                         && self.screen.with_untracked(|s| {
                             s.as_ref().is_some_and(|o| o.playlist() == playlist)
                         })
+                        && expected.as_deref().is_none_or(|exp| {
+                            port.playlist_incarnation(playlist).as_deref() == Some(exp)
+                        })
                 }),
-                Box::new(move || self.perform(playlist, effect)),
+                Box::new(move || self.perform_for(playlist, incarnation, effect)),
             );
+            return;
+        }
+        if let Some(expected) = incarnation.as_deref()
+            && deps.port.playlist_incarnation(playlist).as_deref() != Some(expected)
+        {
+            self.close();
             return;
         }
         match effect {
             Effect::Inspect => (deps.hooks.open_inspect)(playlist),
             Effect::Edit(edit) => {
                 log::info!("iptv guide sources of {}: {}", playlist.0, edit_name(&edit));
-                let fut = deps.port.edit_guides(playlist, edit);
+                let fut = deps.port.edit_guides(playlist, incarnation, edit);
                 deps.tasks.spawn(Box::pin(async move {
                     let _ = fut.await;
                 }));
@@ -425,6 +467,7 @@ impl EpgSourcesStore {
                 let notices = Rc::clone(&deps.notices);
                 deps.port.clear_source(
                     playlist,
+                    incarnation,
                     Box::new(move |deleted| {
                         if !owner.is_live() {
                             return;
@@ -514,6 +557,9 @@ mod tests {
         fn playlist_name(&self, _playlist: SourceId) -> Option<String> {
             Some("Synth".into())
         }
+        fn playlist_incarnation(&self, _playlist: SourceId) -> Option<String> {
+            Some("synth-inc".into())
+        }
         fn refresh_guide_status(&self) {
             self.0.borrow_mut().refreshed += 1;
         }
@@ -523,13 +569,23 @@ mod tests {
         fn needs_parental_for_edit(&self) -> bool {
             false
         }
-        fn edit_guides(&self, _playlist: SourceId, _edit: GuideEdit) -> BoxFuture<Result<(), ()>> {
+        fn edit_guides(
+            &self,
+            _playlist: SourceId,
+            _incarnation: Option<String>,
+            _edit: GuideEdit,
+        ) -> BoxFuture<Result<(), ()>> {
             Box::pin(async { Ok(()) })
         }
         fn update_source(&self, _playlist: SourceId, _on_done: Box<dyn FnOnce(bool)>) -> bool {
             false
         }
-        fn clear_source(&self, _playlist: SourceId, on_done: Box<dyn FnOnce(bool)>) {
+        fn clear_source(
+            &self,
+            _playlist: SourceId,
+            _incarnation: Option<String>,
+            on_done: Box<dyn FnOnce(bool)>,
+        ) {
             on_done(true);
         }
         fn guide_status(&self, _playlist: SourceId) -> GuideStatusFact {
