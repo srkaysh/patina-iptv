@@ -439,19 +439,19 @@ fn continue_watching_refreshes_without_reopening_after_a_queued_save() {
 #[test]
 fn tv_remote_retries_failed_details_and_playback_exactly() {
     let Some(home) = isolated!() else { return };
-    recover(home, nsh_core::platform::Idiom::Tv);
+    recover(home, nsh_core::platform::Idiom::Tv, false);
 }
 
 #[test]
 fn tablet_retries_failed_details_and_playback_exactly() {
     let Some(home) = isolated!() else { return };
-    recover(home, nsh_core::platform::Idiom::Pad);
+    recover(home, nsh_core::platform::Idiom::Pad, false);
 }
 
 #[test]
 fn desktop_retries_failed_details_and_playback_exactly() {
     let Some(home) = isolated!() else { return };
-    recover(home, nsh_core::platform::Idiom::Desktop);
+    recover(home, nsh_core::platform::Idiom::Desktop, false);
 }
 
 #[test]
@@ -833,13 +833,23 @@ pub(crate) fn episode_key(series: &iptv_core::vod::Key, provider_id: &str) -> ip
     }
 }
 
+#[test]
+fn details_retry_refuses_a_replaced_source_with_the_same_series_key() {
+    let Some(home) = isolated!() else { return };
+    recover(home, nsh_core::platform::Idiom::Pad, true);
+}
+
 /// Failures on a generated local provider, each followed by Retry. Retry
 /// repeats exactly what failed: a series whose details could not be read
 /// opens (not the shelf's first page again), and a playback that failed
 /// because its playlist was switched off meanwhile plays the same, non-
 /// preferred episode in the same way once the playlist is back, after
 /// fresh details and a fresh link. The player surface stays the same.
-fn recover(home: crate::isolated::Home, idiom: nsh_core::platform::Idiom) {
+fn recover(
+    home: crate::isolated::Home,
+    idiom: nsh_core::platform::Idiom,
+    replace_before_details_retry: bool,
+) {
     // No provider answers yet: series details cannot be read.
     let server = Server::start(&[]);
     let root = crate::isolated::data_dir(home.path());
@@ -929,6 +939,41 @@ fn recover(home: crate::isolated::Home, idiom: nsh_core::platform::Idiom) {
         1,
         "the shelf stays as it was"
     );
+    if replace_before_details_retry {
+        let mut store = crate::isolated::open_database(&path).unwrap();
+        let same_config = store.source(source).unwrap().unwrap().source;
+        let incarnation = store.source_incarnation(source).unwrap();
+        store.delete_source(source).unwrap();
+        assert_eq!(store.add_source(&same_config).unwrap(), source);
+        assert_ne!(store.source_incarnation(source).unwrap(), incarnation);
+        store.set_source_policy(source, enabled).unwrap();
+        store
+            .replace_catalog(
+                source,
+                &parsed.groups,
+                &parsed.channels.items,
+                &[],
+                &series.items,
+            )
+            .unwrap();
+        drop(store);
+        server.set("/player_api.php", SERIES_INFO.into());
+        step(app.press("id:vod-retry"));
+        step(app.wait_for_gone("id:vod-retry", Duration::from_secs(15)));
+        step(app.wait_for_within(
+            "id:vod-screen >> text:/^(Details unavailable; refresh the playlist and try again|Play from beginning)$/",
+            Duration::from_secs(15),
+        ));
+        assert_eq!(
+            app.screen().count("text:Play from beginning").unwrap(),
+            0,
+            "Retry opened the replacement source instead of the original series"
+        );
+        step(app.press("text:/^Generated Voyage · TV series/"));
+        step(app.wait_for("text:Play from beginning"));
+        step(app.wait_for("text:/Generated Second/"));
+        return;
+    }
     // The provider answers now: Retry opens the same series.
     server.set("/player_api.php", SERIES_INFO.into());
     if tv {

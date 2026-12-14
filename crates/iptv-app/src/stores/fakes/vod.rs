@@ -12,7 +12,7 @@ use iptv_runtime::model::{VodListPage as ListPage, VodListQuery as ListQuery};
 
 use crate::stores::{
     ports::BoxFuture,
-    vod::{VodMessage, VodPort},
+    vod::{DetailsFailure, VodMessage, VodPort},
 };
 
 #[derive(Default)]
@@ -129,7 +129,7 @@ impl VodPort for FakeVodPort {
             }
         })
     }
-    fn vod_details(&self, key: Key) -> BoxFuture<Result<Details, VodMessage>> {
+    fn vod_details(&self, key: Key) -> BoxFuture<Result<Details, DetailsFailure>> {
         let mut state = self.0.borrow_mut();
         let item = state.cards.iter().find(|card| card.key == key).cloned();
         let trailer = state.trailer.clone();
@@ -146,7 +146,7 @@ impl VodPort for FakeVodPort {
                 episodes: Vec::new(),
                 resume_episode: None,
             })
-            .ok_or(VodMessage::DetailsUnavailable)
+            .ok_or((VodMessage::DetailsUnavailable, None))
         })
     }
     fn vod_preview(

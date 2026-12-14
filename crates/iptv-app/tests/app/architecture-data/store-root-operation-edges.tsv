@@ -1644,6 +1644,7 @@ shell/ports/settings.rs	stores::settings_screen::SettingsPort
 shell/ports/updates.rs	stores::ports::BoxFuture
 shell/ports/updates.rs	stores::updates::UpdatesPort
 shell/ports/vod.rs	stores::ports::BoxFuture
+shell/ports/vod.rs	stores::vod::DetailsFailure
 shell/ports/vod.rs	stores::vod::VodMessage
 shell/ports/vod.rs	stores::vod::VodPort
 shell/ports/wizard.rs	stores::ports::BoxFuture

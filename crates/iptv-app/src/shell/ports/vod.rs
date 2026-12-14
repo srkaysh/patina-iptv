@@ -13,7 +13,7 @@ use iptv_runtime::model::{EMBY_SIGN_IN, EMBY_UNREACHABLE, SourceId};
 use iptv_runtime::model::{VodListPage as ListPage, VodListQuery as ListQuery};
 
 use crate::stores::ports::BoxFuture;
-use crate::stores::vod::{VodMessage, VodPort};
+use crate::stores::vod::{DetailsFailure, VodMessage, VodPort};
 
 fn message(error: &iptv_runtime::Error, fallback: VodMessage) -> VodMessage {
     match error.unavailable_reason() {
@@ -122,13 +122,15 @@ impl VodPort for LiveVodPort {
         })
     }
 
-    fn vod_details(&self, key: Key) -> BoxFuture<Result<Details, VodMessage>> {
+    fn vod_details(&self, key: Key) -> BoxFuture<Result<Details, DetailsFailure>> {
         let runtime = Rc::clone(&self.runtime);
         Box::pin(async move {
             runtime
-                .vod_details(key)
+                .vod_details_attempt(key)
                 .await
-                .map_err(|error| message(&error, VodMessage::DetailsUnavailable))
+                .map_err(|(error, incarnation)| {
+                    (message(&error, VodMessage::DetailsUnavailable), incarnation)
+                })
         })
     }
 

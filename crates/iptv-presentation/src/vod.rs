@@ -120,8 +120,8 @@ pub enum Operation {
     /// stay, and so does the focus (`step_up`: then it moves to the title
     /// just above, as Up on the first title asked).
     Previous { start: u32, step_up: bool },
-    /// Opening this title's details.
-    Details(Key),
+    /// Retry opening details for the same title and playlist incarnation.
+    Details { key: Key, incarnation: String },
     /// Playing `key` (the movie, or one episode of the series `item`), from
     /// its start when `restart`, as the playlist was when it was chosen
     /// (`incarnation`, opaque). Retry reads `item`'s details afresh, which

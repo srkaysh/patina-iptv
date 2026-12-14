@@ -501,8 +501,18 @@ impl Runtime {
         Ok(())
     }
     pub async fn vod_details(&self, key: Key) -> Result<Details, Error> {
-        self.vod_details_for(key, None, true, iptv_import::CancelToken::new())
+        self.vod_details_for(key, None, true, CancelToken::new(), None)
             .await
+    }
+
+    /// Open details and retain the attempted source identity on failure so a
+    /// subsequent Retry can use `vod_retry_details`. If no source snapshot
+    /// was available, there is no identity to retry safely.
+    pub async fn vod_details_attempt(&self, key: Key) -> Result<Details, (Error, Option<String>)> {
+        let mut attempted = None;
+        self.vod_details_for(key, None, true, CancelToken::new(), Some(&mut attempted))
+            .await
+            .map_err(|error| (error, attempted))
     }
     /// Focused-poster metadata uses the same parental/source checks, without
     /// registering playback locators or displacing an active title's cache.
@@ -511,26 +521,22 @@ impl Runtime {
         key: Key,
         cancel: iptv_import::CancelToken,
     ) -> Result<Details, Error> {
-        self.vod_details_for(key, None, false, cancel).await
+        self.vod_details_for(key, None, false, cancel, None).await
     }
     /// Retry remains bound to the playlist whose original details failed.
     /// Check its incarnation in the same snapshot that captures credentials,
     /// before any provider request; a replacement cannot inherit this action.
     pub async fn vod_retry_details(&self, key: Key, incarnation: String) -> Result<Details, Error> {
-        self.vod_details_for(
-            key,
-            Some(incarnation),
-            true,
-            iptv_import::CancelToken::new(),
-        )
-        .await
+        self.vod_details_for(key, Some(incarnation), true, CancelToken::new(), None)
+            .await
     }
     async fn vod_details_for(
         &self,
         key: Key,
         expected: Option<String>,
         retain_playback: bool,
-        cancel: iptv_import::CancelToken,
+        cancel: CancelToken,
+        attempted: Option<&mut Option<String>>,
     ) -> Result<Details, Error> {
         if cancel.is_canceled() {
             return Err(unavailable());
@@ -547,7 +553,7 @@ impl Runtime {
         }
         let services = self.services();
         let lookup = key.clone();
-        let (source, mut item, locator, provider, embedded, incarnation) = services
+        let (incarnation, entry) = services
             .read(move |s| {
                 s.vod_read_snapshot(|s| {
                     let incarnation = s.source_incarnation(SourceId(lookup.source))?;
@@ -556,24 +562,28 @@ impl Runtime {
                             "Playlist changed",
                         ));
                     }
-                    if !s.source_policy(SourceId(lookup.source))?.enabled {
-                        return Err(iptv_store_sqlite::StoreError::Unavailable(
-                            "Playlist disabled",
-                        ));
-                    }
-                    Ok((
-                        s.source(SourceId(lookup.source))?,
-                        s.vod_card(&lookup)?,
-                        s.vod_locator(&lookup)?,
-                        s.vod_series_provider_id(&lookup)?,
-                        s.vod_episode_numbers(&lookup)?,
-                        incarnation,
-                    ))
+                    let entry = if s.source_policy(SourceId(lookup.source))?.enabled {
+                        Some((
+                            s.source(SourceId(lookup.source))?,
+                            s.vod_card(&lookup)?,
+                            s.vod_locator(&lookup)?,
+                            s.vod_series_provider_id(&lookup)?,
+                            s.vod_episode_numbers(&lookup)?,
+                        ))
+                    } else {
+                        None
+                    };
+                    Ok((incarnation, entry))
                 })
             })
             .await?;
+        if let Some(attempted) = attempted {
+            *attempted = Some(incarnation.clone());
+        }
+        let (source, item, locator, provider, embedded) =
+            entry.ok_or_else(|| Error::unavailable("Playlist disabled"))?;
         let config = source.ok_or_else(unavailable)?.source.config;
-        let mut item = item.take().ok_or_else(unavailable)?;
+        let mut item = item.ok_or_else(unavailable)?;
         let existing_session = self.vod_session(key.source, &config);
         let state = self.vod.clone();
         let work = services.clone();

@@ -158,6 +158,9 @@ pub(crate) struct VodDetailsView {
     pub(crate) has_trailer: bool,
 }
 
+/// A Details failure and the original source incarnation, when established.
+pub(crate) type DetailsFailure = (VodMessage, Option<String>);
+
 /// Narrow runtime and settings port for [`VodStore`].
 pub(crate) trait VodPort {
     fn sort_choice(&self) -> Sort;
@@ -171,7 +174,7 @@ pub(crate) trait VodPort {
     fn reserve_viewing(&self, surface: usize, source: SourceId) -> bool;
     fn queued_progress(&self, query: &ListQuery) -> Option<BoxFuture<()>>;
     fn list(&self, query: ListQuery, await_progress: bool) -> BoxFuture<Result<ListPage, ()>>;
-    fn vod_details(&self, key: Key) -> BoxFuture<Result<Details, VodMessage>>;
+    fn vod_details(&self, key: Key) -> BoxFuture<Result<Details, DetailsFailure>>;
     fn vod_preview(
         &self,
         key: Key,
@@ -1170,7 +1173,7 @@ impl VodStore {
             Operation::Through { through } => self.load(false, Some(through)),
             Operation::More { .. } => self.reload(true),
             Operation::Previous { step_up, .. } => self.load_previous(step_up),
-            Operation::Details(key) => self.retry_details(key),
+            Operation::Details { key, incarnation } => self.request_details(key, Some(incarnation)),
             Operation::Play {
                 item,
                 key,
@@ -1178,26 +1181,6 @@ impl VodStore {
                 incarnation,
             } => self.retry_play(item, key, restart, incarnation),
         }
-    }
-
-    fn retry_details(self, key: Key) {
-        let Some(deps) = self.deps() else {
-            return;
-        };
-        let generation = self.screen.with_untracked(|s| s.generation);
-        let target = deps.port.vod_target(&key);
-        let current = Box::new(move || {
-            self.is_live() && self.screen.with_untracked(|s| s.accepts_reply(generation))
-        });
-        (deps.hooks.request_parental)(
-            target,
-            current,
-            Box::new(move || {
-                if self.is_live() && self.screen.with_untracked(|s| s.accepts_reply(generation)) {
-                    self.select_authorized(key);
-                }
-            }),
-        );
     }
 
     fn retry_play(self, item: Key, key: Key, restart: bool, incarnation: String) {
@@ -1283,10 +1266,14 @@ impl VodStore {
     }
 
     pub(crate) fn select(self, key: Key) {
+        self.request_details(key, None);
+    }
+
+    fn request_details(self, key: Key, expected: Option<String>) {
         let Some(deps) = self.deps() else {
             return;
         };
-        if !(deps.hooks.vod_playing_item_is)(&key) {
+        if expected.is_none() && !(deps.hooks.vod_playing_item_is)(&key) {
             deps.port.parental_content_closed();
         }
         let generation = self.screen.with_untracked(|s| s.generation);
@@ -1299,13 +1286,13 @@ impl VodStore {
             current,
             Box::new(move || {
                 if self.is_live() && self.screen.with_untracked(|s| s.accepts_reply(generation)) {
-                    self.select_authorized(key);
+                    self.select_authorized(key, expected);
                 }
             }),
         );
     }
 
-    fn select_authorized(self, key: Key) {
+    fn select_authorized(self, key: Key, expected: Option<String>) {
         let Some(deps) = self.deps() else {
             return;
         };
@@ -1313,7 +1300,23 @@ impl VodStore {
         let generation = self.edit(|s| s.begin_details(key.clone()));
         let tasks = Rc::clone(&deps.tasks);
         tasks.spawn(Box::pin(async move {
-            let result = deps.port.vod_details(key.clone()).await;
+            let result = if let Some(incarnation) = expected {
+                match deps
+                    .port
+                    .vod_is_incarnation(key.source, incarnation.clone())
+                    .await
+                {
+                    Ok(true) => deps
+                        .port
+                        .vod_retry_details(key.clone(), incarnation.clone())
+                        .await
+                        .map_err(|message| (message, Some(incarnation))),
+                    Ok(false) => Err((VodMessage::DetailsUnavailable, None)),
+                    Err(()) => Err((VodMessage::DetailsUnavailable, Some(incarnation))),
+                }
+            } else {
+                deps.port.vod_details(key.clone()).await
+            };
             if !self.is_live() {
                 return;
             }
@@ -1324,7 +1327,12 @@ impl VodStore {
                 }
                 match result {
                     Ok(details) => s.show_details(details),
-                    Err(message) => s.fail(message.tag(), Operation::Details(key)),
+                    Err((message, Some(incarnation))) => {
+                        s.fail(message.tag(), Operation::Details { key, incarnation });
+                    }
+                    Err((message, None)) => {
+                        s.reject_replaced_playlist(generation, message.tag());
+                    }
                 }
             });
             if failed {
