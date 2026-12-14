@@ -4,7 +4,9 @@ use std::collections::HashMap;
 
 use iptv_core::{
     on_demand::Progress,
-    recording::{Job, JobId, Request, RequestRefusal, RetiredSchedule, SpaceRefusal, Status},
+    recording::{
+        AiringTarget, Job, JobId, Request, RequestRefusal, RetiredSchedule, SpaceRefusal, Status,
+    },
 };
 
 use crate::menu::Origin;
@@ -68,7 +70,7 @@ pub struct Screen {
     read_generation: u64,
     /// The content selected when an action menu opened; catalog row indices
     /// may change while that menu remains visible.
-    pub context: Option<(Origin, Request)>,
+    pub context: Option<(Origin, AiringTarget)>,
 }
 
 /// Typed action offered on a recording job row or action sheet.
@@ -182,8 +184,8 @@ impl Screen {
     }
 
     /// Remember the recording request captured by the now-open channel menu.
-    pub fn remember_context(&mut self, origin: Origin, request: Option<Request>) {
-        self.context = request.map(|request| (origin, request));
+    pub fn remember_context(&mut self, origin: Origin, airing: Option<AiringTarget>) {
+        self.context = airing.map(|airing| (origin, airing));
     }
 
     /// Discard a menu context whose catalog row is no longer valid.
@@ -594,7 +596,14 @@ mod tests {
             program_start: 10,
         };
         let request = job(1).request;
-        screen.remember_context(origin, Some(request.clone()));
+        screen.remember_context(
+            origin,
+            Some(AiringTarget {
+                original: request.clone(),
+                incarnation: "generated-source".into(),
+                listing: iptv_core::recording::AiringListing::Unlisted,
+            }),
+        );
         screen.invalidate_context(|channel| channel == 2);
         assert_eq!(
             screen.context.as_ref().map(|(origin, _)| origin.channel),

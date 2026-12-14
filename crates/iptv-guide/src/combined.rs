@@ -438,6 +438,18 @@ pub fn live_identity(schedule: &dyn Schedule, channel: usize) -> Option<iptv_cor
     })
 }
 
+/// Preserve the owning guide's exact airing behind a row and display minute.
+pub fn recording_target(
+    schedule: &dyn Schedule,
+    channel: usize,
+    minute: i32,
+    gap_label: &str,
+) -> Option<iptv_core::recording::AiringTarget> {
+    let (epg, local) = epg_channel(schedule, channel)?;
+    let local_minute = epg.minute(iptv_core::guide::unix_of(schedule, minute));
+    epg.recording_target(local, local_minute, gap_label)
+}
+
 /// Concrete owning schedule and its local row (for tracks, portal tokens,
 /// archive pages and descriptions). Never use a global row on a child.
 pub fn epg_channel(schedule: &dyn Schedule, channel: usize) -> Option<(&EpgSchedule, usize)> {

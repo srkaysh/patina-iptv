@@ -1362,3 +1362,155 @@ fn replacing_a_source_during_record_pin_approval_refuses_the_original_airing() {
     let Some(home) = isolated!() else { return };
     replaced_source(&home, true);
 }
+
+#[derive(Clone, Copy)]
+enum RecordEntry {
+    ChannelMenu,
+    Details,
+    PlayBar,
+}
+
+fn record_entry_refuses_replaced_source(home: &crate::isolated::Home, entry: RecordEntry) {
+    use iptv_import::{EpgImport, GuideSink};
+    use iptv_store_sqlite::{EpgStage, EpgWindow};
+
+    let (url, _server) = local_capture();
+    let (mut app, path, source, _) = fixture_with_seed(
+        home,
+        Idiom::Pad,
+        &url,
+        Some(GuideFixture::GapAfterMinutes(4)),
+        "en",
+        |store, source| {
+            crate::resume_favorites::set_pin(store);
+            if !matches!(entry, RecordEntry::PlayBar) {
+                let channel = store.load_channels(source, &Default::default()).unwrap()[0]
+                    .channel
+                    .id
+                    .clone();
+                store
+                    .set_parental_blocked(
+                        &iptv_core::parental::Target::live(source.0, channel.as_str()),
+                        true,
+                    )
+                    .unwrap();
+            }
+        },
+    );
+    let channel = {
+        let store = crate::isolated::open_database(&path).unwrap();
+        let rows = store.load_channels(source, &Default::default()).unwrap();
+        rows[0].channel.id.clone()
+    };
+    let live_cell = "role:cell[Generated live program]";
+    step(app.wait_for(live_cell));
+    match entry {
+        RecordEntry::ChannelMenu => {
+            step(app.long_press(live_cell));
+            step(app.press("id:menu-panel >> label:/^Record now · Generated live program/"));
+        }
+        RecordEntry::Details => {
+            crate::personalization::open_program_menu(&mut app);
+            step(app.press("id:menu-panel >> text:Details"));
+            step(app.press("id:description-layer >> text:Record"));
+        }
+        RecordEntry::PlayBar => {
+            step(app.press("text:A"));
+            step(app.press("text:A"));
+            step(app.wait_outside(
+                "play bar has a native source",
+                Duration::from_secs(10),
+                || iptv_app::player_has_source(0),
+            ));
+            step(app.press("label:Video"));
+            // Revalidate against the catalog on Record without first
+            // invalidating the visible native playback fixture.
+            let mut store = crate::isolated::open_database(&path).unwrap();
+            store
+                .set_parental_blocked(
+                    &iptv_core::parental::Target::live(source.0, channel.as_str()),
+                    true,
+                )
+                .unwrap();
+            drop(store);
+            step(app.press("id:play-bar-record"));
+        }
+    }
+    step(app.wait_for_within(
+        "id:parental-layer >> text:Enter parental PIN",
+        Duration::from_secs(20),
+    ));
+    let mut store = crate::isolated::open_database(&path).unwrap();
+    let original = store.source(source).unwrap().unwrap().source;
+    let incarnation = store.source_incarnation(source).unwrap();
+    // Keep the airing unchanged so only the playlist identity is replaced.
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs() as i64;
+    let window = EpgWindow::from(now, 2);
+    let guide = store.load_epg(source, &window).unwrap();
+    let stored = store.epg_guide(source).unwrap().unwrap();
+    let (key, binding) = guide.bindings().next().unwrap();
+    assert_eq!(key.as_str(), channel.as_str());
+    let program = guide.program_at(key, now).unwrap().data();
+    let feed = &stored.feeds[0].meta;
+    let mut stage = EpgStage::create_in_store(&store, path.parent().unwrap()).unwrap();
+    stage
+        .begin_feed(binding.source, feed.config.priority, feed.config.store, now)
+        .unwrap();
+    stage.program(&binding.epg_id, &program).unwrap();
+    stage.finish_feed().unwrap();
+    store.delete_source(source).unwrap();
+    assert_eq!(store.add_source(&original).unwrap(), source);
+    assert_ne!(store.source_incarnation(source).unwrap(), incarnation);
+    let parsed = iptv_providers::m3u::parse_m3u(&format!(
+        "#EXTM3U\n#EXTINF:-1 tvg-id=\"generated\" group-title=\"Generated group\",A\n{url}\n"
+    ));
+    assert_eq!(parsed.channels.items[0].id, channel);
+    store
+        .replace_catalog(source, &parsed.groups, &parsed.channels.items, &[], &[])
+        .unwrap();
+    let import = EpgImport {
+        bindings: vec![(key.clone(), binding.clone())],
+        ..EpgImport::default()
+    };
+    store
+        .replace_epg(source, &mut stage, &import, std::slice::from_ref(feed), 0)
+        .unwrap();
+    let replacement = store.load_epg(source, &window).unwrap();
+    assert_eq!(replacement.program_at(key, now).unwrap().data(), program);
+    drop(store);
+    crate::resume_favorites::unlock(&mut app);
+    step(app.wait_for_gone(
+        "id:parental-layer >> text:Enter parental PIN",
+        Duration::from_secs(20),
+    ));
+    step(app.wait_for_within(
+        "id:app-notice >> text:Saved guide channel is unavailable",
+        Duration::from_secs(20),
+    ));
+    let persisted = jobs(&path);
+    assert!(
+        persisted.is_empty(),
+        "the replacement source was admitted: {persisted:?}"
+    );
+}
+
+#[test]
+fn channel_menu_record_pin_rejects_a_replaced_source() {
+    let Some(home) = isolated!() else { return };
+    record_entry_refuses_replaced_source(&home, RecordEntry::ChannelMenu);
+}
+
+#[test]
+fn ordinary_details_record_pin_rejects_a_replaced_source() {
+    let Some(home) = isolated!() else { return };
+    record_entry_refuses_replaced_source(&home, RecordEntry::Details);
+}
+
+#[test]
+fn play_bar_record_pin_rejects_a_replaced_source() {
+    let Some(home) = isolated!() else { return };
+    record_entry_refuses_replaced_source(&home, RecordEntry::PlayBar);
+}
