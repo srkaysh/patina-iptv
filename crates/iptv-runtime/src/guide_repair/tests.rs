@@ -2280,9 +2280,12 @@ fn apply_and_undo_recheck_stale_grant_after_acquiring_sqlite_immediate_lock() {
         held_rx.recv().unwrap();
 
         let (passed_precheck_tx, passed_precheck_rx) = futures_channel::oneshot::channel();
-        install_before_repair_tx_hook(plan.id.clone(), move || {
-            let _ = passed_precheck_tx.send(());
-        });
+        fixture.owner.repairs.borrow_mut().before_tx_hooks.insert(
+            plan.id.clone(),
+            Box::new(move || {
+                let _ = passed_precheck_tx.send(());
+            }),
+        );
 
         let owner = fixture.owner.clone();
         let plan_id = plan.id.clone();
@@ -2345,9 +2348,12 @@ fn apply_and_undo_recheck_stale_grant_after_acquiring_sqlite_immediate_lock() {
         held_rx.recv().unwrap();
 
         let (passed_precheck_tx, passed_precheck_rx) = futures_channel::oneshot::channel();
-        install_before_repair_tx_hook(saved.commit.id.clone(), move || {
-            let _ = passed_precheck_tx.send(());
-        });
+        fixture.owner.repairs.borrow_mut().before_tx_hooks.insert(
+            saved.commit.id.clone(),
+            Box::new(move || {
+                let _ = passed_precheck_tx.send(());
+            }),
+        );
 
         let owner = fixture.owner.clone();
         let commit_id = saved.commit.id.clone();

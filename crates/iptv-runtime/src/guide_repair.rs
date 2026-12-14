@@ -34,35 +34,6 @@ fn ensure_settings_write_allowed(owner: &Runtime) -> Result<()> {
     Ok(())
 }
 
-#[cfg(all(test, feature = "native"))]
-type BeforeRepairTxHookMap = HashMap<String, Box<dyn FnOnce() + Send>>;
-
-#[cfg(all(test, feature = "native"))]
-static BEFORE_REPAIR_TX_HOOKS: std::sync::Mutex<Option<BeforeRepairTxHookMap>> =
-    std::sync::Mutex::new(None);
-
-#[cfg(all(test, feature = "native"))]
-fn install_before_repair_tx_hook(id: String, hook: impl FnOnce() + Send + 'static) {
-    let mut guard = BEFORE_REPAIR_TX_HOOKS
-        .lock()
-        .unwrap_or_else(|e| e.into_inner());
-    guard
-        .get_or_insert_with(HashMap::new)
-        .insert(id, Box::new(hook));
-}
-
-#[cfg(all(test, feature = "native"))]
-fn run_before_repair_tx_hook(id: &str) {
-    let hook = BEFORE_REPAIR_TX_HOOKS
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .as_mut()
-        .and_then(|map| map.remove(id));
-    if let Some(hook) = hook {
-        hook();
-    }
-}
-
 const MAX_PLANS: usize = 32;
 const MAX_OPERATIONS: usize = 128;
 const PREVIEW_DEADLINE: Duration = Duration::from_secs(15);
@@ -83,6 +54,8 @@ pub(crate) struct State {
     applying: HashSet<String>,
     operations: HashMap<String, Operation>,
     refreshes: HashMap<SourceId, (String, CancelToken)>,
+    #[cfg(all(test, feature = "native"))]
+    before_tx_hooks: HashMap<String, Box<dyn FnOnce() + Send>>,
 }
 impl State {
     fn reserve(&mut self, id: &str) -> Result<()> {
@@ -129,6 +102,8 @@ impl State {
         for (_, (_, cancel)) in self.refreshes.drain() {
             cancel.cancel();
         }
+        #[cfg(all(test, feature = "native"))]
+        self.before_tx_hooks.clear();
     }
 }
 struct Applying {
@@ -498,6 +473,8 @@ impl Runtime {
             let writer_phase = phase.clone();
             let worker_plan = plan.clone();
             let services_for_write = services.clone();
+            #[cfg(all(test, feature = "native"))]
+            let before_tx = owner.repairs.borrow_mut().before_tx_hooks.remove(&id);
             let saved = services.call(move |store| {
                 if token.is_canceled() {
                     return Ok(Err(Error::Canceled));
@@ -523,7 +500,9 @@ impl Runtime {
                     return Ok(Err(error));
                 }
                 #[cfg(all(test, feature = "native"))]
-                run_before_repair_tx_hook(&id_for_write);
+                if let Some(hook) = before_tx {
+                    hook();
+                }
                 let saved = store.apply_guide_repair_checked(
                     &id_for_write,
                     &digest,
@@ -614,6 +593,8 @@ impl Runtime {
             let phase = std::sync::Arc::new(std::sync::atomic::AtomicU8::new(0));
             let writer_phase = phase.clone();
             let services_for_write = services.clone();
+            #[cfg(all(test, feature = "native"))]
+            let before_tx = owner.repairs.borrow_mut().before_tx_hooks.remove(&id);
             let saved = services.call(move |store| {
                 if token.is_canceled() {
                     return Ok(Err(Error::Canceled));
@@ -633,7 +614,9 @@ impl Runtime {
                     return Ok(Err(error));
                 }
                 #[cfg(all(test, feature = "native"))]
-                run_before_repair_tx_hook(&id);
+                if let Some(hook) = before_tx {
+                    hook();
+                }
                 let result = match store.undo_guide_repair_checked(&id, |has_pin| {
                     crate::store_service::ParentalRepo::settings_write_allowed(
                         has_pin,
