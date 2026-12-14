@@ -1627,4 +1627,99 @@ mod tests {
         });
         owner.dispose();
     }
+
+    #[test]
+    fn move_pin_approval_rejects_background_reload_change_at_same_epoch() {
+        let rt = Runtime::default();
+        let _entered = rt.enter();
+        let state = Rc::new(RefCell::new(FakeState {
+            groups: vec![sample_group(1, "First"), sample_group(2, "Second")],
+            members: ["ch1", "ch2"]
+                .map(|id| Member {
+                    id: id.into(),
+                    name: format!("Channel {id}"),
+                })
+                .into(),
+            ..Default::default()
+        }));
+        let parked: ParkedGuard = Rc::default();
+        let parked_hook = Rc::clone(&parked);
+        let hooks = CustomGroupsHooks {
+            protected_settings_if: Rc::new(move |current, done| {
+                *parked_hook.borrow_mut() = Some((current, done));
+            }),
+            ..Default::default()
+        };
+        let (owner, ()) = create_root(|| {
+            let store = CustomGroupsStore::new(
+                FakePort(Rc::clone(&state)),
+                ImmediateTasks,
+                FakeKeyboard(Rc::clone(&state)),
+                hooks,
+            );
+            store.open(SourceId(1));
+            store.act(2); // Detail(First)
+            store.act(0); // Members(First)
+            store.toggle_member("ch1");
+            store.act(4); // Destination(moving = true)
+            let epoch_before = store.current_epoch();
+            state.borrow_mut().needs_parental = true;
+            store.act(1); // Move "ch1" -> Second (parks PIN approval)
+            assert!(parked.borrow().is_some());
+
+            // Background reload removes the selected member at the same epoch (no Back).
+            state.borrow_mut().members.retain(|m| m.id != "ch1");
+            store.reload();
+            assert_eq!(store.current_epoch(), epoch_before);
+
+            state.borrow_mut().needs_parental = false;
+            let (current, done) = parked.borrow_mut().take().unwrap();
+            assert!(
+                !current(),
+                "removing a selected member during reload must invalidate move guard at same epoch"
+            );
+            done();
+            assert!(
+                state.borrow().transferred.is_empty(),
+                "stale move approval after member drop must not transfer"
+            );
+
+            // Restore members and test destination group disappearing at the same epoch.
+            state.borrow_mut().members = ["ch1", "ch2"]
+                .map(|id| Member {
+                    id: id.into(),
+                    name: format!("Channel {id}"),
+                })
+                .into();
+            assert!(store.back()); // Members(First)
+            store.reload();
+            store.toggle_member("ch1");
+            store.act(4); // Destination(moving = true)
+            let epoch_before = store.current_epoch();
+            state.borrow_mut().needs_parental = true;
+            store.act(1); // Move "ch1" -> Second (parks PIN approval)
+            assert!(parked.borrow().is_some());
+
+            // Background reload drops the destination group at the same epoch (no Back).
+            state
+                .borrow_mut()
+                .groups
+                .retain(|g| g.id != CustomGroupId(2));
+            store.reload();
+            assert_eq!(store.current_epoch(), epoch_before);
+
+            state.borrow_mut().needs_parental = false;
+            let (current, done) = parked.borrow_mut().take().unwrap();
+            assert!(
+                !current(),
+                "dropping the destination group during reload must invalidate move guard at same epoch"
+            );
+            done();
+            assert!(
+                state.borrow().transferred.is_empty(),
+                "stale move approval after destination drop must not transfer"
+            );
+        });
+        owner.dispose();
+    }
 }

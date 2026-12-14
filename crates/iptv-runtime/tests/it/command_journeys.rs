@@ -244,10 +244,55 @@ fn organization_edits_preserve_provider_identity_and_the_other_source() {
         OrganizationScope::Channels,
         keys[0].to_string(),
         "Generated org alias".into(),
-        incarnation,
+        incarnation.clone(),
     ))
     .unwrap();
     assert_eq!(stored_name(), "Generated org alias");
+    let groups = block_on(commands::organization_items(
+        &runtime,
+        first,
+        OrganizationScope::Groups,
+        vec![],
+    ))
+    .unwrap();
+    let group_id = groups[0].id.clone();
+    let provider_group_name = groups[0].name.clone();
+    let stored_group_name = || {
+        block_on(commands::organization_items(
+            &runtime,
+            first,
+            OrganizationScope::Groups,
+            vec![],
+        ))
+        .unwrap()
+        .into_iter()
+        .find(|item| item.id == group_id)
+        .unwrap()
+        .name
+    };
+    assert!(
+        block_on(commands::rename_organization_item(
+            &runtime,
+            first,
+            OrganizationScope::Groups,
+            group_id.clone(),
+            "Stale group name".into(),
+            "previous-generated-incarnation".into(),
+        ))
+        .is_err(),
+        "ordinary group rename must reject a stale playlist incarnation"
+    );
+    assert_eq!(stored_group_name(), provider_group_name);
+    block_on(commands::rename_organization_item(
+        &runtime,
+        first,
+        OrganizationScope::Groups,
+        group_id.clone(),
+        "Generated group alias".into(),
+        incarnation,
+    ))
+    .unwrap();
+    assert_eq!(stored_group_name(), "Generated group alias");
     block_on(commands::hide_channel(&runtime, first, keys[0].to_string())).unwrap();
     let items = block_on(commands::organization_items(
         &runtime,
