@@ -2,7 +2,7 @@
 use super::Action;
 use crate::shell::overlays::Overlay;
 
-pub(super) fn apply(ui: nsh_core::prelude::Owner, action: Action) -> bool {
+pub(super) fn apply(ui: nsh_core::prelude::Owner, action: Action, fullscreen: bool) -> bool {
     let top = crate::wiring::navigation::top_overlay(ui);
     match top {
         Some(Overlay::QuitConfirm) => crate::shell::desktop::quit_confirm::key(ui, action),
@@ -122,7 +122,9 @@ pub(super) fn apply(ui: nsh_core::prelude::Owner, action: Action) -> bool {
         }
         Some(Overlay::AppUpdateNotice) => crate::root::updates::notice_key(ui, action),
         Some(Overlay::AppUpdate) => crate::root::updates::key(ui, action),
-        Some(Overlay::Settings) => crate::root::settings_screen::key(ui, action),
+        Some(Overlay::Settings) => {
+            crate::root::settings_screen::key(ui, action);
+        }
         Some(Overlay::GuideAssign) => {
             if let Some(store) = ui
                 .run(crate::stores::window::WindowSet::lookup)
@@ -145,7 +147,9 @@ pub(super) fn apply(ui: nsh_core::prelude::Owner, action: Action) -> bool {
         Some(Overlay::Chooser | Overlay::Leave) => chooser(ui, action, top == Some(Overlay::Leave)),
         Some(Overlay::Description) => description(ui, action),
         Some(Overlay::Menu | Overlay::PlaylistMenu) => menu(ui, action),
-        None => return false,
+        None => {
+            return fullscreen && crate::root::settings_screen::key(ui, action);
+        }
     }
     true
 }

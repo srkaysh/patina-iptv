@@ -413,6 +413,7 @@ pub(crate) struct SettingsStore {
     /// Identity of the open VPN flow. Changes only when a flow opens, closes
     /// or is replaced; async VPN results compare it through `VpnTicket`.
     vpn_flow_epoch: Stored<u64>,
+    vpn_banner_focus: Signal<u8>,
     vpn_summary: Signal<VpnSummary>,
     last_page: Signal<&'static str>,
     revision: Signal<u64>,
@@ -440,6 +441,7 @@ impl SettingsStore {
             vpn_flow: stored(RefCell::new(None)),
             vpn_version: signal(0),
             vpn_flow_epoch: stored(0),
+            vpn_banner_focus: signal(0),
             vpn_summary: signal(VpnSummary::default()),
             last_page: signal("general"),
             revision: signal(0),
@@ -749,17 +751,20 @@ impl SettingsStore {
         );
     }
 
-    pub(crate) fn key(&self, action: Action) {
+    pub(crate) fn key(&self, action: Action) -> bool {
         let Some(key) = screen_key(action) else {
-            return;
+            return self.is_open();
         };
+        if !self.is_open() {
+            return self.vpn_banner_key(key);
+        }
         if self.vpn_flow_active() {
             self.vpn_key(key);
-            return;
+            return true;
         }
         if self.mapping.with_untracked(Option::is_some) {
             self.mapping_key(key, None);
-            return;
+            return true;
         }
         let typing = self.editing_text();
         let mut effect = Effect::None;
@@ -779,6 +784,7 @@ impl SettingsStore {
             self.keyboard().dismiss_keyboard();
         }
         self.apply_effect(effect);
+        true
     }
 
     pub(crate) fn back(&self) -> bool {
@@ -1189,7 +1195,7 @@ impl SettingsStore {
         })
     }
 
-    pub(crate) fn vpn_overlay(&self) -> (Option<EditorKind>, bool, Option<VpnEditorView>) {
+    pub(crate) fn vpn_overlay(&self) -> (Option<EditorKind>, Option<u8>, Option<VpnEditorView>) {
         let ui = self.vpn_ui_inner();
         (self.editor_kind_inner(), ui.blocked, ui.editor)
     }
@@ -2467,6 +2473,45 @@ mod tests {
             let _ = new.send(ImportResult::Failed("new link failed".to_owned()));
             tasks.run();
             assert_eq!(note(&store), "new link failed");
+        });
+        owner.dispose();
+    }
+
+    #[test]
+    fn blocked_banner_remote_navigation_reaches_all_four_actions() {
+        let rt = nsh_core::element::Runtime::default();
+        let _entered = rt.enter();
+        let state = protected_settings_state();
+        state.vpn_state.set(VpnState::Blocked);
+        let (owner, ()) = nsh_core::element::create_root(|| {
+            let store = SettingsStore::new(
+                DeferredPort(Rc::clone(&state)),
+                ReadyTasks,
+                NoNotices,
+                NoKeyboard,
+                crate::stores::fakes::settings::hooks(),
+            );
+            assert!(!store.is_open());
+            assert_eq!(store.vpn_overlay().1, Some(0));
+            assert!(!store.key(Action::Back), "Back must pass through to player");
+            assert!(store.key(Action::MoveRight));
+            assert_eq!(store.vpn_overlay().1, Some(1));
+            assert!(store.key(Action::MoveRight));
+            assert_eq!(store.vpn_overlay().1, Some(2));
+            assert!(store.key(Action::MoveRight));
+            assert_eq!(store.vpn_overlay().1, Some(3));
+            assert!(store.key(Action::MoveRight));
+            assert_eq!(store.vpn_overlay().1, Some(3), "clamped at last button");
+            assert!(store.key(Action::MoveLeft));
+            assert_eq!(store.vpn_overlay().1, Some(2));
+            // Select "Turn off VPN" (index 2).
+            assert!(store.key(Action::Select));
+            assert_eq!(*state.vpn_toggles.borrow(), vec![false]);
+            assert_eq!(store.vpn_overlay().1, None);
+            assert!(
+                !store.key(Action::MoveRight),
+                "inactive once no longer blocked"
+            );
         });
         owner.dispose();
     }

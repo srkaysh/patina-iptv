@@ -411,7 +411,7 @@ fn vpn_phone_setup(store: SettingsStore, kit: Kit, touch: TouchHook) -> impl Int
                 }),
         )
         .child(
-            ui_kit::card_kit(kit, size, 640.0)
+            ui_kit::card_kit(kit, size, 720.0)
                 .gap(move || size.px(14.0))
                 .bg(move || rgb(kit.with_theme(|t| t.background.alt)))
                 .child(ui_kit::title(size, move || tr("Set up from phone")))
@@ -445,6 +445,7 @@ fn vpn_phone_setup(store: SettingsStore, kit: Kit, touch: TouchHook) -> impl Int
                         .child(
                             view()
                                 .flex_1()
+                                .min_w(px(0.0))
                                 .gap(move || size.px(8.0))
                                 .child(ui_kit::body(size, move || {
                                     if expired() {

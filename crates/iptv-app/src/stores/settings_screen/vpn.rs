@@ -20,7 +20,8 @@ pub(super) const DNS_PRESETS: &[(IpAddr, &str)] = &[
 /// Consolidated VPN UI snapshot projected to `screens/settings_view/`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct VpnUiView {
-    pub(crate) blocked: bool,
+    /// Focused button (`0..=3`) when the VPN is `Blocked`, else `None`.
+    pub(crate) blocked: Option<u8>,
     pub(crate) editor: Option<VpnEditorView>,
 }
 
@@ -63,6 +64,7 @@ pub(crate) enum VpnAction {
     PickServer(usize),
     SaveImport { turn_on: bool },
     RetryNow,
+    TurnOffVpn,
     OpenVpnSettings,
     OpenBlockedSwitchServer,
 }
@@ -110,6 +112,7 @@ pub(super) trait VpnControls {
     fn present_pending_import(&self, pending: PendingImport);
     fn vpn_action_inner(&self, action: VpnAction);
     fn vpn_key(&self, key: Key);
+    fn vpn_banner_key(&self, key: Key) -> bool;
 }
 
 impl SettingsStore {
@@ -133,7 +136,8 @@ impl VpnControls for SettingsStore {
     fn vpn_ui_inner(&self) -> VpnUiView {
         self.revision.get();
         self.vpn_version.get();
-        let blocked = self.port().vpn_state() == iptv_core::vpn::VpnState::Blocked;
+        let blocked = (self.port().vpn_state() == iptv_core::vpn::VpnState::Blocked)
+            .then(|| self.vpn_banner_focus.get().min(3));
         let editor = self.vpn_flow.with(|f| match &*f.borrow() {
             Some(VpnFlow::EnterLink {
                 text,
@@ -666,6 +670,30 @@ impl VpnControls for SettingsStore {
                     }
                 }));
             }
+            VpnAction::TurnOffVpn => {
+                let run = move || {
+                    let port = store.port();
+                    let task = port.vpn_command(VpnCommand::SetEnabled(false));
+                    store.tasks().spawn(Box::pin(async move {
+                        task.await;
+                        if store.owner.is_live() {
+                            store.on_external_changed();
+                            store.refresh_vpn_summary();
+                        }
+                    }));
+                };
+                if self.needs_settings_pin() {
+                    (self.hooks().protected_settings_if)(
+                        Box::new(move || {
+                            store.owner.is_live()
+                                && store.port().vpn_state() == iptv_core::vpn::VpnState::Blocked
+                        }),
+                        Box::new(run),
+                    );
+                } else {
+                    run();
+                }
+            }
             VpnAction::OpenVpnSettings => {
                 self.last_page.set("vpn");
                 self.open();
@@ -879,6 +907,32 @@ impl VpnControls for SettingsStore {
                 }
                 _ => {}
             },
+        }
+    }
+
+    fn vpn_banner_key(&self, key: Key) -> bool {
+        if self.port().vpn_state() != iptv_core::vpn::VpnState::Blocked {
+            return false;
+        }
+        match key {
+            Key::Left => {
+                self.vpn_banner_focus.update(|f| *f = f.saturating_sub(1));
+                true
+            }
+            Key::Right => {
+                self.vpn_banner_focus.update(|f| *f = (*f + 1).min(3));
+                true
+            }
+            Key::Ok => {
+                match self.vpn_banner_focus.get_untracked().min(3) {
+                    0 => self.vpn_action_inner(VpnAction::OpenBlockedSwitchServer),
+                    1 => self.vpn_action_inner(VpnAction::RetryNow),
+                    2 => self.vpn_action_inner(VpnAction::TurnOffVpn),
+                    _ => self.vpn_action_inner(VpnAction::OpenVpnSettings),
+                }
+                true
+            }
+            _ => false,
         }
     }
 }

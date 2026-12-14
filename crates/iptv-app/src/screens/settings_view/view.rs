@@ -48,7 +48,7 @@ pub(crate) fn layer(
             move || screen(store, kit, touch, size),
         ))
         .child(when(
-            move || !store.is_open() && store.vpn_overlay().1,
+            move || !store.is_open() && store.vpn_overlay().1.is_some(),
             move || vpn_blocked_banner(store, kit, touch, size),
         ))
 }
@@ -59,6 +59,7 @@ fn vpn_blocked_banner(
     touch: TouchHook,
     size: Scale,
 ) -> impl IntoElement {
+    let focused = move |idx: u8| kit.keys_shown() && store.vpn_overlay().1 == Some(idx);
     view()
         .test_id("vpn-blocked-banner")
         .absolute()
@@ -68,16 +69,18 @@ fn vpn_blocked_banner(
         .items_center()
         .pointer_events(PointerEvents::BoxNone)
         .child(
-            ui_kit::card_kit(kit, size, 720.0)
+            ui_kit::card_kit(kit, size, 860.0)
                 .flex_row()
+                .flex_wrap()
                 .items_center()
-                .gap(move || size.px(14.0))
+                .gap(move || size.px(12.0))
                 .border(px(1.5))
                 .border_color(rgb(ERROR))
                 .bg(move || rgb(kit.with_theme(|t| t.background.alt)))
                 .child(
                     view()
                         .flex_1()
+                        .min_w(move || size.px(220.0))
                         .gap(move || size.px(4.0))
                         .child(
                             ui_kit::body(size, move || tr("✕ Playback paused — VPN disconnected"))
@@ -87,32 +90,51 @@ fn vpn_blocked_banner(
                             tr("Traffic is paused to prevent leaks.")
                         })),
                 )
-                .child(ui_kit::button_kit(
-                    kit,
-                    touch,
-                    size,
-                    move || tr("Switch server"),
-                    move || kit.keys_shown(),
-                    move || {
-                        store.editor_action(EditorAction::Vpn(VpnAction::OpenBlockedSwitchServer))
-                    },
-                ))
-                .child(ui_kit::button_kit(
-                    kit,
-                    touch,
-                    size,
-                    move || tr("Retry"),
-                    || false,
-                    move || store.editor_action(EditorAction::Vpn(VpnAction::RetryNow)),
-                ))
-                .child(ui_kit::button_kit(
-                    kit,
-                    touch,
-                    size,
-                    move || tr("VPN settings"),
-                    || false,
-                    move || store.editor_action(EditorAction::Vpn(VpnAction::OpenVpnSettings)),
-                )),
+                .child(
+                    view()
+                        .flex_row()
+                        .flex_wrap()
+                        .items_center()
+                        .gap(move || size.px(10.0))
+                        .child(ui_kit::button_kit(
+                            kit,
+                            touch,
+                            size,
+                            move || tr("Switch server"),
+                            move || focused(0),
+                            move || {
+                                store.editor_action(EditorAction::Vpn(
+                                    VpnAction::OpenBlockedSwitchServer,
+                                ))
+                            },
+                        ))
+                        .child(ui_kit::button_kit(
+                            kit,
+                            touch,
+                            size,
+                            move || tr("Retry"),
+                            move || focused(1),
+                            move || store.editor_action(EditorAction::Vpn(VpnAction::RetryNow)),
+                        ))
+                        .child(ui_kit::button_kit(
+                            kit,
+                            touch,
+                            size,
+                            move || tr("Turn off VPN"),
+                            move || focused(2),
+                            move || store.editor_action(EditorAction::Vpn(VpnAction::TurnOffVpn)),
+                        ))
+                        .child(ui_kit::button_kit(
+                            kit,
+                            touch,
+                            size,
+                            move || tr("VPN settings"),
+                            move || focused(3),
+                            move || {
+                                store.editor_action(EditorAction::Vpn(VpnAction::OpenVpnSettings))
+                            },
+                        )),
+                ),
         )
 }
 
