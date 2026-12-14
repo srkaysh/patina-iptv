@@ -22,6 +22,10 @@ impl LiveCustomGroupsPort {
     pub(crate) fn new(runtime: Rc<Runtime>) -> Self {
         Self { runtime }
     }
+
+    fn settings_grant_missing(&self) -> bool {
+        !self.runtime.parental_has_pin() || !self.runtime.parental_settings_allowed()
+    }
 }
 
 impl CustomGroupsPort for LiveCustomGroupsPort {
@@ -96,7 +100,7 @@ impl CustomGroupsPort for LiveCustomGroupsPort {
     }
 
     fn needs_parental_for_source(&self, source: SourceId) -> bool {
-        !self.runtime.parental_settings_allowed()
+        self.settings_grant_missing()
             && self.runtime.parental_blocked_targets().iter().any(|t| {
                 t.source == source.0 && t.kind == ContentKind::Group && t.id.starts_with("custom:")
             })
@@ -108,7 +112,6 @@ impl CustomGroupsPort for LiveCustomGroupsPort {
             kind: ContentKind::Group,
             id: format!("custom:{}", group.0),
         };
-        self.runtime.parental_explicitly_blocked(&target)
-            && !self.runtime.parental_settings_allowed()
+        self.runtime.parental_explicitly_blocked(&target) && self.settings_grant_missing()
     }
 }

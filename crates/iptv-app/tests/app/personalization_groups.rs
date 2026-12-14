@@ -692,3 +692,139 @@ fn the_external_player_option_needs_a_player_and_falls_back_without_one() {
     step(app.wait_for(option));
     assert!(app.screen().accessibility_state(option).unwrap().disabled);
 }
+
+#[test]
+fn synced_blocked_custom_group_requests_local_pin_setup_and_completes_with_fresh_grant() {
+    let Some(home) = isolated!() else { return };
+    let mut f = launch_prepared(
+        home,
+        Settings::new(),
+        |path, source| {
+            let mut store = crate::isolated::open_database(path).unwrap();
+            let blocked = store.create_custom_group(source, "Synced blocked").unwrap();
+            let channels = store
+                .load_channels(
+                    source,
+                    &ChannelQuery {
+                        scope: ChannelScope::All,
+                        ..Default::default()
+                    },
+                )
+                .unwrap();
+            store
+                .add_to_custom_group(blocked, &channels[0].channel.id)
+                .unwrap();
+            let target = iptv_core::parental::Target {
+                source: source.0,
+                kind: iptv_core::parental::ContentKind::Group,
+                id: format!("custom:{}", blocked.0),
+            };
+            // Synced parental_blocks row without a local PIN credential.
+            store.set_parental_blocked(&target, true).unwrap();
+        },
+        |_| {},
+        |_| {},
+    );
+    let app = &mut f.app;
+    let enter_pin = |app: &mut crate::headless::Headless| {
+        for digit in ["2", "4", "6", "8"] {
+            step(app.press(&format!("id:parental-layer >> text:{digit}")));
+        }
+        step(app.press("id:parental-layer >> text:Continue"));
+    };
+
+    // 1) Dismissing PIN setup leaves the custom groups screen closed and the blocked group intact.
+    menu(app, "New group…");
+    step(app.wait_for("id:parental-layer >> text:Choose a new PIN"));
+    step(app.press("id:parental-layer >> text:Cancel"));
+    step(app.wait_for_gone(
+        "id:parental-layer >> text:Choose a new PIN",
+        Duration::from_secs(5),
+    ));
+    assert!(
+        !app.screen().matches("id:custom-groups-screen").unwrap(),
+        "dismissed PIN setup must not open custom groups"
+    );
+    let groups_after_cancel = crate::isolated::open_database(&f.path)
+        .unwrap()
+        .custom_groups(f.source)
+        .unwrap();
+    assert_eq!(groups_after_cancel.len(), 1);
+    assert_eq!(groups_after_cancel[0].name, "Synced blocked");
+
+    // 2) Completing local PIN setup resumes with a fresh settings grant; subsequent
+    //    blocked group delete uses the valid existing grant with no second PIN prompt.
+    menu(app, "New group…");
+    step(app.wait_for("id:parental-layer >> text:Choose a new PIN"));
+    enter_pin(app);
+    step(app.wait_for("id:parental-layer >> text:Confirm new PIN"));
+    enter_pin(app);
+    step(app.wait_for_within(
+        "id:parental-layer >> text:Save your recovery code",
+        Duration::from_secs(20),
+    ));
+    step(app.press("id:parental-layer >> text:I saved the code"));
+    step(app.wait_for("id:custom-groups-screen >> text:/^Synced blocked/"));
+    step(app.press("id:custom-groups-screen >> text:/^Synced blocked/"));
+    step(app.wait_for("id:custom-groups-screen >> text:Delete group"));
+    step(app.press("id:custom-groups-screen >> text:Delete group"));
+    step(app.wait_for("id:custom-groups-screen >> text:Delete group and memberships"));
+    step(app.press("id:custom-groups-screen >> text:Delete group and memberships"));
+    step(crate::isolated::wait_outside(
+        app,
+        "synced blocked group deleted after fresh local PIN grant",
+        Duration::from_secs(5),
+        || {
+            crate::isolated::open_database(&f.path)
+                .unwrap()
+                .custom_groups(f.source)
+                .unwrap()
+                .is_empty()
+        },
+    ));
+    assert!(
+        !app.screen().matches("id:parental-card").unwrap(),
+        "valid existing settings grant must not prompt again"
+    );
+}
+
+#[test]
+fn unblocked_custom_group_without_pin_needs_no_prompt() {
+    let Some(home) = isolated!() else { return };
+    let mut f = launch_prepared(
+        home,
+        Settings::new(),
+        |path, source| {
+            let mut store = crate::isolated::open_database(path).unwrap();
+            store
+                .create_custom_group(source, "Open collection")
+                .unwrap();
+        },
+        |_| {},
+        |_| {},
+    );
+    let app = &mut f.app;
+    menu(app, "New group…");
+    step(app.wait_for("id:custom-groups-screen >> text:/^Open collection/"));
+    assert!(
+        !app.screen().matches("id:parental-card").unwrap(),
+        "unblocked custom group without PIN must not prompt for PIN setup"
+    );
+    step(app.press("id:custom-groups-screen >> text:/^Open collection/"));
+    step(app.wait_for("id:custom-groups-screen >> text:Delete group"));
+    step(app.press("id:custom-groups-screen >> text:Delete group"));
+    step(app.wait_for("id:custom-groups-screen >> text:Delete group and memberships"));
+    step(app.press("id:custom-groups-screen >> text:Delete group and memberships"));
+    step(crate::isolated::wait_outside(
+        app,
+        "unblocked custom group deleted without PIN",
+        Duration::from_secs(5),
+        || {
+            crate::isolated::open_database(&f.path)
+                .unwrap()
+                .custom_groups(f.source)
+                .unwrap()
+                .is_empty()
+        },
+    ));
+}
