@@ -932,6 +932,7 @@ mod history_order {
         FailedClear,
         RecoveredLoad,
         ReplacedLoad,
+        RejectedMerge,
         LoadBeforeOpen,
         LoadBeforeClose,
         LoadAfterClose,
@@ -1093,13 +1094,23 @@ mod history_order {
                 executor.block_on(failed);
                 std::fs::remove_dir(&legacy).unwrap();
             }
-            RecoveredLoad | ReplacedLoad => {
+            RecoveredLoad | ReplacedLoad | RejectedMerge => {
                 root::search::open(main);
                 assert!(screen(main_store).is_empty());
                 let (secondary, other) = window(1);
                 root::search::open(secondary);
                 submit(secondary, other);
-                if matches!(case, ReplacedLoad) {
+                if matches!(case, RejectedMerge) {
+                    let raw = rusqlite::Connection::open(dir.path().join("iptv.sqlite")).unwrap();
+                    let hex = "44".repeat(32);
+                    raw.pragma_update(None, "key", format!("x'{hex}'")).unwrap();
+                    raw.execute_batch(
+                        "CREATE TRIGGER reject_history BEFORE INSERT ON search_history
+                         BEGIN SELECT RAISE(ABORT, 'synthetic history failure'); END;",
+                    )
+                    .unwrap();
+                }
+                if matches!(case, ReplacedLoad | RejectedMerge) {
                     close(secondary);
                     let save = tasks.0.borrow_mut().pop().expect("merge reply");
                     executor.block_on(startup);
@@ -1237,5 +1248,9 @@ mod history_order {
     #[test]
     fn a_merge_superseding_startup_fills_an_untouched_window() {
         check(Case::ReplacedLoad, &["newer", "older"]);
+    }
+    #[test]
+    fn a_rejected_merge_superseding_startup_restores_the_untouched_window() {
+        check(Case::RejectedMerge, &["older"]);
     }
 }

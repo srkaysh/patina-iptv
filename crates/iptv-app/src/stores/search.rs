@@ -146,8 +146,8 @@ pub(crate) trait SearchPort {
     fn search_history_epoch(&self) -> (u64, u64);
     fn load_search_history(&self) -> BoxFuture<Result<bool, ()>>;
     fn clear_search_history(&self) -> BoxFuture<Result<(), ()>>;
-    /// True when this merge supplied a previously unknown history.
-    fn merge_search_history(&self, edits: SearchHistory) -> BoxFuture<Result<bool, ()>>;
+    /// True if the merge or its readback supplied a previously unknown history.
+    fn merge_search_history(&self, edits: SearchHistory) -> BoxFuture<bool>;
     fn prepare_search_channels(&self, version: u64);
     fn has_program_source(&self) -> bool;
     fn has_program_index(&self) -> bool;
@@ -360,7 +360,7 @@ impl SearchStore {
             let saved = port.merge_search_history(edits);
             let registry = self.registry();
             self.tasks().spawn(Box::pin(async move {
-                if matches!(saved.await, Ok(true)) {
+                if saved.await {
                     registry.fill_empty_history(&*port);
                 }
             }));

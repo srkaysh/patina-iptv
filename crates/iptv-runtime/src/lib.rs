@@ -67,6 +67,7 @@ pub use error::Error;
 pub use favorites::FavoriteRemoval;
 pub use model::StoreQueueStats;
 pub use operations::ExternalPlaybackAuthorization;
+pub use search::SearchHistoryFailure;
 #[cfg(feature = "test-support")]
 pub mod boundary_delay;
 #[cfg(feature = "test-support")]

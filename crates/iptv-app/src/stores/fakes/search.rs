@@ -55,17 +55,14 @@ impl SearchPort for FakeSearchPort {
         Box::pin(async { Ok(()) })
     }
 
-    fn merge_search_history(
-        &self,
-        edits: iptv_search::SearchHistory,
-    ) -> BoxFuture<Result<bool, ()>> {
+    fn merge_search_history(&self, edits: iptv_search::SearchHistory) -> BoxFuture<bool> {
         use iptv_search::SearchHistory;
         let loading = self.history.borrow().is_none();
         let mut history =
             SearchHistory::from_list(self.search_history(), SearchHistory::DEFAULT_CAPACITY);
         history.merge(&edits);
         self.history.replace(Some(history.to_list()));
-        Box::pin(async move { Ok(loading) })
+        Box::pin(async move { loading })
     }
 
     fn prepare_search_channels(&self, _version: u64) {}

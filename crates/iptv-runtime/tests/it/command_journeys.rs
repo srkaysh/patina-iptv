@@ -463,7 +463,8 @@ fn search_history_recovery_keeps_unapplied_queries_unless_cleared() {
         std::fs::create_dir(&legacy).unwrap();
         let runtime = owner(dir.path(), &key);
         for query in ["first", "second"] {
-            assert!(block_on(runtime.merge_search_history(queries(&[query]))).is_err());
+            let failed = block_on(runtime.merge_search_history(queries(&[query]))).unwrap_err();
+            assert!(!failed.recovered);
             assert!(!runtime.search_history_loaded());
         }
         let db = dir.path().join("iptv.sqlite");
@@ -583,7 +584,9 @@ fn search_history_reconciles_rejected_sqlite_writes_without_replaying_them() {
         if operation == "DELETE" {
             assert!(block_on(runtime.clear_search_history()).is_err());
         } else {
-            assert!(block_on(runtime.merge_search_history(queries(&["rejected"]))).is_err());
+            let failed =
+                block_on(runtime.merge_search_history(queries(&["rejected"]))).unwrap_err();
+            assert!(failed.recovered);
         }
         assert_eq!(runtime.search_history(), ["original"], "{operation}");
         raw.execute_batch("DROP TRIGGER generated_history_failure")
@@ -605,5 +608,32 @@ fn search_history_reconciles_rejected_sqlite_writes_without_replaying_them() {
             ["latest", "original"],
             "{operation}"
         );
+    }
+}
+
+#[test]
+fn a_failed_search_history_merge_cannot_publish_after_clear_or_restart() {
+    for restart in [false, true] {
+        let (dir, key, _, _, _) = seeded();
+        let runtime = owner(dir.path(), &key);
+        let legacy = dir.path().join("search-history.json");
+        std::fs::create_dir(&legacy).unwrap();
+        let failed = runtime.merge_search_history(queries(&["discarded"]));
+        // Ensure the write failed while the legacy path was unreadable.
+        assert!(block_on(commands::load_search_history(&runtime, legacy.clone())).is_err());
+        std::fs::remove_dir(&legacy).unwrap();
+        if restart {
+            runtime.start_services();
+        } else {
+            block_on(runtime.clear_search_history()).unwrap();
+        }
+        assert!(block_on(runtime.merge_search_history(queries(&["current"]))).unwrap());
+        assert!(!block_on(failed).unwrap_err().recovered);
+        assert_eq!(runtime.search_history(), ["current"]);
+        assert_eq!(
+            block_on(commands::load_search_history(&runtime, legacy)).unwrap(),
+            ["current"]
+        );
+        assert!(runtime.drain_services());
     }
 }

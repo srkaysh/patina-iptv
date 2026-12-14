@@ -14,9 +14,11 @@ pub(crate) struct State {
     generation: Cell<u64>,
 }
 
-enum HistoryRequest {
-    Load,
-    Mutation,
+/// A failed operation can still install a current snapshot on readback.
+#[derive(Debug)]
+pub struct SearchHistoryFailure {
+    pub error: crate::Error,
+    pub recovered: bool,
 }
 
 #[derive(Default)]
@@ -86,25 +88,39 @@ impl crate::Runtime {
     ) -> impl Future<Output = Result<bool, crate::Error>> + use<> {
         self.recent_searches().saved = None;
         let read = crate::commands::load_search_history(self, self.legacy_history());
-        self.observe_history(HistoryRequest::Load, async move {
+        let observed = self.observe_history(async move {
             let list = read.await?;
             #[cfg(feature = "test-support")]
             crate::boundary_delay::wait_for_hold("search_history", "read").await;
             Ok(list)
-        })
+        });
+        async move {
+            match observed.await {
+                Err(SearchHistoryFailure {
+                    error,
+                    recovered: true,
+                }) => {
+                    log::warn!(
+                        "iptv search: initial history read failed, recovered on readback: {error}"
+                    );
+                    Ok(true)
+                }
+                result => result.map_err(|failure| failure.error),
+            }
+        }
     }
 
     pub fn merge_search_history(
         self: &Rc<Self>,
         edits: SearchHistory,
-    ) -> impl Future<Output = Result<bool, crate::Error>> + use<> {
+    ) -> impl Future<Output = Result<bool, SearchHistoryFailure>> + use<> {
         if let Some(list) = self.recent_searches().saved.as_mut() {
             let mut updated = SearchHistory::from_list(&*list, SearchHistory::DEFAULT_CAPACITY);
             updated.merge(&edits);
             *list = updated.to_list();
         }
         let saved = crate::commands::merge_search_history(self, self.legacy_history(), edits);
-        self.observe_history(HistoryRequest::Mutation, saved)
+        self.observe_history(saved)
     }
 
     pub fn clear_search_history(
@@ -116,9 +132,8 @@ impl crate::Runtime {
             history.saved = Some(Vec::new());
         }
         let cleared = crate::commands::clear_search_history(self, self.legacy_history());
-        self.observe_history(HistoryRequest::Mutation, async move {
-            cleared.await.map(|()| Vec::new())
-        })
+        let observed = self.observe_history(async move { cleared.await.map(|()| Vec::new()) });
+        async move { observed.await.map_err(|failure| failure.error) }
     }
 
     // Replies may arrive out of order or after the originating window is
@@ -126,9 +141,8 @@ impl crate::Runtime {
     // and never submits those edits again.
     fn observe_history<F: Future<Output = Result<Vec<String>, crate::Error>> + 'static>(
         self: &Rc<Self>,
-        request: HistoryRequest,
         reply: F,
-    ) -> impl Future<Output = Result<bool, crate::Error>> + use<F> {
+    ) -> impl Future<Output = Result<bool, SearchHistoryFailure>> + use<F> {
         let revision = {
             let mut history = self.recent_searches();
             history.revision = history.revision.wrapping_add(1);
@@ -156,17 +170,16 @@ impl crate::Runtime {
                             && current()
                         {
                             owner.search.history.borrow_mut().saved = Some(list);
-                            // A recovered load can fill an open screen. A
-                            // recovered snapshot never proves a write worked.
-                            if matches!(request, HistoryRequest::Load) {
-                                log::warn!(
-                                    "iptv search: initial history read failed, recovered on readback: {error}"
-                                );
-                                return Ok(true);
-                            }
+                            return Err(SearchHistoryFailure {
+                                error,
+                                recovered: true,
+                            });
                         }
                     }
-                    Err(error)
+                    Err(SearchHistoryFailure {
+                        error,
+                        recovered: false,
+                    })
                 }
             }
         }
