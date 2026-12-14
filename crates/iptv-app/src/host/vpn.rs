@@ -7,6 +7,8 @@ pub(crate) const PROFILE_SHARING: bool = cfg!(any(target_os = "android", target_
 pub(crate) enum Operation {
     Inspect,
     Import(Zeroizing<Vec<u8>>),
+    #[cfg(any(target_os = "android", target_os = "linux"))]
+    Reserved(super::credential_key::vpn::Reservation),
     Subscribe {
         url: SecretUrl,
         raw: Zeroizing<Vec<u8>>,
@@ -28,38 +30,73 @@ pub(crate) enum Status {
     Unreadable,
 }
 
-pub(crate) async fn operation(runtime: &Runtime, op: Operation) -> Option<Status> {
-    if runtime
-        .check_setting_write("general.vpn_profile")
-        .is_err_and(|err| {
-            !matches!(
-                (&op, err),
-                (
-                    Operation::Delete | Operation::Inspect,
-                    iptv_runtime::model::SaveError::Storage(_)
-                )
-            )
+/// Reserve the receiving device's profile slot before changing its library.
+/// Dropping the returned operation cancels the reservation without storing a key.
+pub(crate) async fn reserve_import(
+    runtime: &Runtime,
+    raw: Zeroizing<Vec<u8>>,
+) -> Option<Operation> {
+    #[cfg(any(target_os = "android", target_os = "linux"))]
+    {
+        if !allowed(runtime, false) {
+            return None;
+        }
+        profile_task(runtime, move |dir| {
+            super::credential_key::vpn::reserve(dir, raw)
         })
-        || runtime
+        .await
+        .map(Operation::Reserved)
+    }
+    #[cfg(not(any(target_os = "android", target_os = "linux")))]
+    {
+        let _ = (runtime, raw);
+        None
+    }
+}
+
+#[cfg(any(target_os = "android", target_os = "linux"))]
+async fn profile_task<T: Send + 'static>(
+    runtime: &Runtime,
+    task: impl FnOnce(&std::path::Path) -> Result<T, super::credential_key::vpn::Unavailable>
+    + Send
+    + 'static,
+) -> Option<T> {
+    let dir = runtime.data_dir().to_owned();
+    runtime
+        .spawn_network(async move {
+            tokio::task::spawn_blocking(move || task(&dir))
+                .await
+                .ok()?
+                .ok()
+        })
+        .await
+        .ok()
+        .flatten()
+}
+
+fn allowed(runtime: &Runtime, recovery: bool) -> bool {
+    let writable = match runtime.check_setting_write("general.vpn_profile") {
+        Ok(()) => true,
+        Err(iptv_runtime::model::SaveError::Storage(_)) => recovery,
+        Err(_) => false,
+    };
+    writable
+        && !runtime
             .network()
             .vpn()
             .is_some_and(|vpn| vpn.state().enabled())
-    {
+}
+
+pub(crate) async fn operation(runtime: &Runtime, op: Operation) -> Option<Status> {
+    if !allowed(
+        runtime,
+        matches!(op, Operation::Delete | Operation::Inspect),
+    ) {
         return None;
     }
     #[cfg(any(target_os = "android", target_os = "linux"))]
     {
-        let dir = runtime.data_dir().to_owned();
-        runtime
-            .spawn_network(async move {
-                tokio::task::spawn_blocking(move || super::credential_key::vpn::run(&dir, op))
-                    .await
-                    .ok()?
-                    .ok()
-            })
-            .await
-            .ok()
-            .flatten()
+        profile_task(runtime, move |dir| super::credential_key::vpn::run(dir, op)).await
     }
     #[cfg(not(any(target_os = "android", target_os = "linux")))]
     {

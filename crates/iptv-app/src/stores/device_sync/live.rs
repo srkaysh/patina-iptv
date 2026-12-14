@@ -147,18 +147,15 @@ async fn review(
     }
     if let Some(raw) = &setup.profile {
         let Some(protocol) = vpn::protocol(raw.as_bytes()) else {
-            notify(tr("Invalid or unsupported VPN profile."));
-            return Err(super::SyncFailure::LibrarySaveFailed);
+            return Err(super::SyncFailure::InvalidProfile);
         };
         match vpn::operation(runtime, Operation::Inspect).await {
             Some(Status::Empty) => {}
             Some(_) => {
-                notify(tr("Delete the existing VPN profile first."));
-                return Err(super::SyncFailure::LibrarySaveFailed);
+                return Err(super::SyncFailure::ProfileExists);
             }
             None => {
-                notify(tr("VPN profile storage unavailable."));
-                return Err(super::SyncFailure::LibrarySaveFailed);
+                return Err(super::SyncFailure::ProfileUnavailable);
             }
         }
         lines.push(trf(
@@ -175,29 +172,28 @@ async fn review(
     {
         return Err(super::SyncFailure::Declined);
     }
+    let profile = match setup.profile.take() {
+        Some(raw) => Some(
+            vpn::reserve_import(runtime, Zeroizing::new(raw.into_bytes()))
+                .await
+                .ok_or(super::SyncFailure::ProfileUnavailable)?,
+        ),
+        None => None,
+    };
     let runtime = Rc::downgrade(runtime);
     Ok(Box::pin(async move {
-        let runtime = runtime
-            .upgrade()
-            .ok_or(super::SyncFailure::LibrarySaveFailed)?;
+        let runtime = runtime.upgrade().ok_or(super::SyncFailure::Unreachable)?;
         if let Some(guide) = setup.guide
             && !runtime.apply_guide_choices(guide, generation).await
         {
-            return Err(super::SyncFailure::LibrarySaveFailed);
+            return Err(super::SyncFailure::GuideSaveFailed);
         }
-        // Store credentials last so a failed library or guide write never
-        // leaves a new VPN key behind on the receiving device.
-        if let Some(raw) = setup.profile.take() {
+        // Publish credentials last, only after all other selected writes succeed.
+        if let Some(profile) = profile {
             if generation != runtime.sync_generation()
-                || vpn::operation(
-                    &runtime,
-                    Operation::Import(Zeroizing::new(raw.into_bytes())),
-                )
-                .await
-                    != Some(Status::Saved)
+                || vpn::operation(&runtime, profile).await != Some(Status::Saved)
             {
-                notify(tr("VPN profile storage unavailable."));
-                return Err(super::SyncFailure::LibrarySaveFailed);
+                return Err(super::SyncFailure::ProfileUnavailable);
             }
             notify(tr("Profile saved. VPN is off."));
         }

@@ -345,6 +345,11 @@ pub enum SyncFailure {
     Locked,
     LibraryReadFailed,
     LibrarySaveFailed,
+    RemoteSaveFailed,
+    GuideSaveFailed,
+    InvalidProfile,
+    ProfileExists,
+    ProfileUnavailable,
 }
 
 /// A nearby device asking for this one's library.

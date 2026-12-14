@@ -349,9 +349,7 @@ impl Offer {
                     counts: SyncCounts::from(&self.state),
                 })
             }
-            WireMessage::Received { saved: false } => Err(SyncError::Protocol(
-                "the device could not store the library",
-            )),
+            WireMessage::Received { saved: false } => Err(SyncError::RemoteSaveFailed),
             _ => Err(SyncError::Protocol("expected Received")),
         }
     }
@@ -1096,9 +1094,7 @@ async fn bring(stream: Stream, library: &WireMessage) -> Result<(), SyncError> {
     match received {
         WireMessage::Refused(Refusal::Declined) => Err(SyncError::Refused(Refusal::Declined)),
         WireMessage::Received { saved: true } => Ok(()),
-        WireMessage::Received { saved: false } => Err(SyncError::Protocol(
-            "the device could not store the library",
-        )),
+        WireMessage::Received { saved: false } => Err(SyncError::RemoteSaveFailed),
         _ => Err(SyncError::Protocol("expected Received")),
     }
 }

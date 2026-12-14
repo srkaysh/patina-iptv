@@ -199,10 +199,54 @@ fn route_loss_and_locked_restart() {
     drop(lock);
     assert_eq!(restored.set_enabled(false), VpnState::Off);
     assert!(!requested(dir.path()));
+    verify_transfer_reservation();
     #[cfg(target_os = "linux")]
     if let Some(peer) = std::env::var_os("PATINA_TEST_PEER") {
         runtime.block_on(reconnect(restored, dir.path(), peer));
     }
+}
+
+// The process-local test key must stay in the isolated child above.
+fn verify_transfer_reservation() {
+    use super::super::{LOCK, profile_lock, reserve, run};
+    use crate::host::vpn::{Operation, Status};
+    use zeroize::Zeroizing;
+
+    let home = tempfile::tempdir().unwrap();
+    let dir = home.path();
+    let raw = || {
+        Zeroizing::new(
+        b"[Shadowsocks]\nEndpoint=192.0.2.1:443\nMethod=aes-256-gcm\nPassword=synthetic\nDNS=192.0.2.2\n".to_vec()
+    )
+    };
+    assert!(reserve(dir, raw()).is_err());
+    crate::host::credential_key::install_test_key([7; 32]);
+    let busy = profile_lock(dir).unwrap();
+    assert!(reserve(dir, raw()).is_err());
+    drop(busy);
+    let pending = reserve(dir, raw()).unwrap();
+    assert!(profile_lock(dir).is_err());
+    assert!(run(dir, Operation::Import(raw())).is_err());
+    drop(pending);
+    assert!(!dir.join(FILE).exists());
+
+    let pending = reserve(dir, raw()).unwrap();
+    fs::write(dir.join(MARKER), b"").unwrap();
+    assert!(run(dir, Operation::Reserved(pending)).is_err());
+    assert!(!dir.join(FILE).exists());
+    fs::remove_file(dir.join(MARKER)).unwrap();
+
+    let pending = reserve(dir, raw()).unwrap();
+    fs::rename(dir.join(LOCK), dir.join("previous-lock")).unwrap();
+    drop(profile_lock(dir).unwrap());
+    assert!(run(dir, Operation::Reserved(pending)).is_err());
+    assert!(!dir.join(FILE).exists());
+
+    let pending = reserve(dir, raw()).unwrap();
+    assert_eq!(run(dir, Operation::Reserved(pending)), Ok(Status::Saved));
+    assert_eq!(run(dir, Operation::Inspect), Ok(Status::Saved));
+    assert!(reserve(dir, raw()).is_err());
+    assert!(!requested(dir));
 }
 
 // Opt-in network namespace fixture. It keeps the experimental peer and

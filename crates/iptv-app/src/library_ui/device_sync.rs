@@ -809,6 +809,13 @@ fn failure_text(reason: SyncFailure) -> &'static str {
         }
         SyncFailure::Locked => tr("Enter the parental PIN in Settings first."),
         SyncFailure::LibraryReadFailed => tr("This device's library could not be read."),
+        SyncFailure::RemoteSaveFailed => {
+            tr("The other device could not finish saving. Check its screen.")
+        }
+        SyncFailure::GuideSaveFailed => tr("Guide changes could not be saved"),
+        SyncFailure::InvalidProfile => tr("Invalid or unsupported VPN profile."),
+        SyncFailure::ProfileExists => tr("Delete the existing VPN profile first."),
+        SyncFailure::ProfileUnavailable => tr("VPN profile storage unavailable."),
         SyncFailure::LibrarySaveFailed => tr("The library could not be saved on this device."),
     }
 }

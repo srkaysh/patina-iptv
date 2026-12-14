@@ -163,7 +163,7 @@ fn profile_lock(dir: &Path) -> Result<File> {
         .truncate(false)
         .mode(0o600)
         .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
-        .open(dir.join(".vpn-lock"))
+        .open(dir.join(LOCK))
         .map_err(|_| Unavailable)?;
     lock.try_lock().map_err(|_| Unavailable)?;
     Ok(lock)
@@ -197,8 +197,40 @@ fn subscribe(dir: &Path, root: &[u8], url: &str, raw: &[u8], replace: bool) -> R
     publish(dir, root, &data, replace)
 }
 
+const LOCK: &str = ".vpn-lock";
+
+pub(crate) struct Reservation {
+    lock: File,
+    raw: Zeroizing<Vec<u8>>,
+}
+
+pub(crate) fn reserve(dir: &Path, raw: Zeroizing<Vec<u8>>) -> Result<Reservation> {
+    let lock = profile_lock(dir)?;
+    if control::requested(dir)
+        || !matches!(fs::symlink_metadata(dir.join(FILE)), Err(e) if e.kind() == std::io::ErrorKind::NotFound)
+    {
+        return Err(Unavailable);
+    }
+    Profile::parse(&raw).map_err(|_| Unavailable)?;
+    // Check the device key now, without retaining it across the library merge.
+    root_secret()?;
+    Ok(Reservation { lock, raw })
+}
+
 pub(crate) fn run(dir: &Path, op: Operation) -> Result<Status> {
-    let _lock = profile_lock(dir)?;
+    let _lock = match &op {
+        Operation::Reserved(reserved) => {
+            // A restore can swap the directory while the library is merging.
+            use std::os::unix::fs::MetadataExt;
+            let held = reserved.lock.metadata().map_err(|_| Unavailable)?;
+            let current = fs::symlink_metadata(dir.join(LOCK)).map_err(|_| Unavailable)?;
+            if (held.dev(), held.ino()) != (current.dev(), current.ino()) {
+                return Err(Unavailable);
+            }
+            None
+        }
+        _ => Some(profile_lock(dir)?),
+    };
     let path = dir.join(FILE);
     if !matches!(op, Operation::Inspect) && control::requested(dir) {
         return Err(Unavailable);
@@ -217,7 +249,7 @@ pub(crate) fn run(dir: &Path, op: Operation) -> Result<Status> {
             control::refresh();
             Ok(Status::Saved)
         }
-        Operation::Import(raw) => {
+        Operation::Import(raw) | Operation::Reserved(Reservation { raw, .. }) => {
             save(dir, &root_secret()?, &raw)?;
             control::refresh();
             Ok(Status::Saved)

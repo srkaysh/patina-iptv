@@ -22,7 +22,8 @@ use crate::{
     shell::ports::{LiveKeyboardPort, LiveNoticePort},
     stores::{
         device_sync::{
-            DeviceSyncPort, DeviceSyncStore, SyncDevice, SyncPhase, SyncRole, SyncScope, SyncStatus,
+            DeviceSyncPort, DeviceSyncStore, SyncDevice, SyncFailure, SyncPhase, SyncRole,
+            SyncScope, SyncStatus,
         },
         fakes::{guide_assign::FakePort, settings, vod},
         guide_assign::{GuideAssignStore, LoadedGuideData},
@@ -68,6 +69,8 @@ enum State {
     SyncImport,
     SyncShare,
     SyncSetup,
+    SyncProfileUnavailable,
+    SyncRemoteSaveFailed,
     RecentStrip,
 }
 
@@ -105,6 +108,8 @@ const STATES: &[(&str, State)] = &[
     ("sync-import", State::SyncImport),
     ("sync-share", State::SyncShare),
     ("sync-setup", State::SyncSetup),
+    ("sync-profile-unavailable", State::SyncProfileUnavailable),
+    ("sync-remote-save-failed", State::SyncRemoteSaveFailed),
     ("recent-strip", State::RecentStrip),
 ];
 
@@ -220,7 +225,11 @@ fn PageFixture(props: PageFixtureProps) -> impl IntoElement {
                 | State::SettingsPlayBar => {
                     mount_settings(state, settings, tasks, kit, touch).into_element()
                 }
-                State::SyncImport | State::SyncShare | State::SyncSetup => {
+                State::SyncImport
+                | State::SyncShare
+                | State::SyncSetup
+                | State::SyncProfileUnavailable
+                | State::SyncRemoteSaveFailed => {
                     mount_sync(state, tasks, kit, touch).into_element()
                 }
                 State::RecentStrip => mount_recent_strip(kit, touch).into_element(),
@@ -438,10 +447,17 @@ impl DeviceSyncPort for FixtureSyncPort {
 }
 
 fn mount_sync(state: State, tasks: FixtureTasks, kit: Kit, touch: TouchHook) -> impl IntoElement {
-    let share = matches!(state, State::SyncShare | State::SyncSetup);
+    let share = matches!(
+        state,
+        State::SyncShare | State::SyncSetup | State::SyncRemoteSaveFailed
+    );
     // Not a code any device accepts.
     let ticket = "PATINA-SYNC:SYNTHETIC".to_owned();
-    let (phase, found) = if share {
+    let (phase, found) = if matches!(state, State::SyncRemoteSaveFailed) {
+        (SyncPhase::Failed(SyncFailure::RemoteSaveFailed), vec![])
+    } else if matches!(state, State::SyncProfileUnavailable) {
+        (SyncPhase::Failed(SyncFailure::ProfileUnavailable), vec![])
+    } else if share {
         let phase = SyncPhase::Sharing {
             ticket,
             device_name: Some("Synthetic desk".into()),
