@@ -442,6 +442,99 @@ async fn a_capture_the_host_stops_early_keeps_its_partial_file_and_the_reason() 
     assert!(owner.drain_services());
 }
 
+#[tokio::test]
+async fn viewer_stop_keeps_a_capture_terminal_when_the_background_host_shuts_down() {
+    for stop_after_park_decision in [None, Some(false), Some(true)] {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path().join("profile");
+        let mut ports = crate::Ports::new(root.clone(), |_| {
+            Ok(crate::model::DatabaseKey::from_bytes([17; 32]))
+        });
+        ports.background_recordings = true;
+        let owner = Runtime::new(ports);
+        owner.start_services();
+        let services = owner.services();
+        let state = owner.recordings.shared();
+        assert!(state.background());
+        let mut request = seed(&owner, "https://example.test/generated.ts").await;
+        request.start = now() - 10;
+        request.end = now() + 120;
+        let id = JobId(951);
+        let job = services
+            .call(move |store| {
+                store.schedule_recording(id, &request, request.start)?;
+                assert!(store.transition_recording(
+                    id,
+                    Status::Scheduled,
+                    Status::Recording,
+                    188,
+                    "Recording",
+                )?);
+                Ok(store.recording_job(id)?.unwrap())
+            })
+            .await
+            .unwrap();
+        std::fs::create_dir_all(media_directory(&root)).unwrap();
+        std::fs::write(path(&services, id, true), [0x47; 188]).unwrap();
+        let stop = CancelToken::new();
+        let lease = state.lock().lease(job.request.source);
+        state.lock().active.insert(id, (lease, stop.clone()));
+        if stop_after_park_decision == Some(false) {
+            owner.stop_recording(id).await.unwrap();
+            assert!(stop.is_canceled());
+        }
+        let shutdown = CancelToken::new();
+        shutdown.cancel();
+
+        // A Stop received before or during publication must retire the spool.
+        // Shutdown alone still parks it for a later owner.
+        if stop_after_park_decision == Some(true) {
+            use std::{
+                future::{Future, poll_fn},
+                pin::pin,
+                task::Poll,
+            };
+            let (arrived, parked) = tokio::sync::oneshot::channel();
+            let (release, held) = tokio::sync::oneshot::channel();
+            *state.shutdown_requeue.lock().unwrap() = Some((arrived, held));
+            let mut capture = pin!(record(&services, state, &job, &stop, &shutdown));
+            tokio::select! {
+                () = capture.as_mut() => panic!("capture finished before the requeue checkpoint"),
+                ready = parked => ready.unwrap(),
+            }
+            let mut stop_request = pin!(owner.stop_recording(id));
+            poll_fn(|cx| {
+                assert!(stop_request.as_mut().poll(cx).is_pending());
+                Poll::Ready(())
+            })
+            .await;
+            release.send(()).unwrap();
+            let ((), stopped) = tokio::join!(capture, stop_request);
+            stopped.unwrap();
+        } else {
+            record(&services, state, &job, &stop, &shutdown).await;
+        }
+        recover(&services).await.unwrap();
+        let saved = services
+            .read(move |store| store.recording_job(id))
+            .await
+            .unwrap()
+            .unwrap();
+        if stop_after_park_decision.is_some() {
+            assert_eq!(saved.status, Status::Partial, "{saved:?}");
+            assert_eq!(
+                std::fs::read(owner.recording_file(id).await.unwrap()).unwrap(),
+                [0x47; 188]
+            );
+        } else {
+            assert_eq!(saved.status, Status::Scheduled, "{saved:?}");
+            assert!(path(&services, id, true).is_file());
+        }
+        assert_eq!(saved.bytes, 188);
+        assert!(owner.drain_services());
+    }
+}
+
 #[test]
 fn repeated_host_stops_skip_captures_already_closing() {
     let state = State::default();
@@ -804,6 +897,56 @@ async fn intent_is_idempotent_and_canceled_before_it_starts() {
     assert!(owner.recording_file(id).await.is_err());
     owner.delete_recording(id).await.unwrap();
     assert!(owner.recording_jobs().await.unwrap().is_empty());
+    assert!(owner.drain_services());
+}
+
+#[tokio::test]
+async fn a_replacement_recording_preparation_keeps_the_previous_checkpoint_authority() {
+    use iptv_core::on_demand::Progress;
+
+    let directory = tempfile::tempdir().unwrap();
+    let owner = owner(&directory.path().join("catalog"));
+    let mut request = seed(&owner, "https://example.test/generated.ts").await;
+    request.start = now() - 60;
+    request.end = now();
+    let services = owner.services();
+    let id = JobId(81);
+    services
+        .call(move |store| {
+            store.schedule_recording(id, &request, request.start)?;
+            assert!(store.transition_recording(
+                id,
+                Status::Scheduled,
+                Status::Completed,
+                188,
+                "Recording finished",
+            )?);
+            Ok(())
+        })
+        .await
+        .unwrap();
+    std::fs::create_dir_all(media_directory(owner.data_dir())).unwrap();
+    std::fs::write(path(&services, id, false), [0x47; 188]).unwrap();
+
+    let previous = owner.open_recording(id).await.unwrap();
+    // Prepare a replay but leave the previous source on screen until handoff.
+    let replacement = owner.prepare_recording(id).await.unwrap();
+    let latest = Progress::observed(12_000, Some(60_000), false);
+    owner.save_recording_progress(id, &previous, latest);
+    assert_eq!(owner.recording_progress(id).await.unwrap(), latest);
+    drop(replacement);
+
+    let resumed = Progress::observed(18_000, Some(60_000), false);
+    owner.save_recording_progress(id, &previous, resumed);
+    assert_eq!(owner.recording_progress(id).await.unwrap(), resumed);
+
+    let replacement = owner.prepare_recording(id).await.unwrap();
+    let current = owner.activate_recording(replacement).unwrap();
+    owner.save_recording_progress(id, &previous, latest);
+    assert_eq!(owner.recording_progress(id).await.unwrap(), resumed);
+    owner.save_recording_progress(id, &current, latest);
+    assert_eq!(owner.recording_progress(id).await.unwrap(), latest);
+    owner.close_recording_playback();
     assert!(owner.drain_services());
 }
 

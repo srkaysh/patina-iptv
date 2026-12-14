@@ -216,14 +216,16 @@ pub(crate) fn hooks(ui: Owner, player: crate::playback::player::Player) -> Recor
             }
             crate::root::player::playing(ui)
         }),
-        flush_on_demand: Rc::new(move || {
-            if ui.is_live() {
-                crate::playback::on_demand::flush(
-                    ui,
-                    player,
-                    crate::playback::on_demand::Flush::Checkpoint,
-                );
+        checkpoint_before_playback: Rc::new(move || {
+            if !ui.is_live() || crate::root::cast::local_blocked(ui) {
+                return false;
             }
+            crate::playback::on_demand::flush(
+                ui,
+                player,
+                crate::playback::on_demand::Flush::Checkpoint,
+            );
+            true
         }),
         play_recording: Rc::new(move |job, source, resume_ms| {
             if ui.is_live() {

@@ -438,17 +438,29 @@ fn series_details_with_autoplay_play_the_next_episode_in_the_preview() {
     );
     assert!(run.app.shows("Season 2"));
     // OK on Play takes it full screen the usual way.
+    let preview_token = run.props.lock().unwrap()["source"]["token"]
+        .as_u64()
+        .expect("the preview has a numeric source token");
     step(run.app.press_key("enter"));
     step(
         run.app
             .wait_for_gone("id:vod-screen", Duration::from_secs(5)),
     );
     step(run.app.wait_outside(
-        "the chosen episode opens again full screen",
+        "a new full-screen source for episode 201 is published",
         Duration::from_secs(10),
-        || iptv_app::player_opens(0) == opens + 3,
+        || {
+            let props = run.props.lock().unwrap();
+            let source = &props["source"];
+            iptv_app::player_opens(0) == opens + 3
+                && source["token"]
+                    .as_u64()
+                    .is_some_and(|token| token != preview_token)
+                && source["url"].as_str().is_some_and(|url| {
+                    url.ends_with("/series/generated-user/generated-pass/201.mp4")
+                })
+        },
     ));
-    plays(&mut run.app, &run.props, "201");
 }
 
 #[test]

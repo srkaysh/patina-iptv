@@ -4,7 +4,6 @@ use std::rc::Rc;
 
 use iptv_core::guide::Airing;
 use iptv_core::on_demand::Progress;
-use iptv_core::playback::PlaySource;
 use iptv_core::recording::{Job, JobId, Request, RetiredSchedule};
 use iptv_library::SourceId;
 use iptv_presentation::capabilities::{RecordNow, RecordingsLibrary};
@@ -13,7 +12,7 @@ use iptv_runtime::Runtime;
 
 use crate::kit::i18n::tr;
 use crate::stores::ports::BoxFuture;
-use crate::stores::recordings::RecordingsPort;
+use crate::stores::recordings::{RecordingStart, RecordingsPort};
 
 pub(crate) struct LiveRecordingsPort {
     runtime: Rc<Runtime>,
@@ -141,9 +140,14 @@ impl RecordingsPort for LiveRecordingsPort {
         })
     }
 
-    fn open_recording(&self, id: JobId) -> BoxFuture<Result<PlaySource, ()>> {
+    fn prepare_recording(&self, id: JobId) -> BoxFuture<Result<RecordingStart, ()>> {
         let rt = Rc::clone(&self.runtime);
-        Box::pin(async move { rt.open_recording(id).await.map_err(|_| ()) })
+        Box::pin(async move {
+            let prepared = rt.prepare_recording(id).await.map_err(|_| ())?;
+            let start: RecordingStart =
+                Box::new(move || rt.activate_recording(prepared).map_err(|_| ()));
+            Ok(start)
+        })
     }
 
     fn delete_recording(&self, id: JobId) -> BoxFuture<Result<(), ()>> {

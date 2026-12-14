@@ -15,7 +15,7 @@ use nsh_core::element::{Runtime, create_root};
 
 use crate::stores::ports::{BoxFuture, NoticePort, StoreNotice, TaskPort};
 use crate::stores::recordings::{
-    RecordingAction, RecordingsHooks, RecordingsPort, RecordingsStore,
+    RecordingAction, RecordingStart, RecordingsHooks, RecordingsPort, RecordingsStore,
 };
 
 mod polling;
@@ -124,17 +124,18 @@ impl RecordingsPort for FakeRecordingsPort {
             }
         })
     }
-    fn open_recording(&self, id: JobId) -> BoxFuture<Result<PlaySource, ()>> {
+    fn prepare_recording(&self, id: JobId) -> BoxFuture<Result<RecordingStart, ()>> {
         self.state
             .calls
             .borrow_mut()
-            .push(format!("open_recording({})", id.0));
+            .push(format!("prepare_recording({})", id.0));
         let fail = self.state.fail_open.get();
         Box::pin(async move {
             if fail {
                 Err(())
             } else {
-                Ok(PlaySource::new("file:///tmp/rec.ts"))
+                let start: RecordingStart = Box::new(|| Ok(PlaySource::new("file:///tmp/rec.ts")));
+                Ok(start)
             }
         })
     }
@@ -254,7 +255,7 @@ fn recordings_open_play_delete_and_close() {
                 }),
                 playing_recorded: Rc::new(|| None),
                 playing_live_channel: Rc::new(|| None),
-                flush_on_demand: Rc::new(|| {}),
+                checkpoint_before_playback: Rc::new(|| true),
                 play_recording: Rc::new(move |_, _, _| s1.played.set(s1.played.get() + 1)),
                 stop_playback: Rc::new(|| {}),
                 return_to_player: Rc::new(|| {}),
@@ -280,7 +281,7 @@ fn recordings_open_play_delete_and_close() {
             .calls
             .borrow()
             .iter()
-            .any(|c| c == "open_recording(7)")
+            .any(|c| c == "prepare_recording(7)")
     );
     assert_eq!(state.played.get(), 1);
 
@@ -327,7 +328,7 @@ fn recordings_open_and_delete_failures_notify_and_preserve_job() {
                 }),
                 playing_recorded: Rc::new(|| None),
                 playing_live_channel: Rc::new(|| None),
-                flush_on_demand: Rc::new(|| {}),
+                checkpoint_before_playback: Rc::new(|| true),
                 play_recording: Rc::new(move |_, _, _| s1.played.set(s1.played.get() + 1)),
                 stop_playback: Rc::new(|| {}),
                 return_to_player: Rc::new(|| {}),
@@ -345,7 +346,7 @@ fn recordings_open_and_delete_failures_notify_and_preserve_job() {
             .calls
             .borrow()
             .iter()
-            .any(|c| c == "open_recording(7)")
+            .any(|c| c == "prepare_recording(7)")
     );
     assert_eq!(state.played.get(), 0);
     assert!(

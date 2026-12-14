@@ -656,11 +656,13 @@ fn foreground_before_ready_reauthorizes_retained_recording_without_transport_err
         Duration::from_secs(10),
         || {
             iptv_app::player_opens(0) > before
-                && props.lock().unwrap()["source"]["token"] != source["token"]
+                && props.lock().unwrap()["source"]["token"]
+                    .as_u64()
+                    .is_some_and(|next| next != token)
         },
     ));
-    let next = props.lock().unwrap()["source"]["token"].clone();
-    assert_ne!(next, source["token"]);
+    let next = props.lock().unwrap()["source"]["token"].as_u64().unwrap();
+    assert_ne!(next, token);
     assert!(
         !app.screen()
             .matches("text:On-demand playback unavailable")
@@ -676,8 +678,8 @@ fn foreground_before_ready_reauthorizes_retained_recording_without_transport_err
     );
     app.assert_quiet(Duration::from_millis(100));
     assert_eq!(
-        props.lock().unwrap()["source"]["token"],
-        next,
+        props.lock().unwrap()["source"]["token"].as_u64(),
+        Some(next),
         "old foreground event cannot reopen a newer source"
     );
 }
