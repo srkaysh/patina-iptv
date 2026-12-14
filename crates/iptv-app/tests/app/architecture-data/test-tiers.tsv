@@ -69,6 +69,7 @@ fake-store	stores/rate_match.rs	tests::disabled_store_starts_idle_and_key_naviga
 fake-store	stores/recordings.rs	tests::a_removed_menu_target_and_a_dismissed_choice_cannot_delete
 fake-store	stores/recordings.rs	tests::back_retires_playback_while_the_recording_source_is_opening
 fake-store	stores/recordings.rs	tests::back_retires_the_recording_choice_before_a_late_parental_check
+fake-store	stores/recordings.rs	tests::cast_starting_during_relay_preparation_clears_pending_playback_without_adoption
 fake-store	stores/recordings.rs	tests::channel_recording_matches_the_airing_and_owning_playlist
 fake-store	stores/recordings.rs	tests::open_reload_and_confirm_delete_updates_store_state
 fake-store	stores/recordings.rs	tests::overlapping_deletes_unlock_only_the_matching_row_and_allow_back
@@ -93,6 +94,7 @@ fake-store	stores/vod.rs	tests::open_trailer_reports_a_notice_when_no_handler_ta
 fake-store	stores/vod.rs	tests::open_trailer_without_a_usable_link_does_nothing
 fake-store	stores/vod.rs	tests::progress_refresh_keeps_discovery_pages_loaded_during_the_save
 fake-store	stores/vod.rs	tests::progress_refresh_preserves_a_title_choice_waiting_for_authorization
+fake-store	stores/vod.rs	tests::replaying_and_ending_the_same_episode_retires_its_first_autoplay
 fake-store	stores/vod.rs	tests::resuming_the_ended_episode_cancels_autoplay_during_access_and_resolution
 fake-store	stores/vod.rs	tests::retrying_a_shelf_page_preserves_the_loaded_titles_and_focused_key
 fake-store	stores/vod.rs	tests::returning_from_details_refreshes_the_list_after_queued_progress_commits

@@ -956,6 +956,7 @@ root/rate_match.rs	root::player::try_player
 root/rate_match.rs	stores::rate_match::RateMatchStore
 root/rate_match.rs	stores::window::WindowSet
 root/rate_match.rs	stores::window::WindowSet.rate_match
+root/recordings.rs	root::cast::local_blocked
 root/recordings.rs	root::chrome::ChromeCommand
 root/recordings.rs	root::chrome::apply
 root/recordings.rs	root::chrome::mode_untracked
@@ -1626,6 +1627,7 @@ shell/ports/playlists.rs	stores::playlists::PlaylistsPort
 shell/ports/playlists.rs	stores::ports::BoxFuture
 shell/ports/rate_match.rs	stores::rate_match::RateMatchPort
 shell/ports/recordings.rs	stores::ports::BoxFuture
+shell/ports/recordings.rs	stores::recordings::RecordingStart
 shell/ports/recordings.rs	stores::recordings::RecordingsPort
 shell/ports/remote_editor.rs	stores::remote_editor::RemoteEditorPort
 shell/ports/search.rs	stores::ports::BoxFuture
