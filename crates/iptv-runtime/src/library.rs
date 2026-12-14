@@ -633,10 +633,11 @@ mod scheduler_tests {
                 .enabled = false;
             install(&owner, disabled);
 
+            let before = *timer_rx.borrow();
             release.send(()).unwrap();
             blocker.await.unwrap();
             // Wait until the scheduler finishes its iteration and enters `runtime.delay(60s)`.
-            timer_rx.wait_for(|&count| count >= 1).await.unwrap();
+            timer_rx.wait_for(|&count| count > before).await.unwrap();
 
             assert!(
                 started.borrow().is_empty(),
@@ -694,9 +695,10 @@ mod scheduler_tests {
             // App moves to background while refresh_sources() is parked.
             owner.lifecycle.foreground().set(false);
 
+            let before = *timer_rx.borrow();
             release.send(()).unwrap();
             blocker.await.unwrap();
-            timer_rx.wait_for(|&count| count >= 1).await.unwrap();
+            timer_rx.wait_for(|&count| count > before).await.unwrap();
 
             assert!(
                 started.borrow().is_empty(),
@@ -787,10 +789,11 @@ mod scheduler_tests {
             }
             let enable_fut = crate::data::toggle_playlist_visibility(&owner, pending_enable);
 
+            let before = *timer_rx.borrow();
             release.send(()).unwrap();
             blocker.await.unwrap();
             held2.await.unwrap();
-            timer_rx.wait_for(|&count| count >= 1).await.unwrap();
+            timer_rx.wait_for(|&count| count > before).await.unwrap();
 
             {
                 let started = started.borrow();
@@ -870,8 +873,9 @@ mod scheduler_tests {
                 }
             });
 
+            let before = *timer_rx.borrow();
             start_scheduler(&owner);
-            timer_rx.wait_for(|&count| count >= 1).await.unwrap();
+            timer_rx.wait_for(|&count| count > before).await.unwrap();
 
             let started = started.borrow();
             assert!(
@@ -938,9 +942,10 @@ mod scheduler_tests {
             row.incarnation = format!("{}-replaced", row.incarnation);
             install(&owner, replaced);
 
+            let before = *timer_rx.borrow();
             release.send(()).unwrap();
             blocker.await.unwrap();
-            timer_rx.wait_for(|&count| count >= 1).await.unwrap();
+            timer_rx.wait_for(|&count| count > before).await.unwrap();
 
             assert!(
                 started.borrow().is_empty(),
