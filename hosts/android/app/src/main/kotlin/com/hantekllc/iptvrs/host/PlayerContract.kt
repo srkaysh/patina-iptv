@@ -316,6 +316,7 @@ internal sealed class PlayerEvent(
         val selectedAudio: String?,
         /** "off" or a text track id. */
         val selectedText: String,
+        val token: Long? = null,
     ) : PlayerEvent("tracks") {
         data class Video(
             val id: String,
@@ -340,32 +341,36 @@ internal sealed class PlayerEvent(
             val language: String,
         )
 
-        override fun data(): Map<String, Any?> =
-            mapOf(
-                "video" to
-                    video.map {
-                        mapOf(
-                            "id" to it.id,
-                            "label" to it.label,
-                            "width" to it.width,
-                            "height" to it.height,
-                            "fps" to it.fps,
-                            "bitrate" to it.bitrate,
-                        )
-                    },
-                "audio" to
-                    audio.map {
-                        mapOf(
-                            "id" to it.id,
-                            "label" to it.label,
-                            "language" to it.language,
-                            "channels" to it.channels,
-                            "codec" to it.codec,
-                        )
-                    },
-                "text" to text.map { mapOf("id" to it.id, "label" to it.label, "language" to it.language) },
-                "selected" to mapOf("video" to selectedVideo, "audio" to selectedAudio, "text" to selectedText),
-            )
+        override fun data(): Map<String, Any?> {
+            val data =
+                mutableMapOf<String, Any?>(
+                    "video" to
+                        video.map {
+                            mapOf(
+                                "id" to it.id,
+                                "label" to it.label,
+                                "width" to it.width,
+                                "height" to it.height,
+                                "fps" to it.fps,
+                                "bitrate" to it.bitrate,
+                            )
+                        },
+                    "audio" to
+                        audio.map {
+                            mapOf(
+                                "id" to it.id,
+                                "label" to it.label,
+                                "language" to it.language,
+                                "channels" to it.channels,
+                                "codec" to it.codec,
+                            )
+                        },
+                    "text" to text.map { mapOf("id" to it.id, "label" to it.label, "language" to it.language) },
+                    "selected" to mapOf("video" to selectedVideo, "audio" to selectedAudio, "text" to selectedText),
+                )
+            token?.let { data["token"] = it }
+            return data
+        }
     }
 
     /** What plays, as far as known: a null field is left out. */
