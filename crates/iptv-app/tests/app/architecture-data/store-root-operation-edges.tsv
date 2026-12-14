@@ -1006,7 +1006,6 @@ root/settings_screen.rs	root::backup::probe_pickers
 root/settings_screen.rs	root::backup::request_restore
 root/settings_screen.rs	root::cast::airplay_ports
 root/settings_screen.rs	root::cast::show_airplay_setup
-root/settings_screen.rs	root::parental::protected_settings
 root/settings_screen.rs	root::pip::supported
 root/settings_screen.rs	root::playlists::hint
 root/settings_screen.rs	root::playlists::open_only

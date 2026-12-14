@@ -258,6 +258,8 @@ pub(crate) trait SettingsPort {
 
 /// Callback passed through a parental/settings guard.
 pub(crate) type GuardedCallback = Rc<dyn Fn(Box<dyn FnOnce()>)>;
+/// Callback passed through a conditional parental/settings guard.
+pub(crate) type ConditionalGuardedCallback = Rc<dyn Fn(Box<dyn Fn() -> bool>, Box<dyn FnOnce()>)>;
 /// Callback opening the parental PIN change flow.
 pub(crate) type ChangePinCallback = Rc<dyn Fn(Box<dyn Fn() -> bool>)>;
 
@@ -266,7 +268,7 @@ pub(crate) type ChangePinCallback = Rc<dyn Fn(Box<dyn Fn() -> bool>)>;
 pub(crate) struct SettingsHooks {
     pub(crate) mappings_changed: Rc<dyn Fn()>,
     pub(crate) request_parental_settings: GuardedCallback,
-    pub(crate) protected_settings: GuardedCallback,
+    pub(crate) protected_settings_if: ConditionalGuardedCallback,
     pub(crate) settings_guarded: GuardedCallback,
     pub(crate) change_pin: ChangePinCallback,
     pub(crate) backup_command: Rc<dyn Fn(BackupCommand)>,
@@ -341,6 +343,7 @@ pub(crate) fn confirm_question_for(key: &str, restore_pending: bool) -> &'static
 pub(crate) struct SettingsStore {
     owner: Owner,
     screen: Signal<Option<Screen>>,
+    session_epoch: Stored<u64>,
     mapping: Signal<Option<mappings::EditorState>>,
     mapping_version: Signal<u64>,
     last_page: Signal<&'static str>,
@@ -363,6 +366,7 @@ impl SettingsStore {
         Self {
             owner: Owner::current(),
             screen: signal(None),
+            session_epoch: stored(0),
             mapping: signal(None),
             mapping_version: signal(0),
             last_page: signal("general"),
@@ -419,6 +423,25 @@ impl SettingsStore {
         })
     }
 
+    fn session_epoch(&self) -> u64 {
+        self.session_epoch.try_with(|e| *e).unwrap_or(0)
+    }
+
+    fn next_session_epoch(&self) -> u64 {
+        self.session_epoch
+            .try_with(|e| {
+                *e = e.wrapping_add(1);
+                *e
+            })
+            .unwrap_or(0)
+    }
+
+    fn is_session_current(&self, epoch: u64) -> bool {
+        self.owner.is_live()
+            && self.is_open_untracked()
+            && self.session_epoch.try_with(|e| *e) == Some(epoch)
+    }
+
     fn apply_effect(&self, effect: Effect) {
         let store = *self;
         let port = self.port();
@@ -433,7 +456,15 @@ impl SettingsStore {
                         == "blocked_content_and_settings")
                     && (!port.parental_has_pin() || !port.parental_settings_allowed())
                 {
-                    (hooks.protected_settings)(Box::new(move || store.save_and_notify(key, value)));
+                    let epoch = self.session_epoch();
+                    (hooks.protected_settings_if)(
+                        Box::new(move || store.is_session_current(epoch)),
+                        Box::new(move || {
+                            if store.is_session_current(epoch) {
+                                store.save_and_notify(key, value);
+                            }
+                        }),
+                    );
                 } else {
                     self.save_and_notify(key, value);
                 }
@@ -561,6 +592,7 @@ impl SettingsStore {
             return;
         }
         if !self.is_open() {
+            self.next_session_epoch();
             (self.hooks().backup_command)(BackupCommand::ProbePickers);
             let settings = port.settings();
             let offer = |key: &str| port.offer(key);
@@ -587,6 +619,7 @@ impl SettingsStore {
         if self.screen.with_untracked(Option::is_some) {
             log::info!("iptv settings: close");
         }
+        self.next_session_epoch();
         self.mapping.set(None);
         self.screen.set(None);
         if typing {
@@ -1223,18 +1256,77 @@ impl SettingsStore {
         }
     }
 
+    fn needs_settings_pin(&self) -> bool {
+        let port = self.port();
+        port.settings()
+            .choice(keys::PARENTAL_REQUIRE_PIN_FOR, &Target::Global)
+            == "blocked_content_and_settings"
+            && !port.parental_settings_allowed()
+    }
+
+    fn run_vpn_toggle(&self, enable: bool, epoch: u64) {
+        if !self.is_session_current(epoch) {
+            return;
+        }
+        let port = self.port();
+        let state = port.vpn_state();
+        if state == VpnState::Unavailable {
+            return;
+        }
+        if state == VpnState::MissingProfile {
+            port.notify_raw(tr("VPN profile required"));
+            return;
+        }
+        let store = *self;
+        if self.needs_settings_pin() {
+            (self.hooks().protected_settings_if)(
+                Box::new(move || store.is_session_current(epoch)),
+                Box::new(move || store.run_vpn_toggle(enable, epoch)),
+            );
+            return;
+        }
+        let task = port.set_vpn_enabled(enable);
+        let port = Rc::clone(&port);
+        self.tasks().spawn(Box::pin(async move {
+            let state = task.await;
+            if store.owner.is_live() {
+                if state == VpnState::MissingProfile {
+                    port.notify_raw(tr("VPN profile required"));
+                }
+                store.on_external_changed();
+            }
+        }));
+    }
+
     fn run(&self, key: &'static str) {
+        let epoch = self.session_epoch();
+        if key == "general.vpn" {
+            let state = self.port().vpn_state();
+            if state == VpnState::Unavailable {
+                return;
+            }
+            if state == VpnState::MissingProfile {
+                self.port().notify_raw(tr("VPN profile required"));
+                return;
+            }
+            self.run_vpn_toggle(!state.enabled(), epoch);
+            return;
+        }
+        self.run_in_session(key, epoch);
+    }
+
+    fn run_in_session(&self, key: &'static str, epoch: u64) {
+        if !self.is_session_current(epoch) {
+            return;
+        }
         let port = self.port();
         let hooks = self.hooks();
         let store = *self;
-        if key != "parental.change_pin"
-            && port
-                .settings()
-                .choice(keys::PARENTAL_REQUIRE_PIN_FOR, &Target::Global)
-                == "blocked_content_and_settings"
-            && !port.parental_settings_allowed()
-        {
-            (hooks.protected_settings)(Box::new(move || store.run(key)));
+        if key != "parental.change_pin" && self.needs_settings_pin() {
+            (hooks.protected_settings_if)(
+                Box::new(move || store.is_session_current(epoch)),
+                Box::new(move || store.run_in_session(key, epoch)),
+            );
             return;
         }
         match key {
@@ -1243,27 +1335,6 @@ impl SettingsStore {
                 self.tasks().spawn(Box::pin(async move {
                     task.await;
                     if store.owner.is_live() {
-                        store.on_external_changed();
-                    }
-                }));
-            }
-            "general.vpn" => {
-                let state = port.vpn_state();
-                if state == VpnState::Unavailable {
-                    return;
-                }
-                if state == VpnState::MissingProfile {
-                    port.notify_raw(tr("VPN profile required"));
-                    return;
-                }
-                let task = port.set_vpn_enabled(!state.enabled());
-                let port = Rc::clone(&port);
-                self.tasks().spawn(Box::pin(async move {
-                    let state = task.await;
-                    if store.owner.is_live() {
-                        if state == VpnState::MissingProfile {
-                            port.notify_raw(tr("VPN profile required"));
-                        }
                         store.on_external_changed();
                     }
                 }));
@@ -1364,6 +1435,7 @@ impl SettingsStore {
 mod tests {
     use iptv_settings::catalog;
     use nsh_core::element::create_root;
+    use std::cell::{Cell, RefCell};
 
     use super::*;
     use crate::stores::fakes::{guide_assign::FakePort, settings as fake_settings};
@@ -1560,5 +1632,322 @@ mod tests {
             confirm_question_for("general.reset_watch_time", false),
             "This cannot be undone."
         );
+    }
+
+    #[derive(Default)]
+    struct DeferredState {
+        settings: RefCell<Settings>,
+        parental_allowed: Cell<bool>,
+        vpn_state: Cell<VpnState>,
+        saved_settings: RefCell<Vec<(String, Value)>>,
+        vpn_toggles: RefCell<Vec<bool>>,
+        cleared_history: Cell<usize>,
+        cleared_guide: Cell<usize>,
+    }
+
+    struct DeferredPort(Rc<DeferredState>);
+
+    impl SettingsPort for DeferredPort {
+        fn manage_vpn_profile(&self) -> BoxFuture<()> {
+            Box::pin(async {})
+        }
+        fn vpn_state(&self) -> VpnState {
+            self.0.vpn_state.get()
+        }
+        fn set_vpn_enabled(&self, enable: bool) -> BoxFuture<VpnState> {
+            self.0.vpn_toggles.borrow_mut().push(enable);
+            let next = if enable {
+                VpnState::Connected
+            } else {
+                VpnState::Off
+            };
+            self.0.vpn_state.set(next);
+            Box::pin(async move { next })
+        }
+        fn mapping_catalog(&self) -> BoxFuture<Option<Vec<Entry>>> {
+            Box::pin(async { None })
+        }
+        fn set_mapping(
+            &self,
+            _subject: Subject,
+            _target: MappingTarget,
+            _priority: Option<Priority>,
+        ) -> BoxFuture<bool> {
+            Box::pin(async { true })
+        }
+        fn settings(&self) -> Arc<Settings> {
+            Arc::new(self.0.settings.borrow().clone())
+        }
+        fn set_setting(&self, key: &str, value: Value) -> Result<(), SaveError> {
+            self.0
+                .saved_settings
+                .borrow_mut()
+                .push((key.to_owned(), value));
+            Ok(())
+        }
+        fn platform_offer(&self, _key: &str) -> Offer {
+            Offer::Active
+        }
+        fn playlists(&self) -> Vec<Playlist> {
+            Vec::new()
+        }
+        fn toggle_playlist_enabled(&self, _id: SourceId) -> BoxFuture<Result<(), bool>> {
+            Box::pin(async { Ok(()) })
+        }
+        fn parental_has_pin(&self) -> bool {
+            true
+        }
+        fn parental_settings_allowed(&self) -> bool {
+            self.0.parental_allowed.get()
+        }
+        fn parental_content_closed(&self) {}
+        fn restore_is_pending(&self) -> bool {
+            false
+        }
+        fn guide_status(&self) -> GuideStatus {
+            GuideStatus::from_snapshot(None)
+        }
+        fn shown_source(&self) -> Option<SourceId> {
+            Some(SourceId(1))
+        }
+        fn shown_sources_summary(&self) -> Option<(usize, usize, usize)> {
+            None
+        }
+        fn clear_watch_history(&self) -> BoxFuture<bool> {
+            self.0.cleared_history.set(self.0.cleared_history.get() + 1);
+            Box::pin(async { true })
+        }
+        fn refresh_watch_order(&self) {}
+        fn update_guide_now(&self, _on_done: Box<dyn FnOnce()>) -> bool {
+            true
+        }
+        fn clear_guide_data(&self, on_done: Box<dyn FnOnce(bool)>) -> bool {
+            self.0.cleared_guide.set(self.0.cleared_guide.get() + 1);
+            on_done(true);
+            true
+        }
+        fn switch_all_playlists(&self) {}
+        fn refresh_all_playlists(&self) {}
+        fn open_url(&self, _url: &'static str) -> BoxFuture<bool> {
+            Box::pin(async { true })
+        }
+        fn run_diagnostics(&self, _create_picker: bool, _pacing: Vec<String>) {}
+        fn system_never_matches_frame_rate(&self) -> bool {
+            false
+        }
+        fn is_linux(&self) -> bool {
+            true
+        }
+        fn text_factor(&self) -> f32 {
+            1.0
+        }
+        fn notify_raw(&self, _message: &str) {}
+    }
+
+    struct ReadyTasks;
+    impl TaskPort for ReadyTasks {
+        fn spawn(&self, mut fut: BoxFuture<()>) {
+            let waker = std::task::Waker::noop();
+            let mut cx = std::task::Context::from_waker(waker);
+            let _ = fut.as_mut().poll(&mut cx);
+        }
+    }
+
+    struct NoNotices;
+    impl NoticePort for NoNotices {
+        fn notify(&self, _notice: StoreNotice) {}
+    }
+
+    struct NoKeyboard;
+    impl KeyboardPort for NoKeyboard {
+        fn dismiss_keyboard(&self) {}
+    }
+
+    fn protected_settings_state() -> Rc<DeferredState> {
+        let mut settings = Settings::new();
+        settings
+            .set(
+                keys::PARENTAL_REQUIRE_PIN_FOR.as_str(),
+                Value::choice("blocked_content_and_settings"),
+            )
+            .unwrap();
+        Rc::new(DeferredState {
+            settings: RefCell::new(settings),
+            parental_allowed: Cell::new(true),
+            vpn_state: Cell::new(VpnState::Off),
+            ..Default::default()
+        })
+    }
+
+    type ParkedGuard = Rc<RefCell<Option<(Box<dyn Fn() -> bool>, Box<dyn FnOnce()>)>>>;
+
+    #[test]
+    fn stale_settings_write_after_close_does_not_save() {
+        let rt = nsh_core::element::Runtime::default();
+        let _entered = rt.enter();
+        let state = protected_settings_state();
+        let parked: ParkedGuard = Rc::default();
+        let parked_hook = Rc::clone(&parked);
+        let mut hooks = crate::stores::fakes::settings::hooks();
+        hooks.protected_settings_if = Rc::new(move |current, done| {
+            *parked_hook.borrow_mut() = Some((current, done));
+        });
+        let (owner, ()) = nsh_core::element::create_root(|| {
+            let store = SettingsStore::new(
+                DeferredPort(Rc::clone(&state)),
+                ReadyTasks,
+                NoNotices,
+                NoKeyboard,
+                hooks,
+            );
+            store.open();
+            state.parental_allowed.set(false);
+            store.apply_effect(Effect::Set {
+                key: "guide.autoplay",
+                value: Value::Bool(false),
+            });
+            assert!(parked.borrow().is_some());
+
+            store.close();
+            state.parental_allowed.set(true);
+            let (current, done) = parked.borrow_mut().take().unwrap();
+            assert!(
+                !current(),
+                "closed Settings session must not remain current"
+            );
+            done();
+
+            assert!(
+                state.saved_settings.borrow().is_empty(),
+                "closing Settings before PIN approval must not apply stale write"
+            );
+        });
+        owner.dispose();
+    }
+
+    #[test]
+    fn stale_settings_command_after_close_and_reopen_does_not_run() {
+        let rt = nsh_core::element::Runtime::default();
+        let _entered = rt.enter();
+        let state = protected_settings_state();
+        let parked: ParkedGuard = Rc::default();
+        let parked_hook = Rc::clone(&parked);
+        let mut hooks = crate::stores::fakes::settings::hooks();
+        hooks.protected_settings_if = Rc::new(move |current, done| {
+            *parked_hook.borrow_mut() = Some((current, done));
+        });
+        let (owner, ()) = nsh_core::element::create_root(|| {
+            let store = SettingsStore::new(
+                DeferredPort(Rc::clone(&state)),
+                ReadyTasks,
+                NoNotices,
+                NoKeyboard,
+                hooks,
+            );
+            store.open();
+            state.parental_allowed.set(false);
+            store.run("history.clear");
+            assert!(parked.borrow().is_some());
+
+            store.close();
+            state.parental_allowed.set(true);
+            store.open();
+            let (current, done) = parked.borrow_mut().take().unwrap();
+            assert!(
+                !current(),
+                "reopened Settings session must retire old guard"
+            );
+            done();
+
+            assert_eq!(
+                state.cleared_history.get(),
+                0,
+                "reopening Settings before PIN approval must not run stale command"
+            );
+        });
+        owner.dispose();
+    }
+
+    #[test]
+    fn vpn_toggle_after_pin_preserves_intended_state_rather_than_inverting_live_state() {
+        let rt = nsh_core::element::Runtime::default();
+        let _entered = rt.enter();
+        let state = protected_settings_state();
+        let parked: ParkedGuard = Rc::default();
+        let parked_hook = Rc::clone(&parked);
+        let mut hooks = crate::stores::fakes::settings::hooks();
+        hooks.protected_settings_if = Rc::new(move |current, done| {
+            *parked_hook.borrow_mut() = Some((current, done));
+        });
+        let (owner, ()) = nsh_core::element::create_root(|| {
+            let store = SettingsStore::new(
+                DeferredPort(Rc::clone(&state)),
+                ReadyTasks,
+                NoNotices,
+                NoKeyboard,
+                hooks,
+            );
+            store.open();
+            state.vpn_state.set(VpnState::Off);
+            state.parental_allowed.set(false);
+            store.run("general.vpn"); // User requested enabling VPN (Off -> On)
+            assert!(parked.borrow().is_some());
+
+            // VPN connects externally before PIN approval completes.
+            state.vpn_state.set(VpnState::Connected);
+            state.parental_allowed.set(true);
+            let (current, done) = parked.borrow_mut().take().unwrap();
+            assert!(current(), "open Settings session must remain current");
+            done();
+
+            assert_eq!(
+                *state.vpn_toggles.borrow(),
+                vec![true],
+                "PIN-deferred VPN enable must not invert to disable when VPN connected in flight"
+            );
+        });
+        owner.dispose();
+    }
+
+    #[test]
+    fn stale_epg_clear_after_close_does_not_delete_guide_data() {
+        let rt = nsh_core::element::Runtime::default();
+        let _entered = rt.enter();
+        let state = protected_settings_state();
+        let parked: ParkedGuard = Rc::default();
+        let parked_hook = Rc::clone(&parked);
+        let mut hooks = crate::stores::fakes::settings::hooks();
+        hooks.protected_settings_if = Rc::new(move |current, done| {
+            *parked_hook.borrow_mut() = Some((current, done));
+        });
+        let (owner, ()) = nsh_core::element::create_root(|| {
+            let store = SettingsStore::new(
+                DeferredPort(Rc::clone(&state)),
+                ReadyTasks,
+                NoNotices,
+                NoKeyboard,
+                hooks,
+            );
+            store.open();
+            state.parental_allowed.set(false);
+            store.run("epg.clear");
+            assert!(parked.borrow().is_some());
+
+            store.close();
+            state.parental_allowed.set(true);
+            let (current, done) = parked.borrow_mut().take().unwrap();
+            assert!(
+                !current(),
+                "closed Settings session must retire epg.clear guard"
+            );
+            done();
+
+            assert_eq!(
+                state.cleared_guide.get(),
+                0,
+                "closing Settings before PIN approval must not delete guide data"
+            );
+        });
+        owner.dispose();
     }
 }

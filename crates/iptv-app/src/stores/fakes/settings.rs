@@ -240,7 +240,11 @@ pub(crate) fn hooks() -> SettingsHooks {
     SettingsHooks {
         mappings_changed: Rc::new(|| {}),
         request_parental_settings: Rc::new(|run| run()),
-        protected_settings: Rc::new(|run| run()),
+        protected_settings_if: Rc::new(|current, run| {
+            if current() {
+                run();
+            }
+        }),
         settings_guarded: Rc::new(|run| run()),
         change_pin: Rc::new(|_| {}),
         backup_command: Rc::new(|_| {}),

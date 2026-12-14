@@ -29,8 +29,10 @@ pub(crate) fn build_settings_store(
         request_parental_settings: Rc::new(move |done| {
             crate::wiring::navigation::request(ui, iptv_core::parental::Target::settings(), done);
         }),
-        protected_settings: Rc::new(move |done| {
-            crate::root::parental::protected_settings(ui, done);
+        protected_settings_if: Rc::new(move |current, done| {
+            if let Some(parental) = ui.run(WindowSet::lookup).parental() {
+                parental.protected_settings_if(current, done);
+            }
         }),
         settings_guarded: Rc::new(move |done| {
             crate::wiring::navigation::settings_guarded(ui, done);
