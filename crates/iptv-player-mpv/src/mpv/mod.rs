@@ -881,14 +881,30 @@ impl Inner {
     /// frame timing, whose `request` gets when mpv asked for the draw. A
     /// successful render can merely redraw a retained frame, so this requires
     /// a pending frame that is neither a redraw nor a repeat.
+    #[cfg_attr(not(windows), allow(dead_code))]
     fn next_frame_is_fresh(
         &self,
         render: *mut ffi::mpv_render_context,
         pending_evidence: bool,
         request: Option<&mut i64>,
     ) -> bool {
+        self.take_frame_update(render, pending_evidence, request, None)
+    }
+
+    fn take_frame_update(
+        &self,
+        render: *mut ffi::mpv_render_context,
+        pending_evidence: bool,
+        request: Option<&mut i64>,
+        scheduled: Option<&mut i64>,
+    ) -> bool {
         let wanted = pending_evidence || request.is_some();
         let pending_since = self.waker.frame_request.pending_since();
+        let scheduled_since = if scheduled.is_some() {
+            self.waker.frame_request.scheduled_since()
+        } else {
+            0
+        };
         // SAFETY: the render context is live and owned by this thread, with
         // the platform's GL context, if any, current.
         let update = unsafe { ffi::mpv_render_context_update(render) };
@@ -897,11 +913,17 @@ impl Inner {
             // an earlier draw took the frame before its request was noted.
             self.waker.frame_request.consume(pending_since);
         }
+        if scheduled.is_some() {
+            self.waker.frame_request.consume_scheduled(scheduled_since);
+        }
         if !wanted || update & ffi::MPV_RENDER_UPDATE_FRAME == 0 {
             return false;
         }
         if let Some(request) = request {
             *request = pending_since;
+        }
+        if let Some(scheduled) = scheduled {
+            *scheduled = scheduled_since;
         }
         let mut frame = ffi::mpv_render_frame_info {
             flags: 0,
@@ -927,11 +949,26 @@ impl Inner {
     /// ([`held`]). The platform's GL context is current.
     #[cfg(not(windows))]
     fn draw(&self, width: i32, height: i32) {
-        self.draw_observed(width, height, None);
+        self.draw_timed(width, height, None);
+    }
+
+    #[cfg(target_os = "macos")]
+    fn draw_observed(&self, width: i32, height: i32, request: Option<&mut i64>) -> bool {
+        let mut sample = frame_timing::DrawSample::default();
+        let fresh = self.draw_timed(width, height, request.is_some().then_some(&mut sample));
+        if let Some(request) = request {
+            *request = sample.requested_at;
+        }
+        fresh
     }
 
     #[cfg(not(windows))]
-    fn draw_observed(&self, width: i32, height: i32, request: Option<&mut i64>) -> bool {
+    fn draw_timed(
+        &self,
+        width: i32,
+        height: i32,
+        mut sample: Option<&mut frame_timing::DrawSample>,
+    ) -> bool {
         let Some(gl) = self.gl.get() else {
             return false;
         };
@@ -959,9 +996,21 @@ impl Inner {
         let observing = FRESH_FRAMES.with_borrow(Weak::upgrade);
         #[cfg(all(target_os = "linux", feature = "test-support"))]
         let pending_evidence = pending_evidence || observing.is_some();
-        let fresh = self.next_frame_is_fresh(render, pending_evidence, request);
+        let fresh = match sample.as_deref_mut() {
+            Some(s) => self.take_frame_update(
+                render,
+                pending_evidence,
+                Some(&mut s.requested_at),
+                Some(&mut s.scheduled_at),
+            ),
+            None => self.take_frame_update(render, pending_evidence, None, None),
+        };
         let target = held.target(view, width, height);
+        let render_start = sample.is_some().then(frame_timing::now_us);
         let rendered = Self::render_into(render, target.unwrap_or(view), width, height);
+        if let (Some(s), Some(t0)) = (sample.as_deref_mut(), render_start) {
+            s.mpv_render_us = Some((frame_timing::now_us() - t0).max(0));
+        }
         #[cfg(all(target_os = "linux", feature = "test-support"))]
         if rendered
             && fresh
@@ -970,7 +1019,11 @@ impl Inner {
             count.set(count.get() + 1);
         }
         if target.is_some() {
+            let blit_start = sample.is_some().then(frame_timing::now_us);
             held.show(view, width, height);
+            if let (Some(s), Some(t0)) = (sample, blit_start) {
+                s.blit_us = Some((frame_timing::now_us() - t0).max(0));
+            }
         }
         drop(held);
         let token = {

@@ -31,10 +31,12 @@ pub(super) struct FrameRequest {
     // Bit 0 is the setting. The remaining bits identify each enable/disable cycle.
     mode: AtomicU64,
     requested_at: AtomicI64,
-    // The oldest request the main thread has not heard of yet, and the
-    // longest such wait since the last report.
+    // The oldest request the main thread has not heard of yet, the oldest
+    // main-thread redraw schedule waiting to paint, and the longest main-loop
+    // dispatch wait since the last report (slot 0: primary, slot 1: popup).
     queued_at: AtomicI64,
-    max_main_wait: AtomicI64,
+    scheduled_at: AtomicI64,
+    max_main_wait: [AtomicI64; 2],
 }
 
 impl FrameRequest {
@@ -45,7 +47,8 @@ impl FrameRequest {
             mode: AtomicU64::new(0),
             requested_at: AtomicI64::new(0),
             queued_at: AtomicI64::new(0),
-            max_main_wait: AtomicI64::new(0),
+            scheduled_at: AtomicI64::new(0),
+            max_main_wait: [AtomicI64::new(0), AtomicI64::new(0)],
         };
         request.set_enabled(false);
         request
@@ -77,7 +80,10 @@ impl FrameRequest {
     fn clear(&self) {
         self.requested_at.store(0, Ordering::SeqCst);
         self.queued_at.store(0, Ordering::SeqCst);
-        self.max_main_wait.store(0, Ordering::Relaxed);
+        self.scheduled_at.store(0, Ordering::SeqCst);
+        for wait in &self.max_main_wait {
+            wait.store(0, Ordering::Relaxed);
+        }
     }
 
     pub(super) fn mode(&self) -> u64 {
@@ -88,10 +94,27 @@ impl FrameRequest {
         self.requested_at.load(Ordering::Relaxed)
     }
 
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+    pub(super) fn scheduled_since(&self) -> i64 {
+        self.scheduled_at.load(Ordering::Relaxed)
+    }
+
     pub(super) fn consume(&self, pending_since: i64) {
         if pending_since > 0 {
             let _ = self.requested_at.compare_exchange(
                 pending_since,
+                0,
+                Ordering::Relaxed,
+                Ordering::Relaxed,
+            );
+        }
+    }
+
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+    pub(super) fn consume_scheduled(&self, scheduled_since: i64) {
+        if scheduled_since > 0 {
+            let _ = self.scheduled_at.compare_exchange(
+                scheduled_since,
                 0,
                 Ordering::Relaxed,
                 Ordering::Relaxed,
@@ -119,17 +142,240 @@ impl FrameRequest {
 
     /// The main thread heard of the update and asks its surface to draw.
     pub(super) fn reached_main(&self) {
-        let queued = self.queued_at.swap(0, Ordering::Relaxed);
+        if self.queued_at.load(Ordering::Relaxed) == 0 {
+            return;
+        }
+        self.reached_main_at(now_us());
+    }
+
+    fn reached_main_at(&self, now: i64) {
+        let queued = self.queued_at.swap(0, Ordering::AcqRel);
         if queued > 0 {
-            self.max_main_wait
-                .fetch_max((now_us() - queued).max(1), Ordering::Relaxed);
+            let wait = (now - queued).max(1);
+            for slot in &self.max_main_wait {
+                slot.fetch_max(wait, Ordering::Relaxed);
+            }
+            // Record the redraw schedule only while a request is still pending;
+            // an unrelated paint may already have consumed the frame.
+            let pending = self.requested_at.load(Ordering::Acquire);
+            if pending > 0 && pending <= now {
+                let _ = self.scheduled_at.compare_exchange(
+                    0,
+                    now,
+                    Ordering::Relaxed,
+                    Ordering::Relaxed,
+                );
+            }
         }
     }
 
     /// The longest wait for the main thread since the last call.
-    #[cfg_attr(not(windows), allow(dead_code))] // only Windows reports it
+    #[cfg_attr(not(windows), allow(dead_code))]
     pub(super) fn take_main_wait(&self) -> Option<i64> {
-        Some(self.max_main_wait.swap(0, Ordering::Relaxed)).filter(|wait| *wait > 0)
+        self.take_main_wait_for(false)
+    }
+
+    /// The longest wait for the main thread since the last call for the
+    /// primary (`popup == false`) or picture-in-picture (`popup == true`)
+    /// surface, so two mapped surfaces sharing a player do not steal waits
+    /// from each other.
+    #[cfg_attr(not(any(windows, target_os = "linux")), allow(dead_code))]
+    pub(super) fn take_main_wait_for(&self, popup: bool) -> Option<i64> {
+        let slot = &self.max_main_wait[usize::from(popup)];
+        Some(slot.swap(0, Ordering::Relaxed)).filter(|wait| *wait > 0)
+    }
+}
+
+/// Timing breakdown captured around one fresh draw on the UI thread.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+#[derive(Default, Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct DrawSample {
+    pub requested_at: i64,
+    pub scheduled_at: i64,
+    pub mpv_render_us: Option<i64>,
+    pub blit_us: Option<i64>,
+}
+
+/// Linux GTK per-stage timing breakdown, separating draw scheduling, mpv
+/// render/blit work, post-draw GTK commit, presentation wait, and non-blocking
+/// GPU fence backlog.
+#[cfg(target_os = "linux")]
+#[derive(Default)]
+pub(super) struct StageBreakdown {
+    max_queue_to_draw_us: Option<i64>,
+    max_mpv_render_us: Option<i64>,
+    max_blit_us: Option<i64>,
+    in_flight_paint: Option<(i64, i64)>,
+    max_post_draw_us: Option<i64>,
+    max_commit_to_present_us: Option<i64>,
+    gpu_sync_observed: bool,
+    gpu_busy_draws: u32,
+    max_gpu_pending_fences: u32,
+}
+
+#[cfg(target_os = "linux")]
+impl StageBreakdown {
+    pub(super) fn reset(&mut self) {
+        *self = Self::default();
+    }
+
+    pub(super) fn drew(
+        &mut self,
+        baseline_established: bool,
+        start: i64,
+        end: i64,
+        frame_counter: Option<i64>,
+        sample: &DrawSample,
+    ) {
+        if baseline_established
+            && sample.scheduled_at > 0
+            && sample.scheduled_at <= start
+            && (sample.requested_at == 0 || sample.scheduled_at >= sample.requested_at)
+        {
+            self.max_queue_to_draw_us = self
+                .max_queue_to_draw_us
+                .max(Some(start - sample.scheduled_at));
+        }
+        if let Some(us) = sample.mpv_render_us.filter(|us| *us >= 0) {
+            self.max_mpv_render_us = self.max_mpv_render_us.max(Some(us));
+        }
+        if let Some(us) = sample.blit_us.filter(|us| *us >= 0) {
+            self.max_blit_us = self.max_blit_us.max(Some(us));
+        }
+        self.in_flight_paint = frame_counter.map(|counter| (counter, end));
+    }
+
+    /// Records the end of GTK's paint/commit phase for `frame_counter`.
+    /// Returns the timestamp when it matched the in-flight fresh draw.
+    pub(super) fn after_paint(&mut self, frame_counter: i64, now: i64) -> Option<i64> {
+        let (in_flight, draw_end) = self.in_flight_paint?;
+        if in_flight != frame_counter {
+            return None;
+        }
+        self.in_flight_paint = None;
+        if now >= draw_end {
+            self.max_post_draw_us = self.max_post_draw_us.max(Some(now - draw_end));
+        }
+        Some(now)
+    }
+
+    pub(super) fn presented(&mut self, commit_at: Option<i64>, presented_at: i64) {
+        if let Some(commit) = commit_at
+            && commit > 0
+            && presented_at >= commit
+        {
+            self.max_commit_to_present_us = self
+                .max_commit_to_present_us
+                .max(Some(presented_at - commit));
+        }
+    }
+
+    pub(super) fn observed_gpu_pending(&mut self, pending_fences: u32) {
+        self.gpu_sync_observed = true;
+        if pending_fences > 0 {
+            self.gpu_busy_draws = self.gpu_busy_draws.saturating_add(1);
+            self.max_gpu_pending_fences = self.max_gpu_pending_fences.max(pending_fences);
+        }
+    }
+
+    pub(super) fn write_to_record(&mut self, record: &mut Value, main_wait: Option<i64>) {
+        record["max_request_to_ui_us"] = json!(main_wait);
+        record["max_queue_to_draw_us"] = json!(self.max_queue_to_draw_us.take());
+        record["max_mpv_render_us"] = json!(self.max_mpv_render_us.take());
+        record["max_blit_us"] = json!(self.max_blit_us.take());
+        record["max_post_draw_us"] = json!(self.max_post_draw_us.take());
+        record["max_commit_to_present_us"] = json!(self.max_commit_to_present_us.take());
+        record["gpu_busy_draws"] = json!(self.gpu_sync_observed.then_some(self.gpu_busy_draws));
+        record["max_gpu_pending_fences"] = json!(
+            self.gpu_sync_observed
+                .then_some(self.max_gpu_pending_fences)
+        );
+        self.gpu_sync_observed = false;
+        self.gpu_busy_draws = 0;
+        self.max_gpu_pending_fences = 0;
+    }
+}
+
+/// Bounded queue of non-blocking GPU sync handles (e.g. OpenGL `GLsync`).
+#[cfg(target_os = "linux")]
+pub(super) const MAX_PENDING_FENCES: usize = 8;
+
+#[cfg(target_os = "linux")]
+pub(super) struct FenceQueue<T> {
+    pending: std::collections::VecDeque<T>,
+}
+
+#[cfg(target_os = "linux")]
+impl<T> Default for FenceQueue<T> {
+    fn default() -> Self {
+        Self {
+            pending: std::collections::VecDeque::new(),
+        }
+    }
+}
+
+/// Result of a non-blocking GPU sync status query.
+#[cfg(target_os = "linux")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum SyncPoll {
+    Signaled,
+    Unsignaled,
+    Invalid,
+}
+
+#[cfg(target_os = "linux")]
+impl<T> FenceQueue<T> {
+    pub(super) fn is_empty(&self) -> bool {
+        self.pending.is_empty()
+    }
+
+    /// Deletes signaled fences without blocking and returns how many remain
+    /// unsignaled on the GPU, or `None` if a status query failed (deleting all
+    /// queued fences so broken queries are not reported as busy).
+    pub(super) fn poll_and_prune(
+        &mut self,
+        poll: impl Fn(&T) -> SyncPoll,
+        delete: impl Fn(T),
+    ) -> Option<u32> {
+        let mut remaining = std::collections::VecDeque::with_capacity(self.pending.len());
+        while let Some(fence) = self.pending.pop_front() {
+            match poll(&fence) {
+                SyncPoll::Signaled => delete(fence),
+                SyncPoll::Unsignaled => remaining.push_back(fence),
+                SyncPoll::Invalid => {
+                    delete(fence);
+                    while let Some(other) = remaining.pop_front() {
+                        delete(other);
+                    }
+                    while let Some(other) = self.pending.pop_front() {
+                        delete(other);
+                    }
+                    return None;
+                }
+            }
+        }
+        self.pending = remaining;
+        Some(u32::try_from(self.pending.len()).unwrap_or(u32::MAX))
+    }
+
+    /// Appends a new fence, evicting and deleting the oldest if at capacity.
+    pub(super) fn push(&mut self, fence: T, delete: impl Fn(T)) {
+        if self.pending.len() >= MAX_PENDING_FENCES
+            && let Some(oldest) = self.pending.pop_front()
+        {
+            delete(oldest);
+        }
+        self.pending.push_back(fence);
+    }
+
+    pub(super) fn clear_with(&mut self, delete: impl Fn(T)) {
+        while let Some(fence) = self.pending.pop_front() {
+            delete(fence);
+        }
+    }
+
+    pub(super) fn forget_all(&mut self) {
+        self.pending.clear();
     }
 }
 
@@ -513,5 +759,261 @@ mod tests {
         ] {
             assert_eq!(gpu_label(name), label);
         }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn frame_request_separates_main_loop_dispatch_from_draw_scheduling() {
+        let request = FrameRequest::new();
+        request.switch(true);
+        let mode = request.mode();
+        request.note(mode, 1_000);
+        assert_eq!(request.pending_since(), 1_000);
+        assert_eq!(request.scheduled_since(), 0);
+
+        request.reached_main_at(1_400);
+        assert_eq!(request.scheduled_since(), 1_400);
+        assert_eq!(request.take_main_wait(), Some(400));
+
+        // A second wakeup before the surface draws keeps the oldest request
+        // and oldest schedule, while tracking the longer main-loop dispatch.
+        request.note(mode, 2_000);
+        request.reached_main_at(2_900);
+        assert_eq!(request.pending_since(), 1_000);
+        assert_eq!(request.scheduled_since(), 1_400);
+        assert_eq!(request.take_main_wait(), Some(900));
+
+        request.consume(1_000);
+        request.consume_scheduled(1_400);
+        assert_eq!(request.pending_since(), 0);
+        assert_eq!(request.scheduled_since(), 0);
+
+        // Reset discards both pending request and pending schedule.
+        request.note(mode, 3_000);
+        request.reached_main_at(3_100);
+        assert_eq!(request.scheduled_since(), 3_100);
+        request.reset();
+        assert_eq!(request.pending_since(), 0);
+        assert_eq!(request.scheduled_since(), 0);
+        assert_eq!(request.take_main_wait(), None);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn unrelated_draw_before_reached_main_does_not_leave_stale_schedule() {
+        let request = FrameRequest::new();
+        request.switch(true);
+        let mode = request.mode();
+
+        request.note(mode, 10_000);
+        // An unrelated paint consumes the frame before the queued idle runs.
+        request.consume(10_000);
+        assert_eq!(request.pending_since(), 0);
+
+        request.reached_main_at(10_500);
+        assert_eq!(request.take_main_wait(), Some(500));
+        assert_eq!(
+            request.scheduled_since(),
+            0,
+            "consumed frame must not leave a stale schedule timestamp"
+        );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn stage_breakdown_separates_dispatch_schedule_render_commit_present_and_gpu_backlog() {
+        let mut trace = Trace::default();
+        let mut stages = StageBreakdown::default();
+        trace.follow((1, Some(4)));
+
+        // Baseline draw: queue-to-draw is excluded, per-draw timings count.
+        let baseline = DrawSample {
+            requested_at: 100,
+            scheduled_at: 200,
+            mpv_render_us: Some(900),
+            blit_us: Some(300),
+        };
+        trace.drew(1_000, 2_500, baseline.requested_at, [682, 384]);
+        stages.drew(false, 1_000, 2_500, Some(10), &baseline);
+        assert_eq!(stages.after_paint(10, 3_500), Some(3_500));
+        stages.observed_gpu_pending(0);
+
+        // Steady draw: main loop 2 ms, GTK scheduling 13 ms, draw 3 ms
+        // (2.1 ms mpv render + 0.7 ms blit), post-draw commit 3.5 ms,
+        // commit-to-present 12.5 ms, 2 prior fences still pending on GPU.
+        let sample = DrawSample {
+            requested_at: 100_000,
+            scheduled_at: 102_000,
+            mpv_render_us: Some(2_100),
+            blit_us: Some(700),
+        };
+        trace.drew(115_000, 118_000, sample.requested_at, [682, 384]);
+        stages.drew(true, 115_000, 118_000, Some(11), &sample);
+        let commit = stages.after_paint(11, 121_500);
+        assert_eq!(commit, Some(121_500));
+        trace.presented(115_000, 134_000, 16_667);
+        stages.presented(commit, 134_000);
+        stages.observed_gpu_pending(2);
+
+        let mut record = report(&mut trace, 150_000, 0).expect("report after draws");
+        stages.write_to_record(&mut record, Some(2_000));
+
+        assert_eq!(record["max_request_to_ui_us"], 2_000);
+        assert_eq!(record["max_queue_to_draw_us"], 13_000);
+        assert_eq!(record["max_request_to_draw_us"], 15_000);
+        assert_eq!(record["max_mpv_render_us"], 2_100);
+        assert_eq!(record["max_blit_us"], 700);
+        assert_eq!(record["max_post_draw_us"], 3_500);
+        assert_eq!(record["max_commit_to_present_us"], 12_500);
+        assert_eq!(record["gpu_busy_draws"], 1);
+        assert_eq!(record["max_gpu_pending_fences"], 2);
+
+        // Next stalled window with zero draws clears all stage maxima to null.
+        let mut stalled = report(&mut trace, 1_150_000, 200_000).expect("stalled report");
+        stages.write_to_record(&mut stalled, None);
+        for field in [
+            "max_request_to_ui_us",
+            "max_queue_to_draw_us",
+            "max_mpv_render_us",
+            "max_blit_us",
+            "max_post_draw_us",
+            "max_commit_to_present_us",
+            "gpu_busy_draws",
+            "max_gpu_pending_fences",
+        ] {
+            assert!(
+                stalled[field].is_null(),
+                "stalled window should report null for {field}, got {}",
+                stalled[field]
+            );
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn stage_breakdown_guards_mismatched_counters_and_out_of_order_timestamps() {
+        let mut stages = StageBreakdown::default();
+        let bad_sample = DrawSample {
+            requested_at: 5_000,
+            scheduled_at: 4_000, // older than request: ignored
+            mpv_render_us: Some(-10),
+            blit_us: None,
+        };
+        stages.drew(true, 10_000, 12_000, Some(42), &bad_sample);
+
+        // Mismatched frame counter does not consume in-flight frame 42.
+        assert_eq!(stages.after_paint(99, 13_000), None);
+        // Timestamp before draw_end matches and clears in-flight, without recording negative post_draw.
+        assert_eq!(stages.after_paint(42, 11_000), Some(11_000));
+        // Presentation earlier than commit is ignored.
+        stages.presented(Some(11_000), 10_500);
+        stages.presented(None, 20_000);
+
+        let mut record = json!({});
+        stages.write_to_record(&mut record, None);
+        for field in [
+            "max_queue_to_draw_us",
+            "max_mpv_render_us",
+            "max_blit_us",
+            "max_post_draw_us",
+            "max_commit_to_present_us",
+        ] {
+            assert!(record[field].is_null(), "expected null for {field}");
+        }
+
+        // Reset discards in-flight paint state.
+        stages.drew(true, 20_000, 21_000, Some(43), &DrawSample::default());
+        stages.reset();
+        assert_eq!(stages.after_paint(43, 22_000), None);
+
+        // A draw with no frame counter clears prior in-flight state.
+        stages.drew(true, 30_000, 31_000, Some(44), &DrawSample::default());
+        stages.drew(true, 35_000, 36_000, None, &DrawSample::default());
+        assert_eq!(stages.after_paint(44, 37_000), None);
+
+        // Zero-busy GL sync window reports explicit 0s (distinct from null).
+        stages.observed_gpu_pending(0);
+        let mut zero_busy = json!({});
+        stages.write_to_record(&mut zero_busy, None);
+        assert_eq!(zero_busy["gpu_busy_draws"], 0);
+        assert_eq!(zero_busy["max_gpu_pending_fences"], 0);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn main_and_popup_surfaces_track_main_loop_wait_independently() {
+        let request = FrameRequest::new();
+        request.switch(true);
+        let mode = request.mode();
+
+        request.note(mode, 1_000);
+        request.reached_main_at(1_600);
+        // Opening PiP and draining its baseline does not clobber the main surface.
+        assert_eq!(request.take_main_wait_for(true), Some(600));
+        assert_eq!(request.take_main_wait_for(false), Some(600));
+        assert_eq!(request.take_main_wait_for(false), None);
+        assert_eq!(request.take_main_wait_for(true), None);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn fence_queue_prunes_signaled_bounds_depth_handles_invalid_and_clears() {
+        let mut queue = FenceQueue::default();
+        assert!(queue.is_empty());
+        let deleted = std::cell::RefCell::new(Vec::new());
+        let delete = |id: u32| deleted.borrow_mut().push(id);
+
+        for id in 1..=3 {
+            queue.push(id, delete);
+        }
+        assert!(!queue.is_empty());
+        let remaining = queue.poll_and_prune(
+            |id| {
+                if *id == 2 {
+                    SyncPoll::Unsignaled
+                } else {
+                    SyncPoll::Signaled
+                }
+            },
+            delete,
+        );
+        assert_eq!(remaining, Some(1));
+        assert_eq!(*deleted.borrow(), vec![1, 3]);
+
+        // Pushing past capacity evicts oldest fences and deletes them.
+        deleted.borrow_mut().clear();
+        for id in 10..(10 + MAX_PENDING_FENCES as u32 + 2) {
+            queue.push(id, delete);
+        }
+        assert_eq!(deleted.borrow().len(), 3);
+        assert_eq!(deleted.borrow()[0], 2);
+
+        // An invalid status query deletes all queued fences and returns None.
+        deleted.borrow_mut().clear();
+        assert_eq!(queue.poll_and_prune(|_| SyncPoll::Invalid, delete), None);
+        assert_eq!(deleted.borrow().len(), MAX_PENDING_FENCES);
+        assert!(queue.is_empty());
+
+        // Without any successful poll (e.g. baseline empty queue followed by
+        // invalid query), StageBreakdown reports null rather than 0.
+        let mut stages = StageBreakdown::default();
+        let mut unmeasured = json!({});
+        stages.write_to_record(&mut unmeasured, None);
+        assert!(unmeasured["gpu_busy_draws"].is_null());
+        assert!(unmeasured["max_gpu_pending_fences"].is_null());
+
+        // clear_with deletes all remaining handles; forget_all drops without deleting.
+        deleted.borrow_mut().clear();
+        queue.push(50, delete);
+        queue.push(51, delete);
+        queue.clear_with(delete);
+        assert_eq!(*deleted.borrow(), vec![50, 51]);
+        assert!(queue.is_empty());
+
+        deleted.borrow_mut().clear();
+        queue.push(99, delete);
+        queue.forget_all();
+        assert!(deleted.borrow().is_empty());
+        assert!(queue.is_empty());
     }
 }
