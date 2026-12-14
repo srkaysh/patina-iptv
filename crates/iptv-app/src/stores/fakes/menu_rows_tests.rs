@@ -2479,9 +2479,10 @@ fn GroupRenameIncarnationFixture() -> impl IntoElement {
 #[test]
 fn group_rename_and_reset_forward_menu_open_incarnation_and_fail_closed_when_missing() {
     let root = Root::of::<GroupRenameIncarnationFixture>();
-    let mut app =
-        crate::test_support::headless::Headless::start(nsh_engine::EngineConfig::new(root))
-            .unwrap();
+    let mut app = crate::test_support::headless::Headless::start_controlled(
+        nsh_engine::EngineConfig::new(root),
+    )
+    .unwrap();
     app.wait_for("text:Group rename incarnation checked")
         .unwrap();
 }
