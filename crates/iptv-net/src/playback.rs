@@ -48,6 +48,12 @@ use crate::{
 use tokio::net::TcpStream;
 
 const UPSTREAM_READ_TIMEOUT: Duration = Duration::from_secs(15);
+/// Idle downstream write deadline for finite responses, headers, and manifests.
+const DOWNSTREAM_WRITE_TIMEOUT: Duration = Duration::from_secs(15);
+/// Idle downstream write deadline for unbounded live streams. Live players can
+/// legitimately pause reading past 15 s while playing out a bursty startup or
+/// multi-segment buffer; this remains bounded so dead consumers still clean up.
+const LIVE_DOWNSTREAM_WRITE_TIMEOUT: Duration = Duration::from_secs(60);
 const MAX_MANIFEST: usize = 2 * 1024 * 1024;
 const MAX_REQUEST: usize = 16 * 1024;
 const MAX_CONNECTIONS: usize = 12;
@@ -146,6 +152,8 @@ pub struct PlaybackRelay {
     write_timeouts: Arc<std::sync::atomic::AtomicUsize>,
     #[cfg(any(test, feature = "test-support"))]
     retired: Arc<AtomicBool>,
+    #[cfg(any(test, feature = "test-support"))]
+    live: bool,
 }
 
 struct RelayClosed {
@@ -267,6 +275,7 @@ struct Session {
     root: Url,
     root_requests: AtomicU64,
     media3: bool,
+    live: bool,
     opaque: Option<Mutex<OpaqueRoutes>>,
     dash_cast: Option<Mutex<dash_cast::Routes>>,
     external_gate: Option<ExternalGate>,
@@ -800,7 +809,20 @@ impl PlaybackRelay {
         headers: &[(String, String)],
         policy: PlaybackPolicy,
     ) -> Result<Self, FetchError> {
-        Self::start_inner(url, headers, policy, None, None, false)
+        Self::start_inner(url, headers, policy, None, None, false, false)
+    }
+
+    /// Starts a relay for an explicitly live stream. Unbounded 2xx media bodies
+    /// get a longer idle-progress downstream write timeout so bursty live
+    /// caches and prefetched spares are not cut off after 15 s; headers,
+    /// manifests, finite bodies, and non-2xx responses keep the strict 15 s
+    /// total write deadline.
+    pub fn start_live_with_policy(
+        url: &str,
+        headers: &[(String, String)],
+        policy: PlaybackPolicy,
+    ) -> Result<Self, FetchError> {
+        Self::start_inner(url, headers, policy, None, None, false, true)
     }
 
     /// Media3 may need to reopen an extensionless source as DASH after its
@@ -810,7 +832,7 @@ impl PlaybackRelay {
         headers: &[(String, String)],
         policy: PlaybackPolicy,
     ) -> Result<Self, FetchError> {
-        Self::start_inner(url, headers, policy, None, None, true)
+        Self::start_inner(url, headers, policy, None, None, true, false)
     }
 
     pub fn start_external(
@@ -892,7 +914,7 @@ impl PlaybackRelay {
         let (state, _) = watch::channel(ExternalState::Waiting);
         let requested = Arc::new(AtomicBool::new(false));
         let gate = ExternalGate(state.clone(), requested.clone());
-        let relay = Self::start_inner(url, headers, policy, Some(gate), cast, false)?;
+        let relay = Self::start_inner(url, headers, policy, Some(gate), cast, false, false)?;
         Ok((relay, ExternalAdmission(state, requested)))
     }
 
@@ -903,6 +925,7 @@ impl PlaybackRelay {
         external_gate: Option<ExternalGate>,
         cast: Option<ExternalNetwork>,
         media3: bool,
+        live: bool,
     ) -> Result<Self, FetchError> {
         #[cfg(feature = "vpn")]
         let policy = {
@@ -1011,6 +1034,7 @@ impl PlaybackRelay {
             root,
             root_requests: AtomicU64::new(0),
             media3,
+            live,
             opaque: (!cast_dash && external_gate.is_some())
                 .then(|| Mutex::new(OpaqueRoutes::default())),
             dash_cast: cast_dash.then(|| Mutex::new(dash_cast::Routes::default())),
@@ -1122,6 +1146,8 @@ impl PlaybackRelay {
             write_timeouts,
             #[cfg(any(test, feature = "test-support"))]
             retired,
+            #[cfg(any(test, feature = "test-support"))]
+            live,
         })
     }
 
@@ -1159,6 +1185,12 @@ impl PlaybackRelay {
     pub fn write_timeouts(&self) -> usize {
         self.write_timeouts
             .load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    /// Whether this relay was started with explicit live downstream timeout policy.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn is_live(&self) -> bool {
+        self.live
     }
 
     pub fn url(&self) -> &str {
@@ -1640,6 +1672,7 @@ async fn serve(
             &[],
             upstream_length,
             head_only,
+            false,
         )
         .await;
     }
@@ -1683,6 +1716,7 @@ async fn serve(
                 &first,
                 upstream_length,
                 head_only,
+                false,
             )
             .await;
         }
@@ -1699,6 +1733,7 @@ async fn serve(
                 &[],
                 upstream_length,
                 head_only,
+                false,
             )
             .await;
         }
@@ -1899,6 +1934,7 @@ async fn serve(
             &first,
             upstream_length,
             head_only,
+            true,
         )
         .await;
     }
@@ -2000,6 +2036,7 @@ async fn stream_response(
     first: &[u8],
     length: Option<u64>,
     head_only: bool,
+    live_media: bool,
 ) -> io::Result<()> {
     let mut head = response_head(&response);
     head.push_str(session.cors());
@@ -2013,16 +2050,20 @@ async fn stream_response(
     }
     let started = Instant::now();
     let status = response.status().as_u16();
+    let live_body_timeout = session.live
+        && live_media
+        && response.status() == reqwest::StatusCode::OK
+        && length.is_none();
     let mut sent = 0u64;
     let outcome = async {
-        send_bytes(session, socket, first)
+        send_body_bytes(session, socket, first, live_body_timeout)
             .await
             .map_err(Ended::Player)?;
         sent += first.len() as u64;
         loop {
             match response.chunk().await {
                 Ok(Some(chunk)) => {
-                    send_bytes(session, socket, &chunk)
+                    send_body_bytes(session, socket, &chunk, live_body_timeout)
                         .await
                         .map_err(Ended::Player)?;
                     sent += chunk.len() as u64;
@@ -2033,7 +2074,15 @@ async fn stream_response(
         }
     }
     .await;
-    log_response_end(session, status, length, started.elapsed(), sent, &outcome);
+    log_response_end(
+        session,
+        status,
+        length,
+        live_body_timeout,
+        started.elapsed(),
+        sent,
+        &outcome,
+    );
     match outcome {
         Ok(()) => socket.shutdown().await,
         Err(Ended::Player(error)) => Err(error),
@@ -2061,6 +2110,7 @@ fn log_response_end(
     session: &Session,
     status: u16,
     length: Option<u64>,
+    live_body_timeout: bool,
     elapsed: Duration,
     sent: u64,
     outcome: &Result<(), Ended>,
@@ -2071,7 +2121,11 @@ fn log_response_end(
         Err(Ended::Provider(error)) if error.is_timeout() => "the provider sent nothing for 15 s",
         Err(Ended::Provider(_)) => "the provider connection failed",
         Err(Ended::Player(error)) if error.kind() == io::ErrorKind::TimedOut => {
-            "the player stopped reading for 15 s"
+            if live_body_timeout {
+                "the player stopped reading for 60 s"
+            } else {
+                "the player stopped reading for 15 s"
+            }
         }
         Err(Ended::Player(_)) => "the player closed its connection",
     };
@@ -2218,7 +2272,7 @@ async fn send_bytes(
     socket: &mut (impl AsyncRead + AsyncWrite + Unpin),
     bytes: &[u8],
 ) -> io::Result<()> {
-    let result = tokio::time::timeout(Duration::from_secs(15), socket.write_all(bytes)).await;
+    let result = tokio::time::timeout(DOWNSTREAM_WRITE_TIMEOUT, socket.write_all(bytes)).await;
     #[cfg(any(test, feature = "test-support"))]
     if result.is_err() {
         session
@@ -2228,6 +2282,44 @@ async fn send_bytes(
     #[cfg(not(any(test, feature = "test-support")))]
     let _ = session;
     result?
+}
+
+async fn send_body_bytes(
+    session: &Session,
+    socket: &mut (impl AsyncRead + AsyncWrite + Unpin),
+    bytes: &[u8],
+    live_body_timeout: bool,
+) -> io::Result<()> {
+    if live_body_timeout {
+        send_bytes_with_idle_timeout(session, socket, bytes, LIVE_DOWNSTREAM_WRITE_TIMEOUT).await
+    } else {
+        send_bytes(session, socket, bytes).await
+    }
+}
+
+async fn send_bytes_with_idle_timeout(
+    session: &Session,
+    socket: &mut (impl AsyncRead + AsyncWrite + Unpin),
+    mut bytes: &[u8],
+    timeout: Duration,
+) -> io::Result<()> {
+    while !bytes.is_empty() {
+        match tokio::time::timeout(timeout, socket.write(bytes)).await {
+            Ok(Ok(0)) => return Err(io::Error::from(io::ErrorKind::WriteZero)),
+            Ok(Ok(written)) => bytes = &bytes[written..],
+            Ok(Err(error)) => return Err(error),
+            Err(_) => {
+                #[cfg(any(test, feature = "test-support"))]
+                session
+                    .write_timeouts
+                    .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                #[cfg(not(any(test, feature = "test-support")))]
+                let _ = session;
+                return Err(io::Error::from(io::ErrorKind::TimedOut));
+            }
+        }
+    }
+    Ok(())
 }
 
 /// What the bytes received so far say about a connection.
@@ -3392,5 +3484,639 @@ mod tests {
         .unwrap_err();
         assert_eq!(error.kind(), io::ErrorKind::TimedOut);
         server.abort();
+    }
+
+    const TEST_UPSTREAM_PORT: u16 = 1;
+
+    #[tokio::test(start_paused = true)]
+    async fn unbounded_live_stream_survives_bursty_backpressure_past_15s() {
+        let _inline = use_inline_relay_runtime();
+        let port = TEST_UPSTREAM_PORT;
+        let mut upstream = crate::test_transport::Listener::bind(port);
+        let policy = PlaybackPolicy {
+            public_only: false,
+            ..Default::default()
+        };
+        let relay = PlaybackRelay::start_live_with_policy(
+            &format!("http://127.0.0.1:{port}/live.ts"),
+            &[],
+            policy,
+        )
+        .unwrap();
+
+        let burst: Vec<u8> = (0..1024)
+            .flat_map(|_| [[0x47u8, 0x01, 0x00, 0x10].as_slice(), &[0xaa; 184]].concat())
+            .collect();
+        let expected_len = burst.len() * 2;
+        let provider_burst = burst.clone();
+        let provider = tokio::spawn(async move {
+            let mut socket = upstream.accept().await.unwrap();
+            let mut req = [0u8; 1024];
+            let _ = socket.read(&mut req).await.unwrap();
+            socket
+                .write_all(
+                    b"HTTP/1.1 200 OK\r\nContent-Type: video/mp2t\r\nConnection: close\r\n\r\n",
+                )
+                .await
+                .unwrap();
+            // Two large bursts exceed the 64 KiB duplex buffer, forcing downstream backpressure.
+            socket.write_all(&provider_burst).await.unwrap();
+            socket.write_all(&provider_burst).await.unwrap();
+            let _ = socket.shutdown().await;
+        });
+
+        let relay_url = Url::parse(relay.url()).unwrap();
+        let mut response = crate::test_transport::get(&relay_url, Duration::from_secs(120))
+            .await
+            .unwrap()
+            .unwrap();
+        let mut received = 0usize;
+        // Read the first chunk, then simulate a player legitimately playing out a bursty
+        // startup buffer for 20 s (> 15 s) before resuming reads.
+        let first = response.chunk().await.unwrap().unwrap();
+        received += first.len();
+        tokio::time::sleep(Duration::from_secs(20)).await;
+        while let Some(chunk) = response.chunk().await.unwrap() {
+            received += chunk.len();
+        }
+        provider.await.unwrap();
+        assert_eq!(relay.write_timeouts(), 0);
+        assert_eq!(received, expected_len);
+        relay.shutdown().await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn prefetched_live_spare_held_unread_behind_20s_cache_continues_on_handoff() {
+        let _inline = use_inline_relay_runtime();
+        let port = TEST_UPSTREAM_PORT;
+        let mut upstream = crate::test_transport::Listener::bind(port);
+        let policy = PlaybackPolicy {
+            public_only: false,
+            ..Default::default()
+        };
+        let relay = PlaybackRelay::start_live_with_policy(
+            &format!("http://127.0.0.1:{port}/live.ts"),
+            &[],
+            policy,
+        )
+        .unwrap();
+
+        let primary_burst: Vec<u8> = (0..1024)
+            .flat_map(|_| [[0x47u8, 0x01, 0x00, 0x10].as_slice(), &[0x11; 184]].concat())
+            .collect();
+        let spare_burst: Vec<u8> = (0..1024)
+            .flat_map(|_| [[0x47u8, 0x01, 0x00, 0x10].as_slice(), &[0x22; 184]].concat())
+            .collect();
+        let expected_spare_len = spare_burst.len() * 2;
+        let provider = tokio::spawn(async move {
+            // Connection 1: active live response.
+            let mut primary = upstream.accept().await.unwrap();
+            let mut req = [0u8; 1024];
+            let _ = primary.read(&mut req).await.unwrap();
+            primary
+                .write_all(
+                    b"HTTP/1.1 200 OK\r\nContent-Type: video/mp2t\r\nConnection: close\r\n\r\n",
+                )
+                .await
+                .unwrap();
+            let primary_task = tokio::spawn(async move {
+                let _ = primary.write_all(&primary_burst).await;
+                tokio::time::sleep(Duration::from_secs(21)).await;
+                let _ = primary.shutdown().await;
+            });
+
+            // Connection 2: prefetched live spare opened ~20 s before handoff.
+            let mut spare = upstream.accept().await.unwrap();
+            let _ = spare.read(&mut req).await.unwrap();
+            spare
+                .write_all(
+                    b"HTTP/1.1 200 OK\r\nContent-Type: video/mp2t\r\nConnection: close\r\n\r\n",
+                )
+                .await
+                .unwrap();
+            spare.write_all(&spare_burst).await.unwrap();
+            spare.write_all(&spare_burst).await.unwrap();
+            let _ = spare.shutdown().await;
+            let _ = primary_task.await;
+        });
+
+        let relay_url = Url::parse(relay.url()).unwrap();
+        let mut primary = crate::test_transport::get(&relay_url, Duration::from_secs(120))
+            .await
+            .unwrap()
+            .unwrap();
+        let _ = primary.chunk().await.unwrap().unwrap();
+
+        // Open prefetched spare on the same live relay and hold it unread for 20 s
+        // while the primary plays out its cache.
+        let mut spare = crate::test_transport::get(&relay_url, Duration::from_secs(120))
+            .await
+            .unwrap()
+            .unwrap();
+        tokio::time::sleep(Duration::from_secs(20)).await;
+        drop(primary);
+
+        // Handoff: begin reading the prefetched spare and confirm full continuation.
+        let mut spare_received = 0usize;
+        while let Some(chunk) = spare.chunk().await.unwrap() {
+            spare_received += chunk.len();
+        }
+        provider.await.unwrap();
+        assert_eq!(relay.write_timeouts(), 0);
+        assert_eq!(spare_received, expected_spare_len);
+        relay.shutdown().await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn non_live_chunked_response_keeps_15s_downstream_write_deadline() {
+        crate::test_log::install();
+        let _inline = use_inline_relay_runtime();
+        let port = TEST_UPSTREAM_PORT;
+        let mut upstream = crate::test_transport::Listener::bind(port);
+        let policy = PlaybackPolicy {
+            public_only: false,
+            ..Default::default()
+        };
+        // Non-live relay (start_with_policy) must NOT infer live from missing Content-Length.
+        let relay = PlaybackRelay::start_with_policy(
+            &format!("http://127.0.0.1:{port}/vod.ts"),
+            &[],
+            policy,
+        )
+        .unwrap();
+
+        let body: Vec<u8> = (0..1024)
+            .flat_map(|_| [[0x47u8, 0x01, 0x00, 0x10].as_slice(), &[0xab; 184]].concat())
+            .collect();
+        let provider = tokio::spawn(async move {
+            let mut socket = upstream.accept().await.unwrap();
+            let mut req = [0u8; 1024];
+            let _ = socket.read(&mut req).await.unwrap();
+            socket
+                .write_all(
+                    b"HTTP/1.1 200 OK\r\nContent-Type: video/mp2t\r\nConnection: close\r\n\r\n",
+                )
+                .await
+                .unwrap();
+            let _ = socket.write_all(&body).await;
+            let _ = socket.write_all(&body).await;
+        });
+
+        let relay_url = Url::parse(relay.url()).unwrap();
+        let _response = crate::test_transport::get(&relay_url, Duration::from_secs(120))
+            .await
+            .unwrap()
+            .unwrap();
+        tokio::time::sleep(Duration::from_secs(16)).await;
+        assert_eq!(relay.write_timeouts(), 1);
+        let line = response_end(&relay, log::Level::Info).await;
+        assert!(
+            line.ends_with(": the player stopped reading for 15 s"),
+            "{line}"
+        );
+        provider.abort();
+        relay.shutdown().await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn live_relay_error_response_keeps_15s_downstream_write_deadline() {
+        let _inline = use_inline_relay_runtime();
+        let port = TEST_UPSTREAM_PORT;
+        let mut upstream = crate::test_transport::Listener::bind(port);
+        let policy = PlaybackPolicy {
+            public_only: false,
+            ..Default::default()
+        };
+        let relay = PlaybackRelay::start_live_with_policy(
+            &format!("http://127.0.0.1:{port}/live.ts"),
+            &[],
+            policy,
+        )
+        .unwrap();
+
+        let error_body = vec![b'e'; 256 * 1024];
+        let provider = tokio::spawn(async move {
+            let mut socket = upstream.accept().await.unwrap();
+            let mut req = [0u8; 1024];
+            let _ = socket.read(&mut req).await.unwrap();
+            socket
+                .write_all(
+                    b"HTTP/1.1 502 Bad Gateway\r\nContent-Type: text/plain\r\nConnection: close\r\n\r\n",
+                )
+                .await
+                .unwrap();
+            let _ = socket.write_all(&error_body).await;
+        });
+
+        let relay_url = Url::parse(relay.url()).unwrap();
+        let _response = crate::test_transport::get(&relay_url, Duration::from_secs(120))
+            .await
+            .unwrap()
+            .unwrap();
+        tokio::time::sleep(Duration::from_secs(16)).await;
+        assert_eq!(relay.write_timeouts(), 1);
+        provider.abort();
+        relay.shutdown().await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn manifest_send_enforces_15s_total_deadline_against_trickle_reader() {
+        let _inline = use_inline_relay_runtime();
+        let port = TEST_UPSTREAM_PORT;
+        let mut upstream = crate::test_transport::Listener::bind(port);
+        let policy = PlaybackPolicy {
+            public_only: false,
+            ..Default::default()
+        };
+        let relay = PlaybackRelay::start_live_with_policy(
+            &format!("http://127.0.0.1:{port}/live.m3u8"),
+            &[],
+            policy,
+        )
+        .unwrap();
+
+        // Build a large (~256 KiB) synthetic HLS manifest exceeding the 64 KiB duplex buffer.
+        let mut manifest = String::from("#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-TARGETDURATION:4\n");
+        for i in 0..4000 {
+            manifest.push_str(&format!("#EXTINF:4.0,\nseg-{i:06}.ts\n"));
+        }
+        let manifest_bytes = manifest.into_bytes();
+        let provider = tokio::spawn(async move {
+            let mut socket = upstream.accept().await.unwrap();
+            let mut req = [0u8; 1024];
+            let _ = socket.read(&mut req).await.unwrap();
+            let head = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/vnd.apple.mpegurl\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                manifest_bytes.len()
+            );
+            socket.write_all(head.as_bytes()).await.unwrap();
+            socket.write_all(&manifest_bytes).await.unwrap();
+            let _ = socket.shutdown().await;
+        });
+
+        let relay_url = Url::parse(relay.url()).unwrap();
+        let mut response = crate::test_transport::get(&relay_url, Duration::from_secs(120))
+            .await
+            .unwrap()
+            .unwrap();
+        // Trickle one chunk every 6 s across > 15 s total time: strict 15 s total deadline
+        // must still fire so global manifest_slots cannot be starved.
+        for _ in 0..2 {
+            tokio::time::sleep(Duration::from_secs(6)).await;
+            assert!(response.chunk().await.unwrap().is_some());
+        }
+        tokio::time::sleep(Duration::from_secs(6)).await;
+        assert_eq!(relay.write_timeouts(), 1);
+        provider.abort();
+        relay.shutdown().await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn live_relay_finite_response_keeps_15s_downstream_write_deadline() {
+        let _inline = use_inline_relay_runtime();
+        let port = TEST_UPSTREAM_PORT;
+        let mut upstream = crate::test_transport::Listener::bind(port);
+        let policy = PlaybackPolicy {
+            public_only: false,
+            ..Default::default()
+        };
+        let relay = PlaybackRelay::start_live_with_policy(
+            &format!("http://127.0.0.1:{port}/segment.ts"),
+            &[],
+            policy,
+        )
+        .unwrap();
+
+        let body: Vec<u8> = (0..1024)
+            .flat_map(|_| [[0x47u8, 0x01, 0x00, 0x10].as_slice(), &[0xbc; 184]].concat())
+            .collect();
+        let body_len = body.len();
+        let provider = tokio::spawn(async move {
+            let mut socket = upstream.accept().await.unwrap();
+            let mut req = [0u8; 1024];
+            let _ = socket.read(&mut req).await.unwrap();
+            let head = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: video/mp2t\r\nContent-Length: {body_len}\r\nConnection: close\r\n\r\n"
+            );
+            socket.write_all(head.as_bytes()).await.unwrap();
+            let _ = socket.write_all(&body).await;
+        });
+
+        let relay_url = Url::parse(relay.url()).unwrap();
+        let _response = crate::test_transport::get(&relay_url, Duration::from_secs(120))
+            .await
+            .unwrap()
+            .unwrap();
+        tokio::time::sleep(Duration::from_secs(16)).await;
+        assert_eq!(relay.write_timeouts(), 1);
+        provider.abort();
+        relay.shutdown().await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn live_relay_partial_content_without_length_keeps_15s_deadline() {
+        let _inline = use_inline_relay_runtime();
+        let port = TEST_UPSTREAM_PORT;
+        let mut upstream = crate::test_transport::Listener::bind(port);
+        let policy = PlaybackPolicy {
+            public_only: false,
+            ..Default::default()
+        };
+        let relay = PlaybackRelay::start_live_with_policy(
+            &format!("http://127.0.0.1:{port}/live.ts"),
+            &[],
+            policy,
+        )
+        .unwrap();
+
+        let body: Vec<u8> = (0..1024)
+            .flat_map(|_| [[0x47u8, 0x01, 0x00, 0x10].as_slice(), &[0xbd; 184]].concat())
+            .collect();
+        let provider = tokio::spawn(async move {
+            let mut socket = upstream.accept().await.unwrap();
+            let mut req = [0u8; 1024];
+            let _ = socket.read(&mut req).await.unwrap();
+            socket
+                .write_all(
+                    b"HTTP/1.1 206 Partial Content\r\nContent-Type: video/mp2t\r\nContent-Range: bytes 0-192511/192512\r\nConnection: close\r\n\r\n",
+                )
+                .await
+                .unwrap();
+            let _ = socket.write_all(&body).await;
+        });
+
+        let relay_url = Url::parse(relay.url()).unwrap();
+        let _response = crate::test_transport::get(&relay_url, Duration::from_secs(120))
+            .await
+            .unwrap()
+            .unwrap();
+        tokio::time::sleep(Duration::from_secs(16)).await;
+        assert_eq!(relay.write_timeouts(), 1);
+        provider.abort();
+        relay.shutdown().await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn finite_response_keeps_15s_downstream_write_deadline() {
+        let _inline = use_inline_relay_runtime();
+        let port = TEST_UPSTREAM_PORT;
+        let mut upstream = crate::test_transport::Listener::bind(port);
+        let policy = PlaybackPolicy {
+            public_only: false,
+            ..Default::default()
+        };
+        let relay = PlaybackRelay::start_with_policy(
+            &format!("http://127.0.0.1:{port}/recording.ts"),
+            &[],
+            policy,
+        )
+        .unwrap();
+
+        let body: Vec<u8> = (0..1024)
+            .flat_map(|_| [[0x47u8, 0x01, 0x00, 0x10].as_slice(), &[0xbb; 184]].concat())
+            .collect();
+        let body_len = body.len();
+        let provider = tokio::spawn(async move {
+            let mut socket = upstream.accept().await.unwrap();
+            let mut req = [0u8; 1024];
+            let _ = socket.read(&mut req).await.unwrap();
+            let head = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: video/mp2t\r\nContent-Length: {body_len}\r\nConnection: close\r\n\r\n"
+            );
+            socket.write_all(head.as_bytes()).await.unwrap();
+            let _ = socket.write_all(&body).await;
+        });
+
+        let relay_url = Url::parse(relay.url()).unwrap();
+        let _response = crate::test_transport::get(&relay_url, Duration::from_secs(120))
+            .await
+            .unwrap()
+            .unwrap();
+        // Hold the finite response unread past the 15 s deadline.
+        tokio::time::sleep(Duration::from_secs(16)).await;
+        assert_eq!(relay.write_timeouts(), 1);
+        provider.abort();
+        relay.shutdown().await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn unbounded_live_stream_still_enforces_bounded_idle_write_timeout() {
+        crate::test_log::install();
+        let _inline = use_inline_relay_runtime();
+        let port = TEST_UPSTREAM_PORT;
+        let mut upstream = crate::test_transport::Listener::bind(port);
+        let policy = PlaybackPolicy {
+            public_only: false,
+            ..Default::default()
+        };
+        let relay = PlaybackRelay::start_live_with_policy(
+            &format!("http://127.0.0.1:{port}/live.ts"),
+            &[],
+            policy,
+        )
+        .unwrap();
+
+        let burst: Vec<u8> = (0..1024)
+            .flat_map(|_| [[0x47u8, 0x01, 0x00, 0x10].as_slice(), &[0xcc; 184]].concat())
+            .collect();
+        let provider = tokio::spawn(async move {
+            let mut socket = upstream.accept().await.unwrap();
+            let mut req = [0u8; 1024];
+            let _ = socket.read(&mut req).await.unwrap();
+            socket
+                .write_all(
+                    b"HTTP/1.1 200 OK\r\nContent-Type: video/mp2t\r\nConnection: close\r\n\r\n",
+                )
+                .await
+                .unwrap();
+            let _ = socket.write_all(&burst).await;
+            let _ = socket.write_all(&burst).await;
+        });
+
+        let relay_url = Url::parse(relay.url()).unwrap();
+        let _response = crate::test_transport::get(&relay_url, Duration::from_secs(120))
+            .await
+            .unwrap()
+            .unwrap();
+        // Still alive at 45 s; timed out once past the 60 s live idle deadline.
+        tokio::time::sleep(Duration::from_secs(45)).await;
+        assert_eq!(relay.write_timeouts(), 0);
+        tokio::time::sleep(Duration::from_secs(16)).await;
+        assert_eq!(relay.write_timeouts(), 1);
+        let line = response_end(&relay, log::Level::Info).await;
+        assert!(
+            line.ends_with(": the player stopped reading for 60 s"),
+            "{line}"
+        );
+        provider.abort();
+        relay.shutdown().await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn unbounded_live_stream_cancellation_unblocks_backpressured_write() {
+        let _inline = use_inline_relay_runtime();
+        let port = TEST_UPSTREAM_PORT;
+        let mut upstream = crate::test_transport::Listener::bind(port);
+        let policy = PlaybackPolicy {
+            public_only: false,
+            ..Default::default()
+        };
+        let relay = PlaybackRelay::start_live_with_policy(
+            &format!("http://127.0.0.1:{port}/live.ts"),
+            &[],
+            policy,
+        )
+        .unwrap();
+
+        let burst: Vec<u8> = (0..1024)
+            .flat_map(|_| [[0x47u8, 0x01, 0x00, 0x10].as_slice(), &[0xdd; 184]].concat())
+            .collect();
+        let provider = tokio::spawn(async move {
+            let mut socket = upstream.accept().await.unwrap();
+            let mut req = [0u8; 1024];
+            let _ = socket.read(&mut req).await.unwrap();
+            socket
+                .write_all(
+                    b"HTTP/1.1 200 OK\r\nContent-Type: video/mp2t\r\nConnection: close\r\n\r\n",
+                )
+                .await
+                .unwrap();
+            let _ = socket.write_all(&burst).await;
+            let _ = socket.write_all(&burst).await;
+        });
+
+        let relay_url = Url::parse(relay.url()).unwrap();
+        let _response = crate::test_transport::get(&relay_url, Duration::from_secs(120))
+            .await
+            .unwrap()
+            .unwrap();
+        // Let the relay block on downstream write, then verify shutdown does not wait 60 s.
+        tokio::time::sleep(Duration::from_secs(2)).await;
+        let shutdown_started = tokio::time::Instant::now();
+        relay.shutdown().await;
+        assert!(
+            shutdown_started.elapsed() < Duration::from_secs(1),
+            "shutdown must cancel blocked downstream writes immediately"
+        );
+        provider.abort();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn slow_advancing_live_reader_resets_idle_write_deadline() {
+        let _inline = use_inline_relay_runtime();
+        let port = TEST_UPSTREAM_PORT;
+        let mut upstream = crate::test_transport::Listener::bind(port);
+        let policy = PlaybackPolicy {
+            public_only: false,
+            ..Default::default()
+        };
+        let relay = PlaybackRelay::start_live_with_policy(
+            &format!("http://127.0.0.1:{port}/live.ts"),
+            &[],
+            policy,
+        )
+        .unwrap();
+
+        let burst: Vec<u8> = (0..2048)
+            .flat_map(|_| [[0x47u8, 0x01, 0x00, 0x10].as_slice(), &[0xee; 184]].concat())
+            .collect();
+        let expected_len = burst.len();
+        let provider = tokio::spawn(async move {
+            let mut socket = upstream.accept().await.unwrap();
+            let mut req = [0u8; 1024];
+            let _ = socket.read(&mut req).await.unwrap();
+            socket
+                .write_all(
+                    b"HTTP/1.1 200 OK\r\nContent-Type: video/mp2t\r\nConnection: close\r\n\r\n",
+                )
+                .await
+                .unwrap();
+            socket.write_all(&burst).await.unwrap();
+            let _ = socket.shutdown().await;
+        });
+
+        let relay_url = Url::parse(relay.url()).unwrap();
+        let mut response = crate::test_transport::get(&relay_url, Duration::from_secs(180))
+            .await
+            .unwrap()
+            .unwrap();
+        let mut received = 0usize;
+        let mut since_pause = 0usize;
+        // Drain 64 KiB every 20 s across > 60 s total elapsed time so the relay makes
+        // steady write progress and resets the live 60 s idle deadline without timing out.
+        let started = tokio::time::Instant::now();
+        while let Some(chunk) = response.chunk().await.unwrap() {
+            received += chunk.len();
+            since_pause += chunk.len();
+            if since_pause >= 64 * 1024 {
+                since_pause = 0;
+                tokio::time::sleep(Duration::from_secs(20)).await;
+            }
+        }
+        assert!(started.elapsed() > LIVE_DOWNSTREAM_WRITE_TIMEOUT);
+        provider.await.unwrap();
+        assert_eq!(relay.write_timeouts(), 0);
+        assert_eq!(received, expected_len);
+        relay.shutdown().await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn two_layer_live_passthrough_and_player_relay_survive_backpressure_past_15s() {
+        let _inline = use_inline_relay_runtime();
+        let port = TEST_UPSTREAM_PORT;
+        let mut upstream = crate::test_transport::Listener::bind(port);
+        let policy = PlaybackPolicy {
+            public_only: false,
+            ..Default::default()
+        };
+        // Layer 1: runtime passthrough relay started as live; Layer 2: player-facing live relay.
+        let passthrough = PlaybackRelay::start_live_with_policy(
+            &format!("http://127.0.0.1:{port}/live.ts"),
+            &[],
+            policy.clone(),
+        )
+        .unwrap();
+        let player_relay =
+            PlaybackRelay::start_live_with_policy(passthrough.url(), &[], policy).unwrap();
+
+        let burst: Vec<u8> = (0..1024)
+            .flat_map(|_| [[0x47u8, 0x01, 0x00, 0x10].as_slice(), &[0x77; 184]].concat())
+            .collect();
+        let expected_len = burst.len() * 3;
+        let provider_burst = burst.clone();
+        let provider = tokio::spawn(async move {
+            let mut socket = upstream.accept().await.unwrap();
+            let mut req = [0u8; 1024];
+            let _ = socket.read(&mut req).await.unwrap();
+            socket
+                .write_all(
+                    b"HTTP/1.1 200 OK\r\nContent-Type: video/mp2t\r\nConnection: close\r\n\r\n",
+                )
+                .await
+                .unwrap();
+            // Three bursts fill both 64 KiB duplex hops, backpressuring both relays.
+            for _ in 0..3 {
+                socket.write_all(&provider_burst).await.unwrap();
+            }
+            let _ = socket.shutdown().await;
+        });
+
+        let relay_url = Url::parse(player_relay.url()).unwrap();
+        let mut response = crate::test_transport::get(&relay_url, Duration::from_secs(120))
+            .await
+            .unwrap()
+            .unwrap();
+        let first = response.chunk().await.unwrap().unwrap();
+        let mut received = first.len();
+        tokio::time::sleep(Duration::from_secs(20)).await;
+        while let Some(chunk) = response.chunk().await.unwrap() {
+            received += chunk.len();
+        }
+        provider.await.unwrap();
+        assert_eq!(passthrough.write_timeouts(), 0);
+        assert_eq!(player_relay.write_timeouts(), 0);
+        assert_eq!(received, expected_len);
+        player_relay.shutdown().await;
+        passthrough.shutdown().await;
     }
 }

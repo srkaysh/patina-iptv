@@ -502,11 +502,20 @@ fn execute(mpv: &Mpv, cmd: Cmd, bridge: &mut Bridge, stats: &PlaybackStats) -> V
                 }
                 let mut policy = (bridge.policy)(public_only);
                 policy.allow_https_downgrade = allow_https_downgrade;
-                let Ok(transport) = iptv_net::playback::PlaybackRelay::start_with_policy(
-                    &url,
-                    &bridge.headers,
-                    policy,
-                ) else {
+                let relay = if live {
+                    iptv_net::playback::PlaybackRelay::start_live_with_policy(
+                        &url,
+                        &bridge.headers,
+                        policy,
+                    )
+                } else {
+                    iptv_net::playback::PlaybackRelay::start_with_policy(
+                        &url,
+                        &bridge.headers,
+                        policy,
+                    )
+                };
+                let Ok(transport) = relay else {
                     mpv.command(&["stop"]);
                     return vec![Note::Loading { load, entry: None }];
                 };

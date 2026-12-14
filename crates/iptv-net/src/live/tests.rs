@@ -2919,3 +2919,332 @@ async fn ts_prefix_then_trickle_before_first_packet_ends_within_bound() {
     );
     server.abort();
 }
+
+#[tokio::test(start_paused = true)]
+async fn live_serve_survives_bursty_backpressure_past_15s() {
+    let shared = Arc::new(Shared {
+        buffer: Mutex::default(),
+        changed: Notify::new(),
+    });
+    let (mut client, server_end) = tokio::io::duplex(256);
+    let weak = Arc::downgrade(&shared);
+    let server =
+        tokio::spawn(async move { serve(server_end, "/generated/live.ts", weak, 4104).await });
+    client
+        .write_all(b"GET /generated/live.ts HTTP/1.1\r\nHost: localhost\r\n\r\n")
+        .await
+        .unwrap();
+    while shared.lock().readers.is_empty() {
+        tokio::task::yield_now().await;
+    }
+    let chunk0: Vec<u8> = (0..4).flat_map(|_| packet(1)).collect();
+    let chunk1: Vec<u8> = (0..4).flat_map(|_| packet(2)).collect();
+    {
+        let mut buffer = shared.lock();
+        buffer.chunks.push_back((0, Arc::from(chunk0.as_slice())));
+        buffer.chunks.push_back((1, Arc::from(chunk1.as_slice())));
+        buffer.next = 2;
+        buffer.last_media_at = Some(tokio::time::Instant::now());
+    }
+    shared.changed.notify_waiters();
+
+    let head = b"HTTP/1.1 200 OK\r\nContent-Type: video/mp2t\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n";
+    let mut got_head = vec![0u8; head.len()];
+    client.read_exact(&mut got_head).await.unwrap();
+    assert_eq!(got_head.as_slice(), head.as_slice());
+
+    // Simulate legitimate bursty backpressure for 20 s (> 15 s) while duplex buffer is full.
+    tokio::time::sleep(Duration::from_secs(20)).await;
+
+    let mut got = vec![0u8; chunk0.len() + chunk1.len()];
+    client.read_exact(&mut got).await.unwrap();
+    assert_eq!(&got[..chunk0.len()], chunk0.as_slice());
+    assert_eq!(&got[chunk0.len()..], chunk1.as_slice());
+
+    shared.lock().ended = Some(Failure::Network);
+    shared.changed.notify_waiters();
+    let _ = server.await.unwrap();
+}
+
+#[tokio::test(start_paused = true)]
+async fn live_serve_distinguishes_downstream_backpressure_from_provider_inactivity() {
+    crate::test_log::install();
+    let shared = Arc::new(Shared {
+        buffer: Mutex::default(),
+        changed: Notify::new(),
+    });
+    // Small buffer so writing a 188-byte keepalive NULL_PACKET blocks until the client reads.
+    let (mut client, server_end) = tokio::io::duplex(64);
+    let weak = Arc::downgrade(&shared);
+    let server =
+        tokio::spawn(async move { serve(server_end, "/generated/live.ts", weak, 4105).await });
+    client
+        .write_all(b"GET /generated/live.ts HTTP/1.1\r\nHost: localhost\r\n\r\n")
+        .await
+        .unwrap();
+    while shared.lock().readers.is_empty() {
+        tokio::task::yield_now().await;
+    }
+    {
+        let mut buffer = shared.lock();
+        buffer
+            .chunks
+            .push_back((0, Arc::from(packet(1).as_slice())));
+        buffer.next = 1;
+        buffer.last_media_at = Some(tokio::time::Instant::now());
+    }
+    shared.changed.notify_waiters();
+
+    let head = b"HTTP/1.1 200 OK\r\nContent-Type: video/mp2t\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n";
+    let mut first = vec![0u8; head.len() + 188];
+    client.read_exact(&mut first).await.unwrap();
+    assert_eq!(&first[head.len()..], packet(1).as_slice());
+
+    // Wait just past KEEPALIVE so serve starts writing NULL_PACKET and blocks on duplex(64).
+    tokio::time::sleep(KEEPALIVE + Duration::from_millis(20)).await;
+    // Provider delivers new media shortly after (well under LONG_WAIT = 3 * KEEPALIVE).
+    {
+        let mut buffer = shared.lock();
+        buffer
+            .chunks
+            .push_back((1, Arc::from(packet(2).as_slice())));
+        buffer.next = 2;
+        buffer.last_media_at = Some(tokio::time::Instant::now());
+    }
+    shared.changed.notify_waiters();
+    // Downstream stays backpressured longer than LONG_WAIT while keepalive write is blocked.
+    tokio::time::sleep(LONG_WAIT + Duration::from_millis(200)).await;
+
+    let mut stuffing = [0u8; 188];
+    client.read_exact(&mut stuffing).await.unwrap();
+    assert_eq!(stuffing, NULL_PACKET);
+    let mut next = [0u8; 188];
+    client.read_exact(&mut next).await.unwrap();
+    assert_eq!(next.as_slice(), packet(2).as_slice());
+
+    assert!(
+        crate::test_log::find(
+            log::Level::Info,
+            "iptv live input 4105: new media arrived after "
+        )
+        .is_none(),
+        "downstream keepalive write backpressure must not be logged as a LONG_WAIT provider stall"
+    );
+
+    shared.lock().ended = Some(Failure::Network);
+    shared.changed.notify_waiters();
+    let _ = server.await.unwrap();
+}
+
+#[tokio::test(start_paused = true)]
+async fn live_serve_enforces_bounded_write_timeout_and_abort_cancellation() {
+    let shared = Arc::new(Shared {
+        buffer: Mutex::default(),
+        changed: Notify::new(),
+    });
+    let (mut client, server_end) = tokio::io::duplex(256);
+    let weak = Arc::downgrade(&shared);
+    let server =
+        tokio::spawn(async move { serve(server_end, "/generated/live.ts", weak, 4106).await });
+    client
+        .write_all(b"GET /generated/live.ts HTTP/1.1\r\nHost: localhost\r\n\r\n")
+        .await
+        .unwrap();
+    while shared.lock().readers.is_empty() {
+        tokio::task::yield_now().await;
+    }
+    let chunk: Vec<u8> = (0..4).flat_map(|_| packet(3)).collect();
+    {
+        let mut buffer = shared.lock();
+        buffer.chunks.push_back((0, Arc::from(chunk.as_slice())));
+        buffer.next = 1;
+        buffer.last_media_at = Some(tokio::time::Instant::now());
+    }
+    shared.changed.notify_waiters();
+
+    let head = b"HTTP/1.1 200 OK\r\nContent-Type: video/mp2t\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n";
+    let mut got_head = vec![0u8; head.len()];
+    client.read_exact(&mut got_head).await.unwrap();
+
+    // Dead consumer is still closed once past the 60 s idle write deadline.
+    tokio::time::sleep(DOWNSTREAM_WRITE_TIMEOUT + Duration::from_secs(1)).await;
+    let err = server.await.unwrap().unwrap_err();
+    assert_eq!(err.to_string(), "the player stopped reading for 60 s");
+
+    // Aborting a blocked serve task cancels immediately without waiting 60 s.
+    let (mut client2, server_end2) = tokio::io::duplex(256);
+    let weak2 = Arc::downgrade(&shared);
+    let server2 =
+        tokio::spawn(async move { serve(server_end2, "/generated/live.ts", weak2, 4107).await });
+    client2
+        .write_all(b"GET /generated/live.ts HTTP/1.1\r\nHost: localhost\r\n\r\n")
+        .await
+        .unwrap();
+    while shared.lock().readers.is_empty() {
+        tokio::task::yield_now().await;
+    }
+    {
+        let mut buffer = shared.lock();
+        buffer.chunks.push_back((1, Arc::from(chunk.as_slice())));
+        buffer.next = 2;
+        buffer.last_media_at = Some(tokio::time::Instant::now());
+    }
+    shared.changed.notify_waiters();
+    client2.read_exact(&mut got_head).await.unwrap();
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    let abort_started = tokio::time::Instant::now();
+    server2.abort();
+    assert!(server2.await.unwrap_err().is_cancelled());
+    assert!(abort_started.elapsed() < Duration::from_secs(1));
+}
+
+#[tokio::test(start_paused = true)]
+async fn live_serve_logs_provider_quiet_separately_when_provider_stalls() {
+    crate::test_log::install();
+    let shared = Arc::new(Shared {
+        buffer: Mutex::default(),
+        changed: Notify::new(),
+    });
+    let (mut client, server_end) = tokio::io::duplex(4096);
+    let weak = Arc::downgrade(&shared);
+    let server =
+        tokio::spawn(async move { serve(server_end, "/generated/live.ts", weak, 4108).await });
+    client
+        .write_all(b"GET /generated/live.ts HTTP/1.1\r\nHost: localhost\r\n\r\n")
+        .await
+        .unwrap();
+    while shared.lock().readers.is_empty() {
+        tokio::task::yield_now().await;
+    }
+    {
+        let mut buffer = shared.lock();
+        let now = tokio::time::Instant::now();
+        buffer
+            .chunks
+            .push_back((0, Arc::from(packet(1).as_slice())));
+        buffer.chunk_arrivals.insert(0, now);
+        buffer.next = 1;
+        buffer.last_media_at = Some(now);
+    }
+    shared.changed.notify_waiters();
+
+    let head = b"HTTP/1.1 200 OK\r\nContent-Type: video/mp2t\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n";
+    let mut first = vec![0u8; head.len() + 188];
+    client.read_exact(&mut first).await.unwrap();
+
+    // Provider genuinely stalls past LONG_WAIT while player drains keepalives.
+    let mut stuffing = [0u8; 188];
+    for _ in 0..4 {
+        client.read_exact(&mut stuffing).await.unwrap();
+        assert_eq!(stuffing, NULL_PACKET);
+    }
+    {
+        let mut buffer = shared.lock();
+        let now = tokio::time::Instant::now();
+        buffer
+            .chunks
+            .push_back((1, Arc::from(packet(2).as_slice())));
+        buffer.chunk_arrivals.insert(1, now);
+        buffer.next = 2;
+        buffer.last_media_at = Some(now);
+    }
+    shared.changed.notify_waiters();
+    // Simulate a second arrival 5 s later overwriting last_media_at before serve finishes logging;
+    // provider_quiet must reflect chunk 1's arrival (~0.8 s), not the later 5.8 s overwrite.
+    {
+        let mut buffer = shared.lock();
+        let later = tokio::time::Instant::now() + Duration::from_secs(5);
+        buffer
+            .chunks
+            .push_back((2, Arc::from(packet(3).as_slice())));
+        buffer.chunk_arrivals.insert(2, later);
+        buffer.next = 3;
+        buffer.last_media_at = Some(later);
+    }
+    shared.changed.notify_waiters();
+
+    let mut next = [0u8; 188];
+    loop {
+        client.read_exact(&mut next).await.unwrap();
+        if next != NULL_PACKET {
+            break;
+        }
+    }
+    assert_eq!(next.as_slice(), packet(2).as_slice());
+
+    let line = crate::test_log::find(
+        log::Level::Info,
+        "iptv live input 4108: new media arrived after ",
+    )
+    .expect("LONG_WAIT provider stall should log at Info");
+    assert!(
+        line.contains("reader wait (provider quiet 0.8 s)"),
+        "log should measure provider quiet from the first subsequent chunk: {line}"
+    );
+
+    shared.lock().ended = Some(Failure::Network);
+    shared.changed.notify_waiters();
+    let _ = server.await.unwrap();
+}
+
+#[tokio::test(start_paused = true)]
+async fn live_serve_prefetched_spare_held_unread_past_15s_continues_on_handoff() {
+    let shared = Arc::new(Shared {
+        buffer: Mutex::default(),
+        changed: Notify::new(),
+    });
+    let (mut primary, primary_server) = tokio::io::duplex(256);
+    let (mut spare, spare_server) = tokio::io::duplex(256);
+    let weak1 = Arc::downgrade(&shared);
+    let weak2 = Arc::downgrade(&shared);
+    let serve_primary =
+        tokio::spawn(async move { serve(primary_server, "/generated/live.ts", weak1, 4109).await });
+    let serve_spare =
+        tokio::spawn(async move { serve(spare_server, "/generated/live.ts", weak2, 4109).await });
+
+    primary
+        .write_all(b"GET /generated/live.ts HTTP/1.1\r\nHost: localhost\r\n\r\n")
+        .await
+        .unwrap();
+    spare
+        .write_all(b"GET /generated/live.ts HTTP/1.1\r\nHost: localhost\r\n\r\n")
+        .await
+        .unwrap();
+    while shared.lock().readers.len() < 2 {
+        tokio::task::yield_now().await;
+    }
+
+    let chunk0: Vec<u8> = (0..4).flat_map(|_| packet(1)).collect();
+    let chunk1: Vec<u8> = (0..4).flat_map(|_| packet(2)).collect();
+    {
+        let mut buffer = shared.lock();
+        buffer.chunks.push_back((0, Arc::from(chunk0.as_slice())));
+        buffer.chunks.push_back((1, Arc::from(chunk1.as_slice())));
+        buffer.next = 2;
+        buffer.last_media_at = Some(tokio::time::Instant::now());
+    }
+    shared.changed.notify_waiters();
+
+    let head = b"HTTP/1.1 200 OK\r\nContent-Type: video/mp2t\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n";
+    let mut got_head = vec![0u8; head.len()];
+    primary.read_exact(&mut got_head).await.unwrap();
+    let mut got_primary = vec![0u8; chunk0.len() + chunk1.len()];
+    primary.read_exact(&mut got_primary).await.unwrap();
+    assert_eq!(&got_primary[..chunk0.len()], chunk0.as_slice());
+
+    // Hold the prefetched spare unread for 20 s (> 15 s) while primary finishes its cache.
+    spare.read_exact(&mut got_head).await.unwrap();
+    tokio::time::sleep(Duration::from_secs(20)).await;
+    drop(primary);
+
+    // Handoff: spare begins reading and receives the full buffered chunks cleanly.
+    let mut got_spare = vec![0u8; chunk0.len() + chunk1.len()];
+    spare.read_exact(&mut got_spare).await.unwrap();
+    assert_eq!(&got_spare[..chunk0.len()], chunk0.as_slice());
+    assert_eq!(&got_spare[chunk0.len()..], chunk1.as_slice());
+
+    shared.lock().ended = Some(Failure::Network);
+    shared.changed.notify_waiters();
+    let _ = serve_primary.await.unwrap();
+    let _ = serve_spare.await.unwrap();
+}

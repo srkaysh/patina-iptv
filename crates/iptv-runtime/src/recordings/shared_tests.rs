@@ -2020,3 +2020,60 @@ async fn live_admission_waits_for_an_unretained_input_then_reserves_only_one_slo
     assert!(matches!(admit(2), ViewingAdmission::Admitted));
     assert!(matches!(admit(3), ViewingAdmission::CapacityFull));
 }
+
+#[cfg(feature = "test-support")]
+#[tokio::test]
+async fn live_passthrough_uses_live_relay_while_independent_source_stays_non_live() {
+    let dir = tempfile::tempdir().unwrap();
+    let owner = owner(dir.path());
+    // A `.mpd` URL bypasses shared LiveInput and goes straight to Transport::passthrough.
+    let url = "http://127.0.0.1:1/generated/live.mpd";
+    let request = seed(&owner, url).await;
+
+    // Confirmed live source (`prepare_live_source` -> `share = true`) uses a live relay.
+    let _prepared = open(&owner, &request).await;
+    let live_relay = {
+        let data = owner.recordings.shared().lock();
+        let lease = data.viewers.get(&0).expect("live viewer lease");
+        match &lease.input.as_ref().expect("live input").input {
+            super::shared::Transport::Passthrough(passthrough) => passthrough.is_live(),
+            super::shared::Transport::Shared(_) => {
+                panic!("DASH live URL must use passthrough transport")
+            }
+        }
+    };
+    assert!(
+        live_relay,
+        "live passthrough must use start_live_with_policy"
+    );
+    owner.release_viewing(0);
+    owner.retire_viewing_inputs(0).await;
+
+    // Non-live independent source (`prepare_independent_source` -> `share = false`) stays non-live.
+    assert!(owner.reserve_viewing(0, SourceId(request.source)));
+    let _prepared = owner
+        .prepare_independent_source(
+            0,
+            Some((SourceId(request.source), "generated-vod".into())),
+            source(&owner, &request).await,
+            None,
+        )
+        .await
+        .unwrap();
+    let independent_relay = {
+        let data = owner.recordings.shared().lock();
+        let lease = data.viewers.get(&0).expect("independent viewer lease");
+        match &lease.input.as_ref().expect("independent input").input {
+            super::shared::Transport::Passthrough(passthrough) => passthrough.is_live(),
+            super::shared::Transport::Shared(_) => {
+                panic!("independent source must use passthrough transport")
+            }
+        }
+    };
+    assert!(
+        !independent_relay,
+        "independent/VOD passthrough must stay on non-live start_with_policy"
+    );
+    owner.release_viewing(0);
+    assert!(owner.drain_services());
+}
