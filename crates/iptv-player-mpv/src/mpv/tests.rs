@@ -1464,7 +1464,9 @@ fn notes_of_the_current_file_become_events() {
     // The typed event's own data: whole numbers, not mpv's floats, and
     // the same tracks as the shell read from mpv's.
     let read = crate::parse_tracks(&out[0].1);
-    assert_eq!(out, [crate::PlayerEvent::Tracks(read.clone()).wire()]);
+    let (name, mut data) = crate::PlayerEvent::Tracks(read.clone()).wire();
+    data["token"] = json!(23);
+    assert_eq!(out, [(name, data)]);
     assert_eq!(out[0].0, "tracks");
     assert_eq!(out[0].1["video"][0]["width"], 640);
     let auto = p.inner.state.borrow().video_auto;
