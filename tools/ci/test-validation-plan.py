@@ -1730,6 +1730,7 @@ class ScopedCiInputs(unittest.TestCase):
 
 
 VERSION_REPOSITORY = {
+    "experiments/meow-rs/Cargo.lock": 'version = 4\n\n[[package]]\nname = "a"\nversion = "0.1.4"\n',
     "Cargo.toml": '[workspace]\nmembers = ["crates/a"]\n\n[workspace.package]\nversion = "0.1.4"\nedition = "2024"\n\n'
                   '[workspace.dependencies]\nserde = { version = "1.0.1" }\n',
     "Cargo.lock": '# generated\nversion = 4\n\n[[package]]\nname = "a"\nversion = "0.1.4"\ndependencies = [\n "serde",\n]\n\n'
@@ -1794,6 +1795,7 @@ class VersionBump(unittest.TestCase):
             "code": {"crates/a/src/lib.rs": "pub fn a() { /* changed */ }\n"},
             "new lockfile": {"fuzz/Cargo.lock": "version = 4\n"},
             "lock version without the manifest": {"Cargo.toml": VERSION_REPOSITORY["Cargo.toml"]},
+            "probe version left behind": {"experiments/meow-rs/Cargo.lock": VERSION_REPOSITORY["experiments/meow-rs/Cargo.lock"]},
             "a version file left behind": {"Cargo.lock": VERSION_REPOSITORY["Cargo.lock"]},
             "manifest version left behind": {"hosts/tizen-nsh/Cargo.toml": VERSION_REPOSITORY["hosts/tizen-nsh/Cargo.toml"]},
             "invalid JSON": {"crates/iptv-app/nsh.json": bumped(VERSION_REPOSITORY["crates/iptv-app/nsh.json"]).replace(

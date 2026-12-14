@@ -112,6 +112,7 @@ SCOPED_CI = {
 }
 # Every file a workspace version bump rewrites (docs/release.md).
 VERSION_FILES = ("Cargo.toml", "Cargo.lock", "crates/iptv-app/nsh.json", "fuzz/Cargo.lock",
+                 "experiments/meow-rs/Cargo.lock",
                  "hosts/tizen-nsh/Cargo.toml", "hosts/tizen-nsh/Cargo.lock", "tools/ci/package.Cargo.lock")
 COVERAGE_FLOORS = "tools/ci/coverage-floors.toml"
 # Rust compiled only into tests: integration test directories and #[cfg(test)]
