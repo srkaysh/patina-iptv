@@ -52,6 +52,7 @@ pub(crate) struct FakeCastState {
     pub(crate) pending_command:
         RefCell<Option<futures_channel::oneshot::Receiver<Result<(), Error>>>>,
     pub(crate) plan_channel: RefCell<Option<CastChannelPlan>>,
+    pub(crate) planned_channels: RefCell<Vec<usize>>,
     pub(crate) authorize_grant: RefCell<Option<ExternalPlaybackAuthorization>>,
     pub(crate) resolve_source: RefCell<Option<PlaySource>>,
     pub(crate) pending_prepare_native: RefCell<Option<PendingPrepared>>,
@@ -74,7 +75,13 @@ impl Default for FakeCastState {
             native_cast_view: Cell::new(None),
             cast_target: RefCell::new(None),
             cast_channel_target: RefCell::new(None),
-            resolved_channels: RefCell::new(Vec::new()),
+            resolved_channels: RefCell::new(vec![(
+                iptv_core::live::ChannelTarget {
+                    key: "ch-1".to_owned(),
+                    identity: None,
+                },
+                0,
+            )]),
             cast_controls: Cell::new(None),
             active_ticket: Cell::new(None),
             intent: Cell::new(1),
@@ -92,6 +99,7 @@ impl Default for FakeCastState {
             commands: RefCell::new(Vec::new()),
             pending_command: RefCell::new(None),
             plan_channel: RefCell::new(None),
+            planned_channels: RefCell::new(Vec::new()),
             authorize_grant: RefCell::new(None),
             resolve_source: RefCell::new(None),
             pending_prepare_native: RefCell::new(None),
@@ -219,7 +227,8 @@ impl CastPort for FakeCastPort {
         self.state.copied.borrow_mut().push(text);
     }
 
-    fn plan_channel(&self, _channel: usize) -> Option<CastChannelPlan> {
+    fn plan_channel(&self, channel: usize) -> Option<CastChannelPlan> {
+        self.state.planned_channels.borrow_mut().push(channel);
         self.state.plan_channel.borrow_mut().take()
     }
 

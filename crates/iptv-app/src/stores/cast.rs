@@ -436,7 +436,18 @@ impl CastStore {
     }
 
     fn castable_channel(&self) -> Option<usize> {
-        (self.hooks().playing_channel)().or_else(|| self.interrupted_channel())
+        let port = self.port();
+        if let Some(target) = port.cast_channel_target() {
+            return port.resolve_channel(&target);
+        }
+        let hooks = self.hooks();
+        if let Some(playing) = (hooks.playing_channel)() {
+            return match (hooks.main_channel_target)() {
+                Some(target) => port.resolve_channel(&target),
+                None => Some(playing),
+            };
+        }
+        self.interrupted_channel()
     }
 
     pub(crate) fn interrupted(&self) -> bool {
@@ -2199,6 +2210,11 @@ mod tests {
                     store.select_airplay();
                     tasks.poll();
                     assert!(store.is_busy());
+                    assert_eq!(
+                        *port.state.planned_channels.borrow(),
+                        vec![2],
+                        "select_airplay must resolve committed target to row 2 before calling plan_channel (queue_play_here={queue_play_here})"
+                    );
 
                     assert!(finish_prep.send(Ok(fake_prepared())).is_ok());
                     tasks.poll();
@@ -2221,6 +2237,43 @@ mod tests {
                         "must return to the committed channel's new row, not stale row 0 (queue_play_here={queue_play_here})"
                     );
                 }
+
+                // Stale identity (replaced playlist before follow_playing) must be rejected
+                // before planning a cast on the wrong channel.
+                let replacement = ChannelTarget {
+                    key: key.clone(),
+                    identity: Some(LiveIdentity {
+                        source: authority.source(),
+                        incarnation: "inc-replacement".to_owned(),
+                        channel: authority.channel().id.as_str().to_owned(),
+                    }),
+                };
+                let tasks = DeferredTasks::default();
+                let port = FakeCastPort::default();
+                port.state.native_cast_available.set(true);
+                *port.state.resolved_channels.borrow_mut() = vec![(replacement, 0)];
+                *port.state.plan_channel.borrow_mut() = Some(CastChannelPlan {
+                    key,
+                    resolution: epg.resolve(
+                        local,
+                        None,
+                        iptv_runtime::time::playback_clock(1_800_000_000, None),
+                    ),
+                    context: None,
+                    authority,
+                });
+                let mut h = hooks();
+                h.playing_channel = Rc::new(|| Some(0));
+                h.main_channel_target = Rc::new(move || Some(original.clone()));
+                let ui = RecordingUi::default();
+                let store = CastStore::new(true, port.clone(), tasks, ui.clone(), ui, h);
+
+                store.select_airplay();
+                assert!(!store.is_busy(), "stale identity must not start a cast");
+                assert!(
+                    port.state.planned_channels.borrow().is_empty(),
+                    "stale identity must be rejected before calling plan_channel"
+                );
             })
         });
     }
@@ -2287,6 +2340,123 @@ mod tests {
                     "CastStore::select must supersede pending external handoff via real root::cast::hooks"
                 );
                 assert_eq!(external_player::pending_target(ui), None);
+
+                fx.dispose();
+            })
+        });
+    }
+
+    #[test]
+    fn adopted_early_resume_preserves_target_for_late_cast_refusal() {
+        use std::cell::RefCell;
+
+        use crate::playback::player::resume;
+        use crate::root;
+        use crate::stores::fakes::cast::{DeferredTasks, FakeCastPort, RecordingUi, fake_prepared};
+        use crate::stores::fakes::playback_controllers_tests::{
+            FixtureStores,
+            seeded::{SeedOptions, run_seeded_async},
+        };
+        use crate::stores::shared::SharedCommand;
+
+        run_seeded_async(SeedOptions::default(), |env| {
+            Box::pin(async move {
+                env.runtime
+                    .save_last_channel(Some(env.source_id), &env.beta_key);
+                let fx = FixtureStores::new(Rc::clone(&env.runtime));
+                let ui = fx.owner;
+                root::shared::apply(ui, SharedCommand::SetLibraryShown(Some(env.source_id)));
+
+                assert!(
+                    resume::early(ui, &env.stored, None).await,
+                    "expected startup resume::early to start seeded Beta channel"
+                );
+                assert!(
+                    resume::adopt(ui),
+                    "expected resume::adopt to bind early stream to catalog row"
+                );
+
+                let beta_row = root::player::playing_untracked(ui)
+                    .expect("adopted startup stream must set playing row");
+                let schedule = env.runtime.schedule();
+                let authority = iptv_runtime::Runtime::playback_authority(&*schedule, beta_row)
+                    .expect("seeded beta authority");
+                let key = schedule.channel_key(beta_row).expect("beta channel key");
+                let expected_target = authority.channel_target(key.clone());
+                assert_eq!(
+                    root::player::facts(ui).and_then(|f| f.main_channel_target()),
+                    Some(expected_target.clone()),
+                    "adopt_early must populate main.channel_target"
+                );
+
+                let grant = env
+                    .runtime
+                    .authorize_cast_playback(authority.clone())
+                    .await
+                    .expect("authorization check")
+                    .expect("seeded grant");
+                let (epg, local) = iptv_guide::combined::epg_channel(&*schedule, beta_row)
+                    .expect("seeded beta epg channel");
+                let resolution = epg.resolve(
+                    local,
+                    None,
+                    iptv_runtime::time::playback_clock(1_800_000_000, None),
+                );
+                let play_source = epg
+                    .resolve(
+                        local,
+                        None,
+                        iptv_runtime::time::playback_clock(1_800_000_000, None),
+                    )
+                    .ready()
+                    .expect("ready beta play source");
+
+                let tasks = DeferredTasks::default();
+                let port = FakeCastPort::default();
+                port.state.native_cast_available.set(true);
+                port.state.allow_reserve_and_load.set(true);
+                *port.state.resolved_channels.borrow_mut() = vec![(expected_target, beta_row)];
+                *port.state.plan_channel.borrow_mut() = Some(CastChannelPlan {
+                    key,
+                    resolution,
+                    context: None,
+                    authority,
+                });
+                *port.state.authorize_grant.borrow_mut() = Some(grant);
+                *port.state.resolve_source.borrow_mut() = Some(play_source);
+                let (finish_prep, prep_rx) = futures_channel::oneshot::channel();
+                *port.state.pending_prepare_native.borrow_mut() = Some(prep_rx);
+                let (finish_admit, admit_rx) = futures_channel::oneshot::channel();
+                *port.state.pending_admit.borrow_mut() = Some(admit_rx);
+
+                let returned = Rc::new(RefCell::new(Vec::<usize>::new()));
+                let mut h = root::cast::hooks(ui, root::player::facts(ui).expect("player facts"));
+                let returned_push = Rc::clone(&returned);
+                h.handoff_return = Rc::new(move |ch, _| returned_push.borrow_mut().push(ch));
+                h.handoff_stop_local = Rc::new(|_| {});
+
+                let rec = RecordingUi::default();
+                let store = ui
+                    .run(|| CastStore::new(true, port.clone(), tasks.clone(), rec.clone(), rec, h));
+
+                store.select_airplay();
+                tasks.poll();
+                assert!(store.is_busy());
+                assert_eq!(*port.state.planned_channels.borrow(), vec![beta_row]);
+
+                assert!(finish_prep.send(Ok(fake_prepared())).is_ok());
+                tasks.poll();
+                assert!(store.is_busy());
+
+                assert!(finish_admit.send(Err(Error::Unavailable)).is_ok());
+                tasks.poll();
+
+                assert!(!store.is_busy());
+                assert_eq!(
+                    *returned.borrow(),
+                    vec![beta_row],
+                    "late cast refusal after adopt_early must return to the adopted startup channel"
+                );
 
                 fx.dispose();
             })
