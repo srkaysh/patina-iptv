@@ -2345,7 +2345,9 @@ fn automatic_join_reloads_previous_source_whose_account_refresh_is_still_pending
     step(app.wait_for_import("text:Playlist added"));
     step(app.press("text:Watch"));
     step(app.wait_for_within("role:grid[All playlists]", Duration::from_secs(20)));
-    step(app.wait_for_within("text:Imported Beta Two", Duration::from_secs(20)));
+    // The combined grid can show cached rows while the replacement
+    // account import still needs its progress timer to publish.
+    step(app.wait_for_import("id:guide-row >> text:Imported Beta Two"));
     assert_eq!(
         accounts.load(Ordering::SeqCst),
         2,
