@@ -228,8 +228,9 @@ impl DeviceSyncPort for LiveDeviceSyncPort {
         });
     }
 
-    fn send_setup(&self, target: SetupTarget, extras: Extras) {
-        self.spawn(send(Rc::clone(&self.runtime), target, extras));
+    fn send_setup(&self, target: SetupTarget, extras: Extras) -> super::CancelSetup {
+        let task = spawn(send(Rc::clone(&self.runtime), target, extras));
+        Box::new(move || task.cancel())
     }
 
     fn use_code(&self, role: SyncRole, code: &str) {

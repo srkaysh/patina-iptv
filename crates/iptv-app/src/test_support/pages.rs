@@ -414,7 +414,8 @@ impl DeviceSyncPort for FixtureSyncPort {
         &self,
         _: crate::stores::device_sync::SetupTarget,
         _: crate::stores::device_sync::Extras,
-    ) {
+    ) -> Box<dyn FnOnce()> {
+        Box::new(|| {})
     }
     fn use_code(&self, _role: SyncRole, _code: &str) {}
     fn connect(&self, _id: &str, _number: Option<String>) {}
