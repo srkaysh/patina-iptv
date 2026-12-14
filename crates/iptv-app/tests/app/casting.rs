@@ -3880,8 +3880,24 @@ mod airplay_scan {
         step(fixture.app.wait_for(FIRST));
         assert_eq!(fixture.app.screen().matches(AIR).unwrap(), initial);
         close(&mut fixture.app);
+        let mounted = Recorded::<Vec<String>>::default();
         if initial != requested {
             switch(&mut fixture, requested);
+            // Even a stale row replaced in the next batch is a regression.
+            let observed = mounted.clone();
+            fixture.app.observe(move |_, batch| {
+                for item in &batch.items {
+                    if let nsh_core::MountItem::Text { text, .. } = item {
+                        let label = text.visible_text();
+                        if ["First TV", "Final TV", "Generated TV", "Fresh TV"]
+                            .iter()
+                            .any(|name| label.contains(name))
+                        {
+                            observed.record(|rows| rows.push(label.into_owned()));
+                        }
+                    }
+                }
+            });
         }
         let app = &mut fixture.app;
         open_cast(app);
@@ -3905,7 +3921,9 @@ mod airplay_scan {
             scans.starts.lock().unwrap().len() == 2
         }));
         assert_eq!(*scans.starts.lock().unwrap(), [initial, requested]);
-        app.assert_quiet(Duration::from_millis(20));
+        mounted.never("receiver shown before replacement released", |rows| {
+            !rows.is_empty()
+        });
         assert!(iptv_app::cast_discovering());
         for stale in [FIRST, AIR, last] {
             assert!(!app.screen().matches(stale).unwrap());
@@ -3913,6 +3931,15 @@ mod airplay_scan {
         release.send(()).unwrap();
         step(app.wait_for("id:chooser-items >> text:/Fresh TV/"));
         assert_eq!(app.screen().matches(AIR).unwrap(), requested);
+        let rows = mounted.wait(app, "fresh receiver mounted", WAIT, |rows| {
+            rows.iter().any(|row| row.contains("Fresh TV"))
+        });
+        for row in rows {
+            assert!(
+                row.contains("Fresh TV") || (requested && row.contains("Generated TV")),
+                "obsolete receiver mounted after reopening: {row}"
+            );
+        }
     }
 
     #[test]
