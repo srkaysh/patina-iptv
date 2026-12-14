@@ -26,20 +26,20 @@ pub(super) const SEEDED_DB_KEY: [u8; 32] = [0x59; 32];
 
 /// Options for seeding the synthetic 2-channel catch-up M3U playlist.
 #[derive(Clone, Copy, Default)]
-pub(super) struct SeedOptions {
-    pub(super) external_player_group: bool,
+pub(crate) struct SeedOptions {
+    pub(crate) external_player_group: bool,
 }
 
 /// Seeded source metadata handed into the test closure once the imported
 /// playlist has loaded both channels into `runtime.schedule()`.
 #[allow(dead_code)]
-pub(super) struct SeededEnv {
-    pub(super) runtime: Rc<iptv_runtime::Runtime>,
-    pub(super) stored: StoredSource,
-    pub(super) source_id: SourceId,
+pub(crate) struct SeededEnv {
+    pub(crate) runtime: Rc<iptv_runtime::Runtime>,
+    pub(crate) stored: StoredSource,
+    pub(crate) source_id: SourceId,
     pub(super) group_id: String,
     pub(super) alpha_key: String,
-    pub(super) beta_key: String,
+    pub(crate) beta_key: String,
 }
 
 async fn import_seeded_source(
@@ -158,10 +158,11 @@ async fn import_seeded_source(
 
 type SeededSetup = Box<dyn FnOnce(SeededEnv) -> BoxFuture<()> + Send>;
 
-/// Runs an async closure inside `Headless` (system clock, so runtime
-/// `PROGRESS_FRAME` import delays run in real time) with a seeded 2-channel
-/// catch-up M3U source loaded into `runtime.schedule()`.
-pub(super) fn run_seeded_async(
+/// Runs an async closure inside controlled `Headless` (manual clock: only the
+/// `import_seeded_source` `PROGRESS_FRAME` ticks advance virtual time; once
+/// seeded, the post-import closure runs on a paused clock) with a seeded
+/// 2-channel catch-up M3U source loaded into `runtime.schedule()`.
+pub(crate) fn run_seeded_async(
     opts: SeedOptions,
     setup: impl FnOnce(SeededEnv) -> BoxFuture<()> + Send + 'static,
 ) {
@@ -180,6 +181,7 @@ pub(super) fn run_seeded_async(
     #[component]
     fn SeededAsyncHost() -> impl IntoElement {
         let host_owner = Owner::current();
+        let seeded = signal(false);
         let ready = signal(false);
         crate::wiring::tasks::bind_owner(host_owner);
         drop(spawn(async move {
@@ -203,6 +205,7 @@ pub(super) fn run_seeded_async(
             let (source_id, stored, group_id, alpha_key, beta_key) =
                 import_seeded_source(&runtime, opts).await;
             *lock(&DIR) = Some(dir);
+            seeded.set(true);
 
             let env = SeededEnv {
                 runtime: Rc::clone(&runtime),
@@ -236,13 +239,21 @@ pub(super) fn run_seeded_async(
             }
             ready.set(true);
         }));
-        view().child(text(move || {
-            if ready.get() {
-                "SeededAsyncHost ready"
-            } else {
-                "SeededAsyncHost mounted"
-            }
-        }))
+        view()
+            .child(text(move || {
+                if seeded.get() {
+                    "SeededAsyncHost seeded"
+                } else {
+                    "SeededAsyncHost mounted"
+                }
+            }))
+            .child(text(move || {
+                if ready.get() {
+                    "SeededAsyncHost ready"
+                } else {
+                    ""
+                }
+            }))
     }
 
     let _guard = lock(&LOCK);
@@ -258,14 +269,18 @@ pub(super) fn run_seeded_async(
         nsh_core::geometry::Points(1280.0),
         nsh_core::geometry::Points(720.0),
     );
-    let mut app = crate::test_support::headless::Headless::start(config).unwrap();
+    config.clock = nsh_core::time::Clock::manual(SystemTime::UNIX_EPOCH);
+    let mut app = crate::test_support::headless::Headless::start_controlled(config).unwrap();
+    // Advance manual clock only while `import_seeded_source` awaits its 100 ms
+    // `PROGRESS_FRAME` timer; then hold the clock still for post-import async work.
+    wait_for_seeded(&mut app, "text:SeededAsyncHost seeded", HOST_WAIT);
     app.wait_for_within("text:SeededAsyncHost ready", HOST_WAIT)
         .unwrap();
+    let _directory = lock(&DIR).take();
+    drop(app);
     if let Some(payload) = lock(&PANIC).take() {
-        *lock(&DIR) = None;
         resume_unwind(payload);
     }
-    *lock(&DIR) = None;
 }
 
 type SeededClockSetup = Box<dyn FnOnce(SeededEnv, Signal<&'static str>) + Send>;

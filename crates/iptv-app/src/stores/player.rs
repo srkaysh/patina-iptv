@@ -32,6 +32,7 @@ pub(crate) struct PlaybackFacts {
     paused: Signal<bool>,
     stream_key: Signal<Option<String>>,
     main_key: Signal<Option<String>>,
+    main_target: Signal<Option<iptv_core::live::ChannelTarget>>,
     vod: Signal<Option<(iptv_core::vod::Playing, PlaySource)>>,
     recorded: Signal<Option<(iptv_core::recording::Job, PlaySource)>>,
 }
@@ -61,8 +62,12 @@ impl PlaybackFacts {
         self.main_key.get()
     }
 
+    pub(crate) fn main_channel_target(self) -> Option<iptv_core::live::ChannelTarget> {
+        self.main_target.get()
+    }
+
     #[cfg(test)]
-    pub(crate) fn main_stream_key_untracked(self) -> Option<String> {
+    fn main_stream_key_untracked(self) -> Option<String> {
         self.main_key.get_untracked()
     }
 
@@ -137,17 +142,20 @@ pub(crate) struct PlayerStore {
     interruptions: Signal<Interruptions>,
     stream_key: Signal<Option<String>>,
     main_key: Signal<Option<String>>,
+    main_target: Signal<Option<iptv_core::live::ChannelTarget>>,
     vod: Signal<Option<(iptv_core::vod::Playing, PlaySource)>>,
     recorded: Signal<Option<(iptv_core::recording::Job, PlaySource)>>,
     hooks: Stored<PlayerHooks>,
 }
 
 impl PlayerStore {
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn new(
         surface: usize,
         playing: Signal<Option<usize>>,
         stream_key: Signal<Option<String>>,
         main_key: Signal<Option<String>>,
+        main_target: Signal<Option<iptv_core::live::ChannelTarget>>,
         vod: Signal<Option<(iptv_core::vod::Playing, PlaySource)>>,
         recorded: Signal<Option<(iptv_core::recording::Job, PlaySource)>>,
         hooks: PlayerHooks,
@@ -164,6 +172,7 @@ impl PlayerStore {
             interruptions: signal(Interruptions::default()),
             stream_key,
             main_key,
+            main_target,
             vod,
             recorded,
             hooks: stored(hooks),
@@ -186,6 +195,7 @@ impl PlayerStore {
             paused: self.paused,
             stream_key: self.stream_key,
             main_key: self.main_key,
+            main_target: self.main_target,
             vod: self.vod,
             recorded: self.recorded,
         }

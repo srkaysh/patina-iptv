@@ -58,10 +58,12 @@ use nsh_core::prelude::*;
 
 use crate::ViewMode;
 
-/// A channel plays full screen: what the window would show.
+/// A local channel plays full screen: what the window would show.
 pub(crate) fn playing(ui: nsh_core::prelude::Owner) -> bool {
     crate::root::chrome::mode(ui) == ViewMode::Fullscreen
         && crate::root::player::playing(ui).is_some()
+        && !crate::root::cast::is_remote(ui)
+        && !crate::root::cast::is_busy(ui)
 }
 
 /// Whether the player shows in the desktops' window of its own now
@@ -99,11 +101,7 @@ pub fn supported(owner: Owner) -> bool {
 
 /// Whether the control strip's button can open the window now.
 pub fn can_enter(ui: nsh_core::prelude::Owner) -> bool {
-    if crate::root::cast::is_remote(ui) {
-        return false;
-    }
-    let playing = playing(ui);
-    crate::root::pip::can_enter(ui, playing)
+    crate::root::pip::can_enter(ui, playing(ui))
 }
 
 /// The desktops: their window can (Android's host reports its own), and
@@ -136,7 +134,7 @@ pub fn bind(ui: nsh_core::prelude::Owner) {
 /// The control strip's button: asks the host to open the window (on the
 /// desktops, opens the app's own).
 pub fn enter(ui: nsh_core::prelude::Owner) {
-    if untracked(|| crate::root::cast::is_remote(ui)) {
+    if untracked(|| crate::root::cast::is_remote(ui) || crate::root::cast::is_busy(ui)) {
         crate::kit::toast::notify(crate::kit::i18n::tr(
             "Stop casting to open picture in picture.",
         ));

@@ -62,6 +62,10 @@ impl CastPort for LiveCastPort {
         self.runtime.cast_target()
     }
 
+    fn cast_channel_target(&self) -> Option<iptv_core::live::ChannelTarget> {
+        self.runtime.cast_channel_target()
+    }
+
     fn cast_controls(&self) -> Option<Controls> {
         self.runtime.cast_controls()
     }
@@ -157,8 +161,8 @@ impl CastPort for LiveCastPort {
         })
     }
 
-    fn find_channel(&self, key: &str) -> Option<usize> {
-        self.runtime.schedule().find_channel(key)
+    fn resolve_channel(&self, target: &iptv_core::live::ChannelTarget) -> Option<usize> {
+        iptv_guide::combined::resolve_live(&*self.runtime.schedule(), target)
     }
 
     fn cast_receivers_progressively(

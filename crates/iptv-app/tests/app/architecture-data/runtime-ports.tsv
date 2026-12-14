@@ -21,6 +21,7 @@ cast	authorize_cast_playback
 cast	cancel_pending_native_cast
 cast	cancel_stream_resolution
 cast	cast_available
+cast	cast_channel_target
 cast	cast_command
 cast	cast_controls
 cast	cast_intent
@@ -30,7 +31,6 @@ cast	cast_receivers_progressively
 cast	cast_target
 cast	copy_clipboard
 cast	detect_linux_firewall
-cast	find_channel
 cast	flush_native_cast
 cast	forget_cast_pairing
 cast	is_linux
@@ -50,6 +50,7 @@ cast	prepare_native_cast
 cast	replace_native_cast
 cast	replace_network_cast
 cast	reserve_cast_viewing
+cast	resolve_channel
 cast	resolve_stream
 cast	retire_viewing_inputs
 cast	viewing_cast_format

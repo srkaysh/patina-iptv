@@ -1,4 +1,9 @@
 fake-store	stores/backup.rs	tests::export_and_restore_review_flow_updates_state_and_emits_notices
+fake-store	stores/cast.rs	tests::adopted_early_resume_preserves_target_for_late_cast_refusal
+fake-store	stores/cast.rs	tests::cast_failed_replacement_clears_playing_and_suppresses_queued_play_here_when_old_identity_is_gone
+fake-store	stores/cast.rs	tests::cast_return_after_stop_follows_row_move_and_rejects_replaced_playlist
+fake-store	stores/cast.rs	tests::cast_rollback_and_queued_play_here_use_committed_target_before_follow_playing
+fake-store	stores/cast.rs	tests::cast_select_with_real_root_hooks_cancels_pending_external_handoff
 fake-store	stores/cast.rs	tests::receiver_discovery_does_not_notify_remote_controls
 fake-store	stores/channels_list.rs	tests::open_select_plays_and_close_notifies_multiview
 fake-store	stores/chooser.rs	tests::receiver_presses_follow_the_id_only_in_the_original_picker

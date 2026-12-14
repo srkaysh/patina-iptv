@@ -167,6 +167,15 @@ fn resume_adopt_batches_key_history_playing_and_early_clear_then_shows_banner() 
             env.runtime
                 .save_last_channel(Some(env.source_id), &env.alpha_key);
             assert!(resume::adopt(ui));
+            let expected_target =
+                iptv_runtime::Runtime::playback_authority(&*env.runtime.schedule(), 1)
+                    .expect("seeded beta authority")
+                    .channel_target(env.beta_key.clone());
+            assert_eq!(
+                main.channel_target.get_untracked(),
+                Some(expected_target),
+                "adopt_early must populate main.channel_target for cold-start adoption"
+            );
 
             // Expected grouping in resume::adopt:
             // 1. One atomic batch(|| ...) updating main.key, history, SetPlaying(Some(1)), early=None

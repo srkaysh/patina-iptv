@@ -331,9 +331,7 @@ impl PlayBarCoord {
                     && crate::wiring::runtime_owner::runtime().network_cast_available()
             }
             Control::AirPlay => crate::root::cast::airplay_offered(ui),
-            Control::Pip => {
-                !crate::root::cast::is_remote(ui) && crate::playback::pip::can_enter(ui)
-            }
+            Control::Pip => crate::playback::pip::can_enter(ui),
             Control::NewWindow => {
                 DESKTOP
                     && idiom() == Idiom::Desktop
