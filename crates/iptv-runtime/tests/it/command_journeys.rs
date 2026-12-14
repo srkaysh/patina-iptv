@@ -351,7 +351,7 @@ fn organization_edits_preserve_provider_identity_and_the_other_source() {
     assert!(
         foreign
             .iter()
-            .all(|i| !i.hidden && i.name != "Generated alias")
+            .all(|i| !i.hidden && i.name != "Generated org alias" && i.name != "Generated alias")
     );
     let current = block_on(commands::organization_items(
         &runtime,
@@ -377,7 +377,7 @@ fn organization_edits_preserve_provider_identity_and_the_other_source() {
         Default::default(),
     ))
     .unwrap();
-    assert_ne!(
+    assert_eq!(
         block_on(commands::organization_items(
             &runtime,
             first,
@@ -388,7 +388,7 @@ fn organization_edits_preserve_provider_identity_and_the_other_source() {
         .last()
         .unwrap()
         .name,
-        "Generated alias"
+        provider_name
     );
     assert!(runtime.drain_services());
 }
