@@ -2123,6 +2123,7 @@ mod tests {
                     vod_playing_key_is: Rc::new(|_| true),
                     vod_playing_ended_is: Rc::new(|_| true),
                     play_vod: Rc::new(move |playing, _, _| plays.borrow_mut().push(playing.key)),
+                    stop_playback: Rc::new(|| panic!("the retired EOF must not stop playback")),
                     ..VodHooks::default()
                 },
             )
