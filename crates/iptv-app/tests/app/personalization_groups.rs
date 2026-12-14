@@ -783,9 +783,7 @@ fn synced_blocked_custom_group_requests_local_pin_setup_and_completes_with_fresh
         },
     ));
     assert!(
-        !app.screen()
-            .matches("id:parental-layer >> text:Unlock")
-            .unwrap(),
+        !app.screen().matches("id:parental-card").unwrap(),
         "valid existing settings grant must not prompt again"
     );
 }
@@ -809,9 +807,7 @@ fn unblocked_custom_group_without_pin_needs_no_prompt() {
     menu(app, "New group…");
     step(app.wait_for("id:custom-groups-screen >> text:/^Open collection/"));
     assert!(
-        !app.screen()
-            .matches("id:parental-layer >> text:Choose a new PIN")
-            .unwrap(),
+        !app.screen().matches("id:parental-card").unwrap(),
         "unblocked custom group without PIN must not prompt for PIN setup"
     );
     step(app.press("id:custom-groups-screen >> text:/^Open collection/"));
