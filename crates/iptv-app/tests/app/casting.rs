@@ -2421,7 +2421,7 @@ fn choose_airplay_in_apples_menu(app: &mut Headless, fake: &FakeCast) {
     step(app.wait_outside(
         "the receiver admits AirPlay",
         Duration::from_secs(10),
-        || count(fake, "native admission") == 1,
+        || count(fake, "native admission") == 1 && !iptv_app::cast_busy(),
     ));
     expect_airplay_control(app, true);
     assert!(!iptv_app::player_has_source(0));
