@@ -13,7 +13,7 @@ use crate::{
     browse_fixture::open_rail_item,
     isolated::{Home, open_database},
     personalization::{Fixture, launch_playlist, step},
-    sports_playback::{CURRENT_GAME, DELAY, WAIT, select, streams, wait_open},
+    sports_playback::{CURRENT_GAME, DELAY, WAIT, streams, wait_open},
     sports_ui::{wait_panel_title, wait_text},
     support::Server,
 };
@@ -352,9 +352,11 @@ fn a_followed_live_game_opens_full_screen_before_tomorrows_game() {
     open_rail_item(app, "Sports hub");
     wait_text(app, "sports-focused-event", CURRENT_GAME);
     step(app.wait_for("id:sports-screen >> text:/^Northport .* · On your channels$/"));
+    // Channel availability can precede the live-or-replay action.
+    wait_text(app, "sports-ok-hint", "OK: watch live or from tip-off");
     let opens = iptv_app::player_opens(0);
     let surface = crate::vod_library::player(app);
-    select(app);
+    step(app.press_key("enter"));
     let live = "id:sports-start-over >> role:button[Watch live]";
     step(app.wait_for(live));
     assert_eq!(iptv_app::player_opens(0), opens);
