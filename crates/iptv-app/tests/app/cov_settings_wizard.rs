@@ -484,6 +484,14 @@ fn choosers(app: &mut Headless) {
     step(app.press("text:Test Channel One"));
     step(app.wait_for("id:guide-playing-marker"));
     step(app.press("text:Test Channel One"));
+    step(
+        app.wait_until("the video fills the window", nsh_testing::WAIT, |screen| {
+            screen.layout_nodes().iter().any(|node| {
+                node.test_id.as_deref() == Some("video-player")
+                    && node.bounds.size == Size::new(px(1920.0), px(1080.0))
+            })
+        }),
+    );
     step(app.wait_for("text:/^\\d+ min left$/"));
     step(app.press("label:Video"));
     step(app.wait_for("id:play-bar-play-pause"));

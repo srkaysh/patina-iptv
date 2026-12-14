@@ -89,9 +89,9 @@ fn explicit_guide_and_list_choices_debounce_and_cancel_when_focus_leaves() {
     step(app.wait_for("id:player-card"));
     step(app.press_key("left"));
     step(app.press_key("up"));
+    let count = opened.lock().unwrap().len();
     step(app.press_key("enter"));
     step(app.back());
-    let count = opened.lock().unwrap().len();
     step(app.run_for(Duration::from_secs(1)));
     observe_native_workers(app);
     assert_eq!(opened.lock().unwrap().len(), count);

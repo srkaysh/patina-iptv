@@ -106,10 +106,11 @@ fn the_guide_uses_the_bundled_fonts_and_proportions() {
     check_sizes(&mut app, 1.0);
     assert_eq!(row_pitch(&mut app), 50.0);
 
-    // Text without a family of its own takes the app's default (font-sans).
-    let default = styles(app.screen(), "+ Add playlist");
+    // The guide's empty-state message stays mounted behind the rows and
+    // has no family of its own, so it takes the app's default (font-sans).
+    let default = styles(app.screen(), "This group has no channels.");
     assert!(
-        default.iter().all(|(f, _, _)| f.is_none() || *f == roboto),
+        !default.is_empty() && default.iter().all(|(f, _, _)| f.is_none() || *f == roboto),
         "default family: {default:?}"
     );
 
