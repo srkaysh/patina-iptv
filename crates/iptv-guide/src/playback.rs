@@ -109,6 +109,25 @@ impl ResolutionAuthority {
     pub fn channel(&self) -> &Channel {
         &self.channel
     }
+
+    /// Durable live identity for this authority, consistent with
+    /// [`crate::combined::live_identity`].
+    pub fn live_identity(&self) -> iptv_core::live::Identity {
+        iptv_core::live::Identity {
+            source: self.source.source,
+            incarnation: self.source.incarnation.clone(),
+            channel: self.channel.id.as_str().to_owned(),
+        }
+    }
+
+    /// Snapshot a live channel target bound to this authority's source
+    /// incarnation and channel identity.
+    pub fn channel_target(&self, key: impl Into<String>) -> iptv_core::live::ChannelTarget {
+        iptv_core::live::ChannelTarget {
+            key: key.into(),
+            identity: Some(self.live_identity()),
+        }
+    }
 }
 
 #[derive(Clone)]

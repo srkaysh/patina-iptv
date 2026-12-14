@@ -107,6 +107,12 @@ pub(crate) fn stop(owner: Owner) {
     }
 }
 
+pub(crate) fn clear_interruption(owner: Owner) {
+    if let Some(s) = store(owner) {
+        s.clear_interruption();
+    }
+}
+
 pub(crate) fn volume(owner: Owner, command: Command) -> bool {
     store(owner).is_some_and(|s| s.volume(command))
 }
@@ -193,6 +199,9 @@ pub(crate) fn hooks(
         }),
         handoff_return: Rc::new(move |channel, restore_paused| {
             crate::root::live_tune::cast_return(ui, channel, restore_paused);
+        }),
+        cancel_external_handoff: Rc::new(move || {
+            crate::playback::external_player::cancel_pending(ui);
         }),
         live_target: Rc::new(move |channel| crate::root::live_tune::live_target(ui, channel)),
         is_cast_chooser_open: Rc::new(move || {

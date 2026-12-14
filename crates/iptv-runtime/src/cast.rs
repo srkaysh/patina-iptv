@@ -276,6 +276,13 @@ impl Runtime {
             .as_ref()
             .map(|active| (active.receiver.clone(), active.key.clone()))
     }
+    pub fn cast_channel_target(&self) -> Option<iptv_core::live::ChannelTarget> {
+        self.cast
+            .active
+            .borrow()
+            .as_ref()
+            .map(|active| active.authority.channel_target(active.key.clone()))
+    }
     pub fn cast_controls(&self) -> Option<Controls> {
         self.cast
             .active

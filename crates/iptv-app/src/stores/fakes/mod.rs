@@ -34,7 +34,7 @@ pub(crate) mod parental;
 pub(crate) mod picker;
 pub(crate) mod play_bar;
 #[cfg(test)]
-mod playback_controllers_tests;
+pub(crate) mod playback_controllers_tests;
 #[cfg(test)]
 pub(crate) mod playlists;
 #[cfg(test)]

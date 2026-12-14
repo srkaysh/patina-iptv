@@ -276,6 +276,16 @@ fn open_from(
     let Some((list, group_index)) = group(ui) else {
         return Outcome::Internal;
     };
+    if nsh_core::prelude::untracked(|| {
+        crate::root::cast::is_remote(ui) || crate::root::cast::is_busy(ui)
+    }) {
+        return if archive.is_some() || choice.is_some() {
+            let _ = crate::root::cast::local_blocked(ui);
+            Outcome::Handled
+        } else {
+            Outcome::Internal
+        };
+    }
     let schedule = crate::wiring::runtime_owner::schedule();
     if !schedule.group_channels(group_index).contains(&channel) {
         return if choice.is_some() {
@@ -398,6 +408,9 @@ fn open_from(
     crate::playback::browse_playback::hold(ui);
     let current = move || {
         crate::root::external_player::request_untracked(ui) == ticket
+            && !nsh_core::prelude::untracked(|| {
+                crate::root::cast::is_remote(ui) || crate::root::cast::is_busy(ui)
+            })
             && group(ui).is_some_and(|(now, _)| now == list)
             && guarded
                 .as_ref()
@@ -547,6 +560,7 @@ async fn connect_handoff(
             transport.session.close();
             return;
         }
+        crate::root::cast::clear_interruption(ui);
         crate::wiring::tasks::spawn_in_app(async move {
             transport.session.wait_retired().await;
             clear_retired(ui, &handoff);

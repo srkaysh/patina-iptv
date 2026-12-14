@@ -26,17 +26,17 @@ pub(super) const SEEDED_DB_KEY: [u8; 32] = [0x59; 32];
 
 /// Options for seeding the synthetic 2-channel catch-up M3U playlist.
 #[derive(Clone, Copy, Default)]
-pub(super) struct SeedOptions {
-    pub(super) external_player_group: bool,
+pub(crate) struct SeedOptions {
+    pub(crate) external_player_group: bool,
 }
 
 /// Seeded source metadata handed into the test closure once the imported
 /// playlist has loaded both channels into `runtime.schedule()`.
 #[allow(dead_code)]
-pub(super) struct SeededEnv {
-    pub(super) runtime: Rc<iptv_runtime::Runtime>,
+pub(crate) struct SeededEnv {
+    pub(crate) runtime: Rc<iptv_runtime::Runtime>,
     pub(super) stored: StoredSource,
-    pub(super) source_id: SourceId,
+    pub(crate) source_id: SourceId,
     pub(super) group_id: String,
     pub(super) alpha_key: String,
     pub(super) beta_key: String,
@@ -161,7 +161,7 @@ type SeededSetup = Box<dyn FnOnce(SeededEnv) -> BoxFuture<()> + Send>;
 /// Runs an async closure inside `Headless` (system clock, so runtime
 /// `PROGRESS_FRAME` import delays run in real time) with a seeded 2-channel
 /// catch-up M3U source loaded into `runtime.schedule()`.
-pub(super) fn run_seeded_async(
+pub(crate) fn run_seeded_async(
     opts: SeedOptions,
     setup: impl FnOnce(SeededEnv) -> BoxFuture<()> + Send + 'static,
 ) {

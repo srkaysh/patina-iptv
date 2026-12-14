@@ -154,6 +154,10 @@ playback/browse_playback.rs	root::shared::library_shown
 playback/browse_playback.rs	root::shared::library_shown_untracked
 playback/browse_playback.rs	root::shared::now_ms
 playback/browse_playback.rs	root::sports::visible
+playback/external_player.rs	root::cast::clear_interruption
+playback/external_player.rs	root::cast::is_busy
+playback/external_player.rs	root::cast::is_remote
+playback/external_player.rs	root::cast::local_blocked
 playback/external_player.rs	root::chrome::ChromeCommand
 playback/external_player.rs	root::chrome::apply
 playback/external_player.rs	root::chrome::mode_untracked
@@ -289,6 +293,7 @@ playback/picker.rs	stores::player::PicturePickerPort
 playback/picker.rs	stores::player::PlaybackFacts
 playback/picker.rs	stores::shared::SharedCommand
 playback/picker.rs	stores::shared::SharedStore
+playback/pip.rs	root::cast::is_busy
 playback/pip.rs	root::cast::is_remote
 playback/pip.rs	root::channels_list::close
 playback/pip.rs	root::channels_list::is_open_untracked
