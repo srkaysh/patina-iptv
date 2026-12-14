@@ -967,12 +967,11 @@ async fn loading_reports_whether_a_receiver_could_have_seen_the_request() {
 
 #[tokio::test]
 async fn a_discovered_route_whose_receiver_has_gone_fails_before_loading() {
-    let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
-        .await
-        .unwrap();
-    let cast = crate::test_support::sender(listener.local_addr().unwrap()).unwrap();
+    // Reserve the discovered endpoint without accepting connections.
+    let socket = tokio::net::TcpSocket::new_v4().unwrap();
+    socket.bind(([127, 0, 0, 1], 0).into()).unwrap();
+    let cast = crate::test_support::sender(socket.local_addr().unwrap()).unwrap();
     let discovery = cast.discover(Duration::from_secs(1)).await.unwrap();
-    drop(listener);
     let result = cast.connect(&discovery.routes()[0]).await;
     let error = result.err().unwrap();
     assert_eq!(
