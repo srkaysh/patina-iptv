@@ -119,6 +119,7 @@ pub struct OrganizationSnapshot {
 
 pub(crate) struct RefreshSource {
     pub(crate) id: SourceId,
+    pub(crate) incarnation: String,
     pub(crate) last_attempt_at: Option<i64>,
     pub(crate) policy: iptv_library::SourcePolicy,
 }

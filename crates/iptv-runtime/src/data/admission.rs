@@ -153,6 +153,17 @@ pub fn playlist_visibility_rows(owner: &Rc<Runtime>) -> Vec<Playlist> {
     rows
 }
 
+pub(crate) fn is_disable_pending(owner: &Runtime, id: SourceId, incarnation: &str) -> bool {
+    owner
+        .catalog
+        .playlist_visibility
+        .borrow()
+        .iter()
+        .any(|((pending_id, pending_inc), req)| {
+            *pending_id == id && pending_inc == incarnation && !req.wanted
+        })
+}
+
 fn same_incarnation(owner: &Runtime, id: SourceId, expected: &str) -> bool {
     owner.playlist_incarnation(id).as_deref() == Some(expected)
 }
