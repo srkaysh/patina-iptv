@@ -98,6 +98,15 @@ class VersionTests(unittest.TestCase):
             bump_version.bump(self.root, "patch")
         self.assertEqual(before, self.snapshot())
 
+    def test_probe_lock_tracks_beta_without_changing_independent_versions(self):
+        probe = self.root / "experiments/meow-rs/Cargo.lock"
+        probe.parent.mkdir(parents=True)
+        probe.write_text((self.root / "Cargo.lock").read_text()
+                         + '\n[[package]]\nname = "synthetic-probe"\nversion = "0.1.0"\n')
+        bump_version.bump(self.root, "beta")
+        self.assertEqual(probe.read_text(), (self.root / "Cargo.lock").read_text()
+                         + '\n[[package]]\nname = "synthetic-probe"\nversion = "0.1.0"\n')
+
     def test_beta_bump_and_graduation_to_stable(self):
         self.assertEqual(bump_version.bump(self.root, "beta"), ("1.2.3", "1.3.0-beta.1"))
         self.assertEqual(bump_version.bump(self.root, "beta"), ("1.3.0-beta.1", "1.3.0-beta.2"))

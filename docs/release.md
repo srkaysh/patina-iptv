@@ -226,10 +226,11 @@ Run `python3 tools/bump-version.py patch` (or `minor`, `major`, or an explicit
 version such as `0.2.1`) from the repository root using Python 3.11 or newer.
 Add `--dry-run` to preview. The script also accepts an absolute path when
 invoked from another directory.
-The command updates `Cargo.toml`, every inherited workspace package version in
-`Cargo.lock`, `tools/ci/package.Cargo.lock` and the fuzz harness's `fuzz/Cargo.lock`,
-and the NSH packaging version in `crates/iptv-app/nsh.json` without
-updating dependencies. It accepts increasing MAJOR.MINOR.PATCH versions.
+The command updates the workspace version in `Cargo.toml`, the Tizen host
+manifest and the NSH packaging version in `crates/iptv-app/nsh.json`. It
+updates local package versions in `Cargo.lock`, `tools/ci/package.Cargo.lock`,
+`hosts/tizen-nsh/Cargo.lock`, `fuzz/Cargo.lock` and
+`experiments/meow-rs/Cargo.lock`. Third-party dependencies stay pinned.
 The command does not commit, tag, or publish. Tag/version mismatch fails.
 A release also needs its `CHANGELOG.md` section, written in a release-prep pull
 request: [Release notes](#release-notes) gives the whole procedure, and
