@@ -30,6 +30,17 @@ pub struct Key {
     pub kind: Kind,
     pub id: String,
 }
+/// How a failed Details attempt can safely be recovered.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum DetailsRecovery {
+    /// Retry the same title of this proven playlist incarnation.
+    Retry(String),
+    /// The original playlist was missing or its incarnation changed.
+    PlaylistChanged,
+    /// There is no usable source identity to retry. A new selection can open it.
+    SelectAgain,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Card {
     pub key: Key,

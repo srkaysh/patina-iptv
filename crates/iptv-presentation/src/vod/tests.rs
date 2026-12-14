@@ -154,7 +154,13 @@ fn movie_vertical_keys_keep_the_action_row_and_retry_is_horizontal() {
     details.item.key.kind = Kind::Movie;
     s.show_details(details);
     let key = s.details.as_ref().unwrap().item.key.clone();
-    s.fail("Playback unavailable", Operation::Details(key));
+    s.fail(
+        "Playback unavailable",
+        Operation::Details {
+            key,
+            incarnation: "generated".into(),
+        },
+    );
     s.control = Control::Play;
     for step in [-1, 1] {
         s.detail_vertical(step);
@@ -172,7 +178,13 @@ fn series_retry_shares_the_action_row_above_seasons() {
     let mut s = Screen::default();
     s.show_details(series_details(2));
     let key = s.details.as_ref().unwrap().item.key.clone();
-    s.fail("Playback unavailable", Operation::Details(key));
+    s.fail(
+        "Playback unavailable",
+        Operation::Details {
+            key,
+            incarnation: "generated".into(),
+        },
+    );
     s.control = Control::Play;
     s.detail_vertical(-1);
     assert_eq!(s.control, Control::Play);
@@ -271,7 +283,13 @@ fn a_remote_can_return_to_retry_after_a_failed_title() {
     let g = s.begin(Kind::Movie);
     s.publish(g, vec![card("a")], false, false);
     s.browse_horizontal(1);
-    s.fail("Generated failure", Operation::Details(card("a").key));
+    s.fail(
+        "Generated failure",
+        Operation::Details {
+            key: card("a").key,
+            incarnation: "generated".into(),
+        },
+    );
     s.browse_vertical(-1);
     assert_eq!(s.control, Control::Retry);
     s.browse_horizontal(1);
@@ -373,7 +391,10 @@ fn a_shelf_offers_only_its_titles_until_an_error_offers_retry() {
     // An error over a list keeps the focus on the titles.
     s.fail(
         "Details unavailable; refresh the playlist and try again",
-        Operation::Details(keyed(1, Kind::Movie, "a").key),
+        Operation::Details {
+            key: keyed(1, Kind::Movie, "a").key,
+            incarnation: "generated".into(),
+        },
     );
     assert_eq!(s.control, Control::Catalog);
     s.move_control(-1);
@@ -512,12 +533,18 @@ fn retry_after_a_details_failure_opens_the_same_title_again() {
     s.begin_operation();
     s.fail(
         "Details unavailable; refresh the playlist and try again",
-        Operation::Details(cards[2].key.clone()),
+        Operation::Details {
+            key: cards[2].key.clone(),
+            incarnation: "generated".into(),
+        },
     );
     assert!(s.details.is_none() && !s.busy);
     assert_eq!(
         s.retry_operation(),
-        Some(Operation::Details(cards[2].key.clone())),
+        Some(Operation::Details {
+            key: cards[2].key.clone(),
+            incarnation: "generated".into()
+        }),
         "Retry opens the title again, not the list's first page"
     );
     assert_eq!(s.focused, Some(cards[2].key.clone()));

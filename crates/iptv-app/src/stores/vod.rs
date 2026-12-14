@@ -22,6 +22,7 @@ use iptv_runtime::model::{VodListPage as ListPage, VodListQuery as ListQuery};
 use nsh_core::prelude::*;
 
 use crate::stores::ports::{BoxFuture, TaskPort};
+use iptv_core::vod::DetailsRecovery;
 
 /// Where the viewer is when a playing episode of a series ends.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -158,6 +159,9 @@ pub(crate) struct VodDetailsView {
     pub(crate) has_trailer: bool,
 }
 
+/// A Details failure and its safe recovery action.
+pub(crate) type DetailsFailure = (VodMessage, DetailsRecovery);
+
 /// Narrow runtime and settings port for [`VodStore`].
 pub(crate) trait VodPort {
     fn sort_choice(&self) -> Sort;
@@ -171,7 +175,7 @@ pub(crate) trait VodPort {
     fn reserve_viewing(&self, surface: usize, source: SourceId) -> bool;
     fn queued_progress(&self, query: &ListQuery) -> Option<BoxFuture<()>>;
     fn list(&self, query: ListQuery, await_progress: bool) -> BoxFuture<Result<ListPage, ()>>;
-    fn vod_details(&self, key: Key) -> BoxFuture<Result<Details, VodMessage>>;
+    fn vod_details(&self, key: Key) -> BoxFuture<Result<Details, DetailsFailure>>;
     fn vod_preview(
         &self,
         key: Key,
@@ -182,7 +186,7 @@ pub(crate) trait VodPort {
         &self,
         key: Key,
         incarnation: String,
-    ) -> BoxFuture<Result<Details, VodMessage>>;
+    ) -> BoxFuture<Result<Details, DetailsFailure>>;
     fn vod_play(
         &self,
         details: Details,
@@ -1170,7 +1174,7 @@ impl VodStore {
             Operation::Through { through } => self.load(false, Some(through)),
             Operation::More { .. } => self.reload(true),
             Operation::Previous { step_up, .. } => self.load_previous(step_up),
-            Operation::Details(key) => self.retry_details(key),
+            Operation::Details { key, incarnation } => self.request_details(key, Some(incarnation)),
             Operation::Play {
                 item,
                 key,
@@ -1178,26 +1182,6 @@ impl VodStore {
                 incarnation,
             } => self.retry_play(item, key, restart, incarnation),
         }
-    }
-
-    fn retry_details(self, key: Key) {
-        let Some(deps) = self.deps() else {
-            return;
-        };
-        let generation = self.screen.with_untracked(|s| s.generation);
-        let target = deps.port.vod_target(&key);
-        let current = Box::new(move || {
-            self.is_live() && self.screen.with_untracked(|s| s.accepts_reply(generation))
-        });
-        (deps.hooks.request_parental)(
-            target,
-            current,
-            Box::new(move || {
-                if self.is_live() && self.screen.with_untracked(|s| s.accepts_reply(generation)) {
-                    self.select_authorized(key);
-                }
-            }),
-        );
     }
 
     fn retry_play(self, item: Key, key: Key, restart: bool, incarnation: String) {
@@ -1222,28 +1206,17 @@ impl VodStore {
                 let generation = self.edit(|s| s.begin_operation());
                 let tasks = Rc::clone(&deps.tasks);
                 tasks.spawn(Box::pin(async move {
-                    let result = match deps
-                        .port
-                        .vod_is_incarnation(item.source, incarnation.clone())
+                    let Some(result) = self
+                        .retry_owned_details(
+                            &*deps.port,
+                            generation,
+                            item.clone(),
+                            incarnation.clone(),
+                            VodMessage::PlaybackUnavailable,
+                        )
                         .await
-                    {
-                        Ok(true) => {
-                            deps.port
-                                .vod_retry_details(item.clone(), incarnation.clone())
-                                .await
-                        }
-                        Ok(false) => {
-                            if self.is_live() {
-                                self.screen.update(|s| {
-                                    s.reject_replaced_playlist(
-                                        generation,
-                                        VodMessage::PlaybackUnavailable.tag(),
-                                    );
-                                });
-                            }
-                            return;
-                        }
-                        Err(()) => Err(VodMessage::PlaybackUnavailable),
+                    else {
+                        return;
                     };
                     if !self.is_live() {
                         return;
@@ -1260,16 +1233,25 @@ impl VodStore {
                                 &incarnation,
                                 VodMessage::PlaybackUnavailable.tag(),
                             ),
-                            Err(message) => {
-                                s.fail(
-                                    message.tag(),
-                                    Operation::Play {
-                                        item: item.clone(),
-                                        key: key.clone(),
-                                        restart,
-                                        incarnation: incarnation.clone(),
-                                    },
-                                );
+                            Err((message, recovery)) => {
+                                match recovery {
+                                    DetailsRecovery::Retry(incarnation) => s.fail(
+                                        message.tag(),
+                                        Operation::Play {
+                                            item: item.clone(),
+                                            key: key.clone(),
+                                            restart,
+                                            incarnation,
+                                        },
+                                    ),
+                                    DetailsRecovery::PlaylistChanged => s.reject_replaced_playlist(
+                                        generation,
+                                        VodMessage::PlaybackUnavailable.tag(),
+                                    ),
+                                    DetailsRecovery::SelectAgain => {
+                                        s.fail_without_retry(message.tag())
+                                    }
+                                }
                                 false
                             }
                         }
@@ -1282,11 +1264,38 @@ impl VodStore {
         );
     }
 
+    /// The preflight only avoids unnecessary work. The runtime verifies the
+    /// same incarnation in the credential snapshot before contacting the provider.
+    async fn retry_owned_details(
+        self,
+        port: &dyn VodPort,
+        generation: u64,
+        key: Key,
+        incarnation: String,
+        unavailable: VodMessage,
+    ) -> Option<Result<Details, DetailsFailure>> {
+        let current = port
+            .vod_is_incarnation(key.source, incarnation.clone())
+            .await;
+        if !self.is_live() || !self.screen.with_untracked(|s| s.accepts_reply(generation)) {
+            return None;
+        }
+        Some(match current {
+            Ok(true) => port.vod_retry_details(key, incarnation).await,
+            Ok(false) => Err((unavailable, DetailsRecovery::PlaylistChanged)),
+            Err(()) => Err((unavailable, DetailsRecovery::Retry(incarnation))),
+        })
+    }
+
     pub(crate) fn select(self, key: Key) {
+        self.request_details(key, None);
+    }
+
+    fn request_details(self, key: Key, expected: Option<String>) {
         let Some(deps) = self.deps() else {
             return;
         };
-        if !(deps.hooks.vod_playing_item_is)(&key) {
+        if expected.is_none() && !(deps.hooks.vod_playing_item_is)(&key) {
             deps.port.parental_content_closed();
         }
         let generation = self.screen.with_untracked(|s| s.generation);
@@ -1299,13 +1308,13 @@ impl VodStore {
             current,
             Box::new(move || {
                 if self.is_live() && self.screen.with_untracked(|s| s.accepts_reply(generation)) {
-                    self.select_authorized(key);
+                    self.select_authorized(key, expected);
                 }
             }),
         );
     }
 
-    fn select_authorized(self, key: Key) {
+    fn select_authorized(self, key: Key, expected: Option<String>) {
         let Some(deps) = self.deps() else {
             return;
         };
@@ -1313,7 +1322,23 @@ impl VodStore {
         let generation = self.edit(|s| s.begin_details(key.clone()));
         let tasks = Rc::clone(&deps.tasks);
         tasks.spawn(Box::pin(async move {
-            let result = deps.port.vod_details(key.clone()).await;
+            let result = if let Some(incarnation) = expected {
+                let Some(result) = self
+                    .retry_owned_details(
+                        &*deps.port,
+                        generation,
+                        key.clone(),
+                        incarnation,
+                        VodMessage::DetailsUnavailable,
+                    )
+                    .await
+                else {
+                    return;
+                };
+                result
+            } else {
+                deps.port.vod_details(key.clone()).await
+            };
             if !self.is_live() {
                 return;
             }
@@ -1324,7 +1349,15 @@ impl VodStore {
                 }
                 match result {
                     Ok(details) => s.show_details(details),
-                    Err(message) => s.fail(message.tag(), Operation::Details(key)),
+                    Err((message, recovery)) => match recovery {
+                        DetailsRecovery::Retry(incarnation) => {
+                            s.fail(message.tag(), Operation::Details { key, incarnation });
+                        }
+                        DetailsRecovery::PlaylistChanged => {
+                            s.reject_replaced_playlist(generation, message.tag());
+                        }
+                        DetailsRecovery::SelectAgain => s.fail_without_retry(message.tag()),
+                    },
                 }
             });
             if failed {
@@ -1919,6 +1952,143 @@ mod tests {
                     progress: Default::default(),
                 })
                 .collect(),
+        }
+    }
+
+    #[test]
+    fn details_retry_preflight_cannot_launch_after_its_screen_loses_ownership() {
+        retry_preflight_loses_ownership(false);
+    }
+
+    #[test]
+    fn playback_retry_preflight_cannot_launch_after_its_screen_loses_ownership() {
+        retry_preflight_loses_ownership(true);
+    }
+
+    fn retry_preflight_loses_ownership(playback: bool) {
+        let rt = nsh_core::element::Runtime::default();
+        let _entered = rt.enter();
+        for close in [true, false] {
+            let queue = Rc::new(TestQueue::default());
+            let details = show();
+            let item = details.item.key.clone();
+            let incarnation = details.incarnation.clone();
+            let (release, reply) = futures_channel::oneshot::channel();
+            let state = Rc::new(RefCell::new(FakeVodState {
+                cards: vec![details.item.clone()],
+                incarnation_reply: Some(reply),
+                retry_details: Some(details.clone()),
+                ..Default::default()
+            }));
+            let (owner, store) = create_root(|| {
+                VodStore::new(
+                    FakeVodPort(Rc::clone(&state)),
+                    QueuePort(Rc::clone(&queue)),
+                    VodHooks::default(),
+                )
+            });
+            let operation = if playback {
+                Operation::Play {
+                    item: item.clone(),
+                    key: details.episodes[0].key.clone(),
+                    restart: false,
+                    incarnation,
+                }
+            } else {
+                Operation::Details {
+                    key: item.clone(),
+                    incarnation,
+                }
+            };
+            store.screen.update(|screen| {
+                screen.begin(Kind::Series);
+                screen.fail(VodMessage::DetailsUnavailable.tag(), operation);
+            });
+            store.retry();
+            queue.pump();
+            assert!(state.borrow().incarnation_reply.is_none());
+            assert!(state.borrow().retry_details.is_some());
+
+            if close {
+                store.close();
+            } else {
+                store.select(item);
+                queue.pump();
+                assert!(
+                    store
+                        .screen
+                        .with_untracked(|screen| screen.details.is_some())
+                );
+            }
+            release.send(true).unwrap();
+            queue.pump();
+            assert!(
+                state.borrow().retry_details.is_some(),
+                "a superseded Retry must not request details (closed: {close})"
+            );
+            owner.dispose();
+        }
+    }
+
+    #[test]
+    fn retry_retires_a_source_changed_after_a_successful_preflight() {
+        let rt = nsh_core::element::Runtime::default();
+        let _entered = rt.enter();
+        for playback in [true, false] {
+            let queue = Rc::new(TestQueue::default());
+            let details = show();
+            let item = details.item.key.clone();
+            let incarnation = details.incarnation.clone();
+            let state = Rc::new(RefCell::new(FakeVodState {
+                retry_failure: Some((
+                    VodMessage::DetailsUnavailable,
+                    DetailsRecovery::PlaylistChanged,
+                )),
+                ..Default::default()
+            }));
+            let (owner, store) = create_root(|| {
+                VodStore::new(
+                    FakeVodPort(Rc::clone(&state)),
+                    QueuePort(Rc::clone(&queue)),
+                    VodHooks::default(),
+                )
+            });
+            store.screen.update(|screen| {
+                screen.begin(Kind::Series);
+                let operation = if playback {
+                    screen.show_details(details.clone());
+                    Operation::Play {
+                        item,
+                        key: details.episodes[0].key.clone(),
+                        restart: false,
+                        incarnation,
+                    }
+                } else {
+                    Operation::Details {
+                        key: item,
+                        incarnation,
+                    }
+                };
+                screen.fail(VodMessage::DetailsUnavailable.tag(), operation);
+            });
+            assert!(store.chrome().can_retry);
+            // The fake's preflight accepts the original identity, then the
+            // credential snapshot returns the typed replacement outcome.
+            store.retry();
+            queue.pump();
+            assert!(state.borrow().retry_failure.is_none());
+            assert_eq!(
+                store.chrome().error,
+                Some(if playback {
+                    VodMessage::PlaybackUnavailable
+                } else {
+                    VodMessage::DetailsUnavailable
+                })
+            );
+            assert!(!store.chrome().can_retry);
+            assert!(!store.chrome().has_details);
+            assert!(state.borrow().plays.is_empty());
+            owner.dispose();
         }
     }
 
