@@ -486,9 +486,29 @@ fn avplay_picture_loss_covers_the_backdrop_until_the_same_source_renders_again()
     assert_eq!(backgrounds(&app), opaque, "resume is not render evidence");
     send(&mut app, "firstRender", json!({ "token": token }));
     assert_eq!(backgrounds(&app), [None, None]);
+    send(
+        &mut app,
+        "error",
+        json!({ "token": old_token, "code": "io", "http": 503 }),
+    );
+    assert_eq!(
+        backgrounds(&app),
+        [None, None],
+        "a stale error kept the picture"
+    );
     assert_eq!(player(&app), id, "the player surface stayed mounted");
     assert_eq!(prop(&app, &props, "source"), source);
     assert_eq!(opens(), opened, "Patina kept the source and token");
+    send(
+        &mut app,
+        "error",
+        json!({ "token": token, "code": "io", "http": 503 }),
+    );
+    assert_eq!(
+        backgrounds(&app),
+        opaque,
+        "the current error releases the picture"
+    );
 }
 
 #[test]

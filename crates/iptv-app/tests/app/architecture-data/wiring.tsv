@@ -1,5 +1,5 @@
 callback	root/cast.rs	airplay_picker	1
-callback	root/cast.rs	hooks	13
+callback	root/cast.rs	hooks	15
 callback	root/channels_list.rs	build_channels_list_store	16
 callback	root/chooser.rs	build_chooser_store	8
 callback	root/chrome.rs	build_chrome_store	5

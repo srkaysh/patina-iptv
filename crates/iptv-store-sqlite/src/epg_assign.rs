@@ -166,9 +166,36 @@ impl Store {
         to: Option<(iptv_epg::FeedId, &str)>,
         match_fingerprint: u64,
     ) -> Result<bool> {
+        self.rebind_epg_inner(source, None, key, to, match_fingerprint)
+    }
+
+    /// Rebinds a cached channel only if `source` still has `expected`
+    /// incarnation inside the same immediate writer transaction.
+    pub fn rebind_epg_if_current(
+        &mut self,
+        source: SourceId,
+        expected: &str,
+        key: &ChannelKey,
+        to: Option<(iptv_epg::FeedId, &str)>,
+        match_fingerprint: u64,
+    ) -> Result<bool> {
+        self.rebind_epg_inner(source, Some(expected), key, to, match_fingerprint)
+    }
+
+    fn rebind_epg_inner(
+        &mut self,
+        source: SourceId,
+        expected: Option<&str>,
+        key: &ChannelKey,
+        to: Option<(iptv_epg::FeedId, &str)>,
+        match_fingerprint: u64,
+    ) -> Result<bool> {
         let tx = self
             .conn
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        if let Some(expected) = expected {
+            crate::guide_revisions::ensure_source_incarnation(&tx, source, expected)?;
+        }
         let stored: Option<Option<i64>> = tx
             .query_row(
                 "SELECT replaced_at FROM epg_guides WHERE source_id = ?1",

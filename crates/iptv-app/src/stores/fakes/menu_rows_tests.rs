@@ -152,6 +152,7 @@ struct RecordedMenuPort {
     external_player_available: bool,
     log: Rc<RefCell<Vec<String>>>,
     reply: Rc<Cell<CatalogReply>>,
+    live_playlists: Option<Rc<RefCell<Vec<Playlist>>>>,
 }
 
 impl Default for RecordedMenuPort {
@@ -170,6 +171,7 @@ impl Default for RecordedMenuPort {
             external_player_available: false,
             log: Rc::new(RefCell::new(Vec::new())),
             reply: Rc::default(),
+            live_playlists: None,
         }
     }
 }
@@ -184,13 +186,17 @@ impl MenuPort for RecordedMenuPort {
     }
 
     fn playlists(&self) -> Vec<Playlist> {
-        self.playlists
-            .iter()
+        let source = self
+            .live_playlists
+            .as_ref()
+            .map(|live| live.borrow().clone())
+            .unwrap_or_else(|| self.playlists.clone());
+        source
+            .into_iter()
             .filter(|playlist| {
                 playlist.id != SourceId(1)
                     || !matches!(self.reply.get(), CatalogReply::PlaylistRemoved)
             })
-            .cloned()
             .collect()
     }
 
@@ -263,8 +269,19 @@ impl MenuPort for RecordedMenuPort {
         })
     }
 
-    fn reset_group_name(&self, _source: SourceId, _id: String) -> BoxFuture<Result<(), ()>> {
-        Box::pin(async { Ok(()) })
+    fn reset_group_name(
+        &self,
+        source: SourceId,
+        incarnation: String,
+        id: String,
+    ) -> BoxFuture<Result<(), ()>> {
+        let log = Rc::clone(&self.log);
+        Box::pin(async move {
+            log.borrow_mut().push(format!(
+                "port::reset_group_name({source:?}, {incarnation:?}, {id:?})"
+            ));
+            Ok(())
+        })
     }
 
     fn reset_channel_name(
@@ -2355,4 +2372,117 @@ fn guide_menu_targets_and_focus_survive_only_a_compatible_catalog_reply() {
         crate::test_support::headless::Headless::start(nsh_engine::EngineConfig::new(root))
             .unwrap();
     app.wait_for("text:Late menu replies checked").unwrap();
+}
+
+struct RecordedNotices(Rc<RefCell<Vec<StoreNotice>>>);
+impl NoticePort for RecordedNotices {
+    fn notify(&self, notice: StoreNotice) {
+        self.0.borrow_mut().push(notice);
+    }
+}
+
+#[component]
+fn GroupRenameIncarnationFixture() -> impl IntoElement {
+    use crate::stores::menu::{MenuActivation, MenuOrgAction};
+
+    let mut initial = playlist(1, "Alpha");
+    initial.incarnation = "inc-1".into();
+    let live_playlists = Rc::new(RefCell::new(vec![initial]));
+    let port = RecordedMenuPort {
+        combined_active: false,
+        group_overridden: true,
+        live_playlists: Some(Rc::clone(&live_playlists)),
+        ..Default::default()
+    };
+    let log = Rc::clone(&port.log);
+    let notices = Rc::new(RefCell::new(Vec::new()));
+    let org_actions = Rc::new(RefCell::new(Vec::new()));
+    let org_actions_hook = Rc::clone(&org_actions);
+    let mut hooks = base_hooks(
+        90,
+        GROUP_ENTRY,
+        false,
+        false,
+        None,
+        false,
+        false,
+        Some(SourceId(1)),
+    );
+    hooks.organization_action = Rc::new(move |action| {
+        org_actions_hook.borrow_mut().push(action);
+    });
+    let store = MenuStore::new(
+        0,
+        port,
+        ReadyTasks,
+        RecordedNotices(Rc::clone(&notices)),
+        hooks,
+    );
+
+    // 1. RenameGroup forwards the incarnation captured when the menu opened.
+    assert!(store.open_group_options(GROUP_ENTRY));
+    live_playlists.borrow_mut()[0].incarnation = "inc-2".into();
+    store.perform(MenuItem::RenameGroup, MenuActivation::SELECT);
+    assert!(notices.borrow().is_empty());
+    assert_eq!(org_actions.borrow().len(), 1);
+    match &org_actions.borrow()[0] {
+        MenuOrgAction::RenameGroup {
+            source,
+            incarnation,
+            id,
+        } => {
+            assert_eq!(*source, SourceId(1));
+            assert_eq!(incarnation, "inc-1");
+            assert_eq!(id, "Sports");
+        }
+        other => panic!("unexpected organization action: {other:?}"),
+    }
+
+    // 2. ResetGroupName forwards the incarnation captured when the menu opened.
+    live_playlists.borrow_mut()[0].incarnation = "inc-1".into();
+    assert!(store.open_group_options(GROUP_ENTRY));
+    live_playlists.borrow_mut()[0].incarnation = "inc-2".into();
+    store.perform(MenuItem::ResetGroupName, MenuActivation::SELECT);
+    assert!(notices.borrow().is_empty());
+    assert!(
+        log.borrow()
+            .iter()
+            .any(|entry| entry == "port::reset_group_name(SourceId(1), \"inc-1\", \"Sports\")"),
+        "expected reset_group_name with inc-1, got {:?}",
+        log.borrow()
+    );
+
+    // 3. Missing playlist at menu-open time fails closed for both actions.
+    org_actions.borrow_mut().clear();
+    log.borrow_mut().clear();
+    live_playlists.borrow_mut().clear();
+    assert!(store.open_group_options(GROUP_ENTRY));
+    store.perform(MenuItem::RenameGroup, MenuActivation::SELECT);
+    assert!(store.open_group_options(GROUP_ENTRY));
+    store.perform(MenuItem::ResetGroupName, MenuActivation::SELECT);
+    assert!(org_actions.borrow().is_empty());
+    assert!(
+        !log.borrow()
+            .iter()
+            .any(|entry| entry.starts_with("port::reset_group_name")),
+        "reset_group_name must not run without a captured incarnation: {:?}",
+        log.borrow()
+    );
+    assert_eq!(
+        *notices.borrow(),
+        [StoreNotice::ChangeSaveFailed, StoreNotice::ChangeSaveFailed]
+    );
+
+    view().child(text("Group rename incarnation checked"))
+}
+
+#[test]
+fn group_rename_and_reset_forward_menu_open_incarnation_and_fail_closed_when_missing() {
+    let root = Root::of::<GroupRenameIncarnationFixture>();
+    let mut app = crate::test_support::headless::Headless::start_controlled(
+        nsh_engine::EngineConfig::new(root),
+    )
+    .unwrap();
+    app.wait_for("text:Group rename incarnation checked")
+        .unwrap();
 }

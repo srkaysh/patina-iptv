@@ -42,8 +42,9 @@ impl super::Player {
         self.early.set(Some(channel));
     }
 
-    fn adopt_early(self, key: &str) {
+    fn adopt_early(self, key: &str, target: iptv_core::live::ChannelTarget) {
         self.main().key.set(Some(key.to_owned()));
+        self.main().channel_target.set(Some(target));
         self.remember_live_channel(key);
         self.early.set(None);
     }
@@ -210,8 +211,9 @@ pub fn adopt(ui: nsh_core::prelude::Owner) -> bool {
                 iptv_presentation::playback_health::Phase::Resolving
             )
         });
+    let target = early.authority.channel_target(key.clone());
     nsh_core::prelude::batch(|| {
-        player.adopt_early(&key);
+        player.adopt_early(&key, target);
         crate::root::player::command(
             ui,
             crate::root::player::PlayerCommand::SetPlaying(Some(channel)),

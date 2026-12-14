@@ -21,6 +21,8 @@ use crate::stores::{
     ports::{BoxFuture, KeyboardPort, NoticePort, StoreNotice, TaskPort},
 };
 
+type PendingPrepared = futures_channel::oneshot::Receiver<Result<Box<dyn Prepared>, Error>>;
+
 /// Shared mutable state behind [`FakeCastPort`] so tests can configure
 /// capabilities, receivers, and inspect commands.
 pub(crate) struct FakeCastState {
@@ -30,6 +32,8 @@ pub(crate) struct FakeCastState {
     pub(crate) native_cast_available: Cell<bool>,
     pub(crate) native_cast_view: Cell<Option<u64>>,
     pub(crate) cast_target: RefCell<Option<(Target, String)>>,
+    pub(crate) cast_channel_target: RefCell<Option<iptv_core::live::ChannelTarget>>,
+    pub(crate) resolved_channels: RefCell<Vec<(iptv_core::live::ChannelTarget, usize)>>,
     pub(crate) cast_controls: Cell<Option<Controls>>,
     pub(crate) active_ticket: Cell<Option<u64>>,
     pub(crate) intent: Cell<u64>,
@@ -45,6 +49,16 @@ pub(crate) struct FakeCastState {
     pub(crate) discovered_receivers: RefCell<Vec<Receiver>>,
     pub(crate) copied: RefCell<Vec<String>>,
     pub(crate) commands: RefCell<Vec<Command>>,
+    pub(crate) pending_command:
+        RefCell<Option<futures_channel::oneshot::Receiver<Result<(), Error>>>>,
+    pub(crate) plan_channel: RefCell<Option<CastChannelPlan>>,
+    pub(crate) planned_channels: RefCell<Vec<usize>>,
+    pub(crate) authorize_grant: RefCell<Option<ExternalPlaybackAuthorization>>,
+    pub(crate) resolve_source: RefCell<Option<PlaySource>>,
+    pub(crate) pending_prepare_native: RefCell<Option<PendingPrepared>>,
+    pub(crate) allow_reserve_and_load: Cell<bool>,
+    pub(crate) pending_admit:
+        RefCell<Option<futures_channel::oneshot::Receiver<Result<bool, Error>>>>,
     pub(crate) canceled_resolutions: RefCell<Vec<StreamPurpose>>,
     pub(crate) canceled_native_casts: Cell<usize>,
     pub(crate) replaced_network_casts: Cell<usize>,
@@ -60,6 +74,14 @@ impl Default for FakeCastState {
             native_cast_available: Cell::new(false),
             native_cast_view: Cell::new(None),
             cast_target: RefCell::new(None),
+            cast_channel_target: RefCell::new(None),
+            resolved_channels: RefCell::new(vec![(
+                iptv_core::live::ChannelTarget {
+                    key: "ch-1".to_owned(),
+                    identity: None,
+                },
+                0,
+            )]),
             cast_controls: Cell::new(None),
             active_ticket: Cell::new(None),
             intent: Cell::new(1),
@@ -75,6 +97,14 @@ impl Default for FakeCastState {
             discovered_receivers: RefCell::new(Vec::new()),
             copied: RefCell::new(Vec::new()),
             commands: RefCell::new(Vec::new()),
+            pending_command: RefCell::new(None),
+            plan_channel: RefCell::new(None),
+            planned_channels: RefCell::new(Vec::new()),
+            authorize_grant: RefCell::new(None),
+            resolve_source: RefCell::new(None),
+            pending_prepare_native: RefCell::new(None),
+            allow_reserve_and_load: Cell::new(false),
+            pending_admit: RefCell::new(None),
             canceled_resolutions: RefCell::new(Vec::new()),
             canceled_native_casts: Cell::new(0),
             replaced_network_casts: Cell::new(0),
@@ -108,6 +138,17 @@ impl CastPort for FakeCastPort {
 
     fn cast_target(&self) -> Option<(Target, String)> {
         self.state.cast_target.borrow().clone()
+    }
+
+    fn cast_channel_target(&self) -> Option<iptv_core::live::ChannelTarget> {
+        self.state.cast_channel_target.borrow().clone().or_else(|| {
+            self.state.cast_target.borrow().as_ref().map(|(_, key)| {
+                iptv_core::live::ChannelTarget {
+                    key: key.clone(),
+                    identity: None,
+                }
+            })
+        })
     }
 
     fn cast_controls(&self) -> Option<Controls> {
@@ -186,12 +227,18 @@ impl CastPort for FakeCastPort {
         self.state.copied.borrow_mut().push(text);
     }
 
-    fn plan_channel(&self, _channel: usize) -> Option<CastChannelPlan> {
-        None
+    fn plan_channel(&self, channel: usize) -> Option<CastChannelPlan> {
+        self.state.planned_channels.borrow_mut().push(channel);
+        self.state.plan_channel.borrow_mut().take()
     }
 
-    fn find_channel(&self, _key: &str) -> Option<usize> {
-        None
+    fn resolve_channel(&self, target: &iptv_core::live::ChannelTarget) -> Option<usize> {
+        self.state
+            .resolved_channels
+            .borrow()
+            .iter()
+            .find(|(candidate, _)| candidate == target)
+            .map(|(_, row)| *row)
     }
 
     fn cast_receivers_progressively(
@@ -218,7 +265,8 @@ impl CastPort for FakeCastPort {
         &self,
         _authority: ResolutionAuthority,
     ) -> BoxFuture<Option<ExternalPlaybackAuthorization>> {
-        Box::pin(async { None })
+        let grant = self.state.authorize_grant.borrow().clone();
+        Box::pin(async move { grant })
     }
 
     fn resolve_stream(
@@ -227,7 +275,8 @@ impl CastPort for FakeCastPort {
         _resolution: Resolution,
         _context: Option<Rc<PlaybackContext>>,
     ) -> BoxFuture<Result<PlaySource, ResolveFailure>> {
-        Box::pin(async { Err(ResolveFailure::Cancelled) })
+        let source = self.state.resolve_source.borrow().clone();
+        Box::pin(async move { source.ok_or(ResolveFailure::Cancelled) })
     }
 
     fn apply_user_agent(&self, _headers: &mut Vec<(String, String)>) {}
@@ -256,7 +305,13 @@ impl CastPort for FakeCastPort {
         &self,
         _source: PlaySource,
     ) -> BoxFuture<Result<Box<dyn Prepared>, Error>> {
-        Box::pin(async { Err(Error::Unavailable) })
+        let pending = self.state.pending_prepare_native.borrow_mut().take();
+        Box::pin(async move {
+            match pending {
+                Some(rx) => rx.await.unwrap_or(Err(Error::Unavailable)),
+                None => Err(Error::Unavailable),
+            }
+        })
     }
 
     fn replace_native_cast(&self) -> BoxFuture<Result<(), Error>> {
@@ -284,26 +339,41 @@ impl CastPort for FakeCastPort {
 
     fn cast_command(&self, command: Command) -> BoxFuture<iptv_runtime::cast::CastObservation<()>> {
         let state = Rc::clone(&self.state);
+        let pending = state.pending_command.borrow_mut().take();
         Box::pin(async move {
             state.commands.borrow_mut().push(command);
+            let result = match pending {
+                Some(rx) => rx.await.unwrap_or(Err(Error::Unavailable)),
+                None => Ok(()),
+            };
             iptv_runtime::cast::CastObservation {
-                result: Ok(()),
+                result,
                 viewer_stopped: false,
             }
         })
     }
 
     fn reserve_cast_viewing(&self, _source: iptv_library::SourceId) -> Option<Box<dyn Send>> {
-        None
+        self.state
+            .allow_reserve_and_load
+            .get()
+            .then(|| Box::new(()) as Box<dyn Send>)
     }
 
     fn load_cast(
         &self,
         _ticket: u64,
-        _prepared: Box<dyn Prepared>,
+        prepared: Box<dyn Prepared>,
         _grant: ExternalPlaybackAuthorization,
     ) -> BoxFuture<Result<Box<dyn Prepared>, Error>> {
-        Box::pin(async { Err(Error::Unavailable) })
+        let allow = self.state.allow_reserve_and_load.get();
+        Box::pin(async move {
+            if allow {
+                Ok(prepared)
+            } else {
+                Err(Error::Unavailable)
+            }
+        })
     }
 
     fn retire_viewing_inputs(&self, _surface: usize) -> BoxFuture<()> {
@@ -318,7 +388,13 @@ impl CastPort for FakeCastPort {
         _claim: Box<dyn Send>,
         _grant: ExternalPlaybackAuthorization,
     ) -> BoxFuture<Result<bool, Error>> {
-        Box::pin(async { Ok(false) })
+        let pending = self.state.pending_admit.borrow_mut().take();
+        Box::pin(async move {
+            match pending {
+                Some(rx) => rx.await.unwrap_or(Err(Error::Unavailable)),
+                None => Ok(false),
+            }
+        })
     }
 
     fn flush_native_cast(&self) -> BoxFuture<()> {
@@ -346,11 +422,34 @@ impl CastPort for FakeCastPort {
 }
 
 /// Default hooks for [`CastStore`] unit tests.
+pub(crate) fn fake_prepared() -> Box<dyn Prepared> {
+    struct FakePrepared;
+    impl Prepared for FakePrepared {
+        fn load(&mut self) -> iptv_runtime::cast::Task<'_, ()> {
+            Box::pin(async { Ok(()) })
+        }
+        fn allow(
+            self: Box<Self>,
+            _authorization: &iptv_runtime::cast::Authorization,
+        ) -> iptv_runtime::cast::Task<'_, iptv_runtime::cast::Admitted> {
+            Box::pin(async { Err(Error::Unavailable) })
+        }
+    }
+    Box::new(FakePrepared)
+}
+
+/// Default hooks for [`CastStore`] unit tests.
 pub(crate) fn hooks() -> CastHooks {
     CastHooks {
         can_cast_playback: Rc::new(|_| true),
         playing_channel: Rc::new(|| Some(0)),
         main_channel_key: Rc::new(|| Some("ch-1".to_owned())),
+        main_channel_target: Rc::new(|| {
+            Some(iptv_core::live::ChannelTarget {
+                key: "ch-1".to_owned(),
+                identity: None,
+            })
+        }),
         is_paused: Rc::new(|| false),
         handoff_stop_local: Rc::new(|_| {}),
         handoff_remote_key: Rc::new(|_| {}),
@@ -358,6 +457,7 @@ pub(crate) fn hooks() -> CastHooks {
         handoff_set_paused: Rc::new(|_, _| {}),
         handoff_clear_playing: Rc::new(|| {}),
         handoff_return: Rc::new(|_, _| {}),
+        cancel_external_handoff: Rc::new(|| {}),
         live_target: Rc::new(|_| None),
         is_cast_chooser_open: Rc::new(|| false),
         chooser: Rc::new(|_| {}),
@@ -376,7 +476,7 @@ impl TaskPort for ReadyTasks {
 }
 
 #[derive(Clone, Default)]
-struct RecordingUi {
+pub(crate) struct RecordingUi {
     notices: Rc<RefCell<Vec<StoreNotice>>>,
     keyboard_dismissed: Rc<Cell<usize>>,
 }
@@ -394,7 +494,7 @@ impl KeyboardPort for RecordingUi {
     }
 }
 
-fn sample_receiver(id: &str, name: &str) -> Receiver {
+pub(crate) fn sample_receiver(id: &str, name: &str) -> Receiver {
     Receiver {
         id: id.to_owned(),
         name: name.to_owned(),
@@ -504,7 +604,34 @@ fn cast_store_firewall_setup_copies_ufw_rules_and_acknowledges() {
 }
 
 #[derive(Clone, Default)]
-struct DeferredTasks(Rc<RefCell<Vec<BoxFuture<()>>>>);
+pub(crate) struct DeferredTasks(Rc<RefCell<Vec<BoxFuture<()>>>>);
+impl DeferredTasks {
+    pub(crate) fn poll(&self) {
+        let waker = Waker::noop();
+        let mut cx = Context::from_waker(waker);
+        loop {
+            let mut batch = std::mem::take(&mut *self.0.borrow_mut());
+            if batch.is_empty() {
+                break;
+            }
+            let mut pending = Vec::new();
+            let mut progressed = false;
+            for mut task in batch.drain(..) {
+                if task.as_mut().poll(&mut cx).is_pending() {
+                    pending.push(task);
+                } else {
+                    progressed = true;
+                }
+            }
+            let spawned = !self.0.borrow().is_empty();
+            pending.extend(std::mem::take(&mut *self.0.borrow_mut()));
+            *self.0.borrow_mut() = pending;
+            if !progressed && !spawned {
+                break;
+            }
+        }
+    }
+}
 impl TaskPort for DeferredTasks {
     fn spawn(&self, future: BoxFuture<()>) {
         self.0.borrow_mut().push(future);
@@ -803,5 +930,60 @@ fn cast_store_rechecks_delayed_dispatch_and_drops_work_for_disposed_windows() {
             hooks(),
         );
         secondary.open();
+    });
+}
+
+#[test]
+fn cast_start_cancels_pending_external_handoff() {
+    let runtime = Runtime::default();
+    let _entered = runtime.enter();
+    let (_root, ()) = create_root(|| {
+        let parsed = iptv_providers::m3u::parse_m3u(
+            "#EXTM3U\n#EXTINF:-1 tvg-id=\"one\" group-title=\"News\",One\nhttps://example.test/one.ts\n",
+        );
+        let source = std::sync::Arc::new(iptv_guide::playback::SourceAuthority::new(
+            7,
+            "inc-1".to_owned(),
+            iptv_providers::model::SourceConfig::M3u(iptv_providers::model::M3uSourceConfig {
+                location: iptv_providers::SecretUrl::new("https://example.test/list.m3u"),
+                user_agent: None,
+                referrer: None,
+                origin: None,
+            }),
+        ));
+        let schedule = iptv_guide::EpgSchedule::from_catalog(
+            &parsed.groups,
+            &parsed.channels.items,
+            iptv_epg::GuideStore::new(),
+            1_800_000_000,
+        )
+        .with_source_authority(Some(source));
+        let authority = schedule.resolution_authority(0).expect("seeded authority");
+        let resolution = schedule.resolve(
+            0,
+            None,
+            iptv_runtime::time::playback_clock(1_800_000_000, None),
+        );
+        let port = FakeCastPort::default();
+        *port.state.plan_channel.borrow_mut() = Some(CastChannelPlan {
+            key: "ch-1".to_owned(),
+            resolution,
+            context: None,
+            authority,
+        });
+        let canceled = Rc::new(Cell::new(0usize));
+        let canceled_hook = Rc::clone(&canceled);
+        let mut h = hooks();
+        h.live_target = Rc::new(|_| Some(iptv_core::parental::Target::live(7, "ch-1")));
+        h.cancel_external_handoff = Rc::new(move || canceled_hook.set(canceled_hook.get() + 1));
+        let ui = RecordingUi::default();
+        let store = CastStore::new(true, port, DeferredTasks::default(), ui.clone(), ui, h);
+
+        store.select(sample_receiver("tv-1", "TV"));
+        assert_eq!(
+            canceled.get(),
+            1,
+            "starting a cast must cancel any pending external handoff"
+        );
     });
 }

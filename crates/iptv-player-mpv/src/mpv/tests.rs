@@ -979,7 +979,10 @@ fn a_control_thread_that_ends_fails_the_stream_until_the_next_open() {
     p.wait(Some(&gpu), "the player error", |p| {
         !p.events("error").is_empty()
     });
-    assert_eq!(p.events("error"), [json!({ "code": map::UNSPECIFIED })]);
+    assert_eq!(
+        p.events("error"),
+        [json!({ "code": map::UNSPECIFIED, "token": 1 })]
+    );
     assert_eq!(p.states().last().map(String::as_str), Some("idle"));
     assert!(p.inner.worker.borrow().is_none());
 
@@ -1424,7 +1427,7 @@ fn notes_of_the_current_file_become_events() {
 
     assert_eq!(
         p.note(Note::Buffering(true)),
-        [("state", json!({ "state": "buffering" }))]
+        [("state", json!({ "state": "buffering", "token": 23 }))]
     );
     assert!(
         p.note(Note::Position(3.0)).is_empty(),
@@ -1745,6 +1748,7 @@ fn an_error_end_reports_what_the_log_said() {
     {
         let mut st = p.inner.state.borrow_mut();
         st.live = true;
+        st.token = 23;
         st.shutter = false;
         st.playing = true;
         st.last_state = PlayerState::Ready;
@@ -1762,9 +1766,9 @@ fn an_error_end_reports_what_the_log_said() {
     p.inner.drain();
     assert_eq!(
         p.events("error"),
-        [json!({ "code": map::HTTP_STATUS, "http": 403 })]
+        [json!({ "code": map::HTTP_STATUS, "http": 403, "token": 23 })]
     );
-    assert_eq!(p.states(), ["idle"]);
+    assert_eq!(p.events("state"), [json!({ "state": "idle", "token": 23 })]);
     assert!(
         !p.inner.state.borrow().shutter,
         "a live stream keeps its frame"

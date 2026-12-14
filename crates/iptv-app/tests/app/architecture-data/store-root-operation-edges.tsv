@@ -154,6 +154,10 @@ playback/browse_playback.rs	root::shared::library_shown
 playback/browse_playback.rs	root::shared::library_shown_untracked
 playback/browse_playback.rs	root::shared::now_ms
 playback/browse_playback.rs	root::sports::visible
+playback/external_player.rs	root::cast::clear_interruption
+playback/external_player.rs	root::cast::is_busy
+playback/external_player.rs	root::cast::is_remote
+playback/external_player.rs	root::cast::local_blocked
 playback/external_player.rs	root::chrome::ChromeCommand
 playback/external_player.rs	root::chrome::apply
 playback/external_player.rs	root::chrome::mode_untracked
@@ -208,6 +212,7 @@ playback/multiview.rs	root::multiview::is_open
 playback/multiview.rs	root::multiview::layout_for
 playback/multiview.rs	root::multiview::open_picker
 playback/multiview.rs	root::multiview::pick_from
+playback/multiview.rs	root::multiview::pick_main_tile
 playback/multiview.rs	root::multiview::picking
 playback/multiview.rs	root::multiview::session
 playback/multiview.rs	root::multiview::state
@@ -289,6 +294,7 @@ playback/picker.rs	stores::player::PicturePickerPort
 playback/picker.rs	stores::player::PlaybackFacts
 playback/picker.rs	stores::shared::SharedCommand
 playback/picker.rs	stores::shared::SharedStore
+playback/pip.rs	root::cast::is_busy
 playback/pip.rs	root::cast::is_remote
 playback/pip.rs	root::channels_list::close
 playback/pip.rs	root::channels_list::is_open_untracked
@@ -743,6 +749,7 @@ root/menu.rs	stores::window::WindowSet.parental
 root/multiview.rs	root::chrome::keys_shown
 root/multiview.rs	root::guide::focus_now
 root/multiview.rs	root::guide::list_entry_untracked
+root/multiview.rs	root::live_tune::tune_scoped
 root/multiview.rs	root::media::is_local_muted
 root/multiview.rs	root::play_bar::hover
 root/multiview.rs	root::player::try_player
@@ -956,6 +963,7 @@ root/rate_match.rs	root::player::try_player
 root/rate_match.rs	stores::rate_match::RateMatchStore
 root/rate_match.rs	stores::window::WindowSet
 root/rate_match.rs	stores::window::WindowSet.rate_match
+root/recordings.rs	root::cast::local_blocked
 root/recordings.rs	root::chrome::ChromeCommand
 root/recordings.rs	root::chrome::apply
 root/recordings.rs	root::chrome::mode_untracked
@@ -1626,6 +1634,7 @@ shell/ports/playlists.rs	stores::playlists::PlaylistsPort
 shell/ports/playlists.rs	stores::ports::BoxFuture
 shell/ports/rate_match.rs	stores::rate_match::RateMatchPort
 shell/ports/recordings.rs	stores::ports::BoxFuture
+shell/ports/recordings.rs	stores::recordings::RecordingStart
 shell/ports/recordings.rs	stores::recordings::RecordingsPort
 shell/ports/remote_editor.rs	stores::remote_editor::RemoteEditorPort
 shell/ports/search.rs	stores::ports::BoxFuture

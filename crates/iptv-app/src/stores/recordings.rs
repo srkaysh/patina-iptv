@@ -7,7 +7,9 @@ use std::{cell::Cell, future::poll_fn, pin::pin, rc::Rc, task::Poll};
 use iptv_core::guide::Program;
 use iptv_core::on_demand::Progress;
 use iptv_core::playback::PlaySource;
-use iptv_core::recording::{Job, JobId, Request, RetiredSchedule, Status};
+use iptv_core::recording::{
+    AiringTarget, CaptureSelection, Job, JobId, Request, RetiredSchedule, Status,
+};
 use iptv_import::CancelToken;
 use iptv_library::SourceId;
 use iptv_nav::Action;
@@ -64,6 +66,8 @@ fn occurrence_job(request: &Request, jobs: Vec<Job>) -> Option<Job> {
         .max_by_key(|job| job.status == Status::Recording)
 }
 
+pub(crate) type RecordingStart = Box<dyn FnOnce() -> Result<PlaySource, ()>>;
+
 /// Narrow runtime and host port for [`RecordingsStore`].
 pub(crate) trait RecordingsPort {
     fn has_workers(&self) -> bool;
@@ -84,9 +88,9 @@ pub(crate) trait RecordingsPort {
     fn schedule_recording(
         &self,
         request: Request,
-        airing: Option<iptv_core::recording::AiringTarget>,
+        selection: CaptureSelection,
     ) -> BoxFuture<Result<(), Option<&'static str>>>;
-    fn open_recording(&self, id: JobId) -> BoxFuture<Result<PlaySource, ()>>;
+    fn prepare_recording(&self, id: JobId) -> BoxFuture<Result<RecordingStart, ()>>;
     fn delete_recording(&self, id: JobId) -> BoxFuture<Result<(), ()>>;
     fn stop_recording(
         &self,
@@ -99,7 +103,8 @@ pub(crate) trait RecordingsPort {
     fn channel_owner(&self, channel: usize) -> Option<(SourceId, String)>;
     fn program_window(&self, start: i32, end: i32) -> (i64, i64);
     fn origin_is_live(&self, origin: Origin, now_minute: i32) -> bool;
-    fn origin_request(&self, origin: Origin) -> Option<(Request, i64)>;
+    fn origin_request(&self, origin: Origin) -> Option<(CaptureSelection, i64)>;
+    fn origin_airing(&self, origin: Origin) -> Option<AiringTarget>;
     fn wall_unix(&self) -> i64;
     fn local_offset_minutes(&self, unix: i64) -> i32;
 }
@@ -112,7 +117,7 @@ pub(crate) struct RecordingsHooks {
         Rc<dyn Fn(iptv_core::parental::Target, Box<dyn Fn() -> bool>, Box<dyn FnOnce()>)>,
     pub(crate) playing_recorded: Rc<dyn Fn() -> Option<(JobId, String)>>,
     pub(crate) playing_live_channel: Rc<dyn Fn() -> Option<usize>>,
-    pub(crate) flush_on_demand: Rc<dyn Fn()>,
+    pub(crate) checkpoint_before_playback: Rc<dyn Fn() -> bool>,
     pub(crate) play_recording: Rc<dyn Fn(Job, PlaySource, u64)>,
     pub(crate) stop_playback: Rc<dyn Fn()>,
     pub(crate) return_to_player: Rc<dyn Fn()>,
@@ -419,7 +424,7 @@ impl RecordingsStore {
                 .notify(StoreNotice::OnlyProgramOnNowCanRecord);
             return;
         }
-        self.start_request(target.original.clone(), Some(target), current);
+        self.start_request(CaptureSelection::Airing(target), current);
     }
 
     pub(crate) fn toggle_current(&self) {
@@ -446,13 +451,15 @@ impl RecordingsStore {
         let Some(channel) = untracked(|| (self.hooks().playing_live_channel)()) else {
             return;
         };
-        self.start_origin(
-            Origin {
-                channel,
-                program_start: (self.hooks().now_minute)(),
-            },
-            false,
-        );
+        let origin = Origin {
+            channel,
+            program_start: (self.hooks().now_minute)(),
+        };
+        let Some((selection, _)) = self.port().origin_request(origin) else {
+            self.notices().notify(StoreNotice::ChooseAvailableChannel);
+            return;
+        };
+        self.start_request(selection, Rc::new(|| true));
     }
 
     pub(crate) fn record_origin(&self, origin: Origin) {
@@ -476,19 +483,15 @@ impl RecordingsStore {
                 })
             })
             .flatten();
-        let Some(request) = context.or_else(|| port.origin_request(origin).map(|(r, _)| r)) else {
+        let Some(airing) = context.or_else(|| port.origin_airing(origin)) else {
             self.notices().notify(StoreNotice::ChooseAvailableChannel);
             return;
         };
-        self.start_request(request, None, Rc::new(|| true));
+        self.record_airing(airing, Rc::new(|| true));
     }
 
-    fn start_request(
-        &self,
-        mut request: Request,
-        airing: Option<iptv_core::recording::AiringTarget>,
-        current: Rc<dyn Fn() -> bool>,
-    ) {
+    fn start_request(&self, selection: CaptureSelection, current: Rc<dyn Fn() -> bool>) {
+        let mut request = selection.original().clone();
         let port = self.port();
         if self.screen.with_untracked(|s| s.starting.is_some()) {
             return;
@@ -514,7 +517,7 @@ impl RecordingsStore {
             Box::new(move || store.owner.is_live() && still_current()),
             Box::new(move || {
                 if store.owner.is_live() && current() {
-                    store.start(request, airing);
+                    store.start(request, selection);
                 }
             }),
         );
@@ -525,7 +528,8 @@ impl RecordingsStore {
             return None;
         }
         let port = self.port();
-        let (mut request, program_start) = port.origin_request(origin)?;
+        let (selection, program_start) = port.origin_request(origin)?;
+        let mut request = selection.original().clone();
         request.start = program_start;
         if let Some(job) = occurrence_job(&request, port.recording_snapshot()) {
             let item = if job.status == Status::Recording {
@@ -565,11 +569,11 @@ impl RecordingsStore {
     }
 
     pub(crate) fn remember(&self, origin: Origin) {
-        let request = self.port().origin_request(origin).map(|(r, _)| r);
-        self.screen.update(|s| s.remember_context(origin, request));
+        let airing = self.port().origin_airing(origin);
+        self.screen.update(|s| s.remember_context(origin, airing));
     }
 
-    fn start(&self, mut request: Request, airing: Option<iptv_core::recording::AiringTarget>) {
+    fn start(&self, mut request: Request, selection: CaptureSelection) {
         if self.screen.with_untracked(|s| s.starting.is_some()) {
             return;
         }
@@ -586,7 +590,7 @@ impl RecordingsStore {
         let store = *self;
         let tasks = self.tasks();
         self.tasks().spawn(Box::pin(async move {
-            let result = port.schedule_recording(request, airing).await;
+            let result = port.schedule_recording(request, selection).await;
             match &result {
                 Ok(()) => {
                     port.notify_start_notice();
@@ -796,20 +800,23 @@ impl RecordingsStore {
             s.error = None;
         });
         let hooks = self.hooks();
-        (hooks.flush_on_demand)();
+        if !(hooks.checkpoint_before_playback)() {
+            self.cancel_play();
+            return;
+        }
         let store = *self;
         let port = self.port();
         self.tasks().spawn(Box::pin(async move {
             let id = job.id;
             let mut opening = pin!(async move {
                 let progress = port.recording_progress(id).await;
-                let source = port.open_recording(id).await?;
+                let start = port.prepare_recording(id).await?;
                 let resume = if action == RecordingAction::PlayFromBeginning {
                     0
                 } else {
                     progress.resume_ms()
                 };
-                Ok((source, resume))
+                Ok((start, resume))
             });
             let mut canceled = pin!(cancel.canceled());
             let result = poll_fn(|cx| {
@@ -823,6 +830,16 @@ impl RecordingsStore {
                 return;
             };
             store.cancel_play();
+            let result = match result {
+                Ok((start, resume)) => {
+                    // The departing recording can still save through its own lease.
+                    if !(hooks.checkpoint_before_playback)() {
+                        return;
+                    }
+                    start().map(|source| (source, resume))
+                }
+                Err(()) => Err(()),
+            };
             match result {
                 Ok((source, resume)) => {
                     store.screen.update(Screen::close);
@@ -1027,6 +1044,8 @@ mod tests {
         tasks: RefCell<Vec<BoxFuture<()>>>,
         stopped_playback: Cell<usize>,
         played: Cell<usize>,
+        activated: Cell<usize>,
+        playback_blocked: Cell<bool>,
         parental_prompts: Cell<usize>,
         parental_reply: RefCell<Option<oneshot::Receiver<()>>>,
         delete_replies: RefCell<HashMap<JobId, oneshot::Receiver<()>>>,
@@ -1094,15 +1113,20 @@ mod tests {
         fn schedule_recording(
             &self,
             _request: Request,
-            _airing: Option<iptv_core::recording::AiringTarget>,
+            _selection: CaptureSelection,
         ) -> BoxFuture<Result<(), Option<&'static str>>> {
             Box::pin(async { Ok(()) })
         }
-        fn open_recording(&self, _id: JobId) -> BoxFuture<Result<PlaySource, ()>> {
+        fn prepare_recording(&self, _id: JobId) -> BoxFuture<Result<RecordingStart, ()>> {
             let reply = self.0.open_reply.borrow_mut().take();
+            let state = Rc::clone(&self.0);
             Box::pin(async move {
                 reply.ok_or(())?.await.map_err(|_| ())?;
-                Ok(PlaySource::new("http://127.0.0.1:1/generated.ts"))
+                let start: RecordingStart = Box::new(move || {
+                    state.activated.set(state.activated.get() + 1);
+                    Ok(PlaySource::new("http://127.0.0.1:1/generated.ts"))
+                });
+                Ok(start)
             })
         }
         fn delete_recording(&self, id: JobId) -> BoxFuture<Result<(), ()>> {
@@ -1134,7 +1158,10 @@ mod tests {
         fn origin_is_live(&self, _origin: Origin, _now_minute: i32) -> bool {
             true
         }
-        fn origin_request(&self, _origin: Origin) -> Option<(Request, i64)> {
+        fn origin_request(&self, _origin: Origin) -> Option<(CaptureSelection, i64)> {
+            None
+        }
+        fn origin_airing(&self, _origin: Origin) -> Option<AiringTarget> {
             None
         }
         fn wall_unix(&self) -> i64 {
@@ -1180,6 +1207,7 @@ mod tests {
         let playing = Rc::clone(state);
         let stopping = Rc::clone(state);
         let parental = Rc::clone(state);
+        let admission = Rc::clone(state);
         RecordingsStore::new(
             FakePort(Rc::clone(state)),
             FakePort(Rc::clone(state)),
@@ -1199,7 +1227,7 @@ mod tests {
                 }),
                 playing_recorded: Rc::new(|| None),
                 playing_live_channel: Rc::new(|| None),
-                flush_on_demand: Rc::new(|| {}),
+                checkpoint_before_playback: Rc::new(move || !admission.playback_blocked.get()),
                 play_recording: Rc::new(move |_, _, _| {
                     playing.played.set(playing.played.get() + 1)
                 }),
@@ -1386,6 +1414,36 @@ mod tests {
             assert!(task.as_mut().poll(&mut cx).is_ready());
             assert_eq!(state.played.get(), 0);
             assert!(!store.read_screen(|s| s.row_busy(JobId(1))));
+        });
+        root.dispose();
+    }
+
+    #[test]
+    fn cast_starting_during_relay_preparation_clears_pending_playback_without_adoption() {
+        let rt = nsh_core::element::Runtime::default();
+        let _entered = rt.enter();
+        let (root, ()) = create_root(|| {
+            let state = Rc::new(FakeState::default());
+            state.jobs.borrow_mut().push(sample_recording(1));
+            let store = fake_store(&state);
+            store.open();
+            state.drain();
+
+            let (release, reply) = oneshot::channel();
+            *state.open_reply.borrow_mut() = Some(reply);
+            store.activate_job(JobId(1));
+            let mut task = state.tasks.borrow_mut().pop().unwrap();
+            let mut cx = Context::from_waker(Waker::noop());
+            assert!(task.as_mut().poll(&mut cx).is_pending());
+            assert_eq!(store.read_screen(|s| s.pending_play), Some(JobId(1)));
+
+            state.playback_blocked.set(true);
+            release.send(()).unwrap();
+            assert!(task.as_mut().poll(&mut cx).is_ready());
+            assert!(store.is_open());
+            assert_eq!(store.read_screen(|s| s.pending_play), None);
+            assert_eq!(state.activated.get(), 0);
+            assert_eq!(state.played.get(), 0);
         });
         root.dispose();
     }

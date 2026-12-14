@@ -416,18 +416,7 @@ impl Store {
         let tx = self
             .conn
             .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
-        let changed = tx.execute(
-            "UPDATE custom_groups SET name = ?2 WHERE id = ?1",
-            params![group.0, name],
-        )?;
-        if changed == 0 {
-            return Err(StoreError::CustomGroupNotFound(group.0));
-        }
-        tx.execute(
-            "UPDATE group_overlays SET custom_name=NULL WHERE group_id='custom:'||?1
-             AND source_id=(SELECT source_id FROM custom_groups WHERE id=?1)",
-            [group.0],
-        )?;
+        rename_custom_group_in_tx(&tx, group, name)?;
         tx.commit()?;
         Ok(())
     }
@@ -721,4 +710,24 @@ impl Store {
         tx.commit()?;
         Ok(true)
     }
+}
+
+pub(crate) fn rename_custom_group_in_tx(
+    tx: &rusqlite::Transaction<'_>,
+    group: CustomGroupId,
+    name: &str,
+) -> Result<()> {
+    let changed = tx.execute(
+        "UPDATE custom_groups SET name = ?2 WHERE id = ?1",
+        params![group.0, name],
+    )?;
+    if changed == 0 {
+        return Err(StoreError::CustomGroupNotFound(group.0));
+    }
+    tx.execute(
+        "UPDATE group_overlays SET custom_name=NULL WHERE group_id='custom:'||?1
+         AND source_id=(SELECT source_id FROM custom_groups WHERE id=?1)",
+        [group.0],
+    )?;
+    Ok(())
 }

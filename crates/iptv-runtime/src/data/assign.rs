@@ -12,11 +12,49 @@ pub fn choose(
     choice: Choice,
     done: impl FnOnce(Applied) + 'static,
 ) {
+    let expected = match super::library::captured_incarnation(owner, source) {
+        super::library::CapturedIncarnation::NoSnapshot => None,
+        super::library::CapturedIncarnation::Present(inc) => Some(inc),
+        super::library::CapturedIncarnation::Missing => {
+            owner.spawn(async move { done(Applied::Failed) });
+            return;
+        }
+    };
+    choose_targeted(owner, source, expected, key, choice, done);
+}
+
+/// Saves `choice` for channel `key` of `source` only if its stored incarnation
+/// still matches `expected` (captured when the chooser opened).
+pub fn choose_if_current(
+    owner: &std::rc::Rc<crate::Runtime>,
+    source: SourceId,
+    expected: &str,
+    key: String,
+    choice: Choice,
+    done: impl FnOnce(Applied) + 'static,
+) {
+    choose_targeted(owner, source, Some(expected.to_owned()), key, choice, done);
+}
+
+fn choose_targeted(
+    owner: &std::rc::Rc<crate::Runtime>,
+    source: SourceId,
+    expected: Option<String>,
+    key: String,
+    choice: Choice,
+    done: impl FnOnce(Applied) + 'static,
+) {
+    if let Some(exp) = expected.as_deref()
+        && !super::library::incarnation_matches(owner, source, exp)
+    {
+        owner.spawn(async move { done(Applied::Failed) });
+        return;
+    }
     // Work under way shows or stores the guide as it was matched before
     // this choice: it is replaced, whatever it is.
     let superseded = stored::supersede(owner, source);
     let generation = owner.imports.generation.with(std::cell::Cell::get);
-    let saved = crate::assign::save(owner, source, key, choice);
+    let saved = crate::assign::save(owner, source, expected.clone(), key, choice);
     owner.spawn({
         let owner = owner.clone();
         async move {
@@ -24,24 +62,32 @@ pub fn choose(
             // store's writer: a guide action after this one (the guide data
             // deleted) then also shows after it. Nothing here waits for the
             // work the choice canceled, which may sit behind busy workers.
+            let still_current = || {
+                expected
+                    .as_deref()
+                    .is_none_or(|exp| super::library::incarnation_matches(&owner, source, exp))
+            };
             let applied = match saved.await {
                 Err(error) => {
                     log::warn!("iptv data: could not save a channel's guide: {error}");
                     Applied::Failed
                 }
                 Ok(Some(imported)) => {
-                    super::show(&owner, imported, generation, false).await;
+                    if still_current() {
+                        super::show(&owner, imported, generation, false).await;
+                    }
                     Applied::Now
                 }
                 // The download that applies the choice is an update of its
                 // own, which starts once the canceled work has unwound.
                 Ok(None)
-                    if super::restart_update(
-                        &owner,
-                        source,
-                        superseded.canceled.clone(),
-                        |_| {},
-                    ) =>
+                    if still_current()
+                        && super::restart_update(
+                            &owner,
+                            source,
+                            superseded.canceled.clone(),
+                            |_| {},
+                        ) =>
                 {
                     Applied::Downloading
                 }

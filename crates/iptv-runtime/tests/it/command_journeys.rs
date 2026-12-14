@@ -209,7 +209,7 @@ fn organization_edits_preserve_provider_identity_and_the_other_source() {
     block_on(commands::rename_channel(
         &runtime,
         first,
-        incarnation,
+        incarnation.clone(),
         keys[0].to_string(),
         " Generated alias ".into(),
     ))
@@ -225,7 +225,74 @@ fn organization_edits_preserve_provider_identity_and_the_other_source() {
         .is_err(),
         "restore must reject the same stale playlist as rename"
     );
+    assert!(
+        block_on(commands::rename_organization_item(
+            &runtime,
+            first,
+            OrganizationScope::Channels,
+            keys[0].to_string(),
+            "Stale org name".into(),
+            "previous-generated-incarnation".into(),
+        ))
+        .is_err(),
+        "ordinary organization rename must reject a stale playlist incarnation"
+    );
     assert_eq!(stored_name(), "Generated alias");
+    block_on(commands::rename_organization_item(
+        &runtime,
+        first,
+        OrganizationScope::Channels,
+        keys[0].to_string(),
+        "Generated org alias".into(),
+        incarnation.clone(),
+    ))
+    .unwrap();
+    assert_eq!(stored_name(), "Generated org alias");
+    let groups = block_on(commands::organization_items(
+        &runtime,
+        first,
+        OrganizationScope::Groups,
+        vec![],
+    ))
+    .unwrap();
+    let group_id = groups[0].id.clone();
+    let provider_group_name = groups[0].name.clone();
+    let stored_group_name = || {
+        block_on(commands::organization_items(
+            &runtime,
+            first,
+            OrganizationScope::Groups,
+            vec![],
+        ))
+        .unwrap()
+        .into_iter()
+        .find(|item| item.id == group_id)
+        .unwrap()
+        .name
+    };
+    assert!(
+        block_on(commands::rename_organization_item(
+            &runtime,
+            first,
+            OrganizationScope::Groups,
+            group_id.clone(),
+            "Stale group name".into(),
+            "previous-generated-incarnation".into(),
+        ))
+        .is_err(),
+        "ordinary group rename must reject a stale playlist incarnation"
+    );
+    assert_eq!(stored_group_name(), provider_group_name);
+    block_on(commands::rename_organization_item(
+        &runtime,
+        first,
+        OrganizationScope::Groups,
+        group_id.clone(),
+        "Generated group alias".into(),
+        incarnation,
+    ))
+    .unwrap();
+    assert_eq!(stored_group_name(), "Generated group alias");
     block_on(commands::hide_channel(&runtime, first, keys[0].to_string())).unwrap();
     let items = block_on(commands::organization_items(
         &runtime,
@@ -235,7 +302,7 @@ fn organization_edits_preserve_provider_identity_and_the_other_source() {
     ))
     .unwrap();
     let changed = items.iter().find(|i| i.id == keys[0].as_str()).unwrap();
-    assert_eq!(changed.name, "Generated alias");
+    assert_eq!(changed.name, "Generated org alias");
     assert!(changed.hidden);
     block_on(commands::edit_organization(
         &runtime,
@@ -284,7 +351,7 @@ fn organization_edits_preserve_provider_identity_and_the_other_source() {
     assert!(
         foreign
             .iter()
-            .all(|i| !i.hidden && i.name != "Generated alias")
+            .all(|i| !i.hidden && i.name != "Generated org alias" && i.name != "Generated alias")
     );
     let current = block_on(commands::organization_items(
         &runtime,
@@ -294,7 +361,7 @@ fn organization_edits_preserve_provider_identity_and_the_other_source() {
     ))
     .unwrap();
     assert_eq!(current.last().unwrap().id, keys[0].as_str());
-    assert_eq!(current.last().unwrap().name, "Generated alias");
+    assert_eq!(current.last().unwrap().name, "Generated org alias");
     let channel = block_on(commands::channel(&runtime, first, keys[0].clone()))
         .unwrap()
         .unwrap();
@@ -310,7 +377,7 @@ fn organization_edits_preserve_provider_identity_and_the_other_source() {
         Default::default(),
     ))
     .unwrap();
-    assert_ne!(
+    assert_eq!(
         block_on(commands::organization_items(
             &runtime,
             first,
@@ -321,7 +388,7 @@ fn organization_edits_preserve_provider_identity_and_the_other_source() {
         .last()
         .unwrap()
         .name,
-        "Generated alias"
+        provider_name
     );
     assert!(runtime.drain_services());
 }

@@ -4,8 +4,7 @@ use std::rc::Rc;
 
 use iptv_core::guide::Airing;
 use iptv_core::on_demand::Progress;
-use iptv_core::playback::PlaySource;
-use iptv_core::recording::{Job, JobId, Request, RetiredSchedule};
+use iptv_core::recording::{AiringTarget, CaptureSelection, Job, JobId, Request, RetiredSchedule};
 use iptv_library::SourceId;
 use iptv_presentation::capabilities::{RecordNow, RecordingsLibrary};
 use iptv_presentation::menu::Origin;
@@ -13,7 +12,7 @@ use iptv_runtime::Runtime;
 
 use crate::kit::i18n::tr;
 use crate::stores::ports::BoxFuture;
-use crate::stores::recordings::RecordingsPort;
+use crate::stores::recordings::{RecordingStart, RecordingsPort};
 
 pub(crate) struct LiveRecordingsPort {
     runtime: Rc<Runtime>,
@@ -130,20 +129,25 @@ impl RecordingsPort for LiveRecordingsPort {
     fn schedule_recording(
         &self,
         request: Request,
-        airing: Option<iptv_core::recording::AiringTarget>,
+        selection: CaptureSelection,
     ) -> BoxFuture<Result<(), Option<&'static str>>> {
         let rt = Rc::clone(&self.runtime);
         Box::pin(async move {
-            rt.schedule_capture(request, airing)
+            rt.schedule_capture(request, selection)
                 .await
                 .map(|_| ())
                 .map_err(|error| error_message(&error))
         })
     }
 
-    fn open_recording(&self, id: JobId) -> BoxFuture<Result<PlaySource, ()>> {
+    fn prepare_recording(&self, id: JobId) -> BoxFuture<Result<RecordingStart, ()>> {
         let rt = Rc::clone(&self.runtime);
-        Box::pin(async move { rt.open_recording(id).await.map_err(|_| ()) })
+        Box::pin(async move {
+            let prepared = rt.prepare_recording(id).await.map_err(|_| ())?;
+            let start: RecordingStart =
+                Box::new(move || rt.activate_recording(prepared).map_err(|_| ()));
+            Ok(start)
+        })
     }
 
     fn delete_recording(&self, id: JobId) -> BoxFuture<Result<(), ()>> {
@@ -203,11 +207,9 @@ impl RecordingsPort for LiveRecordingsPort {
             == Airing::Live
     }
 
-    fn origin_request(&self, origin: Origin) -> Option<(Request, i64)> {
+    fn origin_request(&self, origin: Origin) -> Option<(CaptureSelection, i64)> {
         let schedule = self.runtime.schedule();
-        let (source, channel) = schedule
-            .channel_key(origin.channel)
-            .and_then(|key| iptv_runtime::data::combined::owner(&self.runtime, &key))?;
+        let identity = iptv_guide::combined::live_identity(&*schedule, origin.channel)?;
         let program = schedule.program_at(origin.channel, origin.program_start);
         let program_start = iptv_core::guide::unix_of(&*schedule, program.start);
         let now = self.wall_unix();
@@ -217,16 +219,29 @@ impl RecordingsPort for LiveRecordingsPort {
             crate::kit::i18n::language(),
         );
         Some((
-            Request {
-                source: source.0,
-                channel,
-                channel_name,
-                title,
-                start: program_start.max(now),
-                end: iptv_core::guide::unix_of(&*schedule, program.end),
+            CaptureSelection::Channel {
+                incarnation: identity.incarnation,
+                original: Request {
+                    source: identity.source,
+                    channel: identity.channel,
+                    channel_name,
+                    title,
+                    start: program_start.max(now),
+                    end: iptv_core::guide::unix_of(&*schedule, program.end),
+                },
             },
             program_start,
         ))
+    }
+
+    fn origin_airing(&self, origin: Origin) -> Option<AiringTarget> {
+        let schedule = self.runtime.schedule();
+        iptv_guide::combined::recording_target(
+            &*schedule,
+            origin.channel,
+            origin.program_start,
+            tr("No information"),
+        )
     }
 
     fn wall_unix(&self) -> i64 {

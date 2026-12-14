@@ -149,6 +149,7 @@ pub(crate) enum MenuOrgAction {
     },
     RenameGroup {
         source: SourceId,
+        incarnation: String,
         id: String,
     },
     RenameChannel {
@@ -180,7 +181,12 @@ pub(crate) trait MenuPort {
         id: String,
         preference: GroupPreference,
     ) -> BoxFuture<Result<(), ()>>;
-    fn reset_group_name(&self, source: SourceId, id: String) -> BoxFuture<Result<(), ()>>;
+    fn reset_group_name(
+        &self,
+        source: SourceId,
+        incarnation: String,
+        id: String,
+    ) -> BoxFuture<Result<(), ()>>;
     fn reset_channel_name(
         &self,
         source: SourceId,
@@ -425,6 +431,7 @@ pub(crate) struct MenuStore {
     surface: usize,
     menu: Signal<Option<Menu>>,
     menu_catalog: Stored<Option<MenuCatalog>>,
+    menu_source_incarnation: Stored<Option<(SourceId, String)>>,
     description: Signal<Option<Origin>>,
     description_scroll: FocusScroll,
     revision: Signal<u64>,
@@ -446,6 +453,7 @@ impl MenuStore {
             surface,
             menu: signal(None),
             menu_catalog: stored(None),
+            menu_source_incarnation: stored(None),
             description: signal(None),
             description_scroll: FocusScroll::new(),
             revision: signal(0),
@@ -470,7 +478,16 @@ impl MenuStore {
 
     fn show_menu(&self, menu: Menu) {
         let catalog = self.catalog();
+        let source_incarnation = self.channel_scope(&menu.list).and_then(|(source, _)| {
+            self.port()
+                .playlists()
+                .into_iter()
+                .find(|playlist| playlist.id == source)
+                .map(|playlist| (source, playlist.incarnation))
+        });
         self.menu_catalog.with(|open| *open = Some(catalog));
+        self.menu_source_incarnation
+            .with(|open| *open = source_incarnation);
         self.menu.set(Some(menu));
     }
 
@@ -2224,8 +2241,18 @@ impl MenuStore {
             }
             MenuItem::RenameGroup => {
                 if let Some(t) = group_target(scope.as_ref()) {
+                    let source = SourceId(t.source);
+                    let Some(incarnation) = self.menu_source_incarnation.with(|slot| {
+                        slot.as_ref()
+                            .filter(|(id, _)| *id == source)
+                            .map(|(_, incarnation)| incarnation.clone())
+                    }) else {
+                        self.notices().notify(StoreNotice::ChangeSaveFailed);
+                        return;
+                    };
                     (hooks.organization_action)(MenuOrgAction::RenameGroup {
-                        source: SourceId(t.source),
+                        source,
+                        incarnation,
                         id: t.id,
                     });
                 }
@@ -2233,7 +2260,15 @@ impl MenuStore {
             MenuItem::ResetGroupName => {
                 if let Some(t) = group_target(scope.as_ref()) {
                     let source = SourceId(t.source);
-                    let fut = port.reset_group_name(source, t.id);
+                    let Some(incarnation) = self.menu_source_incarnation.with(|slot| {
+                        slot.as_ref()
+                            .filter(|(id, _)| *id == source)
+                            .map(|(_, incarnation)| incarnation.clone())
+                    }) else {
+                        self.notices().notify(StoreNotice::ChangeSaveFailed);
+                        return;
+                    };
+                    let fut = port.reset_group_name(source, incarnation, t.id);
                     self.spawn_org_save(source, fut);
                 }
             }
@@ -2352,19 +2387,7 @@ fn external_player_reset_rows() -> Vec<Row> {
 }
 
 fn notify_save_error(port: &dyn MenuPort, error: iptv_runtime::model::SaveError) {
-    use iptv_runtime::model::{SaveError, SaveFailure};
-    match error {
-        SaveError::ParentalLocked => {
-            port.notify_raw(tr("Unlock parental controls before changing settings"))
-        }
-        SaveError::Storage(_) => port.notify_raw(crate::kit::settings_words::save_failure(
-            SaveFailure::NotPublished,
-        )),
-        SaveError::Durability(_) => port.notify_raw(crate::kit::settings_words::save_failure(
-            SaveFailure::DurabilityUnconfirmed,
-        )),
-        SaveError::Invalid(_) => port.notify_raw(&error.to_string()),
-    }
+    port.notify_raw(&crate::kit::settings_words::save_error(&error));
 }
 
 #[cfg(test)]

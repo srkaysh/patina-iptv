@@ -166,26 +166,7 @@ impl PlaylistsPort for LivePlaylistsPort {
             iptv_settings::keys::PLAYLISTS_INCLUDE_VOD.as_str(),
             iptv_settings::Value::Bool(!on),
         ) {
-            match error {
-                iptv_runtime::model::SaveError::ParentalLocked => {
-                    crate::kit::toast::notify(tr(
-                        "Unlock parental controls before changing settings",
-                    ));
-                }
-                iptv_runtime::model::SaveError::Storage(_) => {
-                    crate::kit::toast::notify(tr(
-                        "Settings could not be saved. Check storage permissions and try again.",
-                    ));
-                }
-                iptv_runtime::model::SaveError::Durability(_) => {
-                    crate::kit::toast::notify(tr(
-                        "Settings updated, but we could not confirm they were saved safely. Check storage and try again.",
-                    ));
-                }
-                iptv_runtime::model::SaveError::Invalid(_) => {
-                    crate::kit::toast::notify(&error.to_string());
-                }
-            }
+            crate::kit::toast::notify(&crate::kit::settings_words::save_error(&error));
         }
     }
 

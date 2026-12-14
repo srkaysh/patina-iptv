@@ -65,7 +65,7 @@ fn every_public_command_returns_its_declared_application_value() {
         "generated-channel".into(),
         "Generated".into(),
     ) => ());
-    check!(rename_organization_item(source, scope(), "generated-channel".into(), "Generated".into()) => ());
+    check!(rename_organization_item(source, scope(), "generated-channel".into(), "Generated".into(), "generated-incarnation".into()) => ());
     check!(load_search_history(std::path::PathBuf::new()) => Vec<String>);
     check!(clear_search_history(std::path::PathBuf::new()) => ());
     check!(combined_resume_key() => Option<String>);

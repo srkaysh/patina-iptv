@@ -75,6 +75,7 @@ pub(crate) fn build_player_store() -> (PlayerStore, Player) {
         signal(None),
         player.stream(0).key,
         player.main().key,
+        player.main().channel_target,
         player.vod,
         player.recorded,
         build_hooks(owner),
@@ -92,6 +93,7 @@ pub(crate) fn build_secondary_player_store(parent: Owner, surface: usize) -> (Pl
         parent_player.stream(surface).channel,
         local.stream(surface).key,
         local.main().key,
+        local.main().channel_target,
         local.vod,
         local.recorded,
         build_hooks(owner),
@@ -324,7 +326,7 @@ impl VideoCoord {
         }
     }
 
-    fn on_event(self, surface: usize, event: PlayerEvent, state_token: Option<u64>) {
+    fn on_event(self, surface: usize, event: PlayerEvent, source_token: Option<u64>) {
         let ui = self.0;
         let Some(player) = try_player(ui) else {
             return;
@@ -339,7 +341,9 @@ impl VideoCoord {
             | PlayerEvent::FirstRender { token } => stream.accepts_native(Some(*token)),
             PlayerEvent::Pip { .. } | PlayerEvent::PipAction(_) | PlayerEvent::Audio(_) => true,
             PlayerEvent::Pacing(_) => true,
-            PlayerEvent::State(_) => stream.accepts_native(state_token),
+            PlayerEvent::State(_) | PlayerEvent::Error { .. } => {
+                stream.accepts_native(source_token)
+            }
             _ => stream.accepts_native(None),
         };
         if !accepts {

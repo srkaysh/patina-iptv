@@ -132,7 +132,7 @@ guide_inspect	GuideInspectHooks::open_repair_history	guide_repair
 guide_inspect	GuideInspectHooks::reopen_repair	guide_repair
 guide_repair	GuideRepairHooks::dismiss_inspection_input	guide_inspect
 guide_repair	GuideRepairHooks::inspection_cancel_token	guide_inspect
-guide_repair	GuideRepairHooks::protected_settings	parental
+guide_repair	GuideRepairHooks::protected_settings_if	parental
 media	MediaHooks::cast_volume	cast
 media	MediaHooks::listen_to_main	playback
 media	MediaHooks::other_window_audible	playback

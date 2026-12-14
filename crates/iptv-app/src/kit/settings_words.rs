@@ -20,6 +20,21 @@ pub fn save_failure(failure: iptv_runtime::model::SaveFailure) -> &'static str {
     }
 }
 
+/// Localized notice copy for every [`iptv_runtime::model::SaveError`] variant.
+/// Surfaces deliver the returned text locally while sharing one wording policy.
+pub fn save_error(error: &iptv_runtime::model::SaveError) -> std::borrow::Cow<'static, str> {
+    use iptv_runtime::model::{SaveError, SaveFailure};
+    use std::borrow::Cow;
+    match error {
+        SaveError::ParentalLocked => {
+            Cow::Borrowed(tr("Unlock parental controls before changing settings"))
+        }
+        SaveError::Storage(_) => Cow::Borrowed(save_failure(SaveFailure::NotPublished)),
+        SaveError::Durability(_) => Cow::Borrowed(save_failure(SaveFailure::DurabilityUnconfirmed)),
+        SaveError::Invalid(_) => Cow::Owned(error.to_string()),
+    }
+}
+
 /// Whether the keys set up now are a keyboard's (`input::keys_for`).
 fn keyboard() -> bool {
     crate::kit::input::keys_now() == Some(iptv_presentation::capabilities::Keys::Keyboard)
@@ -667,8 +682,28 @@ mod tests {
 
 #[cfg(test)]
 mod save_failure_tests {
-    use super::save_failure;
-    use iptv_runtime::model::SaveFailure;
+    use super::{save_error, save_failure};
+    use iptv_runtime::model::{SaveError, SaveFailure};
+
+    #[test]
+    fn save_error_maps_all_variants_through_one_policy() {
+        assert_eq!(
+            save_error(&SaveError::ParentalLocked).as_ref(),
+            "Unlock parental controls before changing settings"
+        );
+        assert_eq!(
+            save_error(&SaveError::Storage(std::io::ErrorKind::Other)).as_ref(),
+            save_failure(SaveFailure::NotPublished)
+        );
+        assert_eq!(
+            save_error(&SaveError::Durability(std::io::ErrorKind::Other)).as_ref(),
+            save_failure(SaveFailure::DurabilityUnconfirmed)
+        );
+        let invalid = SaveError::Invalid(iptv_settings::SettingsError::UnknownKey(
+            "test.unknown".into(),
+        ));
+        assert_eq!(save_error(&invalid).as_ref(), invalid.to_string());
+    }
 
     #[test]
     fn publication_distinctions_are_translated_in_every_interface_language() {

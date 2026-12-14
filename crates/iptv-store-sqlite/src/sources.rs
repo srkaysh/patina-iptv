@@ -510,14 +510,24 @@ impl Store {
     /// stay as they were, so a failure never looks like empty content.
     pub fn record_import_failure(&mut self, id: SourceId, kind: ImportErrorKind) -> Result<()> {
         ensure_source(&self.conn, id)?;
+        record_import_failure_in(&self.conn, id, self.now(), kind)
+    }
+
+    /// Records a failed import attempt only if `id` still has `expected`
+    /// incarnation inside an immediate write transaction.
+    pub fn record_import_failure_if_current(
+        &mut self,
+        id: SourceId,
+        expected: &str,
+        kind: ImportErrorKind,
+    ) -> Result<()> {
         let now = self.now();
-        self.conn.execute(
-            "INSERT INTO source_imports (source_id, last_attempt_at, last_error_kind, last_error_at)
-             VALUES (?1, ?2, ?3, ?2)
-             ON CONFLICT (source_id) DO UPDATE SET last_attempt_at = excluded.last_attempt_at,
-                 last_error_kind = excluded.last_error_kind, last_error_at = excluded.last_error_at",
-            params![id.0, now, kind.slug()],
-        )?;
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        crate::guide_revisions::ensure_source_incarnation(&tx, id, expected)?;
+        record_import_failure_in(&tx, id, now, kind)?;
+        tx.commit()?;
         Ok(())
     }
 
@@ -586,6 +596,22 @@ pub(crate) fn record_import_success(
             on_demand.movies.map(ImportErrorKind::slug),
             on_demand.series.map(ImportErrorKind::slug)
         ],
+    )?;
+    Ok(())
+}
+
+fn record_import_failure_in(
+    conn: &Connection,
+    id: SourceId,
+    now: i64,
+    kind: ImportErrorKind,
+) -> Result<()> {
+    conn.execute(
+        "INSERT INTO source_imports (source_id, last_attempt_at, last_error_kind, last_error_at)
+         VALUES (?1, ?2, ?3, ?2)
+         ON CONFLICT (source_id) DO UPDATE SET last_attempt_at = excluded.last_attempt_at,
+             last_error_kind = excluded.last_error_kind, last_error_at = excluded.last_error_at",
+        params![id.0, now, kind.slug()],
     )?;
     Ok(())
 }

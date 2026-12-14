@@ -233,7 +233,11 @@ pub(crate) fn start_sports_tile(
         .health
         .update(|health| session = health.start(true, now));
     stream.channel.set(Some(channel));
-    stream.key.set(runtime().schedule().channel_key(channel));
+    let schedule = runtime().schedule();
+    stream.key.set(schedule.channel_key(channel));
+    stream
+        .channel_target
+        .set(iptv_guide::combined::capture_live(&*schedule, channel));
     stream.airing.with(|airing| airing.start(session));
     commit_sports_source(ui, player, surface, session, Playback::Live, prepared);
 }
@@ -317,6 +321,10 @@ pub struct Stream {
     /// The playing channel's key (live or catch-up): finds it again in a
     /// new schedule.
     pub key: Signal<Option<String>>,
+    /// The playing channel's committed target (key + source incarnation):
+    /// survives guide reorders before `follow_playing` updates the numeric row
+    /// and rejects playlist replacement under the same key.
+    pub channel_target: Signal<Option<iptv_core::live::ChannelTarget>>,
     /// What surfaces other than 0 play (catalog), always live; surface 0
     /// plays [`Ui::playing`].
     pub channel: Signal<Option<usize>>,
@@ -381,6 +389,7 @@ impl Stream {
             rendered: signal(None),
             render_logged: signal(0),
             key: signal(None),
+            channel_target: signal(None),
             channel: signal(None),
             size: signal(None),
             position_ms: signal(0),
@@ -685,6 +694,7 @@ impl Player {
 
     fn forget_live_channels(self) {
         self.main().key.set(None);
+        self.main().channel_target.set(None);
         self.clear_live_history();
     }
 
@@ -925,6 +935,8 @@ fn start(
     main.archive
         .replace(PendingArchive::selected(&*schedule, channel, playback));
     main.key.set(key.clone());
+    main.channel_target
+        .set(iptv_guide::combined::capture_live(&*schedule, channel));
     match request.kind {
         TuneKind::Select(timing) => {
             let history = key
@@ -1233,6 +1245,7 @@ pub fn play_recording(
     crate::root::player::command(ui, crate::root::player::PlayerCommand::SetPlaying(None));
     native_player.main().archive.replace(None);
     native_player.main().key.set(None);
+    native_player.main().channel_target.set(None);
     crate::root::player::command(
         ui,
         crate::root::player::PlayerCommand::SetPlayback(Playback::Live),
@@ -1284,6 +1297,7 @@ pub fn play_vod(
     crate::root::player::command(ui, crate::root::player::PlayerCommand::SetPlaying(None));
     native_player.main().archive.replace(None);
     native_player.main().key.set(None);
+    native_player.main().channel_target.set(None);
     crate::root::player::command(
         ui,
         crate::root::player::PlayerCommand::SetPlayback(Playback::Live),
@@ -1330,6 +1344,7 @@ pub fn stop_surface(ui: nsh_core::prelude::Owner, surface: usize) {
     let stream = player.stream(surface);
     stream.channel.set(None);
     stream.key.set(None);
+    stream.channel_target.set(None);
     close(ui, player, surface);
     // A player window's stream ended (Stop, a refused or locked channel):
     // the window stays, playing nothing.
@@ -2543,6 +2558,10 @@ fn gone(ui: nsh_core::prelude::Owner) {
     log::info!("iptv player: the playing channel is not in the new guide; stopping");
     crate::root::player::command(ui, crate::root::player::PlayerCommand::SetPlaying(None));
     crate::root::player::player(ui).main().key.set(None);
+    crate::root::player::player(ui)
+        .main()
+        .channel_target
+        .set(None);
     stop(ui);
     crate::root::chrome::apply(
         ui,

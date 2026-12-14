@@ -7,7 +7,7 @@
 //! surface.
 
 use std::num::NonZeroU64;
-use std::rc::{Rc, Weak};
+use std::rc::Rc;
 
 use iptv_core::guide::Schedule;
 use iptv_core::parental::Target;
@@ -494,16 +494,16 @@ pub(super) fn tune_registered(
     .dispatch(ui, channel, playback, None, true);
 }
 
-/// The caller keeps the ticket alive while its choice is current. A delayed
+/// The caller checks whether its choice still owns the destination. A delayed
 /// admission reports the resolved row, which can move during a guide refresh.
 pub(super) fn tune_scoped(
     ui: Owner,
     channel: usize,
     playback: Playback,
-    ticket: Weak<()>,
+    current: impl Fn() -> bool + 'static,
     admitted: impl Fn(usize) + 'static,
 ) {
-    if ticket.upgrade().is_none() {
+    if !current() {
         return;
     }
     if let Some(request) = begin(ui, LiveHistoryTiming::OnStart) {
@@ -511,7 +511,7 @@ pub(super) fn tune_scoped(
             request,
             group: TuneGroup::Current,
             reply: Some(AdmissionReply {
-                ticket,
+                current: Rc::new(current),
                 admitted: Rc::new(admitted),
             }),
         }
@@ -521,13 +521,13 @@ pub(super) fn tune_scoped(
 
 #[derive(Clone)]
 struct AdmissionReply {
-    ticket: Weak<()>,
+    current: Rc<dyn Fn() -> bool>,
     admitted: Rc<dyn Fn(usize)>,
 }
 
 impl AdmissionReply {
     fn expired(&self) -> bool {
-        self.ticket.upgrade().is_none()
+        !(self.current)()
     }
 
     fn deliver(self, channel: usize) {
@@ -961,10 +961,10 @@ fn admit_and_reserve_for_play(
         }
         ViewingAdmission::ParentalRequired(required) => {
             let scope =
-                tune.and_then(|t| t.reply.as_ref().map(|r| (r.ticket.clone(), t.request.id)));
+                tune.and_then(|t| t.reply.as_ref().map(|r| (r.current.clone(), t.request.id)));
             let still_current = move || {
-                if let Some((ticket, id)) = &scope
-                    && ticket.upgrade().is_none()
+                if let Some((current, id)) = &scope
+                    && !current()
                 {
                     if ui.is_live() {
                         retire(ui, *id);
@@ -1376,7 +1376,10 @@ mod tests {
         let received = Rc::new(Cell::new(None));
         let ticket = Rc::new(());
         let reply = AdmissionReply {
-            ticket: Rc::downgrade(&ticket),
+            current: {
+                let ticket = Rc::downgrade(&ticket);
+                Rc::new(move || ticket.upgrade().is_some())
+            },
             admitted: {
                 let received = received.clone();
                 Rc::new(move |row| received.set(Some(row)))
@@ -1405,7 +1408,10 @@ mod tests {
             request,
             group: TuneGroup::Current,
             reply: Some(AdmissionReply {
-                ticket: Rc::downgrade(&ticket),
+                current: {
+                    let ticket = Rc::downgrade(&ticket);
+                    Rc::new(move || ticket.upgrade().is_some())
+                },
                 admitted: Rc::new(|_| panic!("expired choice was admitted")),
             }),
         };

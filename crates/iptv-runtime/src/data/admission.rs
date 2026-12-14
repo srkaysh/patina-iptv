@@ -529,6 +529,17 @@ pub async fn edit_guides(
     library::edit_guides(owner, id, edit).await
 }
 
+/// Changes the guide sources of playlist `id` only if its stored incarnation
+/// still matches `expected` (captured before a modal/PIN wait).
+pub async fn edit_guides_if_current(
+    owner: &Rc<crate::Runtime>,
+    id: SourceId,
+    expected: &str,
+    edit: &guides::Edit,
+) -> Result<bool, StoreError> {
+    library::edit_guides_if_current(owner, id, expected.to_owned(), edit).await
+}
+
 /// The fallback the guide would show after deleting the current playlist.
 pub fn next_playlist_after_deletion(owner: &Runtime, id: SourceId) -> Option<String> {
     crate::library::newest_excluding(owner, Some(id))
@@ -618,6 +629,13 @@ pub fn retry_startup(owner: &std::rc::Rc<crate::Runtime>) {
 }
 
 pub(super) fn start_library(owner: &std::rc::Rc<crate::Runtime>, recovering: bool) {
+    let startup_ticket = owner
+        .imports
+        .startup_generation
+        .get()
+        .wrapping_add(1)
+        .max(1);
+    owner.imports.startup_generation.set(startup_ticket);
     combined::reset_single(owner);
     crate::library::reset_imports(owner);
     let started = crate::time::Instant::now();
@@ -626,9 +644,14 @@ pub(super) fn start_library(owner: &std::rc::Rc<crate::Runtime>, recovering: boo
     owner.spawn({
         let owner = owner.clone();
         async move {
+            let is_current = || {
+                services.is_current() && owner.imports.startup_generation.get() == startup_ticket
+            };
             let mut startup = startup.await;
+            if !is_current() {
+                return;
+            }
             if startup.is_ok()
-                && services.is_current()
                 && services.ports().file_storage
                 && crate::backup::take_resumed_settings_dirty(owner.data_dir())
             {
@@ -652,7 +675,7 @@ pub(super) fn start_library(owner: &std::rc::Rc<crate::Runtime>, recovering: boo
                 }
                 result => result,
             };
-            if !services.is_current() {
+            if !is_current() {
                 return;
             }
             let startup = startup.map(|(source, combined, any, snapshot)| {
@@ -677,10 +700,16 @@ pub(super) fn start_library(owner: &std::rc::Rc<crate::Runtime>, recovering: boo
             }
             #[cfg(feature = "test-support")]
             crate::boundary_delay::wait_for_hold("startup_library", "present").await;
+            if !is_current() {
+                return;
+            }
             match startup {
-                Ok((_, true, _)) => start_combined(&owner),
+                Ok((_, true, _)) => start_combined(&owner, services.clone(), startup_ticket),
                 Ok((Some(stored), false, _)) => {
                     opening::begin(&owner, &stored).await;
+                    if !is_current() {
+                        return;
+                    }
                     run_import(&owner, stored, Purpose::Startup, false);
                 }
                 Ok((None, false, true)) => {

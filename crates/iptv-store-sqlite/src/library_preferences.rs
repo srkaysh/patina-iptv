@@ -526,17 +526,49 @@ impl Store {
         id: &GroupId,
         name: Option<&str>,
     ) -> Result<()> {
-        ensure_source(&self.conn, source)?;
+        self.rename_group_checked(source, None, id, name)
+    }
+
+    /// Sets or restores a group's custom name only if `source` still has
+    /// `incarnation` inside the accepting writer transaction.
+    pub fn rename_group_if_current(
+        &mut self,
+        source: SourceId,
+        incarnation: &str,
+        id: &GroupId,
+        name: Option<&str>,
+    ) -> Result<()> {
+        self.rename_group_checked(source, Some(incarnation), id, name)
+    }
+
+    fn rename_group_checked(
+        &mut self,
+        source: SourceId,
+        incarnation: Option<&str>,
+        id: &GroupId,
+        name: Option<&str>,
+    ) -> Result<()> {
         let name = name.map(str::trim).filter(|s| !s.is_empty());
-        if let Some(group) = custom_id(id.as_str()) {
-            ensure_custom_scope(&self.conn, source, group)?;
-            return match name {
-                Some(name) => self.rename_custom_group(iptv_library::CustomGroupId(group), name),
-                None => Ok(()),
-            };
+        let tx = self
+            .conn
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        ensure_source(&tx, source)?;
+        if let Some(expected) = incarnation {
+            crate::guide_revisions::ensure_source_incarnation(&tx, source, expected)?;
         }
-        self.conn
-            .execute(UPSERT_GROUP_NAME, params![source.0, id.as_str(), name])?;
+        if let Some(group) = custom_id(id.as_str()) {
+            ensure_custom_scope(&tx, source, group)?;
+            if let Some(name) = name {
+                crate::organize::rename_custom_group_in_tx(
+                    &tx,
+                    iptv_library::CustomGroupId(group),
+                    name,
+                )?;
+            }
+        } else {
+            tx.execute(UPSERT_GROUP_NAME, params![source.0, id.as_str(), name])?;
+        }
+        tx.commit()?;
         Ok(())
     }
     pub fn hide_group(&mut self, source: SourceId, id: &GroupId, hidden: bool) -> Result<()> {

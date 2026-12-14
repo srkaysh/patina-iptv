@@ -12,6 +12,7 @@ root/cast.rs	airplay_ports	builder-or-workflow	-
 root/cast.rs	available	entry-point	Both windows build and bind the play bar, and closed windows can deliver late events.
 root/cast.rs	bump_airplay_menu	entry-point	Both windows build and bind the play bar, and closed windows can deliver late events.
 root/cast.rs	change	entry-point	The root workflow is invoked with a live or retired window Owner. Retain its centrally defined absence answer.
+root/cast.rs	clear_interruption	feature-operation	-
 root/cast.rs	close_pairing	entry-point	-
 root/cast.rs	destination_selected	entry-point	The root workflow is invoked with a live or retired window Owner. Retain its centrally defined absence answer.
 root/cast.rs	hooks	builder-or-workflow	-
@@ -170,7 +171,7 @@ root/live_tune.rs	play_recent	builder-or-workflow	-
 root/live_tune.rs	try_reserve_viewing	feature-operation	-
 root/live_tune.rs	tune	feature-operation	-
 root/live_tune.rs	tune_registered	builder-or-workflow	-
-root/live_tune.rs	tune_scoped	forwarder	-
+root/live_tune.rs	tune_scoped	builder-or-workflow	-
 root/live_tune.rs	tune_with_grant	feature-operation	-
 root/live_tune.rs	watch_focused	builder-or-workflow	-
 root/live_tune/selection.rs	cancel	builder-or-workflow	-
@@ -237,6 +238,7 @@ root/multiview.rs	is_open	feature-operation	-
 root/multiview.rs	layout_for	feature-operation	-
 root/multiview.rs	open_picker	builder-or-workflow	-
 root/multiview.rs	pick_from	feature-operation	-
+root/multiview.rs	pick_main_tile	builder-or-workflow	-
 root/multiview.rs	picker_command	feature-operation	-
 root/multiview.rs	picker_is_open	entry-point	-
 root/multiview.rs	picker_key	builder-or-workflow	-

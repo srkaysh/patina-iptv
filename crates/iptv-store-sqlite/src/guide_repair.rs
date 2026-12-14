@@ -93,6 +93,14 @@ fn invalid() -> StoreError {
     StoreError::InvalidData("guide repair journal".into())
 }
 
+fn has_parental_credential(conn: &Connection) -> Result<bool> {
+    Ok(conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM parental_security WHERE singleton=1)",
+        [],
+        |row| row.get(0),
+    )?)
+}
+
 fn overlay(conn: &Connection, source: SourceId, channel: &str) -> Result<Option<EpgOverride>> {
     Ok(conn
         .query_row(
@@ -558,6 +566,19 @@ impl Store {
         digest: &str,
         batch: &RepairBatch,
     ) -> Result<RepairResult> {
+        self.apply_guide_repair_checked(id, digest, batch, |_| true)
+    }
+
+    /// Validate affected values and commit configuration, mappings and inverse
+    /// together, re-checking caller authorization after acquiring the SQLite
+    /// `IMMEDIATE` write lock and before any mutation.
+    pub fn apply_guide_repair_checked(
+        &mut self,
+        id: &str,
+        digest: &str,
+        batch: &RepairBatch,
+        mut authorize: impl FnMut(bool) -> bool,
+    ) -> Result<RepairResult> {
         if id.is_empty()
             || id.len() > 128
             || digest.is_empty()
@@ -575,6 +596,10 @@ impl Store {
         let tx = self
             .conn
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let has_pin = has_parental_credential(&tx)?;
+        if !authorize(has_pin) {
+            return Ok(RepairResult::PermissionDenied);
+        }
         let now = clock();
         if let Some((commit, payload)) = commit_value(&tx, id)? {
             return Ok(if payload["digest"].as_str() == Some(digest) {
@@ -784,6 +809,9 @@ impl Store {
                 "before":overlay_json(patch.before.as_ref()),"after":overlay_json(after.as_ref())}));
         }
         // Validate the complete batch before the first live mutation.
+        if !authorize(has_pin) {
+            return Ok(RepairResult::PermissionDenied);
+        }
         crate::guide_sources::set_guide_sources_in(&tx, batch.source, &current, now)?;
         for row in &mapping_payload {
             let after = overlay_from(&row["after"])?;
@@ -828,10 +856,25 @@ impl Store {
     /// All-or-nothing inverse against affected after-values, preserving every
     /// unrelated overlay/config edit. Ordinary restart retains the journal.
     pub fn undo_guide_repair(&mut self, id: &str) -> Result<RepairResult> {
+        self.undo_guide_repair_checked(id, |_| true)
+    }
+
+    /// All-or-nothing inverse against affected after-values, re-checking caller
+    /// authorization after acquiring the SQLite `IMMEDIATE` write lock and
+    /// before any mutation.
+    pub fn undo_guide_repair_checked(
+        &mut self,
+        id: &str,
+        mut authorize: impl FnMut(bool) -> bool,
+    ) -> Result<RepairResult> {
         let clock = self.clock;
         let tx = self
             .conn
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let has_pin = has_parental_credential(&tx)?;
+        if !authorize(has_pin) {
+            return Ok(RepairResult::PermissionDenied);
+        }
         let now = clock();
         let Some((commit, mut payload)) = commit_value(&tx, id)? else {
             return Ok(RepairResult::Missing);
@@ -961,6 +1004,9 @@ impl Store {
             && !reorder(&mut current, &before)
         {
             return Ok(RepairResult::Conflict(vec!["feed_order".into()]));
+        }
+        if !authorize(has_pin) {
+            return Ok(RepairResult::PermissionDenied);
         }
         crate::guide_sources::set_guide_sources_in(&tx, commit.source, &current, now)?;
         for row in rows {
@@ -1610,5 +1656,220 @@ mod tests {
             .plan_provider_guides(id, &[SecretUrl::new("https://guide.example.test/new.xml")])
             .unwrap();
         assert_eq!(planned[0].feed, FeedId(5002));
+    }
+
+    #[test]
+    fn checked_apply_and_undo_recheck_authorization_inside_transaction() {
+        let mut store = Store::open_in_memory().unwrap();
+        let id = source(&mut store);
+        let preview = batch(&store, id);
+
+        // Before any credential row exists, `has_pin` is false; rejecting denies without mutation.
+        let mut observed_pin = None;
+        let denied = store
+            .apply_guide_repair_checked("checked-mem", "digest", &preview, |has_pin| {
+                observed_pin = Some(has_pin);
+                false
+            })
+            .unwrap();
+        assert_eq!(denied, RepairResult::PermissionDenied);
+        assert_eq!(observed_pin, Some(false));
+        assert!(!disabled(&store, id, "amber"));
+
+        // After inserting a credential row, `has_pin` is true; revoking between the
+        // initial lock check and the pre-mutation check still denies without mutation.
+        store
+            .conn
+            .execute(
+                "INSERT INTO parental_security\
+                 (singleton,salt,verifier,recovery_verifier,failures,retry_after) \
+                 VALUES(1,?1,?2,?3,0,0)",
+                params![&[1u8; 16][..], &[1u8; 32][..], &[1u8; 32][..]],
+            )
+            .unwrap();
+        let mut calls = 0;
+        let denied_mid_tx = store
+            .apply_guide_repair_checked("checked-mem", "digest", &preview, |has_pin| {
+                assert!(has_pin);
+                calls += 1;
+                calls == 1
+            })
+            .unwrap();
+        assert_eq!(denied_mid_tx, RepairResult::PermissionDenied);
+        assert_eq!(calls, 2);
+        assert!(!disabled(&store, id, "amber"));
+
+        // Authorizing both checks commits cleanly.
+        let saved = committed(
+            store
+                .apply_guide_repair_checked("checked-mem", "digest", &preview, |has_pin| {
+                    assert!(has_pin);
+                    true
+                })
+                .unwrap(),
+        );
+        assert!(disabled(&store, id, "amber"));
+
+        // Undo also rejects on initial or pre-mutation denial, preserving the commit.
+        let denied_undo = store
+            .undo_guide_repair_checked(&saved.id, |has_pin| {
+                assert!(has_pin);
+                false
+            })
+            .unwrap();
+        assert_eq!(denied_undo, RepairResult::PermissionDenied);
+        assert!(disabled(&store, id, "amber"));
+
+        let mut undo_calls = 0;
+        let denied_undo_mid_tx = store
+            .undo_guide_repair_checked(&saved.id, |has_pin| {
+                assert!(has_pin);
+                undo_calls += 1;
+                undo_calls == 1
+            })
+            .unwrap();
+        assert_eq!(denied_undo_mid_tx, RepairResult::PermissionDenied);
+        assert_eq!(undo_calls, 2);
+        assert!(disabled(&store, id, "amber"));
+
+        // Authorizing undo reverts the commit.
+        let undone = committed(
+            store
+                .undo_guide_repair_checked(&saved.id, |has_pin| {
+                    assert!(has_pin);
+                    true
+                })
+                .unwrap(),
+        );
+        assert!(undone.undone);
+        assert!(!disabled(&store, id, "amber"));
+    }
+
+    #[cfg(not(target_family = "wasm"))]
+    #[test]
+    fn checked_apply_and_undo_authorize_after_immediate_sqlite_lock() {
+        use std::sync::{
+            Arc,
+            atomic::{AtomicBool, Ordering},
+            mpsc,
+        };
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("guide-repair-lock.sqlite");
+        let mut store = Store::open(&path).unwrap();
+        let id = source(&mut store);
+        let preview = batch(&store, id);
+
+        // 1. Hold a real SQLite IMMEDIATE lock on a second connection, insert a
+        // parental credential row inside that transaction, revoke `allowed`
+        // while still holding the lock, then commit and release.
+        let lock_released = Arc::new(AtomicBool::new(false));
+        let allowed = Arc::new(AtomicBool::new(true));
+        let (held_tx, held_rx) = mpsc::channel();
+        let (release_tx, release_rx) = mpsc::channel();
+        let holder_path = path.clone();
+        let holder = std::thread::spawn(move || {
+            let mut other = Store::open(&holder_path).unwrap();
+            let tx = other
+                .conn
+                .transaction_with_behavior(TransactionBehavior::Immediate)
+                .unwrap();
+            tx.execute(
+                "INSERT INTO parental_security\
+                 (singleton,salt,verifier,recovery_verifier,failures,retry_after) \
+                 VALUES(1,?1,?2,?3,0,0)",
+                params![&[1u8; 16][..], &[1u8; 32][..], &[1u8; 32][..]],
+            )
+            .unwrap();
+            held_tx.send(()).unwrap();
+            release_rx.recv().unwrap();
+            tx.commit().unwrap();
+        });
+        held_rx.recv().unwrap();
+
+        let worker_path = path.clone();
+        let worker_preview = preview.clone();
+        let worker_released = Arc::clone(&lock_released);
+        let worker_allowed = Arc::clone(&allowed);
+        let (entered_tx, entered_rx) = mpsc::channel();
+        let apply_thread = std::thread::spawn(move || {
+            let mut writer = Store::open(&worker_path).unwrap();
+            entered_tx.send(()).unwrap();
+            writer
+                .apply_guide_repair_checked("checked-apply", "digest", &worker_preview, |has_pin| {
+                    assert!(
+                        worker_released.load(Ordering::SeqCst),
+                        "authorization ran before IMMEDIATE lock was released"
+                    );
+                    assert!(
+                        has_pin,
+                        "transaction must observe parental credential committed by prior writer"
+                    );
+                    worker_allowed.load(Ordering::SeqCst)
+                })
+                .unwrap()
+        });
+        entered_rx.recv().unwrap();
+        allowed.store(false, Ordering::SeqCst);
+        lock_released.store(true, Ordering::SeqCst);
+        release_tx.send(()).unwrap();
+        holder.join().unwrap();
+
+        assert_eq!(apply_thread.join().unwrap(), RepairResult::PermissionDenied);
+        assert!(!disabled(&store, id, "amber"));
+
+        // 2. Commit once while authorized, then verify undo_guide_repair_checked
+        // also waits for the IMMEDIATE lock and rejects when revoked.
+        let saved = committed(
+            store
+                .apply_guide_repair_checked("checked-apply", "digest", &preview, |_| true)
+                .unwrap(),
+        );
+        assert!(disabled(&store, id, "amber"));
+
+        let undo_released = Arc::new(AtomicBool::new(false));
+        let undo_allowed = Arc::new(AtomicBool::new(true));
+        let (held_tx, held_rx) = mpsc::channel();
+        let (release_tx, release_rx) = mpsc::channel();
+        let holder_path = path.clone();
+        let holder = std::thread::spawn(move || {
+            let mut other = Store::open(&holder_path).unwrap();
+            let tx = other
+                .conn
+                .transaction_with_behavior(TransactionBehavior::Immediate)
+                .unwrap();
+            held_tx.send(()).unwrap();
+            release_rx.recv().unwrap();
+            tx.commit().unwrap();
+        });
+        held_rx.recv().unwrap();
+
+        let worker_path = path.clone();
+        let commit_id = saved.id.clone();
+        let worker_released = Arc::clone(&undo_released);
+        let worker_allowed = Arc::clone(&undo_allowed);
+        let (entered_tx, entered_rx) = mpsc::channel();
+        let undo_thread = std::thread::spawn(move || {
+            let mut writer = Store::open(&worker_path).unwrap();
+            entered_tx.send(()).unwrap();
+            writer
+                .undo_guide_repair_checked(&commit_id, |has_pin| {
+                    assert!(
+                        worker_released.load(Ordering::SeqCst),
+                        "undo authorization ran before IMMEDIATE lock was released"
+                    );
+                    assert!(has_pin);
+                    worker_allowed.load(Ordering::SeqCst)
+                })
+                .unwrap()
+        });
+        entered_rx.recv().unwrap();
+        undo_allowed.store(false, Ordering::SeqCst);
+        undo_released.store(true, Ordering::SeqCst);
+        release_tx.send(()).unwrap();
+        holder.join().unwrap();
+
+        assert_eq!(undo_thread.join().unwrap(), RepairResult::PermissionDenied);
+        assert!(disabled(&store, id, "amber"));
     }
 }

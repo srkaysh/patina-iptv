@@ -35,9 +35,9 @@ pub(crate) fn open_mode(
     }
 }
 
-pub(crate) fn rename_group(owner: Owner, source: SourceId, id: String) {
+pub(crate) fn rename_group(owner: Owner, source: SourceId, incarnation: String, id: String) {
     if let Some(s) = store(owner) {
-        s.rename_group(source, id);
+        s.rename_group(source, incarnation, id);
     }
 }
 

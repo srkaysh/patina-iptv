@@ -6,7 +6,9 @@ use std::task::{Context, Poll, Waker};
 
 use iptv_core::on_demand::Progress;
 use iptv_core::playback::PlaySource;
-use iptv_core::recording::{Job, JobId, Request, RetiredSchedule, Status};
+use iptv_core::recording::{
+    AiringTarget, CaptureSelection, Job, JobId, Request, RetiredSchedule, Status,
+};
 use iptv_library::SourceId;
 use iptv_nav::Action;
 use iptv_presentation::capabilities::{RecordNow, RecordingsLibrary};
@@ -15,7 +17,7 @@ use nsh_core::element::{Runtime, create_root};
 
 use crate::stores::ports::{BoxFuture, NoticePort, StoreNotice, TaskPort};
 use crate::stores::recordings::{
-    RecordingAction, RecordingsHooks, RecordingsPort, RecordingsStore,
+    RecordingAction, RecordingStart, RecordingsHooks, RecordingsPort, RecordingsStore,
 };
 
 mod polling;
@@ -109,7 +111,7 @@ impl RecordingsPort for FakeRecordingsPort {
     fn schedule_recording(
         &self,
         request: Request,
-        _airing: Option<iptv_core::recording::AiringTarget>,
+        _selection: CaptureSelection,
     ) -> BoxFuture<Result<(), Option<&'static str>>> {
         self.state
             .calls
@@ -124,17 +126,18 @@ impl RecordingsPort for FakeRecordingsPort {
             }
         })
     }
-    fn open_recording(&self, id: JobId) -> BoxFuture<Result<PlaySource, ()>> {
+    fn prepare_recording(&self, id: JobId) -> BoxFuture<Result<RecordingStart, ()>> {
         self.state
             .calls
             .borrow_mut()
-            .push(format!("open_recording({})", id.0));
+            .push(format!("prepare_recording({})", id.0));
         let fail = self.state.fail_open.get();
         Box::pin(async move {
             if fail {
                 Err(())
             } else {
-                Ok(PlaySource::new("file:///tmp/rec.ts"))
+                let start: RecordingStart = Box::new(|| Ok(PlaySource::new("file:///tmp/rec.ts")));
+                Ok(start)
             }
         })
     }
@@ -185,7 +188,10 @@ impl RecordingsPort for FakeRecordingsPort {
     fn origin_is_live(&self, _origin: Origin, _now_minute: i32) -> bool {
         true
     }
-    fn origin_request(&self, _origin: Origin) -> Option<(Request, i64)> {
+    fn origin_request(&self, _origin: Origin) -> Option<(CaptureSelection, i64)> {
+        None
+    }
+    fn origin_airing(&self, _origin: Origin) -> Option<AiringTarget> {
         None
     }
     fn wall_unix(&self) -> i64 {
@@ -254,7 +260,7 @@ fn recordings_open_play_delete_and_close() {
                 }),
                 playing_recorded: Rc::new(|| None),
                 playing_live_channel: Rc::new(|| None),
-                flush_on_demand: Rc::new(|| {}),
+                checkpoint_before_playback: Rc::new(|| true),
                 play_recording: Rc::new(move |_, _, _| s1.played.set(s1.played.get() + 1)),
                 stop_playback: Rc::new(|| {}),
                 return_to_player: Rc::new(|| {}),
@@ -280,7 +286,7 @@ fn recordings_open_play_delete_and_close() {
             .calls
             .borrow()
             .iter()
-            .any(|c| c == "open_recording(7)")
+            .any(|c| c == "prepare_recording(7)")
     );
     assert_eq!(state.played.get(), 1);
 
@@ -327,7 +333,7 @@ fn recordings_open_and_delete_failures_notify_and_preserve_job() {
                 }),
                 playing_recorded: Rc::new(|| None),
                 playing_live_channel: Rc::new(|| None),
-                flush_on_demand: Rc::new(|| {}),
+                checkpoint_before_playback: Rc::new(|| true),
                 play_recording: Rc::new(move |_, _, _| s1.played.set(s1.played.get() + 1)),
                 stop_playback: Rc::new(|| {}),
                 return_to_player: Rc::new(|| {}),
@@ -345,7 +351,7 @@ fn recordings_open_and_delete_failures_notify_and_preserve_job() {
             .calls
             .borrow()
             .iter()
-            .any(|c| c == "open_recording(7)")
+            .any(|c| c == "prepare_recording(7)")
     );
     assert_eq!(state.played.get(), 0);
     assert!(

@@ -566,10 +566,21 @@ impl CatalogRepo {
     pub(crate) fn edit_guide_sources(
         self,
         id: SourceId,
+        expected: String,
         edit: iptv_library::guides::Edit,
     ) -> impl Future<Output = Result<bool, StoreError>> + use<> {
         self.services
-            .call(move |store| store.edit_guide_sources(id, &edit))
+            .call(move |store| store.edit_guide_sources_if_current(id, &expected, &edit))
+    }
+
+    pub(crate) fn record_import_failure_if_current(
+        self,
+        id: SourceId,
+        expected: String,
+        kind: crate::model::ImportErrorKind,
+    ) -> impl Future<Output = Result<(), StoreError>> + use<> {
+        self.services
+            .call(move |store| store.record_import_failure_if_current(id, &expected, kind))
     }
 
     pub(crate) fn set_all_playlists(
@@ -901,19 +912,24 @@ impl CatalogRepo {
         kind: Scope,
         id: String,
         text: String,
-        incarnation: Option<String>,
+        incarnation: String,
     ) -> Result<(), StoreError> {
         self.services
             .call(move |store| {
-                if let Some(expected) = incarnation
-                    && store.source_incarnation(source)? != expected
-                {
-                    return Err(StoreError::SourceNotFound(source));
-                }
                 let text = (!text.trim().is_empty()).then_some(text.trim());
                 match kind {
-                    Scope::Groups => store.rename_group(source, &GroupId::from_stored(&id), text),
-                    _ => store.rename_channel(source, &ContentId::from_stored(&id), text),
+                    Scope::Groups => store.rename_group_if_current(
+                        source,
+                        &incarnation,
+                        &GroupId::from_stored(&id),
+                        text,
+                    ),
+                    _ => store.rename_channel_if_current(
+                        source,
+                        &incarnation,
+                        &ContentId::from_stored(&id),
+                        text,
+                    ),
                 }
             })
             .await

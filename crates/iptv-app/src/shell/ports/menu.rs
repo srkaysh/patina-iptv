@@ -99,13 +99,19 @@ impl MenuPort for LiveMenuPort {
         Box::pin(async move { fut.await.map_err(|_| ()) })
     }
 
-    fn reset_group_name(&self, source: SourceId, id: String) -> BoxFuture<Result<(), ()>> {
+    fn reset_group_name(
+        &self,
+        source: SourceId,
+        incarnation: String,
+        id: String,
+    ) -> BoxFuture<Result<(), ()>> {
         let fut = iptv_runtime::commands::rename_organization_item(
             &self.runtime,
             source,
             Kind::Groups,
             id,
             String::new(),
+            incarnation,
         );
         Box::pin(async move { fut.await.map_err(|_| ()) })
     }

@@ -488,6 +488,28 @@ impl Store {
         id: &ContentId,
         name: Option<&str>,
     ) -> Result<()> {
+        self.rename_channel_checked(source, None, id, name)
+    }
+
+    /// Sets or restores a channel's custom name only if `source` still has
+    /// `incarnation` inside the accepting writer transaction.
+    pub fn rename_channel_if_current(
+        &mut self,
+        source: SourceId,
+        incarnation: &str,
+        id: &ContentId,
+        name: Option<&str>,
+    ) -> Result<()> {
+        self.rename_channel_checked(source, Some(incarnation), id, name)
+    }
+
+    fn rename_channel_checked(
+        &mut self,
+        source: SourceId,
+        incarnation: Option<&str>,
+        id: &ContentId,
+        name: Option<&str>,
+    ) -> Result<()> {
         let now = self.now();
         let fts = self.fts_index;
         let value = name
@@ -497,6 +519,9 @@ impl Store {
         let tx = self
             .conn
             .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        if let Some(expected) = incarnation {
+            crate::guide_revisions::ensure_source_incarnation(&tx, source, expected)?;
+        }
         set_overlay_columns(&tx, source, id, &[("custom_name", value)], now)?;
         search::reindex_channel(&tx, fts, source, id)?;
         tx.commit()?;
@@ -522,6 +547,28 @@ impl Store {
         id: &ContentId,
         epg: Option<&EpgOverride>,
     ) -> Result<()> {
+        self.set_epg_override_inner(source, None, id, epg)
+    }
+
+    /// Overrides which guide the channel shows only if `source` still has
+    /// `expected` incarnation inside the same immediate writer transaction.
+    pub fn set_epg_override_if_current(
+        &mut self,
+        source: SourceId,
+        expected: &str,
+        id: &ContentId,
+        epg: Option<&EpgOverride>,
+    ) -> Result<()> {
+        self.set_epg_override_inner(source, Some(expected), id, epg)
+    }
+
+    fn set_epg_override_inner(
+        &mut self,
+        source: SourceId,
+        expected: Option<&str>,
+        id: &ContentId,
+        epg: Option<&EpgOverride>,
+    ) -> Result<()> {
         let (mode, epg_source, epg_channel) = match epg {
             None => (Value::Null, Value::Null, Value::Null),
             Some(EpgOverride::Disabled) => (Value::Text("none".into()), Value::Null, Value::Null),
@@ -538,6 +585,9 @@ impl Store {
         let tx = self
             .conn
             .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        if let Some(expected) = expected {
+            crate::guide_revisions::ensure_source_incarnation(&tx, source, expected)?;
+        }
         set_overlay_columns(
             &tx,
             source,

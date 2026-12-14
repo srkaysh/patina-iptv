@@ -64,6 +64,7 @@ pub fn guide_channels(
 pub(crate) fn save(
     owner: &crate::Runtime,
     source: SourceId,
+    expected: Option<String>,
     key: String,
     choice: Choice,
 ) -> impl std::future::Future<Output = Result<Option<Box<Imported>>, crate::Error>> + use<> {
@@ -71,7 +72,7 @@ pub(crate) fn save(
     let saved = owner
         .services()
         .epg()
-        .save_choice(source, key, choice, keep);
+        .save_choice(source, expected, key, choice, keep);
     async move {
         saved
             .await

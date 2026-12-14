@@ -194,7 +194,11 @@ fn guide_repair_history_open_navigate_and_close() {
             ReadyTasks,
             LogNotices(Rc::clone(&state)),
             GuideRepairHooks {
-                protected_settings: Rc::new(|done| done()),
+                protected_settings_if: Rc::new(|current, done| {
+                    if current() {
+                        done();
+                    }
+                }),
                 dismiss_inspection_input: Rc::new(|| {}),
                 inspection_cancel_token: Rc::new(|| Some(CancelToken::new())),
             },
@@ -242,7 +246,11 @@ fn guide_repair_recent_repairs_failure_keeps_screen_open() {
             ReadyTasks,
             LogNotices(Rc::clone(&state)),
             GuideRepairHooks {
-                protected_settings: Rc::new(|f| f()),
+                protected_settings_if: Rc::new(|current, f| {
+                    if current() {
+                        f();
+                    }
+                }),
                 dismiss_inspection_input: Rc::new(|| {}),
                 inspection_cancel_token: Rc::new(|| None),
             },

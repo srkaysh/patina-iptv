@@ -63,22 +63,82 @@ pub fn scaled_duration(d: Duration) -> Duration {
 /// What the user picks for a pick the app asks for ([`Headless::on_pick`]).
 type PickHandler = Box<dyn FnMut(&Pick) -> Vec<PickedFile> + Send>;
 
+/// Strips directory prefixes and query/fragment suffixes so picker diagnostics
+/// never leak host paths or credentials.
+fn sanitize_pick_name(name: &str) -> String {
+    let without_query = name.split(['?', '#']).next().unwrap_or("");
+    without_query
+        .rsplit(['/', '\\'])
+        .next()
+        .unwrap_or("")
+        .to_owned()
+}
+
 /// The files the user picks ([`Headless::on_pick`]), and how many picks they
 /// answered.
 pub struct Picker {
     handler: Mutex<PickHandler>,
     answered: AtomicUsize,
+    last_answer_names: Mutex<Vec<String>>,
+    last_answer_error: Mutex<Option<String>>,
 }
 
 impl Picker {
     fn answer(&self, pick: &Pick) -> Vec<PickedFile> {
         self.answered.fetch_add(1, Ordering::SeqCst);
-        (self.handler.lock().unwrap_or_else(|e| e.into_inner()))(pick)
+        let files = (self.handler.lock().unwrap_or_else(|e| e.into_inner()))(pick);
+        let names = files
+            .iter()
+            .map(|file| sanitize_pick_name(&file.name))
+            .collect();
+        *self
+            .last_answer_names
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = names;
+        files
+    }
+
+    fn record_answer_error(&self, err: &str) {
+        *self
+            .last_answer_error
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = Some(err.to_owned());
+    }
+
+    fn clear_answer_error(&self) {
+        *self
+            .last_answer_error
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = None;
     }
 
     /// A pick the app asked for that nobody answered yet.
     fn pending(&self, screen: &Screen) -> bool {
         screen.picks().len() > self.answered.load(Ordering::SeqCst)
+    }
+
+    fn diagnostics(&self, screen: &Screen) -> String {
+        let picks_seen = screen.picks().len();
+        let picks_answered = self.answered.load(Ordering::SeqCst);
+        let pending_pick = self.pending(screen);
+        let files = self
+            .last_answer_names
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .join(", ");
+        let mut out = format!(
+            "picks_seen={picks_seen}, picks_answered={picks_answered}, pending_pick={pending_pick}, last_pick_files=[{files}]"
+        );
+        if let Some(err) = self
+            .last_answer_error
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_deref()
+        {
+            out.push_str(", last_pick_error=");
+            out.push_str(err);
+        }
+        out
     }
 }
 
@@ -231,7 +291,12 @@ impl Headless {
     fn wait_diagnostics(&self, app_start: nsh_core::time::Instant) -> String {
         let moved = self.clock().now().saturating_duration_since(app_start);
         let mounted = mounted_transient_controls(self.screen());
-        format_wait_diagnostics(self.clock().is_manual(), moved, &mounted)
+        let mut diag = format_wait_diagnostics(self.clock().is_manual(), moved, &mounted);
+        if let Some(picker) = &self.picker {
+            diag.push_str(", ");
+            diag.push_str(&picker.diagnostics(self.screen()));
+        }
+        diag
     }
 
     fn enrich_wait_error(&self, err: String, app_start: nsh_core::time::Instant) -> String {
@@ -729,6 +794,8 @@ impl Headless {
             handler: Mutex::new(Box::new(handler)),
             // Picks asked for before this one were answered already.
             answered: AtomicUsize::new(self.inner.picks().len()),
+            last_answer_names: Mutex::new(Vec::new()),
+            last_answer_error: Mutex::new(None),
         });
         let steps = picker.clone();
         self.inner.on_pick(move |pick| steps.answer(pick));
@@ -738,9 +805,13 @@ impl Headless {
     /// Waits up to `timeout` for `done`, answering every pick the app asks
     /// for meanwhile ([`Headless::on_pick`]). The time left: the caller's own
     /// wait then checks `done` (and reports it) as it would have.
-    fn answering_picks(&mut self, timeout: Duration, done: impl Fn(&Screen) -> bool) -> Duration {
+    fn answering_picks(
+        &mut self,
+        timeout: Duration,
+        done: impl Fn(&Screen) -> bool,
+    ) -> Result<Duration, String> {
         let Some(picker) = self.picker.clone() else {
-            return timeout;
+            return Ok(timeout);
         };
         let deadline = Instant::now() + timeout;
         loop {
@@ -751,15 +822,17 @@ impl Headless {
                     picker.pending(screen) || done(screen)
                 });
             if waited.is_err() || !picker.pending(self.inner.screen()) {
-                return deadline.saturating_duration_since(Instant::now());
+                return Ok(deadline.saturating_duration_since(Instant::now()));
             }
             let Some(pick) = self.inner.pending_pick() else {
-                return deadline.saturating_duration_since(Instant::now());
+                return Ok(deadline.saturating_duration_since(Instant::now()));
             };
             let files = picker.answer(&pick);
-            if self.inner.answer_pick(files).is_err() {
-                return deadline.saturating_duration_since(Instant::now());
+            if let Err(err) = self.inner.answer_pick(files) {
+                picker.record_answer_error(&err);
+                return Err(format!("answering pending pick failed: {err}"));
             }
+            picker.clear_answer_error();
         }
     }
 
@@ -823,7 +896,9 @@ impl Headless {
         let held = self.clock_paused;
         let app_start = self.clock().now();
         let timeout = scaled_duration(timeout);
-        let left = self.answering_picks(timeout, |screen| screen.matches(selector).unwrap_or(true));
+        let left = self
+            .answering_picks(timeout, |screen| screen.matches(selector).unwrap_or(true))
+            .map_err(|err| self.enrich_wait_error(err, app_start))?;
         let result = self
             .inner
             .wait_for_within(selector, left)
@@ -854,8 +929,9 @@ impl Headless {
     fn wait_for_gone_raw(&mut self, selector: &str, timeout: Duration) -> Result<(), String> {
         let app_start = self.clock().now();
         let timeout = scaled_duration(timeout);
-        let left =
-            self.answering_picks(timeout, |screen| !screen.matches(selector).unwrap_or(false));
+        let left = self
+            .answering_picks(timeout, |screen| !screen.matches(selector).unwrap_or(false))
+            .map_err(|err| self.enrich_wait_error(err, app_start))?;
         self.inner
             .wait_for_gone(selector, left)
             .map_err(|err| Self::rewrite_wait_timeout(err, left, timeout))
@@ -873,7 +949,11 @@ impl Headless {
                 return Err("a pending pick disappeared before it could be answered".into());
             };
             let files = picker.answer(&pick);
-            self.inner.answer_pick(files)?;
+            if let Err(err) = self.inner.answer_pick(files) {
+                picker.record_answer_error(&err);
+                return Err(err);
+            }
+            picker.clear_answer_error();
         }
         Ok(())
     }
@@ -910,7 +990,9 @@ impl Headless {
     ) -> Result<(), String> {
         let app_start = self.clock().now();
         let timeout = scaled_duration(timeout);
-        let left = self.answering_picks(timeout, &done);
+        let left = self
+            .answering_picks(timeout, &done)
+            .map_err(|err| self.enrich_wait_error(err, app_start))?;
         self.inner
             .wait_until(what, left, done)
             .map_err(|err| Self::rewrite_wait_timeout(err, left, timeout))

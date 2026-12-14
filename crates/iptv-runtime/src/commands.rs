@@ -184,7 +184,7 @@ fn description_native(
 
 fn clear_guides_native(
     services: &Services,
-    sources: Vec<SourceId>,
+    sources: Vec<(SourceId, Option<String>)>,
 ) -> impl std::future::Future<Output = Result<(bool, Vec<super::imports::Imported>), StoreError>> + use<>
 {
     let cleared = services.epg().clear_guides(sources);
@@ -550,12 +550,13 @@ pub fn rename_organization_item(
     kind: Kind,
     id: String,
     text: String,
+    incarnation: String,
 ) -> impl Future<Output = Result<(), crate::Error>> + use<> {
     let services = owner.services();
     async move {
         services
             .catalog()
-            .rename_organization_item(source, kind, id, text, None)
+            .rename_organization_item(source, kind, id, text, incarnation)
             .await
             .map_err(crate::Error::from)
     }
@@ -573,7 +574,7 @@ pub fn rename_channel(
     async move {
         services
             .catalog()
-            .rename_organization_item(source, Kind::Channels, id, text, Some(incarnation))
+            .rename_organization_item(source, Kind::Channels, id, text, incarnation)
             .await
             .map_err(crate::Error::from)
     }
@@ -644,7 +645,7 @@ pub(crate) fn description(
 
 pub(crate) fn clear_guides(
     owner: &crate::Runtime,
-    sources: Vec<SourceId>,
+    sources: Vec<(SourceId, Option<String>)>,
 ) -> impl std::future::Future<Output = Result<(bool, Vec<super::imports::Imported>), crate::Error>> + use<>
 {
     let services = owner.services();

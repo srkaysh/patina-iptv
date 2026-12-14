@@ -438,6 +438,160 @@ fn the_tile_menu_is_a_side_panel_with_pause_and_search_and_add() {
 }
 
 #[test]
+fn canceling_a_main_tile_pin_keeps_the_playing_channel_in_the_grid() {
+    use crate::personalization::step;
+    use iptv_providers::model::{M3uSourceConfig, Source, SourceConfig};
+
+    let Some(home) = isolated!() else { return };
+    crate::browse_fixture::two_step_preview_with(home.path(), |settings| {
+        settings
+            .set("parental.live_enabled", iptv_settings::Value::Bool(true))
+            .unwrap();
+        settings
+            .set(
+                "parental.unlock_window",
+                iptv_settings::Value::choice("every_time"),
+            )
+            .unwrap();
+        settings
+            .set("guide.autoplay", iptv_settings::Value::Bool(false))
+            .unwrap();
+    });
+    let streams = crate::support::Server::start(&[]);
+    let playlist = format!(
+        "#EXTM3U\n#EXTINF:-1,Generated One\n{}\n#EXTINF:-1,Generated Two\n{}\n#EXTINF:-1,Generated Three\n{}\n",
+        streams.url("/one.m3u8"),
+        streams.url("/two.m3u8"),
+        streams.url("/three.m3u8"),
+    );
+    let catalog = iptv_providers::m3u::parse_m3u(&playlist);
+    let mut store = crate::isolated::open_database(home.data_dir().join("iptv.sqlite")).unwrap();
+    let source = store
+        .add_source(&Source {
+            name: "Generated main tile PIN".into(),
+            config: SourceConfig::M3u(M3uSourceConfig {
+                location: iptv_providers::SecretUrl::new(streams.url("/generated.m3u")),
+                user_agent: None,
+                referrer: None,
+                origin: None,
+            }),
+        })
+        .unwrap();
+    store
+        .replace_catalog(source, &catalog.groups, &catalog.channels.items, &[], &[])
+        .unwrap();
+    store
+        .set_source_policy(
+            source,
+            iptv_store_sqlite::SourcePolicy {
+                refresh_on_start: false,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    store.set_active_source(source).unwrap();
+    crate::resume_favorites::set_pin(&mut store);
+    store
+        .set_parental_blocked(
+            &iptv_core::parental::Target::live(source.0, catalog.channels.items[1].id.as_str()),
+            true,
+        )
+        .unwrap();
+    drop(store);
+
+    let mut app = Headless::start_controlled(EngineConfig {
+        viewport: Size::new(px(1280.0), px(720.0)),
+        ..EngineConfig::new(Root::of::<iptv_app::App>())
+    })
+    .unwrap();
+    let first = "id:guide-row >> text:/^Generated One$/";
+    let initial = [iptv_app::player_opens(0), iptv_app::player_opens(1)];
+    step(app.press(first));
+    step(app.wait_outside("the main stream opened", IMPORT, || {
+        iptv_app::player_has_source(0) && iptv_app::player_opens(0) > initial[0]
+    }));
+    step(app.press(first));
+    step(app.press("label:Video"));
+    step(app.press("label:Multiview"));
+    step(app.press("id:multiview-picker >> text:/Generated Three$/"));
+    step(app.wait_outside("the spare stream opened", IMPORT, || {
+        iptv_app::player_has_source(1) && iptv_app::player_opens(1) > initial[1]
+    }));
+    step(app.wait_for_gone("id:multiview-picker", IMPORT));
+    let opened = [iptv_app::player_opens(0), iptv_app::player_opens(1)];
+
+    let one = "id:multiview-ui >> role:button[/^Generated One$/]";
+    let three = "id:multiview-ui >> role:button[/^Generated Three · muted$/]";
+    let replace = |app: &mut Headless| {
+        step(app.press(one));
+        step(app.press("id:multiview-menu >> text:Change channel"));
+        step(app.press("id:multiview-picker >> text:/Generated Two$/"));
+        step(app.wait_for_within("id:parental-layer >> text:Enter parental PIN", IMPORT));
+    };
+    step(app.press(one));
+    step(app.press(one));
+    step(app.press("id:multiview-menu >> text:Pause"));
+    step(app.wait_for(PAUSED));
+
+    replace(&mut app);
+    step(app.press("id:parental-cancel"));
+    step(app.wait_for_gone("id:parental-layer >> text:Enter parental PIN", IMPORT));
+    assert!(
+        app.screen().matches(one).unwrap(),
+        "cancel must leave the main tile showing the incumbent channel"
+    );
+    assert!(app.screen().matches(three).unwrap());
+    assert!(app.screen().matches(PAUSED).unwrap());
+    assert_eq!(
+        [iptv_app::player_opens(0), iptv_app::player_opens(1)],
+        opened
+    );
+
+    replace(&mut app);
+    crate::resume_favorites::unlock(&mut app);
+    step(
+        app.wait_outside("the approved main replacement opened", IMPORT, || {
+            iptv_app::player_opens(0) > opened[0]
+        }),
+    );
+    step(app.wait_for("id:multiview-ui >> role:button[/^Generated Two$/]"));
+    assert_eq!(iptv_app::player_opens(0), opened[0] + 1);
+    assert_eq!(iptv_app::player_opens(1), opened[1]);
+    assert!(app.screen().matches(three).unwrap());
+    assert!(!app.screen().matches(PAUSED).unwrap());
+
+    // Add can also allocate surface 0 if the main tile was removed.
+    step(app.press("id:multiview-ui >> role:button[/^Generated Two$/]"));
+    step(app.press("id:multiview-menu >> text:Remove screen"));
+    step(app.wait_outside("the main surface stopped", IMPORT, || {
+        !iptv_app::player_has_source(0)
+    }));
+    let add = |app: &mut Headless| {
+        step(app.press("id:multiview-ui >> role:button[/^Generated Three$/]"));
+        step(app.press("id:multiview-menu >> text:Add screen"));
+        step(app.press("id:multiview-picker >> text:/Generated Two$/"));
+        step(app.wait_for_within("id:parental-layer >> text:Enter parental PIN", IMPORT));
+    };
+    add(&mut app);
+    step(app.press("id:parental-cancel"));
+    step(app.wait_for_gone("id:parental-layer >> text:Enter parental PIN", IMPORT));
+    assert_eq!(tiles(&app), 1, "cancel must leave the main surface vacant");
+    assert!(!iptv_app::player_has_source(0));
+    assert_eq!(iptv_app::player_opens(1), opened[1]);
+
+    add(&mut app);
+    crate::resume_favorites::unlock(&mut app);
+    step(
+        app.wait_outside("the approved main tile opened", IMPORT, || {
+            iptv_app::player_opens(0) == opened[0] + 2
+        }),
+    );
+    step(app.wait_for("id:multiview-ui >> role:button[/^Generated Two · muted$/]"));
+    assert_eq!(tiles(&app), 2);
+    assert_eq!(iptv_app::player_opens(1), opened[1]);
+}
+
+#[test]
 fn closing_the_main_window_stops_grid_streams_and_keeps_pending_recordings() {
     let Some(home) = isolated!() else { return };
     let root = home.data_dir();
