@@ -1588,7 +1588,9 @@ fn clear_with_secondary(home: &crate::isolated::Home, close_first: bool) {
     step(app.press("role:button[Clear recent searches]"));
     step(app.wait_for_gone("text:Clear recent searches?", wait));
     step(app.wait_outside("Settings persisted the clear", wait, || {
-        saved_history(home).is_empty()
+        crate::isolated::open_database(history_path(home))
+            .and_then(|store| store.search_history())
+            .is_ok_and(|history| history.is_empty())
     }));
     if !close_first {
         close(&mut app);
@@ -1623,6 +1625,8 @@ fn history_on_startup(home: &crate::isolated::Home, order: HistoryReply) {
     let wait = Duration::from_secs(10);
     seed_history(home);
     let read = hold_next("search_history", "read");
+    // This fences runtime publication. The store can still be waiting to
+    // backfill, so the untouched cases also wait for the actual query row.
     let processed = hold_next("search_history", "processed");
     let (mut app, _props, _server) = launch(home);
     step(app.wait_outside("old queries have been read", wait, || read.is_entered()));

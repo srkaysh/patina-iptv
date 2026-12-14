@@ -563,3 +563,47 @@ fn search_history_on_a_restarted_service_rejects_old_edits_and_replies() {
     );
     assert!(runtime.drain_services());
 }
+
+#[test]
+fn search_history_reconciles_rejected_sqlite_writes_without_replaying_them() {
+    for operation in ["DELETE", "INSERT"] {
+        let (dir, key, _, _, _) = seeded();
+        let db = dir.path().join("iptv.sqlite");
+        let runtime = owner(dir.path(), &key);
+        assert!(block_on(runtime.merge_search_history(queries(&["original"]))).unwrap());
+        let raw = rusqlite::Connection::open(&db).unwrap();
+        let hex = "74".repeat(32);
+        raw.pragma_update(None, "key", format!("x'{hex}'")).unwrap();
+        raw.execute_batch(&format!(
+            "CREATE TRIGGER generated_history_failure BEFORE {operation} ON search_history
+             BEGIN SELECT RAISE(ABORT, 'synthetic history failure'); END;"
+        ))
+        .unwrap();
+
+        if operation == "DELETE" {
+            assert!(block_on(runtime.clear_search_history()).is_err());
+        } else {
+            assert!(block_on(runtime.merge_search_history(queries(&["rejected"]))).is_err());
+        }
+        assert_eq!(runtime.search_history(), ["original"], "{operation}");
+        raw.execute_batch("DROP TRIGGER generated_history_failure")
+            .unwrap();
+        drop(raw);
+        assert!(block_on(runtime.merge_search_history(queries(&["latest"]))).unwrap());
+        assert_eq!(
+            runtime.search_history(),
+            ["latest", "original"],
+            "{operation}"
+        );
+        assert!(runtime.drain_services());
+        drop(runtime);
+        assert_eq!(
+            Store::open_encrypted(&db, &key)
+                .unwrap()
+                .search_history()
+                .unwrap(),
+            ["latest", "original"],
+            "{operation}"
+        );
+    }
+}

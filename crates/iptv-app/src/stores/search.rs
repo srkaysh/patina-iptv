@@ -83,6 +83,27 @@ impl SearchRegistry {
         self.0.borrow_mut().retain(|(s, _)| *s != surface);
     }
 
+    // A merge can supersede a pending startup load. Whichever response
+    // first establishes the baseline can fill untouched screens.
+    fn fill_empty_history(&self, port: &dyn SearchPort) {
+        let epoch = port.search_history_epoch();
+        for store in self.open_stores() {
+            if store.owner.is_live() && untracked(|| store.show_history()) {
+                store.screen.update(|screen| {
+                    if let Some(screen) = screen
+                        && screen.history_epoch == epoch
+                        && screen.state.history().is_empty()
+                    {
+                        *screen.state.history_mut() = SearchHistory::from_list(
+                            port.search_history(),
+                            SearchHistory::DEFAULT_CAPACITY,
+                        );
+                    }
+                });
+            }
+        }
+    }
+
     fn open_stores(&self) -> Vec<SearchStore> {
         self.0
             .borrow()
@@ -125,7 +146,8 @@ pub(crate) trait SearchPort {
     fn search_history_epoch(&self) -> (u64, u64);
     fn load_search_history(&self) -> BoxFuture<Result<bool, ()>>;
     fn clear_search_history(&self) -> BoxFuture<Result<(), ()>>;
-    fn merge_search_history(&self, edits: SearchHistory) -> BoxFuture<Result<(), ()>>;
+    /// True when this merge supplied a previously unknown history.
+    fn merge_search_history(&self, edits: SearchHistory) -> BoxFuture<Result<bool, ()>>;
     fn prepare_search_channels(&self, version: u64);
     fn has_program_source(&self) -> bool;
     fn has_program_index(&self) -> bool;
@@ -301,22 +323,7 @@ impl SearchStore {
             if !matches!(loaded.await, Ok(true)) {
                 return;
             }
-            let epoch = port.search_history_epoch();
-            for store in registry.open_stores() {
-                if store.owner.is_live() && untracked(|| store.show_history()) {
-                    store.screen.update(|screen| {
-                        if let Some(screen) = screen
-                            && screen.history_epoch == epoch
-                            && screen.state.history().is_empty()
-                        {
-                            *screen.state.history_mut() = SearchHistory::from_list(
-                                port.search_history(),
-                                SearchHistory::DEFAULT_CAPACITY,
-                            );
-                        }
-                    });
-                }
-            }
+            registry.fill_empty_history(&*port);
         })
     }
 
@@ -342,17 +349,19 @@ impl SearchStore {
         let epoch = port.search_history_epoch();
         let mut edits = SearchHistory::default();
         self.screen.update(|screen| {
-            if let Some(screen) = screen
-                && screen.history_epoch == epoch
-            {
-                edits = std::mem::take(&mut screen.edits);
+            if let Some(screen) = screen {
+                let pending = std::mem::take(&mut screen.edits);
+                if screen.history_epoch == epoch {
+                    edits = pending;
+                }
             }
         });
         if !edits.is_empty() {
             let saved = port.merge_search_history(edits);
+            let registry = self.registry();
             self.tasks().spawn(Box::pin(async move {
-                if saved.await.is_err() {
-                    log::warn!("iptv search: could not save the recent searches");
+                if matches!(saved.await, Ok(true)) {
+                    registry.fill_empty_history(&*port);
                 }
             }));
         }

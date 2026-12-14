@@ -929,6 +929,9 @@ mod history_order {
         Reselect,
         BothSave,
         DisposedLoad,
+        FailedClear,
+        RecoveredLoad,
+        ReplacedLoad,
         LoadBeforeOpen,
         LoadBeforeClose,
         LoadAfterClose,
@@ -936,11 +939,22 @@ mod history_order {
         HiddenBeforeClose,
     }
 
+    #[derive(Clone, Default)]
+    struct ClearFailures(Rc<Cell<usize>>);
+
+    impl NoticePort for ClearFailures {
+        fn notify(&self, notice: StoreNotice) {
+            assert!(matches!(notice, StoreNotice::SearchHistoryClearFailed));
+            self.0.set(self.0.get() + 1);
+        }
+    }
+
     fn check(case: Case, expected: &[&str]) {
         use Case::*;
         let ui = Runtime::default();
         let _entered = ui.enter();
         let executor = tokio::runtime::Builder::new_current_thread()
+            .enable_time()
             .build()
             .unwrap();
         let dir = tempfile::tempdir().unwrap();
@@ -957,10 +971,16 @@ mod history_order {
             executor.block_on(load_search_history(rt, legacy)).unwrap()
         };
         let rt = runtime();
-        executor
-            .block_on(save_search_history(&rt, vec!["older".into()]))
-            .unwrap();
+        let legacy = dir.path().join("search-history.json");
+        if matches!(case, RecoveredLoad) {
+            std::fs::create_dir(&legacy).unwrap();
+        } else {
+            executor
+                .block_on(save_search_history(&rt, vec!["older".into()]))
+                .unwrap();
+        }
         let tasks = Tasks::default();
+        let failures = ClearFailures::default();
         let registry = SearchRegistry::new();
         let window = |surface| {
             create_root(|| {
@@ -971,7 +991,7 @@ mod history_order {
                     registry.clone(),
                     LiveSearchPort::new(rt.clone()),
                     tasks.clone(),
-                    NoUi,
+                    failures.clone(),
                     NoUi,
                     hooks,
                 );
@@ -997,7 +1017,16 @@ mod history_order {
         let (main, main_store) = window(0);
         root::search::load_saved_history(main);
         let startup = tasks.0.borrow_mut().pop().expect("startup read");
-        assert_eq!(saved(&rt), ["older"]);
+        if matches!(case, RecoveredLoad) {
+            // This FIFO barrier uses a different legacy path. The first
+            // request failed, but its reconciliation has not yet started.
+            let barrier = load_search_history(&rt, dir.path().join("absent.json"));
+            assert!(executor.block_on(barrier).unwrap().is_empty());
+            std::fs::remove_dir(&legacy).unwrap();
+            std::fs::write(&legacy, br#"["older"]"#).unwrap();
+        } else {
+            assert_eq!(saved(&rt), ["older"]);
+        }
         assert!(!rt.search_history_loaded());
         match case {
             Untouched
@@ -1049,6 +1078,39 @@ mod history_order {
                 if !matches!(case, DisposeOnly) {
                     close(secondary);
                 }
+                secondary.dispose();
+            }
+            FailedClear => {
+                executor.block_on(startup);
+                std::fs::create_dir(&legacy).unwrap();
+                root::search::clear_history(main);
+                executor.block_on(tasks.0.borrow_mut().pop().unwrap());
+                assert_eq!(failures.0.get(), 1);
+                let (secondary, _) = window(1);
+                root::search::clear_history(secondary);
+                let failed = tasks.0.borrow_mut().pop().unwrap();
+                secondary.dispose();
+                executor.block_on(failed);
+                std::fs::remove_dir(&legacy).unwrap();
+            }
+            RecoveredLoad | ReplacedLoad => {
+                root::search::open(main);
+                assert!(screen(main_store).is_empty());
+                let (secondary, other) = window(1);
+                root::search::open(secondary);
+                submit(secondary, other);
+                if matches!(case, ReplacedLoad) {
+                    close(secondary);
+                    let save = tasks.0.borrow_mut().pop().expect("merge reply");
+                    executor.block_on(startup);
+                    assert!(screen(main_store).is_empty());
+                    executor.block_on(save);
+                } else {
+                    executor.block_on(startup);
+                    assert_eq!(screen(other), ["newer"], "preserve the local edit");
+                }
+                assert_eq!(rt.search_history(), expected);
+                assert_eq!(screen(main_store), expected);
                 secondary.dispose();
             }
             DisposedLoad => {
@@ -1104,8 +1166,13 @@ mod history_order {
         assert_eq!(stored, reopened);
         assert_eq!(cache, reopened);
         assert_eq!(reopened, expected, "{case:?}");
+        assert_eq!(failures.0.get(), usize::from(matches!(case, FailedClear)));
     }
 
+    #[test]
+    fn only_a_live_owner_reports_a_failed_clear() {
+        check(Case::FailedClear, &[]);
+    }
     #[test]
     fn untouched() {
         check(Case::Untouched, &["older"]);
@@ -1162,5 +1229,13 @@ mod history_order {
     #[test]
     fn a_disposed_windows_delayed_read_cannot_undo_a_clear() {
         check(Case::DisposedLoad, &[]);
+    }
+    #[test]
+    fn a_recovered_startup_read_fills_only_untouched_screens() {
+        check(Case::RecoveredLoad, &["older"]);
+    }
+    #[test]
+    fn a_merge_superseding_startup_fills_an_untouched_window() {
+        check(Case::ReplacedLoad, &["newer", "older"]);
     }
 }

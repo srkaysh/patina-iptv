@@ -14,6 +14,11 @@ pub(crate) struct State {
     generation: Cell<u64>,
 }
 
+enum HistoryRequest {
+    Load,
+    Mutation,
+}
+
 #[derive(Default)]
 struct History {
     service: u64,
@@ -81,7 +86,7 @@ impl crate::Runtime {
     ) -> impl Future<Output = Result<bool, crate::Error>> + use<> {
         self.recent_searches().saved = None;
         let read = crate::commands::load_search_history(self, self.legacy_history());
-        self.observe_history(async move {
+        self.observe_history(HistoryRequest::Load, async move {
             let list = read.await?;
             #[cfg(feature = "test-support")]
             crate::boundary_delay::wait_for_hold("search_history", "read").await;
@@ -99,7 +104,7 @@ impl crate::Runtime {
             *list = updated.to_list();
         }
         let saved = crate::commands::merge_search_history(self, self.legacy_history(), edits);
-        self.observe_history(saved)
+        self.observe_history(HistoryRequest::Mutation, saved)
     }
 
     pub fn clear_search_history(
@@ -111,7 +116,9 @@ impl crate::Runtime {
             history.saved = Some(Vec::new());
         }
         let cleared = crate::commands::clear_search_history(self, self.legacy_history());
-        self.observe_history(async move { cleared.await.map(|()| Vec::new()) })
+        self.observe_history(HistoryRequest::Mutation, async move {
+            cleared.await.map(|()| Vec::new())
+        })
     }
 
     // Replies may arrive out of order or after the originating window is
@@ -119,6 +126,7 @@ impl crate::Runtime {
     // and never submits those edits again.
     fn observe_history<F: Future<Output = Result<Vec<String>, crate::Error>> + 'static>(
         self: &Rc<Self>,
+        request: HistoryRequest,
         reply: F,
     ) -> impl Future<Output = Result<bool, crate::Error>> + use<F> {
         let revision = {
@@ -148,6 +156,14 @@ impl crate::Runtime {
                             && current()
                         {
                             owner.search.history.borrow_mut().saved = Some(list);
+                            // A recovered load can fill an open screen. A
+                            // recovered snapshot never proves a write worked.
+                            if matches!(request, HistoryRequest::Load) {
+                                log::warn!(
+                                    "iptv search: initial history read failed, recovered on readback: {error}"
+                                );
+                                return Ok(true);
+                            }
                         }
                     }
                     Err(error)

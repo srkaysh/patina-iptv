@@ -65,9 +65,20 @@ impl SearchPort for LiveSearchPort {
         Box::pin(async move { cleared.await.map(|_| ()).map_err(|_| ()) })
     }
 
-    fn merge_search_history(&self, edits: iptv_search::SearchHistory) -> BoxFuture<Result<(), ()>> {
+    fn merge_search_history(
+        &self,
+        edits: iptv_search::SearchHistory,
+    ) -> BoxFuture<Result<bool, ()>> {
+        let loading = !self.runtime.search_history_loaded();
         let saved = self.runtime.merge_search_history(edits);
-        Box::pin(async move { saved.await.map(|_| ()).map_err(|_| ()) })
+        Box::pin(async move {
+            saved
+                .await
+                .map(|current| current && loading)
+                .map_err(|error| {
+                    log::warn!("iptv search: could not save the recent searches: {error}");
+                })
+        })
     }
 
     fn prepare_search_channels(&self, version: u64) {
