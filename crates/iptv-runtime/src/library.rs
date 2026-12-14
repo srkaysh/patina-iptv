@@ -705,6 +705,9 @@ mod scheduler_tests {
         });
     }
 
+    /// Guard (passes on base; prevents regression in snapshot/pending-visibility checks):
+    /// a stale enabled snapshot or uncommitted pending enable must never override a
+    /// durable SQLite `enabled = false` policy, while an enabled due control still runs.
     #[test]
     fn start_scheduler_respects_durable_disable_and_rejects_uncommitted_pending_enable() {
         run(async |owner, mut timer_rx| {
@@ -811,6 +814,9 @@ mod scheduler_tests {
         });
     }
 
+    /// Guard (passes on base; prevents regression from snapshot cadence overrides):
+    /// durable SQLite cadence (`refresh_on_start: false, refresh_seconds: 0`) stays
+    /// authoritative even when the installed snapshot still carries a stale due cadence.
     #[test]
     fn start_scheduler_respects_durable_disabled_cadence_over_stale_due_snapshot() {
         run(async |owner, mut timer_rx| {
