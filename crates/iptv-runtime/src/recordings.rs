@@ -972,6 +972,8 @@ impl Runtime {
         (self.services().ports().entropy)(&mut random)
             .map_err(|_| Error::unavailable("Recording identity unavailable"))?;
         let id = JobId((i64::from_ne_bytes(random) & i64::MAX).max(1));
+        #[cfg(feature = "test-support")]
+        crate::boundary_delay::wait_for_hold("recording", "before_schedule_write").await;
         let id = self
             .services()
             .call(move |store| {

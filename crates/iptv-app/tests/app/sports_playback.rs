@@ -1808,16 +1808,49 @@ fn hiding_and_restoring_a_team_updates_the_saved_sports_layout() {
 #[test]
 fn recording_a_verified_game_uses_its_current_airing_and_leaves_playback_alone() {
     fn here() {}
-    record_verified_game(std::any::type_name_of_val(&here), false);
+    record_verified_game(
+        std::any::type_name_of_val(&here),
+        false,
+        GuideAtWrite::Current,
+    );
 }
 
 #[test]
 fn full_screen_program_details_record_the_verified_game() {
     fn here() {}
-    record_verified_game(std::any::type_name_of_val(&here), true);
+    record_verified_game(
+        std::any::type_name_of_val(&here),
+        true,
+        GuideAtWrite::Current,
+    );
 }
 
-fn record_verified_game(test: &str, fullscreen: bool) {
+#[test]
+fn sports_hub_refuses_recording_when_the_guide_is_removed_after_approval() {
+    fn here() {}
+    record_verified_game(
+        std::any::type_name_of_val(&here),
+        false,
+        GuideAtWrite::Removed,
+    );
+}
+
+#[test]
+fn full_screen_details_refuse_recording_when_the_guide_is_removed_after_approval() {
+    fn here() {}
+    record_verified_game(
+        std::any::type_name_of_val(&here),
+        true,
+        GuideAtWrite::Removed,
+    );
+}
+
+enum GuideAtWrite {
+    Current,
+    Removed,
+}
+
+fn record_verified_game(test: &str, fullscreen: bool, guide_at_write: GuideAtWrite) {
     let Some(home) = crate::isolated::run_with_env(test, &[("PATINA_SPORTS_HUB", "1")]) else {
         return;
     };
@@ -1825,12 +1858,17 @@ fn record_verified_game(test: &str, fullscreen: bool) {
     // The recorder checks free space at an estimated bitrate. A short airing
     // exercises admission without asking the runner for an hour of disk space.
     let now = crate::support::now().div_euclid(60) * 60;
-    let scheduled_end = now + 180;
+    // Exercise a game that starts inside its Guide cell. The job must keep
+    // the exact end from the verified listing, even on a minute-wide grid.
+    let start = now - 1_800;
+    let scheduled_end = now + 193;
+    let initial_start = iptv_epg::format_xmltv_time(start);
+    let game_start = iptv_epg::format_xmltv_time(start + 17);
     let initial_stop = iptv_epg::format_xmltv_time(now + 3_600);
     let short_stop = iptv_epg::format_xmltv_time(scheduled_end);
     let guide = iptv_app::generated_sports_guide(now).replace(
-        &format!("stop=\"{initial_stop}\""),
-        &format!("stop=\"{short_stop}\""),
+        &format!("channel=\"b\" start=\"{initial_start}\" stop=\"{initial_stop}\""),
+        &format!("channel=\"b\" start=\"{game_start}\" stop=\"{short_stop}\""),
     );
     let mut fixture = launch_with_guide(home, &server, false, guide, |_| {});
     let app = &mut fixture.app;
@@ -1855,31 +1893,49 @@ fn record_verified_game(test: &str, fullscreen: bool) {
         step(app.press_key("m"));
     }
     let opens = iptv_app::player_opens(0);
+    let hold = matches!(guide_at_write, GuideAtWrite::Removed)
+        .then(|| iptv_runtime::boundary_delay::hold_next("recording", "before_schedule_write"));
     step(app.press("id:menu-panel >> role:menuitem[Record now]"));
 
-    let jobs = || {
-        open_database(&fixture.path)
-            .unwrap()
-            .recording_jobs()
-            .unwrap()
-    };
-    step(app.wait_outside(
-        "the Sports recording reached the durable job store",
-        WAIT,
-        || {
-            jobs()
-                .iter()
-                .any(|job| job.request.title == "Northport vs Lake City")
-        },
-    ));
-    let stored = jobs();
-    assert_eq!(stored.len(), 1);
-    assert_eq!(stored[0].request.channel_name, "Local B");
-    assert_eq!(stored[0].request.end, scheduled_end);
-    assert_eq!(
-        stored[0].request.source, fixture.source.0,
-        "recording uses the airing playlist"
-    );
+    if let Some(hold) = hold {
+        // Remove the guide through another connection after approval, leaving
+        // the app's published schedule unchanged until the writer decides.
+        step(app.wait_outside("recording is ready to write", WAIT, || hold.is_entered()));
+        let mut store = open_database(&fixture.path).unwrap();
+        assert!(store.recording_jobs().unwrap().is_empty());
+        assert!(store.delete_epg(fixture.source).unwrap());
+        assert!(store.epg_guide(fixture.source).unwrap().is_none());
+        hold.release();
+        step(app.wait_for_within(
+            "id:app-notice >> text:Saved guide channel is unavailable",
+            WAIT,
+        ));
+        assert!(store.recording_jobs().unwrap().is_empty());
+    } else {
+        let jobs = || {
+            open_database(&fixture.path)
+                .unwrap()
+                .recording_jobs()
+                .unwrap()
+        };
+        step(app.wait_outside(
+            "the Sports recording reached the durable job store",
+            WAIT,
+            || {
+                jobs()
+                    .iter()
+                    .any(|job| job.request.title == "Northport vs Lake City")
+            },
+        ));
+        let stored = jobs();
+        assert_eq!(stored.len(), 1);
+        assert_eq!(stored[0].request.channel_name, "Local B");
+        assert_eq!(stored[0].request.end, scheduled_end);
+        assert_eq!(
+            stored[0].request.source, fixture.source.0,
+            "recording uses the airing playlist"
+        );
+    }
     assert_eq!(iptv_app::player_opens(0), opens);
     assert!(iptv_app::player_has_source(0));
     assert_eq!(crate::vod_library::player(app), player);

@@ -393,20 +393,33 @@ impl RecordingsStore {
     }
 
     pub(crate) fn current(&self, target: Option<iptv_core::recording::AiringTarget>) {
+        if let Some(target) = target {
+            self.record_airing(target, Rc::new(|| true));
+        } else if untracked(|| self.port().record_now_capability()).offered() {
+            self.open();
+        }
+    }
+
+    /// An exact airing stays attached to the request even when Record now
+    /// adjusts the capture window or parental approval delays submission.
+    pub(crate) fn record_airing(
+        &self,
+        target: iptv_core::recording::AiringTarget,
+        current: Rc<dyn Fn() -> bool>,
+    ) {
         let port = self.port();
-        if !port.has_workers() || !untracked(|| port.record_now_capability()).offered() {
+        if !port.has_workers()
+            || !untracked(|| port.record_now_capability()).offered()
+            || !current()
+        {
             return;
         }
-        let Some(target) = target else {
-            self.open();
-            return;
-        };
         if !(target.original.start..target.original.end).contains(&port.wall_unix()) {
             self.notices()
                 .notify(StoreNotice::OnlyProgramOnNowCanRecord);
             return;
         }
-        self.start_request(target.original.clone(), Some(target), Rc::new(|| true));
+        self.start_request(target.original.clone(), Some(target), current);
     }
 
     pub(crate) fn toggle_current(&self) {
@@ -442,28 +455,13 @@ impl RecordingsStore {
         );
     }
 
-    pub(crate) fn record_origin(&self, origin: Origin, current: Option<Rc<dyn Fn() -> bool>>) {
-        let remembered = current.is_none();
-        self.start_origin_guarded(
-            origin,
-            remembered,
-            current.unwrap_or_else(|| Rc::new(|| true)),
-        );
+    pub(crate) fn record_origin(&self, origin: Origin) {
+        self.start_origin(origin, true);
     }
 
     fn start_origin(&self, origin: Origin, remembered: bool) {
-        self.start_origin_guarded(origin, remembered, Rc::new(|| true));
-    }
-
-    fn start_origin_guarded(
-        &self,
-        origin: Origin,
-        remembered: bool,
-        current: Rc<dyn Fn() -> bool>,
-    ) {
         let port = self.port();
-        if !current()
-            || self.screen.with_untracked(|s| s.starting.is_some())
+        if self.screen.with_untracked(|s| s.starting.is_some())
             || !untracked(|| port.record_now_capability()).offered()
         {
             return;
@@ -482,7 +480,7 @@ impl RecordingsStore {
             self.notices().notify(StoreNotice::ChooseAvailableChannel);
             return;
         };
-        self.start_request(request, None, current);
+        self.start_request(request, None, Rc::new(|| true));
     }
 
     fn start_request(

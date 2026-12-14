@@ -667,7 +667,7 @@ impl EpgSchedule {
         minute: i32,
         gap_label: &str,
     ) -> Option<iptv_core::recording::AiringTarget> {
-        use iptv_core::recording::{AiringTarget, Request};
+        use iptv_core::recording::{AiringListing, AiringTarget, Request};
         let key = self.key(channel)?;
         let authority = self.source_authority()?;
         let program = self.program_at(channel, minute);
@@ -698,7 +698,7 @@ impl EpgSchedule {
                 end,
             },
             incarnation: authority.incarnation().into(),
-            listing,
+            listing: listing.map_or(AiringListing::Unlisted, AiringListing::Title),
         })
     }
 

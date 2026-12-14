@@ -966,7 +966,7 @@ impl Store {
         let current = self
             .conn
             .query_row(
-                "SELECT p.start,p.stop,p.title FROM epg_programs p
+                "SELECT p.start,p.stop,p.title,p.sub_title FROM epg_programs p
              JOIN epg_bindings b ON b.epg_channel_id=p.channel_id
              WHERE b.source_id=?1 AND b.channel_key=?2 AND p.start<=?3 AND p.stop>?3
              ORDER BY p.start DESC LIMIT 1",
@@ -976,16 +976,28 @@ impl Store {
                         row.get::<_, i64>(0)?,
                         row.get::<_, i64>(1)?,
                         row.get::<_, String>(2)?,
+                        row.get::<_, Option<String>>(3)?,
                     ))
                 },
             )
             .optional()?;
-        Ok(match (current, &target.listing) {
-            (Some((start, end, title)), Some(expected)) => {
-                start == r.start - offset && end == r.end - offset && title == *expected
+        use iptv_core::recording::AiringListing;
+        let Some((start, end, title, subtitle)) = current else {
+            return Ok(matches!(target.listing, AiringListing::Unlisted));
+        };
+        if start != r.start - offset || end != r.end - offset {
+            return Ok(false);
+        }
+        Ok(match &target.listing {
+            AiringListing::Unlisted => false,
+            AiringListing::Title(expected) => title == *expected,
+            AiringListing::Exact {
+                title: expected,
+                sub_title,
+            } => {
+                title == *expected
+                    && subtitle.as_deref().filter(|s| !s.trim().is_empty()) == sub_title.as_deref()
             }
-            (None, None) => true,
-            _ => false,
         })
     }
 

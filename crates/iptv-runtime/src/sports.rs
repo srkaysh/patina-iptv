@@ -1196,6 +1196,35 @@ impl Runtime {
         self.sports_schedule_row(&*self.schedule(), choice).ok()
     }
 
+    /// Capture the original listing before waiting for Sports or parental approval.
+    /// The caller still needs a current Sports admission before submitting this target.
+    pub fn sports_recording_target(
+        &self,
+        choice: &SportsOption,
+    ) -> Option<iptv_core::recording::AiringTarget> {
+        use iptv_core::recording::{AiringListing, AiringTarget, Request};
+
+        let proof = choice.proof().ok()?;
+        let schedule = self.schedule();
+        let row = self.sports_schedule_row(&*schedule, choice).ok()?;
+        let channel = &choice.option.channel;
+        Some(AiringTarget {
+            original: Request {
+                source: channel.source,
+                channel: channel.channel.clone(),
+                channel_name: schedule.channel_name(row),
+                title: iptv_epg::fold_superscripts(&proof.title).into_owned(),
+                start: proof.airing.start(),
+                end: proof.airing.end(),
+            },
+            incarnation: channel.incarnation.clone(),
+            listing: AiringListing::Exact {
+                title: proof.title.clone(),
+                sub_title: proof.sub_title.clone(),
+            },
+        })
+    }
+
     /// Whether the published Sports evidence verifies the listing displayed on this row now.
     pub fn sports_has_verified_live_listing(
         &self,

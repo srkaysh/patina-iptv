@@ -35,6 +35,75 @@ fn fixture() -> (Store, Request) {
 }
 
 #[test]
+fn recording_matches_the_selected_listing_at_write_time() {
+    use iptv_core::recording::{AiringListing, AiringTarget};
+    let (store, original) = fixture();
+    let now = original.start + 1;
+    let source = original.source;
+    let mut target = AiringTarget {
+        incarnation: store.source_incarnation(crate::SourceId(source)).unwrap(),
+        original,
+        listing: AiringListing::Unlisted,
+    };
+    let matches = |target: &AiringTarget| store.recording_target_current(target, now).unwrap();
+    assert!(matches(&target));
+    let db = &store.conn;
+    db.execute("INSERT INTO epg_guides(source_id) VALUES (?1)", [source])
+        .unwrap();
+    db.execute(
+        "INSERT INTO epg_feeds(source_id,feed_id,url,priority,fetched_at)
+                VALUES (?1,1,'https://example.test/generated.xml',0,0)",
+        [source],
+    )
+    .unwrap();
+    db.execute(
+        "INSERT INTO epg_channels(id,source_id,feed_id,epg_channel)
+                VALUES (1,?1,1,'generated')",
+        [source],
+    )
+    .unwrap();
+    db.execute(
+        "INSERT INTO epg_bindings(source_id,channel_key,epg_channel_id,match_kind)
+                VALUES (?1,?2,1,'id')",
+        params![source, target.original.channel],
+    )
+    .unwrap();
+    db.execute(
+        "INSERT INTO epg_programs(channel_id,start,stop,title,sub_title)
+                VALUES (1,?1,?2,?3,'Game A')",
+        params![
+            target.original.start,
+            target.original.end,
+            target.original.title
+        ],
+    )
+    .unwrap();
+    assert!(!matches(&target));
+    let title = target.original.title.clone();
+    target.listing = AiringListing::Exact {
+        title: title.clone(),
+        sub_title: Some("Game A".into()),
+    };
+    assert!(matches(&target));
+    db.execute("UPDATE epg_programs SET sub_title='Game B'", [])
+        .unwrap();
+    assert!(!matches(&target));
+    target.listing = AiringListing::Exact {
+        title: title.clone(),
+        sub_title: None,
+    };
+    assert!(!matches(&target));
+    db.execute("UPDATE epg_programs SET sub_title=' '", [])
+        .unwrap();
+    assert!(matches(&target));
+    target.listing = AiringListing::Title(title);
+    assert!(matches(&target));
+    db.execute("UPDATE epg_programs SET title='Replacement'", [])
+        .unwrap();
+    assert!(!matches(&target));
+}
+
+#[test]
 fn series_occurrences_keep_raw_identity_across_padding_cancellation_and_retry() {
     use iptv_core::recording::{Repeat, Rule, RuleId};
     let (mut store, original) = fixture();
