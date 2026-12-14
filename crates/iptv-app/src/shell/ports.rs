@@ -67,6 +67,9 @@ impl NoticePort for LiveNoticePort {
             StoreNotice::RecentChannelChangesSaveFailed => {
                 tr("Recent channel changes could not be saved; try again")
             }
+            StoreNotice::SearchHistoryClearFailed => {
+                tr("Could not clear recent searches. Try again.")
+            }
             StoreNotice::BackupWriting => tr("Writing backup…"),
             StoreNotice::BackupSaved => tr("Backup saved"),
             StoreNotice::BackupCanceled => tr("Backup canceled"),

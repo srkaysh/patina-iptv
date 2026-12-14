@@ -449,3 +449,117 @@ fn search_history_clear_orders_unpolled_saves_and_consumes_legacy_input() {
             .is_empty()
     );
 }
+
+fn queries(entries: &[&str]) -> iptv_search::SearchHistory {
+    iptv_search::SearchHistory::from_list(entries, iptv_search::SearchHistory::DEFAULT_CAPACITY)
+}
+
+#[test]
+fn search_history_recovery_keeps_unapplied_queries_unless_cleared() {
+    for clear in [false, true] {
+        let (dir, key, _, _, _) = seeded();
+        let legacy = dir.path().join("search-history.json");
+        // A directory cannot be read as a file, even with elevated privileges.
+        std::fs::create_dir(&legacy).unwrap();
+        let runtime = owner(dir.path(), &key);
+        for query in ["first", "second"] {
+            assert!(block_on(runtime.merge_search_history(queries(&[query]))).is_err());
+            assert!(!runtime.search_history_loaded());
+        }
+        let db = dir.path().join("iptv.sqlite");
+        assert!(
+            Store::open_encrypted(&db, &key)
+                .unwrap()
+                .search_history()
+                .unwrap()
+                .is_empty()
+        );
+        std::fs::remove_dir(&legacy).unwrap();
+        std::fs::write(&legacy, br#"["older"]"#).unwrap();
+        if clear {
+            block_on(runtime.clear_search_history()).unwrap();
+        }
+        assert!(block_on(runtime.refresh_search_history()).unwrap());
+        let expected = if clear {
+            vec![]
+        } else {
+            vec!["second", "first", "older"]
+        };
+        assert_eq!(runtime.search_history(), expected);
+        assert!(!legacy.exists());
+        assert!(runtime.drain_services());
+        drop(runtime);
+        assert_eq!(
+            Store::open_encrypted(&db, &key)
+                .unwrap()
+                .search_history()
+                .unwrap(),
+            expected
+        );
+    }
+}
+
+#[test]
+fn search_history_replies_cannot_replay_edits_or_hide_a_failed_clear() {
+    let (dir, key, _, _, _) = seeded();
+    let legacy = dir.path().join("search-history.json");
+    let runtime = owner(dir.path(), &key);
+    let old = runtime.merge_search_history(queries(&["older"]));
+    let newer = runtime.merge_search_history(queries(&["newer"]));
+    assert!(block_on(newer).unwrap());
+    assert!(!block_on(old).unwrap());
+    assert_eq!(runtime.search_history(), ["newer", "older"]);
+
+    // The SQLite clear commits, but legacy removal fails. A later successful
+    // save must not make the failure disappear or have its cache invalidated.
+    std::fs::create_dir(&legacy).unwrap();
+    let failed = runtime.clear_search_history();
+    // FIFO barrier without attempting legacy migration at this path.
+    let other = dir.path().join("absent.json");
+    assert!(
+        block_on(commands::load_search_history(&runtime, other))
+            .unwrap()
+            .is_empty()
+    );
+    std::fs::remove_dir(&legacy).unwrap();
+    assert!(block_on(runtime.merge_search_history(queries(&["latest"]))).unwrap());
+    assert!(block_on(failed).is_err());
+    assert_eq!(runtime.search_history(), ["latest"]);
+    assert!(runtime.drain_services());
+    drop(runtime);
+    assert_eq!(
+        Store::open_encrypted(dir.path().join("iptv.sqlite"), &key)
+            .unwrap()
+            .search_history()
+            .unwrap(),
+        ["latest"]
+    );
+}
+
+#[test]
+fn search_history_on_a_restarted_service_rejects_old_edits_and_replies() {
+    let (dir, key, _, _, _) = seeded();
+    let runtime = owner(dir.path(), &key);
+    let legacy = dir.path().join("search-history.json");
+    let stale_read = runtime.refresh_search_history();
+    // Finish the writer read, retaining its reply until after the restart.
+    assert!(
+        block_on(commands::load_search_history(&runtime, legacy.clone()))
+            .unwrap()
+            .is_empty()
+    );
+    std::fs::create_dir(&legacy).unwrap();
+    assert!(block_on(runtime.merge_search_history(queries(&["abandoned"]))).is_err());
+    std::fs::remove_dir(&legacy).unwrap();
+    let previous = runtime.search_history_epoch();
+    runtime.start_services();
+    assert_ne!(runtime.search_history_epoch(), previous);
+    assert!(block_on(runtime.merge_search_history(queries(&["current"]))).unwrap());
+    assert!(!block_on(stale_read).unwrap());
+    assert_eq!(runtime.search_history(), ["current"]);
+    assert_eq!(
+        block_on(commands::load_search_history(&runtime, legacy)).unwrap(),
+        ["current"]
+    );
+    assert!(runtime.drain_services());
+}

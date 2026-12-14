@@ -191,6 +191,7 @@ iptv-app/src/screens/search_view.rs	minmax(0, 1fr) auto
 # Logical key name from the raw keyboard event.
 iptv-app/src/shell/input/keys.rs	Escape
 # Privacy command returns a fixed localized failure at the shell, never this diagnostic.
+iptv-runtime/src/store_service/system_repo.rs	legacy search history could not be read
 iptv-runtime/src/store_service/system_repo.rs	legacy search history could not be removed
 # Redacted Debug type/variant labels; views render typed state with their own wording.
 iptv-core/src/playback.rs	PlaySource

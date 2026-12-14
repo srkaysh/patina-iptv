@@ -20,15 +20,14 @@ pub(crate) struct FakeSearchPort {
     program: Option<ProgramHit>,
     timing: Rc<Cell<(UnixTime, u8)>>,
     history: Rc<RefCell<Option<Vec<String>>>>,
-    saved: Rc<RefCell<Vec<String>>>,
+    clear: Rc<Cell<u64>>,
     ticket: Rc<Cell<u64>>,
 }
 
 impl FakeSearchPort {
     pub(crate) fn new(history: Vec<String>) -> Self {
         let port = Self::default();
-        port.saved.replace(history.clone());
-        port.install_search_history(history);
+        port.history.replace(Some(history));
         port
     }
 }
@@ -42,41 +41,27 @@ impl SearchPort for FakeSearchPort {
         self.history.borrow().clone().unwrap_or_default()
     }
 
-    fn search_history_loaded(&self) -> bool {
-        self.history.borrow().is_some()
+    fn search_history_epoch(&self) -> (u64, u64) {
+        (0, self.clear.get())
     }
 
-    fn search_history_matches(&self, list: &[String]) -> bool {
-        self.history.borrow().as_deref() == Some(list)
-    }
-
-    fn clear_loaded_search_history(&self) {
-        self.history.replace(None);
-    }
-
-    fn install_search_history(&self, list: Vec<String>) {
-        self.history.replace(Some(list));
-    }
-
-    fn load_search_history(&self) -> BoxFuture<Result<Vec<String>, ()>> {
-        let history = self.saved.borrow().clone();
-        Box::pin(async { Ok(history) })
+    fn load_search_history(&self) -> BoxFuture<Result<bool, ()>> {
+        Box::pin(async { Ok(true) })
     }
 
     fn clear_search_history(&self) -> BoxFuture<Result<(), ()>> {
-        let saved = Rc::clone(&self.saved);
-        Box::pin(async move {
-            saved.borrow_mut().clear();
-            Ok(())
-        })
+        self.clear.set(self.clear.get() + 1);
+        self.history.replace(Some(Vec::new()));
+        Box::pin(async { Ok(()) })
     }
 
-    fn save_search_history(&self, list: Vec<String>) -> BoxFuture<Result<(), ()>> {
-        let saved = Rc::clone(&self.saved);
-        Box::pin(async move {
-            saved.replace(list);
-            Ok(())
-        })
+    fn merge_search_history(&self, edits: iptv_search::SearchHistory) -> BoxFuture<Result<(), ()>> {
+        use iptv_search::SearchHistory;
+        let mut history =
+            SearchHistory::from_list(self.search_history(), SearchHistory::DEFAULT_CAPACITY);
+        history.merge(&edits);
+        self.history.replace(Some(history.to_list()));
+        Box::pin(async { Ok(()) })
     }
 
     fn prepare_search_channels(&self, _version: u64) {}

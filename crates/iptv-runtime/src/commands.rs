@@ -348,6 +348,20 @@ pub fn channel(
     }
 }
 
+/// Merge only deliberate searches in FIFO admission order. The existing
+/// save command remains a full replacement, including an empty replacement.
+pub fn merge_search_history(
+    owner: &crate::Runtime,
+    legacy: std::path::PathBuf,
+    edits: iptv_search::SearchHistory,
+) -> impl Future<Output = Result<Vec<String>, crate::Error>> + use<> {
+    let saved = owner
+        .services()
+        .system()
+        .merge_search_history(legacy, edits);
+    async move { saved.await.map_err(crate::Error::from) }
+}
+
 pub fn save_search_history(
     owner: &crate::Runtime,
     history: Vec<String>,

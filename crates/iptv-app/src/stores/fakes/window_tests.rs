@@ -899,3 +899,268 @@ fn assert_missing_playback_facts(window: Owner) {
     assert!(!root::shared::any_vod(window));
     assert!(!root::shared::any_vod_untracked(window));
 }
+
+#[cfg(not(target_arch = "wasm32"))]
+mod history_order {
+    use super::*;
+    use crate::shell::ports::search::LiveSearchPort;
+    use iptv_runtime::commands::{load_search_history, save_search_history};
+    use std::cell::RefCell;
+
+    // Delay delivery only. LiveSearchPort submits its commands immediately to
+    // the real writer. The next read is a barrier for all preceding commands.
+    #[derive(Clone, Default)]
+    struct Tasks(Rc<RefCell<Vec<BoxFuture<()>>>>);
+
+    impl TaskPort for Tasks {
+        fn spawn(&self, task: BoxFuture<()>) {
+            self.0.borrow_mut().push(task);
+        }
+    }
+
+    #[derive(Debug, Clone, Copy)]
+    enum Case {
+        Untouched,
+        DisposeOnly,
+        ClearThenClose,
+        ClearThenNewQuery,
+        NewQueryThenStaleClose,
+        PreClearTouch,
+        Reselect,
+        BothSave,
+        DisposedLoad,
+        LoadBeforeOpen,
+        LoadBeforeClose,
+        LoadAfterClose,
+        ClearBeforeLoad,
+        HiddenBeforeClose,
+    }
+
+    fn check(case: Case, expected: &[&str]) {
+        use Case::*;
+        let ui = Runtime::default();
+        let _entered = ui.enter();
+        let executor = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let runtime = || {
+            let rt = Rc::new(iptv_runtime::Runtime::new(iptv_runtime::Ports::new(
+                dir.path().to_owned(),
+                |_| Ok(iptv_runtime::model::DatabaseKey::from_bytes([0x44; 32])),
+            )));
+            rt.start_services();
+            rt
+        };
+        let saved = |rt: &iptv_runtime::Runtime| {
+            let legacy = dir.path().join("search-history.json");
+            executor.block_on(load_search_history(rt, legacy)).unwrap()
+        };
+        let rt = runtime();
+        executor
+            .block_on(save_search_history(&rt, vec!["older".into()]))
+            .unwrap();
+        let tasks = Tasks::default();
+        let registry = SearchRegistry::new();
+        let window = |surface| {
+            create_root(|| {
+                let mut hooks = search::hooks();
+                hooks.show_history = Rc::new(move || !matches!(case, HiddenBeforeClose));
+                let store = SearchStore::new(
+                    surface,
+                    registry.clone(),
+                    LiveSearchPort::new(rt.clone()),
+                    tasks.clone(),
+                    NoUi,
+                    NoUi,
+                    hooks,
+                );
+                FixtureStores::default().with(store).provide();
+                store
+            })
+        };
+        let screen = |store: SearchStore| {
+            store
+                .read_screen(|s| s.state.history().to_list())
+                .expect("mounted search")
+        };
+        let submit = |owner, store| {
+            root::search::apply(owner, SearchAction::Type("newer".into()));
+            root::search::apply(owner, SearchAction::Ok);
+            assert_eq!(screen(store).first().unwrap(), "newer");
+        };
+        let close = |owner| {
+            root::search::key(owner, Action::Back);
+            assert!(!root::search::is_open(owner));
+        };
+
+        let (main, main_store) = window(0);
+        root::search::load_saved_history(main);
+        let startup = tasks.0.borrow_mut().pop().expect("startup read");
+        assert_eq!(saved(&rt), ["older"]);
+        assert!(!rt.search_history_loaded());
+        match case {
+            Untouched
+            | DisposeOnly
+            | ClearThenClose
+            | ClearThenNewQuery
+            | BothSave
+            | Reselect
+            | PreClearTouch
+            | NewQueryThenStaleClose => {
+                executor.block_on(startup);
+                let (secondary, other) = window(1);
+                root::search::open(secondary);
+                assert_eq!(screen(other), ["older"]);
+                match case {
+                    BothSave | NewQueryThenStaleClose => {
+                        if matches!(case, BothSave) {
+                            root::search::apply(secondary, SearchAction::Type("another".into()));
+                            root::search::apply(secondary, SearchAction::Ok);
+                        }
+                        root::search::open(main);
+                        submit(main, main_store);
+                        close(main);
+                        assert_eq!(saved(&rt), ["newer", "older"]);
+                    }
+                    Untouched => {}
+                    PreClearTouch => {
+                        submit(secondary, other);
+                        root::search::clear_history(main);
+                        root::search::clear_history(main);
+                    }
+                    _ => {
+                        root::search::clear_history(main);
+                        assert!(rt.search_history().is_empty());
+                        assert!(saved(&rt).is_empty());
+                    }
+                }
+                if matches!(case, Reselect) {
+                    root::search::apply(
+                        secondary,
+                        SearchAction::Pick(iptv_presentation::search::Focus::History(
+                            "older".into(),
+                        )),
+                    );
+                }
+                if matches!(case, ClearThenNewQuery) {
+                    submit(secondary, other);
+                }
+                if !matches!(case, DisposeOnly) {
+                    close(secondary);
+                }
+                secondary.dispose();
+            }
+            DisposedLoad => {
+                let (secondary, _) = window(1);
+                root::search::load_saved_history(secondary);
+                let stale = tasks.0.borrow_mut().pop().unwrap();
+                secondary.dispose();
+                root::search::clear_history(main);
+                executor.block_on(stale);
+                executor.block_on(startup);
+            }
+            LoadBeforeOpen => {
+                executor.block_on(startup);
+                root::search::open(main);
+                assert_eq!(screen(main_store), ["older"]);
+                submit(main, main_store);
+                close(main);
+            }
+            LoadBeforeClose | LoadAfterClose | ClearBeforeLoad | HiddenBeforeClose => {
+                root::search::open(main);
+                assert!(screen(main_store).is_empty());
+                submit(main, main_store);
+                assert_eq!(screen(main_store), ["newer"]);
+                if matches!(case, LoadAfterClose) {
+                    close(main);
+                    let save = tasks.0.borrow_mut().pop().expect("merge reply");
+                    executor.block_on(startup);
+                    assert!(!rt.search_history_loaded());
+                    executor.block_on(save);
+                } else {
+                    if matches!(case, ClearBeforeLoad) {
+                        root::search::clear_history(main);
+                        assert!(saved(&rt).is_empty());
+                    }
+                    executor.block_on(startup);
+                    close(main);
+                }
+            }
+        }
+
+        // Search debounce is unrelated to history. Neither it nor a delayed
+        // save acknowledgement can submit the synchronous writes above.
+        let cache = rt.search_history();
+        let stored = saved(&rt);
+        tasks.0.borrow_mut().clear();
+        main.dispose();
+        assert!(rt.drain_services());
+        drop(rt);
+        let fresh = runtime();
+        assert!(!fresh.search_history_loaded());
+        let reopened = saved(&fresh);
+        assert!(fresh.drain_services());
+        assert_eq!(stored, reopened);
+        assert_eq!(cache, reopened);
+        assert_eq!(reopened, expected, "{case:?}");
+    }
+
+    #[test]
+    fn untouched() {
+        check(Case::Untouched, &["older"]);
+    }
+    #[test]
+    fn dispose_only() {
+        check(Case::DisposeOnly, &[]);
+    }
+    #[test]
+    fn clear_then_close() {
+        check(Case::ClearThenClose, &[]);
+    }
+    #[test]
+    fn clear_then_new_query() {
+        check(Case::ClearThenNewQuery, &["newer"]);
+    }
+    #[test]
+    fn new_query_then_stale_close() {
+        check(Case::NewQueryThenStaleClose, &["newer", "older"]);
+    }
+    #[test]
+    fn load_before_open() {
+        check(Case::LoadBeforeOpen, &["newer", "older"]);
+    }
+    #[test]
+    fn load_before_close() {
+        check(Case::LoadBeforeClose, &["newer", "older"]);
+    }
+    #[test]
+    fn load_after_close() {
+        check(Case::LoadAfterClose, &["newer", "older"]);
+    }
+    #[test]
+    fn clear_before_load() {
+        check(Case::ClearBeforeLoad, &[]);
+    }
+    #[test]
+    fn hidden_before_close() {
+        check(Case::HiddenBeforeClose, &["newer", "older"]);
+    }
+
+    #[test]
+    fn a_query_confirmed_before_clear_is_not_saved_on_close() {
+        check(Case::PreClearTouch, &[]);
+    }
+    #[test]
+    fn selecting_the_same_row_after_clear_is_a_new_interaction() {
+        check(Case::Reselect, &["older"]);
+    }
+    #[test]
+    fn concurrent_queries_are_ordered_by_save_admission() {
+        check(Case::BothSave, &["another", "newer", "older"]);
+    }
+    #[test]
+    fn a_disposed_windows_delayed_read_cannot_undo_a_clear() {
+        check(Case::DisposedLoad, &[]);
+    }
+}

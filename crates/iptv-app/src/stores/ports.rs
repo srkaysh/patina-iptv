@@ -27,6 +27,7 @@ pub(crate) enum StoreNotice {
     ParentalBlockFailed,
     ParentalLocked,
     RecentChannelChangesSaveFailed,
+    SearchHistoryClearFailed,
     BackupWriting,
     BackupSaved,
     BackupCanceled,
