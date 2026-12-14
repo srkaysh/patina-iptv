@@ -936,6 +936,7 @@ fn failure(err: &SyncError) -> SyncFailure {
         SyncError::Refused(Refusal::Unauthorized) => SyncFailure::CodeRefused,
         SyncError::Refused(Refusal::Declined) => SyncFailure::Declined,
         SyncError::Refused(Refusal::Busy) => SyncFailure::Busy,
+        SyncError::RemoteSaveFailed => SyncFailure::RemoteSaveFailed,
         SyncError::Protocol(_)
         | SyncError::Transport(_)
         | SyncError::Timeout

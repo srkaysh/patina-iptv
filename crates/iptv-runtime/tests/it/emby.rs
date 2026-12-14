@@ -420,7 +420,9 @@ async fn emby_import_play_resume_watch_and_reauthenticate() {
         let (_, stream) = owner.vod_play(details, movie.key.clone(), true).await.unwrap();
         owner.observe_vod_session(&stream, iptv_core::vod::Progress { position_ms: 0, ..Default::default() });
         server.check_in("Sessions/Playing", 0).await;
-        owner.stop_vod_session(&stream, iptv_core::vod::Progress { position_ms: 360_000, ..Default::default() }, true);
+        // The local checkpoint can still take precedence while the played response is in flight.
+        // Use the same terminal sample as the player for either ordering.
+        owner.stop_vod_session(&stream, iptv_core::vod::Progress::observed(360_000, None, true), true);
         server.check_in("Sessions/Playing/Stopped", 3_600_000_000).await;
         server.check_in("Users/user-1/PlayedItems/movie-1", 0).await;
         assert!(owner.vod_details(movie.key.clone()).await.unwrap().item.progress.completed);

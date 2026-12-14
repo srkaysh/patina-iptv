@@ -46,6 +46,8 @@ pub enum SyncError {
     /// The number was tried too often; the session ended.
     NumberSpent,
     Protocol(&'static str),
+    /// The receiver acknowledged the transfer but could not finish saving it.
+    RemoteSaveFailed,
     /// The sharing device did not hand over its library.
     Refused(Refusal),
     Transport(String),
@@ -62,6 +64,7 @@ impl fmt::Display for SyncError {
             Self::WrongNumber => f.write_str("the number is not the other device's"),
             Self::WrongDirection => f.write_str("the code is for the other direction"),
             Self::Refused(reason) => write!(f, "the other device refused: {reason:?}"),
+            Self::RemoteSaveFailed => f.write_str("the other device could not finish saving"),
             Self::Transport(msg) => f.write_str(msg),
             Self::Timeout => f.write_str("timed out waiting for the other device"),
             Self::Canceled => f.write_str("canceled"),

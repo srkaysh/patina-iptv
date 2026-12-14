@@ -471,7 +471,13 @@ fn the_receiving_tv_reviews_setup_before_the_library_changes() {
     use iptv_settings::keys;
     use iptv_sync::{DeviceSetup, GuideChoices};
 
-    for (accept, library) in [(false, true), (true, true), (true, false)] {
+    for (refusal, library) in [
+        (Some(SyncFailure::Declined), true),
+        (Some(SyncFailure::ProfileUnavailable), true),
+        (Some(SyncFailure::ProfileUnavailable), false),
+        (None, true),
+        (None, false),
+    ] {
         let (phone, tv) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
         let tasks = Rc::new(LocalTasks::default());
         let sender = device(phone.path(), Some("phone"), None, &tasks);
@@ -493,8 +499,8 @@ fn the_receiving_tv_reviews_setup_before_the_library_changes() {
                     assert!(playlists(owner.data_dir()).is_empty());
                     assert!(setup.profile.as_deref() == Some("synthetic"));
                     seen.set(true);
-                    if !accept {
-                        return Err(SyncFailure::Declined);
+                    if let Some(reason) = refusal {
+                        return Err(reason);
                     }
                     Ok(Box::pin(async move {
                         assert_eq!(playlists(owner.data_dir()).len(), usize::from(library));
@@ -543,10 +549,16 @@ fn the_receiving_tv_reviews_setup_before_the_library_changes() {
             )
         });
         assert!(reviewed.get());
-        if !accept {
-            assert_eq!(phase(&sender), SyncPhase::Failed(SyncFailure::Declined));
-            assert_eq!(phase(&receiver), SyncPhase::Failed(SyncFailure::Declined));
+        if let Some(reason) = refusal {
+            let reported = if reason == SyncFailure::Declined {
+                reason
+            } else {
+                SyncFailure::RemoteSaveFailed
+            };
+            assert_eq!(phase(&sender), SyncPhase::Failed(reported));
+            assert_eq!(phase(&receiver), SyncPhase::Failed(reason));
         }
+        let accept = refusal.is_none();
         assert_eq!(matches!(phase(&sender), SyncPhase::Shared { .. }), accept);
         assert_eq!(
             matches!(phase(&receiver), SyncPhase::Imported { .. }),
