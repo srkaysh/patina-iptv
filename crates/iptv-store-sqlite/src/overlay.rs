@@ -488,6 +488,28 @@ impl Store {
         id: &ContentId,
         name: Option<&str>,
     ) -> Result<()> {
+        self.rename_channel_checked(source, None, id, name)
+    }
+
+    /// Sets or restores a channel's custom name only if `source` still has
+    /// `incarnation` inside the accepting writer transaction.
+    pub fn rename_channel_if_current(
+        &mut self,
+        source: SourceId,
+        incarnation: &str,
+        id: &ContentId,
+        name: Option<&str>,
+    ) -> Result<()> {
+        self.rename_channel_checked(source, Some(incarnation), id, name)
+    }
+
+    fn rename_channel_checked(
+        &mut self,
+        source: SourceId,
+        incarnation: Option<&str>,
+        id: &ContentId,
+        name: Option<&str>,
+    ) -> Result<()> {
         let now = self.now();
         let fts = self.fts_index;
         let value = name
@@ -497,6 +519,9 @@ impl Store {
         let tx = self
             .conn
             .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        if let Some(expected) = incarnation {
+            crate::guide_revisions::ensure_source_incarnation(&tx, source, expected)?;
+        }
         set_overlay_columns(&tx, source, id, &[("custom_name", value)], now)?;
         search::reindex_channel(&tx, fts, source, id)?;
         tx.commit()?;

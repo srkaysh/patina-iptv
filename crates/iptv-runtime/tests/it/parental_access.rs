@@ -164,7 +164,7 @@ fn channel_category_movie_settings_and_restart_enforce_authority() {
     support::block_on(commands::rename_channel(
         &owner,
         source,
-        incarnation,
+        incarnation.clone(),
         public.id.clone(),
         "Generated alias".into(),
     ))
@@ -175,6 +175,7 @@ fn channel_category_movie_settings_and_restart_enforce_authority() {
         iptv_library::OrganizationScope::Groups,
         group.id.clone(),
         "Generated group name".into(),
+        incarnation,
     ))
     .unwrap();
     support::block_on(iptv_runtime::data::rename(

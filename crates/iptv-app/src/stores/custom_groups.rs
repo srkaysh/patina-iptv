@@ -5,6 +5,7 @@
 //! projections and named commands (no localized prose, no `Ui`, no
 //! `WindowSet`).
 
+use std::collections::BTreeSet;
 use std::rc::Rc;
 
 use iptv_core::membership::Member;
@@ -55,14 +56,18 @@ pub(crate) trait CustomGroupsPort {
 #[derive(Clone)]
 #[allow(clippy::type_complexity)]
 pub(crate) struct CustomGroupsHooks {
-    pub(crate) protected_settings: Rc<dyn Fn(Box<dyn FnOnce()>)>,
+    pub(crate) protected_settings_if: Rc<dyn Fn(Box<dyn Fn() -> bool>, Box<dyn FnOnce()>)>,
     pub(crate) open_reorder: Rc<dyn Fn(SourceId, CustomGroupId)>,
 }
 
 impl Default for CustomGroupsHooks {
     fn default() -> Self {
         Self {
-            protected_settings: Rc::new(|done| done()),
+            protected_settings_if: Rc::new(|current, done| {
+                if current() {
+                    done();
+                }
+            }),
             open_reorder: Rc::new(|_, _| {}),
         }
     }
@@ -298,34 +303,7 @@ impl CustomGroupsStore {
         let Some(s) = self.read(Clone::clone) else {
             return;
         };
-        let removing = match s.page {
-            Page::Members if index == 5 => s.origin(),
-            Page::Destination(true) if index > 0 => s.origin(),
-            Page::Delete(g) if index > 0 => Some(g),
-            _ => None,
-        };
-        let pinned_destination = match s.page {
-            Page::Destination(true) if index > 0 => s
-                .groups
-                .iter()
-                .filter(|g| Some(g.id) != s.origin())
-                .nth(index - 1)
-                .map(|g| g.id),
-            _ => None,
-        };
         let deps = self.deps();
-        if let Some(group) = removing
-            && deps.port.needs_parental_for_group(s.source, group)
-        {
-            if let Some(target_id) = pinned_destination {
-                (deps.hooks.protected_settings)(Box::new(move || {
-                    self.transfer_to_group(target_id, true);
-                }));
-            } else {
-                (deps.hooks.protected_settings)(Box::new(move || self.act(index)));
-            }
-            return;
-        }
         match s.page {
             Page::Groups => match index {
                 0 => self.begin_text(Text::Create),
@@ -354,18 +332,9 @@ impl CustomGroupsStore {
                     self.update(|s| s.show_page(Page::Destination(index == 4), 0));
                 }
                 5 if s.origin().is_some() => {
-                    let ids: Vec<_> = s
-                        .members
-                        .selection()
-                        .into_iter()
-                        .map(ContentId::from_stored)
-                        .collect();
                     let origin = s.origin().unwrap();
-                    self.mutate(
-                        s.source,
-                        deps.port.remove_custom_members(origin, ids),
-                        Self::report,
-                    );
+                    let selection = s.members.selection();
+                    self.remove_selected(s.source, origin, selection, self.current_epoch());
                 }
                 _ => {}
             },
@@ -382,22 +351,21 @@ impl CustomGroupsStore {
                 else {
                     return;
                 };
-                self.transfer_to_group(target.id, moving);
+                let selection = s.members.selection();
+                self.transfer_to_group(
+                    s.source,
+                    s.origin(),
+                    target.id,
+                    selection,
+                    moving,
+                    self.current_epoch(),
+                );
             }
             Page::Delete(g) => {
                 if index == 0 {
                     self.back();
                 } else {
-                    self.mutate(
-                        s.source,
-                        deps.port.delete_custom_group(g),
-                        |store, result| {
-                            if result.is_ok() {
-                                store.update(|s| s.show_page(Page::Groups, 0));
-                            }
-                            store.report(result);
-                        },
-                    );
+                    self.delete_group(s.source, g, self.current_epoch());
                 }
             }
         }
@@ -570,39 +538,135 @@ impl CustomGroupsStore {
         });
     }
 
-    fn transfer_to_group(self, target: CustomGroupId, moving: bool) {
-        if !self.owner.is_live() {
+    fn same_selection_set(live: &[String], expected: &BTreeSet<String>) -> bool {
+        live.len() == expected.len() && live.iter().all(|id| expected.contains(id))
+    }
+
+    fn matches_remove(
+        self,
+        generation: u64,
+        source: SourceId,
+        origin: CustomGroupId,
+        selection: &BTreeSet<String>,
+    ) -> bool {
+        self.is_current(generation)
+            && self.read(|s| {
+                s.source == source
+                    && s.page == Page::Members
+                    && s.origin() == Some(origin)
+                    && Self::same_selection_set(&s.members.selection(), selection)
+            }) == Some(true)
+    }
+
+    fn remove_selected(
+        self,
+        source: SourceId,
+        origin: CustomGroupId,
+        selection: Vec<String>,
+        generation: u64,
+    ) {
+        let expected: BTreeSet<String> = selection.iter().cloned().collect();
+        if !self.matches_remove(generation, source, origin, &expected) {
             return;
         }
-        let Some(s) = self.read(Clone::clone) else {
+        let deps = self.deps();
+        if deps.port.needs_parental_for_group(source, origin) {
+            (deps.hooks.protected_settings_if)(
+                Box::new(move || self.matches_remove(generation, source, origin, &expected)),
+                Box::new(move || self.remove_selected(source, origin, selection, generation)),
+            );
             return;
-        };
-        if s.page != Page::Destination(moving)
-            || Some(target) == s.origin()
-            || !s.groups.iter().any(|g| g.id == target)
-        {
+        }
+        let ids: Vec<_> = selection.into_iter().map(ContentId::from_stored).collect();
+        self.mutate(
+            source,
+            deps.port.remove_custom_members(origin, ids),
+            Self::report,
+        );
+    }
+
+    fn matches_delete(self, generation: u64, source: SourceId, group: CustomGroupId) -> bool {
+        self.is_current(generation)
+            && self.read(|s| s.source == source && s.page == Page::Delete(group)) == Some(true)
+    }
+
+    fn delete_group(self, source: SourceId, group: CustomGroupId, generation: u64) {
+        if !self.matches_delete(generation, source, group) {
+            return;
+        }
+        let deps = self.deps();
+        if deps.port.needs_parental_for_group(source, group) {
+            (deps.hooks.protected_settings_if)(
+                Box::new(move || self.matches_delete(generation, source, group)),
+                Box::new(move || self.delete_group(source, group, generation)),
+            );
+            return;
+        }
+        self.mutate(
+            source,
+            deps.port.delete_custom_group(group),
+            |store, result| {
+                if result.is_ok() {
+                    store.update(|s| s.show_page(Page::Groups, 0));
+                }
+                store.report(result);
+            },
+        );
+    }
+
+    fn matches_transfer(
+        self,
+        generation: u64,
+        source: SourceId,
+        origin: Option<CustomGroupId>,
+        target: CustomGroupId,
+        selection: &BTreeSet<String>,
+        moving: bool,
+    ) -> bool {
+        self.is_current(generation)
+            && self.read(|s| {
+                s.source == source
+                    && s.page == Page::Destination(moving)
+                    && s.origin() == origin
+                    && Some(target) != origin
+                    && s.groups.iter().any(|g| g.id == target)
+                    && Self::same_selection_set(&s.members.selection(), selection)
+            }) == Some(true)
+    }
+
+    fn transfer_to_group(
+        self,
+        source: SourceId,
+        origin: Option<CustomGroupId>,
+        target: CustomGroupId,
+        selection: Vec<String>,
+        moving: bool,
+        generation: u64,
+    ) {
+        let expected: BTreeSet<String> = selection.iter().cloned().collect();
+        if !self.matches_transfer(generation, source, origin, target, &expected, moving) {
             return;
         }
         let deps = self.deps();
         if moving
-            && let Some(origin) = s.origin()
-            && deps.port.needs_parental_for_group(s.source, origin)
+            && let Some(origin_group) = origin
+            && deps.port.needs_parental_for_group(source, origin_group)
         {
-            (deps.hooks.protected_settings)(Box::new(move || {
-                self.transfer_to_group(target, moving);
-            }));
+            (deps.hooks.protected_settings_if)(
+                Box::new(move || {
+                    self.matches_transfer(generation, source, origin, target, &expected, moving)
+                }),
+                Box::new(move || {
+                    self.transfer_to_group(source, origin, target, selection, moving, generation);
+                }),
+            );
             return;
         }
-        let ids: Vec<_> = s
-            .members
-            .selection()
-            .into_iter()
-            .map(ContentId::from_stored)
-            .collect();
+        let ids: Vec<_> = selection.into_iter().map(ContentId::from_stored).collect();
         self.mutate(
-            s.source,
+            source,
             deps.port
-                .transfer_custom_members(s.source, s.origin(), target, ids, moving),
+                .transfer_custom_members(source, origin, target, ids, moving),
             move |store, result| match result {
                 Ok(count) => {
                     store.update(|s| s.finish_transfer(String::new()));
@@ -627,12 +691,22 @@ impl CustomGroupsStore {
         if !self.owner.is_live() {
             return;
         }
-        let deps = self.deps();
-        if deps.port.needs_parental_for_source(source) {
-            (deps.hooks.protected_settings)(Box::new(move || self.open_with(source, members)));
+        let generation = self.next_epoch();
+        self.open_with_epoch(source, members, generation);
+    }
+
+    fn open_with_epoch(self, source: SourceId, members: Option<ChannelScope>, generation: u64) {
+        if !self.owner.is_live() || self.current_epoch() != generation {
             return;
         }
-        self.next_epoch();
+        let deps = self.deps();
+        if deps.port.needs_parental_for_source(source) {
+            (deps.hooks.protected_settings_if)(
+                Box::new(move || self.owner.is_live() && self.current_epoch() == generation),
+                Box::new(move || self.open_with_epoch(source, members, generation)),
+            );
+            return;
+        }
         self.status.set(CustomGroupsStatus::None);
         self.state.set(Some(Open::new(source)));
         let revision = self.next_reload_revision();
@@ -818,6 +892,17 @@ mod tests {
     use std::collections::VecDeque;
     use std::task::{Context, Waker};
 
+    #[derive(Clone, Debug, PartialEq, Eq)]
+    struct TransferRecord {
+        source: SourceId,
+        from: Option<CustomGroupId>,
+        to: CustomGroupId,
+        ids: Vec<String>,
+        moving: bool,
+    }
+
+    type ParkedGuard = Rc<RefCell<Option<(Box<dyn Fn() -> bool>, Box<dyn FnOnce()>)>>>;
+
     #[derive(Default)]
     struct FakeState {
         groups: Vec<CustomGroup>,
@@ -825,9 +910,13 @@ mod tests {
         fail_member_load: bool,
         changed_sources: Vec<SourceId>,
         needs_parental: bool,
+        parental_sources: Vec<SourceId>,
         dismissed_keyboard: usize,
         reorder_calls: Vec<(SourceId, CustomGroupId)>,
         saved_names: Vec<(Option<CustomGroupId>, String)>,
+        deleted_groups: Vec<CustomGroupId>,
+        removed_members: Vec<(CustomGroupId, Vec<String>)>,
+        transferred: Vec<TransferRecord>,
     }
 
     struct FakePort(Rc<RefCell<FakeState>>);
@@ -867,42 +956,53 @@ mod tests {
         }
         fn remove_custom_members(
             &self,
-            _group: CustomGroupId,
+            group: CustomGroupId,
             ids: Vec<ContentId>,
         ) -> BoxFuture<Result<(), ()>> {
             let state = self.0.clone();
             Box::pin(async move {
-                state
-                    .borrow_mut()
-                    .members
+                let mut s = state.borrow_mut();
+                s.removed_members
+                    .push((group, ids.iter().map(|id| id.as_str().to_owned()).collect()));
+                s.members
                     .retain(|row| !ids.iter().any(|id| id.as_str() == row.id));
                 Ok(())
             })
         }
         fn transfer_custom_members(
             &self,
-            _source: SourceId,
-            _from: Option<CustomGroupId>,
+            source: SourceId,
+            from: Option<CustomGroupId>,
             to: CustomGroupId,
             ids: Vec<ContentId>,
-            _moving: bool,
+            moving: bool,
         ) -> BoxFuture<Result<usize, ()>> {
             let state = self.0.clone();
             Box::pin(async move {
-                if let Some(group) = state.borrow_mut().groups.iter_mut().find(|g| g.id == to) {
+                let mut s = state.borrow_mut();
+                s.transferred.push(TransferRecord {
+                    source,
+                    from,
+                    to,
+                    ids: ids.iter().map(|id| id.as_str().to_owned()).collect(),
+                    moving,
+                });
+                if let Some(group) = s.groups.iter_mut().find(|g| g.id == to) {
                     group.channel_count += ids.len() as u32;
                 }
                 Ok(ids.len())
             })
         }
-        fn delete_custom_group(&self, _group: CustomGroupId) -> BoxFuture<Result<(), ()>> {
+        fn delete_custom_group(&self, group: CustomGroupId) -> BoxFuture<Result<(), ()>> {
+            self.0.borrow_mut().deleted_groups.push(group);
             Box::pin(async { Ok(()) })
         }
         fn notify_organization_changed(&self, source: SourceId) {
             self.0.borrow_mut().changed_sources.push(source);
         }
-        fn needs_parental_for_source(&self, _source: SourceId) -> bool {
-            self.0.borrow().needs_parental
+        fn needs_parental_for_source(&self, source: SourceId) -> bool {
+            let s = self.0.borrow();
+            s.needs_parental || s.parental_sources.contains(&source)
         }
         fn needs_parental_for_group(&self, _source: SourceId, _group: CustomGroupId) -> bool {
             self.0.borrow().needs_parental
@@ -947,9 +1047,11 @@ mod tests {
             let s_reorder = Rc::clone(&state);
             let p_flag = Rc::clone(&parental_prompted);
             let hooks = CustomGroupsHooks {
-                protected_settings: Rc::new(move |done| {
+                protected_settings_if: Rc::new(move |current, done| {
                     p_flag.set(true);
-                    done();
+                    if current() {
+                        done();
+                    }
                 }),
                 open_reorder: Rc::new(move |src, grp| {
                     s_reorder.borrow_mut().reorder_calls.push((src, grp));
@@ -1183,5 +1285,441 @@ mod tests {
             });
             owner.dispose();
         }
+    }
+
+    #[test]
+    fn stale_delete_pin_approval_does_not_delete_a_different_group() {
+        let rt = Runtime::default();
+        let _entered = rt.enter();
+        let state = Rc::new(RefCell::new(FakeState {
+            groups: vec![sample_group(1, "First"), sample_group(2, "Second")],
+            ..Default::default()
+        }));
+        let parked: ParkedGuard = Rc::default();
+        let parked_hook = Rc::clone(&parked);
+        let hooks = CustomGroupsHooks {
+            protected_settings_if: Rc::new(move |current, done| {
+                *parked_hook.borrow_mut() = Some((current, done));
+            }),
+            ..Default::default()
+        };
+        let (owner, ()) = create_root(|| {
+            let store = CustomGroupsStore::new(
+                FakePort(Rc::clone(&state)),
+                ImmediateTasks,
+                FakeKeyboard(Rc::clone(&state)),
+                hooks,
+            );
+            store.open(SourceId(1));
+            store.act(2); // Detail(First)
+            store.act(3); // Delete(First)
+            state.borrow_mut().needs_parental = true;
+            store.act(1); // Confirm Delete(First) -> parks PIN approval
+            assert!(parked.borrow().is_some());
+
+            // Navigate to Delete(Second) while PIN check is in flight.
+            assert!(store.back());
+            assert!(store.back());
+            store.act(3); // Detail(Second)
+            store.act(3); // Delete(Second)
+
+            // PIN check completes (unlocked).
+            state.borrow_mut().needs_parental = false;
+            let (current, done) = parked.borrow_mut().take().unwrap();
+            assert!(!current(), "stale delete guard must report not current");
+            done();
+
+            assert!(
+                state.borrow().deleted_groups.is_empty(),
+                "stale delete approval must not delete a different group: {:?}",
+                state.borrow().deleted_groups
+            );
+        });
+        owner.dispose();
+    }
+
+    #[test]
+    fn stale_remove_pin_approval_does_not_remove_changed_selection() {
+        let rt = Runtime::default();
+        let _entered = rt.enter();
+        let state = Rc::new(RefCell::new(FakeState {
+            groups: vec![sample_group(1, "First")],
+            members: ["ch1", "ch2"]
+                .map(|id| Member {
+                    id: id.into(),
+                    name: format!("Channel {id}"),
+                })
+                .into(),
+            ..Default::default()
+        }));
+        let parked: ParkedGuard = Rc::default();
+        let parked_hook = Rc::clone(&parked);
+        let hooks = CustomGroupsHooks {
+            protected_settings_if: Rc::new(move |current, done| {
+                *parked_hook.borrow_mut() = Some((current, done));
+            }),
+            ..Default::default()
+        };
+        let (owner, ()) = create_root(|| {
+            let store = CustomGroupsStore::new(
+                FakePort(Rc::clone(&state)),
+                ImmediateTasks,
+                FakeKeyboard(Rc::clone(&state)),
+                hooks,
+            );
+            store.open(SourceId(1));
+            store.act(2); // Detail(First)
+            store.act(0); // Members(First)
+            store.toggle_member("ch1");
+            state.borrow_mut().needs_parental = true;
+            store.act(5); // Remove selected ("ch1") -> parks PIN approval
+            assert!(parked.borrow().is_some());
+
+            // Selection changes while PIN check is in flight.
+            store.toggle_member("ch1");
+            store.toggle_member("ch2");
+
+            state.borrow_mut().needs_parental = false;
+            let (current, done) = parked.borrow_mut().take().unwrap();
+            assert!(!current(), "stale remove guard must report not current");
+            done();
+
+            assert!(
+                state.borrow().removed_members.is_empty(),
+                "stale remove approval must not remove a changed selection: {:?}",
+                state.borrow().removed_members
+            );
+        });
+        owner.dispose();
+    }
+
+    #[test]
+    fn stale_move_pin_approval_does_not_move_changed_selection() {
+        let rt = Runtime::default();
+        let _entered = rt.enter();
+        let state = Rc::new(RefCell::new(FakeState {
+            groups: vec![sample_group(1, "First"), sample_group(2, "Second")],
+            members: ["ch1", "ch2"]
+                .map(|id| Member {
+                    id: id.into(),
+                    name: format!("Channel {id}"),
+                })
+                .into(),
+            ..Default::default()
+        }));
+        let parked: ParkedGuard = Rc::default();
+        let parked_hook = Rc::clone(&parked);
+        let hooks = CustomGroupsHooks {
+            protected_settings_if: Rc::new(move |current, done| {
+                *parked_hook.borrow_mut() = Some((current, done));
+            }),
+            ..Default::default()
+        };
+        let (owner, ()) = create_root(|| {
+            let store = CustomGroupsStore::new(
+                FakePort(Rc::clone(&state)),
+                ImmediateTasks,
+                FakeKeyboard(Rc::clone(&state)),
+                hooks,
+            );
+            store.open(SourceId(1));
+            store.act(2); // Detail(First)
+            store.act(0); // Members(First)
+            store.toggle_member("ch1");
+            store.act(4); // Destination(moving = true)
+            state.borrow_mut().needs_parental = true;
+            store.act(1); // Move "ch1" to Second -> parks PIN approval
+            assert!(parked.borrow().is_some());
+
+            // Back out, change selection to "ch2", re-enter Destination(moving = true).
+            assert!(store.back());
+            store.toggle_member("ch1");
+            store.toggle_member("ch2");
+            store.act(4);
+
+            state.borrow_mut().needs_parental = false;
+            let (current, done) = parked.borrow_mut().take().unwrap();
+            assert!(!current(), "stale move guard must report not current");
+            done();
+
+            assert!(
+                state.borrow().transferred.is_empty(),
+                "stale move approval must not move a changed selection: {:?}",
+                state.borrow().transferred
+            );
+        });
+        owner.dispose();
+    }
+
+    #[test]
+    fn stale_open_pin_approval_does_not_replace_a_newer_open() {
+        let rt = Runtime::default();
+        let _entered = rt.enter();
+        let state = Rc::new(RefCell::new(FakeState {
+            groups: vec![sample_group(1, "First")],
+            parental_sources: vec![SourceId(1)],
+            ..Default::default()
+        }));
+        let parked: ParkedGuard = Rc::default();
+        let parked_hook = Rc::clone(&parked);
+        let hooks = CustomGroupsHooks {
+            protected_settings_if: Rc::new(move |current, done| {
+                *parked_hook.borrow_mut() = Some((current, done));
+            }),
+            ..Default::default()
+        };
+        let (owner, ()) = create_root(|| {
+            let store = CustomGroupsStore::new(
+                FakePort(Rc::clone(&state)),
+                ImmediateTasks,
+                FakeKeyboard(Rc::clone(&state)),
+                hooks,
+            );
+            store.open(SourceId(1)); // Parks PIN approval for SourceId(1)
+            assert!(parked.borrow().is_some());
+            assert!(!store.is_open());
+
+            // Open unprotected SourceId(2) while SourceId(1) PIN check is in flight.
+            store.open(SourceId(2));
+            assert_eq!(store.read(|s| s.source), Some(SourceId(2)));
+
+            // Late PIN approval for SourceId(1) arrives.
+            state.borrow_mut().parental_sources.clear();
+            let (current, done) = parked.borrow_mut().take().unwrap();
+            assert!(!current(), "stale open guard must report not current");
+            done();
+
+            assert_eq!(
+                store.read(|s| s.source),
+                Some(SourceId(2)),
+                "stale open approval must not replace SourceId(2)"
+            );
+        });
+        owner.dispose();
+    }
+
+    #[test]
+    fn pure_member_reorder_during_pin_check_still_allows_remove_and_move() {
+        let rt = Runtime::default();
+        let _entered = rt.enter();
+        let state = Rc::new(RefCell::new(FakeState {
+            groups: vec![sample_group(1, "First"), sample_group(2, "Second")],
+            members: ["ch1", "ch2", "ch3"]
+                .map(|id| Member {
+                    id: id.into(),
+                    name: format!("Channel {id}"),
+                })
+                .into(),
+            ..Default::default()
+        }));
+        let parked: ParkedGuard = Rc::default();
+        let parked_hook = Rc::clone(&parked);
+        let hooks = CustomGroupsHooks {
+            protected_settings_if: Rc::new(move |current, done| {
+                *parked_hook.borrow_mut() = Some((current, done));
+            }),
+            ..Default::default()
+        };
+        let (owner, ()) = create_root(|| {
+            let store = CustomGroupsStore::new(
+                FakePort(Rc::clone(&state)),
+                ImmediateTasks,
+                FakeKeyboard(Rc::clone(&state)),
+                hooks,
+            );
+            store.open(SourceId(1));
+            store.act(2); // Detail(First)
+            store.act(0); // Members(First)
+            store.toggle_member("ch1");
+            store.toggle_member("ch2");
+            store.act(4); // Destination(moving = true)
+            state.borrow_mut().needs_parental = true;
+            store.act(1); // Move ["ch1", "ch2"] -> Second
+
+            // Background reload reorders rows without changing the selected ID set.
+            state.borrow_mut().members.reverse();
+            store.reload();
+
+            state.borrow_mut().needs_parental = false;
+            let (current, done) = parked.borrow_mut().take().unwrap();
+            assert!(
+                current(),
+                "pure member reorder must keep move guard current"
+            );
+            done();
+
+            assert_eq!(
+                state.borrow().transferred,
+                vec![TransferRecord {
+                    source: SourceId(1),
+                    from: Some(CustomGroupId(1)),
+                    to: CustomGroupId(2),
+                    ids: vec!["ch1".into(), "ch2".into()],
+                    moving: true,
+                }]
+            );
+
+            // Repeat for Remove on Members page with reversed member order.
+            store.toggle_member("ch1");
+            store.toggle_member("ch2");
+            state.borrow_mut().needs_parental = true;
+            store.act(5); // Remove ["ch2", "ch1"] (current display order)
+            state.borrow_mut().members.reverse();
+            store.reload();
+
+            state.borrow_mut().needs_parental = false;
+            let (current, done) = parked.borrow_mut().take().unwrap();
+            assert!(
+                current(),
+                "pure member reorder must keep remove guard current"
+            );
+            done();
+
+            assert_eq!(
+                state.borrow().removed_members,
+                vec![(CustomGroupId(1), vec!["ch2".into(), "ch1".into()])]
+            );
+        });
+        owner.dispose();
+    }
+
+    #[test]
+    fn delete_target_change_without_epoch_bump_is_rejected() {
+        let rt = Runtime::default();
+        let _entered = rt.enter();
+        let state = Rc::new(RefCell::new(FakeState {
+            groups: vec![sample_group(1, "First"), sample_group(2, "Second")],
+            ..Default::default()
+        }));
+        let parked: ParkedGuard = Rc::default();
+        let parked_hook = Rc::clone(&parked);
+        let hooks = CustomGroupsHooks {
+            protected_settings_if: Rc::new(move |current, done| {
+                *parked_hook.borrow_mut() = Some((current, done));
+            }),
+            ..Default::default()
+        };
+        let (owner, ()) = create_root(|| {
+            let store = CustomGroupsStore::new(
+                FakePort(Rc::clone(&state)),
+                ImmediateTasks,
+                FakeKeyboard(Rc::clone(&state)),
+                hooks,
+            );
+            store.open(SourceId(1));
+            store.act(2); // Detail(First)
+            store.act(3); // Delete(First)
+            state.borrow_mut().needs_parental = true;
+            store.act(1); // Confirm Delete(First) -> parks PIN approval
+
+            // Switch page target directly without calling back() (epoch unchanged).
+            store.update(|s| s.show_page(Page::Delete(CustomGroupId(2)), 0));
+
+            state.borrow_mut().needs_parental = false;
+            let (current, done) = parked.borrow_mut().take().unwrap();
+            assert!(
+                !current(),
+                "delete target mismatch must fail even with same epoch"
+            );
+            done();
+
+            assert!(state.borrow().deleted_groups.is_empty());
+        });
+        owner.dispose();
+    }
+
+    #[test]
+    fn move_pin_approval_rejects_background_reload_change_at_same_epoch() {
+        let rt = Runtime::default();
+        let _entered = rt.enter();
+        let state = Rc::new(RefCell::new(FakeState {
+            groups: vec![sample_group(1, "First"), sample_group(2, "Second")],
+            members: ["ch1", "ch2"]
+                .map(|id| Member {
+                    id: id.into(),
+                    name: format!("Channel {id}"),
+                })
+                .into(),
+            ..Default::default()
+        }));
+        let parked: ParkedGuard = Rc::default();
+        let parked_hook = Rc::clone(&parked);
+        let hooks = CustomGroupsHooks {
+            protected_settings_if: Rc::new(move |current, done| {
+                *parked_hook.borrow_mut() = Some((current, done));
+            }),
+            ..Default::default()
+        };
+        let (owner, ()) = create_root(|| {
+            let store = CustomGroupsStore::new(
+                FakePort(Rc::clone(&state)),
+                ImmediateTasks,
+                FakeKeyboard(Rc::clone(&state)),
+                hooks,
+            );
+            store.open(SourceId(1));
+            store.act(2); // Detail(First)
+            store.act(0); // Members(First)
+            store.toggle_member("ch1");
+            store.act(4); // Destination(moving = true)
+            let epoch_before = store.current_epoch();
+            state.borrow_mut().needs_parental = true;
+            store.act(1); // Move "ch1" -> Second (parks PIN approval)
+            assert!(parked.borrow().is_some());
+
+            // Background reload removes the selected member at the same epoch (no Back).
+            state.borrow_mut().members.retain(|m| m.id != "ch1");
+            store.reload();
+            assert_eq!(store.current_epoch(), epoch_before);
+
+            state.borrow_mut().needs_parental = false;
+            let (current, done) = parked.borrow_mut().take().unwrap();
+            assert!(
+                !current(),
+                "removing a selected member during reload must invalidate move guard at same epoch"
+            );
+            done();
+            assert!(
+                state.borrow().transferred.is_empty(),
+                "stale move approval after member drop must not transfer"
+            );
+
+            // Restore members and test destination group disappearing at the same epoch.
+            state.borrow_mut().members = ["ch1", "ch2"]
+                .map(|id| Member {
+                    id: id.into(),
+                    name: format!("Channel {id}"),
+                })
+                .into();
+            assert!(store.back()); // Members(First)
+            store.reload();
+            store.toggle_member("ch1");
+            store.act(4); // Destination(moving = true)
+            let epoch_before = store.current_epoch();
+            state.borrow_mut().needs_parental = true;
+            store.act(1); // Move "ch1" -> Second (parks PIN approval)
+            assert!(parked.borrow().is_some());
+
+            // Background reload drops the destination group at the same epoch (no Back).
+            state
+                .borrow_mut()
+                .groups
+                .retain(|g| g.id != CustomGroupId(2));
+            store.reload();
+            assert_eq!(store.current_epoch(), epoch_before);
+
+            state.borrow_mut().needs_parental = false;
+            let (current, done) = parked.borrow_mut().take().unwrap();
+            assert!(
+                !current(),
+                "dropping the destination group during reload must invalidate move guard at same epoch"
+            );
+            done();
+            assert!(
+                state.borrow().transferred.is_empty(),
+                "stale move approval after destination drop must not transfer"
+            );
+        });
+        owner.dispose();
     }
 }

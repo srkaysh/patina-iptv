@@ -826,3 +826,52 @@ fn the_frozen_clock_note_goes_after_a_real_time_timeout_only() {
         assert_eq!(add_frozen_clock_note(untouched.into(), "NOTE"), untouched);
     }
 }
+
+#[component]
+fn PickOnceApp() -> impl IntoElement {
+    let status = signal("Idle");
+    view()
+        .child(
+            view()
+                .test_id("pick-now")
+                .on_press(move || {
+                    let _task = spawn(async move {
+                        let _ = nsh_core::element::pick_files(
+                            nsh_core::picker::FilePickRequest::new(false, 1),
+                        )
+                        .await;
+                        status.set("Picked");
+                    });
+                })
+                .child(text("Pick")),
+        )
+        .child(text(move || status.get()))
+}
+
+#[test]
+fn wait_timeout_after_on_pick_reports_sanitized_picker_diagnostics() {
+    use nsh_core::{ImageData, picker::PickedFile};
+
+    let mut app = Headless::start_controlled(EngineConfig::new(Root::of::<PickOnceApp>())).unwrap();
+    app.wait_for("text:Idle").unwrap();
+    app.on_pick(|_| {
+        vec![PickedFile::new(
+            "/secret/dir/synthetic.m3u?token=leak#frag",
+            "audio/x-mpegurl",
+            ImageData::new(b"#EXTM3U\n".to_vec()),
+        )]
+    });
+    app.press("id:pick-now").unwrap();
+    app.wait_for("text:Picked").unwrap();
+
+    let err = app
+        .wait_for_within("text:NeverAppears", Duration::from_millis(40))
+        .expect_err("nothing shows `NeverAppears`");
+    assert!(err.contains("picks_seen=1"), "{err}");
+    assert!(err.contains("picks_answered=1"), "{err}");
+    assert!(err.contains("pending_pick=false"), "{err}");
+    assert!(err.contains("last_pick_files=[synthetic.m3u]"), "{err}");
+    assert!(!err.contains("/secret"), "path prefix leaked: {err}");
+    assert!(!err.contains("token=leak"), "query string leaked: {err}");
+    assert!(!err.contains("#frag"), "fragment leaked: {err}");
+}

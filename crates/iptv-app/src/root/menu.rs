@@ -204,8 +204,12 @@ pub(crate) fn build_menu_store(
                     focus,
                 );
             }
-            MenuOrgAction::RenameGroup { source, id } => {
-                crate::root::organization::rename_group(ui, source, id);
+            MenuOrgAction::RenameGroup {
+                source,
+                incarnation,
+                id,
+            } => {
+                crate::root::organization::rename_group(ui, source, incarnation, id);
             }
             MenuOrgAction::RenameChannel { channel, name } => {
                 crate::root::organization::rename_channel(ui, channel, name);

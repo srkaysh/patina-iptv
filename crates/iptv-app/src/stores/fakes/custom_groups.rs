@@ -181,7 +181,11 @@ fn custom_groups_open_create_save_and_close() {
             ReadyTasks,
             NoKeyboard,
             CustomGroupsHooks {
-                protected_settings: Rc::new(|done| done()),
+                protected_settings_if: Rc::new(|current, done| {
+                    if current() {
+                        done();
+                    }
+                }),
                 open_reorder: Rc::new(move |src, g| s.reordered.borrow_mut().push((src, g))),
             },
         )
@@ -238,7 +242,11 @@ fn custom_groups_load_and_save_failures_surface_error_state() {
             ReadyTasks,
             NoKeyboard,
             CustomGroupsHooks {
-                protected_settings: Rc::new(|done| done()),
+                protected_settings_if: Rc::new(|current, done| {
+                    if current() {
+                        done();
+                    }
+                }),
                 open_reorder: Rc::new(|_, _| {}),
             },
         )

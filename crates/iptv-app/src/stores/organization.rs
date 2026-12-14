@@ -92,7 +92,7 @@ pub(crate) trait OrganizationPort {
         kind: Kind,
         id: String,
         name: String,
-        incarnation: Option<String>,
+        incarnation: String,
     ) -> BoxFuture<Result<(), ()>>;
     fn set_guide_block(
         &self,
@@ -142,6 +142,7 @@ pub(crate) struct OrganizationStore {
     owner: Owner,
     open: Signal<Option<Open>>,
     epoch: Stored<u64>,
+    source_incarnation: Stored<Option<String>>,
     settings_revision: Signal<u64>,
     deps: Stored<OrganizationDeps>,
 }
@@ -189,6 +190,7 @@ impl OrganizationStore {
             owner: Owner::current(),
             open: signal(None),
             epoch: stored(0),
+            source_incarnation: stored(None),
             settings_revision: signal(0),
             deps: stored(OrganizationDeps {
                 port: Rc::new(port),
@@ -237,6 +239,7 @@ impl OrganizationStore {
             *e += 1;
             *e
         });
+        self.source_incarnation.with(|slot| *slot = None);
         self.open.set(Some(next));
         generation
     }
@@ -284,15 +287,16 @@ impl OrganizationStore {
         self.open_with(source, kind, focus, mode, initial, Placement::Screen);
     }
 
-    pub(crate) fn rename_group(&self, source: SourceId, id: String) {
+    pub(crate) fn rename_group(&self, source: SourceId, incarnation: String, id: String) {
         let restore_name = matches!(Kind::group_channels(&id), Kind::GroupChannels(_));
-        self.open_with(
+        self.open_with_incarnation(
             source,
             Kind::Groups,
             Some(id),
             Mode::Options,
             Some(Edit::Rename),
             Placement::RenameGroup { restore_name },
+            Some(incarnation),
         );
     }
 
@@ -424,9 +428,31 @@ impl OrganizationStore {
         initial: Option<Edit>,
         placement: Placement,
     ) {
+        self.open_with_incarnation(source, kind, focus, mode, initial, placement, None);
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn open_with_incarnation(
+        &self,
+        source: SourceId,
+        kind: Kind,
+        focus: Option<String>,
+        mode: Mode,
+        initial: Option<Edit>,
+        placement: Placement,
+        captured_incarnation: Option<String>,
+    ) {
         let generation = self.open_state(Open::new(source, kind.clone(), mode, placement));
         let store = *self;
         let port = self.port();
+        let incarnation = captured_incarnation.or_else(|| {
+            port.playlists().ok().and_then(|rows| {
+                rows.into_iter()
+                    .find(|playlist| playlist.id == source)
+                    .map(|playlist| playlist.incarnation)
+            })
+        });
+        self.source_incarnation.with(|slot| *slot = incarnation);
         let hooks = self.hooks();
         let favorites = port.favorites_ordered_keys();
         self.tasks().spawn(Box::pin(async move {
@@ -1001,6 +1027,26 @@ impl OrganizationStore {
             self.store_sort(&s, generation, Sort::Provider);
             return;
         }
+        if edit == Edit::ResetName {
+            let Some(incarnation) = self.source_incarnation.with(|inc| inc.clone()) else {
+                self.finish(&s, generation, Err(()), port, notices, tasks);
+                return;
+            };
+            self.update(Open::begin_save);
+            self.tasks().spawn(Box::pin(async move {
+                let result = port
+                    .rename_organization_item(
+                        source,
+                        scope_kind,
+                        item.id,
+                        String::new(),
+                        incarnation,
+                    )
+                    .await;
+                store.finish(&s, generation, result, port, notices, tasks);
+            }));
+            return;
+        }
         let Some(core_edit) = edit.edit() else {
             return;
         };
@@ -1131,16 +1177,27 @@ impl OrganizationStore {
         let Some((source, kind)) = s.playlist() else {
             return;
         };
+        let Some(incarnation) = (match &s.placement {
+            Placement::RenameChannel { incarnation, .. } => Some(incarnation.clone()),
+            _ => self.source_incarnation.with(|inc| inc.clone()),
+        }) else {
+            self.keyboard().dismiss_keyboard();
+            self.finish(
+                &s,
+                generation,
+                Err(()),
+                self.port(),
+                self.notices(),
+                self.tasks(),
+            );
+            return;
+        };
         self.keyboard().dismiss_keyboard();
         self.update(Open::begin_save);
         let store = *self;
         let port = self.port();
         let notices = self.notices();
         let tasks = self.tasks();
-        let incarnation = match &s.placement {
-            Placement::RenameChannel { incarnation, .. } => Some(incarnation.clone()),
-            _ => None,
-        };
         self.tasks().spawn(Box::pin(async move {
             let result = port
                 .rename_organization_item(source, kind, item.id, text, incarnation)
@@ -1405,13 +1462,16 @@ mod tests {
         rebase_requests: RefCell<Vec<Vec<String>>>,
         favorite_writes: RefCell<Vec<Vec<String>>>,
         renamed: RefCell<Vec<(SourceId, Kind, String, String)>>,
+        renamed_incarnations: RefCell<Vec<String>>,
     }
 
     impl FakeState {
         fn drain(&self) {
             let waker = Waker::noop();
             let mut cx = Context::from_waker(waker);
-            while let Some(mut fut) = self.tasks.borrow_mut().pop() {
+            loop {
+                let next = self.tasks.borrow_mut().pop();
+                let Some(mut fut) = next else { break };
                 assert!(matches!(fut.as_mut().poll(&mut cx), Poll::Ready(())));
             }
         }
@@ -1503,9 +1563,10 @@ mod tests {
             kind: Kind,
             id: String,
             name: String,
-            _incarnation: Option<String>,
+            incarnation: String,
         ) -> BoxFuture<Result<(), ()>> {
             self.0.renamed.borrow_mut().push((source, kind, id, name));
+            self.0.renamed_incarnations.borrow_mut().push(incarnation);
             Box::pin(async { Ok(()) })
         }
         fn set_guide_block(
@@ -1855,6 +1916,139 @@ mod tests {
                 *state.renamed.borrow(),
                 [(SourceId(1), Kind::Channels, "ch-1".into(), "Channel".into())]
             );
+            assert_eq!(*state.renamed_incarnations.borrow(), ["inc-1".to_owned()]);
+        });
+        root.dispose();
+    }
+
+    #[test]
+    fn ordinary_organization_rename_carries_the_opened_playlist_incarnation() {
+        let runtime = nsh_core::element::Runtime::default();
+        let _entered = runtime.enter();
+        let (root, ()) = create_root(|| {
+            let state = Rc::new(FakeState::default());
+            let mut playlist = sample_playlist(1, "Alpha");
+            playlist.incarnation = "inc-alpha-1".into();
+            state.playlists.borrow_mut().push(playlist);
+            state.loaded.replace(Some(Items {
+                rows: vec![Item {
+                    id: "g-news".into(),
+                    name: "News".into(),
+                    hidden: false,
+                }],
+                sort: Sort::Provider,
+                blocks: Default::default(),
+            }));
+            let store = editor(&state);
+
+            store.rename_group(SourceId(1), "inc-menu-original".into(), "g-news".into());
+            state.drain();
+            store.set_text("World News");
+            store.commit_text();
+            state.drain();
+
+            assert_eq!(
+                *state.renamed.borrow(),
+                [(
+                    SourceId(1),
+                    Kind::Groups,
+                    "g-news".into(),
+                    "World News".into()
+                )]
+            );
+            assert_eq!(
+                *state.renamed_incarnations.borrow(),
+                ["inc-menu-original".to_owned()]
+            );
+        });
+        root.dispose();
+    }
+
+    #[test]
+    fn ordinary_organization_rename_fails_closed_when_playlist_incarnation_is_unresolved() {
+        let runtime = nsh_core::element::Runtime::default();
+        let _entered = runtime.enter();
+        let (root, ()) = create_root(|| {
+            let state = Rc::new(FakeState::default());
+            // playlists is empty: source incarnation cannot be resolved.
+            state.loaded.replace(Some(Items {
+                rows: vec![Item {
+                    id: "g-news".into(),
+                    name: "News".into(),
+                    hidden: false,
+                }],
+                sort: Sort::Provider,
+                blocks: Default::default(),
+            }));
+            let store = editor(&state);
+
+            store.open(SourceId(1), Kind::Groups, Some("g-news".into()));
+            state.drain();
+            store.apply_edit(Edit::Rename);
+            store.set_text("World News");
+            store.commit_text();
+            state.drain();
+
+            assert!(state.renamed.borrow().is_empty());
+            assert_eq!(*state.notices.borrow(), [StoreNotice::ChangeSaveFailed]);
+        });
+        root.dispose();
+    }
+
+    #[test]
+    fn reset_name_in_organization_editor_requires_and_forwards_playlist_incarnation() {
+        let runtime = nsh_core::element::Runtime::default();
+        let _entered = runtime.enter();
+        let (root, ()) = create_root(|| {
+            let state = Rc::new(FakeState::default());
+            let mut playlist = sample_playlist(1, "Alpha");
+            playlist.incarnation = "inc-alpha-2".into();
+            state.playlists.borrow_mut().push(playlist);
+            state.loaded.replace(Some(Items {
+                rows: vec![Item {
+                    id: "g-news".into(),
+                    name: "Custom News".into(),
+                    hidden: false,
+                }],
+                sort: Sort::Provider,
+                blocks: Default::default(),
+            }));
+            let store = editor(&state);
+
+            store.open(SourceId(1), Kind::Groups, Some("g-news".into()));
+            state.drain();
+            store.apply_edit(Edit::ResetName);
+            state.drain();
+
+            assert_eq!(
+                *state.renamed.borrow(),
+                [(SourceId(1), Kind::Groups, "g-news".into(), String::new())]
+            );
+            assert_eq!(
+                *state.renamed_incarnations.borrow(),
+                ["inc-alpha-2".to_owned()]
+            );
+
+            // Without a resolved playlist incarnation, ResetName fails closed.
+            state.playlists.borrow_mut().clear();
+            state.renamed.borrow_mut().clear();
+            state.notices.borrow_mut().clear();
+            state.loaded.replace(Some(Items {
+                rows: vec![Item {
+                    id: "g-news".into(),
+                    name: "Custom News".into(),
+                    hidden: false,
+                }],
+                sort: Sort::Provider,
+                blocks: Default::default(),
+            }));
+            store.open(SourceId(1), Kind::Groups, Some("g-news".into()));
+            state.drain();
+            store.apply_edit(Edit::ResetName);
+            state.drain();
+
+            assert!(state.renamed.borrow().is_empty());
+            assert_eq!(*state.notices.borrow(), [StoreNotice::ChangeSaveFailed]);
         });
         root.dispose();
     }
