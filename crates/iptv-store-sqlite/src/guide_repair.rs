@@ -1687,9 +1687,10 @@ mod tests {
                 .transaction_with_behavior(TransactionBehavior::Immediate)
                 .unwrap();
             tx.execute(
-                "INSERT INTO parental_security(singleton,salt,verifier,recovery_verifier,failures,retry_after) \
-                 VALUES(1,X'0102030405060708090a0b0c0d0e0f10',X'0102030405060708090a0b0c0d0e0f100102030405060708090a0b0c0d0e0f10',X'0102030405060708090a0b0c0d0e0f100102030405060708090a0b0c0d0e0f10',0,0)",
-                [],
+                "INSERT INTO parental_security\
+                 (singleton,salt,verifier,recovery_verifier,failures,retry_after) \
+                 VALUES(1,?1,?2,?3,0,0)",
+                params![&[1u8; 16][..], &[1u8; 32][..], &[1u8; 32][..]],
             )
             .unwrap();
             held_tx.send(()).unwrap();
