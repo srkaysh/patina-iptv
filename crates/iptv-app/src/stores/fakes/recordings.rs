@@ -18,9 +18,13 @@ use crate::stores::recordings::{
     RecordingAction, RecordingsHooks, RecordingsPort, RecordingsStore,
 };
 
+mod polling;
+
 #[derive(Default)]
 pub(crate) struct FakeRecordingsState {
     pub(crate) jobs: RefCell<Vec<Job>>,
+    when_holding: bool,
+    next_read: RefCell<Option<futures_channel::oneshot::Receiver<Vec<Job>>>>,
     pub(crate) fail_jobs: Cell<bool>,
     pub(crate) fail_dismiss: Cell<bool>,
     pub(crate) fail_schedule: Cell<bool>,
@@ -53,7 +57,11 @@ impl RecordingsPort for FakeRecordingsPort {
         RecordNow::Direct
     }
     fn recordings_library_policy(&self) -> RecordingsLibrary {
-        RecordingsLibrary::Shown
+        if self.state.when_holding {
+            RecordingsLibrary::WhenHolding
+        } else {
+            RecordingsLibrary::Shown
+        }
     }
     fn start_recordings(&self) {
         self.state
@@ -77,6 +85,9 @@ impl RecordingsPort for FakeRecordingsPort {
             .calls
             .borrow_mut()
             .push("recording_jobs".to_owned());
+        if let Some(read) = self.state.next_read.borrow_mut().take() {
+            return Box::pin(async move { read.await.map_err(|_| ()) });
+        }
         Box::pin(async move { if fail { Err(()) } else { Ok(jobs) } })
     }
     fn recording_progress_points(&self) -> BoxFuture<Vec<(JobId, Progress)>> {
