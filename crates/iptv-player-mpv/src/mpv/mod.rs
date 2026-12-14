@@ -26,7 +26,7 @@
 //! - events `state` {state: idle|buffering|ready|ended, token?},
 //!   `size` {width, height}, `error` {code, http?, token?} with Media3's code names
 //!   ([`map::Clues::error`]), never addresses or messages. This adapter tags
-//!   state and error events with the source token when one is assigned.
+//!   state, error and track events with the source token when one is assigned.
 //!   `position` {ms} once a second while playing (from where the source opened),
 //!   `tracks` (from mpv's `track-list`, [`map::tracks`]) and `format`
 //!   {fps?, channels?}.
@@ -1272,11 +1272,8 @@ impl Inner {
                 if selected.is_some() {
                     st.video_id = selected;
                 }
-                let st = &*st;
                 if let Some(tracks) = map::tracks(&json, st.video_auto) {
-                    // The typed event of what the shell read from that
-                    // JSON all along, so it reads the same tracks from it.
-                    out.push(PlayerEvent::Tracks(crate::parse_tracks(&tracks)).wire());
+                    st.source_event(out, PlayerEvent::Tracks(crate::parse_tracks(&tracks)));
                 }
             }
             Note::Fps(fps) => {

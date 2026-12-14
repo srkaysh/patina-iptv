@@ -512,6 +512,83 @@ fn avplay_picture_loss_covers_the_backdrop_until_the_same_source_renders_again()
 }
 
 #[test]
+fn tracks_from_the_previous_native_source_cannot_be_selected() {
+    let Some(home) = isolated!() else { return };
+    let sources = crate::recorded::Recorded::<Value>::default();
+    let record = sources.clone();
+    let mut settings = iptv_settings::Settings::new();
+    settings
+        .set("guide.switch_delay", iptv_settings::Value::ms(0))
+        .unwrap();
+    let mut fixture = crate::personalization::start_with_setup(home, settings, |app| {
+        app.observe(move |_, batch| {
+            for item in &batch.items {
+                if let MountItem::ComponentProps { props, .. } = item {
+                    for (name, source) in props {
+                        if name.as_ref() == "source"
+                            && let Some(source) = source
+                        {
+                            record.record(|seen| *seen = crate::support::upstream_source(source));
+                        }
+                    }
+                }
+            }
+        });
+    });
+    let app = &mut fixture.app;
+    step(app.press_key("enter"));
+    let first = sources.wait(app, "Local A source", Duration::from_secs(5), |source| {
+        source["url"] == "http://example.test/a"
+    });
+    let old_token = first["token"].as_u64().unwrap();
+    state(app, "ready");
+    step(app.press_key("enter"));
+    step(app.press_key("up"));
+    step(app.wait_for("id:player-banner >> text:/Local B$/"));
+    let second = sources.wait(app, "Local B source", Duration::from_secs(5), |source| {
+        source["url"] == "http://example.test/b"
+    });
+    let token = second["token"].as_u64().unwrap();
+    assert_ne!(old_token, token);
+    state(app, "ready");
+
+    let pause = "id:play-bar-play-pause";
+    if !seen(app, pause) {
+        step(app.press("label:Video"));
+    }
+    step(app.wait_for(pause));
+    step(app.play_bar_option("Subtitles and tracks"));
+    step(app.wait_for("text:Subtitles"));
+    let mut current = tracks();
+    current["token"] = json!(token);
+    current["text"][0]["id"] = json!("current-subtitle");
+    current["text"][0]["label"] = json!("Current channel subtitle");
+    send(app, "tracks", current);
+    let current_entry = "id:chooser-layer >> text:/Current channel subtitle$/";
+    step(app.wait_for(current_entry));
+
+    let mut retired = tracks();
+    retired["token"] = json!(old_token);
+    retired["text"][0]["id"] = json!("retired-subtitle");
+    retired["text"][0]["label"] = json!("Retired channel subtitle");
+    send(app, "tracks", retired);
+    assert_eq!(
+        (
+            seen(app, current_entry),
+            seen(app, "id:chooser-layer >> text:/Retired channel subtitle$/"),
+        ),
+        (true, false),
+        "current and retired subtitle visibility after the old source's report",
+    );
+
+    // Older hosts still report untagged track lists.
+    let mut untagged = tracks();
+    untagged["text"][0]["label"] = json!("Untagged subtitle");
+    send(app, "tracks", untagged);
+    step(app.wait_for("id:chooser-layer >> text:/Untagged subtitle$/"));
+}
+
+#[test]
 fn the_player_follows_its_host_through_waits_failures_and_replays() {
     let Some(home) = isolated!() else { return };
     browse_fixture::two_step_preview_with(home.path(), browse_fixture::bind_ok_to_info_card);
