@@ -60,6 +60,11 @@ impl FrameRequest {
         self.switch(enabled);
     }
 
+    #[cfg(all(test, target_os = "linux"))]
+    pub(super) fn force_enabled(&self, enabled: bool) {
+        self.switch(enabled);
+    }
+
     fn switch(&self, enabled: bool) {
         let mode = self.mode.load(Ordering::Relaxed);
         if (mode & 1 != 0) != enabled {
@@ -1015,5 +1020,74 @@ mod tests {
         queue.forget_all();
         assert!(deleted.borrow().is_empty());
         assert!(queue.is_empty());
+
+        // Invalid after an earlier unsignaled fence deletes both remaining and queued fences.
+        deleted.borrow_mut().clear();
+        queue.push(101, delete);
+        queue.push(102, delete);
+        queue.push(103, delete);
+        assert_eq!(
+            queue.poll_and_prune(
+                |id| if *id == 101 {
+                    SyncPoll::Unsignaled
+                } else {
+                    SyncPoll::Invalid
+                },
+                delete,
+            ),
+            None
+        );
+        assert_eq!(*deleted.borrow(), vec![102, 101, 103]);
+        assert!(queue.is_empty());
+    }
+
+    #[test]
+    fn current_gpu_log_and_request_consumption_cover_edge_paths() {
+        unsafe extern "system" fn null_renderer(_: u32) -> *const std::ffi::c_char {
+            std::ptr::null()
+        }
+        unsafe extern "system" fn software_renderer(_: u32) -> *const std::ffi::c_char {
+            c"Mesa llvmpipe (LLVM 19)".as_ptr()
+        }
+
+        assert_eq!(current_gpu(std::ptr::null()), "unknown");
+        assert_eq!(
+            current_gpu(null_renderer as *const std::ffi::c_void),
+            "unknown"
+        );
+        assert_eq!(
+            current_gpu(software_renderer as *const std::ffi::c_void),
+            "software"
+        );
+
+        let request = FrameRequest::new();
+        request.consume(0);
+        request.consume_scheduled(0);
+        request.set_enabled(true);
+        request.note(request.mode(), 1_000);
+        request.reached_main_at(1_500);
+        let pending = request.pending_since();
+        let scheduled = request.scheduled_since();
+        assert_eq!(pending, 1_000);
+        assert_eq!(scheduled, 1_500);
+        request.consume(pending);
+        request.consume_scheduled(scheduled);
+        assert_eq!(request.pending_since(), 0);
+        assert_eq!(request.scheduled_since(), 0);
+        // Reaching main when nothing is queued is a no-op.
+        request.reached_main_at(2_000);
+
+        let mut trace = Trace::default();
+        assert!(trace.follow((1, Some(1))));
+        trace.drew(1_000, 1_200, 900, [1920, 1080]);
+        trace.drew(17_667, 17_900, 17_000, [1920, 1080]);
+        trace.presented(1_000, 10_000, 16_667);
+        trace.presented(17_667, 26_667, 16_667);
+        // Out-of-order / duplicate presentation timestamp still increments count.
+        trace.presented(17_667, 26_667, 16_667);
+        let record = report(&mut trace, 30_000, 29_000).expect("timing record");
+        assert_eq!(record["presentation_gap_refreshes"]["1"], 1);
+        assert_eq!(record["presentations_reported"], 3);
+        log(&record);
     }
 }

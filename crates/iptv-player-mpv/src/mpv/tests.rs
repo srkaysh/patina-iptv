@@ -2073,6 +2073,65 @@ fn dropping_a_render_owner_waits_for_its_pending_control_command_in_a_bounded_ch
     );
 }
 
+#[test]
+fn timed_entry_draw_timed_and_refresh_cadence_paths_work() {
+    let _serial = serial();
+    let Some((dir, gpu)) = rig() else { return };
+    let Some(red_ts) = clip(dir.path(), "red", 4.0) else {
+        return;
+    };
+    let server = Server::start(vec![("/cadence.ts", Answer::Body(red_ts))]);
+    let mut player = Player::new();
+    // No GL context yet -> draw_timed returns false immediately.
+    assert!(!player.inner.draw_timed(64, 64, None));
+    assert!(player.inner.create_render());
+    // Zero dimensions -> draw_timed returns false immediately.
+    assert!(!player.inner.draw_timed(0, 64, None));
+    assert!(!player.inner.draw_timed(64, 0, None));
+    // Diagnostics off -> timed_entry returns None.
+    assert_eq!(player.inner.timed_entry().1, None);
+
+    // Enable matchRefresh and playbackDiagnostics props and tick while not playing.
+    player.set(crate::MATCH_REFRESH_PROP, json!("match"));
+    player.set(crate::PLAYBACK_DIAGNOSTICS_PROP, json!(true));
+    player.inner.tick();
+
+    // Force frame timing active regardless of test logger state and play a synthetic clip.
+    player.inner.waker.frame_request.force_enabled(true);
+    player.set(
+        "source",
+        json!({"url": server.url("/cadence.ts"), "token": 91, "live": false}),
+    );
+    player.wait_state(Some(&gpu), "ready");
+
+    // Steady playback reports Some(entry) in timed_entry.
+    let (mode, entry) = player.inner.timed_entry();
+    assert_ne!(mode & 1, 0);
+    assert!(entry.is_some());
+
+    // Exercise draw_timed with DrawSample and pending request/scheduled timestamps.
+    gpu.bind();
+    player.inner.waker.frame_request.notify();
+    player.inner.waker.frame_request.reached_main();
+    let mut sample = frame_timing::DrawSample::default();
+    let _ = player.inner.draw_timed(16, 16, Some(&mut sample));
+    assert!(sample.mpv_render_us.is_some());
+
+    // Tick while playing dispatches Cmd::Cadence -> Note::Cadence -> sample_refresh.
+    player.inner.tick();
+    let token = player.inner.state.borrow().token;
+    let mut out = Vec::new();
+    player
+        .inner
+        .note(worker::Note::Cadence(token, Some(25.0)), &mut out);
+
+    // Pause -> timed_entry returns None.
+    player.set("paused", json!(true));
+    assert_eq!(player.inner.timed_entry().1, None);
+    player.set(crate::PLAYBACK_DIAGNOSTICS_PROP, json!(false));
+    player.inner.waker.frame_request.force_enabled(false);
+}
+
 #[cfg(test)]
 #[path = "handoff_tests.rs"]
 mod handoff_tests;

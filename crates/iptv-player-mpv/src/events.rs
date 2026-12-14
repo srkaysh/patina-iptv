@@ -924,4 +924,57 @@ mod render_evidence_tests {
             }
         }
     }
+
+    #[test]
+    fn audio_change_maps_to_core_interruption_and_event_errors_format() {
+        use iptv_core::interruption::Interruption;
+        assert_eq!(
+            AudioChange::FocusLoss.interruption(),
+            Interruption::FocusLoss
+        );
+        assert_eq!(
+            AudioChange::FocusLossTransient.interruption(),
+            Interruption::FocusLossTransient
+        );
+        assert_eq!(
+            AudioChange::FocusGain.interruption(),
+            Interruption::FocusGain
+        );
+        assert_eq!(AudioChange::Noisy.interruption(), Interruption::Noisy);
+
+        let errors = [
+            (
+                PlayerEventError::UnknownName,
+                "not an event of the player contract",
+            ),
+            (
+                PlayerEventError::UnknownState("odd".into()),
+                "`state` names no state: odd",
+            ),
+            (
+                PlayerEventError::NoSize {
+                    width: "null".into(),
+                    height: "1".into(),
+                },
+                "`size` is not two whole numbers: null×1",
+            ),
+            (PlayerEventError::NoPosition, "`position` has no `ms`"),
+            (
+                PlayerEventError::NoRenderToken,
+                "player event has no positive source token",
+            ),
+            (
+                PlayerEventError::UnknownAction("skip".into()),
+                "`pipAction` names no button: skip",
+            ),
+            (
+                PlayerEventError::UnknownAudio("duck".into()),
+                "`audio` names no change: duck",
+            ),
+            (PlayerEventError::NoPacing("fps"), "`pacing` has no `fps`"),
+        ];
+        for (err, expected) in errors {
+            assert_eq!(err.to_string(), expected);
+        }
+    }
 }

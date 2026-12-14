@@ -608,4 +608,28 @@ mod tests {
         assert_eq!(record["reader_pts"], -7.5);
         assert_eq!(record["video_reader_pts"], 80.5);
     }
+
+    #[test]
+    fn parse_demuxer_cache_state_keeps_first_video_and_audio_and_ignores_other_types() {
+        let state = parse_demuxer_cache_state(
+            r#"{
+                "cache-duration": 10.0,
+                "cache-end": 20.0,
+                "reader-pts": 10.0,
+                "eof": false,
+                "underrun": false,
+                "ts-per-stream": [
+                    {"type": "sub", "reader-pts": 1.0, "cache-end": 2.0},
+                    {"type": "video", "reader-pts": 11.0, "cache-end": 21.0},
+                    {"type": "video", "reader-pts": 99.0, "cache-end": 99.0},
+                    {"type": "audio", "reader-pts": 12.0, "cache-end": 22.0},
+                    {"type": "audio", "reader-pts": 88.0, "cache-end": 88.0}
+                ]
+            }"#,
+        );
+        assert_eq!(state.video_reader_pts, Some(11.0));
+        assert_eq!(state.video_cache_end, Some(21.0));
+        assert_eq!(state.audio_reader_pts, Some(12.0));
+        assert_eq!(state.audio_cache_end, Some(22.0));
+    }
 }
