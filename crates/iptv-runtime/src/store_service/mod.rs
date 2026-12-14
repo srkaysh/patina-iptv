@@ -249,9 +249,9 @@ impl Epochs {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum RetirePhase {
-    WriterBarrier,
-    ReaderBarrier,
-    AnalysisBarrier,
+    Writer,
+    Reader,
+    Analysis,
     #[cfg(feature = "native")]
     Retire,
 }
@@ -719,11 +719,11 @@ impl Service {
                 // The other native lanes may already own connections even
                 // though the writer never started. Retire those handles with
                 // whatever remains of the same shutdown deadline.
-                on_phase(RetirePhase::ReaderBarrier);
+                on_phase(RetirePhase::Reader);
                 self.reader.barrier(limit(), |connection| {
                     *connection = Connection::default();
                 });
-                on_phase(RetirePhase::AnalysisBarrier);
+                on_phase(RetirePhase::Analysis);
                 self.analysis.barrier(limit(), |connection| {
                     *connection = Connection::default();
                 });
@@ -739,7 +739,7 @@ impl Service {
         }
         // The writer first: once it closed the epoch, a late read cannot open
         // the reader's connection again.
-        on_phase(RetirePhase::WriterBarrier);
+        on_phase(RetirePhase::Writer);
         let owner = self.clone();
         let writer = self.writer.barrier(limit(), move |connection| {
             // Release SQLite handles before a new app instance opens or restores
@@ -751,11 +751,11 @@ impl Service {
         });
         // Queued writes have acknowledged before transient read/probe cancellation.
         after_writer();
-        on_phase(RetirePhase::ReaderBarrier);
+        on_phase(RetirePhase::Reader);
         let reader = self.reader.barrier(limit(), |connection| {
             *connection = Connection::default();
         });
-        on_phase(RetirePhase::AnalysisBarrier);
+        on_phase(RetirePhase::Analysis);
         let analysis = self.analysis.barrier(limit(), |connection| {
             *connection = Connection::default();
         });

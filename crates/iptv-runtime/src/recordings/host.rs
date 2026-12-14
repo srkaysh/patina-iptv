@@ -205,13 +205,13 @@ impl State {
             state.set_shutdown_phase(ShutdownPhase::RetiringService);
             let closed = if state.background() {
                 let map_phase = |phase| match phase {
-                    crate::store_service::RetirePhase::WriterBarrier => {
+                    crate::store_service::RetirePhase::Writer => {
                         ShutdownPhase::RetiringServiceWriterBarrier
                     }
-                    crate::store_service::RetirePhase::ReaderBarrier => {
+                    crate::store_service::RetirePhase::Reader => {
                         ShutdownPhase::RetiringServiceReaderBarrier
                     }
-                    crate::store_service::RetirePhase::AnalysisBarrier => {
+                    crate::store_service::RetirePhase::Analysis => {
                         ShutdownPhase::RetiringServiceAnalysisBarrier
                     }
                     crate::store_service::RetirePhase::Retire => {
