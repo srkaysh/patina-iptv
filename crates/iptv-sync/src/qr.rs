@@ -79,6 +79,27 @@ pub fn decode_ticket_from_luma(
     height: usize,
     luma: &[u8],
 ) -> Result<String, SyncError> {
+    decode_luma_with(width, height, luma, is_sync_ticket)
+}
+
+/// Reads any non-empty UTF-8 text QR code off an 8-bit gray `width * height` image.
+///
+/// # Errors
+/// Returns [`SyncError::InvalidTicket`] if the dimensions are invalid or no QR code is found.
+pub fn decode_text_from_luma(
+    width: usize,
+    height: usize,
+    luma: &[u8],
+) -> Result<String, SyncError> {
+    decode_luma_with(width, height, luma, |s| !s.is_empty())
+}
+
+fn decode_luma_with(
+    width: usize,
+    height: usize,
+    luma: &[u8],
+    accept: fn(&str) -> bool,
+) -> Result<String, SyncError> {
     if width == 0 || height == 0 || width.checked_mul(height) != Some(luma.len()) {
         return Err(SyncError::InvalidTicket("invalid QR image dimensions"));
     }
@@ -88,13 +109,13 @@ pub fn decode_ticket_from_luma(
     };
     // The reader alone misses about a third of sharp, well-lit codes: which
     // ones changes with every few pixels of size, and with the preparation.
-    read(&image.black_and_white())
-        .or_else(|_| read(&image))
+    read_with(&image.black_and_white(), accept)
+        .or_else(|_| read_with(&image, accept))
         .or_else(|err| {
             if width.max(height) > MAX_DOUBLED_SIDE {
                 return Err(err);
             }
-            read(&image.doubled().black_and_white()).map_err(|_| err)
+            read_with(&image.doubled().black_and_white(), accept).map_err(|_| err)
         })
 }
 
@@ -109,6 +130,29 @@ pub fn decode_ticket_from_frame(
     height: usize,
     stride: usize,
     luma: &[u8],
+) -> Result<String, SyncError> {
+    decode_frame_with(width, height, stride, luma, is_sync_ticket)
+}
+
+/// [`decode_text_from_luma`] for the middle square of a camera's frame.
+///
+/// # Errors
+/// As [`decode_text_from_luma`].
+pub fn decode_text_from_frame(
+    width: usize,
+    height: usize,
+    stride: usize,
+    luma: &[u8],
+) -> Result<String, SyncError> {
+    decode_frame_with(width, height, stride, luma, |s| !s.is_empty())
+}
+
+fn decode_frame_with(
+    width: usize,
+    height: usize,
+    stride: usize,
+    luma: &[u8],
+    accept: fn(&str) -> bool,
 ) -> Result<String, SyncError> {
     let needed = (height.checked_sub(1))
         .and_then(|rows| rows.checked_mul(stride))
@@ -125,7 +169,7 @@ pub fn decode_ticket_from_frame(
         .flat_map(|row| &row[left..left + side])
         .copied()
         .collect();
-    decode_ticket_from_luma(side, side, &square)
+    decode_luma_with(side, side, &square, accept)
 }
 
 /// A gray image without padding.
@@ -191,7 +235,15 @@ impl Gray<'_> {
     }
 }
 
-fn read(image: &Gray<'_>) -> Result<String, SyncError> {
+fn is_sync_ticket(trimmed: &str) -> bool {
+    // Another version's code, too: importing it says what to update.
+    matches!(
+        SyncTicket::decode(trimmed),
+        Ok(_) | Err(SyncError::Incompatible)
+    )
+}
+
+fn read_with(image: &Gray<'_>, accept: fn(&str) -> bool) -> Result<String, SyncError> {
     let mut prepared =
         rqrr::PreparedImage::prepare_from_greyscale(image.width, image.height(), |x, y| {
             image.pixels[y * image.width + x]
@@ -205,11 +257,7 @@ fn read(image: &Gray<'_>) -> Result<String, SyncError> {
         if let Ok((_meta, content)) = grid.decode() {
             saw_qr_text = true;
             let trimmed = content.trim();
-            // Another version's code, too: importing it says what to update.
-            if matches!(
-                SyncTicket::decode(trimmed),
-                Ok(_) | Err(SyncError::Incompatible)
-            ) {
+            if accept(trimmed) {
                 return Ok(trimmed.to_owned());
             }
         }
@@ -231,6 +279,20 @@ fn read(image: &Gray<'_>) -> Result<String, SyncError> {
 /// code is found, or the QR code does not contain a valid Patina sync ticket.
 #[cfg(all(feature = "native", not(target_family = "wasm")))]
 pub fn decode_ticket_from_jpeg(jpeg_bytes: &[u8]) -> Result<String, SyncError> {
+    decode_jpeg_with(jpeg_bytes, is_sync_ticket)
+}
+
+/// Decodes a JPEG photo and extracts any non-empty UTF-8 QR code payload.
+///
+/// # Errors
+/// Returns [`SyncError::InvalidTicket`] if the JPEG cannot be decoded or no QR code is found.
+#[cfg(all(feature = "native", not(target_family = "wasm")))]
+pub fn decode_text_from_jpeg(jpeg_bytes: &[u8]) -> Result<String, SyncError> {
+    decode_jpeg_with(jpeg_bytes, |s| !s.is_empty())
+}
+
+#[cfg(all(feature = "native", not(target_family = "wasm")))]
+fn decode_jpeg_with(jpeg_bytes: &[u8], accept: fn(&str) -> bool) -> Result<String, SyncError> {
     use zune_jpeg::JpegDecoder;
     use zune_jpeg::zune_core::bytestream::ZCursor;
     use zune_jpeg::zune_core::colorspace::ColorSpace;
@@ -250,7 +312,7 @@ pub fn decode_ticket_from_jpeg(jpeg_bytes: &[u8]) -> Result<String, SyncError> {
     let (width, height) = decoder
         .dimensions()
         .ok_or(SyncError::InvalidTicket("captured photo has no dimensions"))?;
-    decode_ticket_from_luma(width, height, &luma)
+    decode_luma_with(width, height, &luma, accept)
 }
 
 #[cfg(test)]
@@ -435,5 +497,14 @@ mod tests {
 
         assert!(decode_ticket_from_jpeg(&[]).is_err());
         assert!(decode_ticket_from_jpeg(b"not-a-jpeg").is_err());
+    }
+
+    #[test]
+    fn decode_text_from_luma_reads_arbitrary_vpn_links_and_rejects_blank() {
+        let link = "https://feed.example.test/sub?token=synthetic";
+        let (w, h, luma) = rasterize_qr_luma(link, 4);
+        assert_eq!(decode_text_from_luma(w, h, &luma).unwrap(), link);
+        let blank = vec![255u8; 64 * 64];
+        assert!(decode_text_from_luma(64, 64, &blank).is_err());
     }
 }

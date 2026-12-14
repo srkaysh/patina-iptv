@@ -68,8 +68,17 @@ pub const WIRED: &[&str] = &[
 
 /// The commands the app runs (`settings_view::run`).
 pub const COMMANDS: &[&str] = &[
-    "general.vpn_profile",
     "general.vpn",
+    "vpn.server",
+    "vpn.update_servers",
+    "vpn.dns",
+    "vpn.setup_phone",
+    "vpn.scan_qr",
+    "vpn.paste",
+    "vpn.enter_link",
+    "vpn.import_file",
+    "vpn.device_transfer",
+    "vpn.remove",
     "sports.mappings",
     "history.clear",
     "search.clear_history",
@@ -290,15 +299,44 @@ pub fn offer(device: Device, key: &str) -> Offer {
     {
         return Offer::Hidden;
     }
-    if matches!(key, "general.vpn" | "general.vpn_profile")
-        && (crate::host::is_tui_mode()
+    if matches!(
+        key,
+        "general.vpn"
+            | "vpn.server"
+            | "vpn.update_servers"
+            | "vpn.dns"
+            | "vpn.setup_phone"
+            | "vpn.scan_qr"
+            | "vpn.paste"
+            | "vpn.enter_link"
+            | "vpn.import_file"
+            | "vpn.device_transfer"
+            | "vpn.remove"
+    ) {
+        if crate::host::is_tui_mode()
             || !matches!(
                 host.platform,
                 iptv_core::capabilities::Platform::Android
                     | iptv_core::capabilities::Platform::Linux
-            ))
-    {
-        return Offer::Hidden;
+            )
+        {
+            return Offer::Hidden;
+        }
+        let is_tv = device.form_factor() == FormFactor::Tv;
+        match key {
+            "vpn.setup_phone"
+                if !is_tv && host.platform == iptv_core::capabilities::Platform::Android =>
+            {
+                return Offer::Hidden;
+            }
+            "vpn.scan_qr"
+                if is_tv || host.platform != iptv_core::capabilities::Platform::Android =>
+            {
+                return Offer::Hidden;
+            }
+            "vpn.paste" | "vpn.import_file" if is_tv => return Offer::Hidden,
+            _ => {}
+        }
     }
     if key == "general.airplay_casting"
         && !matches!(
@@ -499,8 +537,10 @@ mod tests {
         let mut device = devices()[0];
         for platform in [Platform::Android, Platform::Linux] {
             device.host.platform = platform;
-            assert_eq!(offer(device, "general.vpn_profile"), Offer::Active);
             assert_eq!(offer(device, "general.vpn"), Offer::Active);
+            assert_eq!(offer(device, "vpn.enter_link"), Offer::Active);
+            assert_eq!(offer(device, "vpn.server"), Offer::Active);
+            assert_eq!(offer(device, "vpn.remove"), Offer::Active);
         }
         for platform in [
             Platform::Unknown,
@@ -509,8 +549,10 @@ mod tests {
             Platform::Windows,
         ] {
             device.host.platform = platform;
-            assert_eq!(offer(device, "general.vpn_profile"), Offer::Hidden);
             assert_eq!(offer(device, "general.vpn"), Offer::Hidden);
+            assert_eq!(offer(device, "vpn.enter_link"), Offer::Hidden);
+            assert_eq!(offer(device, "vpn.setup_phone"), Offer::Hidden);
+            assert_eq!(offer(device, "vpn.scan_qr"), Offer::Hidden);
         }
     }
 

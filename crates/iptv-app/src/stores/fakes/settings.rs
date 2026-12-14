@@ -3,6 +3,8 @@
 use iptv_core::sports::mappings::{Binding, Entry, Priority, Subject, Target as MappingTarget};
 use std::{rc::Rc, sync::Arc};
 
+use crate::host::vpn::{ImportResult, VpnCommand, VpnReply, VpnSummary};
+
 use iptv_core::vpn::VpnState;
 use iptv_library::{Playlist, SourceId};
 use iptv_presentation::settings::screen::Offer;
@@ -41,22 +43,39 @@ impl FakeSettingsPort {
 }
 
 impl SettingsPort for FakeSettingsPort {
-    fn manage_vpn_profile(&self) -> BoxFuture<()> {
-        Box::pin(std::future::ready(()))
-    }
-
     fn vpn_state(&self) -> VpnState {
         self.vpn.get()
     }
 
-    fn set_vpn_enabled(&self, enabled: bool) -> BoxFuture<VpnState> {
-        let state = if enabled {
-            VpnState::Connecting
-        } else {
-            VpnState::Off
-        };
-        self.vpn.set(state);
-        Box::pin(async move { state })
+    fn vpn_command(&self, cmd: VpnCommand) -> BoxFuture<VpnReply> {
+        match cmd {
+            VpnCommand::InspectSummary => {
+                Box::pin(async { VpnReply::Summary(VpnSummary::default()) })
+            }
+            VpnCommand::SetEnabled(enabled) => {
+                let state = if enabled {
+                    VpnState::Connecting
+                } else {
+                    VpnState::Off
+                };
+                self.vpn.set(state);
+                Box::pin(async move { VpnReply::State(state) })
+            }
+            VpnCommand::ImportText(_)
+            | VpnCommand::ImportRaw(_)
+            | VpnCommand::PasteClipboard
+            | VpnCommand::ScanQr
+            | VpnCommand::ImportFile => {
+                Box::pin(async { VpnReply::Import(ImportResult::Canceled) })
+            }
+            VpnCommand::SavePending { .. }
+            | VpnCommand::SelectServer(_)
+            | VpnCommand::UpdateServers
+            | VpnCommand::SetDns(_)
+            | VpnCommand::RemoveProfile => Box::pin(async { VpnReply::Ok(true) }),
+            VpnCommand::Retry => Box::pin(async { VpnReply::Done }),
+            VpnCommand::StartPhoneHandoff => Box::pin(async { VpnReply::Handoff(None) }),
+        }
     }
 
     fn mapping_catalog(&self) -> BoxFuture<Option<Vec<Entry>>> {
@@ -138,8 +157,17 @@ impl SettingsPort for FakeSettingsPort {
             }
             "general.resume_last_channel"
             | "general.restore"
-            | "general.vpn_profile"
             | "general.vpn"
+            | "vpn.server"
+            | "vpn.update_servers"
+            | "vpn.dns"
+            | "vpn.setup_phone"
+            | "vpn.scan_qr"
+            | "vpn.paste"
+            | "vpn.enter_link"
+            | "vpn.import_file"
+            | "vpn.device_transfer"
+            | "vpn.remove"
             | "appearance.font_size"
             | "history.clear"
             | "player.play_bar_display"

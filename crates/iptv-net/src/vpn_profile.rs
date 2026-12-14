@@ -70,6 +70,44 @@ impl Profile {
         }
     }
 
+    pub fn dns(&self) -> IpAddr {
+        match self {
+            Self::WireGuard(w) => w.dns[0],
+            Self::Proxy(p) => p.dns,
+        }
+    }
+
+    /// Replace the `DNS=` line in a validated profile with `dns`, preserving all other fields.
+    pub fn with_dns(raw: &[u8], dns: IpAddr) -> Option<Zeroizing<Vec<u8>>> {
+        if !unicast(dns) {
+            return None;
+        }
+        Self::parse(raw).ok()?;
+        let text = std::str::from_utf8(raw).ok()?;
+        let mut out = Zeroizing::new(String::with_capacity(text.len() + 32));
+        let mut replaced = false;
+        for line in text.lines() {
+            let trimmed = line.trim();
+            if let Some((key, _)) = trimmed.split_once('=')
+                && key.trim() == "DNS"
+            {
+                if !replaced {
+                    out.push_str(&format!("DNS={dns}\n"));
+                    replaced = true;
+                }
+                continue;
+            }
+            out.push_str(line);
+            out.push('\n');
+        }
+        if !replaced {
+            return None;
+        }
+        let bytes = Zeroizing::new(out.as_bytes().to_vec());
+        Self::parse(&bytes).ok()?;
+        Some(bytes)
+    }
+
     /// Discard unrelated secrets in comments before transferring a profile.
     /// Only WireGuard accepts trailing comments. Proxy passwords can contain '#'.
     pub fn shareable(raw: &[u8]) -> Option<String> {
@@ -340,5 +378,17 @@ mod tests {
                 assert!(Profile::parse(invalid.as_bytes()).is_err());
             }
         }
+    }
+
+    #[test]
+    fn with_dns_replaces_dns_and_rejects_non_unicast() {
+        let raw =
+            b"[Shadowsocks]\nEndpoint=192.0.2.1:8388\nMethod=aes-256-gcm\nPassword=gen\nDNS=192.0.2.2\n";
+        let updated = Profile::with_dns(raw, "1.1.1.1".parse().unwrap()).unwrap();
+        assert_eq!(
+            Profile::parse(&updated).unwrap().dns(),
+            "1.1.1.1".parse::<IpAddr>().unwrap()
+        );
+        assert!(Profile::with_dns(raw, "127.0.0.1".parse().unwrap()).is_none());
     }
 }

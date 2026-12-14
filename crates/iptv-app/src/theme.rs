@@ -139,6 +139,10 @@ pub const LIST_TEXT: u32 = 0xE8EDF0;
 /// Error text on dark surfaces and its ink counterpart on pale blue focus.
 pub const ERROR: u32 = 0xF0B5AC;
 pub const ERROR_FOCUSED: u32 = 0x753A32;
+/// Connected status text on dark surfaces and its ink counterpart on pale blue focus.
+/// Distinct from user-selectable Red/Amber accents so VPN status never collides.
+pub const VPN_CONNECTED: u32 = 0xACD7AE;
+pub const VPN_CONNECTED_FOCUSED: u32 = 0x224A27;
 /// Lift the focused row slightly above the resting ink surface.
 pub const ROW_ALPHA: u8 = 0x18;
 
@@ -389,6 +393,26 @@ mod tests {
             s.set("appearance.accent", Value::color(name)).unwrap();
             assert_eq!(palette_key(theme_of(&s).accent.name), *name);
         }
+    }
+
+    #[test]
+    fn vpn_status_colors_meet_contrast_on_all_backgrounds_and_focus() {
+        for background in BACKGROUNDS {
+            for surface in [background.window, background.panel, background.alt] {
+                assert!(
+                    contrast(VPN_CONNECTED, surface) >= 4.5,
+                    "{}: VPN_CONNECTED contrast",
+                    background.name
+                );
+                assert!(
+                    contrast(ERROR, surface) >= 4.5,
+                    "{}: ERROR contrast",
+                    background.name
+                );
+            }
+        }
+        assert!(contrast(VPN_CONNECTED_FOCUSED, FOCUSED_CELL) >= 4.5);
+        assert!(contrast(ERROR_FOCUSED, FOCUSED_CELL) >= 4.5);
     }
 
     #[test]

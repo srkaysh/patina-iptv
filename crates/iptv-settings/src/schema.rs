@@ -36,11 +36,12 @@ pub enum Section {
     Remote,
     Vod,
     Sports,
+    Vpn,
     About,
 }
 
 impl Section {
-    pub const ALL: [Section; 18] = [
+    pub const ALL: [Section; 19] = [
         Section::General,
         Section::Playlists,
         Section::Channels,
@@ -58,6 +59,7 @@ impl Section {
         Section::Remote,
         Section::Vod,
         Section::Sports,
+        Section::Vpn,
         Section::About,
     ];
 
@@ -82,6 +84,7 @@ impl Section {
             Section::Remote => "remote",
             Section::Vod => "vod",
             Section::Sports => "sports",
+            Section::Vpn => "vpn",
             Section::About => "about",
         }
     }
@@ -127,6 +130,7 @@ impl Section {
             Section::Remote => &["timing", "mapping"],
             Section::Vod => &["catalog", "playback"],
             Section::Sports => &[],
+            Section::Vpn => &[],
             Section::About => &[],
         }
     }

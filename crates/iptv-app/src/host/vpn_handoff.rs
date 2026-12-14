@@ -1,0 +1,365 @@
+//! Ephemeral local-Wi-Fi HTTP handoff for sending a VPN link or config file
+//! from any phone or tablet browser to this device (TV or desktop).
+//!
+//! Security properties:
+//! - Binds only while the "Set up from phone" screen is open.
+//! - Uses a fresh 128-bit one-time URL token per session (`/s/<token>`).
+//! - Expires automatically after 5 minutes (extendable by the user on screen).
+//! - Never writes anything on its own; every submission is validated and
+//!   explicitly confirmed on the receiving device.
+
+use iptv_runtime::Runtime;
+use zeroize::Zeroizing;
+
+#[cfg(any(target_os = "android", target_os = "linux"))]
+use std::time::Duration;
+
+#[cfg(any(target_os = "android", target_os = "linux"))]
+pub(crate) const SESSION_TTL: Duration = Duration::from_secs(300);
+
+/// An incoming payload submitted from the phone browser, paired with a
+/// one-shot channel to report validation success or a plain-English error back
+/// to the phone page.
+pub(crate) struct IncomingSubmission {
+    pub payload: Zeroizing<Vec<u8>>,
+    reply: Option<futures_channel::oneshot::Sender<Result<(), String>>>,
+}
+
+impl IncomingSubmission {
+    pub(crate) fn respond(mut self, result: Result<(), String>) {
+        if let Some(tx) = self.reply.take() {
+            let _ = tx.send(result);
+        }
+    }
+}
+
+/// Active local-Wi-Fi setup session. Dropping this handle closes the listener.
+pub(crate) struct HandoffSession {
+    pub short_url: String,
+    pub qr_svg: String,
+    #[cfg(any(target_os = "android", target_os = "linux"))]
+    extend_tx: tokio::sync::mpsc::UnboundedSender<()>,
+    #[cfg(any(target_os = "android", target_os = "linux"))]
+    _cancel_tx: tokio::sync::oneshot::Sender<()>,
+    pub incoming: futures_channel::mpsc::UnboundedReceiver<IncomingSubmission>,
+    pub expired: futures_channel::oneshot::Receiver<()>,
+}
+
+impl HandoffSession {
+    pub(crate) fn extend(&self) {
+        #[cfg(any(target_os = "android", target_os = "linux"))]
+        let _ = self.extend_tx.send(());
+    }
+}
+
+#[cfg(any(target_os = "android", target_os = "linux"))]
+pub(crate) async fn start(runtime: &Runtime) -> Option<HandoffSession> {
+    use std::sync::Arc;
+    use tokio::net::TcpListener;
+    use tokio::sync::Semaphore;
+
+    if runtime.check_setting_write("general.vpn_profile").is_err() {
+        return None;
+    }
+
+    let mut token_bytes = [0u8; 16];
+    getrandom::fill(&mut token_bytes).ok()?;
+    let token: String = token_bytes.iter().map(|b| format!("{b:02x}")).collect();
+    let expected_path = format!("/s/{token}");
+
+    let (bound_tx, bound_rx) = futures_channel::oneshot::channel();
+    let (incoming_tx, incoming_rx) = futures_channel::mpsc::unbounded::<IncomingSubmission>();
+    let (expired_tx, expired_rx) = futures_channel::oneshot::channel();
+    let (extend_tx, mut extend_rx) = tokio::sync::mpsc::unbounded_channel::<()>();
+    let (cancel_tx, mut cancel_rx) = tokio::sync::oneshot::channel::<()>();
+
+    let path_for_server = expected_path.clone();
+    drop(runtime.spawn_network(async move {
+        let ip = local_lan_ipv4().unwrap_or(std::net::Ipv4Addr::LOCALHOST);
+        let Ok(listener) = TcpListener::bind((ip, 0)).await else {
+            let _ = bound_tx.send(None);
+            return;
+        };
+        let Ok(addr) = listener.local_addr() else {
+            let _ = bound_tx.send(None);
+            return;
+        };
+        let expected_host = format!("{ip}:{}", addr.port());
+        let _ = bound_tx.send(Some((ip, addr.port())));
+
+        let limit = Arc::new(Semaphore::new(8));
+        let mut deadline = tokio::time::Instant::now() + SESSION_TTL;
+        loop {
+            let sleep = tokio::time::sleep_until(deadline);
+            tokio::pin!(sleep);
+            tokio::select! {
+                _ = &mut cancel_rx => break,
+                _ = &mut sleep => {
+                    let _ = expired_tx.send(());
+                    break;
+                }
+                msg = extend_rx.recv() => {
+                    match msg {
+                        Some(()) => deadline = tokio::time::Instant::now() + SESSION_TTL,
+                        None => break,
+                    }
+                }
+                accepted = listener.accept() => {
+                    let Ok((mut stream, _peer)) = accepted else { continue };
+                    let Ok(permit) = limit.clone().try_acquire_owned() else {
+                        continue;
+                    };
+                    let expected = path_for_server.clone();
+                    let host = expected_host.clone();
+                    let tx = incoming_tx.clone();
+                    tokio::spawn(async move {
+                        let _permit = permit;
+                        let _ = tokio::time::timeout(
+                            Duration::from_secs(30),
+                            handle_connection(&mut stream, &expected, &host, &tx),
+                        )
+                        .await;
+                    });
+                }
+            }
+        }
+    }));
+
+    let (ip, port) = bound_rx.await.ok()??;
+    let short_url = format!("http://{ip}:{port}");
+    let url = format!("{short_url}{expected_path}");
+    let qr_svg = iptv_sync::qr::encode_qr_svg(&url).ok()?;
+    Some(HandoffSession {
+        short_url,
+        qr_svg,
+        extend_tx,
+        _cancel_tx: cancel_tx,
+        incoming: incoming_rx,
+        expired: expired_rx,
+    })
+}
+
+#[cfg(not(any(target_os = "android", target_os = "linux")))]
+pub(crate) async fn start(_runtime: &Runtime) -> Option<HandoffSession> {
+    None
+}
+
+#[cfg(any(target_os = "android", target_os = "linux"))]
+fn ct_eq(a: &[u8], b: &[u8]) -> bool {
+    if a.len() != b.len() {
+        return false;
+    }
+    let mut diff = 0u8;
+    for (&x, &y) in a.iter().zip(b.iter()) {
+        diff |= x ^ y;
+    }
+    diff == 0
+}
+
+#[cfg(any(target_os = "android", target_os = "linux"))]
+fn local_lan_ipv4() -> Option<std::net::Ipv4Addr> {
+    let sock = std::net::UdpSocket::bind(("0.0.0.0", 0)).ok()?;
+    // RFC 5737 TEST-NET-1: asks the OS routing table for the default outbound
+    // LAN interface without sending any packet.
+    sock.connect(("192.0.2.1", 80)).ok()?;
+    match sock.local_addr().ok()?.ip() {
+        std::net::IpAddr::V4(v4) if !v4.is_loopback() => Some(v4),
+        _ => None,
+    }
+}
+
+#[cfg(any(target_os = "android", target_os = "linux"))]
+async fn handle_connection(
+    stream: &mut tokio::net::TcpStream,
+    expected_path: &str,
+    expected_host: &str,
+    incoming_tx: &futures_channel::mpsc::UnboundedSender<IncomingSubmission>,
+) {
+    use iptv_net::subscription::MAX_FEED;
+    use tokio::io::AsyncReadExt;
+
+    let mut head = Vec::with_capacity(2048);
+    let mut buf = [0u8; 2048];
+    let header_end = loop {
+        let Ok(n) = stream.read(&mut buf).await else {
+            return;
+        };
+        if n == 0 {
+            return;
+        }
+        head.extend_from_slice(&buf[..n]);
+        if let Some(pos) = head.windows(4).position(|w| w == b"\r\n\r\n") {
+            break pos + 4;
+        }
+        if head.len() > 8192 {
+            let _ = write_response(
+                stream,
+                "431 Request Header Fields Too Large",
+                "text/plain",
+                b"Too large",
+            )
+            .await;
+            return;
+        }
+    };
+
+    let header_text = String::from_utf8_lossy(&head[..header_end]);
+    let mut lines = header_text.lines();
+    let Some(req_line) = lines.next() else {
+        return;
+    };
+    let mut parts = req_line.split_whitespace();
+    let (Some(method), Some(path)) = (parts.next(), parts.next()) else {
+        return;
+    };
+    let headers: Vec<&str> = lines.collect();
+    let host_ok = headers.iter().any(|line| {
+        line.split_once(':')
+            .is_some_and(|(k, v)| k.eq_ignore_ascii_case("host") && v.trim() == expected_host)
+    });
+    if !host_ok || !ct_eq(path.as_bytes(), expected_path.as_bytes()) {
+        let _ = write_response(
+            stream,
+            "404 Not Found",
+            "text/plain; charset=utf-8",
+            b"Not found",
+        )
+        .await;
+        return;
+    }
+
+    match method {
+        "GET" => {
+            let _ = write_response(
+                stream,
+                "200 OK",
+                "text/html; charset=utf-8",
+                SETUP_HTML.as_bytes(),
+            )
+            .await;
+        }
+        "POST" => {
+            let content_len = headers
+                .iter()
+                .find_map(|line| {
+                    let (k, v) = line.split_once(':')?;
+                    k.eq_ignore_ascii_case("content-length")
+                        .then(|| v.trim().parse::<usize>().ok())
+                        .flatten()
+                })
+                .unwrap_or(0);
+            if content_len == 0 || content_len > MAX_FEED {
+                let _ = write_response(
+                    stream,
+                    "422 Unprocessable Entity",
+                    "text/plain; charset=utf-8",
+                    b"Paste a VPN link or choose a config file (up to 1 MiB).",
+                )
+                .await;
+                return;
+            }
+            let mut body = Zeroizing::new(Vec::with_capacity(content_len));
+            let initial = &head[header_end..];
+            body.extend_from_slice(&initial[..initial.len().min(content_len)]);
+            while body.len() < content_len {
+                let Ok(n) = stream.read(&mut buf).await else {
+                    return;
+                };
+                if n == 0 {
+                    let _ = write_response(
+                        stream,
+                        "400 Bad Request",
+                        "text/plain; charset=utf-8",
+                        b"Incomplete upload. Try again.",
+                    )
+                    .await;
+                    return;
+                }
+                let need = (content_len - body.len()).min(n);
+                body.extend_from_slice(&buf[..need]);
+            }
+            let (reply_tx, reply_rx) = futures_channel::oneshot::channel();
+            if incoming_tx
+                .unbounded_send(IncomingSubmission {
+                    payload: body,
+                    reply: Some(reply_tx),
+                })
+                .is_err()
+            {
+                let _ = write_response(
+                    stream,
+                    "410 Gone",
+                    "text/plain; charset=utf-8",
+                    b"This code expired. Choose Show new code on your TV.",
+                )
+                .await;
+                return;
+            }
+            match reply_rx.await {
+                Ok(Ok(())) => {
+                    let _ = write_response(
+                        stream,
+                        "200 OK",
+                        "text/plain; charset=utf-8",
+                        b"Sent! Finish setup on your TV.",
+                    )
+                    .await;
+                }
+                Ok(Err(msg)) => {
+                    let _ = write_response(
+                        stream,
+                        "422 Unprocessable Entity",
+                        "text/plain; charset=utf-8",
+                        msg.as_bytes(),
+                    )
+                    .await;
+                }
+                Err(_) => {
+                    let _ = write_response(
+                        stream,
+                        "410 Gone",
+                        "text/plain; charset=utf-8",
+                        b"Setup was closed on the TV.",
+                    )
+                    .await;
+                }
+            }
+        }
+        _ => {
+            let _ = write_response(
+                stream,
+                "405 Method Not Allowed",
+                "text/plain",
+                b"Method not allowed",
+            )
+            .await;
+        }
+    }
+}
+
+#[cfg(any(target_os = "android", target_os = "linux"))]
+async fn write_response(
+    stream: &mut tokio::net::TcpStream,
+    status: &str,
+    content_type: &str,
+    body: &[u8],
+) -> std::io::Result<()> {
+    use tokio::io::AsyncWriteExt;
+    let len = body.len().to_string();
+    for part in [
+        b"HTTP/1.1 ".as_slice(),
+        status.as_bytes(),
+        b"\r\nContent-Type: ",
+        content_type.as_bytes(),
+        b"\r\nContent-Length: ",
+        len.as_bytes(),
+        b"\r\nCache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\nX-Frame-Options: DENY\r\nConnection: close\r\n\r\n",
+        body,
+    ] {
+        stream.write_all(part).await?;
+    }
+    stream.flush().await
+}
+
+#[cfg(any(target_os = "android", target_os = "linux"))]
+const SETUP_HTML: &str = include_str!("vpn_handoff.html");

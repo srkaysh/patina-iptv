@@ -33,6 +33,24 @@ impl Node {
         Profile::parse(&bytes).ok()?;
         Some(bytes)
     }
+
+    /// The validated headerless proxy body (without `DNS=`) for encrypted local caching.
+    pub fn cached_body(&self) -> &str {
+        &self.body
+    }
+
+    /// Rebuild a cached node after validating its body against a synthetic DNS IP.
+    pub fn from_cached(label: String, body: Zeroizing<String>) -> Option<Self> {
+        let probe = IpAddr::V4(std::net::Ipv4Addr::new(1, 1, 1, 1));
+        let mut bytes = Zeroizing::new(body.as_bytes().to_vec());
+        bytes.extend_from_slice(format!("DNS={probe}\n").as_bytes());
+        let protocol = Profile::parse(&bytes).ok()?.protocol();
+        Some(Self {
+            label,
+            protocol,
+            body,
+        })
+    }
 }
 
 fn decode(text: &str) -> Option<Zeroizing<String>> {
@@ -272,19 +290,27 @@ fn link(line: &str) -> Option<Node> {
 
 impl Feed {
     pub fn parse(raw: &[u8]) -> Option<Self> {
+        Self::parse_with_stats(raw).filter(|feed| !feed.nodes.is_empty())
+    }
+
+    /// Like [`Self::parse`], but distinguishes "valid feed with 0 compatible nodes"
+    /// (`Some(feed)` with `feed.nodes.is_empty()` and `feed.skipped > 0`) from
+    /// unparseable input (`None`).
+    pub fn parse_with_stats(raw: &[u8]) -> Option<Self> {
         if raw.len() > MAX_FEED {
             return None;
         }
         let text = std::str::from_utf8(raw).ok()?.trim();
         let mut feed = Self::default();
-        let mut push = |node| {
-            if feed.nodes.len() + feed.skipped >= MAX_NODES {
+        let mut seen = 0usize;
+        let mut push = |node: Option<Node>| -> Option<()> {
+            seen += 1;
+            if seen > MAX_NODES {
                 return None;
             }
-            if let Some(n) = node {
-                feed.nodes.push(n);
-            } else {
-                feed.skipped += 1;
+            match node {
+                Some(node) => feed.nodes.push(node),
+                None => feed.skipped += 1,
             }
             Some(())
         };
@@ -318,7 +344,7 @@ impl Feed {
                 push(link(line))?;
             }
         }
-        (!feed.nodes.is_empty()).then_some(feed)
+        (seen > 0).then_some(feed)
     }
 }
 
@@ -411,6 +437,9 @@ mod tests {
         ] {
             let link = format!("vless://{UUID}@{SERVER}:443?security=tls&sni=edge.test{extra}");
             assert!(Feed::parse(link.as_bytes()).is_none());
+            let stats = Feed::parse_with_stats(link.as_bytes()).unwrap();
+            assert!(stats.nodes.is_empty());
+            assert_eq!(stats.skipped, 1);
         }
     }
 }

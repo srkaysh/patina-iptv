@@ -1,10 +1,17 @@
 //! Feature store for the settings screen (`screens/settings_view.rs`).
 
 mod mappings;
+mod vpn;
+use vpn::VpnControls;
+pub(crate) use vpn::{VpnAction, VpnEditorView};
+
 use iptv_core::sports::mappings::{Entry, Priority, Subject, Target as MappingTarget};
 use mappings::{MappingControls, MappingView};
+use std::cell::RefCell;
 use std::rc::Rc;
 use std::sync::Arc;
+
+use crate::host::vpn::{ImportResult, VpnCommand, VpnReply, VpnSummary};
 
 use iptv_core::vpn::VpnState;
 use iptv_nav::Action;
@@ -99,6 +106,10 @@ pub(crate) const PAGES: &[Page] = &[
         parts: &[Part::Section(Section::Sports)],
     },
     Page {
+        key: "vpn",
+        parts: &[Part::Section(Section::Vpn)],
+    },
+    Page {
         key: "about",
         parts: &[
             Part::Keys(&["general.about"]),
@@ -134,6 +145,7 @@ pub(crate) enum EditorAction {
     Pick(usize),
     Step(i64),
     SetText(String),
+    Vpn(VpnAction),
 }
 
 /// Which editor overlay is open.
@@ -143,6 +155,9 @@ pub(crate) enum EditorKind {
     Number,
     Text,
     Confirm,
+    VpnLink,
+    VpnPhoneSetup,
+    VpnServerPicker,
 }
 
 /// Row kind for accessibility and layout in `screens/settings_view/view.rs`.
@@ -207,9 +222,8 @@ pub(crate) struct ConfirmEditorView {
 
 /// Narrow runtime and host port for [`SettingsStore`].
 pub(crate) trait SettingsPort {
-    fn manage_vpn_profile(&self) -> BoxFuture<()>;
     fn vpn_state(&self) -> VpnState;
-    fn set_vpn_enabled(&self, enabled: bool) -> BoxFuture<VpnState>;
+    fn vpn_command(&self, cmd: VpnCommand) -> BoxFuture<VpnReply>;
     fn mapping_catalog(&self) -> BoxFuture<Option<Vec<Entry>>>;
     fn set_mapping(
         &self,
@@ -220,16 +234,51 @@ pub(crate) trait SettingsPort {
     fn settings(&self) -> Arc<Settings>;
     fn set_setting(&self, key: &str, value: Value) -> Result<(), SaveError>;
     fn platform_offer(&self, key: &str) -> Offer;
-    fn offer(&self, key: &str) -> Offer {
+    fn offer_with_vpn(&self, key: &str, summary: Option<&VpnSummary>) -> Offer {
         let offer = self.platform_offer(key);
-        if key != "general.vpn" || offer != Offer::Active {
+        if offer != Offer::Active {
             return offer;
         }
-        match self.vpn_state() {
-            // A retained enable marker still installs a blocked controller,
-            // so users can turn protection off after an engine downgrade.
-            VpnState::Unavailable => Offer::Hidden,
-            VpnState::MissingProfile => Offer::ReadOnly,
+        let is_vpn_key = key == "general.vpn" || key.starts_with("vpn.");
+        if !is_vpn_key {
+            return offer;
+        }
+        let state = self.vpn_state();
+        if state == VpnState::Unavailable {
+            // Hide the entire VPN section when the engine isn't in the build.
+            return Offer::Hidden;
+        }
+        let has_profile = state != VpnState::MissingProfile;
+        match key {
+            "general.vpn" => {
+                if has_profile {
+                    Offer::Active
+                } else {
+                    // Never render a misleading disabled switch in the empty state.
+                    Offer::Hidden
+                }
+            }
+            "vpn.server" => {
+                if has_profile && summary.is_some_and(|s| !s.servers.is_empty()) {
+                    Offer::Active
+                } else {
+                    Offer::Hidden
+                }
+            }
+            "vpn.update_servers" => {
+                if has_profile && summary.is_some_and(|s| s.has_subscription) {
+                    Offer::Active
+                } else {
+                    Offer::Hidden
+                }
+            }
+            "vpn.dns" | "vpn.remove" => {
+                if has_profile {
+                    Offer::Active
+                } else {
+                    Offer::Hidden
+                }
+            }
             _ => offer,
         }
     }
@@ -318,7 +367,7 @@ fn swatch_color(ty: &ValueType, variant: &str) -> Option<u32> {
     }
 }
 
-pub(crate) fn confirm_question_for(key: &str, restore_pending: bool) -> &'static str {
+fn confirm_question_for(key: &str, restore_pending: bool) -> &'static str {
     match key {
         "general.restore" if restore_pending => {
             tr("A restore is already scheduled. Next, choose what happens to it.")
@@ -332,6 +381,9 @@ pub(crate) fn confirm_question_for(key: &str, restore_pending: bool) -> &'static
         "epg.clear" => tr(
             "The stored programs are deleted. The guide stays empty until it is downloaded again.",
         ),
+        "vpn.remove" => tr(
+            "Patina will turn off VPN protection, delete your saved server and link from this device, and use your regular connection.",
+        ),
         _ => tr("This cannot be undone."),
     }
 }
@@ -344,6 +396,9 @@ pub(crate) struct SettingsStore {
     session_epoch: Stored<u64>,
     mapping: Signal<Option<mappings::EditorState>>,
     mapping_version: Signal<u64>,
+    vpn_flow: Stored<RefCell<Option<vpn::VpnFlow>>>,
+    vpn_version: Signal<u64>,
+    vpn_summary: Signal<VpnSummary>,
     last_page: Signal<&'static str>,
     revision: Signal<u64>,
     port: Stored<Rc<dyn SettingsPort>>,
@@ -367,6 +422,9 @@ impl SettingsStore {
             session_epoch: stored(0),
             mapping: signal(None),
             mapping_version: signal(0),
+            vpn_flow: stored(RefCell::new(None)),
+            vpn_version: signal(0),
+            vpn_summary: signal(VpnSummary::default()),
             last_page: signal("general"),
             revision: signal(0),
             port: stored(Rc::new(port) as Rc<dyn SettingsPort>),
@@ -409,6 +467,9 @@ impl SettingsStore {
     }
 
     fn editing_text(&self) -> bool {
+        if self.vpn_editing_text() {
+            return true;
+        }
         if self
             .mapping
             .with_untracked(|m| m.as_ref().is_some_and(|m| m.text().is_some()))
@@ -438,6 +499,11 @@ impl SettingsStore {
         self.owner.is_live()
             && self.is_open_untracked()
             && self.session_epoch.try_with(|e| *e) == Some(epoch)
+    }
+
+    fn offer_for(&self, port: &dyn SettingsPort, key: &str) -> Offer {
+        self.vpn_summary
+            .with(|summary| port.offer_with_vpn(key, Some(summary)))
     }
 
     fn apply_effect(&self, effect: Effect) {
@@ -517,7 +583,7 @@ impl SettingsStore {
         let typing = self.editing_text();
         let port = self.port();
         let settings = port.settings();
-        let offer = |key: &str| port.offer(key);
+        let offer = |key: &str| self.offer_for(&*port, key);
         let ctx = Ctx {
             settings: &settings,
             offer: &offer,
@@ -545,7 +611,7 @@ impl SettingsStore {
         let rows = self.playlist_rows();
         let port = self.port();
         let settings = port.settings();
-        let offer = |key: &str| port.offer(key);
+        let offer = |key: &str| self.offer_for(&*port, key);
         let ctx = Ctx {
             settings: &settings,
             offer: &offer,
@@ -586,7 +652,7 @@ impl SettingsStore {
             self.next_session_epoch();
             (self.hooks().backup_command)(BackupCommand::ProbePickers);
             let settings = port.settings();
-            let offer = |key: &str| port.offer(key);
+            let offer = |key: &str| self.offer_for(&*port, key);
             let ctx = Ctx {
                 settings: &settings,
                 offer: &offer,
@@ -594,6 +660,7 @@ impl SettingsStore {
             let mut screen = Screen::opened(PAGES, self.last_page.get_untracked(), &ctx);
             screen.set_playlists(self.playlist_rows());
             self.screen.set(Some(screen));
+            self.refresh_vpn_summary();
             log::info!("iptv settings: open");
         }
     }
@@ -611,6 +678,7 @@ impl SettingsStore {
             log::info!("iptv settings: close");
         }
         self.next_session_epoch();
+        self.clear_vpn_flow();
         self.mapping.set(None);
         self.screen.set(None);
         if typing {
@@ -657,6 +725,10 @@ impl SettingsStore {
         let Some(key) = screen_key(action) else {
             return;
         };
+        if self.vpn_flow_active() {
+            self.vpn_key(key);
+            return;
+        }
         if self.mapping.with_untracked(Option::is_some) {
             self.mapping_key(key, None);
             return;
@@ -665,7 +737,7 @@ impl SettingsStore {
         let mut effect = Effect::None;
         let port = self.port();
         let settings = port.settings();
-        let offer = |key: &str| port.offer(key);
+        let offer = |key: &str| self.offer_for(&*port, key);
         let ctx = Ctx {
             settings: &settings,
             offer: &offer,
@@ -704,7 +776,7 @@ impl SettingsStore {
         let mut effect = Effect::None;
         let port = self.port();
         let settings = port.settings();
-        let offer = |key: &str| port.offer(key);
+        let offer = |key: &str| self.offer_for(&*port, key);
         let ctx = Ctx {
             settings: &settings,
             offer: &offer,
@@ -724,7 +796,7 @@ impl SettingsStore {
         let mut effect = Effect::None;
         let port = self.port();
         let settings = port.settings();
-        let offer = |key: &str| port.offer(key);
+        let offer = |key: &str| self.offer_for(&*port, key);
         let ctx = Ctx {
             settings: &settings,
             offer: &offer,
@@ -741,7 +813,7 @@ impl SettingsStore {
         let mut effect = Effect::None;
         let port = self.port();
         let settings = port.settings();
-        let offer = |key: &str| port.offer(key);
+        let offer = |key: &str| self.offer_for(&*port, key);
         let ctx = Ctx {
             settings: &settings,
             offer: &offer,
@@ -755,6 +827,10 @@ impl SettingsStore {
     }
 
     pub(crate) fn editor_action(&self, action: EditorAction) {
+        if let EditorAction::Vpn(vpn_action) = action {
+            self.vpn_action_inner(vpn_action);
+            return;
+        }
         if self.mapping.with_untracked(Option::is_some) {
             self.mapping_text(action);
             return;
@@ -769,6 +845,7 @@ impl SettingsStore {
                     EditorAction::Pick(i) => effect = s.pick(i),
                     EditorAction::Step(by) => s.step(by),
                     EditorAction::SetText(ref text) => s.set_text(text),
+                    EditorAction::Vpn(_) => {}
                 }
             }
         });
@@ -787,7 +864,7 @@ impl SettingsStore {
         self.revision.get();
         let port = self.port();
         let settings = port.settings();
-        let offer = |key: &str| port.offer(key);
+        let offer = |key: &str| self.offer_for(&*port, key);
         let ctx = Ctx {
             settings: &settings,
             offer: &offer,
@@ -838,7 +915,7 @@ impl SettingsStore {
         let port = self.port();
         let hooks = self.hooks();
         let settings = port.settings();
-        let offer = |key: &str| port.offer(key);
+        let offer = |key: &str| self.offer_for(&*port, key);
         let ctx = Ctx {
             settings: &settings,
             offer: &offer,
@@ -923,21 +1000,86 @@ impl SettingsStore {
                     }
                     Row::Command(c) if c.key == "general.vpn" => {
                         let state = port.vpn_state();
+                        let summary = self.vpn_summary.get();
                         let on = state.enabled();
+                        let server_note = summary
+                            .server_label
+                            .as_deref()
+                            .or(summary.protocol)
+                            .unwrap_or("");
+                        let note = match state {
+                            VpnState::Unavailable => tr("Not available yet").to_owned(),
+                            VpnState::MissingProfile => tr("VPN profile required").to_owned(),
+                            VpnState::Off => {
+                                if server_note.is_empty() {
+                                    String::new()
+                                } else {
+                                    trf("Ready · {server}", &[("server", server_note.into())])
+                                }
+                            }
+                            VpnState::Connecting => tr("Connecting…").to_owned(),
+                            VpnState::Connected => {
+                                if server_note.is_empty() {
+                                    tr("VPN connected").to_owned()
+                                } else {
+                                    trf("Connected · {server}", &[("server", server_note.into())])
+                                }
+                            }
+                            VpnState::Blocked => {
+                                tr("VPN disconnected. Traffic is paused to prevent leaks.")
+                                    .to_owned()
+                            }
+                        };
+                        let value = match state {
+                            VpnState::Connected => tr("✓ Connected"),
+                            VpnState::Connecting => tr("Connecting…"),
+                            VpnState::Blocked => tr("✕ Blocked"),
+                            _ => tr("Off"),
+                        }
+                        .to_owned();
                         SettingsRowView {
                             id,
                             kind: SettingsRowKind::Switch { on },
                             title: words::label(c.key).to_owned(),
-                            note: match state {
-                                VpnState::Unavailable => tr("Not available yet"),
-                                VpnState::MissingProfile => tr("VPN profile required"),
-                                VpnState::Off => "",
-                                VpnState::Connecting => tr("Connecting…"),
-                                VpnState::Connected => tr("VPN connected"),
-                                VpnState::Blocked => tr("VPN disconnected. Traffic blocked."),
+                            note,
+                            value,
+                            swatch: None,
+                            lit,
+                        }
+                    }
+                    Row::Command(c) if c.key == "vpn.server" => {
+                        let summary = self.vpn_summary.get();
+                        let value = match (&summary.server_label, summary.servers.len()) {
+                            (Some(label), n) if n > 1 => format!("{label} ({n})"),
+                            (Some(label), _) => label.clone(),
+                            _ => String::new(),
+                        };
+                        SettingsRowView {
+                            id,
+                            kind: SettingsRowKind::Button,
+                            title: words::label(c.key).to_owned(),
+                            note: String::new(),
+                            value,
+                            swatch: None,
+                            lit,
+                        }
+                    }
+                    Row::Command(c) if c.key == "vpn.dns" => {
+                        let summary = self.vpn_summary.get();
+                        let value = match summary.dns {
+                            Some(ip) if summary.dns_from_config => {
+                                let ip_str = ip.to_string();
+                                trf("{ip} (config)", &[("ip", ip_str.as_str().into())])
                             }
-                            .to_owned(),
-                            value: if on { tr("On") } else { tr("Off") }.to_owned(),
+                            Some(ip) => ip.to_string(),
+                            None => "1.1.1.1".to_owned(),
+                        };
+                        SettingsRowView {
+                            id,
+                            kind: SettingsRowKind::Button,
+                            title: words::label(c.key).to_owned(),
+                            note: tr("Routed inside the VPN tunnel").to_owned(),
+                            value,
                             swatch: None,
                             lit,
                         }
@@ -973,7 +1115,7 @@ impl SettingsStore {
         self.revision.get();
         let port = self.port();
         let settings = port.settings();
-        let offer = |key: &str| port.offer(key);
+        let offer = |key: &str| self.offer_for(&*port, key);
         let ctx = Ctx {
             settings: &settings,
             offer: &offer,
@@ -989,7 +1131,18 @@ impl SettingsStore {
             .collect()
     }
 
-    pub(crate) fn editor_kind(&self) -> Option<EditorKind> {
+    fn editor_kind_inner(&self) -> Option<EditorKind> {
+        self.vpn_version.get();
+        if let Some(kind) = self.vpn_flow.with(|f| match &*f.borrow() {
+            Some(vpn::VpnFlow::EnterLink { .. }) => Some(EditorKind::VpnLink),
+            Some(vpn::VpnFlow::PhoneSetup { .. }) => Some(EditorKind::VpnPhoneSetup),
+            Some(vpn::VpnFlow::ServerPicker { .. } | vpn::VpnFlow::DnsPicker { .. }) => {
+                Some(EditorKind::VpnServerPicker)
+            }
+            None => None,
+        }) {
+            return Some(kind);
+        }
         if self
             .mapping
             .with(|m| m.as_ref().is_some_and(|m| m.text().is_some()))
@@ -1006,6 +1159,11 @@ impl SettingsStore {
                 })
             })
         })
+    }
+
+    pub(crate) fn vpn_overlay(&self) -> (Option<EditorKind>, bool, Option<VpnEditorView>) {
+        let ui = self.vpn_ui_inner();
+        (self.editor_kind_inner(), ui.blocked, ui.editor)
     }
 
     pub(crate) fn choice_editor(&self) -> Option<ChoiceEditorView> {
@@ -1110,7 +1268,7 @@ impl SettingsStore {
         let port = self.port();
         let hooks = self.hooks();
         let settings = port.settings();
-        let offer = |key: &str| port.offer(key);
+        let offer = |key: &str| self.offer_for(&*port, key);
         let ctx = Ctx {
             settings: &settings,
             offer: &offer,
@@ -1294,15 +1452,18 @@ impl SettingsStore {
             );
             return;
         }
-        let task = port.set_vpn_enabled(enable);
+        let task = port.vpn_command(VpnCommand::SetEnabled(enable));
         let port = Rc::clone(&port);
         self.tasks().spawn(Box::pin(async move {
-            let state = task.await;
+            let VpnReply::State(state) = task.await else {
+                return;
+            };
             if store.owner.is_live() {
                 if state == VpnState::MissingProfile {
                     port.notify_raw(tr("VPN profile required"));
                 }
                 store.on_external_changed();
+                store.refresh_vpn_summary();
             }
         }));
     }
@@ -1418,12 +1579,64 @@ impl SettingsStore {
             return;
         }
         match key {
-            "general.vpn_profile" => {
-                let task = port.manage_vpn_profile();
+            "vpn.server" => self.open_vpn_server_picker_cached(),
+            "vpn.update_servers" => {
+                let task = port.vpn_command(VpnCommand::UpdateServers);
                 self.tasks().spawn(Box::pin(async move {
-                    task.await;
-                    if store.owner.is_live() {
-                        store.on_external_changed();
+                    if matches!(task.await, VpnReply::Ok(true)) && store.owner.is_live() {
+                        store.refresh_vpn_summary();
+                    }
+                }));
+            }
+            "vpn.dns" => self.open_vpn_dns_picker(),
+            "vpn.setup_phone" => self.open_vpn_phone_setup(),
+            "vpn.enter_link" => self.open_vpn_enter_link(false),
+            "vpn.paste" | "vpn.scan_qr" | "vpn.import_file" => {
+                let cmd = match key {
+                    "vpn.paste" => VpnCommand::PasteClipboard,
+                    "vpn.scan_qr" => VpnCommand::ScanQr,
+                    _ => VpnCommand::ImportFile,
+                };
+                let task = port.vpn_command(cmd);
+                let port = Rc::clone(&port);
+                let flow_gen = self.vpn_version.get_untracked();
+                self.tasks().spawn(Box::pin(async move {
+                    let VpnReply::Import(result) = task.await else {
+                        return;
+                    };
+                    if !store.owner.is_live()
+                        || !store.is_open_untracked()
+                        || store.vpn_version.get_untracked() != flow_gen
+                    {
+                        return;
+                    }
+                    match result {
+                        ImportResult::Ready(pending) => {
+                            store.present_pending_import(pending);
+                        }
+                        ImportResult::Failed(msg) => {
+                            port.notify_raw(&msg);
+                        }
+                        ImportResult::Canceled => {}
+                    }
+                }));
+            }
+            "vpn.device_transfer" => {
+                let open = Rc::clone(&hooks.import_library);
+                (hooks.request_parental_settings_if)(
+                    Box::new(move || store.is_session_current(epoch)),
+                    Box::new(move || {
+                        if store.is_session_current(epoch) {
+                            open();
+                        }
+                    }),
+                );
+            }
+            "vpn.remove" => {
+                let task = port.vpn_command(VpnCommand::RemoveProfile);
+                self.tasks().spawn(Box::pin(async move {
+                    if matches!(task.await, VpnReply::Ok(true)) && store.owner.is_live() {
+                        store.refresh_vpn_summary();
                     }
                 }));
             }
@@ -1546,36 +1759,50 @@ mod tests {
             );
             store.open();
             let id = RowId::Key("general.vpn");
-            let check = |on: bool, note: &str| {
+            // When Unavailable, the entire VPN page is hidden.
+            assert!(!store.shown_pages().contains(&"vpn"));
+
+            // When MissingProfile, VPN page appears with setup rows and no disabled switch.
+            port.vpn.set(VpnState::MissingProfile);
+            store.refresh_screen();
+            assert!(store.shown_pages().contains(&"vpn"));
+            let vpn_idx = store
+                .pages_view()
+                .0
+                .iter()
+                .position(|p| p.key == "vpn")
+                .unwrap();
+            store.tap_page(vpn_idx);
+            assert!(!store.rows_view().iter().any(|row| row.id == Some(id)));
+            assert!(
+                store
+                    .rows_view()
+                    .iter()
+                    .any(|row| row.id == Some(RowId::Key("vpn.enter_link")))
+            );
+
+            let check = |on: bool, value: &str| {
                 let row = store
                     .rows_view()
                     .into_iter()
                     .find(|row| row.id == Some(id))
                     .unwrap();
                 assert!(matches!(row.kind, SettingsRowKind::Switch { on: actual } if actual == on));
-                assert_eq!(row.note, note);
+                assert_eq!(row.value, value);
             };
-            assert!(!store.rows_view().iter().any(|row| row.id == Some(id)));
-            assert!(
-                store
-                    .rows_view()
-                    .iter()
-                    .any(|row| { row.id == Some(RowId::Key("general.vpn_profile")) })
-            );
-            port.vpn.set(VpnState::MissingProfile);
-            check(false, tr("VPN profile required"));
-            store.tap_row(id);
-            check(false, tr("VPN profile required"));
             port.vpn.set(VpnState::Off);
-            check(false, "");
+            store.on_external_changed();
+            check(false, tr("Off"));
             store.tap_row(id);
             check(true, tr("Connecting…"));
             port.vpn.set(VpnState::Connected);
-            check(true, tr("VPN connected"));
+            store.on_external_changed();
+            check(true, tr("✓ Connected"));
             port.vpn.set(VpnState::Blocked);
-            check(true, tr("VPN disconnected. Traffic blocked."));
+            store.on_external_changed();
+            check(true, tr("✕ Blocked"));
             store.tap_row(id);
-            check(false, "");
+            check(false, tr("Off"));
             assert!(Arc::ptr_eq(&original, &values.get_untracked()));
         });
         owner.dispose();
@@ -1742,21 +1969,26 @@ mod tests {
     struct DeferredPort(Rc<DeferredState>);
 
     impl SettingsPort for DeferredPort {
-        fn manage_vpn_profile(&self) -> BoxFuture<()> {
-            Box::pin(async {})
-        }
         fn vpn_state(&self) -> VpnState {
             self.0.vpn_state.get()
         }
-        fn set_vpn_enabled(&self, enable: bool) -> BoxFuture<VpnState> {
-            self.0.vpn_toggles.borrow_mut().push(enable);
-            let next = if enable {
-                VpnState::Connected
-            } else {
-                VpnState::Off
-            };
-            self.0.vpn_state.set(next);
-            Box::pin(async move { next })
+        fn vpn_command(&self, cmd: VpnCommand) -> BoxFuture<VpnReply> {
+            match cmd {
+                VpnCommand::SetEnabled(enable) => {
+                    self.0.vpn_toggles.borrow_mut().push(enable);
+                    let next = if enable {
+                        VpnState::Connected
+                    } else {
+                        VpnState::Off
+                    };
+                    self.0.vpn_state.set(next);
+                    Box::pin(async move { VpnReply::State(next) })
+                }
+                VpnCommand::InspectSummary => {
+                    Box::pin(async { VpnReply::Summary(VpnSummary::default()) })
+                }
+                _ => Box::pin(async { VpnReply::Done }),
+            }
         }
         fn mapping_catalog(&self) -> BoxFuture<Option<Vec<Entry>>> {
             Box::pin(async { None })
