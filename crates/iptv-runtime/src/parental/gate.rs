@@ -199,6 +199,12 @@ impl Snapshot {
     pub(crate) fn policy_current(&self) -> bool {
         self.policy_revision.load(Ordering::SeqCst) == self.policy_at
     }
+
+    pub(crate) fn settings_grant_current(&self) -> bool {
+        self.epoch.load(Ordering::SeqCst) == self.at
+            && self.settings_epoch.load(Ordering::SeqCst) == self.settings_at
+            && self.access.granted(&Target::settings(), now_ms())
+    }
 }
 
 /// Parental policy verified against committed storage for external playback.
