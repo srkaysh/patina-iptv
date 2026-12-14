@@ -217,18 +217,26 @@ pub(crate) fn reserve(dir: &Path, raw: Zeroizing<Vec<u8>>) -> Result<Reservation
     Ok(Reservation { lock, raw })
 }
 
+fn commit(dir: &Path, reserved: Reservation) -> Result<Status> {
+    use std::os::unix::fs::MetadataExt;
+    let root = root_secret()?;
+    // A restore can swap the directory while merging or fetching the key.
+    // Keep the identity check and publication in one critical section.
+    iptv_runtime::storage::with_directory_replacement(dir, || {
+        let held = reserved.lock.metadata().map_err(|_| Unavailable)?;
+        let current = fs::symlink_metadata(dir.join(LOCK)).map_err(|_| Unavailable)?;
+        if (held.dev(), held.ino()) != (current.dev(), current.ino()) || control::requested(dir) {
+            return Err(Unavailable);
+        }
+        save(dir, &root, &reserved.raw)
+    })?;
+    control::refresh();
+    Ok(Status::Saved)
+}
+
 pub(crate) fn run(dir: &Path, op: Operation) -> Result<Status> {
     let _lock = match &op {
-        Operation::Reserved(reserved) => {
-            // A restore can swap the directory while the library is merging.
-            use std::os::unix::fs::MetadataExt;
-            let held = reserved.lock.metadata().map_err(|_| Unavailable)?;
-            let current = fs::symlink_metadata(dir.join(LOCK)).map_err(|_| Unavailable)?;
-            if (held.dev(), held.ino()) != (current.dev(), current.ino()) {
-                return Err(Unavailable);
-            }
-            None
-        }
+        Operation::Reserved(_) => None,
         _ => Some(profile_lock(dir)?),
     };
     let path = dir.join(FILE);
@@ -249,7 +257,8 @@ pub(crate) fn run(dir: &Path, op: Operation) -> Result<Status> {
             control::refresh();
             Ok(Status::Saved)
         }
-        Operation::Import(raw) | Operation::Reserved(Reservation { raw, .. }) => {
+        Operation::Reserved(reserved) => commit(dir, reserved),
+        Operation::Import(raw) => {
             save(dir, &root_secret()?, &raw)?;
             control::refresh();
             Ok(Status::Saved)
