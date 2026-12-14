@@ -13,7 +13,7 @@ use nsh_engine::EngineConfig;
 
 use crate::{Headless, isolated::open_database};
 
-fn seed(store: &mut Store, directory: &Path, name: &str) -> SourceId {
+fn seed(store: &mut Store, directory: &Path, name: &str, refresh_on_start: bool) -> SourceId {
     let content = format!(
         "#EXTM3U\n#EXTINF:-1 group-title=\"Generated\",Channel {name}\nhttp://127.0.0.1:9/{name}\n"
     );
@@ -30,7 +30,12 @@ fn seed(store: &mut Store, directory: &Path, name: &str) -> SourceId {
             }),
         })
         .unwrap();
-    let catalog = iptv_providers::m3u::parse_m3u(&content);
+    let cached = if refresh_on_start {
+        content.replace("Channel ", "Cached ")
+    } else {
+        content
+    };
+    let catalog = iptv_providers::m3u::parse_m3u(&cached);
     store
         .replace_catalog(id, &catalog.groups, &catalog.channels.items, &[], &[])
         .unwrap();
@@ -38,7 +43,7 @@ fn seed(store: &mut Store, directory: &Path, name: &str) -> SourceId {
         .set_source_policy(
             id,
             SourcePolicy {
-                refresh_on_start: false,
+                refresh_on_start,
                 ..Default::default()
             },
         )
@@ -53,8 +58,8 @@ fn secondary_playlist_menu_has_its_own_overlay_and_writes_shared_visibility() {
     std::fs::create_dir_all(&dir).unwrap();
     let path = dir.join("iptv.sqlite");
     let mut store = open_database(&path).unwrap();
-    let alpha = seed(&mut store, home.path(), "Alpha");
-    seed(&mut store, home.path(), "Beta");
+    let alpha = seed(&mut store, home.path(), "Alpha", true);
+    seed(&mut store, home.path(), "Beta", true);
     store.set_all_playlists(true).unwrap();
     drop(store);
     crate::browse_fixture::two_step_preview_with(home.path(), |settings| {
@@ -81,23 +86,33 @@ fn secondary_playlist_menu_has_its_own_overlay_and_writes_shared_visibility() {
         app.wait_for(main_group).unwrap();
         app.right_click(main_group).unwrap();
     };
-    app.wait_for("id:app-ui >> id:guide-row >> text:Channel Alpha")
-        .unwrap();
+    // A schedule replacement closes auxiliary menus that hold row indices.
+    // Wait for both refreshed names, which the cached catalogs do not have.
+    for name in ["Alpha", "Beta"] {
+        app.wait_for_import(&format!("id:app-ui >> id:guide-row >> text:Channel {name}"))
+            .unwrap();
+    }
     open_main_menu(&mut app);
     app.wait_for(main_checkbox).unwrap();
 
     open_player_window(&mut app);
-    app.wait_for(&format!("{auxiliary} >> id:guide-ui"))
-        .unwrap();
+    app.wait_for(&format!(
+        "{auxiliary} >> id:guide-row >> text:Channel Alpha"
+    ))
+    .unwrap();
     assert!(!app.screen().matches(&checkbox).unwrap());
     assert!(app.screen().matches(main_checkbox).unwrap());
 
     app.press_key("tab").unwrap();
     app.wait_for(&auxiliary_group).unwrap();
-    // The secondary window mounts the regular menu layer. The playlist
-    // popup still owns keys, so select its first playlist through that route.
     app.press_remote_in(nsh_tv::RemoteKey::Menu, Some("auxiliary-player-1"))
         .unwrap();
+    app.wait_for(&checkbox).unwrap();
+    assert_eq!(
+        app.screen().accessibility_state(&checkbox).unwrap().checked,
+        Some(Checked::True)
+    );
+    assert!(app.screen().matches(main_checkbox).unwrap());
     app.press_key("enter").unwrap();
     app.wait_outside(
         "secondary checkbox updates the stored playlist policy",
@@ -143,7 +158,7 @@ fn desktop_app() -> Headless {
     } else {
         Os::Linux
     };
-    Headless::start(config).unwrap()
+    Headless::start_controlled(config).unwrap()
 }
 
 fn open_player_window(app: &mut Headless) {
@@ -175,7 +190,7 @@ fn closing_a_window_during_pin_recovery_passes_the_result_to_the_main_window() {
     let dir = home.data_dir();
     std::fs::create_dir_all(&dir).unwrap();
     let mut store = open_database(dir.join("iptv.sqlite")).unwrap();
-    let alpha = seed(&mut store, home.path(), "Alpha");
+    let alpha = seed(&mut store, home.path(), "Alpha", false);
     store.set_active_source(alpha).unwrap();
     drop(store);
     crate::browse_fixture::two_step_preview_with(home.path(), |settings| {

@@ -171,4 +171,3 @@ vod_library.rs::seed_discovery sleep	1
 vod_library.rs::the_empty_state_covers_every_playlist_the_catalog_reads system-clock	1
 vod_library.rs::tv_remote_never_moves_onto_another_playlists_action sleep	1
 vod_library.rs::tv_remote_never_moves_onto_another_playlists_action system-clock	1
-window_store_workflows.rs::desktop_app system-clock	1

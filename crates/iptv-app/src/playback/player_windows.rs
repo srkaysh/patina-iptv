@@ -6,6 +6,7 @@
 use std::rc::Rc;
 
 use crate::kit::i18n::tr;
+use crate::kit::overlay::Overlay;
 use iptv_presentation::playback_windows::SessionId;
 use nsh_core::desktop::{WindowMode, WindowState};
 use nsh_core::element::desktop::WindowRef;
@@ -775,7 +776,7 @@ fn player_content(
                 && !untracked(|| {
                     crate::wiring::navigation::overlay_open(
                         local,
-                        crate::kit::overlay::Overlay::keeps_pointer_from_play_bar,
+                        Overlay::keeps_pointer_from_play_bar,
                     )
                 })
             {
@@ -817,6 +818,13 @@ fn player_content(
             move || !crate::playback::pip::in_window(local),
             move || {
                 let window = window.clone();
+                let description_bottom = move || {
+                    if crate::root::play_bar::shows(local) {
+                        crate::root::play_bar::height(local) + 8.0
+                    } else {
+                        40.0
+                    }
+                };
                 let fullscreen =
                     move || crate::root::chrome::mode(local) == crate::ViewMode::Fullscreen;
                 view()
@@ -874,35 +882,16 @@ fn player_content(
                         local_search,
                         crate::root::chrome::kit(local),
                         local_touch,
-                        move || crate::kit::overlay::Overlay::Search.accessibility_covered(local),
+                        move || Overlay::Search.accessibility_covered(local),
                     ))
                     .child(crate::wiring::navigation::menu_layer(
                         local_menu,
-                        crate::root::chrome::kit(local),
+                        local_kit,
                         local_touch,
-                        move || crate::kit::overlay::Overlay::Menu.accessibility_hidden(local),
-                        move || {
-                            crate::kit::overlay::Overlay::Description.accessibility_covered(local)
-                        },
-                        move || {
-                            crate::kit::overlay::Overlay::Description.accessibility_hidden(local)
-                        },
-                        move || {
-                            if crate::root::play_bar::shows(local) {
-                                crate::root::play_bar::height(local) + 8.0
-                            } else {
-                                40.0
-                            }
-                        },
-                    ))
-                    .child(crate::library_ui::organization_view::layer(
-                        local_organization,
-                        crate::root::chrome::kit(local),
-                        local_touch,
-                        move || {
-                            crate::kit::overlay::Overlay::Organization.accessibility_covered(local)
-                        },
-                        move || crate::root::organization::inline_layout(local),
+                        move || Overlay::Menu.accessibility_hidden(local),
+                        move || Overlay::Description.accessibility_covered(local),
+                        move || Overlay::Description.accessibility_hidden(local),
+                        description_bottom,
                     ))
                     .child(crate::wiring::navigation::chooser_layer(
                         local_chooser,
@@ -916,8 +905,24 @@ fn player_content(
                                 40.0
                             }
                         },
-                        move || crate::kit::overlay::Overlay::Chooser.accessibility_hidden(local),
+                        move || Overlay::Chooser.accessibility_hidden(local),
                         move || crate::root::cast::airplay_picker(local, local_touch),
+                    ))
+                    .child(crate::wiring::navigation::playlist_layer(
+                        local_menu,
+                        local_kit,
+                        local_touch,
+                        move || Overlay::PlaylistMenu.accessibility_hidden(local),
+                        move || Overlay::PlaylistMenu.accessibility_covered(local),
+                        move || Overlay::Description.accessibility_hidden(local),
+                        description_bottom,
+                    ))
+                    .child(crate::library_ui::organization_view::layer(
+                        local_organization,
+                        crate::root::chrome::kit(local),
+                        local_touch,
+                        move || Overlay::Organization.accessibility_covered(local),
+                        move || crate::root::organization::inline_layout(local),
                     ))
                     // A protected channel's PIN, asked where it was picked.
                     .child(crate::screens::parental_view::layer(

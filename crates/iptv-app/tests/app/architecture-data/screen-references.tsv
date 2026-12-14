@@ -32,7 +32,7 @@ Overlay::CustomGroups	shell/app.rs	1
 Overlay::CustomGroups	shell/back.rs	1
 Overlay::CustomGroups	shell/input/modal_actions.rs	3
 Overlay::CustomGroups	shell/overlays.rs	2
-Overlay::Description	playback/player_windows.rs	2
+Overlay::Description	playback/player_windows.rs	3
 Overlay::Description	shell/app.rs	3
 Overlay::Description	shell/input.rs	3
 Overlay::Description	shell/input/modal_actions.rs	3
@@ -84,6 +84,7 @@ Overlay::Parental	root/chrome.rs	1
 Overlay::Parental	shell/back.rs	1
 Overlay::Parental	shell/input/modal_actions.rs	3
 Overlay::Parental	shell/overlays.rs	2
+Overlay::PlaylistMenu	playback/player_windows.rs	2
 Overlay::PlaylistMenu	shell/app.rs	2
 Overlay::PlaylistMenu	shell/input/modal_actions.rs	3
 Overlay::PlaylistMenu	shell/overlays.rs	2
