@@ -276,10 +276,7 @@ impl ParentalRepo {
         if policy != snapshot.access.policy || !snapshot.policy_current() {
             return false;
         }
-        !has_pin
-            || (snapshot.epoch.load(Ordering::SeqCst) == snapshot.at
-                && snapshot.settings_epoch.load(Ordering::SeqCst) == snapshot.settings_at
-                && snapshot.access.granted(&Target::settings(), now_ms()))
+        !has_pin || snapshot.settings_grant_current()
     }
 
     pub(crate) fn require_settings_write(
@@ -342,11 +339,7 @@ impl ParentalRepo {
     }
 
     pub(crate) fn require_admin(store: &Store, snapshot: &Snapshot) -> Result<(), StoreError> {
-        if store.parental_credential()?.is_none()
-            || (snapshot.epoch.load(Ordering::SeqCst) == snapshot.at
-                && snapshot.settings_epoch.load(Ordering::SeqCst) == snapshot.settings_at
-                && snapshot.access.granted(&Target::settings(), now_ms()))
-        {
+        if store.parental_credential()?.is_none() || snapshot.settings_grant_current() {
             Ok(())
         } else {
             Err(settings_locked())
@@ -368,10 +361,7 @@ impl ParentalRepo {
         if same && !edit {
             Ok(true)
         } else {
-            Ok(store.parental_credential()?.is_none()
-                || (snapshot.epoch.load(Ordering::SeqCst) == snapshot.at
-                    && snapshot.settings_epoch.load(Ordering::SeqCst) == snapshot.settings_at
-                    && snapshot.access.granted(&Target::settings(), now_ms())))
+            Ok(store.parental_credential()?.is_none() || snapshot.settings_grant_current())
         }
     }
 
@@ -392,10 +382,7 @@ impl ParentalRepo {
         group: crate::model::CustomGroupId,
         snapshot: &Snapshot,
     ) -> Result<(), StoreError> {
-        if store.parental_custom_group_blocked(group)?
-            && (snapshot.epoch.load(Ordering::SeqCst) != snapshot.at
-                || !snapshot.access.granted(&Target::settings(), now_ms()))
-        {
+        if store.parental_custom_group_blocked(group)? && !snapshot.settings_grant_current() {
             Err(settings_locked())
         } else {
             Ok(())
