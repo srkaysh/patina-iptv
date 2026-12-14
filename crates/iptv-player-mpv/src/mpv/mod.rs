@@ -24,12 +24,12 @@
 //! - prop `pip` `{window}`: the desktops' picture-in-picture window shows
 //!   this player too ([`pip`]: its picture, no second stream);
 //! - events `state` {state: idle|buffering|ready|ended, token?},
-//!   `size` {width, height}, `error` {code, http?, token?} with Media3's code names
+//!   `size` {width, height, token?}, `error` {code, http?, token?} with Media3's code names
 //!   ([`map::Clues::error`]), never addresses or messages. This adapter tags
-//!   state, error and track events with the source token when one is assigned.
+//!   state, error, track, size and format events with the source token when one is assigned.
 //!   `position` {ms} once a second while playing (from where the source opened),
 //!   `tracks` (from mpv's `track-list`, [`map::tracks`]) and `format`
-//!   {fps?, channels?}.
+//!   {fps?, channels?, token?}.
 //!
 //! The props' names come from the contract's one declaration
 //! ([`crate::PlayerProp`], [`crate::SourceProps`], [`crate::PipProps`]) and
@@ -379,7 +379,7 @@ impl State {
             .then(|| u32::try_from(self.channels).unwrap_or(0));
         self.format_sent = (self.fps, self.channels);
         if fps.is_some() || channels.is_some() {
-            out.push(PlayerEvent::Format { fps, channels }.wire());
+            self.source_event(out, PlayerEvent::Format { fps, channels });
         }
     }
 
@@ -1233,12 +1233,12 @@ impl Inner {
                 let size = (st.width, st.height);
                 if size.0 > 0 && size.1 > 0 && size != st.reported {
                     st.reported = size;
-                    out.push(
+                    st.source_event(
+                        out,
                         PlayerEvent::Size {
                             width: size.0 as u64,
                             height: size.1 as u64,
-                        }
-                        .wire(),
+                        },
                     );
                 }
             }
@@ -1278,20 +1278,16 @@ impl Inner {
             }
             Note::Fps(fps) => {
                 let mut st = self.state.borrow_mut();
-                if fps.is_finite() && fps > 0.0 {
+                if self.current(&st) && fps.is_finite() && fps > 0.0 {
                     st.fps = fps;
-                    if self.current(&st) {
-                        st.format(out);
-                    }
+                    st.format(out);
                 }
             }
             Note::Channels(channels) => {
                 let mut st = self.state.borrow_mut();
-                if channels > 0 {
+                if self.current(&st) && channels > 0 {
                     st.channels = channels;
-                    if self.current(&st) {
-                        st.format(out);
-                    }
+                    st.format(out);
                 }
             }
             Note::Timeline {
@@ -1431,9 +1427,8 @@ impl Inner {
         if !st.buffering {
             st.state(out, PlayerState::Ready);
         }
-        // What the file plays: seen before it started (kept, not sent), or
-        // unchanged from the last file (not observed again): ask.
-        st.format(out);
+        // Pre-start property reports can belong to the previous file.
+        // Query the current entry even if its properties stayed the same.
         self.send(Cmd::Format);
         if ao.is_some() && ao != st.audio_out {
             log::info!("iptv mpv: audio output {}", ao.as_deref().unwrap_or("?"));
