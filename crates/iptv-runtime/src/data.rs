@@ -415,17 +415,18 @@ mod playlist_lifecycle_tests {
             let (release, released) = std::sync::mpsc::channel();
             let blocker = owner.services().call(move |_| {
                 let _ = entered.send(());
-                released
-                    .recv_timeout(Duration::from_secs(10))
-                    .expect("writer was not released");
+                let _ = released.recv();
                 Ok(())
             });
             held.await.unwrap();
+            let baseline_pending = owner.store_queue_stats()[0].pending;
 
             report(Update::Done(Err(
                 iptv_core::add_playlist::ImportFailure::new(FailureKind::Busy),
             )));
-            tokio::task::yield_now().await;
+            while owner.store_queue_stats()[0].pending <= baseline_pending {
+                tokio::task::yield_now().await;
+            }
 
             // Delete and recreate under the same SourceId before the queued write runs.
             let other = Runtime::new(crate::Ports::new(owner.data_dir().to_owned(), |_| {

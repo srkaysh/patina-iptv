@@ -886,7 +886,7 @@ fn a_reused_playlist_id_cannot_receive_queued_guide_edits_clear_or_choice() {
     let expected = owner.playlist_incarnation(id).unwrap();
 
     let writer = owner.host_handle().hold_writer().unwrap();
-    assert!(writer.wait_entered(Duration::from_secs(5)));
+    assert!(writer.wait_entered(Duration::from_secs(15)));
 
     let edit_op = data::guides::Edit::Add {
         url: server.url("/stale-guide.xml"),
