@@ -168,26 +168,26 @@ impl Service {
 }
 
 #[cfg(all(test, feature = "native"))]
-#[test]
-fn search_history_survives_failure_before_the_store_operation_runs() {
-    use std::sync::atomic::{AtomicBool, Ordering};
+mod tests {
+    use super::{Arc, SearchHistory};
 
-    let directory = tempfile::tempdir().unwrap();
-    let locked = Arc::new(AtomicBool::new(true));
-    let fail = locked.clone();
-    let owner = crate::Runtime::new(crate::Ports::new(directory.path().into(), move |_| {
-        if fail.load(Ordering::SeqCst) {
-            return Err(crate::Error::unavailable("synthetic locked key store"));
-        }
-        Ok(crate::model::DatabaseKey::from_bytes([0x47; 32]))
-    }));
-    owner.start_services();
-    let legacy = directory.path().join("history.json");
-    let services = owner.services();
-    tokio::runtime::Builder::new_current_thread()
-        .build()
-        .unwrap()
-        .block_on(async {
+    #[test]
+    fn search_history_survives_failure_before_the_store_operation_runs() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        let directory = tempfile::tempdir().unwrap();
+        let locked = Arc::new(AtomicBool::new(true));
+        let fail = locked.clone();
+        let owner = crate::Runtime::new(crate::Ports::new(directory.path().into(), move |_| {
+            if fail.load(Ordering::SeqCst) {
+                return Err(crate::Error::unavailable("synthetic locked key store"));
+            }
+            Ok(crate::model::DatabaseKey::from_bytes([0x47; 32]))
+        }));
+        owner.start_services();
+        let legacy = directory.path().join("history.json");
+        let services = owner.services();
+        services.block_on(async {
             let batch = SearchHistory::from_list(["new"], 20);
             assert!(
                 services
@@ -203,5 +203,6 @@ fn search_history_survives_failure_before_the_store_operation_runs() {
                 ["new"]
             );
         });
-    assert!(owner.drain_services());
+        assert!(owner.drain_services());
+    }
 }

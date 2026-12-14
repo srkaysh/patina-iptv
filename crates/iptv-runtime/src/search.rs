@@ -95,7 +95,10 @@ impl crate::Runtime {
             Ok(list)
         });
         async move {
-            match observed.await {
+            let result = observed.await;
+            #[cfg(feature = "test-support")]
+            crate::boundary_delay::wait_for_hold("search_history", "processed").await;
+            match result {
                 Err(SearchHistoryFailure {
                     error,
                     recovered: true,

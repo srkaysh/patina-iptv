@@ -51,12 +51,9 @@ impl SearchPort for LiveSearchPort {
     fn load_search_history(&self) -> BoxFuture<Result<bool, ()>> {
         let read = self.runtime.refresh_search_history();
         Box::pin(async move {
-            let result = read.await.map_err(|error| {
+            read.await.map_err(|error| {
                 log::warn!("iptv search: cannot read the recent searches: {error}");
-            });
-            #[cfg(feature = "test-support")]
-            iptv_runtime::boundary_delay::wait_for_hold("search_history", "processed").await;
-            result
+            })
         })
     }
 
