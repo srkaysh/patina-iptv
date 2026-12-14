@@ -57,6 +57,7 @@ fn apply_visibility(owner: &Rc<Runtime>, id: SourceId, enabled: bool) -> Result<
         crate::library::cancel_running(owner, id);
         if owner.catalog.shown_source() == Some(id) {
             let next = crate::library::newest(owner)?;
+            note_switch_committed(owner);
             show_nothing(owner);
             match next {
                 Some(next) => run_import(owner, next, Purpose::Switch, false),
@@ -66,6 +67,7 @@ fn apply_visibility(owner: &Rc<Runtime>, id: SourceId, enabled: bool) -> Result<
     } else if owner.catalog.shown_source().is_none()
         && let Some(source) = crate::library::load(owner, id)
     {
+        note_switch_committed(owner);
         run_import(owner, source, Purpose::Switch, false);
     }
     Ok(())
@@ -320,15 +322,48 @@ fn visibility_error(error: StoreError) -> PlaylistVisibilityError {
     }
 }
 
+pub(super) fn next_switch_ticket(
+    owner: &crate::Runtime,
+    intent: crate::import_state::SwitchIntent,
+) -> u64 {
+    let ticket = owner.imports.switch_ticket.get().wrapping_add(1).max(1);
+    owner.imports.switch_ticket.set(ticket);
+    owner.imports.switch_intent.set(intent);
+    ticket
+}
+
+pub(super) fn note_switch_committed(owner: &crate::Runtime) -> u64 {
+    let committed = owner.imports.switch_committed.get().wrapping_add(1).max(1);
+    owner.imports.switch_committed.set(committed);
+    committed
+}
+
 /// Shows stored playlist `id`: its stored channels and guide at once,
 /// refreshed in the background as at startup.
 pub fn switch_to(owner: &Rc<crate::Runtime>, id: SourceId) {
+    let Some(expected) = owner.playlist_incarnation(id) else {
+        return;
+    };
+    if library::policy(owner, id).is_ok_and(|p| !p.enabled) {
+        return;
+    }
+    let ticket = next_switch_ticket(owner, crate::import_state::SwitchIntent::Single);
+    let services = owner.services();
     owner.spawn({
         let owner = owner.clone();
         async move {
             if crate::favorites::flush(&owner).await {
+                if !services.is_current() || owner.imports.switch_ticket.get() != ticket {
+                    return;
+                }
+                if !same_incarnation(&owner, id, &expected) {
+                    return;
+                }
                 switch_to_ready(&owner, id);
             } else {
+                if !services.is_current() || owner.imports.switch_ticket.get() != ticket {
+                    return;
+                }
                 owner.emit(crate::RuntimeEvent::Notify(
                     "Recent changes could not be saved; try again",
                 ));
@@ -340,12 +375,25 @@ pub(super) fn switch_to_ready(owner: &Rc<crate::Runtime>, id: SourceId) {
     if library::policy(owner, id).is_ok_and(|p| !p.enabled) {
         return;
     }
-    if !combined::active(owner) && owner.catalog.shown_source() == Some(id) {
+    let generation_claimed_by_other = owner
+        .imports
+        .generation_owner
+        .get()
+        .is_some_and(|other| other != id);
+    let already_loaded_or_running = combined::single(owner).is_some_and(|s| s.source == id)
+        || (crate::library::running(owner, id) && !generation_claimed_by_other);
+    if !combined::active(owner)
+        && owner.catalog.shown_source() == Some(id)
+        && already_loaded_or_running
+    {
+        note_switch_committed(owner);
+        persist_browsing_mode(owner, false);
         return;
     }
     let Some(stored) = crate::library::load(owner, id) else {
         return;
     };
+    note_switch_committed(owner);
     leave_combined(owner);
     // A refresh of it in the background gives way to the shown one.
     crate::library::replace_running(owner, id);
@@ -427,6 +475,7 @@ fn activate_import(
         {
             // The placeholder guide must not pass for the library while its
             // channels download, or after they failed to.
+            note_switch_committed(owner);
             show_nothing(owner);
             run_import(owner, stored, Purpose::Switch, false);
         }
@@ -568,6 +617,7 @@ pub async fn delete(owner: &Rc<crate::Runtime>, id: SourceId) -> Result<(), Stor
         return Ok(());
     }
     if playlists(owner)?.is_empty() {
+        note_switch_committed(owner);
         show_nothing(owner);
         owner.emit(crate::RuntimeEvent::ClosePlaylists);
         owner.emit(crate::RuntimeEvent::FirstRun);
@@ -588,6 +638,7 @@ pub async fn delete(owner: &Rc<crate::Runtime>, id: SourceId) -> Result<(), Stor
     }
     // The deleted catalog cannot remain the fallback while a switch loads,
     // or if that switch fails. Clear it and stop its playback immediately.
+    note_switch_committed(owner);
     show_nothing(owner);
     match crate::library::newest(owner)? {
         Some(next) => run_import(owner, next, Purpose::Switch, false),
@@ -625,6 +676,8 @@ pub(super) fn start_library(owner: &std::rc::Rc<crate::Runtime>, recovering: boo
         .wrapping_add(1)
         .max(1);
     owner.imports.startup_generation.set(startup_ticket);
+    let _switch_ticket = next_switch_ticket(owner, crate::import_state::SwitchIntent::Startup);
+    let committed_ticket = note_switch_committed(owner);
     combined::reset_single(owner);
     crate::library::reset_imports(owner);
     let started = crate::time::Instant::now();
@@ -636,6 +689,8 @@ pub(super) fn start_library(owner: &std::rc::Rc<crate::Runtime>, recovering: boo
             let is_current = || {
                 services.is_current() && owner.imports.startup_generation.get() == startup_ticket
             };
+            let transition_current =
+                || is_current() && owner.imports.switch_committed.get() == committed_ticket;
             let mut startup = startup.await;
             if !is_current() {
                 return;
@@ -693,19 +748,28 @@ pub(super) fn start_library(owner: &std::rc::Rc<crate::Runtime>, recovering: boo
                 return;
             }
             match startup {
-                Ok((_, true, _)) => start_combined(&owner, services.clone(), startup_ticket),
+                Ok((_, true, _)) => {
+                    start_combined(&owner, services.clone(), startup_ticket, committed_ticket);
+                }
                 Ok((Some(stored), false, _)) => {
-                    opening::begin(&owner, &stored).await;
-                    if !is_current() {
-                        return;
+                    if transition_current() {
+                        opening::begin(&owner, &stored).await;
+                        if transition_current() {
+                            run_import(&owner, stored, Purpose::Startup, false);
+                        }
                     }
-                    run_import(&owner, stored, Purpose::Startup, false);
                 }
                 Ok((None, false, true)) => {
-                    show_nothing(&owner);
-                    owner.emit(crate::RuntimeEvent::OpenPlaylists);
+                    if transition_current() {
+                        show_nothing(&owner);
+                        owner.emit(crate::RuntimeEvent::OpenPlaylists);
+                    }
                 }
-                Ok((None, false, false)) => owner.emit(crate::RuntimeEvent::FirstRun),
+                Ok((None, false, false)) => {
+                    if transition_current() {
+                        owner.emit(crate::RuntimeEvent::FirstRun);
+                    }
+                }
                 Err(error) => {
                     log::warn!("iptv data: store unavailable ({error})");
                     owner.emit(crate::RuntimeEvent::StoreStartupFailed {
@@ -726,6 +790,7 @@ pub(super) fn start_library(owner: &std::rc::Rc<crate::Runtime>, recovering: boo
 /// leave it there (`GuideChecks::clear`).
 pub(super) fn next_generation(owner: &std::rc::Rc<crate::Runtime>, shown: Option<SourceId>) -> u64 {
     owner.cancel_guide_checks_keeping(shown);
+    owner.imports.generation_owner.set(None);
     owner.imports.generation.with(|g| {
         g.set(g.get() + 1);
         g.get()
