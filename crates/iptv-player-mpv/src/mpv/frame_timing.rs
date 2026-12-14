@@ -60,7 +60,7 @@ impl FrameRequest {
         self.switch(enabled);
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, target_os = "linux"))]
     pub(super) fn force_enabled(&self, enabled: bool) {
         self.switch(enabled);
     }
