@@ -1747,6 +1747,9 @@ pub(crate) fn network_due(services: &Services, id: SourceId, purpose: Purpose) -
 }
 
 #[cfg(all(test, feature = "native"))]
+pub use shutdown_tests::drain_held_ui_import;
+
+#[cfg(all(test, feature = "native"))]
 mod shutdown_tests {
     use crate::{Ports, Runtime, SourceId};
     use iptv_import::CancelToken;
@@ -2372,8 +2375,7 @@ mod shutdown_tests {
         assert!(owner.drain_services());
     }
 
-    #[test]
-    fn drain_services_cancels_and_drains_real_submit_import_pipeline() {
+    pub fn drain_held_ui_import(owner: &Runtime) {
         use std::io::{Read, Write};
         use std::net::TcpListener;
         use std::sync::{
@@ -2399,12 +2401,6 @@ mod shutdown_tests {
             // pipeline worker stays mid-import until shutdown cancels it.
             let _ = stop_rx.recv();
         });
-
-        let directory = tempfile::tempdir().unwrap();
-        let owner = Runtime::new(Ports::new(directory.path().into(), |_| {
-            Ok(crate::model::DatabaseKey::from_bytes([0x74; 32]))
-        }));
-        owner.start_services();
 
         let job = super::Job {
             source: iptv_providers::model::Source {
@@ -2473,5 +2469,16 @@ mod shutdown_tests {
         assert!(cancel.is_canceled() && revoked.is_canceled());
         assert!(finished.load(Ordering::SeqCst));
         assert_eq!(owner.store.tracked_import_cancels(), 0);
+        assert!(!owner.store.has_open_connections());
+    }
+
+    #[test]
+    fn drain_services_cancels_and_drains_real_submit_import_pipeline() {
+        let directory = tempfile::tempdir().unwrap();
+        let owner = Runtime::new(Ports::new(directory.path().into(), |_| {
+            Ok(crate::model::DatabaseKey::from_bytes([0x74; 32]))
+        }));
+        owner.start_services();
+        drain_held_ui_import(&owner);
     }
 }

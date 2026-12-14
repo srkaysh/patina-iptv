@@ -252,6 +252,7 @@ pub(crate) enum RetirePhase {
     WriterBarrier,
     ReaderBarrier,
     AnalysisBarrier,
+    #[cfg(feature = "native")]
     Retire,
 }
 

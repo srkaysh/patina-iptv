@@ -504,7 +504,7 @@ impl State {
         self.changed.notify_all();
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, feature = "test-support"))]
     pub(crate) fn wait_for_shutdown_phase(&self, phase: ShutdownPhase, limit: Duration) -> bool {
         let data = self.lock();
         let (data, _) = self
