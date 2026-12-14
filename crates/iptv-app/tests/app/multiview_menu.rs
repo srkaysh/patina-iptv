@@ -505,16 +505,17 @@ fn canceling_a_main_tile_pin_keeps_the_playing_channel_in_the_grid() {
     })
     .unwrap();
     let first = "id:guide-row >> text:/^Generated One$/";
+    let initial = [iptv_app::player_opens(0), iptv_app::player_opens(1)];
     step(app.press(first));
     step(app.wait_outside("the main stream opened", IMPORT, || {
-        iptv_app::player_has_source(0)
+        iptv_app::player_has_source(0) && iptv_app::player_opens(0) > initial[0]
     }));
     step(app.press(first));
     step(app.press("label:Video"));
     step(app.press("label:Multiview"));
     step(app.press("id:multiview-picker >> text:/Generated Three$/"));
     step(app.wait_outside("the spare stream opened", IMPORT, || {
-        iptv_app::player_has_source(1)
+        iptv_app::player_has_source(1) && iptv_app::player_opens(1) > initial[1]
     }));
     step(app.wait_for_gone("id:multiview-picker", IMPORT));
     let opened = [iptv_app::player_opens(0), iptv_app::player_opens(1)];
