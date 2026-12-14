@@ -1278,7 +1278,11 @@ async fn native_host_stop_joins_an_in_flight_account_refresh_and_closes_its_stor
     let diag = tokio::task::spawn_blocking(move || {
         let generation = stopping.request_shutdown().unwrap();
         assert!(admission_closed.wait_entered(Duration::from_secs(5)));
-        stopping.wait_for_shutdown(generation, Duration::from_millis(100))
+        assert!(stopping.wait_for_shutdown_phase(
+            ShutdownPhase::RetiringServiceReaderBarrier,
+            Duration::from_secs(5),
+        ));
+        stopping.wait_for_shutdown(generation, Duration::ZERO)
     })
     .await
     .unwrap();
@@ -1290,7 +1294,10 @@ async fn native_host_stop_joins_an_in_flight_account_refresh_and_closes_its_stor
         diag.canceled_generation > diag.completed_generation,
         "{diag:?}"
     );
-    assert_eq!(diag.phase, ShutdownPhase::RetiringService.as_str());
+    assert_eq!(
+        diag.phase,
+        ShutdownPhase::RetiringServiceReaderBarrier.as_str()
+    );
     refresh.release();
     assert!(
         tokio::task::spawn_blocking(move || state.stop())
@@ -1304,6 +1311,203 @@ async fn native_host_stop_joins_an_in_flight_account_refresh_and_closes_its_stor
         "the UI store is still running"
     );
     assert!(owner.drain_services());
+}
+
+#[cfg(feature = "test-support")]
+fn drain_held_ui_import(owner: &Runtime) {
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+    use std::sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+        mpsc,
+    };
+
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    let (connected_tx, connected_rx) = mpsc::channel();
+    let (stop_tx, stop_rx) = mpsc::channel();
+    let server = std::thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        let mut buf = [0u8; 1024];
+        let _ = stream.read(&mut buf);
+        let _ = stream.write_all(
+            b"HTTP/1.1 200 OK\r\nContent-Type: audio/x-mpegurl\r\n\r\n#EXTM3U\n#EXTINF:-1,Synthetic Channel\nhttp://127.0.0.1:1/stream\n",
+        );
+        let _ = stream.flush();
+        let _ = connected_tx.send(());
+        let _ = stop_rx.recv();
+    });
+
+    let job = crate::imports::Job {
+        source: iptv_providers::model::Source {
+            name: "Synthetic".into(),
+            config: iptv_providers::model::SourceConfig::M3u(
+                iptv_providers::model::M3uSourceConfig {
+                    location: iptv_providers::SecretUrl::new(format!(
+                        "http://{addr}/synthetic.m3u"
+                    )),
+                    user_agent: None,
+                    referrer: None,
+                    origin: None,
+                },
+            ),
+        },
+        epg_url: None,
+        stored: None,
+        purpose: crate::imports::Purpose::Add,
+        edit: false,
+    };
+    let cancel = iptv_import::CancelToken::new();
+    let revoked = iptv_import::CancelToken::new();
+    let cancel_worker = cancel.clone();
+    let revoked_worker = revoked.clone();
+    let authorization = owner.parental_snapshot();
+    let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+    let finished = Arc::new(AtomicBool::new(false));
+    let finished_worker = Arc::clone(&finished);
+
+    assert!(owner.services().submit_import(
+        true,
+        None,
+        [cancel.clone(), revoked.clone()],
+        move |worker| async move {
+            crate::imports::pipeline(
+                &worker,
+                job,
+                &tx,
+                &cancel_worker,
+                &revoked_worker,
+                &authorization,
+                None,
+            )
+            .await;
+            finished_worker.store(true, Ordering::SeqCst);
+        },
+        || panic!("native test host should have import workers"),
+    ));
+
+    connected_rx
+        .recv_timeout(Duration::from_secs(5))
+        .expect("UI import worker did not connect to mock server");
+
+    let drained = owner.drain_services();
+    let _ = stop_tx.send(());
+    server.join().unwrap();
+
+    assert!(
+        drained,
+        "UI Runtime::drain_services should cancel and drain active import"
+    );
+    assert!(cancel.is_canceled() && revoked.is_canceled());
+    assert!(finished.load(Ordering::SeqCst));
+    assert!(!owner.store.has_open_connections());
+}
+
+/// Regression guard / control: draining a UI `submit_import` pipeline and then
+/// stopping the same-root native background recording host closes both stores
+/// cleanly with zero open connections.
+#[cfg(feature = "test-support")]
+#[tokio::test]
+async fn same_root_ui_import_drain_and_background_host_stop_close_cleanly() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path().join("generated-app");
+    let mut ports = crate::Ports::new(root.clone(), |_| {
+        Ok(iptv_store_sqlite::DatabaseKey::from_bytes([18; 32]))
+    });
+    ports.background_recordings = true;
+    let owner = Runtime::new(ports);
+    owner.start_services();
+    owner.start_recordings();
+
+    let state = owner.recordings.shared().clone();
+    let host = state.host.lock().unwrap().as_ref().unwrap().clone();
+
+    drain_held_ui_import(&owner);
+
+    let stop_root = root.clone();
+    let diag = tokio::task::spawn_blocking(move || {
+        crate::recordings::host::stop_background_host_with_diagnostics(&stop_root)
+    })
+    .await
+    .unwrap();
+    assert!(
+        diag.stopped,
+        "background recording host should stop cleanly ({diag:?})"
+    );
+    assert_eq!(diag.completed_generation, diag.canceled_generation);
+    assert_eq!(diag.phase, ShutdownPhase::Completed.as_str());
+    assert!(!host.has_open_connections());
+    assert!(!owner.store.has_open_connections());
+}
+
+/// Regression guard / control: after draining a UI `submit_import` pipeline on
+/// the same root, stopping a background recording host with a held
+/// `account_refresh` reports `retiring-service:reader-barrier` deterministically
+/// and completes cleanly once released.
+#[cfg(feature = "test-support")]
+#[tokio::test]
+async fn same_root_ui_import_drain_and_held_account_refresh_reports_reader_barrier_subphase() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path().join("generated-app");
+    let mut ports = crate::Ports::new(root.clone(), |_| {
+        Ok(iptv_store_sqlite::DatabaseKey::from_bytes([19; 32]))
+    });
+    ports.background_recordings = true;
+    let owner = Runtime::new(ports);
+    owner.start_services();
+    seed(&owner, "http://example.test/generated.ts").await;
+
+    let refresh = crate::TestGate::new();
+    let state = owner.recordings.shared().clone();
+    *state.account_refresh.lock().unwrap() = Some(refresh.0.clone());
+    owner.start_recordings();
+    assert!(refresh.wait_entered(Duration::from_secs(30)));
+    let host = state.host.lock().unwrap().as_ref().unwrap().clone();
+
+    drain_held_ui_import(&owner);
+
+    let admission_closed = host.hooks.observe_admission_close();
+    let stopping = state.clone();
+    let (generation, diag) = tokio::task::spawn_blocking(move || {
+        let generation = stopping.request_shutdown().unwrap();
+        assert!(admission_closed.wait_entered(Duration::from_secs(5)));
+        assert!(stopping.wait_for_shutdown_phase(
+            ShutdownPhase::RetiringServiceReaderBarrier,
+            Duration::from_secs(5),
+        ));
+        let diag = stopping.wait_for_shutdown(generation, Duration::ZERO);
+        (generation, diag)
+    })
+    .await
+    .unwrap();
+    assert!(
+        !diag.stopped,
+        "stop cannot complete while account refresh holds reader ({diag:?})"
+    );
+    assert_eq!(diag.active_captures, 0);
+    assert_eq!(
+        diag.phase,
+        ShutdownPhase::RetiringServiceReaderBarrier.as_str()
+    );
+
+    refresh.release();
+    let finished_diag = tokio::task::spawn_blocking(move || {
+        state.wait_for_shutdown(generation, Duration::from_secs(5))
+    })
+    .await
+    .unwrap();
+    assert!(
+        finished_diag.stopped,
+        "released generation should complete cleanly ({finished_diag:?})"
+    );
+    assert_eq!(
+        finished_diag.completed_generation,
+        finished_diag.canceled_generation
+    );
+    assert_eq!(finished_diag.phase, ShutdownPhase::Completed.as_str());
+    assert!(!host.has_open_connections());
+    assert!(!owner.store.has_open_connections());
 }
 
 #[test]

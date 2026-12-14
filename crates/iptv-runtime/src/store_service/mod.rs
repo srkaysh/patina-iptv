@@ -247,6 +247,14 @@ impl Epochs {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum RetirePhase {
+    WriterBarrier,
+    ReaderBarrier,
+    AnalysisBarrier,
+    Retire,
+}
+
 #[derive(Default)]
 enum PoolSlot {
     #[default]
@@ -564,7 +572,7 @@ impl Service {
         deadline: Instant,
         after_writer: impl FnOnce(),
     ) -> bool {
-        self.drain_on_shutdown_with_deadline(Some(deadline), after_writer)
+        self.drain_on_shutdown_with_deadline(Some(deadline), after_writer, |_| {})
     }
 
     pub(crate) fn drain_limit(&self) -> std::time::Duration {
@@ -683,13 +691,14 @@ impl Service {
         limit: std::time::Duration,
         after_writer: impl FnOnce(),
     ) -> bool {
-        self.drain_on_shutdown_with_deadline(Some(Instant::now() + limit), after_writer)
+        self.drain_on_shutdown_with_deadline(Some(Instant::now() + limit), after_writer, |_| {})
     }
 
     fn drain_on_shutdown_with_deadline(
         self: &Arc<Self>,
         deadline: Option<Instant>,
         after_writer: impl FnOnce(),
+        mut on_phase: impl FnMut(RetirePhase),
     ) -> bool {
         let limit = || deadline.map(remaining);
         let epoch = self.epochs.active.load(Ordering::SeqCst);
@@ -709,9 +718,11 @@ impl Service {
                 // The other native lanes may already own connections even
                 // though the writer never started. Retire those handles with
                 // whatever remains of the same shutdown deadline.
+                on_phase(RetirePhase::ReaderBarrier);
                 self.reader.barrier(limit(), |connection| {
                     *connection = Connection::default();
                 });
+                on_phase(RetirePhase::AnalysisBarrier);
                 self.analysis.barrier(limit(), |connection| {
                     *connection = Connection::default();
                 });
@@ -727,6 +738,7 @@ impl Service {
         }
         // The writer first: once it closed the epoch, a late read cannot open
         // the reader's connection again.
+        on_phase(RetirePhase::WriterBarrier);
         let owner = self.clone();
         let writer = self.writer.barrier(limit(), move |connection| {
             // Release SQLite handles before a new app instance opens or restores
@@ -738,9 +750,11 @@ impl Service {
         });
         // Queued writes have acknowledged before transient read/probe cancellation.
         after_writer();
+        on_phase(RetirePhase::ReaderBarrier);
         let reader = self.reader.barrier(limit(), |connection| {
             *connection = Connection::default();
         });
+        on_phase(RetirePhase::AnalysisBarrier);
         let analysis = self.analysis.barrier(limit(), |connection| {
             *connection = Connection::default();
         });
@@ -853,11 +867,14 @@ impl Services {
     }
 
     #[cfg(feature = "native")]
-    pub(crate) fn service_retire(&self) -> bool {
+    pub(crate) fn service_retire_with_phase(&self, mut on_phase: impl FnMut(RetirePhase)) -> bool {
         // The recorder publishes shutdown completion when its store closes.
         // Losing the barrier reply to a deadline would strand its generation,
         // even if the queued store work finishes while a caller still waits.
-        let drained = self.service.drain_on_shutdown_with_deadline(None, || {});
+        let drained = self
+            .service
+            .drain_on_shutdown_with_deadline(None, || {}, &mut on_phase);
+        on_phase(RetirePhase::Retire);
         self.service.retire();
         drained
     }
