@@ -304,11 +304,16 @@ async fn switching_discovery_protocols_retires_the_previous_native_routes() {
     sender.configure_airplay(AirPlayMode::Enabled);
     assert!(sender.client().await.unwrap().airplay);
     assert!(matches!(sender.route(&old), Err(Error::Unavailable)));
+    // Populate each new client through a synthetic discovery backend so
+    // both transitions begin with a selectable route.
+    sender.client.lock().await.as_mut().unwrap().cast =
+        iptv_cast::test_support::sender(peer).unwrap();
+    let enabled = sender.discover().await.unwrap().remove(0);
+    assert!(sender.route(&enabled).is_ok());
     sender.configure_airplay(AirPlayMode::Disabled);
     assert!(!sender.client().await.unwrap().airplay);
-    assert!(matches!(sender.route(&old), Err(Error::Unavailable)));
+    assert!(matches!(sender.route(&enabled), Err(Error::Unavailable)));
 
-    // Give only the new client a synthetic discovery backend.
     sender.client.lock().await.as_mut().unwrap().cast =
         iptv_cast::test_support::sender(peer).unwrap();
     let fresh = sender.discover().await.unwrap().remove(0);

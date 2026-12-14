@@ -3837,7 +3837,7 @@ mod airplay_scan {
             app.screen().accessibility_state(option).unwrap().checked,
             checked(!enabled)
         );
-        step(app.press("text:AirPlay casting"));
+        step(app.press(option));
         if cfg!(target_os = "linux") && enabled {
             let help = "text:Allow AirPlay in this computer's firewall";
             step(app.wait_for(help));
@@ -3961,6 +3961,64 @@ mod airplay_scan {
     }
 
     #[test]
+    fn a_mode_change_allows_rediscovery_but_keeps_replacement_evictions() {
+        let Some(home) = isolated!() else { return };
+        let fake = FakeCast::default();
+        let mut fixture = start_generated_tv(home, &fake);
+        let hold = || {
+            let (release, scan) = tokio::sync::oneshot::channel();
+            *fake.held_discovery.lock().unwrap() = Some(scan);
+            release
+        };
+        let evict = |app: &mut Headless| {
+            *fake.prepare_error.lock().unwrap() = Some(Error::Unavailable);
+            pick_generated_tv(app, false);
+            step(app.wait_outside("unavailable receiver rejected", WAIT, || {
+                fake.prepare_error.lock().unwrap().is_none() && !iptv_app::cast_busy()
+            }));
+            step(app.wait_for_gone("id:chooser-items >> text:/This device/", WAIT));
+        };
+
+        let original = hold();
+        open_cast(&mut fixture.app);
+        evict(&mut fixture.app);
+        switch(&mut fixture, false);
+        let app = &mut fixture.app;
+        let replacement = hold();
+        open_cast(app);
+        let local = "id:chooser-items >> text:/This device/";
+        step(app.wait_for(local));
+        assert!(!app.screen().matches(generated_tv_row(false)).unwrap());
+        original.send(()).unwrap();
+        step(
+            app.wait_outside("replacement found the receiver again", WAIT, || {
+                count(&fake, "scanning") == 2
+            }),
+        );
+        evict(app);
+        replacement.send(()).unwrap();
+        step(app.wait_outside("replacement finished", WAIT, || {
+            count(&fake, "scanned") == 2 && !iptv_app::cast_discovering()
+        }));
+
+        // The replacement also ended with this receiver. Reopening in the
+        // same mode must not restore it from the completed scan's cache.
+        // A failed scan preserves the rows last shown after progress.
+        fake.offline.store(true, Ordering::SeqCst);
+        *fake.discovery_error.lock().unwrap() = Some(Error::Unknown);
+        let next = hold();
+        open_cast(app);
+        step(app.wait_for(local));
+        assert!(!app.screen().matches(generated_tv_row(false)).unwrap());
+        step(app.wait_outside("empty progress reported", WAIT, || {
+            count(&fake, "scanning") == 3
+        }));
+        next.send(()).unwrap();
+        step(app.wait_for("text:Could not look for TVs."));
+        assert!(!app.screen().matches(generated_tv_row(false)).unwrap());
+    }
+
+    #[test]
     fn active_receiver_remains_selected_when_disabled() {
         let Some(home) = isolated!() else { return };
         let scans = Arc::new(DiscoveryScans::default());
@@ -3974,8 +4032,9 @@ mod airplay_scan {
         step(app.wait_for(AIR));
         step(app.press(AIR));
         step(app.wait_outside("active AirPlay handoff", WAIT, || {
-            count(&fake, "allow") == 1 && !iptv_app::player_has_source(0)
+            count(&fake, "allow") == 1 && !iptv_app::cast_busy() && !iptv_app::player_has_source(0)
         }));
+        step(app.wait_for_gone("id:chooser-items >> text:/This device/", WAIT));
         switch(&mut fixture, false);
         let app = &mut fixture.app;
         open_cast(app);

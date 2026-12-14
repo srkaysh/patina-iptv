@@ -224,6 +224,7 @@ scenario	tests/app/casting.rs	a_system_stop_seen_while_preparing_cancels_the_rep
 scenario	tests/app/casting.rs	a_validated_extensionless_channel_hands_off_as_dash_from_runtime_playback
 scenario	tests/app/casting.rs	a_viewer_stop_from_system_controls_does_not_offer_recovery
 scenario	tests/app/casting.rs	airplay_from_a_multiview_detour_ends_the_session_as_a_chromecast_does
+scenario	tests/app/casting.rs	airplay_scan::a_mode_change_allows_rediscovery_but_keeps_replacement_evictions
 scenario	tests/app/casting.rs	airplay_scan::active_receiver_remains_selected_when_disabled
 scenario	tests/app/casting.rs	airplay_scan::disable_during_scan
 scenario	tests/app/casting.rs	airplay_scan::enable_during_scan

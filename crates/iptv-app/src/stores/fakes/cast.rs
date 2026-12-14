@@ -719,23 +719,31 @@ fn cast_store_queued_replacement_needs_an_open_available_picker() {
     let runtime = Runtime::default();
     let _entered = runtime.enter();
     let (_root, ()) = create_root(|| {
-        for close in [true, false] {
+        enum Loss {
+            Closed,
+            Network,
+            Playback,
+        }
+        for loss in [Loss::Closed, Loss::Network, Loss::Playback] {
             let p = Picker::new();
             p.reopen(true);
             let mut original = p.next();
             p.reopen(false);
-            if close {
-                p.open.set(false);
-            } else {
-                p.port.state.network_cast_available.set(false);
-                p.store.open();
+            match loss {
+                Loss::Closed => p.open.set(false),
+                Loss::Network => {
+                    p.port.state.network_cast_available.set(false);
+                    p.store.open();
+                }
+                Loss::Playback => p.port.state.cast_available.set(false),
             }
             (original.progress)(vec![sample_receiver("old", "Old TV")]);
             original.finish.send(Ok(vec![])).unwrap();
             p.poll();
             assert!(p.tasks.0.borrow().is_empty());
-            assert_eq!(p.open.get(), !close);
+            assert_eq!(p.open.get(), !matches!(loss, Loss::Closed));
             assert!(p.shown.borrow().is_empty());
+            p.port.state.cast_available.set(true);
             p.port.state.network_cast_available.set(true);
             p.reopen(false);
             let current = p.next();
