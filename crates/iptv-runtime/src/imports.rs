@@ -1746,7 +1746,7 @@ pub(crate) fn network_due(services: &Services, id: SourceId, purpose: Purpose) -
         .unwrap_or(true)
 }
 
-#[cfg(all(test, feature = "native"))]
+#[cfg(all(test, feature = "native", feature = "test-support"))]
 pub use shutdown_tests::drain_held_ui_import;
 
 #[cfg(all(test, feature = "native"))]
