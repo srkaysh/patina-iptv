@@ -175,6 +175,9 @@ pub(crate) fn hooks(
         main_channel_key: Rc::new(move || {
             crate::root::player::facts(ui).and_then(|f| f.main_stream_key())
         }),
+        main_channel_target: Rc::new(move || {
+            crate::root::player::facts(ui).and_then(|f| f.main_channel_target())
+        }),
         is_paused: Rc::new(move || crate::root::player::facts(ui).is_some_and(|f| f.is_paused())),
         handoff_stop_local: Rc::new(move |target| {
             crate::root::live_tune::cast_stop_local(ui, target);

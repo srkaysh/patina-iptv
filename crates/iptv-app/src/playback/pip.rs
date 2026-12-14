@@ -134,7 +134,7 @@ pub fn bind(ui: nsh_core::prelude::Owner) {
 /// The control strip's button: asks the host to open the window (on the
 /// desktops, opens the app's own).
 pub fn enter(ui: nsh_core::prelude::Owner) {
-    if untracked(|| crate::root::cast::is_remote(ui)) {
+    if untracked(|| crate::root::cast::is_remote(ui) || crate::root::cast::is_busy(ui)) {
         crate::kit::toast::notify(crate::kit::i18n::tr(
             "Stop casting to open picture in picture.",
         ));

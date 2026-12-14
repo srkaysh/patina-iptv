@@ -104,7 +104,6 @@ pub(crate) trait CastPort {
     fn airplay_ports(&self) -> (u16, u16);
     fn copy_clipboard(&self, text: String);
     fn plan_channel(&self, channel: usize) -> Option<CastChannelPlan>;
-    fn capture_channel(&self, channel: usize) -> Option<ChannelTarget>;
     fn resolve_channel(&self, target: &ChannelTarget) -> Option<usize>;
     fn cast_receivers_progressively(
         &self,
@@ -172,6 +171,7 @@ pub(crate) struct CastHooks {
     pub(crate) can_cast_playback: Rc<dyn Fn(bool) -> bool>,
     pub(crate) playing_channel: Rc<dyn Fn() -> Option<usize>>,
     pub(crate) main_channel_key: Rc<dyn Fn() -> Option<String>>,
+    pub(crate) main_channel_target: Rc<dyn Fn() -> Option<ChannelTarget>>,
     pub(crate) is_paused: Rc<dyn Fn() -> bool>,
     pub(crate) handoff_stop_local: Rc<dyn Fn(&iptv_core::parental::Target)>,
     pub(crate) handoff_remote_key: Rc<dyn Fn(String)>,
@@ -675,10 +675,7 @@ impl CastStore {
             let target = port
                 .cast_channel_target()
                 .or_else(|| self.interrupted.get_untracked().map(|i| i.channel))
-                .or_else(|| {
-                    untracked(|| (self.hooks().playing_channel)())
-                        .and_then(|channel| port.capture_channel(channel))
-                });
+                .or_else(|| untracked(|| (self.hooks().main_channel_target)()));
             let ticket = if self.remote.get_untracked() {
                 port.cast_intent()
             } else {
@@ -1110,9 +1107,9 @@ impl CastStore {
         };
         (hooks.cancel_external_handoff)();
         let plan_target = plan.authority.channel_target(plan.key.clone());
-        let previous = port.cast_channel_target().or_else(|| {
-            untracked(|| (hooks.playing_channel)()).and_then(|ch| port.capture_channel(ch))
-        });
+        let previous = port
+            .cast_channel_target()
+            .or_else(|| untracked(|| (hooks.main_channel_target)()));
         let old_paused = untracked(|| (hooks.is_paused)());
         let recovering = untracked(|| self.interrupted_channel()) == Some(channel);
         let ticket = port.next_cast_intent();
@@ -1924,6 +1921,8 @@ mod tests {
 
             store.local_action(LocalAction::PlayHere);
             tasks.poll();
+            assert_eq!(*port.state.commands.borrow(), vec![Command::Stop]);
+            assert!(store.is_busy(), "Stop is still in flight");
             assert!(returned.borrow().is_empty(), "Stop is still in flight");
 
             *port.state.resolved_channels.borrow_mut() = vec![(original.clone(), 3)];
@@ -1937,24 +1936,41 @@ mod tests {
                 Target::Network(sample_receiver("tv-1", "TV")),
                 "ch-1".to_owned(),
             ));
-            *port.state.cast_channel_target.borrow_mut() = Some(original);
+            *port.state.cast_channel_target.borrow_mut() = Some(original.clone());
             port.state.active_ticket.set(Some(2));
-            *port.state.resolved_channels.borrow_mut() = vec![(replacement, 0)];
+            *port.state.resolved_channels.borrow_mut() = vec![(original, 0)];
             let (finish_stop, stop_rx) = futures_channel::oneshot::channel();
             *port.state.pending_command.borrow_mut() = Some(stop_rx);
 
+            let playing = Rc::new(std::cell::Cell::new(Some(0usize)));
             let returned = Rc::new(RefCell::new(Vec::<usize>::new()));
             let mut h = hooks();
+            let playing_read = Rc::clone(&playing);
+            h.playing_channel = Rc::new(move || playing_read.get());
+            let playing_clear = Rc::clone(&playing);
+            h.handoff_clear_playing = Rc::new(move || playing_clear.set(None));
             let returned_replace = Rc::clone(&returned);
             h.handoff_return = Rc::new(move |ch, _| returned_replace.borrow_mut().push(ch));
             let ui = RecordingUi::default();
-            let store = CastStore::new(true, port, tasks.clone(), ui.clone(), ui, h);
+            let store = CastStore::new(true, port.clone(), tasks.clone(), ui.clone(), ui, h);
             store.state.update(|state| state.remote = true);
 
             store.local_action(LocalAction::PlayHere);
             tasks.poll();
+            assert_eq!(*port.state.commands.borrow(), vec![Command::Stop]);
+            assert!(store.is_busy(), "Stop is still in flight");
+            assert!(returned.borrow().is_empty(), "Stop is still in flight");
+
+            *port.state.resolved_channels.borrow_mut() = vec![(replacement, 0)];
             finish_stop.send(Ok(())).unwrap();
             tasks.poll();
+            assert!(!store.is_remote(), "remote must clear after Stop finishes");
+            assert!(!store.is_busy(), "busy must clear after Stop finishes");
+            assert_eq!(
+                playing.get(),
+                None,
+                "stale playing must clear when replaced playlist rejects return"
+            );
             assert!(
                 returned.borrow().is_empty(),
                 "replaced playlist under the same key must not resume"
@@ -2086,6 +2102,193 @@ mod tests {
                         "replaced playlist must not resume (queue_play_here={queue_play_here})"
                     );
                 }
+            })
+        });
+    }
+
+    #[test]
+    fn cast_rollback_and_queued_play_here_use_committed_target_before_follow_playing() {
+        use std::cell::RefCell;
+
+        use iptv_core::live::Identity as LiveIdentity;
+
+        use crate::stores::fakes::cast::{
+            DeferredTasks, FakeCastPort, RecordingUi, fake_prepared, hooks,
+        };
+        use crate::stores::fakes::playback_controllers_tests::seeded::{
+            SeedOptions, run_seeded_async,
+        };
+
+        run_seeded_async(SeedOptions::default(), |env| {
+            Box::pin(async move {
+                let schedule = env.runtime.schedule();
+                let authority = iptv_runtime::Runtime::playback_authority(&*schedule, 0)
+                    .expect("seeded authority");
+                let grant = env
+                    .runtime
+                    .authorize_cast_playback(authority.clone())
+                    .await
+                    .expect("authorization check")
+                    .expect("seeded grant");
+                let (epg, local) =
+                    iptv_guide::combined::epg_channel(&*schedule, 0).expect("seeded epg channel");
+                let key = schedule.channel_key(0).expect("channel key");
+                let original = authority.channel_target(key.clone());
+                let other_at_old_row = ChannelTarget {
+                    key: "other-ch".to_owned(),
+                    identity: Some(LiveIdentity {
+                        source: authority.source(),
+                        incarnation: authority.incarnation().to_owned(),
+                        channel: "other-ch".to_owned(),
+                    }),
+                };
+                let play_source = epg
+                    .resolve(
+                        local,
+                        None,
+                        iptv_runtime::time::playback_clock(1_800_000_000, None),
+                    )
+                    .ready()
+                    .expect("ready play source");
+
+                for queue_play_here in [false, true] {
+                    let resolution = epg.resolve(
+                        local,
+                        None,
+                        iptv_runtime::time::playback_clock(1_800_000_000, None),
+                    );
+                    let tasks = DeferredTasks::default();
+                    let port = FakeCastPort::default();
+                    port.state.native_cast_available.set(true);
+                    port.state.allow_reserve_and_load.set(true);
+                    // Guide has reordered: another channel now sits at row 0 while the
+                    // committed original channel moved to row 2, before follow_playing
+                    // updates `playing_channel` from Some(0) to Some(2).
+                    *port.state.resolved_channels.borrow_mut() =
+                        vec![(other_at_old_row.clone(), 0), (original.clone(), 2)];
+                    *port.state.plan_channel.borrow_mut() = Some(CastChannelPlan {
+                        key: key.clone(),
+                        resolution,
+                        context: None,
+                        authority: authority.clone(),
+                    });
+                    *port.state.authorize_grant.borrow_mut() = Some(grant.clone());
+                    *port.state.resolve_source.borrow_mut() = Some(play_source.clone());
+                    let (finish_prep, prep_rx) = futures_channel::oneshot::channel();
+                    *port.state.pending_prepare_native.borrow_mut() = Some(prep_rx);
+                    let (finish_admit, admit_rx) = futures_channel::oneshot::channel();
+                    *port.state.pending_admit.borrow_mut() = Some(admit_rx);
+
+                    let returned = Rc::new(RefCell::new(Vec::<usize>::new()));
+                    let mut h = hooks();
+                    h.playing_channel = Rc::new(|| Some(0));
+                    let original_target = original.clone();
+                    h.main_channel_target = Rc::new(move || Some(original_target.clone()));
+                    let returned_push = Rc::clone(&returned);
+                    h.handoff_return = Rc::new(move |ch, _| returned_push.borrow_mut().push(ch));
+                    let target = iptv_core::parental::Target::live(
+                        authority.source(),
+                        authority.channel().id.as_str(),
+                    );
+                    h.live_target = Rc::new(move |_| Some(target.clone()));
+
+                    let ui = RecordingUi::default();
+                    let store =
+                        CastStore::new(true, port.clone(), tasks.clone(), ui.clone(), ui, h);
+
+                    store.select_airplay();
+                    tasks.poll();
+                    assert!(store.is_busy());
+
+                    assert!(finish_prep.send(Ok(fake_prepared())).is_ok());
+                    tasks.poll();
+                    assert!(store.is_busy(), "admit_cast should now be in flight");
+
+                    if queue_play_here {
+                        store.local_action(LocalAction::PlayHere);
+                    }
+
+                    assert!(finish_admit.send(Err(Error::Unavailable)).is_ok());
+                    tasks.poll();
+
+                    assert!(
+                        !store.is_busy(),
+                        "busy must clear (queue_play_here={queue_play_here})"
+                    );
+                    assert_eq!(
+                        *returned.borrow(),
+                        vec![2],
+                        "must return to the committed channel's new row, not stale row 0 (queue_play_here={queue_play_here})"
+                    );
+                }
+            })
+        });
+    }
+
+    #[test]
+    fn cast_select_with_real_root_hooks_cancels_pending_external_handoff() {
+        use crate::playback::external_player;
+        use crate::root::{self, player::PlayerCommand};
+        use crate::stores::fakes::cast::{
+            DeferredTasks, FakeCastPort, RecordingUi, sample_receiver,
+        };
+        use crate::stores::fakes::playback_controllers_tests::{
+            FixtureStores,
+            seeded::{SeedOptions, run_seeded_async},
+        };
+        use crate::stores::shared::SharedCommand;
+
+        run_seeded_async(SeedOptions::default(), |env| {
+            Box::pin(async move {
+                let fx = FixtureStores::new(Rc::clone(&env.runtime));
+                let ui = fx.owner;
+                root::shared::apply(ui, SharedCommand::SetLibraryShown(Some(env.source_id)));
+                root::player::command(ui, PlayerCommand::SetPlaying(Some(0)));
+
+                let schedule = env.runtime.schedule();
+                let authority = iptv_runtime::Runtime::playback_authority(&*schedule, 0)
+                    .expect("seeded authority");
+                let (epg, local) =
+                    iptv_guide::combined::epg_channel(&*schedule, 0).expect("seeded epg channel");
+                let key = schedule.channel_key(0).expect("channel key");
+                let resolution = epg.resolve(
+                    local,
+                    None,
+                    iptv_runtime::time::playback_clock(1_800_000_000, None),
+                );
+                let target = iptv_core::parental::Target::live(
+                    authority.source(),
+                    authority.channel().id.as_str(),
+                );
+
+                let initial_ticket = root::external_player::request_untracked(ui);
+                root::external_player::mark_pending(ui, initial_ticket, target);
+                assert!(external_player::pending_target(ui).is_some());
+
+                let port = FakeCastPort::default();
+                *port.state.plan_channel.borrow_mut() = Some(CastChannelPlan {
+                    key,
+                    resolution,
+                    context: None,
+                    authority,
+                });
+                let tasks = DeferredTasks::default();
+                let rec = RecordingUi::default();
+                let real_hooks =
+                    root::cast::hooks(ui, root::player::facts(ui).expect("player facts"));
+                let store =
+                    ui.run(|| CastStore::new(true, port, tasks, rec.clone(), rec, real_hooks));
+
+                store.select(sample_receiver("tv-1", "TV"));
+
+                assert_eq!(
+                    fx.external_player.request(),
+                    initial_ticket + 1,
+                    "CastStore::select must supersede pending external handoff via real root::cast::hooks"
+                );
+                assert_eq!(external_player::pending_target(ui), None);
+
+                fx.dispose();
             })
         });
     }

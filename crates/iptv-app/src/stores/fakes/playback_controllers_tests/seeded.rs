@@ -258,14 +258,14 @@ pub(crate) fn run_seeded_async(
         nsh_core::geometry::Points(1280.0),
         nsh_core::geometry::Points(720.0),
     );
-    let mut app = crate::test_support::headless::Headless::start(config).unwrap();
-    app.wait_for_within("text:SeededAsyncHost ready", HOST_WAIT)
-        .unwrap();
+    config.clock = nsh_core::time::Clock::manual(SystemTime::UNIX_EPOCH);
+    let mut app = crate::test_support::headless::Headless::start_controlled(config).unwrap();
+    wait_for_seeded(&mut app, "text:SeededAsyncHost ready", HOST_WAIT);
+    let _directory = lock(&DIR).take();
+    drop(app);
     if let Some(payload) = lock(&PANIC).take() {
-        *lock(&DIR) = None;
         resume_unwind(payload);
     }
-    *lock(&DIR) = None;
 }
 
 type SeededClockSetup = Box<dyn FnOnce(SeededEnv, Signal<&'static str>) + Send>;

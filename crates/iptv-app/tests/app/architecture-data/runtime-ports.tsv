@@ -20,7 +20,6 @@ cast	apply_user_agent
 cast	authorize_cast_playback
 cast	cancel_pending_native_cast
 cast	cancel_stream_resolution
-cast	capture_channel
 cast	cast_available
 cast	cast_channel_target
 cast	cast_command

@@ -161,10 +161,6 @@ impl CastPort for LiveCastPort {
         })
     }
 
-    fn capture_channel(&self, channel: usize) -> Option<iptv_core::live::ChannelTarget> {
-        iptv_guide::combined::capture_live(&*self.runtime.schedule(), channel)
-    }
-
     fn resolve_channel(&self, target: &iptv_core::live::ChannelTarget) -> Option<usize> {
         iptv_guide::combined::resolve_live(&*self.runtime.schedule(), target)
     }

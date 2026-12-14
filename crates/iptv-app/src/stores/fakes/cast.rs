@@ -55,6 +55,9 @@ pub(crate) struct FakeCastState {
     pub(crate) authorize_grant: RefCell<Option<ExternalPlaybackAuthorization>>,
     pub(crate) resolve_source: RefCell<Option<PlaySource>>,
     pub(crate) pending_prepare_native: RefCell<Option<PendingPrepared>>,
+    pub(crate) allow_reserve_and_load: Cell<bool>,
+    pub(crate) pending_admit:
+        RefCell<Option<futures_channel::oneshot::Receiver<Result<bool, Error>>>>,
     pub(crate) canceled_resolutions: RefCell<Vec<StreamPurpose>>,
     pub(crate) canceled_native_casts: Cell<usize>,
     pub(crate) replaced_network_casts: Cell<usize>,
@@ -92,6 +95,8 @@ impl Default for FakeCastState {
             authorize_grant: RefCell::new(None),
             resolve_source: RefCell::new(None),
             pending_prepare_native: RefCell::new(None),
+            allow_reserve_and_load: Cell::new(false),
+            pending_admit: RefCell::new(None),
             canceled_resolutions: RefCell::new(Vec::new()),
             canceled_native_casts: Cell::new(0),
             replaced_network_casts: Cell::new(0),
@@ -218,15 +223,6 @@ impl CastPort for FakeCastPort {
         self.state.plan_channel.borrow_mut().take()
     }
 
-    fn capture_channel(&self, channel: usize) -> Option<iptv_core::live::ChannelTarget> {
-        self.state
-            .resolved_channels
-            .borrow()
-            .iter()
-            .find(|(_, row)| *row == channel)
-            .map(|(target, _)| target.clone())
-    }
-
     fn resolve_channel(&self, target: &iptv_core::live::ChannelTarget) -> Option<usize> {
         self.state
             .resolved_channels
@@ -349,16 +345,26 @@ impl CastPort for FakeCastPort {
     }
 
     fn reserve_cast_viewing(&self, _source: iptv_library::SourceId) -> Option<Box<dyn Send>> {
-        None
+        self.state
+            .allow_reserve_and_load
+            .get()
+            .then(|| Box::new(()) as Box<dyn Send>)
     }
 
     fn load_cast(
         &self,
         _ticket: u64,
-        _prepared: Box<dyn Prepared>,
+        prepared: Box<dyn Prepared>,
         _grant: ExternalPlaybackAuthorization,
     ) -> BoxFuture<Result<Box<dyn Prepared>, Error>> {
-        Box::pin(async { Err(Error::Unavailable) })
+        let allow = self.state.allow_reserve_and_load.get();
+        Box::pin(async move {
+            if allow {
+                Ok(prepared)
+            } else {
+                Err(Error::Unavailable)
+            }
+        })
     }
 
     fn retire_viewing_inputs(&self, _surface: usize) -> BoxFuture<()> {
@@ -373,7 +379,13 @@ impl CastPort for FakeCastPort {
         _claim: Box<dyn Send>,
         _grant: ExternalPlaybackAuthorization,
     ) -> BoxFuture<Result<bool, Error>> {
-        Box::pin(async { Ok(false) })
+        let pending = self.state.pending_admit.borrow_mut().take();
+        Box::pin(async move {
+            match pending {
+                Some(rx) => rx.await.unwrap_or(Err(Error::Unavailable)),
+                None => Ok(false),
+            }
+        })
     }
 
     fn flush_native_cast(&self) -> BoxFuture<()> {
@@ -401,11 +413,34 @@ impl CastPort for FakeCastPort {
 }
 
 /// Default hooks for [`CastStore`] unit tests.
+pub(crate) fn fake_prepared() -> Box<dyn Prepared> {
+    struct FakePrepared;
+    impl Prepared for FakePrepared {
+        fn load(&mut self) -> iptv_runtime::cast::Task<'_, ()> {
+            Box::pin(async { Ok(()) })
+        }
+        fn allow(
+            self: Box<Self>,
+            _authorization: &iptv_runtime::cast::Authorization,
+        ) -> iptv_runtime::cast::Task<'_, iptv_runtime::cast::Admitted> {
+            Box::pin(async { Err(Error::Unavailable) })
+        }
+    }
+    Box::new(FakePrepared)
+}
+
+/// Default hooks for [`CastStore`] unit tests.
 pub(crate) fn hooks() -> CastHooks {
     CastHooks {
         can_cast_playback: Rc::new(|_| true),
         playing_channel: Rc::new(|| Some(0)),
         main_channel_key: Rc::new(|| Some("ch-1".to_owned())),
+        main_channel_target: Rc::new(|| {
+            Some(iptv_core::live::ChannelTarget {
+                key: "ch-1".to_owned(),
+                identity: None,
+            })
+        }),
         is_paused: Rc::new(|| false),
         handoff_stop_local: Rc::new(|_| {}),
         handoff_remote_key: Rc::new(|_| {}),
