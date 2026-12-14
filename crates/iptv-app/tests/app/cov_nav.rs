@@ -693,6 +693,8 @@ fn multiview_keys(app: &mut Headless) {
     }
     step(app.press("label:Video"));
     gone(app, "id:player-card");
+    // Identify the persistent main player before the extra tiles mount.
+    let player = crate::vod_library::player(app);
     // Multiview from the play bar Menu opens (the legacy strip under it
     // takes no press there): channel one the first tile, the list
     // picking the next.
@@ -791,19 +793,24 @@ fn multiview_keys(app: &mut Headless) {
     step(app.wait_until("three tiles", Duration::from_secs(3), |s| {
         s.count(TILE) == Ok(3)
     }));
-    // Full screen again, then a zap: the session ends there.
+    // The grid disappears before the full-screen source is published.
+    // Wait for channel four itself so its open cannot count as the zap.
+    let source = record_main_source(app, player);
     choose(app, "Full screen");
     gone(app, TILE);
-    let opens_before = iptv_app::player_opens(0);
+    source.wait(app, "channel four on the main player", WAIT, |source| {
+        source["url"] == "http://stream.example.test/four.m3u8"
+    });
     step(app.press_key("-"));
-    step(app.wait_outside(
-        "zap tuned the main player and ended multiview",
+    source.wait(
+        app,
+        "zap to channel three ended multiview",
         WAIT,
-        || {
-            iptv_app::player_opens(0) > opens_before
+        |source| {
+            source["url"] == "http://stream.example.test/three.m3u8"
                 && (1..4).all(|surface| !iptv_app::player_has_source(surface))
         },
-    ));
+    );
     step(app.press_key("m"));
     step(app.wait_for("text:Multiview"));
     assert!(!app.screen().matches("text:Back to multiview").unwrap());
@@ -840,4 +847,28 @@ fn multiview_keys(app: &mut Headless) {
     gone(app, TILE);
     wait_list(app, false);
     step(app.wait_for("text:Nothing playing"));
+}
+
+fn record_main_source(
+    app: &mut Headless,
+    player: nsh_core::NodeId,
+) -> crate::recorded::Recorded<serde_json::Value> {
+    let source = crate::recorded::Recorded::<serde_json::Value>::default();
+    let observed = source.clone();
+    app.observe(move |_, batch| {
+        for item in &batch.items {
+            if let nsh_core::MountItem::ComponentProps { id, props } = item
+                && *id == player
+                && let Some((_, value)) = props.iter().find(|(name, _)| name.as_ref() == "source")
+            {
+                observed.record(|source| {
+                    *source = value
+                        .as_ref()
+                        .map(crate::support::upstream_source)
+                        .unwrap_or_default();
+                });
+            }
+        }
+    });
+    source
 }
