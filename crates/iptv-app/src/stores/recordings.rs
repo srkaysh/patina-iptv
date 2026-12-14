@@ -2,7 +2,7 @@
 //! and Record now / Stop / Delete workflows.
 
 use std::time::Duration;
-use std::{future::poll_fn, pin::pin, rc::Rc, task::Poll};
+use std::{cell::Cell, future::poll_fn, pin::pin, rc::Rc, task::Poll};
 
 use iptv_core::guide::Program;
 use iptv_core::on_demand::Progress;
@@ -120,7 +120,18 @@ pub(crate) struct RecordingsHooks {
     pub(crate) close_description: Rc<dyn Fn()>,
 }
 
+/// Periodic reads must not supersede one another or an action's readback.
+/// Actions may overlap, and a task can be dropped after its UI owner is gone.
+struct PollPause(Rc<Cell<usize>>);
+
+impl Drop for PollPause {
+    fn drop(&mut self) {
+        self.0.set(self.0.get() - 1);
+    }
+}
+
 struct RecordingsDeps {
+    poll_pauses: Rc<Cell<usize>>,
     port: Rc<dyn RecordingsPort>,
     tasks: Rc<dyn TaskPort>,
     notices: Rc<dyn NoticePort>,
@@ -152,6 +163,7 @@ impl RecordingsStore {
             open,
             play_cancel: stored(None),
             deps: stored(RecordingsDeps {
+                poll_pauses: Rc::default(),
                 port: Rc::new(port),
                 tasks: Rc::new(tasks),
                 notices: Rc::new(notices),
@@ -193,7 +205,7 @@ impl RecordingsStore {
             return;
         }
         self.screen.update(Screen::open);
-        self.reload();
+        self.reload(None);
     }
 
     pub(crate) fn close(&self) {
@@ -214,7 +226,13 @@ impl RecordingsStore {
         }
     }
 
-    fn reload(&self) {
+    fn pause_polling(&self) -> PollPause {
+        let pauses = self.deps.with(|d| Rc::clone(&d.poll_pauses));
+        pauses.set(pauses.get() + 1);
+        PollPause(pauses)
+    }
+
+    fn reload(&self, pause: Option<PollPause>) {
         if !self.owner.is_live() {
             return;
         }
@@ -223,6 +241,7 @@ impl RecordingsStore {
         let store = *self;
         let port = self.port();
         self.tasks().spawn(Box::pin(async move {
+            let _pause = pause;
             let result = port.recording_jobs().await;
             let points = port.recording_progress_points().await;
             let retired = port.retired_recording_schedules().await;
@@ -300,7 +319,9 @@ impl RecordingsStore {
                     return;
                 }
                 port.sync_recording_contexts();
-                store.reload();
+                if store.deps.with(|d| d.poll_pauses.get() == 0) {
+                    store.reload(Some(store.pause_polling()));
+                }
             }
         }));
     }
@@ -579,7 +600,11 @@ impl RecordingsStore {
                     port.notify_reason(reason.unwrap_or("Recording action failed"));
                 }
             }
-            let jobs = if result.is_ok() {
+            if !store.owner.is_live() {
+                return;
+            }
+            let readback = result.is_ok().then(|| store.pause_polling());
+            let jobs = if readback.is_some() {
                 store.read_action_jobs().await
             } else {
                 None
@@ -593,7 +618,7 @@ impl RecordingsStore {
                 return;
             }
             store.screen.update(|s| s.finish_start(jobs, error));
-            store.reload();
+            store.reload(None);
         }));
     }
 
@@ -715,7 +740,8 @@ impl RecordingsStore {
             if !store.owner.is_live() {
                 return;
             }
-            let jobs = if result.is_ok() {
+            let readback = result.is_ok().then(|| store.pause_polling());
+            let jobs = if readback.is_some() {
                 store.read_action_jobs().await
             } else {
                 None
@@ -737,7 +763,7 @@ impl RecordingsStore {
             if notify {
                 store.notices().notify(StoreNotice::RecordingActionFailed);
             }
-            store.reload();
+            store.reload(None);
         }));
     }
 
