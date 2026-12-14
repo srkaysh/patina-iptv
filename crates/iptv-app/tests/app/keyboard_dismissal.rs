@@ -95,6 +95,13 @@ fn a_late_program_index_keeps_the_dismissed_search_field_focused() {
         return;
     };
     let app = &mut fixture.app;
+    // Adopting the full stored guide after the first rows appear can
+    // invalidate an index and arm a new 30 ms timer while Search is open.
+    step(
+        app.wait_outside("stored guide adopted", Duration::from_secs(20), || {
+            iptv_app::startup::marked("guide window shown")
+        }),
+    );
     let index = iptv_runtime::boundary_delay::hold_next("search", "program_index");
 
     step(app.press_remote(RemoteKey::Search));
@@ -104,10 +111,11 @@ fn a_late_program_index_keeps_the_dismissed_search_field_focused() {
     step(app.run_for(Duration::from_millis(200)));
     let tab = "id:search-screen >> text:Channels · 3";
     step(app.wait_for(tab));
-    step(app.run_until(
+    // The debounce advance also fired the index timer. Only the worker remains.
+    step(app.wait_outside(
         "program index ready to publish",
         Duration::from_secs(5),
-        |_| index.is_entered(),
+        || index.is_entered(),
     ));
     visibility(app, false);
 
