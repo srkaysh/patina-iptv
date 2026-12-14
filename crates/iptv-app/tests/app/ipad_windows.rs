@@ -770,7 +770,6 @@ fn ipad_empty_movies_and_search_fit_split_view_at_large_text() {
     let mut fixture = crate::personalization::launch_prepared(
         home,
         settings,
-        true,
         crate::personalization::as_catalog_playlist,
         |config| {
             config.viewport = Size::new(px(LANDSCAPE.0), px(LANDSCAPE.1));
@@ -879,7 +878,6 @@ fn ipad_another_app_beside_changes_nothing_and_a_reauthorized_return_reopens_onc
     let mut fixture = crate::personalization::launch(
         home,
         settings,
-        true,
         |config| {
             config.viewport = Size::new(px(LANDSCAPE.0), px(LANDSCAPE.1));
             ipad(&mut config.environment);

@@ -36,6 +36,26 @@ pub(crate) fn original_player_source(directory: &Path, url: &str) -> Option<Play
     state.original_player_source(url)
 }
 
+/// Statuses in the registered host snapshot read by the channel menu.
+/// An absent host is distinct from a host with no active jobs.
+#[cfg(feature = "test-support")]
+pub fn active_statuses(directory: &Path) -> Option<Vec<Status>> {
+    let state = hosts()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .get(directory)
+        .cloned()?;
+    Some(
+        state
+            .lock()
+            .jobs
+            .iter()
+            .map(|job| job.status)
+            .filter(|status| status.active())
+            .collect(),
+    )
+}
+
 /// Synthetic diagnostics for a registered native background recording host only.
 /// Returns no entries for an unregistered/non-background owner. Native plus
 /// `test-support` only: fixed phase names and job identities, no provider data.

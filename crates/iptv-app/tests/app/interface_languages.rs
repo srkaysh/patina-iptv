@@ -63,7 +63,7 @@ fn start_in(home: crate::isolated::Home, language: &str, clock: &str) -> Fixture
         .set("general.language", Value::text(language))
         .unwrap();
     initial.set("general.clock", Value::choice(clock)).unwrap();
-    personalization::start(home, initial, false)
+    personalization::start(home, initial)
 }
 
 #[track_caller]
@@ -103,7 +103,7 @@ fn interface_language_changes_live_persists_and_can_be_recovered() {
     initial.set("general.language", Value::text("en")).unwrap();
     let exposure = crate::accessibility_visibility::Exposure::default();
     let observed = exposure.clone();
-    let mut fixture = personalization::start_with_setup(home, initial, false, move |app| {
+    let mut fixture = personalization::start_with_setup(home, initial, move |app| {
         app.observe(move |_, batch| observed.record(batch));
     });
     let app = &mut fixture.app;
@@ -282,7 +282,7 @@ fn playlists_organization_and_failures_speak_the_interface_language() {
     )));
     step(app.wait_for_gone("id:playlists-list", Duration::from_secs(3)));
     let failed = de.f("Refresh failed: {reason}", &[("reason", "".into())]);
-    step(app.wait_for_within(&format!("text:/ · {}/", pattern(&failed)), IMPORT));
+    step(app.wait_for_import(&format!("text:/ · {}/", pattern(&failed))));
     assert!(!app.screen().matches("text:/Refresh failed/").unwrap());
     // An import that fails: a file that is not a playlist.
     let picks = Arc::new(AtomicUsize::new(0));
@@ -324,7 +324,7 @@ fn playlists_organization_and_failures_speak_the_interface_language() {
         "The file could not be read. Choose it again.",
     ];
     let german: Vec<_> = why.iter().map(|source| pattern(&de.t(source))).collect();
-    step(app.wait_for_within(&format!("text:/^({})$/", german.join("|")), IMPORT));
+    step(app.wait_for_import(&format!("text:/^({})$/", german.join("|"))));
     assert!(why.iter().all(|source| !app.shows(source)));
 }
 
@@ -582,7 +582,7 @@ fn pseudolocalized_labels_keep_their_accessible_name_at_large_text_sizes() {
     settings
         .set("appearance.font_size", Value::choice("extra_large"))
         .unwrap();
-    let mut fixture = personalization::start(home, settings, false);
+    let mut fixture = personalization::start(home, settings);
     let app = &mut fixture.app;
     let expanded = |source| iptv_app::pseudo_fixed_for_test(source).unwrap();
     shown(app, "Local A");
@@ -696,7 +696,6 @@ fn long_channel_order_values_fit_the_menu_at_large_text_sizes() {
     let mut fixture = personalization::launch_prepared(
         home,
         settings,
-        false,
         |path, source| {
             crate::isolated::open_database(path)
                 .unwrap()

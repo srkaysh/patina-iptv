@@ -60,8 +60,16 @@ impl Sample {
 #[test]
 fn channel_selection_has_one_identified_player_acceptance() {
     let Some(home) = isolated!() else { return };
-    let mut fixture = crate::personalization::start(home, iptv_settings::Settings::new(), false);
-    fixture.app.idle(Duration::from_millis(500)).unwrap();
+    let settings = iptv_settings::Settings::new();
+    let delay = Duration::from_millis(
+        settings
+            .duration_ms(
+                iptv_settings::keys::SWITCH_DELAY,
+                &iptv_settings::Target::Global,
+            )
+            .max(0) as u64,
+    );
+    let mut fixture = crate::personalization::start(home, settings);
     assert!(
         !iptv_app::player_has_source(0),
         "no prior stream before selection"
@@ -85,6 +93,12 @@ fn channel_selection_has_one_identified_player_acceptance() {
     let reads = iptv_app::store_reads();
     let journey = Sample::start("selection", 1);
     fixture.app.press_key("enter").unwrap();
+    // Include the configured debounce in the wall-time sample. Only the
+    // app timer is simulated. Source preparation still runs in real time.
+    if std::env::var_os("IPTV_PERF_SAMPLE").is_some() {
+        fixture.app.wait(delay).unwrap();
+    }
+    fixture.app.run_for(delay).unwrap();
     fixture
         .app
         .wait_outside(
@@ -94,7 +108,9 @@ fn channel_selection_has_one_identified_player_acceptance() {
         )
         .unwrap();
     let at_us = journey.elapsed();
-    fixture.app.idle(Duration::from_millis(500)).unwrap();
+    // Check that a second debounce interval cannot submit another token.
+    fixture.app.run_for(delay).unwrap();
+    crate::personalization::observe_native_workers(&mut fixture.app);
     let evidence = seen.lock().unwrap();
     assert_eq!(evidence.len(), 1, "one selected source token");
     let (&token, &count) = evidence.first_key_value().unwrap();

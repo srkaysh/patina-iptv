@@ -112,7 +112,6 @@ fn remote_with(
     let mut fixture = personalization::launch_prepared(
         home,
         settings,
-        true,
         prepare,
         |config| {
             config.environment.idiom = idiom;
@@ -700,7 +699,7 @@ fn a_desktop_favorite_remap_holds_repeats_and_restores_menu_navigation() {
         .unwrap();
     let keymap = Arc::new(Mutex::new(None));
     let observed = keymap.clone();
-    let mut fixture = personalization::start_with_setup(home, settings, true, |app| {
+    let mut fixture = personalization::start_with_setup(home, settings, |app| {
         app.observe(move |_, batch| {
             for item in &batch.items {
                 if let nsh_core::MountItem::Keymap(keys) = item {
@@ -749,7 +748,7 @@ fn a_desktop_key_remapped_to_select_repeats_only_outside_the_guide_grid() {
     let Some(home) = tv_isolated!() else { return };
     let mut settings = Settings::new();
     remap_guide_down_to_select(&mut settings);
-    let mut fixture = personalization::start(home, settings, true);
+    let mut fixture = personalization::start(home, settings);
     let app = &mut fixture.app;
 
     assert_eq!(iptv_app::keyboard_repeats("down"), Some(false));
@@ -2122,7 +2121,7 @@ fn a_keyboard_key_a_prompt_took_holds_its_repeats_until_pressed_again() {
         .set("guide.stay_on_guide", Value::Bool(true))
         .unwrap();
     let mut fixture =
-        personalization::launch_prepared(home, settings, false, protect_local_c, |_| {}, |_| {});
+        personalization::launch_prepared(home, settings, protect_local_c, |_| {}, |_| {});
     let app = &mut fixture.app;
     step(app.open_guide_groups());
     step(app.press_key("right"));
@@ -2130,6 +2129,7 @@ fn a_keyboard_key_a_prompt_took_holds_its_repeats_until_pressed_again() {
     step(app.press_key("down"));
     step(app.press_key("down"));
     step(app.press_key("enter"));
+    step(app.run_for(Duration::from_millis(500)));
     step(app.wait_for(PIN));
     for digit in ["2", "4", "6", "8"] {
         step(app.press_key(digit));

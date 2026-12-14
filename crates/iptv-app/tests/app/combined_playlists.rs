@@ -3,7 +3,7 @@
 use std::{
     path::Path,
     sync::{Arc, Mutex},
-    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+    time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
 use crate::headless::{AppHeadlessExt, Headless, KeyPhase};
@@ -30,13 +30,9 @@ fn wait_for_requests(
     expected: usize,
 ) {
     use std::sync::atomic::Ordering;
-    let deadline = Instant::now() + crate::isolated::scaled_duration(timeout);
-    // A held HTTP request updates only the mock server's counter. Waiting
-    // for a UI batch can sleep until the deadline after the request arrived.
-    while requests.load(Ordering::SeqCst) < expected {
-        assert!(Instant::now() < deadline, "{what} did not arrive");
-        step(app.wait(Duration::from_millis(10)));
-    }
+    step(app.wait_outside(what, timeout, || {
+        requests.load(Ordering::SeqCst) >= expected
+    }));
     assert_eq!(requests.load(Ordering::SeqCst), expected, "{what}");
 }
 
@@ -275,7 +271,7 @@ fn failed_guide_source_actions_follow_focus_inside_large_text_tv() {
     };
     config.environment.idiom = nsh_core::platform::Idiom::Tv;
     config.environment.font_scale = 1.3;
-    let mut app = Headless::start(config).unwrap();
+    let mut app = Headless::start_controlled(config).unwrap();
     playlists(&mut app);
     actions(&mut app, "Generated guide actions");
     for _ in 0..30 {
@@ -394,7 +390,7 @@ fn all_playlists_row_identity_follows_playlist_deletion() {
     seed(&mut store, home.path(), "Alpha");
     seed(&mut store, home.path(), "Beta");
     drop(store);
-    let mut app = Headless::start(EngineConfig {
+    let mut app = Headless::start_controlled(EngineConfig {
         viewport: Size::new(px(1920.0), px(1080.0)),
         ..EngineConfig::new(Root::of::<iptv_app::App>())
     })
@@ -600,7 +596,7 @@ fn second_playlist_first(
     seed(&mut store, home.path(), "Beta");
     store.set_all_playlists(true).unwrap();
     drop(store);
-    let mut app = Headless::start(EngineConfig {
+    let mut app = Headless::start_controlled(EngineConfig {
         viewport: Size::new(px(1920.0), px(1080.0)),
         ..EngineConfig::new(Root::of::<iptv_app::App>())
     })
@@ -625,7 +621,7 @@ fn an_untouched_combined_guide_stays_at_the_top_as_an_earlier_playlist_loads() {
     let Some(home) = isolated!() else { return };
     let (mut app, release) = second_playlist_first(&home);
     release_playlist(&release);
-    step(app.wait_for_within("id:guide-row >> text:Only Alpha", Duration::from_secs(20)));
+    step(app.wait_for_import("id:guide-row >> text:Only Alpha"));
     step(app.wait_for("id:guide-header-details >> text:Alpha · News"));
     step(app.wait_for("id:guide-header-details >> text:Only Alpha"));
 }
@@ -641,7 +637,7 @@ fn a_chosen_combined_guide_row_is_followed_as_an_earlier_playlist_loads() {
     step(app.press_key("up"));
     step(app.wait_for("id:guide-header-details >> text:Shared"));
     release_playlist(&release);
-    step(app.wait_for_within("id:guide-row >> text:Only Alpha", Duration::from_secs(20)));
+    step(app.wait_for_import("id:guide-row >> text:Only Alpha"));
     step(app.wait_for("id:guide-header-details >> text:Shared"));
     step(app.wait_for("id:guide-header-details >> text:Beta · News"));
 }
@@ -672,7 +668,7 @@ fn combined_browsing_routes_duplicate_keys_favorites_search_and_playback() {
     store.set_active_source(alpha).unwrap();
     drop(store);
 
-    let mut app = Headless::start(EngineConfig {
+    let mut app = Headless::start_controlled(EngineConfig {
         viewport: Size::new(px(1920.0), px(1080.0)),
         ..EngineConfig::new(Root::of::<iptv_app::App>())
     })
@@ -817,6 +813,7 @@ fn combined_browsing_routes_duplicate_keys_favorites_search_and_playback() {
     step(app.press_key("/"));
     step(app.wait_for("id:search-field"));
     step(app.type_text("id:search-field", "shared"));
+    step(app.run_for(Duration::from_millis(200)));
     step(app.wait_until(
         "both Shared channels in search results",
         Duration::from_secs(10),
@@ -829,6 +826,7 @@ fn combined_browsing_routes_duplicate_keys_favorites_search_and_playback() {
     );
     step(app.clear("id:search-field"));
     step(app.type_text("id:search-field", "bulletin"));
+    step(app.run_for(Duration::from_millis(200)));
     step(app.wait_for("text:/^Programs/"));
     step(app.press("text:/^Programs/"));
     step(app.wait_for_within("text:/Alpha bulletin/", Duration::from_secs(10)));
@@ -861,15 +859,17 @@ fn combined_browsing_routes_duplicate_keys_favorites_search_and_playback() {
             .unwrap()
     );
     playlists(&mut app);
-    // Its check box hides it.
+    // The checkbox reflects the pending choice before the writer commits it.
     step(app.press(&row("Beta")));
     step(app.wait_for("id:settings-content >> role:checkbox[/^Beta · .* · Disabled/]"));
-    assert!(
-        !crate::isolated::open_database(&path)
-            .unwrap()
-            .source_policy(beta)
-            .unwrap()
-            .enabled
+    step(
+        app.wait_outside("Beta disabled in storage", Duration::from_secs(5), || {
+            !crate::isolated::open_database(&path)
+                .unwrap()
+                .source_policy(beta)
+                .unwrap()
+                .enabled
+        }),
     );
     step(app.back());
     step(app.back());
@@ -913,7 +913,7 @@ fn playlist_popup_hides_and_settings_restores_the_original_playlist() {
         .unwrap();
     store.set_all_playlists(true).unwrap();
     drop(store);
-    let mut app = Headless::start(EngineConfig {
+    let mut app = Headless::start_controlled(EngineConfig {
         viewport: Size::new(px(1920.0), px(1080.0)),
         ..EngineConfig::new(Root::of::<iptv_app::App>())
     })
@@ -1010,6 +1010,8 @@ fn playlist_popup_hides_and_settings_restores_the_original_playlist() {
     writer
         .execute_batch("DROP TRIGGER fail_visibility")
         .unwrap();
+    // Let the save failure notice expire before trying the restored writer.
+    step(app.run_for(Duration::from_millis(2_500)));
     step(app.wait_for_gone(failure, Duration::from_secs(5)));
     step(app.press(hide));
     hidden(&mut app);
@@ -1038,7 +1040,7 @@ fn playlist_popup_hides_and_settings_restores_the_original_playlist() {
     step(app.open_guide_groups());
     step(app.press(alpha_heading));
     step(app.remote_phase(RemoteKey::Ok, KeyPhase::Down));
-    step(app.wait(Duration::from_millis(700)));
+    step(app.run_for(Duration::from_millis(700)));
     step(app.remote_phase(RemoteKey::Ok, KeyPhase::Up));
     step(app.wait_for(hide));
     for _ in 0..2 {
@@ -1089,7 +1091,7 @@ fn playlist_popup_hides_and_settings_restores_the_original_playlist() {
     step(app.remote_tap(RemoteKey::Right));
     step(app.wait_for("text:▲▼ move   ◀▶ playlist controls   OK select   Back pages"));
     step(app.remote_phase(RemoteKey::Ok, KeyPhase::Down));
-    step(app.wait(Duration::from_millis(700)));
+    step(app.run_for(Duration::from_millis(700)));
     step(app.remote_phase(RemoteKey::Ok, KeyPhase::Up));
     step(app.wait_for(hide));
     step(app.back());
@@ -1165,7 +1167,7 @@ fn playlist_order_options_apply_distinct_guide_orders_and_keep_the_custom_order(
     };
     config.environment.idiom = nsh_core::platform::Idiom::Desktop;
     config.environment.os = nsh_core::platform::Os::Linux;
-    let mut app = Headless::start(config).unwrap();
+    let mut app = Headless::start_controlled(config).unwrap();
     step(app.open_guide_groups());
     for heading in ["Mike", "Zulu", "Alpha"] {
         step(app.wait_for(&format!("id:guide-groups >> role:tab[{heading}]")));
@@ -1240,7 +1242,7 @@ fn saving_a_playlist_order_draft_rechecks_settings_access() {
     };
     config.environment.idiom = Idiom::Desktop;
     config.environment.os = Os::Linux;
-    let mut app = Headless::start(config).unwrap();
+    let mut app = Headless::start_controlled(config).unwrap();
     step(app.open_guide_groups());
     let unlock = |app: &mut Headless| {
         step(app.wait_for("id:parental-continue"));
@@ -1333,7 +1335,7 @@ fn playlist_reorder_from_settings_and_guide_restores_expansion_and_visibility() 
     };
     config.environment.idiom = Idiom::Desktop;
     config.environment.os = nsh_core::platform::Os::Linux;
-    let mut app = Headless::start(config).unwrap();
+    let mut app = Headless::start_controlled(config).unwrap();
     let persisted = || {
         load()
             .sources()
@@ -1593,7 +1595,7 @@ fn persisted_combined_mode_recovers_disabled_and_failed_sources_and_deletion() {
     // The stored catalog remains usable even when a later refresh cannot
     // read the generated file. No network server or real source is needed.
     std::fs::remove_file(home.path().join("Alpha.m3u")).unwrap();
-    let mut app = Headless::start(EngineConfig {
+    let mut app = Headless::start_controlled(EngineConfig {
         viewport: Size::new(px(1920.0), px(1080.0)),
         ..EngineConfig::new(Root::of::<iptv_app::App>())
     })
@@ -1690,7 +1692,7 @@ fn leaving_combined_mode_cancels_a_missing_startup_channel_before_manual_return(
         .set_combined_last_channel("source:99999:missing-generated-channel")
         .unwrap();
     drop(store);
-    let mut app = Headless::start(EngineConfig {
+    let mut app = Headless::start_controlled(EngineConfig {
         viewport: Size::new(px(1920.0), px(1080.0)),
         ..EngineConfig::new(Root::of::<iptv_app::App>())
     })
@@ -1772,7 +1774,7 @@ fn guide_browses_playlist_sections_by_touch_and_remote_and_remembers_expansion()
     assert!(!store.all_playlists().unwrap());
     drop(store);
     let start = || {
-        Headless::start(EngineConfig {
+        Headless::start_controlled(EngineConfig {
             viewport: Size::new(px(1920.0), px(1080.0)),
             ..EngineConfig::new(Root::of::<iptv_app::App>())
         })
@@ -1860,7 +1862,7 @@ fn playlist_section_navigation_does_not_wait_for_the_expansion_writer() {
     let alpha = seed(&mut store, home.path(), "Alpha");
     seed(&mut store, home.path(), "Beta");
     drop(store);
-    let mut app = Headless::start(EngineConfig {
+    let mut app = Headless::start_controlled(EngineConfig {
         viewport: Size::new(px(1920.0), px(1080.0)),
         ..EngineConfig::new(Root::of::<iptv_app::App>())
     })
@@ -1931,7 +1933,7 @@ fn a_failed_expansion_save_preserves_a_newer_choice_and_recovers_the_last_failur
     seed(&mut store, home.path(), "Alpha");
     seed(&mut store, home.path(), "Beta");
     drop(store);
-    let mut app = Headless::start(EngineConfig {
+    let mut app = Headless::start_controlled(EngineConfig {
         viewport: Size::new(px(1920.0), px(1080.0)),
         ..EngineConfig::new(Root::of::<iptv_app::App>())
     })
@@ -2004,7 +2006,7 @@ fn adding_second_playlist_opens_combined_browser_without_management_switch() {
     let mut store = crate::isolated::open_database(dir.join("iptv.sqlite")).unwrap();
     seed(&mut store, home.path(), "Alpha");
     drop(store);
-    let mut app = Headless::start(EngineConfig {
+    let mut app = Headless::start_controlled(EngineConfig {
         viewport: Size::new(px(1920.0), px(1080.0)),
         ..EngineConfig::new(Root::of::<iptv_app::App>())
     })
@@ -2035,7 +2037,7 @@ fn adding_second_playlist_opens_combined_browser_without_management_switch() {
     )]));
     step(app.wait_for("text:Beta.m3u"));
     step(app.press("text:Add playlist"));
-    step(app.wait_for_within("text:Playlist added", Duration::from_secs(20)));
+    step(app.wait_for_import("text:Playlist added"));
     step(app.press("text:Watch"));
     step(app.wait_for_within("text:Only Alpha", Duration::from_secs(20)));
     step(app.wait_for("text:Added Beta"));
@@ -2316,7 +2318,7 @@ fn automatic_join_reloads_previous_source_whose_account_refresh_is_still_pending
     let policy = store.source_policy(source).unwrap();
     assert!(policy.enabled && policy.refresh_on_start);
     drop(store);
-    let mut app = Headless::start(EngineConfig {
+    let mut app = Headless::start_controlled(EngineConfig {
         viewport: Size::new(px(1920.0), px(1080.0)),
         ..EngineConfig::new(Root::of::<iptv_app::App>())
     })
@@ -2343,7 +2345,9 @@ fn automatic_join_reloads_previous_source_whose_account_refresh_is_still_pending
     step(app.wait_for_import("text:Playlist added"));
     step(app.press("text:Watch"));
     step(app.wait_for_within("role:grid[All playlists]", Duration::from_secs(20)));
-    step(app.wait_for_within("text:Imported Beta Two", Duration::from_secs(20)));
+    // The combined grid can show cached rows while the replacement
+    // account import still needs its progress timer to publish.
+    step(app.wait_for_import("id:guide-row >> text:Imported Beta Two"));
     assert_eq!(
         accounts.load(Ordering::SeqCst),
         2,
@@ -2367,6 +2371,7 @@ enum PreviousGuideAction {
 }
 
 fn exercise_previous_guide_handoff(home: &super::isolated::Home, action: PreviousGuideAction) {
+    let deleted = matches!(action, PreviousGuideAction::DeletePending);
     let manual_guide = matches!(action, PreviousGuideAction::ManualUpdate);
     use nsh_core::{ImageData, picker::PickedFile};
     use std::io::{BufRead, BufReader, Write};
@@ -2487,7 +2492,7 @@ fn exercise_previous_guide_handoff(home: &super::isolated::Home, action: Previou
         )
         .unwrap();
     drop(store);
-    let mut app = Headless::start(EngineConfig {
+    let mut app = Headless::start_controlled(EngineConfig {
         viewport: Size::new(px(1920.0), px(1080.0)),
         ..EngineConfig::new(Root::of::<iptv_app::App>())
     })
@@ -2527,7 +2532,7 @@ fn exercise_previous_guide_handoff(home: &super::isolated::Home, action: Previou
         );
         // RUNNING clears at Playlist Done, before this guide response is released.
         actions(&mut app, "Previous");
-        step(app.wait_for_within("text:Refresh now", Duration::from_secs(10)));
+        step(app.wait_for_import("text:Refresh now"));
         step(app.back());
         step(app.wait_for_gone("id:playlists-task", Duration::from_secs(5)));
         step(app.press("id:settings-content >> text:Close"));
@@ -2558,13 +2563,15 @@ fn exercise_previous_guide_handoff(home: &super::isolated::Home, action: Previou
     step(app.wait_for_within("role:grid[All playlists]", Duration::from_secs(20)));
     step(app.wait_for("text:Previous original guide"));
     step(app.wait_for("text:Second channel"));
-    step(app.wait(Duration::from_millis(300)));
     assert_eq!(
         feed_requests.load(Ordering::SeqCst),
         2,
         "handoff must not start a competing EPG fetch"
     );
-    let deleted = matches!(action, PreviousGuideAction::DeletePending);
+    // The playlist task already closed, but the retained guide worker has
+    // yet to finish. Watch this refresh before deleting its data.
+    let finished =
+        deleted.then(|| iptv_runtime::boundary_delay::hold_next("import_finished", "refresh"));
     if deleted {
         playlists(&mut app);
         actions(&mut app, "Previous");
@@ -2577,8 +2584,14 @@ fn exercise_previous_guide_handoff(home: &super::isolated::Home, action: Previou
     }
     *release.0.lock().unwrap() = true;
     release.1.notify_all();
-    if deleted {
-        step(app.wait(Duration::from_millis(300)));
+    if let Some(finished) = finished {
+        step(app.wait_outside(
+            "superseded refresh finished",
+            Duration::from_secs(10),
+            || finished.is_entered(),
+        ));
+        finished.release();
+        app.settle();
         assert!(
             !app.screen()
                 .matches("text:Previous completed guide")
@@ -2680,7 +2693,7 @@ fn forty_cached_sources_open_while_both_network_workers_are_stalled() {
     }
     store.set_all_playlists(true).unwrap();
     drop(store);
-    let mut app = Headless::start(EngineConfig {
+    let mut app = Headless::start_controlled(EngineConfig {
         viewport: Size::new(px(1920.0), px(1080.0)),
         ..EngineConfig::new(Root::of::<iptv_app::App>())
     })
@@ -2705,7 +2718,6 @@ fn forty_cached_sources_open_while_both_network_workers_are_stalled() {
         && std::time::Instant::now() < deadline
     {
         step(app.press_key("down"));
-        app.idle(Duration::from_millis(10)).unwrap();
     }
     assert!(
         app.screen()
@@ -2790,7 +2802,7 @@ fn assert_flattened_after_deleting(home: &crate::isolated::Home, delete_first: b
     drop(store);
 
     let start = || {
-        Headless::start(EngineConfig {
+        Headless::start_controlled(EngineConfig {
             viewport: Size::new(px(1920.0), px(1080.0)),
             ..EngineConfig::new(Root::of::<iptv_app::App>())
         })
@@ -2940,7 +2952,7 @@ fn the_all_playlists_menu_checks_an_unchecked_playlist_again() {
     seed(&mut store, home.path(), "Gamma");
     store.set_all_playlists(true).unwrap();
     drop(store);
-    let mut app = Headless::start(EngineConfig {
+    let mut app = Headless::start_controlled(EngineConfig {
         viewport: Size::new(px(1920.0), px(1080.0)),
         ..EngineConfig::new(Root::of::<iptv_app::App>())
     })
@@ -2980,7 +2992,7 @@ fn the_all_playlists_menu_checks_an_unchecked_playlist_again() {
     step(app.open_guide_groups());
     step(app.press(all));
     step(app.remote_phase(RemoteKey::Ok, KeyPhase::Down));
-    step(app.wait(Duration::from_millis(700)));
+    step(app.run_for(Duration::from_millis(700)));
     step(app.remote_phase(RemoteKey::Ok, KeyPhase::Up));
     settle(&mut app, true, "TV");
     step(app.remote_tap(RemoteKey::Ok));
@@ -3035,7 +3047,6 @@ fn settings_playlist_icons_are_reachable_by_dpad() {
     let mut fixture = crate::personalization::launch(
         home,
         Settings::new(),
-        true,
         |config| {
             config.environment.idiom = Idiom::Tv;
             config.environment.os = Os::Android;
@@ -3107,7 +3118,6 @@ fn assert_delete_with_unavailable_replacement(home: crate::isolated::Home, combi
     let mut fixture = crate::personalization::launch_prepared(
         home,
         settings,
-        true,
         |path, source| {
             let mut store = crate::isolated::open_database(path).unwrap();
             store.set_active_source(source).unwrap();
@@ -3323,7 +3333,7 @@ fn favorites_fixture(
     }
     prepare(&mut store, alpha, beta);
     drop(store);
-    let app = Headless::start(EngineConfig {
+    let app = Headless::start_controlled(EngineConfig {
         viewport: Size::new(px(1920.0), px(1080.0)),
         ..EngineConfig::new(Root::of::<iptv_app::App>())
     })
@@ -3442,6 +3452,11 @@ fn all_playlists_favorites_offer_reorder_from_the_group_menus() {
         &[("Alpha", "Shared"), ("Beta", "Only Beta")],
         |_, _, _| {},
     );
+    // A catalog update closes the favorites editor. Both cached channel
+    // rows can appear before their guides finish publishing, so wait for
+    // each playlist's program while both are visible in All playlists.
+    step(app.wait_for_within("text:Alpha bulletin", Duration::from_secs(20)));
+    step(app.wait_for_within("text:Beta bulletin", Duration::from_secs(20)));
     open_favorites(&mut app);
     rows_in_order(&mut app, &["Shared", "Only Beta"]);
     let reorder = "id:menu-panel >> role:menuitem[Reorder channel]";

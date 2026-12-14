@@ -135,7 +135,6 @@ fn empty_catalog_in_a_small_window(home: crate::isolated::Home, font: &str, pseu
     let mut fixture = crate::personalization::launch_prepared(
         home,
         settings,
-        true,
         crate::personalization::as_catalog_playlist,
         |_| {},
         |_| {},

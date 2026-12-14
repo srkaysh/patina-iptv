@@ -218,11 +218,10 @@ pub fn run_with_env(here: &str, overrides: &[(&str, &str)]) -> Option<Home> {
     assert!(ran.exists(), "{name}: the child process ran no such test");
     #[cfg(target_os = "linux")]
     {
-        let expected = crate::architecture::uncontrolled_starts(name);
         let actual = std::fs::read(starts).unwrap().len();
         assert_eq!(
-            actual, expected,
-            "{name}: uncontrolled starts (including shared fixtures). Use Headless::start_controlled and lower uncontrolled-starts.tsv after conversion"
+            actual, 0,
+            "{name}: uncontrolled starts (including shared fixtures). Use Headless::start_controlled"
         );
     }
     None
@@ -487,14 +486,20 @@ mod tests {
         assert_eq!(scaled_duration(d), Duration::from_millis(300));
 
         let config = nsh_engine::EngineConfig::new(nsh_core::element::Root::of::<iptv_app::App>());
-        let mut app = crate::headless::Headless::start(config).unwrap();
+        let mut app = crate::headless::Headless::start_controlled(config).unwrap();
+        app.ready_for_input().unwrap();
         let start = std::time::Instant::now();
         let res = app.wait_for_within(
             "text:DoesNotExistNonexistentElement",
             Duration::from_millis(60),
         );
         let elapsed = start.elapsed();
-        assert!(res.is_err());
+        let error = res.unwrap_err();
+        assert!(
+            error.contains("DoesNotExistNonexistentElement")
+                && error.contains("never happened in 120 ms"),
+            "{error}"
+        );
         // With factor 2, 60ms is scaled to 120ms, so elapsed should be at least ~100ms.
         assert!(
             elapsed >= Duration::from_millis(90),

@@ -9,7 +9,7 @@
 //! Synthetic data only: a generated playlist "picked" from a file.
 
 use std::collections::HashMap;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use crate::headless::Headless;
 use nsh_core::picker::PickedFile;
@@ -92,8 +92,8 @@ fn color(app: &Headless, label: &str) -> nsh_core::Color {
 
 /// A recycled row can still be mounted above the viewport. Check the visible
 /// text bounds inside the picker, rather than matching its label alone.
-fn picker_channel_visible(app: &Headless, label: &str) -> bool {
-    let nodes = app.screen().layout_nodes();
+fn picker_channel_visible(screen: &nsh_testing::Screen, label: &str) -> bool {
+    let nodes = screen.layout_nodes();
     let list = nodes
         .iter()
         .find(|n| n.test_id.as_deref() == Some("multiview-picker-channels"))
@@ -118,11 +118,9 @@ fn picker_channel_visible(app: &Headless, label: &str) -> bool {
 }
 
 fn wait_picker_channel_visible(app: &mut Headless, label: &str, reason: &str) {
-    let deadline = Instant::now() + Duration::from_secs(2);
-    while !picker_channel_visible(app, label) {
-        assert!(Instant::now() < deadline, "{reason}");
-        app.wait(Duration::from_millis(16)).unwrap();
-    }
+    crate::personalization::step(app.wait_until(reason, Duration::from_secs(2), |screen| {
+        picker_channel_visible(screen, label)
+    }));
 }
 
 #[test]
@@ -136,7 +134,7 @@ fn changing_picker_group_or_query_reveals_selection_after_touch_scrolling() {
             ));
         }
     }
-    let mut app = Headless::start(EngineConfig {
+    let mut app = Headless::start_controlled(EngineConfig {
         viewport: Size::new(px(1280.0), px(720.0)),
         ..EngineConfig::new(Root::of::<iptv_app::App>())
     })
@@ -158,10 +156,11 @@ fn changing_picker_group_or_query_reveals_selection_after_touch_scrolling() {
     step(app.press("text:Choose a file…"));
     step(app.wait_for("text:synthetic.m3u"));
     step(app.press("text:Add playlist"));
-    step(app.wait_for_within("text:Playlist added", IMPORT));
+    step(app.wait_for_import("text:Playlist added"));
     step(app.press("text:Watch"));
     step(app.wait_for("text:Shared Alpha 000"));
     step(app.press("text:Shared Alpha 000"));
+    step(app.run_for(Duration::from_millis(500))); // Guide switch delay.
     step(app.wait_for("text:▶"));
     step(app.press("text:Shared Alpha 000"));
     step(app.wait_for("label:Video"));
@@ -173,9 +172,9 @@ fn changing_picker_group_or_query_reveals_selection_after_touch_scrolling() {
     let channels = "id:multiview-picker-channels";
     step(app.wait_for(channels));
     step(app.press(&format!("{picker} >> text:Alpha")));
-    assert!(picker_channel_visible(&app, "1  Shared Alpha 000"));
+    assert!(picker_channel_visible(app.screen(), "1  Shared Alpha 000"));
     step(app.scroll(channels, px(800.0)));
-    assert!(!picker_channel_visible(&app, "1  Shared Alpha 000"));
+    assert!(!picker_channel_visible(app.screen(), "1  Shared Alpha 000"));
 
     // Both groups have 60 rows and resolve selection to row zero. A different
     // group must reveal its selected channel even though that index is equal.
@@ -189,7 +188,7 @@ fn changing_picker_group_or_query_reveals_selection_after_touch_scrolling() {
     // This query keeps the same results, selected key, and selected row. A new
     // filter still returns a touch-scrolled list to that selected result.
     step(app.scroll(channels, px(800.0)));
-    assert!(!picker_channel_visible(&app, "1  Shared Beta 000"));
+    assert!(!picker_channel_visible(app.screen(), "1  Shared Beta 000"));
     step(app.type_text("id:multiview-channel-search", "Shared"));
     wait_picker_channel_visible(
         &mut app,
@@ -214,7 +213,7 @@ fn the_tile_menu_is_a_side_panel_with_pause_and_search_and_add() {
         viewport: Size::new(px(W), px(H)),
         ..EngineConfig::new(Root::of::<iptv_app::App>())
     };
-    let mut app = Headless::start(config).unwrap();
+    let mut app = Headless::start_controlled(config).unwrap();
     app.on_pick(|_| {
         vec![PickedFile::new(
             "synthetic.m3u",
@@ -234,7 +233,7 @@ fn the_tile_menu_is_a_side_panel_with_pause_and_search_and_add() {
     step(app.press("text:Choose a file…"));
     step(app.wait_for("text:synthetic.m3u"));
     step(app.press("text:Add playlist"));
-    step(app.wait_for_within("text:Playlist added", IMPORT));
+    step(app.wait_for_import("text:Playlist added"));
     step(app.press("text:Watch"));
     step(app.wait_for("text:Test Channel One"));
     let store = crate::isolated::open_database(root.join("iptv.sqlite")).unwrap();
@@ -249,6 +248,7 @@ fn the_tile_menu_is_a_side_panel_with_pause_and_search_and_add() {
     // harness starts as a desktop), Channel One the first tile; then a
     // TV, the channel list picking the next tile by keys.
     step(app.press("text:Test Channel One"));
+    step(app.run_for(Duration::from_millis(500))); // Guide switch delay.
     step(app.wait_for("text:▶"));
     step(app.press("text:Test Channel One"));
     step(app.wait_for("label:Video"));
@@ -390,6 +390,7 @@ fn the_tile_menu_is_a_side_panel_with_pause_and_search_and_add() {
     step(app.wait_for("id:search-field"));
     step(app.wait_for("text:Search and add"));
     step(app.type_text("id:search-field", "Two"));
+    step(app.run_for(Duration::from_millis(200))); // Search debounce.
     step(app.wait_for("text:2   Test Channel Two"));
     step(app.press("text:2   Test Channel Two"));
     step(gone(&mut app, "id:search-field"));
@@ -512,7 +513,7 @@ fn closing_the_main_window_stops_grid_streams_and_keeps_pending_recordings() {
     } else {
         nsh_core::platform::Os::Linux
     };
-    let mut app = Headless::start(config).unwrap();
+    let mut app = Headless::start_controlled(config).unwrap();
     let props: std::sync::Arc<
         std::sync::Mutex<HashMap<nsh_core::NodeId, HashMap<String, serde_json::Value>>>,
     > = Default::default();
@@ -552,6 +553,7 @@ fn closing_the_main_window_stops_grid_streams_and_keeps_pending_recordings() {
     let step = |result: Result<(), String>| result.unwrap_or_else(|error| panic!("{error}"));
     step(app.wait_for("text:Generated One"));
     step(app.press("text:Generated One"));
+    step(app.run_for(Duration::from_millis(500))); // Guide switch delay.
     step(app.wait_for("text:▶"));
     step(app.press("text:Generated One"));
     step(app.wait_for("label:Video"));

@@ -12,7 +12,7 @@ use nsh_core::{Size, element::Root, prelude::*};
 use nsh_engine::EngineConfig;
 use std::{
     path::{Path, PathBuf},
-    time::{Duration, Instant, SystemTime},
+    time::{Duration, Instant},
 };
 pub const M3U: &str = "#EXTM3U\n\
                        #EXTINF:-1 group-title=\"News\" tvg-logo=\"http://example.test/logo.svg\",Local A\n\
@@ -60,31 +60,24 @@ pub fn saved_settings(
     }
 }
 /// `home`: the scenario's own (`isolated!()`).
-pub fn start(home: Home, settings: Settings, manual: bool) -> Fixture {
-    start_with_setup(home, settings, manual, |_| {})
+pub fn start(home: Home, settings: Settings) -> Fixture {
+    start_with_setup(home, settings, |_| {})
 }
 
 /// Install observation before the app's initial batches are applied.
 pub fn start_with_setup(
     home: Home,
     settings: Settings,
-    manual: bool,
     setup: impl FnOnce(&mut Headless),
 ) -> Fixture {
-    focus_guide(launch(home, settings, manual, |_| {}, setup))
+    focus_guide(launch(home, settings, |_| {}, setup))
 }
 
 /// Start with a scenario's generated playlist and focus its channel list.
-pub fn start_with_playlist(
-    home: Home,
-    settings: Settings,
-    manual: bool,
-    playlist: &str,
-) -> Fixture {
+pub fn start_with_playlist(home: Home, settings: Settings, playlist: &str) -> Fixture {
     focus_guide(launch_playlist(
         home,
         settings,
-        manual,
         playlist,
         |_, _| {},
         |_| {},
@@ -104,11 +97,10 @@ fn focus_guide(mut fixture: Fixture) -> Fixture {
 pub fn launch(
     home: Home,
     settings: Settings,
-    manual: bool,
     configure: impl FnOnce(&mut EngineConfig),
     setup: impl FnOnce(&mut Headless),
 ) -> Fixture {
-    launch_prepared(home, settings, manual, |_, _| {}, configure, setup)
+    launch_prepared(home, settings, |_, _| {}, configure, setup)
 }
 
 /// [`launch`], with `prepare` changing the stored library (its database
@@ -116,18 +108,16 @@ pub fn launch(
 pub fn launch_prepared(
     home: Home,
     settings: Settings,
-    manual: bool,
     prepare: impl FnOnce(&Path, SourceId),
     configure: impl FnOnce(&mut EngineConfig),
     setup: impl FnOnce(&mut Headless),
 ) -> Fixture {
-    launch_playlist(home, settings, manual, M3U, prepare, configure, setup)
+    launch_playlist(home, settings, M3U, prepare, configure, setup)
 }
 
 pub(super) fn launch_playlist(
     home: Home,
     settings: Settings,
-    manual: bool,
     playlist_text: &str,
     prepare: impl FnOnce(&Path, SourceId),
     configure: impl FnOnce(&mut EngineConfig),
@@ -173,20 +163,13 @@ pub(super) fn launch_playlist(
         viewport: Size::new(px(1920.0), px(1080.0)),
         ..EngineConfig::new(Root::of::<iptv_app::App>())
     };
-    if manual {
-        config.clock = nsh_core::time::Clock::manual(SystemTime::now());
-    }
     configure(&mut config);
     let favorite = if config.environment.idiom == nsh_core::platform::Idiom::Tv {
         "id:guide-row >> text:★ Local A"
     } else {
         "id:guide-row >> id:guide-favorite-star"
     };
-    let mut app = if config.clock.is_manual() {
-        Headless::start_controlled(config).unwrap()
-    } else {
-        Headless::start(config).unwrap()
-    };
+    let mut app = Headless::start_controlled(config).unwrap();
     setup(&mut app);
     step(app.wait_for_within(favorite, Duration::from_secs(20)));
     Fixture {

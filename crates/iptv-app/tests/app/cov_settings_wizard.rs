@@ -56,7 +56,8 @@ fn answer(mut stream: TcpStream, scenario: impl FnOnce(&str) -> Option<&'static 
     let request = String::from_utf8_lossy(&buf[..n]).into_owned();
     let path = request.split_whitespace().nth(1).unwrap_or("/").to_owned();
     let (status, body) = if path.starts_with("/hold") {
-        std::thread::sleep(Duration::from_secs(60));
+        let _ = stream.set_read_timeout(Some(Duration::from_secs(60)));
+        let _ = stream.read(&mut buf);
         return;
     } else if path.starts_with("/empty.m3u") {
         ("200 OK", "#EXTM3U\n")
@@ -146,7 +147,7 @@ fn enter(app: &mut Headless, row: &str, text: &str) {
 /// Taps "Add playlist" and waits for the form again with `banner`.
 fn submit_for(app: &mut Headless, banner: &str) {
     step(app.press("text:Add playlist"));
-    step(app.wait_for_within(&format!("text:{banner}"), IMPORT));
+    step(app.wait_for_import(&format!("text:{banner}")));
 }
 
 #[test]
@@ -167,7 +168,7 @@ fn the_wizard_and_the_choosers() {
         viewport: Size::new(px(1920.0), px(1080.0)),
         ..EngineConfig::new(Root::of::<iptv_app::App>())
     };
-    let mut app = Headless::start(config).unwrap();
+    let mut app = Headless::start_controlled(config).unwrap();
     app.answer_picks_myself();
 
     // Back on welcome is handed to the host. OK opens the default form,
@@ -178,7 +179,7 @@ fn the_wizard_and_the_choosers() {
         .expect_err("first-run welcome leaves Back to the platform");
     assert!(handed.contains("nothing to go back from"), "{handed}");
     step(app.press_key("backspace"));
-    step(app.wait(Duration::from_millis(100)));
+    app.assert_quiet(Duration::from_millis(100));
     assert!(app.screen().matches("id:wizard-welcome").unwrap());
     step(app.press_key("enter"));
     step(app.wait_for("id:wizard-form"));
@@ -281,7 +282,7 @@ fn the_wizard_and_the_choosers() {
     // The server is no portal: the failure screen, whose only way on is
     // another type.
     step(app.press("text:Add playlist"));
-    step(app.wait_for_within("text:This source cannot be used", IMPORT));
+    step(app.wait_for_import("text:This source cannot be used"));
     step(app.wait_for("text:This server is not a service of the chosen type. Try another type."));
     step(app.press("text:Choose another type"));
     step(app.wait_for("text:What did your provider give you?"));
@@ -362,7 +363,7 @@ fn the_wizard_and_the_choosers() {
     )]));
     step(app.wait_for("text:synthetic.m3u"));
     step(app.press("text:Add playlist"));
-    step(app.wait_for_within("text:Playlist added", IMPORT));
+    step(app.wait_for_import("text:Playlist added"));
     step(app.wait_for("text:2 channels in 1 group"));
     step(app.press_key("enter"));
     step(app.wait_for_within("text:Test Channel Two", IMPORT));
@@ -398,7 +399,7 @@ fn a_late_result_from_a_closed_wizard_cannot_complete_its_reopened_successor() {
         viewport: Size::new(px(1920.0), px(1080.0)),
         ..EngineConfig::new(Root::of::<iptv_app::App>())
     };
-    let mut app = Headless::start(config).unwrap();
+    let mut app = Headless::start_controlled(config).unwrap();
     app.answer_picks_myself();
     step(app.wait_for("id:wizard-welcome"));
 
@@ -423,7 +424,7 @@ fn a_late_result_from_a_closed_wizard_cannot_complete_its_reopened_successor() {
         &format!("{local}/initial.m3u"),
     );
     step(app.press("text:Add playlist"));
-    step(app.wait_for_within("text:Playlist added", IMPORT));
+    step(app.wait_for_import("text:Playlist added"));
     step(app.press_key("enter"));
     step(app.wait_for_gone("text:Playlist added", GONE));
 
@@ -454,28 +455,37 @@ fn a_late_result_from_a_closed_wizard_cannot_complete_its_reopened_successor() {
     // The successor cannot finish until the server releases its response.
     // The old terminal report must leave it in the processing step.
     let delivered = iptv_app::wizard_reports_delivered();
+    // Keep the worker behind the gate through the first progress frame.
+    // A queued progress update can arm another frame before the terminal
+    // report arrives, so drive the import until its callback has run.
+    step(app.run_for(crate::headless::PROGRESS_FRAME));
     iptv_app::hold_reports(false);
     step(
-        app.wait_outside("the old report was delivered", IMPORT, || {
+        app.run_until("delivery of the old import report", IMPORT, |_| {
             iptv_app::wizard_reports_delivered() > delivered
         }),
     );
     assert!(app.shows("Adding the playlist"));
     release_new.send(()).unwrap();
-    step(app.wait_for_within("text:Playlist added", IMPORT));
+    step(app.wait_for_import("text:Playlist added"));
     step(app.wait_for("text:2 channels in 1 group"));
 }
 
 /// The choosers over full-screen video.
 fn choosers(app: &mut Headless) {
-    // Taps: the channel plays, goes full screen, and a tap on the video
-    // shows the play bar with its Picture size. (OK on "Watch" may have
-    // started it already.)
-    step(app.wait(Duration::from_millis(300)));
-    if !app.shows("▶") {
-        step(app.press("text:Test Channel One"));
-        step(app.wait_for("text:▶"));
-    }
+    // Taps: first tap starts preview playback on Test Channel One (Watch
+    // leaves playback idle with guide.autoplay off), second tap goes full
+    // screen, and a tap on the video shows the play bar with its Picture size.
+    assert!(
+        !app.screen().matches("id:guide-playing-marker").unwrap(),
+        "Watch must not start playback before choosing a channel"
+    );
+    assert!(
+        !iptv_app::player_has_source(0),
+        "Watch must not publish a player source before choosing a channel"
+    );
+    step(app.press("text:Test Channel One"));
+    step(app.wait_for("id:guide-playing-marker"));
     step(app.press("text:Test Channel One"));
     step(app.wait_for("text:/^\\d+ min left$/"));
     step(app.press("label:Video"));
@@ -525,7 +535,7 @@ fn choosers(app: &mut Headless) {
     // Back as the remote's key is the platform's (a short Back): the
     // chooser stays; the platform's Back closes it.
     step(app.press_remote(nsh_tv::RemoteKey::Back));
-    step(app.wait(Duration::from_millis(100)));
+    app.assert_quiet(Duration::from_millis(100));
     assert!(app.shows("✓  Off"));
     step(app.back());
     step(app.wait_for_gone("text:✓  Off", GONE));

@@ -14,40 +14,26 @@ fn settings(app: &mut Headless) {
 }
 fn setting(app: &mut Headless, label: &str) {
     let selector = format!("text:{label}");
-    // Page/focus effects can still recycle and scroll rows after Right. Wait
-    // for that layout before targeting a row by its visible text.
-    assert!(app.idle(Duration::from_millis(50)).unwrap());
     for _ in 0..100 {
         if app.screen().matches(&selector).unwrap() && app.press_now(&selector).is_ok() {
             return;
         }
         step(app.press_key("down"));
-        assert!(app.idle(Duration::from_millis(50)).unwrap());
     }
     panic!("missing {label}");
 }
 fn close(app: &mut Headless) {
-    // Each Back leaves one level; a loaded machine may draw the level below
-    // only a moment later, so let it settle before looking again.
-    for _ in 0..8 {
-        if !app.screen().matches("id:settings-screen").unwrap() {
-            return;
-        }
-        step(app.back());
-        app.idle(Duration::from_millis(250)).unwrap();
-    }
-    panic!("settings stayed open");
+    step(app.close_settings());
 }
-fn width(app: &Headless, id: &str) -> f32 {
-    app.screen()
+fn width_of(screen: &nsh_testing::Screen, id: &str) -> Option<f32> {
+    screen
         .layout_nodes()
         .into_iter()
         .find(|n| n.test_id.as_deref() == Some(id))
-        .unwrap()
-        .bounds
-        .size
-        .width
-        .0
+        .map(|n| n.bounds.size.width.0)
+}
+fn width(app: &Headless, id: &str) -> f32 {
+    width_of(app.screen(), id).unwrap()
 }
 
 #[test]
@@ -56,7 +42,7 @@ fn the_current_time_line_can_be_kept_in_the_time_bar_or_hidden() {
     const MARKER: &str = "id:guide-now-marker";
     const WAIT: Duration = Duration::from_secs(5);
     let Some(home) = isolated!() else { return };
-    let mut fixture = start(home, Settings::new(), true);
+    let mut fixture = start(home, Settings::new());
     let path = fixture.path.with_file_name("settings.json");
     let app = &mut fixture.app;
     step(app.wait_for(LINE));
@@ -96,8 +82,9 @@ fn the_current_time_line_can_be_kept_in_the_time_bar_or_hidden() {
 }
 #[test]
 fn appearance_controls_apply_live_persist_and_change_actual_guide_geometry() {
+    const WAIT: Duration = Duration::from_secs(5);
     let Some(home) = isolated!() else { return };
-    let mut f = start(home, Settings::new(), false);
+    let mut f = start(home, Settings::new());
     let app = &mut f.app;
     let before = app
         .screen()
@@ -105,15 +92,15 @@ fn appearance_controls_apply_live_persist_and_change_actual_guide_geometry() {
         .unwrap()
         .font_size
         .0;
-    let cell_width = |app: &Headless| {
-        app.screen()
+    let cell_width = |screen: &nsh_testing::Screen| {
+        screen
             .layout_nodes()
             .into_iter()
             .filter(|n| n.test_id.as_deref() == Some("guide-program"))
             .map(|n| n.bounds.size.width.0)
             .fold(0.0_f32, f32::max)
     };
-    let before_cell = cell_width(app);
+    let before_cell = cell_width(app.screen());
     let column = width(app, "guide-channel-number");
     let logo = width(app, "guide-channel-logo");
     assert!(column > 0.0 && logo > 0.0);
@@ -121,6 +108,13 @@ fn appearance_controls_apply_live_persist_and_change_actual_guide_geometry() {
     setting(app, "Text size");
     step(app.press("text:Large"));
     close(app);
+    step(
+        app.wait_until("large text size applied to guide", WAIT, |screen| {
+            screen
+                .span_style("id:guide-channel >> text:Local A")
+                .is_ok_and(|style| (style.font_size.0 / before - 1.15).abs() < 0.01)
+        }),
+    );
     let after = app
         .screen()
         .span_style("id:guide-channel >> text:Local A")
@@ -131,10 +125,20 @@ fn appearance_controls_apply_live_persist_and_change_actual_guide_geometry() {
     settings(app);
     setting(app, "Channel numbers");
     close(app);
+    step(
+        app.wait_until("channel numbers hidden in guide", WAIT, |screen| {
+            width_of(screen, "guide-channel-number") == Some(0.0)
+        }),
+    );
     assert_eq!(width(app, "guide-channel-number"), 0.0);
     settings(app);
     setting(app, "Channel logos");
     close(app);
+    step(
+        app.wait_until("channel logos hidden in guide", WAIT, |screen| {
+            width_of(screen, "guide-channel-logo") == Some(0.0)
+        }),
+    );
     assert_eq!(width(app, "guide-channel-logo"), 0.0);
     settings(app);
     setting(app, "Visible guide minutes");
@@ -163,13 +167,15 @@ fn appearance_controls_apply_live_persist_and_change_actual_guide_geometry() {
         iptv_settings::Value::Bool(false)
     );
     // Changing the span affects cell geometry; ruler half-hours get closer.
-    let largest = app
-        .screen()
-        .layout_nodes()
-        .into_iter()
-        .filter(|n| n.test_id.as_deref() == Some("guide-program"))
-        .map(|n| n.bounds.size.width.0)
-        .fold(0.0_f32, f32::max);
+    step(app.wait_until(
+        "visible guide span applied to program widths",
+        WAIT,
+        |screen| {
+            let largest = cell_width(screen);
+            ((largest + 3.0) / (before_cell + 3.0) - 150.0 / 240.0).abs() < 0.02
+        },
+    ));
+    let largest = cell_width(app.screen());
     assert!(
         ((largest + 3.0) / (before_cell + 3.0) - 150.0 / 240.0).abs() < 0.02,
         "visible time span changes the actual program widths: {before_cell} -> {largest}"
@@ -177,7 +183,11 @@ fn appearance_controls_apply_live_persist_and_change_actual_guide_geometry() {
     settings(app);
     setting(app, "Channel numbers");
     close(app);
-    step(app.wait(Duration::from_millis(50)));
+    step(
+        app.wait_until("channel numbers reappear in guide", WAIT, |screen| {
+            width_of(screen, "guide-channel-number").is_some_and(|w| w > 0.0)
+        }),
+    );
     assert!(width(app, "guide-channel-number") > 0.0);
 }
 
@@ -185,7 +195,7 @@ fn appearance_controls_apply_live_persist_and_change_actual_guide_geometry() {
 fn the_about_page_shows_the_privacy_address_before_opening_and_after_browser_failure() {
     const URL: &str = "https://teng-lin.github.io/patina-iptv/privacy-policy/";
     let Some(home) = isolated!() else { return };
-    let mut fixture = start(home, Settings::new(), false);
+    let mut fixture = start(home, Settings::new());
     let app = &mut fixture.app;
     settings(app);
     step(app.press("text:About"));
@@ -201,7 +211,6 @@ fn the_about_page_shows_the_privacy_address_before_opening_and_after_browser_fai
             break;
         }
         step(app.press_key("down"));
-        app.idle(Duration::from_millis(20)).unwrap();
     }
     step(app.wait_for(&format!("id:settings-screen >> text:{URL}")));
     assert!(app.screen().opened_urls().is_empty());
@@ -227,7 +236,7 @@ fn the_about_update_action_keeps_manual_downloads_viewer_initiated() {
     let api = Api::start();
     // Keep the default launch discovery in flight while navigating the actual
     // About page; the manual check then joins or refreshes that owned request.
-    let mut fixture = start(home, Settings::new(), false);
+    let mut fixture = start(home, Settings::new());
     let app = &mut fixture.app;
     settings(app);
     step(app.press("text:About"));
@@ -289,7 +298,7 @@ fn changing_the_guide_layout_preference_retires_the_keyboard_override() {
     preference
         .set("guide.browse_mode", iptv_settings::Value::choice("overlay"))
         .unwrap();
-    let mut f = start(home, preference, true);
+    let mut f = start(home, preference);
     let app = &mut f.app;
     let player = |app: &Headless| {
         app.screen()
@@ -324,7 +333,7 @@ fn changing_the_guide_layout_preference_retires_the_keyboard_override() {
 #[test]
 fn category_switches_remap_focus_to_the_same_channel_and_preserve_favorites() {
     let Some(home) = isolated!() else { return };
-    let mut fixture = start(home, Settings::new(), true);
+    let mut fixture = start(home, Settings::new());
     let app = &mut fixture.app;
     step(app.press_key("down"));
     step(app.press_key("down"));

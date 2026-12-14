@@ -134,7 +134,7 @@ fn pointer_and_touch_drive_search_the_channel_list_and_multiview() {
         viewport: Size::new(px(1280.0), px(720.0)),
         ..EngineConfig::new(Root::of::<iptv_app::App>())
     };
-    let mut app = Headless::start(config).unwrap();
+    let mut app = Headless::start_controlled(config).unwrap();
     app.on_pick(move |_| {
         vec![PickedFile::new(
             "synthetic.m3u",
@@ -151,7 +151,7 @@ fn pointer_and_touch_drive_search_the_channel_list_and_multiview() {
     step(app.press("text:Choose a file…"));
     step(app.wait_for("text:synthetic.m3u"));
     step(app.press("text:Add playlist"));
-    step(app.wait_for_within("text:Playlist added", IMPORT));
+    step(app.wait_for_import("text:Playlist added"));
     step(app.press("text:Watch"));
     step(app.wait_for_within("text:Morning Talk", IMPORT));
     let store = crate::isolated::open_database(data.join("iptv.sqlite")).unwrap();
@@ -262,7 +262,7 @@ fn multiview_past_the_account(app: &mut Headless, now: i64) {
         step(app.submit(&format!("text:{value}")));
     }
     step(app.press("text:Add playlist"));
-    step(app.wait_for_within("text:Playlist added", IMPORT));
+    step(app.wait_for_import("text:Playlist added"));
     step(app.press("text:Watch"));
     step(app.wait_for_within("text:Xtream Channel 1", IMPORT));
     // Explicitly open the account alone: this journey exercises its
@@ -270,7 +270,9 @@ fn multiview_past_the_account(app: &mut Headless, now: i64) {
     step(app.open_playlist_actions("127.0.0.1"));
     step(app.wait_for("text:Show this playlist"));
     step(app.press("text:Show this playlist"));
-    step(app.wait_for_gone("id:playlists-task", IMPORT));
+    step(app.run_until("playlists task finished", IMPORT, |s| {
+        !s.matches("id:playlists-task").unwrap()
+    }));
     step(app.press("id:settings-content >> text:Close"));
     step(app.wait_for_within("text:Xtream Channel 1", IMPORT));
     // Refresh the account in single-source mode so its session limit is
@@ -280,7 +282,7 @@ fn multiview_past_the_account(app: &mut Headless, now: i64) {
     step(app.press("text:Refresh now"));
     step(app.wait_for_gone("id:playlists-task", IMPORT));
     step(app.open_playlist_actions("127.0.0.1"));
-    step(app.wait_for_within("text:Refresh now", IMPORT));
+    step(app.wait_for_import("text:Refresh now"));
     step(app.back());
     step(app.wait_for_gone("id:playlists-task", IMPORT));
     step(app.press("id:settings-content >> text:Close"));
@@ -328,11 +330,13 @@ fn search_by_touch(app: &mut Headless, data: &std::path::Path) {
     assert!(!app.screen().matches("text:weather").unwrap());
     // By number: channel two, then its name; Clear empties the query.
     step(app.type_text(FIELD, "2"));
+    step(app.run_for(Duration::from_millis(200)));
     step(app.wait_for("text:2   Test Channel Two"));
     step(app.press("text:Clear"));
     gone(app, "text:2   Test Channel Two");
     // Nothing found; the search submitted (Return) is remembered.
     step(app.type_text(FIELD, "Zebra"));
+    step(app.run_for(Duration::from_millis(200)));
     step(app.wait_for("text:Nothing found for “Zebra”"));
     step(app.submit(FIELD));
     step(app.wait_for("text:Close"));
@@ -342,21 +346,17 @@ fn search_by_touch(app: &mut Headless, data: &std::path::Path) {
     // file had held: they are in the store now, and the file is gone.
     assert!(!data.join("search-history.json").exists());
     let store = crate::isolated::open_database(data.join("iptv.sqlite")).unwrap();
-    let deadline =
-        std::time::Instant::now() + crate::isolated::scaled_duration(Duration::from_secs(10));
-    loop {
-        let saved = store.search_history().unwrap();
-        if saved == ["Zebra", "weather"] {
-            break;
-        }
-        assert!(std::time::Instant::now() < deadline, "saved: {saved:?}");
-        step(app.wait(Duration::from_millis(50)));
-    }
+    step(
+        app.wait_outside("search history persisted", Duration::from_secs(10), || {
+            store.search_history().unwrap() == ["Zebra", "weather"]
+        }),
+    );
 
     // A program later (a channel matches too: the programs' tab
     // tapped): its details over the screen; Back closes them.
     open_search(app);
     step(app.type_text(FIELD, "Gala"));
+    step(app.run_for(Duration::from_millis(200)));
     step(app.wait_for("text:/^Programs · 1$/"));
     step(app.press("text:/^Programs · 1$/"));
     step(app.wait_for("text:Later"));
@@ -371,6 +371,7 @@ fn search_by_touch(app: &mut Headless, data: &std::path::Path) {
     // with its query (#282: always, Back returns to the results).
     open_search(app);
     step(app.type_text(FIELD, "Morning"));
+    step(app.run_for(Duration::from_millis(200)));
     step(app.wait_for("text:On now · ↺ replay"));
     step(app.press("text:On now · ↺ replay"));
     gone(app, FIELD);
@@ -387,6 +388,7 @@ fn search_by_touch(app: &mut Headless, data: &std::path::Path) {
     step(app.wait_for("text:On now · ↺ replay"));
     step(app.clear(FIELD));
     step(app.type_text(FIELD, "Recital"));
+    step(app.run_for(Duration::from_millis(200)));
     step(app.wait_for("text:Earlier · ↺ replay"));
     step(app.press("text:Earlier · ↺ replay"));
     gone(app, FIELD);
@@ -394,6 +396,7 @@ fn search_by_touch(app: &mut Headless, data: &std::path::Path) {
     open_search(app);
     step(app.clear(FIELD));
     step(app.type_text(FIELD, "Test Channel One"));
+    step(app.run_for(Duration::from_millis(200)));
     step(app.wait_for("text:1   ★ Test Channel One"));
     step(app.wait_for("text:Playing"));
     step(app.press("text:Close"));
@@ -532,10 +535,12 @@ fn multiview_by_pointer(app: &mut Headless) {
     step(app.press(&format!("{MENU} >> text:Search and add")));
     step(app.wait_for(FIELD));
     step(app.type_text(FIELD, "Gala"));
+    step(app.run_for(Duration::from_millis(200)));
     step(app.wait_for("text:/^Programs · 1$/"));
     step(app.wait_for("text:Tap a result to add its channel to multiview"));
     step(app.clear(FIELD));
     step(app.type_text(FIELD, "Four"));
+    step(app.run_for(Duration::from_millis(200)));
     step(app.wait_for("text:4   Test Channel Four"));
     step(app.press("text:4   Test Channel Four"));
     gone(app, FIELD);

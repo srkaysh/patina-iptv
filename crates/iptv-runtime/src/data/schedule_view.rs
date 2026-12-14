@@ -760,6 +760,10 @@ pub(super) fn reload_organization(
         } else {
             replace_single_organization(&task, source, ticket).await
         };
+        #[cfg(feature = "test-support")]
+        if installed {
+            crate::boundary_delay::wait_for_hold("organization", "installed").await;
+        }
         if retry_watch_order && !installed {
             task.organization
                 .watch_sort_dirty()

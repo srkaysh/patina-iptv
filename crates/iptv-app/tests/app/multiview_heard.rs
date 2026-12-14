@@ -34,13 +34,6 @@ fn tile(n: usize) -> String {
     format!("id:multiview-ui >> role:button[/^{}/]", channel(n))
 }
 
-/// Which surfaces are muted, surface 0 first.
-fn muted(seen: &Observed, surfaces: usize) -> Vec<bool> {
-    (0..surfaces)
-        .map(|s| seen.prop(s, "muted") == json!(true))
-        .collect()
-}
-
 /// Every surface's stream opens so far.
 fn opens(surfaces: usize) -> Vec<u64> {
     (0..surfaces).map(iptv_app::player_opens).collect()
@@ -48,9 +41,11 @@ fn opens(surfaces: usize) -> Vec<u64> {
 
 /// Exactly one surface heard, `heard`; the others muted.
 fn only_heard(app: &mut Headless, seen: &Observed, surfaces: usize, heard: usize, what: &str) {
-    app.settle();
-    let expected: Vec<bool> = (0..surfaces).map(|s| s != heard).collect();
-    assert_eq!(muted(seen, surfaces), expected, "{what}");
+    step(app.wait_outside(what, Duration::from_secs(5), || {
+        (0..surfaces).all(|surface| {
+            seen.player(surface).is_some() && seen.prop(surface, "muted") == json!(surface != heard)
+        })
+    }));
 }
 
 /// The badges: one speaker (on `n`'s tile), the others muted.
@@ -118,7 +113,7 @@ fn multiview_focus_never_moves_the_sound_and_listen_to_this_does() {
 
     // Desk 03 full screen, then multiview: it is the first tile, Desk 05
     // and Desk 07 are added; the sound stays on Desk 03.
-    three_tiles(app);
+    three_tiles(app, &seen);
     only_heard(app, &seen, 3, 0, "adding tiles takes no sound");
     badges(app, 3, 3);
     assert!(
@@ -227,8 +222,9 @@ fn multiview_focus_never_moves_the_sound_and_listen_to_this_does() {
 
 /// Plays Desk 03 full screen and opens multiview with Desk 05 and Desk 07
 /// added (surfaces 0, 1 and 2).
-fn three_tiles(app: &mut Headless) {
-    crate::browse_fixture::tap_fullscreen(app, &format!("id:guide-ui >> text:{}", channel(3)));
+fn three_tiles(app: &mut Headless, seen: &Observed) {
+    crate::desktop_workflows::play_then_guide(app, seen, 3);
+    step(app.press("id:guide-ui >> text:Desk 03"));
     show_controls(app, "id:app-ui >> label:Multiview");
     step(app.press("id:app-ui >> label:Multiview"));
     pick(app, 5);
@@ -244,6 +240,8 @@ fn three_tiles(app: &mut Headless) {
 /// Tile `n`'s pointer chrome button `what` ("Enlarge screen", …), reached
 /// by hovering, which focuses nothing.
 fn chrome(app: &mut Headless, n: usize, what: &str) {
+    // Desktop pointer movement is throttled to one update per 250 ms.
+    step(app.run_for(Duration::from_millis(250)));
     step(app.hover(&tile(n)));
     let button = format!("label:{what}: {}", channel(n));
     step(app.wait_for(&button));
@@ -280,7 +278,6 @@ pub(crate) fn to_follows_row(app: &mut Headless, key: impl Fn(&mut Headless, &st
             break;
         }
         key(app, "down");
-        app.idle(Duration::from_millis(20)).unwrap();
     }
     step(app.wait_for(help));
     step(app.wait_for(&format!("text:{FOLLOWS}")));
@@ -321,13 +318,12 @@ fn the_sound_follows_the_selected_tile_row_works_by_keyboard_and_pointer_and_per
             break;
         }
         step(app.back());
-        app.idle(Duration::from_millis(100)).unwrap();
     }
     step(app.wait_for_gone("id:settings-screen", Duration::from_secs(2)));
 
     // The next multiview follows it: adding a tile focuses it, so it is
     // heard, and a tap moves the sound.
-    three_tiles(app);
+    three_tiles(app, &seen);
     only_heard(app, &seen, 3, 2, "the tile added last");
     badges(app, 3, 7);
     step(app.press(&tile(3)));
@@ -355,7 +351,7 @@ fn with_the_sound_following_the_selected_tile_focus_moves_it_and_hand_back_holds
     let app = &mut fixture.app;
     let seen = fixture.seen.clone();
 
-    three_tiles(app);
+    three_tiles(app, &seen);
     only_heard(app, &seen, 3, 2, "the tile added last is heard");
     badges(app, 3, 7);
     assert!(
@@ -408,14 +404,12 @@ fn with_the_sound_following_the_selected_tile_focus_moves_it_and_hand_back_holds
     // heard before it, though the focus is on Desk 03.
     chrome(app, 7, "Remove screen");
     step(app.wait_for_gone(&tile(7), Duration::from_secs(2)));
-    app.settle();
-    assert_eq!(muted(&seen, 2), [true, false], "the heard tile removed");
+    only_heard(app, &seen, 2, 1, "the heard tile removed");
     badges(app, 2, 5);
     // The next focus move takes it again.
     step(app.press_key("right"));
     step(app.press_key("left"));
-    app.settle();
-    assert_eq!(muted(&seen, 2), [false, true], "back to Desk 03");
+    only_heard(app, &seen, 2, 0, "back to Desk 03");
     badges(app, 2, 3);
 }
 
@@ -425,7 +419,7 @@ fn one_of_the_main_player_and_its_windows_is_heard_and_each_shows_it() {
     let mut fixture = start(home, |_| {});
     let app = &mut fixture.app;
     let seen = fixture.seen.clone();
-    crate::desktop_workflows::play_then_guide(app, 3);
+    crate::desktop_workflows::play_then_guide(app, &seen, 3);
 
     // Two player windows: neither takes the sound.
     for n in [5, 6] {
@@ -435,7 +429,10 @@ fn one_of_the_main_player_and_its_windows_is_heard_and_each_shows_it() {
     }
     step(
         app.wait_outside("both windows play", Duration::from_secs(5), || {
-            iptv_app::player_has_source(1) && iptv_app::player_has_source(2)
+            seen.has_published_source(1)
+                && seen.has_published_source(2)
+                && seen.title("player-window-1") == "Desk 05 · muted"
+                && seen.title("player-window-2") == "Desk 06 · muted"
         }),
     );
     only_heard(app, &seen, 3, 0, "opening windows takes no sound");

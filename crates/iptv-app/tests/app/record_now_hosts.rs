@@ -20,7 +20,7 @@ use std::time::Duration;
 use crate::headless::Headless;
 use crate::ipad_windows::present;
 use crate::personalization::step;
-use crate::recordings::{GuideFixture, fixture, local_capture};
+use crate::recordings::{GuideFixture, fixture, local_capture, wait_for_menu_jobs};
 use nsh_core::platform::Idiom;
 use nsh_core::{EventKind, EventPayload};
 use nsh_tv::RemoteKey;
@@ -189,14 +189,7 @@ fn android_phones_and_tablets_move_record_now_under_more_first_and_show_the_libr
         WAIT,
         || active(&path) == 1,
     ));
-    show_bar(&mut app);
-    if !app
-        .screen()
-        .accessibility_state("id:play-bar-more")
-        .is_ok_and(|state| state.expanded == Some(true))
-    {
-        step(app.press("id:play-bar-more"));
-    }
+    step(app.press("id:play-bar-more"));
     step(app.wait_for_within("id:chooser-items >> text:Stop recording", WAIT));
     step(app.press("id:chooser-items >> text:Stop recording"));
     step(crate::isolated::wait_outside(
@@ -205,25 +198,14 @@ fn android_phones_and_tablets_move_record_now_under_more_first_and_show_the_libr
         WAIT,
         || active(&path) == 0,
     ));
-    // A tablet's report, in the same narrow window, keeps it under More.
+    // Stop can acknowledge before the capture commits. Refresh the recording
+    // store once after the committed job is visible, keeping the bar up.
+    step(app.run_for(Duration::from_secs(1)));
+    // A tablet's report, in the same narrow window, keeps Record under More.
     report(&mut app, "tablet");
-    show_bar(&mut app);
+    step(app.press("id:play-bar-more"));
+    step(app.wait_for_within("id:chooser-items >> text:Record", WAIT));
     assert!(!shown(&app, "id:play-bar-record"));
-    step(app.wait_until("Record is offered again", WAIT, |screen| {
-        screen.matches("id:play-bar-more").unwrap_or(false)
-    }));
-    let mut listed = false;
-    for _ in 0..20 {
-        listed = more_lists(&mut app, "Record");
-        if listed {
-            break;
-        }
-        // Closed, the bar's next layout follows the stopped capture.
-        step(app.press("id:play-bar-more"));
-        step(app.wait(Duration::from_millis(200)));
-        show_bar(&mut app);
-    }
-    assert!(listed, "under More on a tablet");
     // More closes on a second press; the bar's ‹ goes back to the guide.
     step(app.press("id:play-bar-more"));
     show_bar(&mut app);
@@ -274,12 +256,7 @@ fn the_program_menu_keeps_stop_available_after_a_form_change() {
     step(app.wait_for("text:Generated live program"));
     crate::personalization::open_program_menu(&mut app);
     step(app.press("id:menu-panel >> label:Record"));
-    step(crate::isolated::wait_outside(
-        &mut app,
-        "a capture runs",
-        WAIT,
-        || active(&path) > 0,
-    ));
+    wait_for_menu_jobs(&mut app, &home, &[iptv_core::recording::Status::Recording]);
     crate::personalization::open_program_menu(&mut app);
     let stop = "id:menu-panel >> label:Stop recording";
     step(app.wait_for(stop));
@@ -338,6 +315,11 @@ fn a_tizen_tv_offers_neither_record_now_nor_the_library() {
 /// Neither the bar, its More, the program details nor the Record key
 /// records.
 fn no_record_now(app: &mut Headless, path: &std::path::Path) {
+    // The first screen can already play. Adopting the full stored guide
+    // clears any open program description, so let it finish before Details.
+    step(app.wait_outside("stored guide adopted", WAIT, || {
+        iptv_app::startup::marked("guide window shown")
+    }));
     play_bar(app);
     assert!(!shown(app, "id:play-bar-record"));
     assert!(!more_lists(app, "Record"));
@@ -354,8 +336,13 @@ fn no_record_now(app: &mut Headless, path: &std::path::Path) {
         assert!(!shown(app, "id:description-layer >> label:Record"));
         step(app.press_remote(RemoteKey::Record));
     }
-    std::thread::sleep(Duration::from_millis(500));
+    // The host rejects the key synchronously. Check storage after any
+    // writes already queued by the key handlers have run.
     app.settle();
+    let barrier = iptv_app::hold_writer();
+    step(app.wait_outside("the writer drains", WAIT, || {
+        barrier.wait_entered(Duration::ZERO)
+    }));
     assert_eq!(jobs(path), 0, "nothing recorded");
 }
 

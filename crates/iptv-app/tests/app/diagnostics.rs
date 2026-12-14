@@ -29,10 +29,9 @@ fn open_settings(app: &mut Headless) {
 fn playback_diagnostics_switch_updates_the_mounted_player_and_persists() {
     let Some(home) = isolated!() else { return };
     let mut props = None;
-    let mut fixture =
-        crate::personalization::start_with_setup(home, Settings::default(), false, |app| {
-            props = Some(crate::vod_library::observe_props(app));
-        });
+    let mut fixture = crate::personalization::start_with_setup(home, Settings::default(), |app| {
+        props = Some(crate::vod_library::observe_props(app));
+    });
     let props = props.unwrap();
     let app = &mut fixture.app;
     let path = fixture.path.with_file_name("settings.json");
@@ -92,7 +91,7 @@ fn send_logs_confirms_and_exports_redacted_diagnostics_with_last_panic() {
     )
     .unwrap();
 
-    let mut fixture = crate::personalization::start(home, Settings::default(), false);
+    let mut fixture = crate::personalization::start(home, Settings::default());
     let app = &mut fixture.app;
 
     log::info!(
@@ -197,7 +196,7 @@ fn send_logs_without_create_picker_falls_back_to_share_or_clipboard() {
     iptv_app::install_diagnostics();
     iptv_app::set_pickers_for_test(iptv_app::Pickers::NONE);
 
-    let mut fixture = crate::personalization::start(home, Settings::default(), false);
+    let mut fixture = crate::personalization::start(home, Settings::default());
     let app = &mut fixture.app;
 
     log::info!(

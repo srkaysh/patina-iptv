@@ -66,7 +66,8 @@ fn external_completion_is_observed_without_a_ui_batch() {
             text("Generated quiet fixture")
         }
     }
-    let mut app = Headless::start(nsh_engine::EngineConfig::new(Root::of::<Quiet>())).unwrap();
+    let mut app =
+        Headless::start_controlled(nsh_engine::EngineConfig::new(Root::of::<Quiet>())).unwrap();
     step(app.first_render());
     let completed = Arc::new(AtomicBool::new(false));
     let observed = completed.clone();
@@ -174,7 +175,6 @@ fn start(home: crate::isolated::Home, external_sport: bool) -> (Fixture, Streams
     let mut fixture = personalization::launch_playlist(
         home,
         settings,
-        false,
         &playlist,
         |path, source| {
             let mut store = crate::isolated::open_database(path).unwrap();
@@ -325,6 +325,8 @@ fn a_menu_archive_waits_for_parental_pin_and_cancel_opens_nothing() {
         Duration::from_secs(20),
     ));
     step(app.press("text:I saved the code"));
+    // The PIN setup resumes the pending block on the store worker.
+    step(app.wait_for("text:Content blocked"));
     personalization::menu(app, "Manage PIN-protected content…");
     step(app.wait_for("text:Blocked content"));
     step(app.press("text:Lock now"));
@@ -375,15 +377,18 @@ fn fullscreen_restart_keeps_the_playing_channel_outside_the_browse_group() {
             !sources.lock().unwrap().is_empty()
         }),
     );
-    if app.screen().matches("id:menu-panel").unwrap() {
-        step(app.back());
+    // Only hosts that support external playback offer a reset and show a
+    // fallback notice. Clear the News notice before testing Sport's policy.
+    if cfg!(any(target_os = "android", target_os = "linux")) {
+        let fallback = "text:No external player is installed, so this channel plays here.";
+        step(app.wait_for(fallback));
+        if app.screen().matches("id:menu-panel").unwrap() {
+            step(app.back());
+        }
+        step(app.run_until("fallback notice expires", WAIT, |screen| {
+            !screen.matches(fallback).unwrap()
+        }));
     }
-    // The first News archive legitimately falls back from its external player.
-    // Clear that setup notice before checking for a new Sport policy fallback.
-    step(app.wait_for_gone(
-        "text:No external player is installed, so this channel plays here.",
-        WAIT,
-    ));
     back_to_guide(app);
     personalization::group(app, "Sport");
     // The ordinary fullscreen shortcut keeps channel A while the guide is on B.

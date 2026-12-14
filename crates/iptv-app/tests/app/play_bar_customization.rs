@@ -34,7 +34,6 @@ fn tv_customizes_the_bar_and_opens_search_from_more() {
     let mut fixture = personalization::launch_playlist(
         home,
         settings,
-        true,
         &playlist,
         |_, _| {},
         |config| {

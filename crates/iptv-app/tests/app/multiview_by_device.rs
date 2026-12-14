@@ -13,7 +13,7 @@
 
 use std::time::Duration;
 
-use crate::desktop_workflows::{Fixture, channel, show_controls, start};
+use crate::desktop_workflows::{Fixture, Observed, channel, show_controls, start_controlled};
 use crate::device_signals::report;
 use crate::headless::Headless;
 use crate::personalization::step;
@@ -27,12 +27,23 @@ const MORE_MULTIVIEW: &str = "id:chooser-items >> text:Multiview";
 
 fn fixture(here: &str) -> Option<Fixture> {
     let home = crate::isolated::run_with_env(here, &[("IPTV_TEST_DEVICE_SIGNALS", "1")])?;
-    Some(start(home, |_| {}))
+    Some(start_controlled(home, 3, |_| {}))
 }
 
 fn resize(app: &mut Headless, (width, height): (f32, f32)) {
     step(app.set_viewport(Size::new(px(width), px(height))));
     app.settle();
+}
+
+/// Engine source flags can change before the observer sees the players.
+fn wait_for_tiles(app: &mut Headless, seen: &Observed, count: usize) {
+    step(
+        app.wait_outside("all tile sources published", Duration::from_secs(5), || {
+            (0..count).all(|surface| {
+                iptv_app::player_has_source(surface) && seen.has_published_source(surface)
+            })
+        }),
+    );
 }
 
 /// Desk 03 full screen.
@@ -91,7 +102,6 @@ fn a_tablet_collapses_multiview_to_the_heard_tile_in_split_screen() {
         return;
     };
     let app = &mut fixture.app;
-    let seen = fixture.seen.clone();
     report(app, "tablet", false, false);
     resize(app, (1280.0, 720.0));
     full_screen(app);
@@ -104,15 +114,11 @@ fn a_tablet_collapses_multiview_to_the_heard_tile_in_split_screen() {
     step(app.wait_for(&row));
     step(app.press(&row));
     step(app.wait_for_gone(PICKER, Duration::from_secs(2)));
-    step(
-        app.wait_outside("two tiles play", Duration::from_secs(5), || {
-            (0..2).all(iptv_app::player_has_source)
-        }),
-    );
+    wait_for_tiles(app, &fixture.seen, 2);
     assert_eq!(app.screen().count(TILE).unwrap(), 2);
     let opens = iptv_app::player_opens(0);
-    let main = seen.player(0).expect("the full-screen player");
-    let second = seen.player(1).expect("the second tile's player");
+    let main = fixture.seen.player(0).expect("the full-screen player");
+    let second = fixture.seen.player(1).expect("the second tile's player");
 
     // Upright (an 800 × 1280 window): the session stays, its tiles one
     // above the other across the width, with no stream opened.
@@ -180,7 +186,7 @@ fn an_ipad_offers_multiview_as_an_android_tablet_does() {
     ) else {
         return;
     };
-    let mut fixture = start(home, |_| {});
+    let mut fixture = start_controlled(home, 3, |_| {});
     let app = &mut fixture.app;
     report(app, "tablet", false, false);
     // An iPad on its side (an expanded window): two tiles; at the
@@ -205,11 +211,7 @@ fn an_ipad_offers_multiview_as_an_android_tablet_does() {
     assert!(!iptv_app::player_has_source(1), "nor while picking");
     step(app.press(&row));
     step(app.wait_for_gone(PICKER, Duration::from_secs(2)));
-    step(
-        app.wait_outside("two tiles play", Duration::from_secs(5), || {
-            (0..2).all(iptv_app::player_has_source)
-        }),
-    );
+    wait_for_tiles(app, &fixture.seen, 2);
     assert_eq!(app.screen().count(TILE).unwrap(), 2);
     // Upright (an iPad, 10th generation: 820 × 1180): the tiles one above
     // the other, and Multiview in the bar's row.
@@ -339,7 +341,6 @@ fn a_phone_metered_network_hides_multiview_and_collapses_the_session() {
         return;
     };
     let app = &mut fixture.app;
-    let seen = fixture.seen.clone();
     report(app, "phone", false, false);
     resize(app, (915.0, 412.0));
     full_screen(app);
@@ -361,13 +362,9 @@ fn a_phone_metered_network_hides_multiview_and_collapses_the_session() {
     let row = format!("{PICKER} >> text:/  {}$/", channel(5));
     step(app.wait_for(&row));
     step(app.press(&row));
-    step(
-        app.wait_outside("two tiles play", Duration::from_secs(5), || {
-            (0..2).all(iptv_app::player_has_source)
-        }),
-    );
-    let main = seen.player(0).expect("main player");
-    let second = seen.player(1).expect("second player");
+    wait_for_tiles(app, &fixture.seen, 2);
+    let main = fixture.seen.player(0).expect("main player");
+    let second = fixture.seen.player(1).expect("second player");
     let opens = iptv_app::player_opens(0);
     metered(app, true);
     step(app.wait_for_gone(TILE, Duration::from_secs(2)));
@@ -444,9 +441,8 @@ fn a_decoder_budget_drop_collapses_four_tiles_even_while_multiview_stays_offered
     ) else {
         return;
     };
-    let mut fixture = crate::desktop_workflows::start_with_stream_limit(home, |_| {}, 4);
+    let mut fixture = start_controlled(home, 4, |_| {});
     let app = &mut fixture.app;
-    let seen = fixture.seen.clone();
     report(app, "desktop", true, false);
     resize(app, (1280.0, 720.0));
     full_screen(app);
@@ -476,17 +472,13 @@ fn a_decoder_budget_drop_collapses_four_tiles_even_while_multiview_stays_offered
             step(app.press("id:multiview-menu >> text:Add screen"));
         }
     }
-    step(
-        app.wait_outside("four tiles play", Duration::from_secs(5), || {
-            (0..4).all(iptv_app::player_has_source)
-        }),
-    );
+    wait_for_tiles(app, &fixture.seen, 4);
     assert_eq!(app.screen().count(TILE).unwrap(), 4);
     step(app.wait_for("id:multiview-ui >> role:button[/^Desk 03/] >> id:multiview-heard"));
-    let main = seen.player(0).expect("persistent player");
+    let main = fixture.seen.player(0).expect("persistent player");
     let opened = iptv_app::player_opens(0);
     let extra: Vec<_> = (1..4)
-        .map(|surface| seen.player(surface).unwrap())
+        .map(|surface| fixture.seen.player(surface).unwrap())
         .collect();
 
     // Two decoders still offer multiview, but the open session admitted four.

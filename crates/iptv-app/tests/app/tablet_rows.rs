@@ -53,7 +53,7 @@ fn a_tablet_first_run_shows_whole_numbers_and_no_development_defaults() {
         viewport: Size::new(px(1280.0), px(800.0)),
         ..EngineConfig::new(Root::of::<iptv_app::App>())
     };
-    let mut app = Headless::start(config).unwrap();
+    let mut app = Headless::start_controlled(config).unwrap();
     app.on_pick(move |_| {
         vec![PickedFile::new(
             "synthetic.m3u",
@@ -80,7 +80,7 @@ fn a_tablet_first_run_shows_whole_numbers_and_no_development_defaults() {
     step(app.press("text:Choose a file…"));
     step(app.wait_for("text:synthetic.m3u"));
     step(app.press("text:Add playlist"));
-    step(app.wait_for_within("text:Playlist added", IMPORT));
+    step(app.wait_for_import("text:Playlist added"));
     step(app.press("text:Watch"));
     step(app.wait_for("text:Test Channel 00001"));
 

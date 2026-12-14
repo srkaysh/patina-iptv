@@ -137,7 +137,7 @@ fn launch(home: Home, mut settings: Settings) -> Rig {
         .unwrap();
     let props: Props = Arc::default();
     let observed = props.clone();
-    let fixture = personalization::start_with_setup(home, settings, true, move |app| {
+    let fixture = personalization::start_with_setup(home, settings, move |app| {
         app.observe(move |_, batch| {
             let mut props = observed.lock().unwrap();
             for item in &batch.items {

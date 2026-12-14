@@ -21,7 +21,7 @@ fn full(app: &crate::headless::Headless) -> bool {
 #[test]
 fn explicit_guide_and_list_choices_debounce_and_cancel_when_focus_leaves() {
     let Some(home) = isolated!() else { return };
-    let mut f = start(home, Settings::new(), true);
+    let mut f = start(home, Settings::new());
     let app = &mut f.app;
     let opened: Arc<Mutex<Vec<String>>> = Arc::default();
     let seen = opened.clone();

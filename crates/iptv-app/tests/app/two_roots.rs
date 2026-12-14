@@ -36,7 +36,7 @@ fn first(home: Home) -> Fixture {
         .unwrap();
     settings.set("guide.autoplay", Value::Bool(false)).unwrap();
     settings.set("guide.switch_delay", Value::ms(0)).unwrap();
-    personalization::start_with_playlist(home, settings, true, &playlist())
+    personalization::start_with_playlist(home, settings, &playlist())
 }
 
 #[component]
@@ -294,7 +294,11 @@ fn the_shared_recorder_keeps_its_inhibitor_until_capture_stops() {
                 && fs::read_dir(&media).is_ok_and(|entries| {
                     entries.filter_map(Result::ok).any(|entry| {
                         entry.path().extension().is_some_and(|ext| ext == "part")
-                            && entry.metadata().is_ok_and(|file| file.len() >= 188)
+                            // NTFS directory entries can report a stale size while
+                            // the recorder still has the spool open for writing.
+                            && fs::File::open(entry.path())
+                                .and_then(|file| file.metadata())
+                                .is_ok_and(|metadata| metadata.len() >= 188)
                     })
                 })
         })

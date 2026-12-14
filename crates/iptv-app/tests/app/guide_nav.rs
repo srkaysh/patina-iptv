@@ -72,7 +72,7 @@ fn launch_generated_guide(home: &crate::isolated::Home, streams: &str) -> Headle
         ..EngineConfig::new(Root::of::<iptv_app::App>())
     };
     config.environment.os = nsh_core::platform::Os::Linux;
-    let mut app = Headless::start(config).unwrap();
+    let mut app = Headless::start_controlled(config).unwrap();
     app.on_pick(move |_| {
         vec![PickedFile::new(
             "synthetic.m3u",
@@ -89,7 +89,7 @@ fn launch_generated_guide(home: &crate::isolated::Home, streams: &str) -> Headle
     step(app.press("text:Choose a file…"));
     step(app.wait_for("text:synthetic.m3u"));
     step(app.press("text:Add playlist"));
-    step(app.wait_for_within("text:Playlist added", IMPORT));
+    step(app.wait_for_import("text:Playlist added"));
     step(app.press("text:Watch"));
     step(app.wait_for_within("text:Show 0", IMPORT));
     app
@@ -292,6 +292,10 @@ fn correcting_the_guide_clock_cancels_an_archive_open_in_progress() {
     step(app.press_key("left"));
     wait_focused(&mut app, "Show -1");
     let before = iptv_app::player_opens(0);
+    let completed = iptv_app::watch_playback_continuation(
+        0,
+        iptv_app::PlaybackContinuation::IndependentPreparation,
+    );
     let preparing = iptv_app::hold_source_preparation();
     step(app.press_key("enter"));
     step(app.wait_for("text:CATCH-UP"));
@@ -326,7 +330,11 @@ fn correcting_the_guide_clock_cancels_an_archive_open_in_progress() {
     }));
     step(app.wait_for("text:Nothing playing"));
     drop(preparing);
-    step(app.wait(Duration::from_millis(250)));
+    step(app.wait_outside(
+        "archive preparation handled after the clock correction",
+        IMPORT,
+        || completed.load(std::sync::atomic::Ordering::Acquire),
+    ));
     assert!(!iptv_app::player_has_source(0));
     assert_eq!(iptv_app::player_opens(0), before);
     assert_eq!(crate::vod_library::player(&app), player);

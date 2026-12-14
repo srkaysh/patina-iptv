@@ -32,11 +32,6 @@ pub(crate) enum GuideFixture {
     Gap,
 }
 
-enum ClockMode {
-    System,
-    Controlled,
-}
-
 pub(crate) fn fixture(
     home: &crate::isolated::Home,
     idiom: Idiom,
@@ -63,15 +58,7 @@ fn fixture_in(
     iptv_library::SourceId,
     Option<(i64, i64)>,
 ) {
-    fixture_with_seed(
-        home,
-        idiom,
-        media_url,
-        guide_fixture,
-        locale,
-        ClockMode::System,
-        |_, _| {},
-    )
+    fixture_with_seed(home, idiom, media_url, guide_fixture, locale, |_, _| {})
 }
 
 fn fixture_with_seed(
@@ -80,7 +67,6 @@ fn fixture_with_seed(
     media_url: &str,
     guide_fixture: Option<GuideFixture>,
     locale: &str,
-    clock: ClockMode,
     seed: impl FnOnce(&mut iptv_store_sqlite::Store, iptv_library::SourceId),
 ) -> (
     Headless,
@@ -184,11 +170,7 @@ fn fixture_with_seed(
     } else {
         nsh_core::platform::Os::Android
     };
-    let mut app = match clock {
-        ClockMode::System => Headless::start(config),
-        ClockMode::Controlled => Headless::start_controlled(config),
-    }
-    .unwrap();
+    let mut app = Headless::start_controlled(config).unwrap();
     step(app.wait_for_within("text:Generated group", Duration::from_secs(20)));
     step(app.open_guide_groups());
     step(app.press_key("right"));
@@ -269,11 +251,19 @@ fn wait_for_jobs(
     what: &str,
     done: impl Fn(&[iptv_core::recording::Job]) -> bool,
 ) {
-    let deadline = std::time::Instant::now() + Duration::from_secs(15);
-    while !done(&jobs(path)) {
-        assert!(std::time::Instant::now() < deadline, "{what}");
-        app.idle(Duration::from_millis(200)).unwrap();
-    }
+    step(app.wait_outside(what, Duration::from_secs(15), || done(&jobs(path))));
+}
+
+/// Hold app time while the recorder writes its first packet, then trigger
+/// the recordings store's one-second refresh. The caller waits for its UI.
+#[track_caller]
+fn refresh_after_capture(app: &mut Headless, home: &crate::isolated::Home, path: &std::path::Path) {
+    let media = iptv_runtime::recordings::media_directory(&home.data_dir());
+    wait_for_jobs(app, path, "the capture writes media", |jobs| {
+        matches!(jobs, [job] if job.status == iptv_core::recording::Status::Recording
+            && std::fs::metadata(media.join(format!("{}.part", job.id.0))).is_ok_and(|file| file.len() >= 188))
+    });
+    step(app.run_for(Duration::from_secs(1)));
 }
 
 /// Scheduling is retired (#273): no menu offers it, and jobs scheduled
@@ -286,7 +276,6 @@ fn exercise(home: crate::isolated::Home, idiom: Idiom) {
         "https://example.test/generated.ts",
         None,
         "en",
-        ClockMode::System,
         seed_scheduled,
     );
     crate::personalization::open_program_menu(&mut app);
@@ -593,9 +582,7 @@ fn details_record_on_a_current_program_records_now_without_a_form() {
     step(app.wait_for(record));
     step(app.press(record));
     assert!(!app.screen().matches("text:Save recording").unwrap());
-    wait_for_jobs(&mut app, &path, "Record starts a job now", |jobs| {
-        jobs.len() == 1 && jobs[0].status.active()
-    });
+    refresh_after_capture(&mut app, &home, &path);
     let job = jobs(&path).remove(0);
     assert_eq!(job.request.title, "Generated live program");
     assert!(job.request.start <= started + 60, "it records now");
@@ -826,15 +813,7 @@ fn play_bar_records_immediately_without_a_form_or_reopening_the_player() {
     let (url, server) = local_capture();
     // Start and Stop wait on the recorder in real time. Keep the play bar's
     // idle timer paused so its toggle stays available during those waits.
-    let (mut app, path, _, _) = fixture_with_seed(
-        &home,
-        Idiom::Pad,
-        &url,
-        None,
-        "en",
-        ClockMode::Controlled,
-        |_, _| {},
-    );
+    let (mut app, path, _, _) = fixture(&home, Idiom::Pad, &url, None);
     let observation = RecordNowObservation::new(&path);
     step(app.press("text:A"));
     step(app.press("text:A"));
@@ -951,14 +930,18 @@ fn play_bar_records_immediately_without_a_form_or_reopening_the_player() {
 fn a_recordings_screen_opened_during_record_now_stays_open_after_save() {
     let Some(home) = isolated!() else { return };
     let (url, server) = local_capture();
-    let (mut app, _, _, _) = fixture(&home, Idiom::Pad, &url, None);
+    let (mut app, path, _, _) = fixture(&home, Idiom::Pad, &url, None);
     step(app.press("text:A"));
     step(app.press("text:A"));
     step(app.wait_for_within("text:▶", Duration::from_secs(15)));
     step(app.press("label:Video"));
     step(app.wait_for("label:Record"));
     let pending = iptv_app::hold_writer();
-    assert!(pending.wait_entered(Duration::from_secs(5)));
+    step(
+        app.wait_outside("the writer is held", Duration::from_secs(5), || {
+            pending.wait_entered(Duration::ZERO)
+        }),
+    );
     step(app.press("label:Record"));
     assert!(!app.screen().matches("id:recordings-screen").unwrap());
     step(app.press_key("m"));
@@ -967,10 +950,15 @@ fn a_recordings_screen_opened_during_record_now_stays_open_after_save() {
     step(app.wait_for("id:recordings-screen"));
     assert!(!app.screen().matches("id:recording-job").unwrap());
     drop(pending);
+    refresh_after_capture(&mut app, &home, &path);
     step(app.wait_for_within("id:recording-job", Duration::from_secs(15)));
     assert!(app.screen().matches("id:recordings-screen").unwrap());
     step(app.wait_for_within("label:/^Recording ·/", Duration::from_secs(15)));
     step(app.press("label:/^Stop recording ·/"));
+    step(app.wait_outside("the capture finishes", Duration::from_secs(10), || {
+        matches!(jobs(&path).as_slice(), [job] if job.status == iptv_core::recording::Status::Completed)
+    }));
+    step(app.run_for(Duration::from_secs(1)));
     step(app.wait_for_within("text:/Completed ·/", Duration::from_secs(10)));
     server.join().unwrap();
 }
@@ -985,7 +973,6 @@ fn one_recording_list_keeps_scheduled_and_finished_jobs_visible() {
         "https://example.test/generated.ts",
         None,
         "en",
-        ClockMode::System,
         |store, source| {
             let now = std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
@@ -1044,26 +1031,26 @@ fn one_recording_list_keeps_scheduled_and_finished_jobs_visible() {
     assert_eq!(app.screen().count("id:recording-job").unwrap(), 3);
 }
 
-/// Opens the channel menu of `cell` until it offers `item`. The menu reads
-/// the recorder's job snapshot, which follows the store within seconds.
+/// The recorder publishes its menu snapshot independently of the database
+/// commit and the library refresh. Wait before opening the menu once.
+#[track_caller]
+pub(super) fn wait_for_menu_jobs(
+    app: &mut Headless,
+    home: &crate::isolated::Home,
+    expected: &[iptv_core::recording::Status],
+) {
+    let data = home.data_dir();
+    step(app.wait_outside(
+        "the recorder publishes the channel action",
+        Duration::from_secs(15),
+        || iptv_runtime::recordings::host::active_statuses(&data).as_deref() == Some(expected),
+    ));
+}
+
 #[track_caller]
 fn channel_menu_offering(app: &mut Headless, cell: &str, item: &str) {
-    let deadline = std::time::Instant::now() + Duration::from_secs(20);
-    let open = "id:menu-panel >> text:Add to favorites";
-    loop {
-        step(app.long_press(cell));
-        step(app.wait_for(open));
-        if app.screen().matches(item).unwrap() {
-            return;
-        }
-        assert!(
-            std::time::Instant::now() < deadline,
-            "the channel menu never offered {item}"
-        );
-        step(app.back());
-        step(app.wait_for_gone(open, Duration::from_secs(2)));
-        app.idle(Duration::from_millis(250)).unwrap();
-    }
+    step(app.long_press(cell));
+    step(app.wait_for(item));
 }
 
 /// Record now from the guide: the Record key and the channel menu start a
@@ -1071,6 +1058,7 @@ fn channel_menu_offering(app: &mut Headless, cell: &str, item: &str) {
 /// channel menu stops it.
 #[test]
 fn record_key_and_channel_menu_start_and_stop_a_program_on_now() {
+    use iptv_core::recording::Status;
     let Some(home) = isolated!() else { return };
     let (url, server) = local_capture();
     let (mut app, path, _, _) = fixture(
@@ -1091,6 +1079,7 @@ fn record_key_and_channel_menu_start_and_stop_a_program_on_now() {
     assert!(!app.screen().matches("id:recordings-screen").unwrap());
 
     // Once the recorder lists the job, Record again only confirms it.
+    wait_for_menu_jobs(&mut app, &home, &[Status::Recording]);
     channel_menu_offering(&mut app, live, stop);
     step(app.back());
     step(app.wait_for_gone(stop, Duration::from_secs(2)));
@@ -1099,7 +1088,6 @@ fn record_key_and_channel_menu_start_and_stop_a_program_on_now() {
         "id:app-notice >> text:Recording started",
         Duration::from_secs(5),
     ));
-    app.idle(Duration::from_millis(500)).unwrap();
     assert_eq!(
         jobs(&path).len(),
         1,
@@ -1113,11 +1101,13 @@ fn record_key_and_channel_menu_start_and_stop_a_program_on_now() {
     });
 
     let record_now = "id:menu-panel >> label:/^Record now · Generated live program/";
+    wait_for_menu_jobs(&mut app, &home, &[]);
     channel_menu_offering(&mut app, live, record_now);
     step(app.press(record_now));
     wait_for_jobs(&mut app, &path, "Record now starts a new job", |jobs| {
         jobs.len() == 2 && jobs.iter().any(|j| j.status.active())
     });
+    wait_for_menu_jobs(&mut app, &home, &[Status::Recording]);
     channel_menu_offering(&mut app, live, stop);
     step(app.press(stop));
     wait_for_jobs(&mut app, &path, "the second job stops", |jobs| {
@@ -1167,6 +1157,7 @@ fn channel_menu_cancels_a_job_scheduled_before_scheduling_was_retired() {
         .unwrap();
     drop(store);
     let cancel = "id:menu-panel >> label:/^Cancel recording · Generated future program/";
+    wait_for_menu_jobs(&mut app, &home, &[Status::Scheduled]);
     channel_menu_offering(&mut app, future, cancel);
     assert!(
         !app.screen()
@@ -1202,20 +1193,13 @@ fn record_key_keeps_the_airing_when_focus_and_catalog_order_change() {
     );
     let initial = catalog("ABC");
     let b = initial.channels.items[1].id.as_str().to_owned();
-    let (mut app, path, source, _) = fixture_with_seed(
-        &home,
-        Idiom::Pad,
-        &url,
-        None,
-        "en",
-        ClockMode::Controlled,
-        |store, source| {
+    let (mut app, path, source, _) =
+        fixture_with_seed(&home, Idiom::Pad, &url, None, "en", |store, source| {
             store
                 .replace_catalog(source, &initial.groups, &initial.channels.items, &[], &[])
                 .unwrap();
             install_guide(&home, store, source, xml);
-        },
-    );
+        });
     step(app.wait_for("role:cell[Generated B live]"));
     step(app.wait_for("text:A"));
     step(app.press_key("enter"));
@@ -1285,7 +1269,6 @@ fn replaced_source(home: &crate::isolated::Home, pending_pin: bool) {
         &url,
         Some(GuideFixture::Listing("Generated future program")),
         "en",
-        ClockMode::Controlled,
         |store, source| {
             if pending_pin {
                 crate::resume_favorites::set_pin(store);

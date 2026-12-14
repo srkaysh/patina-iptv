@@ -249,7 +249,7 @@ fn exercise(data: &Path, combined_key: bool) {
     drop(store);
 
     let before = iptv_app::player_opens(0);
-    let mut app = Headless::start(EngineConfig {
+    let mut app = Headless::start_controlled(EngineConfig {
         viewport: Size::new(px(1920.0), px(1080.0)),
         ..EngineConfig::new(Root::of::<iptv_app::App>())
     })
@@ -280,7 +280,7 @@ fn exercise(data: &Path, combined_key: bool) {
     // Refreshing the other source now produces can_resume=true only after the
     // saved portal channel is visible, while its own auth remains gated.
     portal.release_m3u();
-    step(app.wait_for_within("text:Ready M3U", IMPORT));
+    step(app.wait_for_import("text:Ready M3U"));
     assert_eq!(iptv_app::player_opens(0), before);
     assert!(!iptv_app::player_has_source(0));
     assert!(opened.lock().unwrap().is_empty());
@@ -297,14 +297,16 @@ fn exercise(data: &Path, combined_key: bool) {
     );
     assert_eq!(portal.links.load(Ordering::SeqCst), 0);
 
-    portal.release_auth();
+    // Keep the channel ID but change its displayed name so the cached row
+    // cannot satisfy the wait for the authenticated import.
+    portal.recover_auth();
+    step(app.wait_for_import("text:Authenticated portal channel"));
     step(crate::isolated::wait_outside(
         &mut app,
         "saved portal stream opens after its login",
         IMPORT,
         || opened.lock().unwrap().iter().any(|url| url == STREAM),
     ));
-    step(app.wait(Duration::from_millis(250)));
     assert_eq!(
         iptv_app::player_opens(0),
         before + 1,
@@ -344,7 +346,7 @@ fn adding_playlist_reauthenticates_a_cached_portal_after_startup_auth_failed() {
     let mut store = crate::isolated::open_database(&path).unwrap();
     let (stalker, _) = seed_portal(&mut store, &portal);
     drop(store);
-    let mut app = Headless::start(EngineConfig {
+    let mut app = Headless::start_controlled(EngineConfig {
         viewport: Size::new(px(1920.0), px(1080.0)),
         ..EngineConfig::new(Root::of::<iptv_app::App>())
     })
@@ -363,10 +365,10 @@ fn adding_playlist_reauthenticates_a_cached_portal_after_startup_auth_failed() {
                 .is_some()
         },
     ));
-    // An enabled Refresh now action confirms the UI has consumed completion:
-    // this source is no longer RUNNING, but its cached context is still absent.
+    // The store can record the failure while the UI is still on a progress
+    // frame. Let the import finish before recovering the portal.
     step(app.open_playlist_actions("Portal"));
-    step(app.wait_for_within("text:Refresh now", IMPORT));
+    step(app.wait_for_import("id:playlist-actions-list >> text:Refresh now"));
     step(app.back());
     step(app.wait_for_gone("id:playlists-task", IMPORT));
     step(app.press("id:settings-content >> text:Close"));
@@ -388,9 +390,9 @@ fn adding_playlist_reauthenticates_a_cached_portal_after_startup_auth_failed() {
     step(app.press("text:Choose a file…"));
     step(app.wait_for("text:Additional.m3u"));
     step(app.press("text:Add playlist"));
-    step(app.wait_for_within("text:Playlist added", IMPORT));
+    step(app.wait_for_import("text:Playlist added"));
     step(app.press("text:Watch"));
-    step(app.wait_for_within("text:Authenticated portal channel", IMPORT));
+    step(app.wait_for_import("text:Authenticated portal channel"));
     assert!(
         portal.auth_attempts() > failed_attempts,
         "the cached portal must authenticate again"

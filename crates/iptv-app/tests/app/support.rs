@@ -25,23 +25,6 @@ pub struct T {
 
 #[allow(dead_code)]
 impl T {
-    pub fn new(config: EngineConfig) -> Self {
-        // The app's warnings, shown with a failure.
-        let _ = env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("warn"))
-            .is_test(true)
-            .try_init();
-        let app = if config.clock.is_manual() {
-            Headless::start_controlled(config).unwrap()
-        } else {
-            Headless::start(config).unwrap()
-        };
-        Self {
-            app,
-            base: HashSet::new(),
-            soft: false,
-        }
-    }
-
     pub fn new_controlled(config: EngineConfig) -> Self {
         let _ = env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("warn"))
             .is_test(true)

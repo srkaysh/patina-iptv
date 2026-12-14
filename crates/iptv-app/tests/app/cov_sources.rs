@@ -63,7 +63,7 @@ fn playlists_and_their_guide_sources() {
         viewport: Size::new(px(1920.0), px(1080.0)),
         ..EngineConfig::new(Root::of::<iptv_app::App>())
     };
-    let mut t = T::new(config);
+    let mut t = T::new_controlled(config);
     let picked = playlist(&srv.url("/guide.xml"));
     t.app.on_pick(move |_| support::picked(picked.clone()));
     t.wait("id:wizard-welcome", 5);
@@ -75,7 +75,8 @@ fn playlists_and_their_guide_sources() {
     // selected file has reached the wizard's state and rendered.
     t.wait("text:synthetic.m3u", 5);
     t.press("text:Add playlist");
-    t.wait("text:Playlist added", 30);
+    let imported = t.app.wait_for_import("text:Playlist added");
+    t.ok("wait Playlist added", imported);
     t.press("text:Watch");
     t.wait("text:Golden Engine", 30);
 
@@ -131,7 +132,7 @@ fn manage_playlists_is_offered_for_hidden_sources_and_disappears_when_empty() {
     store.set_all_playlists(true).unwrap();
     drop(store);
 
-    let mut app = crate::headless::Headless::start(EngineConfig {
+    let mut app = crate::headless::Headless::start_controlled(EngineConfig {
         viewport: Size::new(px(1920.0), px(1080.0)),
         ..EngineConfig::new(Root::of::<iptv_app::App>())
     })
@@ -213,7 +214,8 @@ fn add_by_link(t: &mut T, srv: &Server) {
     t.press("text:Optional: how the playlist is listed");
     t.enter("Linked");
     t.press("text:Add playlist");
-    t.wait("text:Playlist added", 30);
+    let imported = t.app.wait_for_import("text:Playlist added");
+    t.ok("wait Playlist added", imported);
     t.press("text:Watch");
     t.wait("id:guide-row >> text:Test Link Channel 1", 10);
     open_playlists(t);
@@ -301,10 +303,10 @@ fn provider_details(t: &mut T, srv: &Server) {
     t.enter(&srv.url("/missing.m3u"));
     t.press("text:Check and save");
     // The row behind says why, and keeps the old channels.
-    t.wait(
-        &note("New details not saved: the answer was not a playlist\\. The old ones stay\\."),
-        15,
-    );
+    let refused = t.app.wait_for_import(&note(
+        "New details not saved: the answer was not a playlist\\. The old ones stay\\.",
+    ));
+    t.ok("wait refused details", refused);
     assert!(t.shows("text:Check and save"), "refused: the form stays");
     assert!(
         t.shows("text:/^M3U playlist · 1 channel · /"),
@@ -321,7 +323,11 @@ fn provider_details(t: &mut T, srv: &Server) {
     assert_eq!(t.field(), srv.url("/missing.m3u"));
     t.enter(&srv.url("/link2.m3u"));
     t.press("text:Check and save");
-    t.gone("text:Check and save", 15);
+    let saved = t
+        .app
+        .wait_for_import("text:/^M3U playlist · 2 channels · /");
+    t.ok("wait details saved", saved);
+    t.gone("text:Check and save", 5);
     t.count("text:/^M3U playlist · 2 channels · /", 1, 10);
     t.count("text:/^Saved copy of a file · 2 channels · /", 1, 10);
     t.wait("text:Test Link Channel 2", 10);
@@ -349,7 +355,13 @@ fn user_agent_refresh_and_keys(t: &mut T) {
     t.enter("Synthetic/1");
     t.gone("text:Cancel", 2);
     // Checked and saved: the actions close, the row is updated again.
-    t.count(&note(&format!("Updated {TIME}")), 2, 15);
+    let ua_sel = note(&format!("Updated {TIME}"));
+    let ua_saved = t
+        .app
+        .run_until("user-agent saved", crate::headless::IMPORT, |s| {
+            s.count(&ua_sel) == Ok(2)
+        });
+    t.ok("wait user-agent saved", ua_saved);
     assert!(!t.shows("text:/Checking the new details/"));
     actions(t, "Linked");
     t.open_sheet("text:User-Agent", "text:User-Agent >> nth=1");
@@ -360,10 +372,21 @@ fn user_agent_refresh_and_keys(t: &mut T) {
     assert!(!t.app.screen().matches("text:/^Streams at once/").unwrap());
     t.press("text:Refresh now");
     t.gone("text:Show this playlist", 2);
-    t.gone("id:playlists-task", 5);
+    let refreshed = t
+        .app
+        .run_until("refresh now finished", crate::headless::IMPORT, |s| {
+            !s.matches("id:playlists-task").unwrap()
+        });
+    t.ok("wait refresh now", refreshed);
     t.press("text:Refresh all playlists now");
     // Both refresh, then read as updated again.
-    t.count(&note(&format!("Updated {TIME}")), 2, 20);
+    let all_sel = note(&format!("Updated {TIME}"));
+    let refreshed_all = t
+        .app
+        .run_until("refresh all finished", crate::headless::IMPORT, |s| {
+            s.count(&all_sel) == Ok(2)
+        });
+    t.ok("wait refresh all", refreshed_all);
 
     // Keys: the focus pill, the hints, Menu opens a playlist's actions.
     // Two playlist rows, then Add, Share, Import and Refresh all (focused).
@@ -415,7 +438,8 @@ fn guide_sources(t: &mut T, srv: &Server) {
     let alt = srv.url("/alt.xml");
     // Update now: the failure is the missing one's; the guide says so.
     t.press("text:Update the guide now");
-    t.wait("text:Guide updated", 15);
+    let updated = t.app.wait_for_import("text:Guide updated");
+    t.ok("wait Guide updated", updated);
     t.wait(
         &format!("text:/^Failed {TIME}: the server turned the request down$/"),
         5,

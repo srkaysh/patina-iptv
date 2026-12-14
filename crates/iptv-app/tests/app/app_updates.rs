@@ -237,7 +237,7 @@ fn a_held_release_check_disables_cached_downloads_and_keeps_remote_focus_on_enab
     settings
         .set("general.app_update_frequency", Value::choice("never"))
         .unwrap();
-    let mut fixture = personalization::launch(home, settings, false, |_| {}, |_| {});
+    let mut fixture = personalization::launch(home, settings, |_| {}, |_| {});
     let app = &mut fixture.app;
     about(app);
     step(app.wait_for("id:app-update-panel >> text:/Latest version: 9.8.7/"));
@@ -338,15 +338,26 @@ fn delayed_android_distribution_does_not_cache_the_wrong_package_channel() {
     settings
         .set("general.app_update_frequency", Value::choice("never"))
         .unwrap();
-    let mut fixture = personalization::launch(home, settings, false, |_| {}, |_| {});
+    let mut fixture = personalization::launch(home, settings, |_| {}, |_| {});
     let app = &mut fixture.app;
     super::device_signals::report(app, "tv", false, true);
+    step(app.wait_until(
+        "tv device signal applied",
+        Duration::from_secs(5),
+        |screen| screen.texts().contains(&"tv expanded dpad"),
+    ));
     about(app);
     step(app.wait_for("id:app-update-panel >> text:Checking…"));
     step(app.wait(Duration::from_millis(250)));
     assert_eq!(api.requests(), 0, "unknown is not a store distribution");
     android_distribution(app, serde_json::json!({"directApk":true}));
     step(app.wait(Duration::from_millis(250)));
+    assert!(
+        app.screen()
+            .matches("id:app-update-panel >> text:Checking…")
+            .unwrap(),
+        "incomplete direct package metadata keeps waiting"
+    );
     assert_eq!(
         api.requests(),
         0,
@@ -383,9 +394,14 @@ fn android_store_report_releases_startup_check_without_offering_a_direct_apk() {
         200,
         release_for_suffix("9.8.7", true, "android-tablet-tv.apk"),
     );
-    let mut fixture = personalization::launch(home, Settings::new(), false, |_| {}, |_| {});
+    let mut fixture = personalization::launch(home, Settings::new(), |_| {}, |_| {});
     let app = &mut fixture.app;
     super::device_signals::report(app, "tv", false, true);
+    step(app.wait_until(
+        "tv device signal applied",
+        Duration::from_secs(5),
+        |screen| screen.texts().contains(&"tv expanded dpad"),
+    ));
     step(app.wait(Duration::from_millis(250)));
     assert_eq!(
         api.requests(),
@@ -426,7 +442,7 @@ fn android_tv_launch_notice_waits_for_the_settings_overlay_to_close() {
         return;
     };
     let api = Api::start();
-    let mut fixture = personalization::launch(home, Settings::new(), true, |_| {}, |_| {});
+    let mut fixture = personalization::launch(home, Settings::new(), |_| {}, |_| {});
     let app = &mut fixture.app;
     super::device_signals::report(app, "tv", false, true);
     step(app.open_guide_groups());
@@ -489,7 +505,7 @@ fn actual_about_check_shows_notes_retains_result_and_recovers_from_failed_check(
             .set("general.app_update_channel", Value::choice("beta"))
             .unwrap();
     }
-    let mut fixture = personalization::launch(home, settings, false, |_| {}, |_| {});
+    let mut fixture = personalization::launch(home, settings, |_| {}, |_| {});
     let app = &mut fixture.app;
     about(app);
     step(app.wait_outside(
@@ -514,24 +530,16 @@ fn actual_about_check_shows_notes_retains_result_and_recovers_from_failed_check(
     step(app.wait_for_gone("id:app-update-panel", Duration::from_secs(5)));
     let schedule = iptv_runtime::backup::sibling(fixture.path.parent().unwrap(), "app-update")
         .join("schedule.json");
-    let deadline =
-        std::time::Instant::now() + crate::isolated::scaled_duration(Duration::from_secs(10));
-    // The persistence worker can finish after the panel's final view update.
-    // Poll the file while pumping the app instead of waiting for a view update.
-    loop {
-        let skipped = std::fs::read(&schedule)
-            .ok()
-            .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
-            .is_some_and(|state| state["skipped_version"] == "9.8.7");
-        if skipped {
-            break;
-        }
-        assert!(
-            std::time::Instant::now() < deadline,
-            "skipped version did not reach the durable update schedule"
-        );
-        step(app.wait(Duration::from_millis(10)));
-    }
+    step(app.wait_outside(
+        "skipped version reaches the durable update schedule",
+        Duration::from_secs(10),
+        || {
+            std::fs::read(&schedule)
+                .ok()
+                .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
+                .is_some_and(|state| state["skipped_version"] == "9.8.7")
+        },
+    ));
     step(app.press("id:settings-content >> text:Check for updates"));
     step(app.wait_for("text:/Latest version: 9.8.7/"));
     api.serve(503, "{}".into());
@@ -560,7 +568,7 @@ fn newer_release_without_matching_package_is_not_reported_as_up_to_date() {
     settings
         .set("general.app_update_frequency", Value::choice("never"))
         .unwrap();
-    let mut fixture = personalization::launch(home, settings, false, |_| {}, |_| {});
+    let mut fixture = personalization::launch(home, settings, |_| {}, |_| {});
     let app = &mut fixture.app;
     about(app);
     step(app.wait_for("text:A newer version is available, but there is no compatible package for this installation."));
@@ -589,7 +597,7 @@ fn the_launch_notice_uses_the_saved_palette_and_sits_at_the_bottom_center() {
         accent: *ACCENTS.iter().find(|a| a.name == "Red").unwrap(),
         background: *BACKGROUNDS.iter().find(|b| b.name == "Gray").unwrap(),
     };
-    let mut fixture = personalization::launch(home, settings, false, |_| {}, |_| {});
+    let mut fixture = personalization::launch(home, settings, |_| {}, |_| {});
     let app = &mut fixture.app;
     step(app.wait_for("id:app-update-notice"));
     let surface = theme.notice().surface;
@@ -612,7 +620,26 @@ fn the_launch_notice_uses_the_saved_palette_and_sits_at_the_bottom_center() {
             env.safe_area = safe;
         }));
         step(app.set_viewport(Size::new(px(width), px(height))));
-        app.idle(Duration::from_millis(100)).unwrap();
+        let safe_center = safe.left.0 + (width - safe.left.0 - safe.right.0) / 2.0;
+        step(app.wait_until(
+            &format!("notice positioned in safe area ({idiom:?} rtl={rtl})"),
+            Duration::from_secs(5),
+            |screen| {
+                screen
+                    .layout_nodes()
+                    .iter()
+                    .find(|n| n.test_id.as_deref() == Some("app-update-notice"))
+                    .is_some_and(|n| {
+                        let notice = n.bounds;
+                        let bottom_inset =
+                            height - safe.bottom.0 - (notice.origin.y.0 + notice.size.height.0);
+                        (notice.origin.x.0 + notice.size.width.0 / 2.0 - safe_center).abs() <= 1.5
+                            && (10.0..=30.0).contains(&bottom_inset)
+                            && notice.origin.x.0 >= safe.left.0 - 1.0
+                            && notice.origin.x.0 + notice.size.width.0 <= width - safe.right.0 + 1.0
+                    })
+            },
+        ));
         let screen = app.screen();
         assert_eq!(
             screen
@@ -631,7 +658,6 @@ fn the_launch_notice_uses_the_saved_palette_and_sits_at_the_bottom_center() {
                 .bounds
         };
         let notice = bounds("app-update-notice");
-        let safe_center = safe.left.0 + (width - safe.left.0 - safe.right.0) / 2.0;
         assert!(
             (notice.origin.x.0 + notice.size.width.0 / 2.0 - safe_center).abs() <= 1.5,
             "{idiom:?} rtl={rtl}: {notice:?}"
@@ -654,7 +680,7 @@ fn default_launch_notice_yes_triggers_update_and_about_hides_frequency_picker() 
     let Some(home) = isolated!() else { return };
     let api = Api::start();
     api.serve(200, release("9.8.7", true));
-    let mut fixture = personalization::launch(home, Settings::new(), false, |_| {}, |_| {});
+    let mut fixture = personalization::launch(home, Settings::new(), |_| {}, |_| {});
     let app = &mut fixture.app;
     step(app.wait_for(
         "id:app-update-notice >> text:A new version of Patina is available. Update now?",
@@ -732,7 +758,7 @@ fn default_launch_notice_physical_right_selects_no_without_opening_or_downloadin
     let Some(home) = isolated!() else { return };
     let api = Api::start();
     api.serve(200, release("9.8.7", true));
-    let mut fixture = personalization::launch(home, Settings::new(), false, |_| {}, |_| {});
+    let mut fixture = personalization::launch(home, Settings::new(), |_| {}, |_| {});
     let app = &mut fixture.app;
     step(app.wait_for("id:app-update-notice"));
     step(app.press_key("right"));
@@ -752,7 +778,7 @@ fn default_launch_notice_physical_right_selects_no_without_opening_or_downloadin
 fn closing_a_joined_manual_check_keeps_the_unseen_result_and_notice_remote_focus() {
     let Some(home) = isolated!() else { return };
     let api = Api::start();
-    let mut fixture = personalization::launch(home, Settings::new(), false, |_| {}, |_| {});
+    let mut fixture = personalization::launch(home, Settings::new(), |_| {}, |_| {});
     let app = &mut fixture.app;
     about(app);
     step(app.wait_for("id:app-update-panel >> text:Checking…"));
@@ -810,7 +836,7 @@ fn compact_large_text_update_panel_keeps_actions_reachable_and_notes_scrollable(
     settings
         .set("appearance.font_size", Value::choice("extra_large"))
         .unwrap();
-    let mut fixture = personalization::launch(home, settings, false, |_| {}, |_| {});
+    let mut fixture = personalization::launch(home, settings, |_| {}, |_| {});
     let app = &mut fixture.app;
     about(app);
     step(app.wait_for("text:/Latest version: 9.8.7/"));
@@ -974,12 +1000,18 @@ fn closing_a_manual_check_before_android_metadata_does_not_discard_it_under_neve
     settings
         .set("general.app_update_frequency", Value::choice("never"))
         .unwrap();
-    let mut fixture = personalization::launch(home, settings, false, |_| {}, |_| {});
+    let mut fixture = personalization::launch(home, settings, |_| {}, |_| {});
     let app = &mut fixture.app;
     super::device_signals::report(app, "tv", false, true);
+    step(app.wait_until(
+        "tv device signal applied",
+        Duration::from_secs(5),
+        |screen| screen.texts().contains(&"tv expanded dpad"),
+    ));
     about(app);
     step(app.wait_for("id:app-update-panel >> text:Checking…"));
     step(app.press("id:app-update-panel >> text:Later"));
+    step(app.wait_for_gone("id:app-update-panel", Duration::from_secs(5)));
     assert_eq!(api.requests(), 0);
     android_distribution(
         app,
@@ -1018,7 +1050,7 @@ fn first_discovery_failure_keeps_the_public_releases_browser_route() {
     settings
         .set("general.app_update_frequency", Value::choice("never"))
         .unwrap();
-    let mut fixture = personalization::launch(home, settings, false, |_| {}, |_| {});
+    let mut fixture = personalization::launch(home, settings, |_| {}, |_| {});
     let app = &mut fixture.app;
     about(app);
     step(app.wait_for("id:app-update-panel >> text:Update check failed. Try again."));
@@ -1044,7 +1076,6 @@ fn update_notice_accept_requires_the_settings_pin_and_cancellation_keeps_the_not
     let mut fixture = personalization::launch_prepared(
         home,
         settings,
-        false,
         |path, _| {
             crate::isolated::open_database(path)
                 .unwrap()
@@ -1113,7 +1144,6 @@ fn legacy_weekly_setting_with_recent_check_still_checks_on_launch_and_prompts() 
     let mut fixture = personalization::launch_prepared(
         home,
         settings,
-        false,
         move |path, _| {
             let schedule = iptv_runtime::backup::sibling(path.parent().unwrap(), "app-update")
                 .join("schedule.json");
@@ -1275,7 +1305,7 @@ fn a_signed_manifest_supplies_the_release_summary_and_a_forged_one_is_an_error()
     settings
         .set("general.app_update_frequency", Value::choice("never"))
         .unwrap();
-    let mut fixture = personalization::launch(home, settings, false, |_| {}, |_| {});
+    let mut fixture = personalization::launch(home, settings, |_| {}, |_| {});
     let app = &mut fixture.app;
     about(app);
     // Devices without a browser read the signed plain-text summary here.
@@ -1339,7 +1369,7 @@ fn unreachable_android_tv_launch_feed_stays_quiet_over_resumed_playback() {
         settings.set(key, Value::Bool(value)).unwrap();
     }
     let mut fixture =
-        personalization::launch_prepared(home, settings, true, resume_local_c, |_| {}, |_| {});
+        personalization::launch_prepared(home, settings, resume_local_c, |_| {}, |_| {});
     let app = &mut fixture.app;
     super::device_signals::report(app, "tv", false, true);
     android_distribution(
@@ -1406,7 +1436,7 @@ fn notice_over_resumed_playback(home: crate::isolated::Home, click: bool) {
         }
         let before = iptv_app::player_opens(0);
         let mut fixture =
-            personalization::launch_prepared(home, settings, false, resume_local_c, |_| {}, |_| {});
+            personalization::launch_prepared(home, settings, resume_local_c, |_| {}, |_| {});
         let app = &mut fixture.app;
         step(app.wait_outside(
             "the last channel resumes full screen",
@@ -1451,13 +1481,15 @@ fn notice_over_resumed_playback(home: crate::isolated::Home, click: bool) {
         assert!(iptv_app::player_has_source(0), "the stream keeps playing");
         assert_eq!(iptv_app::player_opens(0), opens, "no stream reopens");
         assert!(app.screen().opened_urls().is_empty(), "No opens nothing");
-        step(app.wait(Duration::from_secs(3)));
+        let banner_hide =
+            Duration::from_millis(iptv_presentation::panels::Timeouts::default().banner_ms + 100);
+        step(app.run_for(banner_hide));
         assert!(
             !app.screen().matches("id:app-update-notice").unwrap(),
             "the dismissed notice stays away in full screen"
         );
         back_to_guide(app);
-        step(app.wait(Duration::from_secs(1)));
+        step(app.run_for(Duration::from_secs(1)));
         assert!(
             !app.screen().matches("id:app-update-notice").unwrap(),
             "nor does it return over the guide this session"
@@ -1469,9 +1501,9 @@ fn notice_over_resumed_playback(home: crate::isolated::Home, click: bool) {
 /// Back from bare full-screen playback shows the guide. A key that went
 /// down while the player's banner was up kept it for its full timeout
 /// (`keep_controls` in `shell/input.rs`), and a Back that reaches the banner
-/// only hides it (`shell/back.rs`), so the press waits until the banner has
-/// hidden: on a real clock, a fixed wait as long as the banner's timeout
-/// races its timer.
+/// only hides it (`shell/back.rs`), so callers advance past the banner
+/// timeout on the controlled clock and wait until the banner has hidden
+/// before pressing Back.
 fn back_to_guide(app: &mut super::Headless) {
     step(app.wait_until(
         "the player's banner hides",
@@ -1523,7 +1555,7 @@ fn a_signed_release_s_launch_notice_shows_over_full_screen_and_its_summary_in_th
     }
     let before = iptv_app::player_opens(0);
     let mut fixture =
-        personalization::launch_prepared(home, settings, false, resume_local_c, |_| {}, |_| {});
+        personalization::launch_prepared(home, settings, resume_local_c, |_| {}, |_| {});
     let app = &mut fixture.app;
     step(app.wait_outside(
         "the last channel resumes full screen",
@@ -1547,7 +1579,9 @@ fn a_signed_release_s_launch_notice_shows_over_full_screen_and_its_summary_in_th
     step(app.wait_for_gone("id:app-update-notice", Duration::from_secs(5)));
     assert!(crate::desktop_workflows::video_full_screen(app));
     assert_eq!(iptv_app::player_opens(0), opens, "no stream reopens");
-    step(app.wait(Duration::from_secs(3)));
+    let banner_hide =
+        Duration::from_millis(iptv_presentation::panels::Timeouts::default().banner_ms + 100);
+    step(app.run_for(banner_hide));
     back_to_guide(app);
     about(app);
     step(app.wait_for("id:app-update-notes >> text:/Synthetic release 9.8.7./"));
@@ -1594,7 +1628,7 @@ fn copying_a_verified_linux_install_command_leaves_the_download_action_open() {
     settings
         .set("general.app_update_frequency", Value::choice("never"))
         .unwrap();
-    let mut fixture = personalization::launch(home, settings, true, |_| {}, |_| {});
+    let mut fixture = personalization::launch(home, settings, |_| {}, |_| {});
     let app = &mut fixture.app;
     use nsh_core::prelude::{Size, px};
     let safe = nsh_core::EdgeInsets {
@@ -1873,7 +1907,7 @@ fn open_appimage_update(home: crate::isolated::Home) -> personalization::Fixture
     settings
         .set("general.app_update_frequency", Value::choice("never"))
         .unwrap();
-    let mut fixture = personalization::launch(home, settings, true, |_| {}, |_| {});
+    let mut fixture = personalization::launch(home, settings, |_| {}, |_| {});
     let app = &mut fixture.app;
     about(app);
     step(app.wait_for("id:app-update-panel >> text:/Latest version: 9.8.7/"));
@@ -2016,7 +2050,7 @@ fn update_channel_defaults_to_stable_and_beta_channel_offers_prereleases() {
     settings
         .set("general.app_update_frequency", Value::choice("never"))
         .unwrap();
-    let mut fixture = personalization::launch(home, settings, false, |_| {}, |_| {});
+    let mut fixture = personalization::launch(home, settings, |_| {}, |_| {});
     let app = &mut fixture.app;
     about(app);
     step(app.wait_for("id:app-update-panel >> text:/Latest version: 9.8.7/"));

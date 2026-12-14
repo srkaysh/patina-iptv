@@ -197,7 +197,7 @@ fn lock(app: &mut Headless, surface: NodeId) {
 fn watch(home: crate::isolated::Home, at: At, autoplay: bool, lock: Lock) -> Run {
     let server = Server::start(&[("/player_api.php", SERIES_INFO.into())]);
     let (path, series_key) = seed_series(&home, &server.base, autoplay, lock);
-    let mut app = Headless::start(engine(nsh_core::platform::Idiom::Tv)).unwrap();
+    let mut app = Headless::start_controlled(engine(nsh_core::platform::Idiom::Tv)).unwrap();
     let props = observe_props(&mut app);
     step(app.wait_for_within("text:Generated group", Duration::from_secs(20)));
     let surface = player(&app);
@@ -261,7 +261,7 @@ fn revoking_a_series_grant_hides_existing_and_pending_details() {
         }
     });
     seed_series(&home, &server.base, false, Lock::Series);
-    let mut app = Headless::start(engine(nsh_core::platform::Idiom::Tv)).unwrap();
+    let mut app = Headless::start_controlled(engine(nsh_core::platform::Idiom::Tv)).unwrap();
     step(app.wait_for_within("text:Generated group", Duration::from_secs(20)));
     let surface = player(&app);
     crate::browse_fixture::open_rail_item(&mut app, "Shows");
@@ -286,6 +286,8 @@ fn revoking_a_series_grant_hides_existing_and_pending_details() {
     unlock(&mut app);
     step(app.wait_for(FIRST));
     lock(&mut app, surface);
+    // Advance the 1 s parental-enforcement interval (`live_tune::enforce`).
+    step(app.run_for(Duration::from_secs(1)));
     step(app.wait_for_gone(FIRST, Duration::from_secs(5)));
     step(app.wait_for(SERIES));
     assert_eq!(player(&app), surface);

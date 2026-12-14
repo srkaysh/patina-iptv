@@ -77,7 +77,6 @@ fn share(here: &str, network: &str, form: &str) -> Option<personalization::Fixtu
     let mut fixture = personalization::launch_prepared(
         home,
         iptv_settings::Settings::new(),
-        false,
         |path, _| {
             let mut store = crate::isolated::open_database(path).unwrap();
             let url = "https://synthetic.invalid/study.m3u";
@@ -298,7 +297,7 @@ fn first_run(form: &str, size: (f32, f32)) -> Headless {
         viewport: Size::new(px(size.0), px(size.1)),
         ..EngineConfig::new(Root::of::<iptv_app::App>())
     };
-    let mut app = Headless::start(config).unwrap();
+    let mut app = Headless::start_controlled(config).unwrap();
     step(app.wait_for("id:wizard-welcome"));
     if form != "desktop" {
         report(&mut app, form, false, false);
@@ -312,9 +311,9 @@ fn first_run(form: &str, size: (f32, f32)) -> Headless {
 #[track_caller]
 fn lands_in_the_guide(app: &mut Headless) {
     step(app.wait_for_within("text:Library imported from Study PC", WAIT));
+    step(app.wait_for_import("text:Shared One"));
     step(app.wait_for_gone("id:device-sync-screen", WAIT));
     step(app.wait_for_gone("id:wizard-welcome", WAIT));
-    step(app.wait_for_within("text:Shared One", WAIT));
 }
 
 #[test]
@@ -361,8 +360,8 @@ fn a_first_library_whose_provider_fails_opens_the_playlists_and_no_placeholder()
     let other = sharer(home.path(), None, || None);
     let mut app = first_run("phone", (792.0, 360.0));
     see_code(&mut app, &other.code);
+    step(app.wait_for_import("id:playlists-screen >> text:Study playlist"));
     step(app.wait_for_gone("id:device-sync-screen", WAIT));
-    step(app.wait_for_within("id:playlists-screen >> text:Study playlist", WAIT));
     assert!(!app.screen().matches("id:wizard-welcome").unwrap());
     assert!(!app.screen().matches("text:Channel 1").unwrap());
 }

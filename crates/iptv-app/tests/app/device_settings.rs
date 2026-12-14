@@ -78,7 +78,7 @@ fn rows(app: &mut Headless) -> Vec<String> {
 
 fn fixture(here: &str, settings: Settings) -> Option<personalization::Fixture> {
     let home = crate::isolated::run_with_env(here, &[("IPTV_TEST_DEVICE_SIGNALS", "1")])?;
-    let mut fixture = personalization::start(home, settings, true);
+    let mut fixture = personalization::start(home, settings);
     resize(&mut fixture.app, (1280.0, 720.0));
     Some(fixture)
 }
@@ -224,7 +224,7 @@ fn frame_rate_matching_is_an_android_tv_advanced_row_that_says_when_the_tv_forbi
     ) else {
         return;
     };
-    let mut fixture = personalization::start(home, Settings::new(), true);
+    let mut fixture = personalization::start(home, Settings::new());
     let app = &mut fixture.app;
     resize(app, (1280.0, 720.0));
     const ROW: &str = "text:Match the content's frame rate";
@@ -452,7 +452,7 @@ fn ipad_switch_control_holds_panels_and_releases_the_timer_when_disabled() {
     ) else {
         return;
     };
-    let mut fixture = personalization::start(home, Settings::new(), true);
+    let mut fixture = personalization::start(home, Settings::new());
     let app = &mut fixture.app;
     native(
         app,
@@ -493,7 +493,7 @@ fn ipad_switch_control_holds_panels_and_the_play_bar_until_it_stops() {
     let Some(home) = home else {
         return;
     };
-    let mut fixture = personalization::start(home, Settings::new(), true);
+    let mut fixture = personalization::start(home, Settings::new());
     let app = &mut fixture.app;
     crate::browse_fixture::choose_fullscreen(app);
     native(

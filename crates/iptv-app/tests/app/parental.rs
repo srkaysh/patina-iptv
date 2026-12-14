@@ -67,7 +67,6 @@ fn display_names_can_be_edited_while_settings_are_locked() {
     let mut fixture = personalization::launch_prepared(
         home,
         settings,
-        true,
         |path, _| {
             crate::isolated::open_database(path)
                 .unwrap()
@@ -153,6 +152,13 @@ fn display_names_can_be_edited_while_settings_are_locked() {
     wait(app, "Enter parental PIN");
 }
 
+fn unlock_settings(app: &mut Headless) {
+    digits(app, "2468");
+    continue_entry(app);
+    // Verification runs Argon2 on the store worker.
+    step(app.wait_for_gone("id:parental-card", Duration::from_secs(20)));
+}
+
 #[test]
 fn aggregate_playlist_reorder_requires_the_settings_pin() {
     use iptv_store_sqlite::parental::ParentalCredential;
@@ -213,7 +219,7 @@ fn aggregate_playlist_reorder_requires_the_settings_pin() {
         })
         .unwrap();
     drop(store);
-    let mut app = Headless::start(nsh_engine::EngineConfig {
+    let mut app = Headless::start_controlled(nsh_engine::EngineConfig {
         viewport: nsh_core::Size::new(nsh_core::prelude::px(1920.0), nsh_core::prelude::px(1080.0)),
         ..nsh_engine::EngineConfig::new(nsh_core::element::Root::of::<iptv_app::App>())
     })
@@ -250,8 +256,7 @@ fn aggregate_playlist_reorder_requires_the_settings_pin() {
     assert!(!app.screen().matches("id:organization-screen").unwrap());
 
     reorder(app);
-    digits(app, "2468");
-    continue_entry(app);
+    unlock_settings(app);
     step(app.wait_for("id:organization-screen >> text:Reorder playlists"));
 }
 
@@ -270,7 +275,6 @@ fn an_open_playlist_menu_checks_the_settings_pin_again_before_changing_policy() 
     let fixture = personalization::launch_prepared(
         home,
         settings,
-        false,
         |path, _| {
             crate::isolated::open_database(path)
                 .unwrap()
@@ -293,8 +297,7 @@ fn an_open_playlist_menu_checks_the_settings_pin_again_before_changing_policy() 
     step(app.open_guide_groups());
     step(app.press("id:navigation-rail >> label:Settings"));
     wait(&mut app, "Enter parental PIN");
-    digits(&mut app, "2468");
-    continue_entry(&mut app);
+    unlock_settings(&mut app);
     step(app.wait_for("id:settings-screen"));
     step(app.open_settings_playlists());
     step(
@@ -330,13 +333,13 @@ fn an_open_playlist_menu_checks_the_settings_pin_again_before_changing_policy() 
     step(app.press(refresh));
     wait(&mut app, "Enter parental PIN");
     step(app.press("id:parental-cancel"));
-    step(app.wait_for(refresh));
+    step(app.wait_for_gone("id:parental-card", Duration::from_secs(5)));
+    assert!(app.screen().matches(refresh).unwrap());
     assert_eq!(interval(), 0);
 
     step(app.press(refresh));
     wait(&mut app, "Enter parental PIN");
-    digits(&mut app, "2468");
-    continue_entry(&mut app);
+    unlock_settings(&mut app);
     step(app.wait_for("id:playlist-menu-panel >> text:Automatic refresh: every hour"));
     assert_eq!(interval(), 3600);
 }
@@ -370,7 +373,6 @@ fn guide_data_mutations_wait_for_pin_and_cancel_keeps_the_store() {
     let fixture = personalization::launch_prepared(
         home,
         settings,
-        false,
         |path, source| {
             crate::isolated::open_database(path)
                 .unwrap()
@@ -507,7 +509,7 @@ fn setup_block_remote_unlock_change_and_recovery() {
         .set("general.resume_last_channel", Value::Bool(false))
         .unwrap();
     settings.set("guide.autoplay", Value::Bool(false)).unwrap();
-    let fixture = personalization::start(home, settings, false);
+    let fixture = personalization::start(home, settings);
     let (mut app, path, source) = (fixture.app, fixture.path, fixture.source);
     personalization::menu(&mut app, "Protect channel with PIN");
     wait(&mut app, "Choose a new PIN");
@@ -623,6 +625,7 @@ fn setup_block_remote_unlock_change_and_recovery() {
     step(app.close_settings());
     step(app.press_key("tab"));
     step(app.press_key("enter"));
+    step(app.run_for(Duration::from_millis(500)));
     wait(&mut app, "Enter parental PIN");
     digits(&mut app, "1357");
     continue_entry(&mut app);
@@ -674,7 +677,7 @@ fn six_digit_pins_by_dpad_and_number_keys() {
             Value::Enum("blocked_content_and_settings".into()),
         )
         .unwrap();
-    let fixture = personalization::start(home, settings, false);
+    let fixture = personalization::start(home, settings);
     let mut app = fixture.app;
     personalization::menu(&mut app, "Protect channel with PIN");
     wait(&mut app, "Choose a new PIN");
@@ -728,7 +731,7 @@ fn number_key_entry_protects_settings_and_changes_an_existing_pin() {
             Value::Enum("blocked_content_and_settings".into()),
         )
         .unwrap();
-    let fixture = personalization::start(home, settings, false);
+    let fixture = personalization::start(home, settings);
     let (mut app, path) = (fixture.app, fixture.path);
     personalization::menu(&mut app, "Protect channel with PIN");
     wait(&mut app, "Choose a new PIN");
@@ -796,7 +799,7 @@ fn parental_setting_without_pin_requires_setup_under_default_policy() {
         .set("general.resume_last_channel", Value::Bool(false))
         .unwrap();
     settings.set("guide.autoplay", Value::Bool(false)).unwrap();
-    let fixture = personalization::start(home, settings, false);
+    let fixture = personalization::start(home, settings);
     let mut app = fixture.app;
     // Ordinary settings open without a PIN under the default policy.
     settings_menu(&mut app);
@@ -931,7 +934,7 @@ mod hidden_window {
             nsh_core::platform::Os::Linux
         };
         config.environment.idiom = nsh_core::platform::Idiom::Desktop;
-        let mut app = Headless::start(config).unwrap();
+        let mut app = Headless::start_controlled(config).unwrap();
         // Headless excludes hidden windows from its visible screen. Observe
         // mounted content separately to check that the notice itself is gated.
         let mounts = Arc::new(Mutex::new(nsh_testing::Screen::default()));
@@ -940,6 +943,7 @@ mod hidden_window {
         step(app.wait_for("text:Local A"));
         step(app.press_key("home"));
         step(app.press_key("enter"));
+        step(app.run_for(Duration::from_millis(500)));
         step(
             app.wait_outside("generated preview plays", Duration::from_secs(5), || {
                 iptv_app::player_has_source(0)
@@ -1392,31 +1396,25 @@ mod hidden_window {
             nsh_core::platform::Os::Linux
         };
         config.environment.idiom = nsh_core::platform::Idiom::Desktop;
-        let mut app = Headless::start(config).unwrap();
+        let mut app = Headless::start_controlled(config).unwrap();
         step(app.wait_for("text:Local A"));
-        // Hold the SQLite writer and queue a write so the subsequent
-        // parental_check waits behind it on the store worker.
-        let writer = crate::store_latency::hold_writer(&home);
-        personalization::menu(&mut app, "Add to favorites");
+        // Hold the actual reply across both window transitions.
+        let reply = iptv_runtime::boundary_delay::hold_next("store_results", "parental_check");
         personalization::menu(&mut app, "Protect channel with PIN");
-        // Hide and reopen the main window before the store worker replies.
+        let wait = Duration::from_secs(10);
+        step(app.wait_outside("parental check returned", wait, || reply.is_entered()));
         step(app.press_window_close("main"));
         wait_main_visible(&mut app, false);
-        assert!(!app.window_state("main").unwrap().unwrap().visible);
         reopen(&mut app);
-        writer.execute_batch("ROLLBACK").unwrap();
-        step(crate::isolated::wait_outside(
-            &mut app,
-            "queued favorite write finishes",
-            Duration::from_secs(10),
-            || {
-                crate::isolated::open_database(&path)
-                    .ok()
-                    .and_then(|store| store.all_favorites().ok())
-                    .is_some_and(|favorites| !favorites.is_empty())
-            },
-        ));
-        app.idle(Duration::from_millis(300)).unwrap();
+        let discarded =
+            iptv_runtime::boundary_delay::hold_next("store_results", "parental_check_discarded");
+        reply.release();
+        step(
+            app.wait_outside("stale parental reply discarded", wait, || {
+                discarded.is_entered()
+            }),
+        );
+        discarded.release();
         assert!(
             !app.screen()
                 .matches("id:parental-layer >> text:Choose a new PIN")

@@ -708,7 +708,7 @@ fn a_keyboard_over_search_edits_text_without_reaching_the_player() {
         .set("general.resume_last_channel", Value::Bool(false))
         .unwrap();
     settings.set("guide.switch_delay", Value::ms(0)).unwrap();
-    let mut fixture = crate::personalization::start_with_setup(home, settings, true, |_| {});
+    let mut fixture = crate::personalization::start_with_setup(home, settings, |_| {});
     let app = &mut fixture.app;
     step(app.set_environment("Android tablet", |e| {
         e.idiom = Idiom::Pad;
@@ -811,7 +811,7 @@ fn calls_and_unplugged_headphones_pause_by_policy_and_never_restart_a_stop() {
         .set("general.resume_last_channel", Value::Bool(false))
         .unwrap();
     settings.set("guide.switch_delay", Value::ms(0)).unwrap();
-    let mut fixture = crate::personalization::start_with_setup(home, settings, true, |_| {});
+    let mut fixture = crate::personalization::start_with_setup(home, settings, |_| {});
     let app = &mut fixture.app;
     step(app.set_environment("Android tablet", |e| {
         e.idiom = Idiom::Pad;
@@ -927,7 +927,7 @@ fn interruptions_pause_and_resume_the_heard_multiview_tile() {
         .set("general.resume_last_channel", Value::Bool(false))
         .unwrap();
     settings.set("guide.switch_delay", Value::ms(0)).unwrap();
-    let mut fixture = crate::personalization::start_with_setup(home, settings, true, |_| {});
+    let mut fixture = crate::personalization::start_with_setup(home, settings, |_| {});
     let app = &mut fixture.app;
     step(app.set_environment("Android tablet", |e| {
         e.idiom = Idiom::Pad;
@@ -1041,7 +1041,7 @@ fn interruptions_pause_and_resume_the_heard_multiview_tile() {
 fn a_split_screen_tablet_keeps_every_play_bar_button_inside_the_window() {
     let Some(home) = isolated!() else { return };
     let _server = crate::pane_collapse::library(&home);
-    let mut app = Headless::start(tablet(LANDSCAPE)).unwrap();
+    let mut app = Headless::start_controlled(tablet(LANDSCAPE)).unwrap();
     let seen = observe(&mut app);
     step(app.wait_for_within("text:Generated group", IMPORT));
     let surface = player(&app);

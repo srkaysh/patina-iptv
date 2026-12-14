@@ -31,7 +31,7 @@ const SEEK_KEYS: &str = "text:Seek in replays with";
 
 fn fixture(here: &str, settings: Settings) -> Option<personalization::Fixture> {
     let home = crate::isolated::run_with_env(here, &[("IPTV_TEST_DEVICE_SIGNALS", "1")])?;
-    let mut fixture = personalization::start(home, settings, false);
+    let mut fixture = personalization::start(home, settings);
     step(fixture.app.set_viewport(Size::new(px(1280.0), px(720.0))));
     fixture.app.settle();
     Some(fixture)
@@ -125,15 +125,18 @@ fn a_touch_only_phone_has_no_keys_page() {
     let app = &mut fixture.app;
     device_signals::report(app, "phone", false, false);
     // The stored autoplay is off while its row is hidden: moving the
-    // guide's focus to another channel tunes nothing.
-    app.idle(Duration::from_millis(1500)).unwrap();
+    // guide's focus to another channel tunes nothing even past switch_delay.
+    step(app.run_for(Duration::from_millis(600)));
+    app.assert_quiet(Duration::from_millis(100));
     let opens = iptv_app::player_opens(0);
     step(app.press_key("down"));
-    app.idle(Duration::from_millis(1500)).unwrap();
+    step(app.run_for(Duration::from_millis(600)));
+    app.assert_quiet(Duration::from_millis(100));
     assert_eq!(iptv_app::player_opens(0), opens, "autoplay is off");
     // With a keyboard attached the stored value applies again.
     device_signals::report(app, "phone", true, false);
     step(app.press_key("down"));
+    step(app.run_for(Duration::from_millis(500)));
     step(
         app.wait_outside("autoplay tunes the next channel", WAIT, || {
             iptv_app::player_opens(0) > opens
@@ -312,7 +315,6 @@ fn a_hold_is_offered_where_keys_report_their_release() {
     let mut fixture = personalization::launch(
         home,
         settings,
-        false,
         |config| config.viewport = Size::new(px(1280.0), px(720.0)),
         |_| {},
     );

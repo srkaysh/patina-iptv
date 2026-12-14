@@ -298,7 +298,7 @@ fn resizing_movies_and_shows_keeps_the_title_and_the_episode() {
         ..EngineConfig::new(Root::of::<iptv_app::App>())
     };
     config.environment.idiom = Idiom::Tv;
-    let mut app = Headless::start(config).unwrap();
+    let mut app = Headless::start_controlled(config).unwrap();
     step(app.wait_for_within("text:Generated group", Duration::from_secs(20)));
     let surface = player(&app);
     let opens = iptv_app::player_opens(0);

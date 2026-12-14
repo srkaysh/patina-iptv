@@ -1173,7 +1173,9 @@ impl OrganizationStore {
                 s.playlist().filter(|_| {
                     !matches!(s.placement, Placement::RenameChannel { .. })
                         && !s.saving
-                        && s.editor.reorder.is_none()
+                        // Reorder mode starts before its draft arrives. A plain
+                        // reload would make hidden row actions respond to OK.
+                        && s.editor.mode != Mode::Reorder
                 })
             })
             .flatten()
@@ -1611,6 +1613,54 @@ mod tests {
                 is_top_overlay: Rc::new(|| true),
             },
         )
+    }
+
+    #[test]
+    fn a_library_reload_cannot_give_a_loading_order_hidden_row_actions() {
+        let rt = nsh_core::element::Runtime::default();
+        let _entered = rt.enter();
+        let (_root, ()) = create_root(|| {
+            let state = Rc::new(FakeState::default());
+            let store = editor(&state);
+            let source = SourceId(1);
+            let rows = || Items {
+                rows: ["a", "b"]
+                    .map(|id| Item {
+                        id: id.into(),
+                        name: id.into(),
+                        hidden: false,
+                    })
+                    .to_vec(),
+                sort: Sort::Manual,
+                blocks: Blocks::default(),
+            };
+            store.open_context_reorder(
+                Scope::Playlist(source, Kind::Favorites),
+                Some("a".into()),
+                ListId::Favorites,
+            );
+            // Keep the initial draft pending while the library change runs.
+            let _initial = state.tasks.borrow_mut().pop().expect("initial draft");
+            state.loaded.replace(Some(rows()));
+            store.reload();
+            state.drain();
+            store.key(Action::MoveDown);
+            store.key(Action::Select);
+            store.back();
+            assert!(!store.is_open(), "Back closes the loading draft");
+
+            // The same notification still updates a normal editor.
+            state.loaded.replace(Some(Items {
+                rows: Vec::new(),
+                ..rows()
+            }));
+            store.open(source, Kind::Favorites, None);
+            state.drain();
+            state.loaded.replace(Some(rows()));
+            store.reload();
+            state.drain();
+            assert_eq!(store.state(|s| s.editor.items.len()), Some(2));
+        });
     }
 
     #[test]

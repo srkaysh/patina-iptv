@@ -68,7 +68,7 @@ fn app() -> Headless {
         Os::Linux
     };
     config.environment.idiom = Idiom::Desktop;
-    Headless::start(config).unwrap()
+    Headless::start_controlled(config).unwrap()
 }
 
 fn now() -> i64 {
@@ -87,7 +87,8 @@ fn a_background_recorder_launch_removes_registrations_and_exits() {
     if std::env::args().any(|arg| arg == "--background-recordings") {
         // The child: the app's root ends the process before any storage.
         let mut app = app();
-        let _ = app.idle(Duration::from_secs(20));
+        // The root must exit before it can present the first usable frame.
+        step(app.ready_for_input());
         panic!("a recorder launch kept running");
     }
     let data = home.data_dir();
@@ -239,7 +240,6 @@ fn the_first_launch_after_upgrading_runs_nothing_scheduled_and_tells_the_viewer_
     step(app.wait_for("text:/Generated pending program · Generated channel · .* · Once/"));
     step(app.wait_for("text:/^Canceled ·/"));
     // The recorder runs, yet the due job never starts.
-    step(app.idle(Duration::from_secs(2)).map(|_| ()));
     let store = crate::isolated::open_database(&database).unwrap();
     let job = store.recording_job(JobId(4711)).unwrap().unwrap();
     assert_eq!(job.status, Status::Canceled);
@@ -249,19 +249,17 @@ fn the_first_launch_after_upgrading_runs_nothing_scheduled_and_tells_the_viewer_
     // Closing Recordings means the viewer has seen the list.
     step(app.press("text:Close"));
     step(app.wait_for_gone("id:recordings-screen", Duration::from_secs(5)));
-    let until = std::time::Instant::now() + Duration::from_secs(10);
-    while !crate::isolated::open_database(&database)
-        .unwrap()
-        .retired_recording_schedules()
-        .unwrap()
-        .is_empty()
-    {
-        assert!(
-            std::time::Instant::now() < until,
-            "the list was not dismissed"
-        );
-        step(app.idle(Duration::from_millis(100)).map(|_| ()));
-    }
+    step(app.wait_outside(
+        "the retired list is dismissed",
+        Duration::from_secs(10),
+        || {
+            crate::isolated::open_database(&database)
+                .unwrap()
+                .retired_recording_schedules()
+                .unwrap()
+                .is_empty()
+        },
+    ));
     step(app.open_guide_groups());
     step(app.press("label:Recordings"));
     step(app.wait_for("text:/^Canceled ·/"));
