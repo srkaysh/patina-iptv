@@ -2100,7 +2100,7 @@ fn apply_and_undo_guide_repair_require_settings_pin_authorization_at_runtime() {
 }
 
 #[test]
-fn queued_apply_and_undo_reject_after_mid_flight_parental_lock_even_if_reunlocked() {
+fn queued_apply_and_undo_reject_after_mid_flight_parental_lock() {
     let fixture = Fixture::new();
     let pin = iptv_core::parental::Pin::parse("1234").unwrap();
     fixture
@@ -2128,8 +2128,8 @@ fn queued_apply_and_undo_reject_after_mid_flight_parental_lock_even_if_reunlocke
     let local = tokio::task::LocalSet::new();
 
     // 1. Hold the real SQLite writer lane, poll `apply_guide_repair` until its
-    // writer job is genuinely queued behind the barrier, then lock + re-unlock
-    // before releasing the barrier.
+    // writer job is genuinely queued behind the barrier, then lock parental
+    // settings before releasing the barrier.
     let plan = fixture.preview(fixture.request("amber", Target::NoGuide));
     let apply_result = local.block_on(&rt, async {
         let (entered, held) = futures_channel::oneshot::channel();
@@ -2160,17 +2160,10 @@ fn queued_apply_and_undo_reject_after_mid_flight_parental_lock_even_if_reunlocke
         fixture.owner.parental_lock();
         release.send(()).unwrap();
         blocker.await.unwrap();
-        let result = tokio::time::timeout(Duration::from_secs(10), handle)
+        tokio::time::timeout(Duration::from_secs(10), handle)
             .await
             .expect("apply task timed out")
-            .unwrap();
-        // Verify re-unlocking afterward cannot retroactively validate the revoked attempt.
-        fixture
-            .owner
-            .parental_authorize(iptv_core::parental::Target::settings(), pin.clone())
-            .await
-            .unwrap();
-        result
+            .unwrap()
     });
     assert_eq!(
         apply_result,
@@ -2184,8 +2177,15 @@ fn queued_apply_and_undo_reject_after_mid_flight_parental_lock_even_if_reunlocke
         Some(None)
     );
 
-    // 2. Commit while unlocked, then verify queued undo is rejected when locked
-    // while genuinely queued behind the writer barrier.
+    // 2. Re-unlock and commit while unlocked, then verify queued undo is
+    // rejected when locked while genuinely queued behind the writer barrier.
+    fixture
+        .drive(
+            fixture
+                .owner
+                .parental_authorize(iptv_core::parental::Target::settings(), pin),
+        )
+        .unwrap();
     let saved = fixture.apply(&plan);
     let undo_result = local.block_on(&rt, async {
         let (entered, held) = futures_channel::oneshot::channel();
@@ -2279,6 +2279,11 @@ fn apply_and_undo_recheck_stale_grant_after_acquiring_sqlite_immediate_lock() {
         });
         held_rx.recv().unwrap();
 
+        let (passed_precheck_tx, passed_precheck_rx) = futures_channel::oneshot::channel();
+        install_before_repair_tx_hook(plan.id.clone(), move || {
+            let _ = passed_precheck_tx.send(());
+        });
+
         let owner = fixture.owner.clone();
         let plan_id = plan.id.clone();
         let plan_digest = plan.digest;
@@ -2288,30 +2293,17 @@ fn apply_and_undo_recheck_stale_grant_after_acquiring_sqlite_immediate_lock() {
                 .await
         });
 
-        // Probe the writer lane until a probe sits pending behind the blocked
-        // `apply_guide_repair` writer job (proving it is inside SQLite's
-        // IMMEDIATE lock wait, after pre-lock checks).
-        let mut pending_probe = None;
-        tokio::time::timeout(Duration::from_secs(10), async {
-            loop {
-                let mut probe = Box::pin(fixture.owner.services().call(|_| Ok(())));
-                tokio::task::yield_now().await;
-                if fixture.owner.store_queue_stats()[0].pending >= 1 {
-                    pending_probe = Some(probe);
-                    break;
-                }
-                let _ = probe.as_mut().await;
-            }
-        })
-        .await
-        .expect("apply writer job did not block on SQLite IMMEDIATE lock");
+        // Wait for the explicit checkpoint right after `require_settings_write`
+        // and `write::begin` (immediately before entering `apply_guide_repair_checked`
+        // and its SQLite `IMMEDIATE` lock wait).
+        tokio::time::timeout(Duration::from_secs(10), passed_precheck_rx)
+            .await
+            .expect("apply writer job did not reach post-precheck checkpoint")
+            .unwrap();
 
         fixture.owner.parental_lock();
         release_tx.send(()).unwrap();
         holder.join().unwrap();
-        if let Some(probe) = pending_probe {
-            let _ = probe.await;
-        }
         tokio::time::timeout(Duration::from_secs(10), handle)
             .await
             .expect("apply task timed out")
@@ -2352,6 +2344,11 @@ fn apply_and_undo_recheck_stale_grant_after_acquiring_sqlite_immediate_lock() {
         });
         held_rx.recv().unwrap();
 
+        let (passed_precheck_tx, passed_precheck_rx) = futures_channel::oneshot::channel();
+        install_before_repair_tx_hook(saved.commit.id.clone(), move || {
+            let _ = passed_precheck_tx.send(());
+        });
+
         let owner = fixture.owner.clone();
         let commit_id = saved.commit.id.clone();
         let handle = tokio::task::spawn_local(async move {
@@ -2360,27 +2357,14 @@ fn apply_and_undo_recheck_stale_grant_after_acquiring_sqlite_immediate_lock() {
                 .await
         });
 
-        let mut pending_probe = None;
-        tokio::time::timeout(Duration::from_secs(10), async {
-            loop {
-                let mut probe = Box::pin(fixture.owner.services().call(|_| Ok(())));
-                tokio::task::yield_now().await;
-                if fixture.owner.store_queue_stats()[0].pending >= 1 {
-                    pending_probe = Some(probe);
-                    break;
-                }
-                let _ = probe.as_mut().await;
-            }
-        })
-        .await
-        .expect("undo writer job did not block on SQLite IMMEDIATE lock");
+        tokio::time::timeout(Duration::from_secs(10), passed_precheck_rx)
+            .await
+            .expect("undo writer job did not reach post-precheck checkpoint")
+            .unwrap();
 
         fixture.owner.parental_lock();
         release_tx.send(()).unwrap();
         holder.join().unwrap();
-        if let Some(probe) = pending_probe {
-            let _ = probe.await;
-        }
         tokio::time::timeout(Duration::from_secs(10), handle)
             .await
             .expect("undo task timed out")

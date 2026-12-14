@@ -479,8 +479,8 @@ fn ready_app(
         LiveTaskPort,
         LiveNoticePort,
         GuideRepairHooks {
-            protected_settings: std::rc::Rc::new(move |done| {
-                parental.protected_settings(done);
+            protected_settings_if: std::rc::Rc::new(move |current, done| {
+                parental.protected_settings_if(current, done);
             }),
             dismiss_inspection_input: std::rc::Rc::new(move || {
                 guide_inspect.dismiss_typing();

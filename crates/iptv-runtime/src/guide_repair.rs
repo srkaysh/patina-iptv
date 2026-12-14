@@ -34,6 +34,35 @@ fn ensure_settings_write_allowed(owner: &Runtime) -> Result<()> {
     Ok(())
 }
 
+#[cfg(all(test, feature = "native"))]
+type BeforeRepairTxHookMap = HashMap<String, Box<dyn FnOnce() + Send>>;
+
+#[cfg(all(test, feature = "native"))]
+static BEFORE_REPAIR_TX_HOOKS: std::sync::Mutex<Option<BeforeRepairTxHookMap>> =
+    std::sync::Mutex::new(None);
+
+#[cfg(all(test, feature = "native"))]
+fn install_before_repair_tx_hook(id: String, hook: impl FnOnce() + Send + 'static) {
+    let mut guard = BEFORE_REPAIR_TX_HOOKS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    guard
+        .get_or_insert_with(HashMap::new)
+        .insert(id, Box::new(hook));
+}
+
+#[cfg(all(test, feature = "native"))]
+fn run_before_repair_tx_hook(id: &str) {
+    let hook = BEFORE_REPAIR_TX_HOOKS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .as_mut()
+        .and_then(|map| map.remove(id));
+    if let Some(hook) = hook {
+        hook();
+    }
+}
+
 const MAX_PLANS: usize = 32;
 const MAX_OPERATIONS: usize = 128;
 const PREVIEW_DEADLINE: Duration = Duration::from_secs(15);
@@ -493,6 +522,8 @@ impl Runtime {
                 if let Err(error) = write::begin(&writer_phase, &token, deadline) {
                     return Ok(Err(error));
                 }
+                #[cfg(all(test, feature = "native"))]
+                run_before_repair_tx_hook(&id_for_write);
                 let saved = store.apply_guide_repair_checked(
                     &id_for_write,
                     &digest,
@@ -601,6 +632,8 @@ impl Runtime {
                 if let Err(error) = write::begin(&writer_phase, &token, deadline) {
                     return Ok(Err(error));
                 }
+                #[cfg(all(test, feature = "native"))]
+                run_before_repair_tx_hook(&id);
                 let result = match store.undo_guide_repair_checked(&id, |has_pin| {
                     crate::store_service::ParentalRepo::settings_write_allowed(
                         has_pin,

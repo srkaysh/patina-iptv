@@ -65,7 +65,7 @@ pub(crate) trait GuideRepairPort {
 #[derive(Clone)]
 #[allow(clippy::type_complexity)]
 pub(crate) struct GuideRepairHooks {
-    pub(crate) protected_settings: Rc<dyn Fn(Box<dyn FnOnce()>)>,
+    pub(crate) protected_settings_if: Rc<dyn Fn(Box<dyn Fn() -> bool>, Box<dyn FnOnce()>)>,
     pub(crate) dismiss_inspection_input: Rc<dyn Fn()>,
     pub(crate) inspection_cancel_token: Rc<dyn Fn() -> Option<CancelToken>>,
 }
@@ -344,7 +344,8 @@ impl GuideRepairStore {
     }
 
     // Read-only previews and history entries carry no settings authorization.
-    // Check again at mutation admission, including after the PIN prompt resumes.
+    // Check again at mutation admission, including before opening/granting the
+    // PIN prompt and after the PIN prompt resumes.
     fn request_settings_pin(&self, retry: fn(GuideRepairStore)) -> bool {
         let Some(expected) = self.pin_context() else {
             return true;
@@ -355,14 +356,20 @@ impl GuideRepairStore {
             let cancel = self
                 .cancel
                 .with(|token| token.get_or_insert_with(CancelToken::new).clone());
-            (self.hooks().protected_settings)(Box::new(move || {
-                if store.owner.is_live()
+            let is_current: Rc<dyn Fn() -> bool> = Rc::new(move || {
+                store.owner.is_live()
                     && !cancel.is_canceled()
                     && store.pin_context().as_ref() == Some(&expected)
-                {
-                    retry(store);
-                }
-            }));
+            });
+            let gate = Rc::clone(&is_current);
+            (self.hooks().protected_settings_if)(
+                Box::new(move || gate()),
+                Box::new(move || {
+                    if is_current() {
+                        retry(store);
+                    }
+                }),
+            );
         }
         required
     }
@@ -606,10 +613,12 @@ mod tests {
         limit: usize,
     }
 
+    type PendingPin = (Box<dyn Fn() -> bool>, Box<dyn FnOnce()>);
+
     #[derive(Default)]
     struct FakeState {
         pin_required: Cell<bool>,
-        pending_pin: RefCell<Option<Box<dyn FnOnce()>>>,
+        pending_pin: RefCell<Option<PendingPin>>,
         dismissed: Cell<usize>,
         notices: RefCell<Vec<StoreNotice>>,
         tasks: RefCell<Vec<BoxFuture<()>>>,
@@ -797,8 +806,8 @@ mod tests {
                 FakePort(Rc::clone(&state)),
                 FakePort(Rc::clone(&state)),
                 GuideRepairHooks {
-                    protected_settings: Rc::new(move |done| {
-                        *s1.pending_pin.borrow_mut() = Some(done);
+                    protected_settings_if: Rc::new(move |current, done| {
+                        *s1.pending_pin.borrow_mut() = Some((current, done));
                     }),
                     dismiss_inspection_input: Rc::new(move || {
                         s3.dismissed.set(s3.dismissed.get() + 1);
@@ -1092,65 +1101,72 @@ mod tests {
 
             state.pin_required.set(true);
             store.activate(Row::Apply);
-            let pending_closed = state
+            let (is_current_closed, pending_closed) = state
                 .pending_pin
                 .borrow_mut()
                 .take()
                 .expect("apply pin callback");
+            assert!(is_current_closed());
             store.close();
+            assert!(!is_current_closed());
             state.pin_required.set(false);
             pending_closed();
             state.drain();
             assert!(state.apply_calls.borrow().is_empty());
 
-            // 2. Apply: close and reopen while PIN prompt is pending -> callback must not apply.
+            // 2. Apply: close and reopen while PIN prompt is pending -> gate and callback both reject.
             store.reopen();
             state.preview_result.replace(Some(first_plan.clone()));
             store.activate(Row::Preview);
             state.drain();
             state.pin_required.set(true);
             store.activate(Row::Apply);
-            let pending_reopened = state
+            let (is_current_reopened, pending_reopened) = state
                 .pending_pin
                 .borrow_mut()
                 .take()
                 .expect("reopen apply pin callback");
+            assert!(is_current_reopened());
             store.close();
             store.reopen();
+            assert!(!is_current_reopened());
             state.pin_required.set(false);
             pending_reopened();
             state.drain();
             assert!(state.apply_calls.borrow().is_empty());
 
-            // 3. Apply: change to a different preview while PIN prompt is pending -> must not apply.
+            // 3. Apply: change to a different preview while PIN prompt is pending -> gate and callback both reject.
             state.preview_result.replace(Some(first_plan.clone()));
             store.activate(Row::Preview);
             state.drain();
             state.pin_required.set(true);
             store.activate(Row::Apply);
-            let pending_changed = state
+            let (is_current_changed, pending_changed) = state
                 .pending_pin
                 .borrow_mut()
                 .take()
                 .expect("changed apply pin callback");
+            assert!(is_current_changed());
             let mut second_plan = plan("plan-two");
             second_plan.digest = [9; 32];
             state.preview_result.replace(Some(second_plan.clone()));
             store.activate(Row::Preview);
             state.drain();
+            assert!(!is_current_changed());
             state.pin_required.set(false);
             pending_changed();
             state.drain();
             assert!(state.apply_calls.borrow().is_empty());
 
-            // 4. Apply: unchanged open screen -> callback DOES trigger apply.
+            // 4. Apply: unchanged open screen -> gate stays current and callback DOES trigger apply.
             state.pin_required.set(true);
             store.activate(Row::Apply);
-            let pending_valid = state
+            let (is_current_valid, pending_valid) = state
                 .pending_pin
                 .borrow_mut()
                 .take()
                 .expect("valid apply pin callback");
+            assert!(is_current_valid());
             state.pin_required.set(false);
             pending_valid();
             state.drain();
@@ -1159,7 +1175,7 @@ mod tests {
                 [(second_plan.id.clone(), second_plan.digest)]
             );
 
-            // 5. Undo: close, reopen, or switch commit while PIN prompt is pending -> must not undo.
+            // 5. Undo: close, reopen, or switch commit while PIN prompt is pending -> gate and callback both reject.
             let commit_a = operation("commit-a");
             state.operation.replace(Some(commit_a.clone()));
             store.activate(Row::History(commit_a.id.clone()));
@@ -1167,12 +1183,14 @@ mod tests {
 
             state.pin_required.set(true);
             store.activate(Row::Undo);
-            let undo_closed = state
+            let (undo_current_closed, undo_closed) = state
                 .pending_pin
                 .borrow_mut()
                 .take()
                 .expect("undo close pin callback");
+            assert!(undo_current_closed());
             store.close();
+            assert!(!undo_current_closed());
             state.pin_required.set(false);
             undo_closed();
             state.drain();
@@ -1184,13 +1202,15 @@ mod tests {
             state.drain();
             state.pin_required.set(true);
             store.activate(Row::Undo);
-            let undo_reopened = state
+            let (undo_current_reopened, undo_reopened) = state
                 .pending_pin
                 .borrow_mut()
                 .take()
                 .expect("undo reopen pin callback");
+            assert!(undo_current_reopened());
             store.close();
             store.reopen();
+            assert!(!undo_current_reopened());
             state.pin_required.set(false);
             undo_reopened();
             state.drain();
@@ -1198,28 +1218,31 @@ mod tests {
 
             state.pin_required.set(true);
             store.activate(Row::Undo);
-            let undo_changed = state
+            let (undo_current_changed, undo_changed) = state
                 .pending_pin
                 .borrow_mut()
                 .take()
                 .expect("undo changed commit pin callback");
+            assert!(undo_current_changed());
             let commit_b = operation("commit-b");
             state.operation.replace(Some(commit_b.clone()));
             store.activate(Row::History(commit_b.id.clone()));
             state.drain();
+            assert!(!undo_current_changed());
             state.pin_required.set(false);
             undo_changed();
             state.drain();
             assert!(state.undo_calls.borrow().is_empty());
 
-            // 6. Undo: unchanged open screen -> callback DOES trigger undo for commit-b.
+            // 6. Undo: unchanged open screen -> gate stays current and callback DOES trigger undo for commit-b.
             state.pin_required.set(true);
             store.activate(Row::Undo);
-            let undo_valid = state
+            let (undo_current_valid, undo_valid) = state
                 .pending_pin
                 .borrow_mut()
                 .take()
                 .expect("valid undo pin callback");
+            assert!(undo_current_valid());
             state.pin_required.set(false);
             undo_valid();
             state.drain();
