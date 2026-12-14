@@ -125,7 +125,7 @@ pub static COMMANDS: &[Command] = &[
         S::Vpn,
         "",
         "vpn.import_file",
-        key("Choose a WireGuard .conf, Clash YAML, or sing-box JSON file."),
+        key("Choose a WireGuard, Clash, or sing-box config file."),
     ),
     Command::new(
         S::Vpn,

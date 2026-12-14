@@ -24,6 +24,10 @@ pub(crate) struct VpnSummary {
 pub(crate) struct CachedNode {
     pub label: String,
     pub protocol: &'static str,
+    #[cfg_attr(
+        not(any(target_os = "android", target_os = "linux")),
+        expect(dead_code)
+    )]
     pub body: Zeroizing<String>,
 }
 
@@ -236,11 +240,13 @@ pub(crate) async fn operation(runtime: &Runtime, op: Operation) -> Option<Status
                 dns,
                 replace,
             } => drop((url, nodes, selected, dns, replace)),
-            Operation::SelectServer(_)
-            | Operation::SetDns(_)
-            | Operation::Reconnect
-            | Operation::Delete
-            | Operation::Inspect => {}
+            Operation::SelectServer(index) => {
+                let _ = index;
+            }
+            Operation::SetDns(dns) => {
+                let _ = dns;
+            }
+            Operation::Reconnect | Operation::Delete | Operation::Inspect => {}
         }
         None
     }
