@@ -772,7 +772,8 @@ class PlayerComponent(
     }
 
     private fun emitTracks() {
-        emit(PlayerTracks.event(player.currentTracks, choice, captions))
+        val sourceToken = PlayerTracks.sourceToken(player.currentMediaItem?.mediaId) ?: return
+        emit(PlayerTracks.event(player.currentTracks, choice, captions, sourceToken))
     }
 
     private fun setSource(source: PlayerSource?) {

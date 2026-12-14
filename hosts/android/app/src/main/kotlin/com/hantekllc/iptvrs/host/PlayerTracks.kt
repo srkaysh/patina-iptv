@@ -34,6 +34,13 @@ internal object PlayerTracks {
     private fun positive(v: Float): Float? = v.takeIf { it > 0f && it.isFinite() }
 
     /**
+     * Positive source token carried by Media3's current `MediaItem.mediaId`.
+     * Returns null when the player has no active item (e.g. after `clearMediaItems`)
+     * so empty/cleared transitions are never emitted untagged or mislabeled.
+     */
+    fun sourceToken(mediaId: String?): Long? = mediaId?.toLongOrNull()?.takeIf { it > 0L }
+
+    /**
      * The `tracks` event: supported tracks of each kind and what plays.
      * Closed caption channels offered without a declaration count once
      * [captions] says the video carries them ([ClosedCaptions.textLabel]).
@@ -43,6 +50,7 @@ internal object PlayerTracks {
         tracks: Tracks,
         choice: Choice,
         captions: CaptionChannels? = null,
+        token: Long? = null,
     ): PlayerEvent.Tracks {
         val video = mutableListOf<PlayerEvent.Tracks.Video>()
         val audio = mutableListOf<PlayerEvent.Tracks.Audio>()
@@ -102,6 +110,7 @@ internal object PlayerTracks {
             selectedVideo = videoSelected ?: AUTO,
             selectedAudio = audioSelected,
             selectedText = textSelected ?: OFF,
+            token = token,
         )
     }
 
