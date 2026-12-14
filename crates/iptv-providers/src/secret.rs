@@ -87,6 +87,17 @@ impl SecretUrl {
         &self.0
     }
 
+    /// Identity of an HTTP request. Keep case-sensitive paths and query values,
+    /// including credentials, but omit fragments that never reach the server.
+    pub fn http_identity(&self) -> Option<Self> {
+        let mut url = url::Url::parse(self.expose().trim()).ok()?;
+        if !matches!(url.scheme(), "http" | "https") {
+            return None;
+        }
+        url.set_fragment(None);
+        Some(Self::new(url.as_str()))
+    }
+
     /// `scheme://host[:port]` without path, query or userinfo, for display.
     pub fn display_origin(&self) -> String {
         match url::Url::parse(self.0.trim()) {
@@ -144,6 +155,15 @@ mod tests {
         let mut url = SecretUrl::new("http://tv.example.com/get.php?password=synthetic");
         url.0.zeroize();
         assert_eq!(url.expose(), "");
+    }
+
+    #[test]
+    fn http_identity_preserves_the_path_and_query() {
+        let key = |raw: &str| SecretUrl::new(raw).http_identity().unwrap();
+        let original = key("https://EXAMPLE.INVALID:443/list?token=Ab#fragment");
+        assert_eq!(original, key("https://example.invalid/list?token=Ab"));
+        assert_ne!(original, key("https://example.invalid/List?token=Ab"));
+        assert_ne!(original, key("https://example.invalid/list?token=ab"));
     }
 
     #[test]

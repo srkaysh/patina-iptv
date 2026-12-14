@@ -354,19 +354,24 @@ fn run_effect(ui_owner: Owner, effect: Effect) {
                 let owner = crate::wiring::runtime_owner::runtime();
                 let root = owner.data_dir().to_owned();
                 let label = crate::kit::i18n::tr("Patina backup");
-                let file =
-                    match crate::host::backup_documents::select_import(root.clone(), label).await {
-                        Ok(Some(file)) => file,
-                        Ok(None) => {
-                            finish_work(ui_owner, None);
-                            return;
-                        }
-                        Err(error) => {
-                            let reason = iptv_runtime::backup::report("choosing a backup", error);
-                            finish_work(ui_owner, Some(Notice::Message(reason)));
-                            return;
-                        }
-                    };
+                let file = match crate::host::backup_documents::select_import(
+                    root.clone(),
+                    label,
+                    &["ptn", "patinabackup"],
+                )
+                .await
+                {
+                    Ok(Some(file)) => file,
+                    Ok(None) => {
+                        finish_work(ui_owner, None);
+                        return;
+                    }
+                    Err(error) => {
+                        let reason = iptv_runtime::backup::report("choosing a backup", error);
+                        finish_work(ui_owner, Some(Notice::Message(reason)));
+                        return;
+                    }
+                };
                 let path = file.path.clone();
                 // The restore renames the data directory, which Windows refuses
                 // while the desktop log inside it is open.

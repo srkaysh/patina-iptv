@@ -4,6 +4,8 @@
 
 pub mod error;
 mod instance;
+#[cfg(feature = "native")]
+pub mod tivimate;
 use std::cell::Cell;
 use std::collections::{BTreeSet, HashMap};
 use std::fs::{self, File, OpenOptions};
@@ -16,6 +18,8 @@ use super::store_service::Services;
 
 use iptv_settings::Settings;
 use iptv_store_sqlite::Store;
+#[cfg(feature = "native")]
+use iptv_store_sqlite::tivimate as tivimate_db;
 use serde_json::json;
 
 pub(crate) struct State {

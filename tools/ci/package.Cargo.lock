@@ -3392,9 +3392,12 @@ dependencies = [
 name = "iptv-runtime"
 version = "0.2.5"
 dependencies = [
+ "aes 0.8.4",
  "chrono",
+ "ctr 0.9.2",
  "futures-channel",
  "getrandom 0.4.4",
+ "hmac 0.12.1",
  "iptv-core",
  "iptv-epg",
  "iptv-guide",
@@ -3420,6 +3423,7 @@ dependencies = [
  "tokio",
  "url",
  "zeroize",
+ "zip",
 ]
 
 [[package]]

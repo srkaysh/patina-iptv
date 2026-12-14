@@ -202,7 +202,7 @@ fn empty(store: WizardStore, kit: Kit, touch: TouchHook) -> View {
                 scrolling,
                 Target::RestoreBackup,
                 || tr("Restore a backup"),
-                || tr("Open a Patina backup file"),
+                || tr("Open a Patina or TiviMate backup"),
                 Some(Icon::BackToApp),
             )
             .test_id("wizard-welcome-restore")

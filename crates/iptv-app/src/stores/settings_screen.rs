@@ -324,7 +324,7 @@ pub(crate) fn confirm_question_for(key: &str, restore_pending: bool) -> &'static
             tr("A restore is already scheduled. Next, choose what happens to it.")
         }
         "general.restore" => tr(
-            "Choose a backup to apply when you next open Patina. You can cancel the scheduled restore before closing the app.",
+            "Patina backups replace all data on restart. TiviMate backups add new playlists now.",
         ),
         "general.send_logs" => tr(
             "Includes the app version, platform, and redacted event log; no playlists, URLs or passwords.",
@@ -920,6 +920,9 @@ impl SettingsStore {
                         let note = match status {
                             Status::NotYet => tr("Not available yet").to_owned(),
                             Status::Later => tr("In a later version").to_owned(),
+                            Status::Active if c.key == "general.restore" => {
+                                tr("Patina / TiviMate").to_owned()
+                            }
                             Status::Active if c.requires_restart => {
                                 tr("Takes effect after a restart").to_owned()
                             }

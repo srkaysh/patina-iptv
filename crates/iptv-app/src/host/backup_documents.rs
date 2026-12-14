@@ -358,10 +358,11 @@ impl Drop for ImportFile {
 pub(crate) async fn select_import(
     _root: PathBuf,
     label: &'static str,
+    extensions: &[&str],
 ) -> Result<Option<ImportFile>> {
     use nsh_core::file_dialog::{FileFilter, OpenDialog};
     match nsh_core::element::pick_paths(
-        OpenDialog::files().filter(FileFilter::new(label, ["ptn", "patinabackup"])),
+        OpenDialog::files().filter(FileFilter::new(label, extensions.iter().copied())),
     )
     .await
     {
@@ -380,8 +381,47 @@ pub(crate) async fn select_import(
 pub(crate) async fn select_import(
     root: PathBuf,
     _label: &'static str,
+    _extensions: &[&str],
 ) -> Result<Option<ImportFile>> {
     android::select(root).await
+}
+
+/// Android copies the document under a private name, and its provider
+/// may omit the display name or time out while looking it up.
+pub(crate) async fn unnamed_tivimate(_runtime: &iptv_runtime::Runtime, _file: &ImportFile) -> bool {
+    #[cfg(target_os = "android")]
+    return _runtime.is_tivimate_backup(_file.path.clone()).await;
+    #[cfg(not(target_os = "android"))]
+    false
+}
+
+/// Keep the picker handle alive while the worker reads its temporary copy.
+#[cfg(not(target_family = "wasm"))]
+pub(crate) async fn import_tivimate(
+    busy: &Busy,
+    file: ImportFile,
+    confirm: impl AsyncFnOnce(usize, usize) -> bool,
+) -> Result<Option<usize>> {
+    use iptv_runtime::backup::error::Context;
+    let selection = busy
+        .worker(move |_| {
+            let input = fs::File::open(&file.path).context("Could not read the chosen backup")?;
+            iptv_runtime::backup::tivimate::read(input)
+        })
+        .await?;
+    if !confirm(selection.count(), selection.skipped()).await {
+        return Ok(None);
+    }
+    busy.import_tivimate(selection).await.map(Some)
+}
+
+#[cfg(target_family = "wasm")]
+pub(crate) async fn import_tivimate(
+    _: &Busy,
+    _: ImportFile,
+    _: impl AsyncFnOnce(usize, usize) -> bool,
+) -> Result<Option<usize>> {
+    Ok(None)
 }
 
 #[cfg(test)]

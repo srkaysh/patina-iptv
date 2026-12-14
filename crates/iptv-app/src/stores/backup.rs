@@ -104,6 +104,7 @@ pub(crate) enum StageOutcome {
 /// Holds the host's opaque RAII handle so any temporary copy stays alive until
 /// staging finishes or is canceled.
 pub(crate) struct SelectedBackup {
+    pub(crate) unnamed_tivimate: bool,
     pub(crate) name: Option<String>,
     pub(crate) payload: Box<dyn Any>,
 }
@@ -112,6 +113,7 @@ pub(crate) struct SelectedBackup {
 pub(crate) trait BackupSession {
     fn save_export(self: Box<Self>) -> BoxFuture<ExportOutcome>;
     fn cancel_scheduled(self: Box<Self>) -> BoxFuture<bool>;
+    fn import_tivimate(self: Box<Self>, payload: Box<dyn Any>) -> BoxFuture<bool>;
     fn stage_restore(self: Box<Self>, payload: Box<dyn Any>) -> BoxFuture<StageOutcome>;
 }
 
@@ -135,6 +137,7 @@ pub(crate) trait BackupPort {
 #[allow(clippy::type_complexity)]
 pub(crate) struct BackupHooks {
     pub(crate) request_settings_access: Rc<dyn Fn(Box<dyn FnOnce()>)>,
+    pub(crate) on_imported: Rc<dyn Fn()>,
     pub(crate) on_settings_changed: Rc<dyn Fn()>,
 }
 
@@ -142,6 +145,7 @@ impl Default for BackupHooks {
     fn default() -> Self {
         Self {
             request_settings_access: Rc::new(|done| done()),
+            on_imported: Rc::new(|| {}),
             on_settings_changed: Rc::new(|| {}),
         }
     }
@@ -465,6 +469,22 @@ impl BackupStore {
             let Some(mut file) = port.select_import().await else {
                 return;
             };
+            if !self.owner.is_live() {
+                return;
+            }
+            if file.unnamed_tivimate
+                || file
+                    .name
+                    .as_deref()
+                    .and_then(|name| name.rsplit_once('.'))
+                    .is_some_and(|(_, ext)| ext.eq_ignore_ascii_case("tmb"))
+            {
+                notices.notify(StoreNotice::BackupChecking);
+                if session.import_tivimate(file.payload).await && self.owner.is_live() {
+                    (self.deps().hooks.on_imported)();
+                }
+                return;
+            }
             if !self.confirm_review(file.name.take()).await || !self.owner.is_live() {
                 return;
             }
@@ -533,6 +553,9 @@ mod tests {
             self.0.borrow_mut().pending = false;
             Box::pin(async { true })
         }
+        fn import_tivimate(self: Box<Self>, _: Box<dyn Any>) -> BoxFuture<bool> {
+            panic!("expected a Patina archive")
+        }
         fn stage_restore(self: Box<Self>, payload: Box<dyn Any>) -> BoxFuture<StageOutcome> {
             let path = *payload.downcast::<PathBuf>().expect("fake path payload");
             self.0.borrow_mut().staged.push(path);
@@ -571,6 +594,7 @@ mod tests {
         fn select_import(&self) -> BoxFuture<Option<SelectedBackup>> {
             Box::pin(async {
                 Some(SelectedBackup {
+                    unnamed_tivimate: false,
                     name: Some("synth.patina".into()),
                     payload: Box::new(PathBuf::from("/tmp/synth.patina")),
                 })

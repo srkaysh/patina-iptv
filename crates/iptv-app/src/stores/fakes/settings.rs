@@ -137,6 +137,7 @@ impl SettingsPort for FakeSettingsPort {
                 Offer::Advanced
             }
             "general.resume_last_channel"
+            | "general.restore"
             | "general.vpn_profile"
             | "general.vpn"
             | "appearance.font_size"

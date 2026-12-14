@@ -8,6 +8,11 @@ use std::path::{Path, PathBuf};
 /// the native services it owns, and what those need. No UI toolkit, shell,
 /// player, JNI or platform credential store.
 const DEPENDENCIES: &[&str] = &[
+    // Authenticate and decode TiviMate backup envelopes on a native worker.
+    "aes",
+    "ctr",
+    "hmac",
+    "zip",
     // Verify-only minisign for the signed release manifest; no signing code ships.
     "minisign-verify",
     "rustix",   // Linux AppImage backup links, permission checks and atomic exchange.
@@ -75,6 +80,7 @@ const STORE_ADAPTER_USERS: &[&str] = &[
 /// Test-only adapter references do not widen the shipped runtime surface.
 const STORE_ADAPTER_TEST_USERS: &[&str] = &[
     "backup/tests.rs",
+    "backup/tivimate.rs",
     "favorites.rs",
     "guide_checks/retry.rs",
     "guide_repair/tests.rs",

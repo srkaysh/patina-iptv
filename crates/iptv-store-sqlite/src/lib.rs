@@ -107,6 +107,8 @@ mod source_settings;
 mod sources;
 mod sports_reminders;
 mod sync;
+#[cfg(not(target_family = "wasm"))]
+pub mod tivimate;
 mod vod;
 
 use std::path::Path;

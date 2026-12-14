@@ -340,9 +340,9 @@ fn settings(app: &mut Headless, home: &Path) {
     }
     step(app.wait_for(BACKUP));
     step(app.press_key("down"));
-    step(app.wait_for(
-        "text:Replace all current data, including playlists, settings and watch history, with a backup's contents.",
-    ));
+    step(
+        app.wait_for("text:Replace all data from a Patina backup or add playlists from TiviMate."),
+    );
     for _ in 0..10 {
         if app.screen().matches(FIRST).unwrap() {
             break;

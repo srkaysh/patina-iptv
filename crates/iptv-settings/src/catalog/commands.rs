@@ -67,7 +67,12 @@ impl Command {
 use Section as S;
 
 pub static COMMANDS: &[Command] = &[
-    Command::new(S::Sports, "", "sports.mappings", key("Choose preferred and fallback channels or groups for sports, leagues and teams.")),
+    Command::new(
+        S::Sports,
+        "",
+        "sports.mappings",
+        key("Choose preferred and fallback channels or groups for sports, leagues and teams."),
+    ),
     Command::new(
         S::General,
         "network",
@@ -92,7 +97,7 @@ pub static COMMANDS: &[Command] = &[
         S::General,
         "privacy",
         "general.restore",
-        key("Replace all current data, including playlists, settings and watch history, with a backup's contents."),
+        key("Replace all data from a Patina backup or add playlists from TiviMate."),
     )
     .confirm()
     .restart(),
@@ -143,7 +148,12 @@ pub static COMMANDS: &[Command] = &[
             "Open the playlists screen: add, choose, refresh, rename, change the guide address, delete.",
         ),
     ),
-    Command::new(S::Playlists, "", "playlists.show_all", key("Show all playlists")),
+    Command::new(
+        S::Playlists,
+        "",
+        "playlists.show_all",
+        key("Show all playlists"),
+    ),
     Command::new(
         S::Playlists,
         "",
@@ -154,7 +164,9 @@ pub static COMMANDS: &[Command] = &[
         S::Playlists,
         "",
         "playlists.share_library",
-        key("Copy playlists, favorites and watch history from this device to another one running Patina."),
+        key(
+            "Copy playlists, favorites and watch history from this device to another one running Patina.",
+        ),
     ),
     Command::new(
         S::Playlists,
