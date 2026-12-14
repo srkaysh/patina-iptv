@@ -1659,6 +1659,94 @@ mod tests {
     }
 
     #[test]
+    fn checked_apply_and_undo_recheck_authorization_inside_transaction() {
+        let mut store = Store::open_in_memory().unwrap();
+        let id = source(&mut store);
+        let preview = batch(&store, id);
+
+        // Before any credential row exists, `has_pin` is false; rejecting denies without mutation.
+        let mut observed_pin = None;
+        let denied = store
+            .apply_guide_repair_checked("checked-mem", "digest", &preview, |has_pin| {
+                observed_pin = Some(has_pin);
+                false
+            })
+            .unwrap();
+        assert_eq!(denied, RepairResult::PermissionDenied);
+        assert_eq!(observed_pin, Some(false));
+        assert!(!disabled(&store, id, "amber"));
+
+        // After inserting a credential row, `has_pin` is true; revoking between the
+        // initial lock check and the pre-mutation check still denies without mutation.
+        store
+            .conn
+            .execute(
+                "INSERT INTO parental_security\
+                 (singleton,salt,verifier,recovery_verifier,failures,retry_after) \
+                 VALUES(1,?1,?2,?3,0,0)",
+                params![&[1u8; 16][..], &[1u8; 32][..], &[1u8; 32][..]],
+            )
+            .unwrap();
+        let mut calls = 0;
+        let denied_mid_tx = store
+            .apply_guide_repair_checked("checked-mem", "digest", &preview, |has_pin| {
+                assert!(has_pin);
+                calls += 1;
+                calls == 1
+            })
+            .unwrap();
+        assert_eq!(denied_mid_tx, RepairResult::PermissionDenied);
+        assert_eq!(calls, 2);
+        assert!(!disabled(&store, id, "amber"));
+
+        // Authorizing both checks commits cleanly.
+        let saved = committed(
+            store
+                .apply_guide_repair_checked("checked-mem", "digest", &preview, |has_pin| {
+                    assert!(has_pin);
+                    true
+                })
+                .unwrap(),
+        );
+        assert!(disabled(&store, id, "amber"));
+
+        // Undo also rejects on initial or pre-mutation denial, preserving the commit.
+        let denied_undo = store
+            .undo_guide_repair_checked(&saved.id, |has_pin| {
+                assert!(has_pin);
+                false
+            })
+            .unwrap();
+        assert_eq!(denied_undo, RepairResult::PermissionDenied);
+        assert!(disabled(&store, id, "amber"));
+
+        let mut undo_calls = 0;
+        let denied_undo_mid_tx = store
+            .undo_guide_repair_checked(&saved.id, |has_pin| {
+                assert!(has_pin);
+                undo_calls += 1;
+                undo_calls == 1
+            })
+            .unwrap();
+        assert_eq!(denied_undo_mid_tx, RepairResult::PermissionDenied);
+        assert_eq!(undo_calls, 2);
+        assert!(disabled(&store, id, "amber"));
+
+        // Authorizing undo reverts the commit.
+        let undone = committed(
+            store
+                .undo_guide_repair_checked(&saved.id, |has_pin| {
+                    assert!(has_pin);
+                    true
+                })
+                .unwrap(),
+        );
+        assert!(undone.undone);
+        assert!(!disabled(&store, id, "amber"));
+    }
+
+    #[cfg(not(target_family = "wasm"))]
+    #[test]
     fn checked_apply_and_undo_authorize_after_immediate_sqlite_lock() {
         use std::sync::{
             Arc,
