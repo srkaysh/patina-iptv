@@ -933,6 +933,7 @@ mod history_order {
         RecoveredLoad,
         ReplacedLoad,
         RejectedMerge,
+        OpenDuringReadback,
         LoadBeforeOpen,
         LoadBeforeClose,
         LoadAfterClose,
@@ -1015,6 +1016,16 @@ mod history_order {
             assert!(!root::search::is_open(owner));
         };
 
+        let reject_insert = || {
+            let raw = rusqlite::Connection::open(dir.path().join("iptv.sqlite")).unwrap();
+            let hex = "44".repeat(32);
+            raw.pragma_update(None, "key", format!("x'{hex}'")).unwrap();
+            raw.execute_batch(
+                "CREATE TRIGGER reject_history BEFORE INSERT ON search_history
+                 BEGIN SELECT RAISE(ABORT, 'synthetic history failure'); END;",
+            )
+            .unwrap();
+        };
         let (main, main_store) = window(0);
         root::search::load_saved_history(main);
         let startup = tasks.0.borrow_mut().pop().expect("startup read");
@@ -1094,6 +1105,40 @@ mod history_order {
                 executor.block_on(failed);
                 std::fs::remove_dir(&legacy).unwrap();
             }
+            OpenDuringReadback => {
+                executor.block_on(startup);
+                let (secondary, other) = window(1);
+                root::search::open(secondary);
+                assert_eq!(screen(other), ["older"]);
+                submit(secondary, other);
+                reject_insert();
+                close(secondary);
+                let mut save = tasks.0.borrow_mut().pop().expect("merge reply");
+                // Queue the gate after the failed write and before polling
+                // its reply, so reconciliation cannot complete yet.
+                let gate = rt.host_handle().hold_writer().unwrap();
+                assert!(rt.search_history_loaded());
+                let readback_started = std::future::poll_fn(|cx| {
+                    assert!(save.as_mut().poll(cx).is_pending());
+                    if rt.search_history_loaded() {
+                        std::task::Poll::Pending
+                    } else {
+                        std::task::Poll::Ready(())
+                    }
+                });
+                executor.block_on(async {
+                    tokio::time::timeout(std::time::Duration::from_secs(10), readback_started)
+                        .await
+                        .expect("failed merge should start readback");
+                });
+                root::search::open(main);
+                assert!(screen(main_store).is_empty());
+                gate.release();
+                executor.block_on(save);
+                assert_eq!(rt.search_history(), expected);
+                assert_eq!(screen(main_store), expected);
+                secondary.dispose();
+            }
             RecoveredLoad | ReplacedLoad | RejectedMerge => {
                 root::search::open(main);
                 assert!(screen(main_store).is_empty());
@@ -1101,14 +1146,7 @@ mod history_order {
                 root::search::open(secondary);
                 submit(secondary, other);
                 if matches!(case, RejectedMerge) {
-                    let raw = rusqlite::Connection::open(dir.path().join("iptv.sqlite")).unwrap();
-                    let hex = "44".repeat(32);
-                    raw.pragma_update(None, "key", format!("x'{hex}'")).unwrap();
-                    raw.execute_batch(
-                        "CREATE TRIGGER reject_history BEFORE INSERT ON search_history
-                         BEGIN SELECT RAISE(ABORT, 'synthetic history failure'); END;",
-                    )
-                    .unwrap();
+                    reject_insert();
                 }
                 if matches!(case, ReplacedLoad | RejectedMerge) {
                     close(secondary);
@@ -1252,5 +1290,9 @@ mod history_order {
     #[test]
     fn a_rejected_merge_superseding_startup_restores_the_untouched_window() {
         check(Case::RejectedMerge, &["older"]);
+    }
+    #[test]
+    fn a_window_opened_during_readback_receives_the_recovered_history() {
+        check(Case::OpenDuringReadback, &["older"]);
     }
 }

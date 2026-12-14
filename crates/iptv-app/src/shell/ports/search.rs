@@ -69,17 +69,18 @@ impl SearchPort for LiveSearchPort {
         let loading = !self.runtime.search_history_loaded();
         let saved = self.runtime.merge_search_history(edits);
         Box::pin(async move {
-            let installed = match saved.await {
-                Ok(current) => current,
+            match saved.await {
+                Ok(current) => loading && current,
                 Err(failure) => {
                     log::warn!(
                         "iptv search: could not save the recent searches: {}",
                         failure.error
                     );
+                    // Even a loaded history becomes unknown during readback.
+                    // A window may have opened in that interval.
                     failure.recovered
                 }
-            };
-            loading && installed
+            }
         })
     }
 
