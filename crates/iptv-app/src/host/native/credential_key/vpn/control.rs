@@ -137,7 +137,7 @@ impl Control {
     }
 }
 
-pub(super) fn requested(dir: &Path) -> bool {
+fn requested(dir: &Path) -> bool {
     // Restore moves the marker from the previous directory into the new
     // root. Reading the two locations across that move could miss both.
     with_directory_replacement(dir, || requested_locked(dir))
