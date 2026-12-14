@@ -506,6 +506,26 @@ mod scheduler_tests {
         }
     }
 
+    struct TrackedExecution {
+        workers: std::sync::Mutex<Vec<std::thread::JoinHandle<()>>>,
+    }
+
+    impl crate::execution::Execution for TrackedExecution {
+        fn lane(&self, name: &'static str) -> std::io::Result<Box<dyn crate::execution::Lane>> {
+            crate::native::execution::NativeExecution.lane(name)
+        }
+
+        fn worker(&self, name: String, body: crate::execution::Job) -> std::io::Result<()> {
+            let handle = std::thread::Builder::new().name(name).spawn(body)?;
+            self.workers.lock().unwrap().push(handle);
+            Ok(())
+        }
+
+        fn tasks(&self) -> Box<dyn crate::execution::Tasks> {
+            crate::native::execution::NativeExecution.tasks()
+        }
+    }
+
     fn run<F: std::future::Future<Output = ()>>(
         f: impl FnOnce(Rc<crate::Runtime>, tokio::sync::watch::Receiver<usize>) -> F,
     ) {
@@ -516,9 +536,13 @@ mod scheduler_tests {
         let local = tokio::task::LocalSet::new();
         local.block_on(&rt, async {
             let dir = tempfile::tempdir().unwrap();
-            let ports = crate::Ports::new(dir.path().to_owned(), |_| {
+            let execution = std::sync::Arc::new(TrackedExecution {
+                workers: std::sync::Mutex::new(Vec::new()),
+            });
+            let mut ports = crate::Ports::new(dir.path().to_owned(), |_| {
                 Ok(crate::model::DatabaseKey::from_bytes([0x73; 32]))
             });
+            ports.execution = execution.clone();
             let owner = Rc::new(crate::Runtime::new(ports));
             let (timer_tx, timer_rx) = tokio::sync::watch::channel(0usize);
             owner.bind_tasks(
@@ -534,7 +558,17 @@ mod scheduler_tests {
             tokio::time::timeout(Duration::from_secs(15), f(owner.clone(), timer_rx))
                 .await
                 .expect("scheduler test timed out");
+            let running_ids: Vec<SourceId> = owner
+                .imports
+                .imports
+                .with(|r| r.borrow().keys().copied().collect());
+            for id in running_ids {
+                cancel_running(&owner, id);
+            }
             owner.drain_services();
+            while let Some(handle) = execution.workers.lock().unwrap().pop() {
+                handle.join().expect("scheduler worker thread panicked");
+            }
         });
     }
 
