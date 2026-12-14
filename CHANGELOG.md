@@ -5,6 +5,44 @@ All notable changes to Patina IPTV are recorded here. The format follows
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html). While the version
 is below 1.0, a minor release may change behavior.
 
+## [0.2.5-beta.1] - 2026-12-13
+
+The macOS and Windows downloads are preview builds.
+
+### Added
+
+- On supported builds, set up an opt-in VPN for Patina
+  (**Settings → General → Network → VPN profile**), import a profile or HTTPS
+  subscription, and optionally send a selected profile to your TV during setup. <!-- #923 -->
+- On desktop and Android, import playlists, favorites, and hidden groups from a
+  TiviMate `.tmb` backup without replacing your Patina library. <!-- #926 -->
+
+### Changed
+
+- Backups now save as timestamped `.ptn` files (for example
+  `Patina-20261213-155318.ptn`), while older `.patinabackup` files remain
+  supported for restore. <!-- #925 -->
+- Separate Linux playback frame-timing diagnostics into main-loop dispatch, GTK
+  scheduling, render, blit, commit, presentation, and non-blocking GPU sync
+  stages. <!-- #929 -->
+
+### Fixed
+
+- Pressing Up or Down while watching a movie, series episode, or recording now
+  opens the playback controls instead of switching to Live TV. <!-- #924 -->
+- Keep Sports Hub group tabs and header actions mounted across background
+  schedule updates so taps are not dropped mid-refresh. <!-- #927 -->
+- Live streams no longer disconnect prematurely when playback buffers ahead or
+  holds a prefetched spare connection past 15 seconds. <!-- #930 -->
+
+<!-- skipped:
+#920 tests and CI: controlled test starts and seeded delay audits
+#922 CI: opt-in release publish approval gate
+#928 internal opt-in libmpv playback diagnostic tracing
+#931 tests only: live handoff continuity and overlap regression suite
+#932 CI: reuse compatible macOS runner dependency cache
+-->
+
 ## [0.2.4] - 2026-12-13
 
 The macOS and Windows downloads are preview builds. Enable **Sports Hub** in
@@ -1520,6 +1558,7 @@ First public release, for Android TV and tablets, Linux and macOS.
 - Packages: a signed Android APK, Linux `.deb`, `.rpm`, pacman package and
   AppImage, and an ad hoc signed macOS disk image.
 
+[0.2.5-beta.1]: https://github.com/teng-lin/patina-iptv/compare/v0.2.4...v0.2.5-beta.1
 [0.2.4]: https://github.com/teng-lin/patina-iptv/compare/v0.2.3...v0.2.4
 [0.2.4-beta.4]: https://github.com/teng-lin/patina-iptv/compare/v0.2.4-beta.3...v0.2.4-beta.4
 [0.2.4-beta.3]: https://github.com/teng-lin/patina-iptv/compare/v0.2.4-beta.2...v0.2.4-beta.3

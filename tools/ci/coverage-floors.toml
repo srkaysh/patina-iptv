@@ -3,7 +3,7 @@ iptv-app = 91.3
 iptv-cast = 95.3
 iptv-core = 95.8
 iptv-epg = 95.4
-iptv-guide = 97.2
+iptv-guide = 97.3
 iptv-import = 92.3
 iptv-library = 99.5
 iptv-nav = 99.2
@@ -16,10 +16,10 @@ iptv-search = 96.7
 iptv-settings = 96.9
 iptv-sqlcipher-init = 91.1
 iptv-store-sqlite = 93.5
-iptv-sync = 92.2
+iptv-sync = 92.5
 iptv-tui = 84.1
 # The synthetic peer and private library run separately from unit coverage.
-iptv-tunnel = 43.1
+iptv-tunnel = 59.4
 # The wasm-only host bindings (exports and imports) run on the TV only.
 iptv-web = 91.5
 nsh-tv = 93.2
