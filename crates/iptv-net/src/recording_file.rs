@@ -303,38 +303,75 @@ mod tests {
 
     #[tokio::test]
     async fn four_stalled_recording_clients_expire_and_a_paused_player_can_reopen_a_range() {
+        use std::io::ErrorKind;
+        use tokio::net::{TcpSocket, TcpStream};
+
+        // Keep the sockets unread after the status line. A background HTTP
+        // client could keep draining the body even while the test is idle.
+        async fn request(url: &url::Url, range: &str) -> std::io::Result<TcpStream> {
+            let socket = TcpSocket::new_v4()?;
+            socket.set_recv_buffer_size(4096)?;
+            let mut stream = socket
+                .connect(([127, 0, 0, 1], url.port().unwrap()).into())
+                .await?;
+            let get = format!(
+                "GET {} HTTP/1.1\r\nHost: localhost\r\n{range}\r\n",
+                url.path()
+            );
+            stream.write_all(get.as_bytes()).await?;
+            Ok(stream)
+        }
+
+        struct Media(PathBuf);
+        impl Drop for Media {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_file(&self.0);
+            }
+        }
         let mut random = [0; 16];
         getrandom::fill(&mut random).unwrap();
-        let path = std::env::temp_dir().join(format!("patina-stalled-clients-{random:x?}"));
-        std::fs::File::create(&path)
+        let name = format!("patina-stalled-{:032x}", u128::from_le_bytes(random));
+        let file = Media(std::env::temp_dir().join(name));
+        std::fs::File::create_new(&file.0)
             .unwrap()
             .set_len(128 * 1024 * 1024)
             .unwrap();
-        let relay = RecordingFile::start(path.clone()).unwrap();
-        let _ = rustls::crypto::ring::default_provider().install_default();
-        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        let relay = RecordingFile::start(file.0.clone()).unwrap();
+        let url = url::Url::parse(&relay.url).unwrap();
         let mut stalled = Vec::new();
         for _ in 0..4 {
-            let response =
-                tokio::time::timeout(Duration::from_secs(2), client.get(&relay.url).send())
-                    .await
-                    .unwrap()
-                    .unwrap();
-            assert_eq!(response.status(), 200);
-            stalled.push(response);
+            let stream = tokio::time::timeout(Duration::from_secs(2), async {
+                let mut stream = request(&url, "").await.unwrap();
+                let mut status = [0; 17];
+                stream.read_exact(&mut status).await.unwrap();
+                assert_eq!(&status, b"HTTP/1.1 200 OK\r\n");
+                stream
+            })
+            .await
+            .unwrap();
+            stalled.push(stream);
         }
-        let range = || {
-            client
-                .get(&relay.url)
-                .timeout(Duration::from_secs(2))
-                .header("Range", "bytes=10-19")
-                .send()
+        let range = || async {
+            let mut stream = request(&url, "Range: bytes=10-19\r\n").await?;
+            let mut response = Vec::new();
+            stream.read_to_end(&mut response).await?;
+            Ok::<_, std::io::Error>(response)
         };
-        let refused = range().await.expect_err("all four slots must be occupied");
-        assert!(
-            !refused.is_timeout(),
-            "a fifth client must be rejected promptly"
-        );
+        match tokio::time::timeout(Duration::from_secs(2), range())
+            .await
+            .unwrap()
+        {
+            Ok(bytes) => assert!(bytes.is_empty(), "all four slots should be occupied"),
+            Err(error) => assert!(
+                matches!(
+                    error.kind(),
+                    ErrorKind::ConnectionReset
+                        | ErrorKind::ConnectionAborted
+                        | ErrorKind::BrokenPipe
+                ),
+                "{error}"
+            ),
+        }
 
         // With a single-threaded runtime we can only observe a body write
         // between its polls. Keep real time for the blocking file reads.
@@ -361,13 +398,16 @@ mod tests {
         })
         .await
         .expect("a stalled write must expire");
-        let response = range().await.unwrap();
-        assert_eq!(response.status(), 206);
-        assert_eq!(response.headers()["Content-Range"], "bytes 10-19/134217728");
-        assert_eq!(response.bytes().await.unwrap().as_ref(), &[0; 10]);
+        let response = tokio::time::timeout(Duration::from_secs(2), range())
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(response.starts_with(b"HTTP/1.1 206 Partial Content\r\n"));
+        assert!(
+            String::from_utf8_lossy(&response).contains("Content-Range: bytes 10-19/134217728\r\n")
+        );
+        assert!(response.ends_with(&[0; 10]));
         drop(stalled);
-        drop(relay);
-        std::fs::remove_file(path).unwrap();
     }
 
     struct Trickle {
