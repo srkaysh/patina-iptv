@@ -30,6 +30,7 @@ pub(crate) struct FakeVodState {
     pub(crate) list_reply: Option<futures_channel::oneshot::Receiver<()>>,
     pub(crate) details_reply: Option<futures_channel::oneshot::Receiver<()>>,
     pub(crate) play_reply: Option<futures_channel::oneshot::Receiver<()>>,
+    pub(crate) incarnation_reply: Option<futures_channel::oneshot::Receiver<bool>>,
     pub(crate) retry_details: Option<Details>,
     pub(crate) plays: Vec<(Key, bool)>,
     pub(crate) autoplay: bool,
@@ -162,7 +163,13 @@ impl VodPort for FakeVodPort {
         _source: i64,
         _incarnation: String,
     ) -> BoxFuture<Result<bool, ()>> {
-        Box::pin(async { Ok(true) })
+        let reply = self.0.borrow_mut().incarnation_reply.take();
+        Box::pin(async move {
+            match reply {
+                Some(reply) => reply.await.map_err(|_| ()),
+                None => Ok(true),
+            }
+        })
     }
     fn vod_retry_details(
         &self,

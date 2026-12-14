@@ -102,6 +102,7 @@ fake-store	stores/settings_screen/mappings.rs	tests::search_assign_review_and_re
 fake-store	stores/vod.rs	tests::a_late_catalog_reply_cannot_replace_the_newly_opened_shelf
 fake-store	stores/vod.rs	tests::blocking_details_refreshes_the_list_after_queued_progress_commits
 fake-store	stores/vod.rs	tests::blocking_details_reloads_continue_watching_after_playback
+fake-store	stores/vod.rs	tests::details_retry_preflight_cannot_launch_after_its_screen_loses_ownership
 fake-store	stores/vod.rs	tests::episode_tap_follows_the_rendered_key_only_in_its_original_series_and_playlist
 fake-store	stores/vod.rs	tests::failed_details_leave_the_visible_catalog_refreshed
 fake-store	stores/vod.rs	tests::failed_load_projects_typed_error_fact_and_retry_recovers
@@ -110,6 +111,7 @@ fake-store	stores/vod.rs	tests::open_loads_catalog_persists_sort_and_enforces_pa
 fake-store	stores/vod.rs	tests::open_trailer_normalizes_and_passes_the_link_to_the_port
 fake-store	stores/vod.rs	tests::open_trailer_reports_a_notice_when_no_handler_takes_the_link
 fake-store	stores/vod.rs	tests::open_trailer_without_a_usable_link_does_nothing
+fake-store	stores/vod.rs	tests::playback_retry_preflight_cannot_launch_after_its_screen_loses_ownership
 fake-store	stores/vod.rs	tests::progress_refresh_keeps_discovery_pages_loaded_during_the_save
 fake-store	stores/vod.rs	tests::progress_refresh_preserves_a_title_choice_waiting_for_authorization
 fake-store	stores/vod.rs	tests::replaying_and_ending_the_same_episode_retires_its_first_autoplay

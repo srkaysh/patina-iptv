@@ -469,6 +469,7 @@ impl Runtime {
     /// deleted and added again under the same id, or its provider settings
     /// were edited. A retried playback checks this before contacting the
     /// provider, so a stale failure is never rebound to another playlist.
+    /// A storage failure leaves the identity unknown and is reported separately.
     pub async fn vod_is_incarnation(
         &self,
         source: i64,
@@ -476,9 +477,10 @@ impl Runtime {
     ) -> Result<bool, Error> {
         Ok(self
             .services()
-            .read(move |s| {
-                Ok(s.source_incarnation(SourceId(source))
-                    .is_ok_and(|current| current == incarnation))
+            .read(move |s| match s.source_incarnation(SourceId(source)) {
+                Ok(current) => Ok(current == incarnation),
+                Err(iptv_store_sqlite::StoreError::SourceNotFound(_)) => Ok(false),
+                Err(error) => Err(error),
             })
             .await?)
     }
@@ -2159,6 +2161,31 @@ mod tests {
             owner
                 .services()
                 .block_on(owner.vod_is_incarnation(source.0, incarnation.clone()))
+                .unwrap()
+        );
+        let sql = rusqlite::Connection::open(directory.path().join("iptv.sqlite")).unwrap();
+        let key_literal = format!("x'{}'", "72".repeat(32));
+        sql.pragma_update(None, "key", key_literal).unwrap();
+        // A temporarily unavailable incarnation lookup is not evidence of
+        // replacement. Restore the fixture before proving the next retry.
+        sql.execute_batch("ALTER TABLE guide_revisions RENAME TO generated_delayed_revisions")
+            .unwrap();
+        let failed = owner
+            .services()
+            .block_on(owner.vod_is_incarnation(source.0, incarnation.clone()));
+        sql.execute_batch("ALTER TABLE generated_delayed_revisions RENAME TO guide_revisions")
+            .unwrap();
+        assert!(failed.is_err(), "a read failure must leave Retry available");
+        assert!(
+            owner
+                .services()
+                .block_on(owner.vod_is_incarnation(source.0, incarnation.clone()))
+                .unwrap()
+        );
+        assert!(
+            !owner
+                .services()
+                .block_on(owner.vod_is_incarnation(i64::MAX, incarnation.clone()))
                 .unwrap()
         );
         // The edit commits after the UI preflight but before its details lookup.

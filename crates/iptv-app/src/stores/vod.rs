@@ -1205,25 +1205,28 @@ impl VodStore {
                 let generation = self.edit(|s| s.begin_operation());
                 let tasks = Rc::clone(&deps.tasks);
                 tasks.spawn(Box::pin(async move {
-                    let result = match deps
+                    let current = deps
                         .port
                         .vod_is_incarnation(item.source, incarnation.clone())
-                        .await
+                        .await;
+                    if !self.is_live()
+                        || !self.screen.with_untracked(|s| s.accepts_reply(generation))
                     {
+                        return;
+                    }
+                    let result = match current {
                         Ok(true) => {
                             deps.port
                                 .vod_retry_details(item.clone(), incarnation.clone())
                                 .await
                         }
                         Ok(false) => {
-                            if self.is_live() {
-                                self.screen.update(|s| {
-                                    s.reject_replaced_playlist(
-                                        generation,
-                                        VodMessage::PlaybackUnavailable.tag(),
-                                    );
-                                });
-                            }
+                            self.screen.update(|s| {
+                                s.reject_replaced_playlist(
+                                    generation,
+                                    VodMessage::PlaybackUnavailable.tag(),
+                                );
+                            });
                             return;
                         }
                         Err(()) => Err(VodMessage::PlaybackUnavailable),
@@ -1301,11 +1304,14 @@ impl VodStore {
         let tasks = Rc::clone(&deps.tasks);
         tasks.spawn(Box::pin(async move {
             let result = if let Some(incarnation) = expected {
-                match deps
+                let current = deps
                     .port
                     .vod_is_incarnation(key.source, incarnation.clone())
-                    .await
-                {
+                    .await;
+                if !self.is_live() || !self.screen.with_untracked(|s| s.accepts_reply(generation)) {
+                    return;
+                }
+                match current {
                     Ok(true) => deps
                         .port
                         .vod_retry_details(key.clone(), incarnation.clone())
@@ -1927,6 +1933,81 @@ mod tests {
                     progress: Default::default(),
                 })
                 .collect(),
+        }
+    }
+
+    #[test]
+    fn details_retry_preflight_cannot_launch_after_its_screen_loses_ownership() {
+        retry_preflight_loses_ownership(false);
+    }
+
+    #[test]
+    fn playback_retry_preflight_cannot_launch_after_its_screen_loses_ownership() {
+        retry_preflight_loses_ownership(true);
+    }
+
+    fn retry_preflight_loses_ownership(playback: bool) {
+        let rt = nsh_core::element::Runtime::default();
+        let _entered = rt.enter();
+        for close in [true, false] {
+            let queue = Rc::new(TestQueue::default());
+            let details = show();
+            let item = details.item.key.clone();
+            let incarnation = details.incarnation.clone();
+            let (release, reply) = futures_channel::oneshot::channel();
+            let state = Rc::new(RefCell::new(FakeVodState {
+                cards: vec![details.item.clone()],
+                incarnation_reply: Some(reply),
+                retry_details: Some(details.clone()),
+                ..Default::default()
+            }));
+            let (owner, store) = create_root(|| {
+                VodStore::new(
+                    FakeVodPort(Rc::clone(&state)),
+                    QueuePort(Rc::clone(&queue)),
+                    VodHooks::default(),
+                )
+            });
+            let operation = if playback {
+                Operation::Play {
+                    item: item.clone(),
+                    key: details.episodes[0].key.clone(),
+                    restart: false,
+                    incarnation,
+                }
+            } else {
+                Operation::Details {
+                    key: item.clone(),
+                    incarnation,
+                }
+            };
+            store.screen.update(|screen| {
+                screen.begin(Kind::Series);
+                screen.fail(VodMessage::DetailsUnavailable.tag(), operation);
+            });
+            store.retry();
+            queue.pump();
+            assert!(state.borrow().incarnation_reply.is_none());
+            assert!(state.borrow().retry_details.is_some());
+
+            if close {
+                store.close();
+            } else {
+                store.select(item);
+                queue.pump();
+                assert!(
+                    store
+                        .screen
+                        .with_untracked(|screen| screen.details.is_some())
+                );
+            }
+            release.send(true).unwrap();
+            queue.pump();
+            assert!(
+                state.borrow().retry_details.is_some(),
+                "a superseded Retry must not request details (closed: {close})"
+            );
+            owner.dispose();
         }
     }
 
