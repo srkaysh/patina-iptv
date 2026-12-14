@@ -128,6 +128,10 @@ impl SettingsPort for LiveSettingsPort {
         self.runtime.shown_source()
     }
 
+    fn shown_sources(&self) -> Vec<SourceId> {
+        self.runtime.shown_sources()
+    }
+
     fn shown_sources_summary(&self) -> Option<(usize, usize, usize)> {
         let sources = self.runtime.shown_sources();
         if sources.is_empty() {

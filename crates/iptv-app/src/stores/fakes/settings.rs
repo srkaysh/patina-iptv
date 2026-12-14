@@ -183,6 +183,10 @@ impl SettingsPort for FakeSettingsPort {
         None
     }
 
+    fn shown_sources(&self) -> Vec<SourceId> {
+        self.shown_source().into_iter().collect()
+    }
+
     fn shown_sources_summary(&self) -> Option<(usize, usize, usize)> {
         None
     }
@@ -239,9 +243,16 @@ impl SettingsPort for FakeSettingsPort {
 pub(crate) fn hooks() -> SettingsHooks {
     SettingsHooks {
         mappings_changed: Rc::new(|| {}),
-        request_parental_settings: Rc::new(|run| run()),
-        protected_settings: Rc::new(|run| run()),
-        settings_guarded: Rc::new(|run| run()),
+        request_parental_settings_if: Rc::new(|current, run| {
+            if current() {
+                run();
+            }
+        }),
+        protected_settings_if: Rc::new(|current, run| {
+            if current() {
+                run();
+            }
+        }),
         change_pin: Rc::new(|_| {}),
         backup_command: Rc::new(|_| {}),
         share_library: Rc::new(|| {}),
