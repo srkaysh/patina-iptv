@@ -504,6 +504,7 @@ pub fn list_closed(owner: Owner) {
 /// Runs a step, starts and stops the surfaces whose channel changed, and
 /// does what the step asks.
 fn apply_step(ui: nsh_core::prelude::Owner, step: MultiviewStep) {
+    let picked = matches!(step, MultiviewStep::Picked { .. });
     let failed =
         std::array::from_fn(|surface| crate::playback::player::surface_failed(ui, surface));
     // Read at each step, so a change in the settings applies at the next
@@ -532,7 +533,11 @@ fn apply_step(ui: nsh_core::prelude::Owner, step: MultiviewStep) {
         match result.after[surface] {
             Some(channel) => {
                 log::info!("iptv multiview: surface {surface} plays {channel}");
-                crate::playback::player::start_surface(ui, surface, channel);
+                if picked && surface == 0 {
+                    crate::root::multiview::pick_main_tile(ui, result.before[0], channel);
+                } else {
+                    crate::playback::player::start_surface(ui, surface, channel);
+                }
             }
             None => {
                 log::info!("iptv multiview: surface {surface} stops");
