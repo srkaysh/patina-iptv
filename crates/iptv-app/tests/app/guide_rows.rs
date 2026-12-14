@@ -558,10 +558,26 @@ fn the_combined_guide_opens_on_favorites_after_a_playlist_with_no_visible_channe
 fn the_combined_guide_stays_where_the_viewer_moved_before_favorites_arrive() {
     let Some(home) = isolated!() else { return };
     let (mut app, held, first_window) = launch_combined(&home, PlainChannel::Visible);
-    step(app.wait_for("id:guide-row >> text:Plain One"));
-    // The guide starts in the groups column: a step there that the list
-    // still owes leaves no row to follow.
+    let first_screen = "role:grid[All playlists] >> id:guide-row >> text:Plain One";
+    step(app.wait_for(first_screen));
+    // Open Groups explicitly. The first playlist can publish before an
+    // empty grid would have handed focus to that column.
+    step(app.open_guide_groups());
+    let group = "id:guide-groups >> role:tab[Without favorites]";
+    step(app.wait_for(group));
     step(app.press_key("down"));
+    let focused = (iptv_app::theme::FOCUSED_CELL << 8) | 0xff;
+    step(app.wait_until(
+        "Without favorites focused before the second playlist opens",
+        Duration::from_secs(20),
+        |screen| {
+            screen.view_style(group).is_ok_and(|style| {
+                style.is_some_and(|style| style.background_color == Some(focused))
+            })
+        },
+    ));
+    // The preview is still owed to Groups when startup publishes again.
+    assert!(app.screen().matches(first_screen).unwrap());
     let second_window = boundary_delay::hold_next("stored_opening", "guide_window");
     held.release();
     step(app.wait_outside(

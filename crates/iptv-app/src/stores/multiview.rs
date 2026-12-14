@@ -199,7 +199,7 @@ pub(crate) struct PickAdmission {
 #[derive(Clone, Copy)]
 pub(crate) struct MultiviewStore {
     session: Signal<Option<State>>,
-    // A PIN may restore the selected tile only until this grid changes.
+    // A PIN may restore the selected tile while the same grid is current.
     rolled_back: Stored<Option<(usize, State)>>,
     paused_replacement: Stored<Option<(usize, usize)>>,
     picker: Signal<Option<PickerScreen>>,
@@ -549,9 +549,32 @@ impl MultiviewStore {
         });
         if !gone.is_empty() {
             self.cancel_pending_pick();
-        }
-        if !moved.is_empty() || !gone.is_empty() {
             self.rolled_back.with(|pending| *pending = None);
+        } else if !moved.is_empty() {
+            self.rolled_back.with(|pending| {
+                if let Some((picked, grid)) = pending {
+                    // The picked surface has a different channel in this snapshot.
+                    // PIN admission resolves that channel separately.
+                    grid.retain(|surface, channel| {
+                        if surface != *picked
+                            && let Some(row) = resolved.get(surface).copied().flatten()
+                        {
+                            *channel = row;
+                        }
+                        true
+                    });
+                    // A replacement can still be refused after PIN approval.
+                    // Keep its incumbent's pause tied to the remapped row.
+                    self.paused_replacement.with(|paused| {
+                        if let Some((surface, channel)) = paused
+                            && *surface == *picked
+                            && let Some(row) = resolved.get(*surface).copied().flatten()
+                        {
+                            *channel = row;
+                        }
+                    });
+                }
+            });
         }
         RetainResult { moved, gone, any }
     }
