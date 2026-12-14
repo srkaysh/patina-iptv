@@ -22,6 +22,7 @@ use std::{
 
 #[derive(Clone, Default)]
 struct FakeCast {
+    scans: Option<Arc<DiscoveryScans>>,
     events: Arc<Mutex<Vec<&'static str>>>,
     states: Arc<Mutex<VecDeque<Result<RemoteState, Error>>>>,
     observations: Recorded<usize>,
@@ -109,6 +110,12 @@ impl FakeCast {
 }
 
 impl Port for FakeCast {
+    fn configure_airplay(&self, mode: iptv_runtime::cast::AirPlayMode) {
+        if let Some(scans) = &self.scans {
+            *scans.mode.lock().unwrap() = Some(mode);
+        }
+    }
+
     fn forget(&self, receiver: Receiver) -> Task<'_, ()> {
         Box::pin(async move {
             assert_eq!(receiver.protocol, NetworkProtocol::AirPlay);
@@ -160,6 +167,9 @@ impl Port for FakeCast {
         })
     }
     fn discover_progress(&self, progress: DiscoveryProgress) -> Task<'_, Vec<Receiver>> {
+        if let Some(scans) = &self.scans {
+            return scans.scan(progress);
+        }
         Box::pin(async move {
             let held = self.held_discovery.lock().unwrap().take();
             if let Some(held) = held {
@@ -3750,4 +3760,201 @@ fn chromecast_fails_fast_without_relay_fallback_when_receiver_is_unreachable() {
     stop.store(true, Ordering::SeqCst);
     let _ = std::net::TcpStream::connect(peer);
     server.join().unwrap();
+}
+
+// Snapshot the runtime's protocol configuration at scan start. Hold the
+// original scan after progress and its replacement before the first result.
+#[derive(Default)]
+struct DiscoveryScans {
+    mode: Mutex<Option<iptv_runtime::cast::AirPlayMode>>,
+    starts: Mutex<Vec<bool>>,
+    holds: Mutex<VecDeque<tokio::sync::oneshot::Receiver<()>>>,
+}
+
+impl DiscoveryScans {
+    fn scan(&self, progress: DiscoveryProgress) -> Task<'_, Vec<Receiver>> {
+        Box::pin(async move {
+            let enabled = self.mode.lock().unwrap().expect("configured before scan")
+                == iptv_runtime::cast::AirPlayMode::Enabled;
+            let first = {
+                let mut starts = self.starts.lock().unwrap();
+                starts.push(enabled);
+                starts.len() == 1
+            };
+            let google = |label: &str| Receiver {
+                id: format!("googlecast:{label}"),
+                name: label.to_owned(),
+                protocol: NetworkProtocol::GoogleCast,
+            };
+            let mut rows = vec![google(if first { "First TV" } else { "Fresh TV" })];
+            if enabled {
+                rows.push(Receiver {
+                    id: "airplay:generated".into(),
+                    name: "Generated TV".into(),
+                    protocol: NetworkProtocol::AirPlay,
+                });
+            }
+            let hold = self.holds.lock().unwrap().pop_front();
+            if let Some(hold) = hold {
+                if first {
+                    progress(rows.clone());
+                }
+                hold.await.map_err(|_| Error::Cancelled)?;
+                if first {
+                    rows.push(google("Final TV"));
+                }
+            }
+            Ok(rows)
+        })
+    }
+}
+
+#[cfg(any(target_os = "linux", windows))]
+mod airplay_scan {
+    use super::*;
+    const WAIT: Duration = Duration::from_secs(10);
+    const AIR: &str = "id:chooser-items >> text:/Generated TV · AirPlay/";
+    const FIRST: &str = "id:chooser-items >> text:/First TV/";
+
+    fn switch(fixture: &mut personalization::Fixture, enabled: bool) {
+        let app = &mut fixture.app;
+        step(app.press_key("f"));
+        step(app.wait_for("id:guide-header-program"));
+        step(app.open_guide_groups());
+        step(app.press("id:navigation-rail >> role:tab[Settings]"));
+        step(app.wait_for("role:tab[General]"));
+        step(app.press("role:tab[General]"));
+        let option = "role:switch[/AirPlay casting/]";
+        step(app.wait_for(option));
+        let checked = |enabled| {
+            Some(if enabled {
+                nsh_core::Checked::True
+            } else {
+                nsh_core::Checked::False
+            })
+        };
+        assert_eq!(
+            app.screen().accessibility_state(option).unwrap().checked,
+            checked(!enabled)
+        );
+        step(app.press("text:AirPlay casting"));
+        if cfg!(target_os = "linux") && enabled {
+            let help = "text:Allow AirPlay in this computer's firewall";
+            step(app.wait_for(help));
+            step(app.back());
+            step(app.wait_for_gone(help, WAIT));
+        }
+        step(app.wait_until("AirPlay switch changed", WAIT, |s| {
+            s.accessibility_state(option)
+                .is_ok_and(|v| v.checked == checked(enabled))
+        }));
+        personalization::saved_settings(app, &fixture.path.with_file_name("settings.json"), |s| {
+            s.bool(
+                iptv_settings::keys::AIRPLAY_CASTING,
+                &iptv_settings::Target::Global,
+            ) == enabled
+        });
+        step(app.close_settings());
+        step(app.press_key("f"));
+    }
+
+    fn close(app: &mut Headless) {
+        step(app.back());
+        step(app.wait_for_gone("id:chooser-items >> text:/This device/", WAIT));
+    }
+
+    fn held(home: crate::isolated::Home, initial: bool, requested: bool) {
+        let scans = Arc::new(DiscoveryScans::default());
+        let (finish, original) = tokio::sync::oneshot::channel();
+        let (release, replacement) = tokio::sync::oneshot::channel();
+        scans.holds.lock().unwrap().extend([original, replacement]);
+        let fake = FakeCast {
+            scans: Some(scans.clone()),
+            ..Default::default()
+        };
+        let mut fixture = start_generated_tv(home, &fake);
+        if !initial {
+            switch(&mut fixture, false);
+        }
+        open_cast(&mut fixture.app);
+        step(fixture.app.wait_for(FIRST));
+        assert_eq!(fixture.app.screen().matches(AIR).unwrap(), initial);
+        close(&mut fixture.app);
+        if initial != requested {
+            switch(&mut fixture, requested);
+        }
+        let app = &mut fixture.app;
+        open_cast(app);
+        step(app.wait_for("id:chooser-items >> text:/This device/"));
+        assert_eq!(app.screen().matches(FIRST).unwrap(), initial == requested);
+        assert_eq!(app.screen().matches(AIR).unwrap(), initial && requested);
+        assert_eq!(*scans.starts.lock().unwrap(), [initial]);
+        finish.send(()).unwrap();
+        let last = "id:chooser-items >> text:/Final TV/";
+        if initial == requested {
+            step(app.wait_for(last));
+            step(app.wait_outside("original scan completed", WAIT, || {
+                !iptv_app::cast_discovering()
+            }));
+            assert_eq!(*scans.starts.lock().unwrap(), [initial]);
+            return;
+        }
+        // A replacement starting acknowledges that the first terminal
+        // callback was processed. It must leave no obsolete devices visible.
+        step(app.wait_outside("replacement scan started", WAIT, || {
+            scans.starts.lock().unwrap().len() == 2
+        }));
+        assert_eq!(*scans.starts.lock().unwrap(), [initial, requested]);
+        app.assert_quiet(Duration::from_millis(20));
+        assert!(iptv_app::cast_discovering());
+        for stale in [FIRST, AIR, last] {
+            assert!(!app.screen().matches(stale).unwrap());
+        }
+        release.send(()).unwrap();
+        step(app.wait_for("id:chooser-items >> text:/Fresh TV/"));
+        assert_eq!(app.screen().matches(AIR).unwrap(), requested);
+    }
+
+    #[test]
+    fn disable_during_scan() {
+        let Some(home) = isolated!() else { return };
+        held(home, true, false);
+    }
+
+    #[test]
+    fn enable_during_scan() {
+        let Some(home) = isolated!() else { return };
+        held(home, false, true);
+    }
+
+    #[test]
+    fn same_setting_reuses_scan() {
+        let Some(home) = isolated!() else { return };
+        held(home, true, true);
+    }
+
+    #[test]
+    fn active_receiver_remains_selected_when_disabled() {
+        let Some(home) = isolated!() else { return };
+        let scans = Arc::new(DiscoveryScans::default());
+        let fake = FakeCast {
+            scans: Some(scans.clone()),
+            ..Default::default()
+        };
+        let mut fixture = start_generated_tv(home, &fake);
+        let app = &mut fixture.app;
+        open_cast(app);
+        step(app.wait_for(AIR));
+        step(app.press(AIR));
+        step(app.wait_outside("active AirPlay handoff", WAIT, || {
+            count(&fake, "allow") == 1 && !iptv_app::player_has_source(0)
+        }));
+        switch(&mut fixture, false);
+        let app = &mut fixture.app;
+        open_cast(app);
+        step(app.wait_for("id:chooser-items >> text:/Fresh TV/"));
+        step(app.wait_for("id:chooser-items >> text:/✓  Generated TV · AirPlay/"));
+        assert_eq!(*scans.starts.lock().unwrap(), [true, false]);
+        assert_eq!(count(&fake, "retire"), 0);
+    }
 }
