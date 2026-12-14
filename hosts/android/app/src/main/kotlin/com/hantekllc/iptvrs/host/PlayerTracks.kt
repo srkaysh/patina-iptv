@@ -34,11 +34,13 @@ internal object PlayerTracks {
     private fun positive(v: Float): Float? = v.takeIf { it > 0f && it.isFinite() }
 
     /**
-     * Positive source token carried by Media3's current `MediaItem.mediaId`.
-     * Returns null when the player has no active item (e.g. after `clearMediaItems`)
-     * so empty/cleared transitions are never emitted untagged or mislabeled.
+     * Non-negative source token carried by Media3's current `MediaItem.mediaId`.
+     * Accepts `0L` (matching `PlayerSource.from`, `PlayerEvent.State`, and Rust `u64`
+     * `source_token`), and returns null when the player has no active item (e.g. after
+     * `clearMediaItems`) or a negative/non-numeric id so empty/cleared transitions are
+     * never emitted untagged or mislabeled.
      */
-    fun sourceToken(mediaId: String?): Long? = mediaId?.toLongOrNull()?.takeIf { it > 0L }
+    fun sourceToken(mediaId: String?): Long? = mediaId?.toLongOrNull()?.takeIf { it >= 0L }
 
     /**
      * The `tracks` event: supported tracks of each kind and what plays.
