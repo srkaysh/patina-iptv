@@ -225,7 +225,9 @@ fn commit(dir: &Path, reserved: Reservation) -> Result<Status> {
     iptv_runtime::storage::with_directory_replacement(dir, || {
         let held = reserved.lock.metadata().map_err(|_| Unavailable)?;
         let current = fs::symlink_metadata(dir.join(LOCK)).map_err(|_| Unavailable)?;
-        if (held.dev(), held.ino()) != (current.dev(), current.ino()) || control::requested(dir) {
+        if (held.dev(), held.ino()) != (current.dev(), current.ino())
+            || control::requested_locked(dir)
+        {
             return Err(Unavailable);
         }
         save(dir, &root, &reserved.raw)

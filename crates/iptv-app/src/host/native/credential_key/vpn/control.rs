@@ -16,7 +16,7 @@ use tokio::{
     sync::{mpsc as queue, watch},
 };
 
-use iptv_runtime::storage::VPN_ENABLED as MARKER;
+use iptv_runtime::storage::{VPN_ENABLED as MARKER, with_directory_replacement};
 static CONTROL: OnceLock<Control> = OnceLock::new();
 
 // Publish intent on the UI thread before cancelling Cast and device sync.
@@ -138,11 +138,21 @@ impl Control {
 }
 
 pub(super) fn requested(dir: &Path) -> bool {
+    // Restore moves the marker from the previous directory into the new
+    // root. Reading the two locations across that move could miss both.
+    with_directory_replacement(dir, || requested_locked(dir))
+}
+
+pub(super) fn requested_locked(dir: &Path) -> bool {
     let present = |path: &Path| !matches!(fs::symlink_metadata(path.join(MARKER)), Err(e) if e.kind() == io::ErrorKind::NotFound);
     present(dir) || present(&iptv_runtime::storage::sibling(dir, "restore-previous"))
 }
 
 fn persist(dir: &Path, enabled: bool) -> Result<(), Unavailable> {
+    with_directory_replacement(dir, || persist_locked(dir, enabled))
+}
+
+fn persist_locked(dir: &Path, enabled: bool) -> Result<(), Unavailable> {
     if enabled {
         // Record intent before checking the profile lock. A concurrent
         // import or deletion must not reset policy on process restart.
@@ -167,7 +177,13 @@ fn persist(dir: &Path, enabled: bool) -> Result<(), Unavailable> {
     {
         return Err(Unavailable);
     }
-    sync(dir)
+    sync(dir)?;
+    // An interrupted restore can still own the marker. Do not admit direct
+    // traffic until the same check used at startup sees no requested policy.
+    if requested_locked(dir) {
+        return Err(Unavailable);
+    }
+    Ok(())
 }
 
 fn offline(dir: &Path) -> VpnState {
