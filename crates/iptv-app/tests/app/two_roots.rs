@@ -278,8 +278,8 @@ fn the_shared_recorder_keeps_its_inhibitor_until_capture_stops() {
     let Some(home) = isolated!() else { return };
     install_profile(&home);
     let (url, _server) = crate::recordings::local_capture();
-    let (mut first, database, _, _) =
-        crate::recordings::fixture(&home, nsh_core::platform::Idiom::Desktop, &url, None);
+    let (mut first, database, end) =
+        crate::recordings::capture_fixture(&home, nsh_core::platform::Idiom::Desktop, &url);
     assert!(!held());
     first.press("text:A").unwrap();
     first.press("text:A").unwrap();
@@ -303,6 +303,7 @@ fn the_shared_recorder_keeps_its_inhibitor_until_capture_stops() {
                 })
         })
         .unwrap();
+    crate::recordings::assert_capture_end(&database, end);
 
     let mut second = start_second();
     second

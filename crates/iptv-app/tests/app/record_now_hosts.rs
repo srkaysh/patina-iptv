@@ -20,7 +20,9 @@ use std::time::Duration;
 use crate::headless::Headless;
 use crate::ipad_windows::present;
 use crate::personalization::step;
-use crate::recordings::{GuideFixture, fixture, local_capture, wait_for_menu_jobs};
+use crate::recordings::{
+    GuideFixture, assert_capture_end, capture_fixture, fixture, local_capture, wait_for_menu_jobs,
+};
 use nsh_core::platform::Idiom;
 use nsh_core::{EventKind, EventPayload};
 use nsh_tv::RemoteKey;
@@ -159,7 +161,7 @@ fn android_phones_and_tablets_move_record_now_under_more_first_and_show_the_libr
         return;
     };
     let (url, server) = local_capture();
-    let (mut app, path, _, _) = fixture(&home, Idiom::Phone, &url, None);
+    let (mut app, path, end) = capture_fixture(&home, Idiom::Phone, &url);
     report(&mut app, "phone");
     // Nothing recorded yet: no library.
     assert!(!rail_offers(&mut app, "Recordings"));
@@ -182,6 +184,7 @@ fn android_phones_and_tablets_move_record_now_under_more_first_and_show_the_libr
         WAIT,
         || jobs(&path) == 1,
     ));
+    assert_capture_end(&path, end);
     // Stopped from More as well.
     step(crate::isolated::wait_outside(
         &mut app,
@@ -246,17 +249,13 @@ fn the_program_menu_keeps_stop_available_after_a_form_change() {
         return;
     };
     let (url, server) = local_capture();
-    let (mut app, path, _, _) = fixture(
-        &home,
-        Idiom::Desktop,
-        &url,
-        Some(GuideFixture::Listing("Generated future program")),
-    );
+    let (mut app, path, end) = capture_fixture(&home, Idiom::Desktop, &url);
     report(&mut app, "tv");
     step(app.wait_for("text:Generated live program"));
     crate::personalization::open_program_menu(&mut app);
     step(app.press("id:menu-panel >> label:Record"));
     wait_for_menu_jobs(&mut app, &home, &[iptv_core::recording::Status::Recording]);
+    assert_capture_end(&path, end);
     crate::personalization::open_program_menu(&mut app);
     let stop = "id:menu-panel >> label:Stop recording";
     step(app.wait_for(stop));
@@ -356,7 +355,7 @@ fn a_desktop_that_cannot_stay_awake_says_so_as_record_now_starts() {
         return;
     };
     let (url, server) = local_capture();
-    let (mut app, path, _, _) = fixture(&home, Idiom::Desktop, &url, None);
+    let (mut app, path, end) = capture_fixture(&home, Idiom::Desktop, &url);
     play_bar(&mut app);
     assert!(
         shown(&app, "id:play-bar-record"),
@@ -369,6 +368,7 @@ fn a_desktop_that_cannot_stay_awake_says_so_as_record_now_starts() {
         WAIT,
         || jobs(&path) == 1,
     ));
+    assert_capture_end(&path, end);
     step(app.wait_for_within("text:/could not keep this computer awake/", WAIT));
     show_bar(&mut app);
     step(app.wait_until("Record is ready to stop", WAIT, |screen| {
