@@ -282,6 +282,29 @@ impl Runtime {
         self.store.begin();
         self.inspection.renew();
     }
+    fn cancel_active_imports(&self) {
+        if let Some((_, cancel)) = self.imports.wizard_import.borrow_mut().take() {
+            cancel.cancel();
+        }
+        for (_, cancel) in self.imports.imports.borrow().values() {
+            cancel.cancel();
+        }
+        for completion in self
+            .imports
+            .completions
+            .borrow()
+            .values()
+            .filter_map(Weak::upgrade)
+        {
+            completion.cancel.cancel();
+            completion.guide.cancel();
+        }
+        for (_, work) in self.imports.updating.borrow().iter() {
+            work.cancel.cancel();
+            work.guide.cancel();
+        }
+    }
+
     pub fn drain_services(&self) -> bool {
         let deadline = crate::time::Instant::now() + self.store.drain_limit();
         self.unbind();
@@ -291,6 +314,8 @@ impl Runtime {
         self.parental_lock();
         self.backup.sync.shut_down();
         self.cancel_guide_checks();
+        self.cancel_active_imports();
+        self.store.close_pool();
         self.cancel_all_stream_resolutions();
         // A Recently added sort still running must not hold the analysis
         // lane's teardown barrier.
@@ -301,9 +326,7 @@ impl Runtime {
         let drained = self
             .store
             .drain_on_shutdown_until(deadline, || self.inspection.cancel_requests());
-        if let Some((_, cancel)) = self.imports.wizard_import.borrow_mut().take() {
-            cancel.cancel();
-        }
+        let imports_drained = self.store.drain_pool(deadline);
         let probes_drained = self
             .inspection
             .drain_workers(deadline.saturating_duration_since(crate::time::Instant::now()));
@@ -314,7 +337,7 @@ impl Runtime {
         self.store.retire();
         self.inspection.clear();
         self.repairs.borrow_mut().clear();
-        drained && probes_drained && cast_drained && vod_drained
+        drained && imports_drained && probes_drained && cast_drained && vod_drained
     }
 
     pub fn bind_browser(&self, observe: impl Fn() -> BrowserState + 'static) {
@@ -441,22 +464,8 @@ impl Drop for Runtime {
         // Cancel it before fallback draining waits for that lane's barrier.
         self.vod.cancel_discovery();
         self.recordings.detach_ui();
-        if let Some((_, cancel)) = self.imports.wizard_import.borrow().as_ref() {
-            cancel.cancel();
-        }
+        self.cancel_active_imports();
         self.cancel_all_stream_resolutions();
-        for (_, cancel) in self.imports.imports.borrow().values() {
-            cancel.cancel();
-        }
-        for completion in self
-            .imports
-            .completions
-            .borrow()
-            .values()
-            .filter_map(Weak::upgrade)
-        {
-            completion.cancel.cancel();
-        }
         // Hosts normally drain explicitly. Unwinding or an abandoned owner must
         // also attempt to close its cipher connections before process-level
         // SQLCipher cleanup can free their private heap. These are this UI owner's lanes;
@@ -466,12 +475,16 @@ impl Drop for Runtime {
         if !self.lifecycle.shutdown_requested().replace(true) {
             let deadline = crate::time::Instant::now() + self.store.drain_limit();
             self.inspection.close_workers();
+            self.store.close_pool();
             self.close_cast();
             if !self
                 .store
                 .drain_on_shutdown_until(deadline, || self.inspection.cancel_requests())
             {
                 log::error!("iptv persistence: fallback store drain did not finish at disposal");
+            }
+            if !self.store.drain_pool(deadline) {
+                log::error!("iptv imports: fallback worker drain did not finish at disposal");
             }
             if !self
                 .inspection
@@ -1016,5 +1029,217 @@ mod shutdown_tests {
         let _ = owner.browser();
         assert_eq!(events.get(), before_events);
         assert_eq!(browser_reads.get(), before_reads);
+    }
+
+    #[test]
+    fn drain_services_cancels_active_catalog_stage_import_and_waits_for_worker_exit() {
+        use std::sync::{
+            Arc,
+            atomic::{AtomicBool, Ordering},
+            mpsc,
+        };
+
+        let directory = tempfile::tempdir().unwrap();
+        let owner = Runtime::new(Ports::new(directory.path().into(), |_| {
+            Ok(crate::model::DatabaseKey::from_bytes([0x6a; 32]))
+        }));
+        owner.start_services();
+
+        let cancel = CancelToken::new();
+        owner
+            .imports
+            .imports
+            .borrow_mut()
+            .insert(SourceId(1), (1, cancel.clone()));
+
+        let services = owner.services();
+        let (entered_tx, entered_rx) = mpsc::channel();
+        let stage_dropped = Arc::new(AtomicBool::new(false));
+        let worker_finished = Arc::new(AtomicBool::new(false));
+        let stage_dropped_worker = Arc::clone(&stage_dropped);
+        let worker_finished_worker = Arc::clone(&worker_finished);
+        let cancel_worker = cancel.clone();
+
+        let worker = services.clone();
+        assert!(services.submit(true, move || {
+            struct StageGuard {
+                _stage: iptv_store_sqlite::CatalogStage,
+                dropped: Arc<AtomicBool>,
+            }
+            impl Drop for StageGuard {
+                fn drop(&mut self) {
+                    self.dropped.store(true, Ordering::SeqCst);
+                }
+            }
+            let stage =
+                iptv_store_sqlite::CatalogStage::create_in_with(worker.directory(), |path| {
+                    let path = path.to_owned();
+                    worker.blocking(move |store| store.open_staging_connection(&path))
+                })
+                .unwrap();
+            let _guard = StageGuard {
+                _stage: stage,
+                dropped: stage_dropped_worker,
+            };
+            entered_tx.send(()).unwrap();
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+            while !cancel_worker.is_canceled() && std::time::Instant::now() < deadline {
+                std::thread::yield_now();
+            }
+            drop(_guard);
+            worker_finished_worker.store(true, Ordering::SeqCst);
+        }));
+
+        entered_rx
+            .recv_timeout(std::time::Duration::from_secs(5))
+            .expect("import worker did not open CatalogStage");
+
+        let drained = owner.drain_services();
+        let canceled = cancel.is_canceled();
+        let dropped = stage_dropped.load(Ordering::SeqCst);
+        let finished = worker_finished.load(Ordering::SeqCst);
+        // Always cancel so the worker exits cleanly even on a failing assertion.
+        cancel.cancel();
+
+        assert!(drained, "cooperative import worker should drain cleanly");
+        assert!(canceled, "drain_services must cancel active source imports");
+        assert!(
+            dropped && finished,
+            "drain_services must not return while a CatalogStage import worker is still running"
+        );
+    }
+
+    #[test]
+    #[cfg(feature = "test-support")]
+    fn drain_services_reports_false_when_a_catalog_stage_worker_exceeds_deadline() {
+        use std::sync::{
+            Arc,
+            atomic::{AtomicBool, Ordering},
+            mpsc,
+        };
+
+        let directory = tempfile::tempdir().unwrap();
+        let owner = Runtime::new(Ports::new(directory.path().into(), |_| {
+            Ok(crate::model::DatabaseKey::from_bytes([0x6b; 32]))
+        }));
+        owner.start_services();
+
+        let services = owner.services();
+        let (entered_tx, entered_rx) = mpsc::channel();
+        let (release_tx, release_rx) = mpsc::channel();
+        let (done_tx, done_rx) = mpsc::channel();
+        let queued_ran = Arc::new(AtomicBool::new(false));
+        let queued_ran_worker = Arc::clone(&queued_ran);
+
+        let worker = services.clone();
+        assert!(services.submit(true, move || {
+            let _stage =
+                iptv_store_sqlite::CatalogStage::create_in_with(worker.directory(), |path| {
+                    let path = path.to_owned();
+                    worker.blocking(move |store| store.open_staging_connection(&path))
+                })
+                .unwrap();
+            entered_tx.send(()).unwrap();
+            let _ = release_rx.recv_timeout(std::time::Duration::from_secs(5));
+            drop(_stage);
+            let _ = done_tx.send(());
+        }));
+        entered_rx
+            .recv_timeout(std::time::Duration::from_secs(5))
+            .expect("held worker did not open CatalogStage");
+
+        owner
+            .store
+            .hooks
+            .set_drain_limit(Some(std::time::Duration::from_millis(80)));
+        let drained = owner.drain_services();
+        // Queued work submitted after shutdown must be refused.
+        assert!(!owner.services().submit(true, move || {
+            queued_ran_worker.store(true, Ordering::SeqCst);
+        }));
+
+        // Always release and wait for the held worker to exit before process teardown.
+        let _ = release_tx.send(());
+        done_rx
+            .recv_timeout(std::time::Duration::from_secs(5))
+            .expect("held worker did not exit after release");
+
+        assert!(
+            !drained,
+            "drain_services must return false when a CatalogStage worker is still held past deadline"
+        );
+        assert!(!queued_ran.load(Ordering::SeqCst));
+    }
+
+    #[test]
+    fn lazy_first_submit_cannot_initialize_pool_after_close_or_drain() {
+        use std::sync::{
+            Arc,
+            atomic::{AtomicBool, Ordering},
+        };
+
+        let directory = tempfile::tempdir().unwrap();
+        let owner = Runtime::new(Ports::new(directory.path().into(), |_| {
+            Ok(crate::model::DatabaseKey::from_bytes([0x6c; 32]))
+        }));
+        owner.start_services();
+        // Capture accepted Services before any pool has been lazily created.
+        let accepted = owner.services();
+        assert!(accepted.is_current());
+
+        // Closing the pool before store retirement must prevent lazy creation
+        // even while `accepted.is_current()` is still true.
+        owner.store.close_pool();
+        let ran = Arc::new(AtomicBool::new(false));
+        let ran_worker = Arc::clone(&ran);
+        assert!(
+            !accepted.submit(true, move || {
+                ran_worker.store(true, Ordering::SeqCst);
+            }),
+            "close_pool must block a lazy first submit before store retirement"
+        );
+        assert!(owner.drain_services());
+        assert!(!ran.load(Ordering::SeqCst));
+    }
+
+    #[test]
+    fn drain_services_does_not_deadlock_when_import_worker_waits_on_store_writer() {
+        use std::sync::{
+            Arc,
+            atomic::{AtomicBool, Ordering},
+            mpsc,
+        };
+
+        let directory = tempfile::tempdir().unwrap();
+        let owner = Runtime::new(Ports::new(directory.path().into(), |_| {
+            Ok(crate::model::DatabaseKey::from_bytes([0x6d; 32]))
+        }));
+        owner.start_services();
+
+        let services = owner.services();
+        let worker = services.clone();
+        let (entered_tx, entered_rx) = mpsc::channel();
+        let finished = Arc::new(AtomicBool::new(false));
+        let finished_worker = Arc::clone(&finished);
+
+        assert!(services.submit(true, move || {
+            let _stage =
+                iptv_store_sqlite::CatalogStage::create_in_with(worker.directory(), |path| {
+                    let path = path.to_owned();
+                    worker.blocking(move |store| store.open_staging_connection(&path))
+                })
+                .unwrap();
+            entered_tx.send(()).unwrap();
+            // Exercise a writer-lane call right across shutdown admission close.
+            let _ = worker.blocking(|store| store.sources());
+            drop(_stage);
+            finished_worker.store(true, Ordering::SeqCst);
+        }));
+        entered_rx
+            .recv_timeout(std::time::Duration::from_secs(5))
+            .expect("worker did not open CatalogStage");
+
+        assert!(owner.drain_services());
+        assert!(finished.load(Ordering::SeqCst));
     }
 }

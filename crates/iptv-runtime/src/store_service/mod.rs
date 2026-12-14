@@ -250,6 +250,14 @@ impl Epochs {
 /// The services of one application owner: its two store lanes, file
 /// writer, task executor, refresh pool, settings and platform ports.
 /// Nothing here is process-wide: a second owner has its own.
+#[derive(Default)]
+enum PoolSlot {
+    #[default]
+    Idle,
+    Open(Arc<super::workers::Pool>),
+    Closed(Option<Arc<super::workers::Pool>>),
+}
+
 pub(crate) struct Service {
     ports: crate::Ports,
     /// The lanes share the writer's connection (`Execution::shares_connection`):
@@ -262,7 +270,7 @@ pub(crate) struct Service {
     /// The owner's task executor from its execution port, made on first use.
     pub(crate) tasks: OnceLock<Box<dyn crate::execution::Tasks>>,
     files: super::file_writer::Files,
-    pool: OnceLock<super::workers::Pool>,
+    pool: Mutex<PoolSlot>,
     settings: super::settings::Shared,
     /// The thread that started the services; it may not block on the store.
     ui_thread: OnceLock<ThreadId>,
@@ -304,7 +312,7 @@ impl Service {
             ports,
             epochs: Epochs::default(),
             tasks: OnceLock::new(),
-            pool: OnceLock::new(),
+            pool: Mutex::new(PoolSlot::Idle),
             settings: Default::default(),
             ui_thread: OnceLock::new(),
             me: OnceLock::new(),
@@ -351,6 +359,14 @@ impl Service {
     /// The calling (UI) thread starts accepting store work for this owner.
     pub(crate) fn begin(&self) {
         let _ = self.ui_thread.set(std::thread::current().id());
+        let mut pool = self
+            .pool
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if matches!(*pool, PoolSlot::Closed(_)) {
+            *pool = PoolSlot::Idle;
+        }
+        drop(pool);
         self.epochs.begin();
     }
 
@@ -389,14 +405,50 @@ impl Service {
         }
     }
 
+    pub(crate) fn close_pool(&self) {
+        let pool = {
+            let mut slot = self
+                .pool
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            match std::mem::replace(&mut *slot, PoolSlot::Closed(None)) {
+                PoolSlot::Idle => None,
+                PoolSlot::Open(pool) | PoolSlot::Closed(Some(pool)) => {
+                    *slot = PoolSlot::Closed(Some(Arc::clone(&pool)));
+                    Some(pool)
+                }
+                PoolSlot::Closed(None) => None,
+            }
+        };
+        if let Some(pool) = pool {
+            pool.close();
+        }
+    }
+
+    pub(crate) fn drain_pool(&self, deadline: Instant) -> bool {
+        let pool = {
+            let mut slot = self
+                .pool
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            match std::mem::replace(&mut *slot, PoolSlot::Closed(None)) {
+                PoolSlot::Idle => None,
+                PoolSlot::Open(pool) | PoolSlot::Closed(Some(pool)) => {
+                    *slot = PoolSlot::Closed(Some(Arc::clone(&pool)));
+                    Some(pool)
+                }
+                PoolSlot::Closed(None) => None,
+            }
+        };
+        pool.is_none_or(|pool| pool.close_and_drain(remaining(deadline)))
+    }
+
     pub(crate) fn retire(&self) {
         self.epochs.close(self.epochs.active.load(Ordering::SeqCst));
         #[cfg(feature = "test-support")]
         self.hooks.release();
         self.files.close();
-        if let Some(pool) = self.pool.get() {
-            pool.close();
-        }
+        self.close_pool();
     }
 
     pub(crate) fn files(&self) -> &super::file_writer::Files {
@@ -872,21 +924,42 @@ impl Services {
         if self.service.hooks.refuse() {
             return false;
         }
+        if !self.is_current() {
+            return false;
+        }
         let accepted = self.clone();
-        self.service
-            .pool
-            .get_or_init(|| super::workers::Pool::standard(&*self.service.ports.execution))
-            .submit(
-                visible,
-                Box::new(move || {
-                    // Retired queued refreshes must not spend a new app's network
-                    // budget. Running work remains guarded again at every store
-                    // operation.
-                    if accepted.is_current() {
-                        work();
+        let pool = {
+            let mut slot = self
+                .service
+                .pool
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            match &mut *slot {
+                PoolSlot::Closed(_) => return false,
+                PoolSlot::Open(pool) => Arc::clone(pool),
+                PoolSlot::Idle => {
+                    if !self.is_current() {
+                        return false;
                     }
-                }),
-            )
+                    let pool = Arc::new(super::workers::Pool::standard(
+                        &*self.service.ports.execution,
+                    ));
+                    *slot = PoolSlot::Open(Arc::clone(&pool));
+                    pool
+                }
+            }
+        };
+        pool.submit(
+            visible,
+            Box::new(move || {
+                // Retired queued refreshes must not spend a new app's network
+                // budget. Running work remains guarded again at every store
+                // operation.
+                if accepted.is_current() {
+                    work();
+                }
+            }),
+        )
     }
 
     /// Imports and guide downloads can run here: on the refresh pool's
