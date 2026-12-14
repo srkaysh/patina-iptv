@@ -101,6 +101,6 @@ pub(crate) use crate::shell::input::{
     bind as bind_input, context as input_context, window as input_window,
 };
 pub(crate) use crate::shell::keymap::media_toggle_override;
-pub(crate) use crate::shell::menu_view::layer as menu_layer;
+pub(crate) use crate::shell::menu_view::{layer as menu_layer, playlist_layer};
 pub(crate) use crate::shell::overlays::{any_overlay_open, overlay_open, top_overlay};
 pub(crate) use crate::shell::startup_view::set_restore_available;
