@@ -24,6 +24,16 @@ use std::{
     time::Duration,
 };
 
+fn ensure_settings_write_allowed(owner: &Runtime) -> Result<()> {
+    if crate::parental::gate::policy_settings(&owner.settings()).settings
+        && owner.parental_has_pin()
+        && !owner.parental_settings_allowed()
+    {
+        return Err(InspectionError::PermissionDenied.into());
+    }
+    Ok(())
+}
+
 const MAX_PLANS: usize = 32;
 const MAX_OPERATIONS: usize = 128;
 const PREVIEW_DEADLINE: Duration = Duration::from_secs(15);
@@ -385,6 +395,7 @@ impl Runtime {
     ) -> impl Future<Output = Result<Outcome>> + use<> {
         let owner = self.clone();
         let services = self.services();
+        let access = owner.parental_snapshot();
         let plan = self.repairs.borrow().plans.get(&id).cloned();
         let deadline = Instant::now() + control.timeout.min(PREVIEW_DEADLINE);
         let child = CancelToken::new();
@@ -446,6 +457,7 @@ impl Runtime {
             {
                 return Ok(receipt(&owner, commit(existing)));
             }
+            ensure_settings_write_allowed(&owner)?;
             let held = leases(&owner, &plan.request)?;
             let source = plan.request.source;
             let canceled = crate::data::stored::supersede(&owner, source);
@@ -456,6 +468,7 @@ impl Runtime {
             let phase = std::sync::Arc::new(std::sync::atomic::AtomicU8::new(0));
             let writer_phase = phase.clone();
             let worker_plan = plan.clone();
+            let services_for_write = services.clone();
             let saved = services.call(move |store| {
                 if token.is_canceled() {
                     return Ok(Err(Error::Canceled));
@@ -465,6 +478,17 @@ impl Runtime {
                 }
                 if let Err(error) = validate_leases(&held, &worker_plan, &token, deadline) {
                     return Ok(Err(error));
+                }
+                if let Err(error) = crate::store_service::ParentalRepo::require_settings_write(
+                    store,
+                    &access,
+                    &services_for_write.settings(),
+                ) {
+                    return Ok(Err(if crate::Error::from(error).settings_locked() {
+                        InspectionError::PermissionDenied.into()
+                    } else {
+                        Error::Storage
+                    }));
                 }
                 if let Err(error) = write::begin(&writer_phase, &token, deadline) {
                     return Ok(Err(error));
@@ -512,6 +536,7 @@ impl Runtime {
     ) -> impl Future<Output = Result<Outcome>> + use<> {
         let owner = self.clone();
         let services = self.services();
+        let access = owner.parental_snapshot();
         let deadline = Instant::now() + control.timeout.min(PREVIEW_DEADLINE);
         let child = CancelToken::new();
         let guard = write::CancelOnDrop(child.clone());
@@ -538,6 +563,7 @@ impl Runtime {
                 owner: Rc::downgrade(&owner),
                 id: id.clone(),
             };
+            ensure_settings_write_allowed(&owner)?;
             let source = existing.source;
             let canceled = crate::data::stored::supersede(&owner, source);
             let edit = crate::stored::guide_edit_revision(&owner, source);
@@ -545,9 +571,21 @@ impl Runtime {
             let result_id = id.clone();
             let phase = std::sync::Arc::new(std::sync::atomic::AtomicU8::new(0));
             let writer_phase = phase.clone();
+            let services_for_write = services.clone();
             let saved = services.call(move |store| {
                 if token.is_canceled() {
                     return Ok(Err(Error::Canceled));
+                }
+                if let Err(error) = crate::store_service::ParentalRepo::require_settings_write(
+                    store,
+                    &access,
+                    &services_for_write.settings(),
+                ) {
+                    return Ok(Err(if crate::Error::from(error).settings_locked() {
+                        InspectionError::PermissionDenied.into()
+                    } else {
+                        Error::Storage
+                    }));
                 }
                 if let Err(error) = write::begin(&writer_phase, &token, deadline) {
                     return Ok(Err(error));

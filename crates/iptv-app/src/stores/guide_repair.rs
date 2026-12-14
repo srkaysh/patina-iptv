@@ -329,8 +329,25 @@ impl GuideRepairStore {
         let required = self.port().settings_pin_required();
         if required {
             let store = *self;
+            let expected = self.state(|s| {
+                (
+                    s.request.source,
+                    s.generation,
+                    s.preview.as_ref().map(|p| (p.id.clone(), p.digest)),
+                    s.commit_id(),
+                )
+            });
             (self.hooks().protected_settings)(Box::new(move || {
-                if store.owner.is_live() {
+                if store.owner.is_live()
+                    && store.state(|s| {
+                        (
+                            s.request.source,
+                            s.generation,
+                            s.preview.as_ref().map(|p| (p.id.clone(), p.digest)),
+                            s.commit_id(),
+                        )
+                    }) == expected
+                {
                     retry(store);
                 }
             }));
@@ -350,11 +367,11 @@ impl GuideRepairStore {
             return;
         };
         let store = *self;
-        let port = self.port();
+        let request = self
+            .port()
+            .apply_repair(preview.id.clone(), preview.digest, cancel.clone());
         self.tasks().spawn(Box::pin(async move {
-            let result = port
-                .apply_repair(preview.id.clone(), preview.digest, cancel.clone())
-                .await;
+            let result = request.await;
             let result = match result {
                 Ok(outcome) => Ok(Reply::Applied(outcome)),
                 Err(model::Error::CompletionUnknown { operation }) => {
@@ -412,9 +429,9 @@ impl GuideRepairStore {
             return;
         };
         let store = *self;
-        let port = self.port();
+        let request = self.port().undo_repair(id, cancel.clone());
         self.tasks().spawn(Box::pin(async move {
-            let result = port.undo_repair(id, cancel.clone()).await;
+            let result = request.await;
             store.finish(generation, &cancel, result.map(Reply::Undone));
         }));
     }
@@ -480,9 +497,10 @@ impl GuideRepairStore {
             }
             Row::Cancel => {
                 if let Some(id) = self.state(Screen::commit_id).flatten() {
-                    let result = self.port().cancel_operation(&id);
-                    self.update(|s| s.report_error(result.err()));
-                    self.status(Some(id));
+                    match self.port().cancel_operation(&id) {
+                        Ok(()) => self.status(Some(id)),
+                        Err(error) => self.update(|s| s.report_error(Some(error))),
+                    }
                 }
             }
         }

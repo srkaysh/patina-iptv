@@ -2004,3 +2004,231 @@ fn held_verification_detects_catalog_change_without_mapping_or_config_edit() {
     assert_ne!(result.evidence_revision, result.current_evidence_revision);
     assert!(!result.current_revision && !result.verified_coverage);
 }
+
+#[test]
+fn apply_and_undo_guide_repair_require_settings_pin_authorization_at_runtime() {
+    let fixture = Fixture::new();
+    let pin = iptv_core::parental::Pin::parse("1234").unwrap();
+    fixture
+        .drive(fixture.owner.parental_change_pin(None, pin.clone()))
+        .unwrap();
+    fixture
+        .owner
+        .set_setting(
+            iptv_settings::keys::PARENTAL_REQUIRE_PIN_FOR.as_str(),
+            iptv_settings::Value::choice("blocked_content_and_settings"),
+        )
+        .unwrap();
+
+    let plan = fixture.preview(fixture.request("amber", Target::NoGuide));
+
+    // Locked settings must reject apply_guide_repair without mutating SQLite.
+    fixture.owner.parental_lock();
+    assert_eq!(
+        fixture.drive(fixture.owner.apply_guide_repair(
+            plan.id.clone(),
+            plan.digest,
+            InspectionControl::default(),
+        )),
+        Err(Error::Inspection(InspectionError::PermissionDenied))
+    );
+    assert_eq!(
+        fixture
+            .store()
+            .repair_mapping(fixture.source, &ContentId::from_stored("amber"))
+            .unwrap(),
+        Some(None)
+    );
+
+    // Unlocking settings allows apply_guide_repair to commit.
+    fixture
+        .drive(
+            fixture
+                .owner
+                .parental_authorize(iptv_core::parental::Target::settings(), pin.clone()),
+        )
+        .unwrap();
+    let saved = fixture.apply(&plan);
+    assert_eq!(
+        fixture
+            .store()
+            .repair_mapping(fixture.source, &ContentId::from_stored("amber"))
+            .unwrap(),
+        Some(Some(EpgOverride::Disabled))
+    );
+
+    // Re-locking settings must reject undo_guide_repair and preserve the commit.
+    fixture.owner.parental_lock();
+    assert_eq!(
+        fixture.drive(
+            fixture
+                .owner
+                .undo_guide_repair(saved.commit.id.clone(), InspectionControl::default())
+        ),
+        Err(Error::Inspection(InspectionError::PermissionDenied))
+    );
+    assert_eq!(
+        fixture
+            .store()
+            .repair_mapping(fixture.source, &ContentId::from_stored("amber"))
+            .unwrap(),
+        Some(Some(EpgOverride::Disabled))
+    );
+
+    // Re-unlocking settings allows undo_guide_repair to revert the commit.
+    fixture
+        .drive(
+            fixture
+                .owner
+                .parental_authorize(iptv_core::parental::Target::settings(), pin),
+        )
+        .unwrap();
+    fixture
+        .drive(
+            fixture
+                .owner
+                .undo_guide_repair(saved.commit.id, InspectionControl::default()),
+        )
+        .unwrap();
+    assert_eq!(
+        fixture
+            .store()
+            .repair_mapping(fixture.source, &ContentId::from_stored("amber"))
+            .unwrap(),
+        Some(None)
+    );
+}
+
+#[test]
+fn queued_apply_and_undo_reject_after_mid_flight_parental_lock_even_if_reunlocked() {
+    let fixture = Fixture::new();
+    let pin = iptv_core::parental::Pin::parse("1234").unwrap();
+    fixture
+        .drive(fixture.owner.parental_change_pin(None, pin.clone()))
+        .unwrap();
+    fixture
+        .owner
+        .set_setting(
+            iptv_settings::keys::PARENTAL_REQUIRE_PIN_FOR.as_str(),
+            iptv_settings::Value::choice("blocked_content_and_settings"),
+        )
+        .unwrap();
+    fixture
+        .drive(
+            fixture
+                .owner
+                .parental_authorize(iptv_core::parental::Target::settings(), pin.clone()),
+        )
+        .unwrap();
+
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let local = tokio::task::LocalSet::new();
+
+    // 1. Hold the real SQLite writer lane, poll `apply_guide_repair` until its
+    // writer job is genuinely queued behind the barrier, then lock + re-unlock
+    // before releasing the barrier.
+    let plan = fixture.preview(fixture.request("amber", Target::NoGuide));
+    let apply_result = local.block_on(&rt, async {
+        let (entered, held) = futures_channel::oneshot::channel();
+        let (release, released) = mpsc::channel();
+        let blocker = fixture.owner.services().call(move |_| {
+            let _ = entered.send(());
+            let _ = released.recv();
+            Ok(())
+        });
+        held.await.unwrap();
+
+        let owner = fixture.owner.clone();
+        let plan_id = plan.id.clone();
+        let plan_digest = plan.digest;
+        let handle = tokio::task::spawn_local(async move {
+            owner
+                .apply_guide_repair(plan_id, plan_digest, InspectionControl::default())
+                .await
+        });
+        tokio::time::timeout(Duration::from_secs(10), async {
+            while fixture.owner.store_queue_stats()[0].pending < 1 {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("apply writer job did not enqueue behind barrier");
+
+        fixture.owner.parental_lock();
+        release.send(()).unwrap();
+        blocker.await.unwrap();
+        let result = tokio::time::timeout(Duration::from_secs(10), handle)
+            .await
+            .expect("apply task timed out")
+            .unwrap();
+        // Verify re-unlocking afterward cannot retroactively validate the revoked attempt.
+        fixture
+            .owner
+            .parental_authorize(iptv_core::parental::Target::settings(), pin.clone())
+            .await
+            .unwrap();
+        result
+    });
+    assert_eq!(
+        apply_result,
+        Err(Error::Inspection(InspectionError::PermissionDenied))
+    );
+    assert_eq!(
+        fixture
+            .store()
+            .repair_mapping(fixture.source, &ContentId::from_stored("amber"))
+            .unwrap(),
+        Some(None)
+    );
+
+    // 2. Commit while unlocked, then verify queued undo is rejected when locked
+    // while genuinely queued behind the writer barrier.
+    let saved = fixture.apply(&plan);
+    let undo_result = local.block_on(&rt, async {
+        let (entered, held) = futures_channel::oneshot::channel();
+        let (release, released) = mpsc::channel();
+        let blocker = fixture.owner.services().call(move |_| {
+            let _ = entered.send(());
+            let _ = released.recv();
+            Ok(())
+        });
+        held.await.unwrap();
+
+        let owner = fixture.owner.clone();
+        let commit_id = saved.commit.id.clone();
+        let handle = tokio::task::spawn_local(async move {
+            owner
+                .undo_guide_repair(commit_id, InspectionControl::default())
+                .await
+        });
+        tokio::time::timeout(Duration::from_secs(10), async {
+            while fixture.owner.store_queue_stats()[0].pending < 1 {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("undo writer job did not enqueue behind barrier");
+
+        fixture.owner.parental_lock();
+        release.send(()).unwrap();
+        blocker.await.unwrap();
+        tokio::time::timeout(Duration::from_secs(10), handle)
+            .await
+            .expect("undo task timed out")
+            .unwrap()
+    });
+    assert_eq!(
+        undo_result,
+        Err(Error::Inspection(InspectionError::PermissionDenied))
+    );
+    assert_eq!(
+        fixture
+            .store()
+            .repair_mapping(fixture.source, &ContentId::from_stored("amber"))
+            .unwrap(),
+        Some(Some(EpgOverride::Disabled))
+    );
+}
