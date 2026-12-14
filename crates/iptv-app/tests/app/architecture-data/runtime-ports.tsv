@@ -323,6 +323,7 @@ settings	set_setting
 settings	set_vpn_enabled
 settings	settings
 settings	shown_source
+settings	shown_sources
 settings	shown_sources_summary
 settings	switch_all_playlists
 settings	system_never_matches_frame_rate

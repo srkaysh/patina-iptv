@@ -183,6 +183,10 @@ impl SettingsPort for FakeSettingsPort {
         None
     }
 
+    fn shown_sources(&self) -> Vec<SourceId> {
+        self.shown_source().into_iter().collect()
+    }
+
     fn shown_sources_summary(&self) -> Option<(usize, usize, usize)> {
         None
     }

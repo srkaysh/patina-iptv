@@ -241,6 +241,7 @@ pub(crate) trait SettingsPort {
     fn restore_is_pending(&self) -> bool;
     fn guide_status(&self) -> GuideStatus;
     fn shown_source(&self) -> Option<SourceId>;
+    fn shown_sources(&self) -> Vec<SourceId>;
     fn shown_sources_summary(&self) -> Option<(usize, usize, usize)>;
     fn clear_watch_history(&self) -> BoxFuture<bool>;
     fn refresh_watch_order(&self);
@@ -1318,6 +1319,91 @@ impl SettingsStore {
         }));
     }
 
+    fn shown_source_targets(&self) -> Option<Vec<(SourceId, String)>> {
+        let port = self.port();
+        let shown = port.shown_sources();
+        if shown.is_empty() {
+            return None;
+        }
+        let playlists = port.playlists();
+        let mut targets = Vec::with_capacity(shown.len());
+        for id in shown {
+            let playlist = playlists.iter().find(|p| p.id == id)?;
+            targets.push((id, playlist.incarnation.clone()));
+        }
+        targets.sort_by_key(|(id, _)| id.0);
+        Some(targets)
+    }
+
+    fn run_epg_action(
+        &self,
+        key: &'static str,
+        epoch: u64,
+        targets: Option<Vec<(SourceId, String)>>,
+    ) {
+        if !self.is_session_current(epoch) {
+            return;
+        }
+        let Some(expected) = targets else {
+            if !self.needs_settings_pin() && self.port().shown_sources().is_empty() {
+                if key == "epg.clear" {
+                    self.notices().notify(StoreNotice::NoPlaylistOnScreen);
+                } else {
+                    self.port()
+                        .notify_raw(tr("This playlist has no guide source switched on"));
+                }
+            }
+            return;
+        };
+        if self.shown_source_targets().as_ref() != Some(&expected) {
+            return;
+        }
+        let store = *self;
+        if self.needs_settings_pin() {
+            let expected_current = expected.clone();
+            (self.hooks().protected_settings_if)(
+                Box::new(move || {
+                    store.is_session_current(epoch)
+                        && store.shown_source_targets().as_ref() == Some(&expected_current)
+                }),
+                Box::new(move || store.run_epg_action(key, epoch, Some(expected))),
+            );
+            return;
+        }
+        let port = self.port();
+        let owner = self.owner;
+        match key {
+            "epg.update_now" => {
+                if port.update_guide_now(Box::new(move || {
+                    if owner.is_live() {
+                        store.on_external_changed();
+                    }
+                })) {
+                    self.on_external_changed();
+                } else {
+                    port.notify_raw(tr("This playlist has no guide source switched on"));
+                }
+            }
+            "epg.clear" => {
+                let notices = self.notices();
+                let cleared = port.clear_guide_data(Box::new(move |deleted| {
+                    notices.notify(if deleted {
+                        StoreNotice::GuideDataDeleted
+                    } else {
+                        StoreNotice::GuideDataDeleteFailed
+                    });
+                    if owner.is_live() {
+                        store.on_external_changed();
+                    }
+                }));
+                if !cleared {
+                    self.notices().notify(StoreNotice::NoPlaylistOnScreen);
+                }
+            }
+            _ => {}
+        }
+    }
+
     fn run(&self, key: &'static str) {
         let epoch = self.session_epoch();
         if key == "general.vpn" {
@@ -1330,6 +1416,11 @@ impl SettingsStore {
                 return;
             }
             self.run_vpn_toggle(!state.enabled(), epoch);
+            return;
+        }
+        if matches!(key, "epg.clear" | "epg.update_now") {
+            let targets = self.shown_source_targets();
+            self.run_epg_action(key, epoch, targets);
             return;
         }
         self.run_in_session(key, epoch);
@@ -1417,37 +1508,8 @@ impl SettingsStore {
             "general.send_logs" => {
                 port.run_diagnostics((hooks.backup_create_picker)(), (hooks.pacing_so_far)());
             }
-            "epg.update_now" => {
-                let owner = self.owner;
-                if port.update_guide_now(Box::new(move || {
-                    if owner.is_live() {
-                        store.on_external_changed();
-                    }
-                })) {
-                    self.on_external_changed();
-                } else {
-                    port.notify_raw(tr("This playlist has no guide source switched on"));
-                }
-            }
             "epg.manage_sources" | "epg.add_source" => {
                 (hooks.playlist_action)(SettingsPlaylistAction::GuideSources(port.shown_source()));
-            }
-            "epg.clear" => {
-                let notices = self.notices();
-                let owner = self.owner;
-                let cleared = port.clear_guide_data(Box::new(move |deleted| {
-                    notices.notify(if deleted {
-                        StoreNotice::GuideDataDeleted
-                    } else {
-                        StoreNotice::GuideDataDeleteFailed
-                    });
-                    if owner.is_live() {
-                        store.on_external_changed();
-                    }
-                }));
-                if !cleared {
-                    self.notices().notify(StoreNotice::NoPlaylistOnScreen);
-                }
             }
             "remote.customize" => (hooks.open_remote_editor)(),
             "playlists.manage" => (hooks.playlist_action)(SettingsPlaylistAction::Manage),
@@ -1455,7 +1517,21 @@ impl SettingsStore {
                 self.close();
                 port.switch_all_playlists();
             }
-            "playlists.add" => (hooks.playlist_action)(SettingsPlaylistAction::Add),
+            "playlists.add" => {
+                if port.parental_has_pin() && !port.parental_settings_allowed() {
+                    let playlist_action = Rc::clone(&hooks.playlist_action);
+                    (hooks.request_parental_settings_if)(
+                        Box::new(move || store.is_session_current(epoch)),
+                        Box::new(move || {
+                            if store.is_session_current(epoch) {
+                                playlist_action(SettingsPlaylistAction::Add);
+                            }
+                        }),
+                    );
+                } else {
+                    (hooks.playlist_action)(SettingsPlaylistAction::Add);
+                }
+            }
             "playlists.update_all" => port.refresh_all_playlists(),
             "playlists.reorder" => (hooks.playlist_action)(SettingsPlaylistAction::Reorder),
             other => log::info!("iptv settings: {other} is not implemented yet"),
@@ -1669,14 +1745,17 @@ mod tests {
     #[derive(Default)]
     struct DeferredState {
         settings: RefCell<Settings>,
+        parental_has_pin: Cell<bool>,
         parental_allowed: Cell<bool>,
         vpn_state: Cell<VpnState>,
         playlists: RefCell<Vec<Playlist>>,
+        shown_sources: RefCell<Vec<SourceId>>,
         saved_settings: RefCell<Vec<(String, Value)>>,
         vpn_toggles: RefCell<Vec<bool>>,
         toggled_playlists: RefCell<Vec<SourceId>>,
         cleared_history: Cell<usize>,
         cleared_guide: Cell<usize>,
+        updated_guide: Cell<usize>,
     }
 
     struct DeferredPort(Rc<DeferredState>);
@@ -1730,7 +1809,7 @@ mod tests {
             Box::pin(async { Ok(()) })
         }
         fn parental_has_pin(&self) -> bool {
-            true
+            self.0.parental_has_pin.get()
         }
         fn parental_settings_allowed(&self) -> bool {
             self.0.parental_allowed.get()
@@ -1743,7 +1822,10 @@ mod tests {
             GuideStatus::from_snapshot(None)
         }
         fn shown_source(&self) -> Option<SourceId> {
-            Some(SourceId(1))
+            self.0.shown_sources.borrow().first().copied()
+        }
+        fn shown_sources(&self) -> Vec<SourceId> {
+            self.0.shown_sources.borrow().clone()
         }
         fn shown_sources_summary(&self) -> Option<(usize, usize, usize)> {
             None
@@ -1753,7 +1835,9 @@ mod tests {
             Box::pin(async { true })
         }
         fn refresh_watch_order(&self) {}
-        fn update_guide_now(&self, _on_done: Box<dyn FnOnce()>) -> bool {
+        fn update_guide_now(&self, on_done: Box<dyn FnOnce()>) -> bool {
+            self.0.updated_guide.set(self.0.updated_guide.get() + 1);
+            on_done();
             true
         }
         fn clear_guide_data(&self, on_done: Box<dyn FnOnce(bool)>) -> bool {
@@ -1798,6 +1882,28 @@ mod tests {
         fn dismiss_keyboard(&self) {}
     }
 
+    fn synthetic_playlist(id: i64, incarnation: &str) -> Playlist {
+        Playlist {
+            incarnation: incarnation.into(),
+            policy: Default::default(),
+            id: SourceId(id),
+            name: format!("Synthetic {id}"),
+            kind: iptv_providers::model::SourceKind::M3u,
+            channels: 1,
+            has_movies: false,
+            has_series: false,
+            movies_failed: None,
+            series_failed: None,
+            updated_at: None,
+            failed: None,
+            guides: Vec::new(),
+            guide_failed: false,
+            user_agent: None,
+            from_file: false,
+            linked: false,
+        }
+    }
+
     fn protected_settings_state() -> Rc<DeferredState> {
         let mut settings = Settings::new();
         settings
@@ -1808,8 +1914,11 @@ mod tests {
             .unwrap();
         Rc::new(DeferredState {
             settings: RefCell::new(settings),
+            parental_has_pin: Cell::new(true),
             parental_allowed: Cell::new(true),
             vpn_state: Cell::new(VpnState::Off),
+            playlists: RefCell::new(vec![synthetic_playlist(1, "inc-1")]),
+            shown_sources: RefCell::new(vec![SourceId(1)]),
             ..Default::default()
         })
     }
@@ -2197,6 +2306,142 @@ mod tests {
             );
             done();
             assert!(state.toggled_playlists.borrow().is_empty());
+        });
+        owner.dispose();
+    }
+
+    #[test]
+    fn epg_clear_and_update_reject_changed_or_replaced_shown_source_after_pin() {
+        let rt = nsh_core::element::Runtime::default();
+        let _entered = rt.enter();
+        let state = protected_settings_state();
+        *state.playlists.borrow_mut() = vec![
+            synthetic_playlist(1, "inc-a"),
+            synthetic_playlist(2, "inc-b"),
+        ];
+        *state.shown_sources.borrow_mut() = vec![SourceId(1)];
+        let parked: ParkedGuard = Rc::default();
+        let parked_hook = Rc::clone(&parked);
+        let mut hooks = crate::stores::fakes::settings::hooks();
+        hooks.protected_settings_if = Rc::new(move |current, done| {
+            *parked_hook.borrow_mut() = Some((current, done));
+        });
+        let (owner, ()) = nsh_core::element::create_root(|| {
+            let store = SettingsStore::new(
+                DeferredPort(Rc::clone(&state)),
+                ReadyTasks,
+                NoNotices,
+                NoKeyboard,
+                hooks,
+            );
+            store.open();
+            state.parental_allowed.set(false);
+            store.run("epg.clear");
+            assert!(parked.borrow().is_some());
+
+            // Shown source switches from A (1) to B (2) while PIN is pending.
+            *state.shown_sources.borrow_mut() = vec![SourceId(2)];
+            state.parental_allowed.set(true);
+            let (current, done) = parked.borrow_mut().take().unwrap();
+            assert!(
+                !current(),
+                "epg.clear guard must retire when shown source changes in-session"
+            );
+            done();
+            assert_eq!(
+                state.cleared_guide.get(),
+                0,
+                "epg.clear must not delete guide data for a different shown source"
+            );
+
+            // Same SourceId(1) is replaced with a new incarnation while PIN is pending.
+            *state.shown_sources.borrow_mut() = vec![SourceId(1)];
+            state.parental_allowed.set(false);
+            store.run("epg.update_now");
+            assert!(parked.borrow().is_some());
+
+            state.playlists.borrow_mut()[0].incarnation = "inc-a-replaced".into();
+            state.parental_allowed.set(true);
+            let (current, done) = parked.borrow_mut().take().unwrap();
+            assert!(
+                !current(),
+                "epg.update_now guard must retire when shown source incarnation changes"
+            );
+            done();
+            assert_eq!(
+                state.updated_guide.get(),
+                0,
+                "epg.update_now must not run for a replaced playlist incarnation"
+            );
+        });
+        owner.dispose();
+    }
+
+    #[test]
+    fn stale_add_playlist_under_content_only_pin_after_close_and_reopen_does_not_open_wizard() {
+        let rt = nsh_core::element::Runtime::default();
+        let _entered = rt.enter();
+        let mut settings = Settings::new();
+        settings
+            .set(
+                keys::PARENTAL_REQUIRE_PIN_FOR.as_str(),
+                Value::choice("blocked_content"),
+            )
+            .unwrap();
+        let state = Rc::new(DeferredState {
+            settings: RefCell::new(settings),
+            parental_has_pin: Cell::new(true),
+            parental_allowed: Cell::new(false),
+            vpn_state: Cell::new(VpnState::Off),
+            playlists: RefCell::new(vec![synthetic_playlist(1, "inc-1")]),
+            shown_sources: RefCell::new(vec![SourceId(1)]),
+            ..Default::default()
+        });
+        let parked: ParkedGuard = Rc::default();
+        let parked_hook = Rc::clone(&parked);
+        let actions = Rc::new(RefCell::new(Vec::new()));
+        let actions_hook = Rc::clone(&actions);
+        let mut hooks = crate::stores::fakes::settings::hooks();
+        hooks.request_parental_settings_if = Rc::new(move |current, done| {
+            *parked_hook.borrow_mut() = Some((current, done));
+        });
+        hooks.playlist_action = Rc::new(move |action| {
+            actions_hook.borrow_mut().push(action);
+        });
+        let (owner, ()) = nsh_core::element::create_root(|| {
+            let store = SettingsStore::new(
+                DeferredPort(Rc::clone(&state)),
+                ReadyTasks,
+                NoNotices,
+                NoKeyboard,
+                hooks,
+            );
+            store.open();
+            store.run("playlists.add");
+            assert!(
+                parked.borrow().is_some(),
+                "playlists.add under content-only PIN must park behind request_parental_settings_if"
+            );
+            assert!(actions.borrow().is_empty());
+
+            store.close();
+            store.open();
+            let (current, done) = parked.borrow_mut().take().unwrap();
+            assert!(
+                !current(),
+                "reopened Settings session must retire playlists.add secondary PIN guard"
+            );
+            done();
+            assert!(
+                actions.borrow().is_empty(),
+                "stale playlists.add after close/reopen must not open wizard"
+            );
+
+            // Direct no-PIN path still opens wizard immediately without parking.
+            state.parental_has_pin.set(false);
+            store.run("playlists.add");
+            assert!(parked.borrow().is_none());
+            assert_eq!(*actions.borrow(), vec![SettingsPlaylistAction::Add]);
         });
         owner.dispose();
     }
