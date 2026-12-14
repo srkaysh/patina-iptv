@@ -64,6 +64,8 @@ fn occurrence_job(request: &Request, jobs: Vec<Job>) -> Option<Job> {
         .max_by_key(|job| job.status == Status::Recording)
 }
 
+pub(crate) type RecordingStart = Box<dyn FnOnce() -> Result<PlaySource, ()>>;
+
 /// Narrow runtime and host port for [`RecordingsStore`].
 pub(crate) trait RecordingsPort {
     fn has_workers(&self) -> bool;
@@ -86,7 +88,7 @@ pub(crate) trait RecordingsPort {
         request: Request,
         airing: Option<iptv_core::recording::AiringTarget>,
     ) -> BoxFuture<Result<(), Option<&'static str>>>;
-    fn open_recording(&self, id: JobId) -> BoxFuture<Result<PlaySource, ()>>;
+    fn prepare_recording(&self, id: JobId) -> BoxFuture<Result<RecordingStart, ()>>;
     fn delete_recording(&self, id: JobId) -> BoxFuture<Result<(), ()>>;
     fn stop_recording(
         &self,
@@ -112,7 +114,7 @@ pub(crate) struct RecordingsHooks {
         Rc<dyn Fn(iptv_core::parental::Target, Box<dyn Fn() -> bool>, Box<dyn FnOnce()>)>,
     pub(crate) playing_recorded: Rc<dyn Fn() -> Option<(JobId, String)>>,
     pub(crate) playing_live_channel: Rc<dyn Fn() -> Option<usize>>,
-    pub(crate) flush_on_demand: Rc<dyn Fn()>,
+    pub(crate) checkpoint_before_playback: Rc<dyn Fn() -> bool>,
     pub(crate) play_recording: Rc<dyn Fn(Job, PlaySource, u64)>,
     pub(crate) stop_playback: Rc<dyn Fn()>,
     pub(crate) return_to_player: Rc<dyn Fn()>,
@@ -798,20 +800,23 @@ impl RecordingsStore {
             s.error = None;
         });
         let hooks = self.hooks();
-        (hooks.flush_on_demand)();
+        if !(hooks.checkpoint_before_playback)() {
+            self.cancel_play();
+            return;
+        }
         let store = *self;
         let port = self.port();
         self.tasks().spawn(Box::pin(async move {
             let id = job.id;
             let mut opening = pin!(async move {
                 let progress = port.recording_progress(id).await;
-                let source = port.open_recording(id).await?;
+                let start = port.prepare_recording(id).await?;
                 let resume = if action == RecordingAction::PlayFromBeginning {
                     0
                 } else {
                     progress.resume_ms()
                 };
-                Ok((source, resume))
+                Ok((start, resume))
             });
             let mut canceled = pin!(cancel.canceled());
             let result = poll_fn(|cx| {
@@ -825,6 +830,16 @@ impl RecordingsStore {
                 return;
             };
             store.cancel_play();
+            let result = match result {
+                Ok((start, resume)) => {
+                    // The departing recording can still save through its own lease.
+                    if !(hooks.checkpoint_before_playback)() {
+                        return;
+                    }
+                    start().map(|source| (source, resume))
+                }
+                Err(()) => Err(()),
+            };
             match result {
                 Ok((source, resume)) => {
                     store.screen.update(Screen::close);
@@ -1029,6 +1044,8 @@ mod tests {
         tasks: RefCell<Vec<BoxFuture<()>>>,
         stopped_playback: Cell<usize>,
         played: Cell<usize>,
+        activated: Cell<usize>,
+        playback_blocked: Cell<bool>,
         parental_prompts: Cell<usize>,
         parental_reply: RefCell<Option<oneshot::Receiver<()>>>,
         delete_replies: RefCell<HashMap<JobId, oneshot::Receiver<()>>>,
@@ -1100,11 +1117,16 @@ mod tests {
         ) -> BoxFuture<Result<(), Option<&'static str>>> {
             Box::pin(async { Ok(()) })
         }
-        fn open_recording(&self, _id: JobId) -> BoxFuture<Result<PlaySource, ()>> {
+        fn prepare_recording(&self, _id: JobId) -> BoxFuture<Result<RecordingStart, ()>> {
             let reply = self.0.open_reply.borrow_mut().take();
+            let state = Rc::clone(&self.0);
             Box::pin(async move {
                 reply.ok_or(())?.await.map_err(|_| ())?;
-                Ok(PlaySource::new("http://127.0.0.1:1/generated.ts"))
+                let start: RecordingStart = Box::new(move || {
+                    state.activated.set(state.activated.get() + 1);
+                    Ok(PlaySource::new("http://127.0.0.1:1/generated.ts"))
+                });
+                Ok(start)
             })
         }
         fn delete_recording(&self, id: JobId) -> BoxFuture<Result<(), ()>> {
@@ -1182,6 +1204,7 @@ mod tests {
         let playing = Rc::clone(state);
         let stopping = Rc::clone(state);
         let parental = Rc::clone(state);
+        let admission = Rc::clone(state);
         RecordingsStore::new(
             FakePort(Rc::clone(state)),
             FakePort(Rc::clone(state)),
@@ -1201,7 +1224,7 @@ mod tests {
                 }),
                 playing_recorded: Rc::new(|| None),
                 playing_live_channel: Rc::new(|| None),
-                flush_on_demand: Rc::new(|| {}),
+                checkpoint_before_playback: Rc::new(move || !admission.playback_blocked.get()),
                 play_recording: Rc::new(move |_, _, _| {
                     playing.played.set(playing.played.get() + 1)
                 }),
@@ -1388,6 +1411,36 @@ mod tests {
             assert!(task.as_mut().poll(&mut cx).is_ready());
             assert_eq!(state.played.get(), 0);
             assert!(!store.read_screen(|s| s.row_busy(JobId(1))));
+        });
+        root.dispose();
+    }
+
+    #[test]
+    fn cast_starting_during_relay_preparation_clears_pending_playback_without_adoption() {
+        let rt = nsh_core::element::Runtime::default();
+        let _entered = rt.enter();
+        let (root, ()) = create_root(|| {
+            let state = Rc::new(FakeState::default());
+            state.jobs.borrow_mut().push(sample_recording(1));
+            let store = fake_store(&state);
+            store.open();
+            state.drain();
+
+            let (release, reply) = oneshot::channel();
+            *state.open_reply.borrow_mut() = Some(reply);
+            store.activate_job(JobId(1));
+            let mut task = state.tasks.borrow_mut().pop().unwrap();
+            let mut cx = Context::from_waker(Waker::noop());
+            assert!(task.as_mut().poll(&mut cx).is_pending());
+            assert_eq!(store.read_screen(|s| s.pending_play), Some(JobId(1)));
+
+            state.playback_blocked.set(true);
+            release.send(()).unwrap();
+            assert!(task.as_mut().poll(&mut cx).is_ready());
+            assert!(store.is_open());
+            assert_eq!(store.read_screen(|s| s.pending_play), None);
+            assert_eq!(state.activated.get(), 0);
+            assert_eq!(state.played.get(), 0);
         });
         root.dispose();
     }

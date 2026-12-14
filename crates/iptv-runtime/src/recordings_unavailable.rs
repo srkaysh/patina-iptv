@@ -15,6 +15,9 @@ fn unavailable() -> Error {
     Error::unavailable(iptv_core::message::key("Recording unavailable"))
 }
 
+/// This runtime cannot prepare a native recording.
+pub struct PreparedRecording(std::convert::Infallible);
+
 /// The recording state of one owner: nothing to hold without capture.
 #[derive(Default)]
 pub(crate) struct State;
@@ -203,6 +206,12 @@ impl Runtime {
         Ok(())
     }
     pub async fn open_recording(&self, _id: JobId) -> Result<PlaySource, Error> {
+        Err(unavailable())
+    }
+    pub async fn prepare_recording(&self, _id: JobId) -> Result<PreparedRecording, Error> {
+        Err(unavailable())
+    }
+    pub fn activate_recording(&self, _prepared: PreparedRecording) -> Result<PlaySource, Error> {
         Err(unavailable())
     }
     pub async fn recording_progress_points(

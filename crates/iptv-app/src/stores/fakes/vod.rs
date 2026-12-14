@@ -33,6 +33,7 @@ pub(crate) struct FakeVodState {
     pub(crate) retry_details: Option<Details>,
     pub(crate) plays: Vec<(Key, bool)>,
     pub(crate) autoplay: bool,
+    pub(crate) parental_reply: Option<futures_channel::oneshot::Receiver<bool>>,
     pub(crate) trailer_reply: Option<futures_channel::oneshot::Receiver<()>>,
     pub(crate) cards: Vec<Card>,
 }
@@ -62,7 +63,13 @@ impl VodPort for FakeVodPort {
         false
     }
     fn parental_check(&self, _key: Key) -> BoxFuture<bool> {
-        Box::pin(async { true })
+        let reply = self.0.borrow_mut().parental_reply.take();
+        Box::pin(async move {
+            match reply {
+                Some(reply) => reply.await.unwrap_or(false),
+                None => true,
+            }
+        })
     }
     fn reserve_viewing(&self, _surface: usize, _source: SourceId) -> bool {
         true

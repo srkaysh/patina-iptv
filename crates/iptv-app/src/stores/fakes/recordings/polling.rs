@@ -54,7 +54,7 @@ fn RecordingLibrary() -> impl IntoElement {
             }),
             playing_recorded: Rc::new(|| None),
             playing_live_channel: Rc::new(|| Some(0)),
-            flush_on_demand: Rc::new(|| {}),
+            checkpoint_before_playback: Rc::new(|| true),
             play_recording: Rc::new(|_, _, _| {}),
             stop_playback: Rc::new(|| {}),
             return_to_player: Rc::new(|| {}),

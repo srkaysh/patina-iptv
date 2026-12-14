@@ -283,12 +283,19 @@ enum TrailerOpen {
     Failed(u64),
 }
 
+#[derive(Clone)]
+struct EndedEpisode {
+    key: Key,
+    generation: u64,
+}
+
 #[derive(Clone, Copy)]
 pub(crate) struct VodStore {
     owner: Owner,
     screen: Signal<Screen>,
     deps: Stored<Rc<Deps>>,
     progress_refresh: Stored<ProgressRefresh>,
+    episode_end_generation: Stored<u64>,
     trailer_open: Signal<Option<TrailerOpen>>,
 }
 
@@ -302,6 +309,7 @@ impl VodStore {
             owner: Owner::current(),
             screen: signal(Screen::default()),
             progress_refresh: stored(ProgressRefresh::default()),
+            episode_end_generation: stored(0),
             trailer_open: signal(None),
             deps: stored(Rc::new(Deps {
                 port: Rc::new(port),
@@ -1400,7 +1408,7 @@ impl VodStore {
         key: Key,
         restart: bool,
         full_screen: bool,
-        after: Option<Key>,
+        after: Option<EndedEpisode>,
     ) {
         let Some(deps) = self.deps() else {
             return;
@@ -1421,7 +1429,7 @@ impl VodStore {
                 let deps = Rc::clone(&deps);
                 move || {
                     if let Some(ended) = &after
-                        && (deps.hooks.vod_playing_ended_is)(ended)
+                        && self.owns_episode_end(ended, &deps.hooks)
                     {
                         (deps.hooks.stop_playback)();
                     }
@@ -1436,7 +1444,7 @@ impl VodStore {
             }
             self.screen.update(|s| s.busy = false);
             if let Some(ended) = &after {
-                let held = (deps.hooks.vod_playing_ended_is)(ended);
+                let held = self.owns_episode_end(ended, &deps.hooks);
                 let there = matches!(
                     ((deps.hooks.where_watched)(&series), full_screen),
                     (Watched::FullScreen, true) | (Watched::Details, false)
@@ -1471,6 +1479,12 @@ impl VodStore {
         }));
     }
 
+    fn owns_episode_end(self, ended: &EndedEpisode, hooks: &VodHooks) -> bool {
+        self.episode_end_generation
+            .with(|generation| *generation == ended.generation)
+            && (hooks.vod_playing_ended_is)(&ended.key)
+    }
+
     pub(crate) fn on_episode_ended(
         self,
         ended: Key,
@@ -1484,12 +1498,24 @@ impl VodStore {
         if !(deps.hooks.vod_playing_key_is)(&ended) {
             return;
         }
+        // Reaching EOF again after a seek can keep both the key and the
+        // native source. Each EOF still owns only its own continuation.
+        let generation = self.episode_end_generation.with(|generation| {
+            *generation = generation.wrapping_add(1);
+            *generation
+        });
         self.mark_watched(&mut details, &ended, true);
         let autoplay = deps.port.autoplay_next_episode();
         match (deps.hooks.where_watched)(&details.item.key) {
-            Watched::FullScreen | Watched::Details if autoplay => {
-                self.autoplay_next(ended, details, next_key, next_season)
-            }
+            Watched::FullScreen | Watched::Details if autoplay => self.autoplay_next(
+                EndedEpisode {
+                    key: ended,
+                    generation,
+                },
+                details,
+                next_key,
+                next_season,
+            ),
             watched => self.wait_for_next(watched, details, &ended, next_key, next_season),
         }
     }
@@ -1517,7 +1543,7 @@ impl VodStore {
         }
     }
 
-    fn autoplay_next(self, ended: Key, details: Details, key: Key, season: u32) {
+    fn autoplay_next(self, ended: EndedEpisode, details: Details, key: Key, season: u32) {
         let Some(deps) = self.deps() else {
             return;
         };
@@ -1528,7 +1554,7 @@ impl VodStore {
             let series_allowed = deps.port.parental_check(series.clone()).await;
             let next_allowed = series_allowed && deps.port.parental_check(key.clone()).await;
             // Seeking back into the same episode cancels automatic advance.
-            if !self.is_live() || !(deps.hooks.vod_playing_ended_is)(&ended) {
+            if !self.is_live() || !self.owns_episode_end(&ended, &deps.hooks) {
                 return;
             }
             let generation_current = self.screen.with_untracked(|s| s.generation) == generation;
@@ -1542,7 +1568,7 @@ impl VodStore {
                 }
                 Watched::Details if next_allowed => {
                     let current = self.edit(|s| {
-                        if s.select_next_episode(&details, &ended, key.clone(), None) {
+                        if s.select_next_episode(&details, &ended.key, key.clone(), None) {
                             s.details.clone()
                         } else {
                             None
@@ -1554,7 +1580,7 @@ impl VodStore {
                         (deps.hooks.stop_playback)();
                     }
                 }
-                watched => self.wait_for_next(watched, details, &ended, key, season),
+                watched => self.wait_for_next(watched, details, &ended.key, key, season),
             }
         }));
     }
@@ -2073,6 +2099,67 @@ mod tests {
             queue.pump();
             assert_eq!(published.borrow().len(), usize::from(!restart));
         }
+        assert_eq!(*published.borrow(), [second]);
+        owner.dispose();
+    }
+
+    #[test]
+    fn replaying_and_ending_the_same_episode_retires_its_first_autoplay() {
+        let rt = nsh_core::element::Runtime::default();
+        let _entered = rt.enter();
+        let queue = Rc::new(TestQueue::default());
+        let state = Rc::new(RefCell::new(FakeVodState {
+            autoplay: true,
+            ..Default::default()
+        }));
+        let published = Rc::new(RefCell::new(Vec::new()));
+        let plays = Rc::clone(&published);
+        let (owner, store) = create_root(|| {
+            VodStore::new(
+                FakeVodPort(Rc::clone(&state)),
+                QueuePort(Rc::clone(&queue)),
+                VodHooks {
+                    where_watched: Rc::new(|_| Watched::FullScreen),
+                    vod_playing_key_is: Rc::new(|_| true),
+                    vod_playing_ended_is: Rc::new(|_| true),
+                    play_vod: Rc::new(move |playing, _, _| plays.borrow_mut().push(playing.key)),
+                    ..VodHooks::default()
+                },
+            )
+        });
+        let details = show();
+        let first = details.episodes[0].key.clone();
+        let second = details.episodes[1].key.clone();
+        let finish = || store.on_episode_ended(first.clone(), details.clone(), second.clone(), 1);
+
+        let (release_old, old_source) = futures_channel::oneshot::channel();
+        state.borrow_mut().play_reply = Some(old_source);
+        finish();
+        queue.pump();
+        assert!(state.borrow().play_reply.is_none());
+
+        // The first resolver was still pending throughout seek back and EOF.
+        // The second EOF now owns autoplay but still awaits parental access.
+        let (allow_new, new_access) = futures_channel::oneshot::channel();
+        state.borrow_mut().parental_reply = Some(new_access);
+        finish();
+        queue.pump();
+        assert!(state.borrow().parental_reply.is_none());
+
+        release_old.send(()).unwrap();
+        queue.pump();
+        assert!(
+            published.borrow().is_empty(),
+            "the first EOF published a source"
+        );
+
+        let (release_new, new_source) = futures_channel::oneshot::channel();
+        state.borrow_mut().play_reply = Some(new_source);
+        allow_new.send(true).unwrap();
+        queue.pump();
+        assert!(state.borrow().play_reply.is_none());
+        release_new.send(()).unwrap();
+        queue.pump();
         assert_eq!(*published.borrow(), [second]);
         owner.dispose();
     }

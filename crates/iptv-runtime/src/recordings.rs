@@ -29,6 +29,12 @@ use std::{
 };
 
 #[cfg(test)]
+type RequeueCheckpoint = (
+    tokio::sync::oneshot::Sender<()>,
+    tokio::sync::oneshot::Receiver<()>,
+);
+
+#[cfg(test)]
 type PlaybackCompletion = (
     &'static str,
     tokio::sync::oneshot::Sender<()>,
@@ -376,13 +382,27 @@ pub(crate) struct State {
     preparation_arrivals: Mutex<HashMap<usize, tokio::sync::oneshot::Sender<()>>>,
     #[cfg(all(test, feature = "test-support"))]
     account_refresh: Mutex<Option<Arc<crate::testing::GateState>>>,
-    media_ops: tokio::sync::Mutex<()>,
+    media_ops: Arc<tokio::sync::Mutex<()>>,
+    // Serializes an explicit Stop with the shutdown writer's requeue.
+    capture_changes: tokio::sync::Mutex<()>,
     #[cfg(feature = "test-support")]
     operation_history: Mutex<OperationHistory>,
     #[cfg(test)]
     playback_completion: Mutex<Option<PlaybackCompletion>>,
+    #[cfg(test)]
+    shutdown_requeue: Mutex<Option<RequeueCheckpoint>>,
     playback: Mutex<Option<(JobId, iptv_net::recording_file::RecordingFile)>>,
 }
+/// Retained media ready for the player to adopt. Dropping it closes the
+/// candidate relay and leaves the existing playback lease in place.
+pub struct PreparedRecording {
+    id: JobId,
+    relay: iptv_net::recording_file::RecordingFile,
+    target: iptv_core::parental::Target,
+    services: Services,
+    _media_operation: tokio::sync::OwnedMutexGuard<()>,
+}
+
 impl State {
     const STOP_LIMIT: Duration = Duration::from_secs(15);
 
@@ -1043,6 +1063,14 @@ impl Runtime {
     /// A reserved worker slot does not mean the worker has won that claim.
     pub async fn cancel_recording(&self, id: JobId) -> Result<(), Error> {
         let canceled = self
+            .retire_scheduled_recording(id)
+            .await?
+            .ok_or_else(|| Error::unavailable("Recording unavailable"))?;
+        self.retain_stopped_media(&canceled).await
+    }
+
+    async fn retire_scheduled_recording(&self, id: JobId) -> Result<Option<Job>, Error> {
+        Ok(self
             .services()
             .call(move |store| {
                 let Some(mut job) = store.recording_job(id)? else {
@@ -1062,11 +1090,13 @@ impl Runtime {
                 job.status = status;
                 Ok(Some(job))
             })
-            .await?
-            .ok_or_else(|| Error::unavailable("Recording unavailable"))?;
-        if canceled.status == Status::Partial
+            .await?)
+    }
+
+    async fn retain_stopped_media(&self, job: &Job) -> Result<(), Error> {
+        if job.status == Status::Partial
             && matches!(
-                recover_media(&self.services(), &canceled).await,
+                recover_media(&self.services(), job).await,
                 completion::Transition::Failed
             )
         {
@@ -1078,65 +1108,32 @@ impl Runtime {
     }
 
     pub async fn stop_recording(&self, id: JobId) -> Result<(), Error> {
+        let state = self.recordings.shared();
         #[cfg(feature = "test-support")]
-        self.recordings
-            .shared()
-            .observe_operation(id, "stop requested");
-        if let Some(job) = self
-            .services()
-            .read(move |store| store.recording_job(id))
-            .await?
-            && job.status == Status::Scheduled
-            && job.bytes > 0
-        {
-            let bytes = job.bytes;
-            if self
-                .services()
-                .call(move |store| {
-                    store.transition_recording(
-                        id,
-                        Status::Scheduled,
-                        Status::Partial,
-                        bytes,
-                        "Stopped by you",
-                    )
-                })
-                .await?
-            {
-                // Invalidate the scheduler's stale snapshot before publishing
-                // the spool: no capture may append during this rename.
-                let mut stopped = job;
-                stopped.status = Status::Partial;
-                if matches!(
-                    recover_media(&self.services(), &stopped).await,
-                    completion::Transition::Failed
-                ) {
-                    return Err(Error::unavailable(
-                        "Recording media needs recovery; check storage",
-                    ));
-                }
-                return Ok(());
+        state.observe_operation(id, "stop requested");
+        let signal_worker = || {
+            if let Some((_, stop)) = state.lock().active.get(&id) {
+                stop.cancel();
             }
+        };
+        let stopped = {
+            let _change = state.capture_changes.lock().await;
+            signal_worker();
+            // A worker that already started parking can finish first. Read
+            // the resulting Scheduled row on the writer, retaining its bytes.
+            let stopped = self.retire_scheduled_recording(id).await?;
+            if stopped.is_none() {
+                // The scheduler may have claimed between the first signal
+                // and the conditional write. Its worker now owns the Stop.
+                signal_worker();
+            }
+            stopped
+        };
+        if let Some(job) = stopped {
+            self.retain_stopped_media(&job).await?;
         }
-        if let Some((_, stop)) = self.recordings.shared().lock().active.get(&id) {
-            stop.cancel();
-        }
-        self.services()
-            .call(move |store| {
-                store.transition_recording(
-                    id,
-                    Status::Scheduled,
-                    Status::Canceled,
-                    0,
-                    "Canceled",
-                )?;
-                Ok(())
-            })
-            .await?;
         #[cfg(feature = "test-support")]
-        self.recordings
-            .shared()
-            .observe_operation(id, "stop request processed");
+        state.observe_operation(id, "stop request processed");
         Ok(())
     }
     pub async fn recording_jobs(&self) -> Result<Vec<Job>, Error> {
@@ -1218,10 +1215,16 @@ impl Runtime {
             .await?)
     }
     pub async fn open_recording(&self, id: JobId) -> Result<PlaySource, Error> {
-        let _operation = self.recordings.shared().media_ops.lock().await;
+        self.activate_recording(self.prepare_recording(id).await?)
+    }
+
+    pub async fn prepare_recording(&self, id: JobId) -> Result<PreparedRecording, Error> {
+        let services = self.services();
+        let media_operation = Arc::clone(&self.recordings.shared().media_ops)
+            .lock_owned()
+            .await;
         let (file, target) = self.recording_file_with_target(id).await?;
-        let relay = self
-            .services()
+        let relay = services
             .spawn(async move { iptv_net::recording_file::RecordingFile::start(file) })
             .await
             .map_err(|_| Error::unavailable("Recording unavailable"))?
@@ -1231,14 +1234,34 @@ impl Runtime {
         // A filesystem/relay await must not extend the PIN grant or old owner.
         // Keep the unaccepted relay local so rejection closes its capability.
         self.require_recording_playback(&target)?;
-        let mut source = PlaySource::new(relay.url.clone());
+        Ok(PreparedRecording {
+            id,
+            relay,
+            target,
+            services,
+            _media_operation: media_operation,
+        })
+    }
+
+    /// Replace the previous recording capability only at player handoff.
+    pub fn activate_recording(&self, prepared: PreparedRecording) -> Result<PlaySource, Error> {
+        let services = self.services();
+        if !prepared.services.is_current()
+            || !Arc::ptr_eq(services.service(), prepared.services.service())
+            || services.epoch() != prepared.services.epoch()
+        {
+            return Err(Error::unavailable("Recording unavailable"));
+        }
+        self.require_recording_playback(&prepared.target)?;
+        let mut source = PlaySource::new(prepared.relay.url.clone());
         source.public_only = false;
         *self
             .recordings
             .shared()
             .playback
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some((id, relay));
+            .unwrap_or_else(std::sync::PoisonError::into_inner) =
+            Some((prepared.id, prepared.relay));
         Ok(source)
     }
     pub async fn recording_progress_points(
@@ -2047,8 +2070,8 @@ async fn record(
     let remaining = job.request.end.saturating_sub(now()).max(0) as u64;
     let outcome = tokio::select! {
         biased;
-        _ = shutdown.canceled() => Err("Interrupted when the app closed"),
         _ = stop.canceled() => Ok("Stopped by you"),
+        _ = shutdown.canceled() => Err("Interrupted when the app closed"),
         _ = async {
             let limit = tokio::time::Instant::now() + Duration::from_secs(remaining);
             while now() < job.request.end && tokio::time::Instant::now() < limit {
@@ -2093,22 +2116,35 @@ async fn record(
     let host_stop = state.lock().stop_reasons.remove(&job.id);
     let early = host_stop.or(standby_on_claim.then(|| host::EarlyStop::TvOff.reason()));
     let outcome = early.map_or(outcome, Err);
-    if early.is_none() && shutdown.is_canceled() && state.background() && job.request.end > now() {
-        let bytes = std::fs::symlink_metadata(&partial).map_or(0, |m| m.len() / 188 * 188);
-        if matches!(
-            transition(
-                services,
-                job,
-                Status::Scheduled,
-                bytes,
-                "Resuming interrupted recording"
-            )
-            .await,
-            completion::Transition::Failed
-        ) {
-            state.lock().finalization_errors.insert(job.id);
+    if shutdown.is_canceled() && state.background() {
+        let _change = state.capture_changes.lock().await;
+        // Stop can arrive during the spool drain. Once the writer starts
+        // parking, Stop waits for the resulting row and retains its bytes.
+        if !stop.is_canceled() && job.request.end > now() {
+            #[cfg(test)]
+            {
+                let checkpoint = state.shutdown_requeue.lock().unwrap().take();
+                if let Some((arrived, release)) = checkpoint {
+                    let _ = arrived.send(());
+                    let _ = release.await;
+                }
+            }
+            let bytes = std::fs::symlink_metadata(&partial).map_or(0, |m| m.len() / 188 * 188);
+            if matches!(
+                transition(
+                    services,
+                    job,
+                    Status::Scheduled,
+                    bytes,
+                    "Resuming interrupted recording"
+                )
+                .await,
+                completion::Transition::Failed
+            ) {
+                state.lock().finalization_errors.insert(job.id);
+            }
+            return;
         }
-        return;
     }
     let outcome = if outcome.is_ok() && had_gap.load(Ordering::SeqCst) {
         Err("Recording retained with a gap after interruption")
