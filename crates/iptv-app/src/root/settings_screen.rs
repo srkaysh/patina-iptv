@@ -26,16 +26,18 @@ pub(crate) fn build_settings_store(
 ) -> SettingsStore {
     let hooks = SettingsHooks {
         mappings_changed: Rc::new(move || crate::root::sports::mappings_changed(ui)),
-        request_parental_settings: Rc::new(move |done| {
-            crate::wiring::navigation::request(ui, iptv_core::parental::Target::settings(), done);
+        request_parental_settings_if: Rc::new(move |current, done| {
+            crate::wiring::navigation::request_if(
+                ui,
+                iptv_core::parental::Target::settings(),
+                current,
+                done,
+            );
         }),
         protected_settings_if: Rc::new(move |current, done| {
             if let Some(parental) = ui.run(WindowSet::lookup).parental() {
                 parental.protected_settings_if(current, done);
             }
-        }),
-        settings_guarded: Rc::new(move |done| {
-            crate::wiring::navigation::settings_guarded(ui, done);
         }),
         change_pin: Rc::new(move |still_open| {
             if let Some(parental) = ui.run(WindowSet::lookup).parental() {

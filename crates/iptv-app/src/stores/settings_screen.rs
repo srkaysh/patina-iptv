@@ -256,8 +256,6 @@ pub(crate) trait SettingsPort {
     fn notify_raw(&self, message: &str);
 }
 
-/// Callback passed through a parental/settings guard.
-pub(crate) type GuardedCallback = Rc<dyn Fn(Box<dyn FnOnce()>)>;
 /// Callback passed through a conditional parental/settings guard.
 pub(crate) type ConditionalGuardedCallback = Rc<dyn Fn(Box<dyn Fn() -> bool>, Box<dyn FnOnce()>)>;
 /// Callback opening the parental PIN change flow.
@@ -267,9 +265,8 @@ pub(crate) type ChangePinCallback = Rc<dyn Fn(Box<dyn Fn() -> bool>)>;
 #[derive(Clone)]
 pub(crate) struct SettingsHooks {
     pub(crate) mappings_changed: Rc<dyn Fn()>,
-    pub(crate) request_parental_settings: GuardedCallback,
+    pub(crate) request_parental_settings_if: ConditionalGuardedCallback,
     pub(crate) protected_settings_if: ConditionalGuardedCallback,
-    pub(crate) settings_guarded: GuardedCallback,
     pub(crate) change_pin: ChangePinCallback,
     pub(crate) backup_command: Rc<dyn Fn(BackupCommand)>,
     pub(crate) share_library: Rc<dyn Fn()>,
@@ -473,16 +470,18 @@ impl SettingsStore {
                 self.toggle_playlist_visibility(SourceId(id));
             }
             Effect::PlaylistActions(id) | Effect::ConfirmPlaylistDeletion(id) => {
+                let epoch = self.session_epoch();
                 let playlist_action = Rc::clone(&hooks.playlist_action);
                 let action = if matches!(effect, Effect::PlaylistActions(_)) {
                     SettingsPlaylistAction::Options(SourceId(id))
                 } else {
                     SettingsPlaylistAction::Delete(SourceId(id))
                 };
+                let guard = |then| store.guard_session_action(epoch, then);
                 guard_playlist_action(
                     SourceId(id),
                     move || port.playlists(),
-                    &*hooks.settings_guarded,
+                    &guard,
                     move || playlist_action(action),
                 );
             }
@@ -588,7 +587,10 @@ impl SettingsStore {
             && !port.parental_settings_allowed()
         {
             let store = *self;
-            (self.hooks().request_parental_settings)(Box::new(move || store.open()));
+            (self.hooks().request_parental_settings_if)(
+                Box::new(|| true),
+                Box::new(move || store.open()),
+            );
             return;
         }
         if !self.is_open() {
@@ -629,11 +631,13 @@ impl SettingsStore {
 
     fn toggle_playlist_visibility(&self, id: SourceId) {
         let store = *self;
+        let epoch = self.session_epoch();
         let port = self.port();
+        let guard = |then| store.guard_session_action(epoch, then);
         guard_playlist_action(
             id,
             move || port.playlists(),
-            &*self.hooks().settings_guarded,
+            &guard,
             move || {
                 if !store.owner.is_live() {
                     return;
@@ -1264,6 +1268,22 @@ impl SettingsStore {
             && !port.parental_settings_allowed()
     }
 
+    fn guard_session_action(&self, epoch: u64, then: Box<dyn FnOnce()>) {
+        let store = *self;
+        if self.needs_settings_pin() {
+            (self.hooks().protected_settings_if)(
+                Box::new(move || store.is_session_current(epoch)),
+                Box::new(move || {
+                    if store.is_session_current(epoch) {
+                        then();
+                    }
+                }),
+            );
+        } else if self.is_session_current(epoch) {
+            then();
+        }
+    }
+
     fn run_vpn_toggle(&self, enable: bool, epoch: u64) {
         if !self.is_session_current(epoch) {
             return;
@@ -1355,7 +1375,7 @@ impl SettingsStore {
             }
             "search.clear_history" => (hooks.clear_search_history)(),
             "parental.change_pin" => {
-                (hooks.change_pin)(Box::new(move || store.is_open_untracked()));
+                (hooks.change_pin)(Box::new(move || store.is_session_current(epoch)));
             }
             "general.check_updates" => (hooks.open_updates)(),
             "about.privacy_policy" => {
@@ -1373,13 +1393,25 @@ impl SettingsStore {
                 } else {
                     &hooks.import_library
                 });
-                (hooks.request_parental_settings)(Box::new(move || open()));
+                (hooks.request_parental_settings_if)(
+                    Box::new(move || store.is_session_current(epoch)),
+                    Box::new(move || {
+                        if store.is_session_current(epoch) {
+                            open();
+                        }
+                    }),
+                );
             }
             "general.backup" => {
                 let backup = Rc::clone(&hooks.backup_command);
-                (hooks.request_parental_settings)(Box::new(move || {
-                    backup(BackupCommand::Export);
-                }));
+                (hooks.request_parental_settings_if)(
+                    Box::new(move || store.is_session_current(epoch)),
+                    Box::new(move || {
+                        if store.is_session_current(epoch) {
+                            backup(BackupCommand::Export);
+                        }
+                    }),
+                );
             }
             "general.restore" => (hooks.backup_command)(BackupCommand::RequestRestore),
             "general.send_logs" => {
@@ -1639,8 +1671,10 @@ mod tests {
         settings: RefCell<Settings>,
         parental_allowed: Cell<bool>,
         vpn_state: Cell<VpnState>,
+        playlists: RefCell<Vec<Playlist>>,
         saved_settings: RefCell<Vec<(String, Value)>>,
         vpn_toggles: RefCell<Vec<bool>>,
+        toggled_playlists: RefCell<Vec<SourceId>>,
         cleared_history: Cell<usize>,
         cleared_guide: Cell<usize>,
     }
@@ -1689,9 +1723,10 @@ mod tests {
             Offer::Active
         }
         fn playlists(&self) -> Vec<Playlist> {
-            Vec::new()
+            self.0.playlists.borrow().clone()
         }
-        fn toggle_playlist_enabled(&self, _id: SourceId) -> BoxFuture<Result<(), bool>> {
+        fn toggle_playlist_enabled(&self, id: SourceId) -> BoxFuture<Result<(), bool>> {
+            self.0.toggled_playlists.borrow_mut().push(id);
             Box::pin(async { Ok(()) })
         }
         fn parental_has_pin(&self) -> bool {
@@ -1779,6 +1814,7 @@ mod tests {
         })
     }
 
+    type ParkedCheck = Rc<RefCell<Option<Box<dyn Fn() -> bool>>>>;
     type ParkedGuard = Rc<RefCell<Option<(Box<dyn Fn() -> bool>, Box<dyn FnOnce()>)>>>;
 
     #[test]
@@ -1947,6 +1983,220 @@ mod tests {
                 0,
                 "closing Settings before PIN approval must not delete guide data"
             );
+        });
+        owner.dispose();
+    }
+
+    #[test]
+    fn stale_change_pin_after_close_and_reopen_retires_guard() {
+        let rt = nsh_core::element::Runtime::default();
+        let _entered = rt.enter();
+        let state = protected_settings_state();
+        let still_open_guard: ParkedCheck = Rc::default();
+        let guard_hook = Rc::clone(&still_open_guard);
+        let mut hooks = crate::stores::fakes::settings::hooks();
+        hooks.change_pin = Rc::new(move |still_open| {
+            *guard_hook.borrow_mut() = Some(still_open);
+        });
+        let (owner, ()) = nsh_core::element::create_root(|| {
+            let store = SettingsStore::new(
+                DeferredPort(Rc::clone(&state)),
+                ReadyTasks,
+                NoNotices,
+                NoKeyboard,
+                hooks,
+            );
+            store.open();
+            store.run("parental.change_pin");
+            let guard = still_open_guard.borrow_mut().take().unwrap();
+            assert!(guard(), "change_pin guard must be active in same session");
+
+            store.close();
+            assert!(!guard(), "closed Settings session must retire change_pin");
+
+            store.open();
+            assert!(
+                !guard(),
+                "reopening Settings must not revive a stale change_pin guard"
+            );
+        });
+        owner.dispose();
+    }
+
+    #[test]
+    fn stale_backup_export_after_close_and_reopen_does_not_run() {
+        let rt = nsh_core::element::Runtime::default();
+        let _entered = rt.enter();
+        let state = protected_settings_state();
+        let parked: ParkedGuard = Rc::default();
+        let parked_hook = Rc::clone(&parked);
+        let exports = Rc::new(Cell::new(0usize));
+        let exports_hook = Rc::clone(&exports);
+        let mut hooks = crate::stores::fakes::settings::hooks();
+        hooks.request_parental_settings_if = Rc::new(move |current, done| {
+            *parked_hook.borrow_mut() = Some((current, done));
+        });
+        hooks.backup_command = Rc::new(move |cmd| {
+            if matches!(cmd, BackupCommand::Export) {
+                exports_hook.set(exports_hook.get() + 1);
+            }
+        });
+        let (owner, ()) = nsh_core::element::create_root(|| {
+            let store = SettingsStore::new(
+                DeferredPort(Rc::clone(&state)),
+                ReadyTasks,
+                NoNotices,
+                NoKeyboard,
+                hooks,
+            );
+            store.open();
+            store.run("general.backup");
+            assert!(parked.borrow().is_some());
+
+            store.close();
+            store.open();
+            let (current, done) = parked.borrow_mut().take().unwrap();
+            assert!(
+                !current(),
+                "reopened Settings session must retire backup export guard"
+            );
+            done();
+
+            assert_eq!(
+                exports.get(),
+                0,
+                "closing and reopening Settings before secondary PIN check must not export"
+            );
+        });
+        owner.dispose();
+    }
+
+    #[test]
+    fn stale_share_and_import_library_after_close_and_reopen_do_not_run() {
+        let rt = nsh_core::element::Runtime::default();
+        let _entered = rt.enter();
+        let state = protected_settings_state();
+        let parked: ParkedGuard = Rc::default();
+        let parked_hook = Rc::clone(&parked);
+        let shares = Rc::new(Cell::new(0usize));
+        let shares_hook = Rc::clone(&shares);
+        let imports = Rc::new(Cell::new(0usize));
+        let imports_hook = Rc::clone(&imports);
+        let mut hooks = crate::stores::fakes::settings::hooks();
+        hooks.request_parental_settings_if = Rc::new(move |current, done| {
+            *parked_hook.borrow_mut() = Some((current, done));
+        });
+        hooks.share_library = Rc::new(move || shares_hook.set(shares_hook.get() + 1));
+        hooks.import_library = Rc::new(move || imports_hook.set(imports_hook.get() + 1));
+        let (owner, ()) = nsh_core::element::create_root(|| {
+            let store = SettingsStore::new(
+                DeferredPort(Rc::clone(&state)),
+                ReadyTasks,
+                NoNotices,
+                NoKeyboard,
+                hooks,
+            );
+            store.open();
+            store.run("playlists.share_library");
+            assert!(parked.borrow().is_some());
+
+            store.close();
+            store.open();
+            let (current, done) = parked.borrow_mut().take().unwrap();
+            assert!(
+                !current(),
+                "reopened Settings session must retire share_library guard"
+            );
+            done();
+            assert_eq!(shares.get(), 0);
+
+            store.run("playlists.import_library");
+            assert!(parked.borrow().is_some());
+
+            store.close();
+            let (current, done) = parked.borrow_mut().take().unwrap();
+            assert!(
+                !current(),
+                "closed Settings session must retire import_library guard"
+            );
+            done();
+            assert_eq!(imports.get(), 0);
+        });
+        owner.dispose();
+    }
+
+    #[test]
+    fn stale_playlist_actions_after_close_and_reopen_do_not_run() {
+        let rt = nsh_core::element::Runtime::default();
+        let _entered = rt.enter();
+        let state = protected_settings_state();
+        state.playlists.borrow_mut().push(Playlist {
+            incarnation: "generated".into(),
+            policy: Default::default(),
+            id: SourceId(1),
+            name: "Synthetic".into(),
+            kind: iptv_providers::model::SourceKind::M3u,
+            channels: 1,
+            has_movies: false,
+            has_series: false,
+            movies_failed: None,
+            series_failed: None,
+            updated_at: None,
+            failed: None,
+            guides: Vec::new(),
+            guide_failed: false,
+            user_agent: None,
+            from_file: false,
+            linked: false,
+        });
+        let parked: ParkedGuard = Rc::default();
+        let parked_hook = Rc::clone(&parked);
+        let actions = Rc::new(RefCell::new(Vec::new()));
+        let actions_hook = Rc::clone(&actions);
+        let mut hooks = crate::stores::fakes::settings::hooks();
+        hooks.protected_settings_if = Rc::new(move |current, done| {
+            *parked_hook.borrow_mut() = Some((current, done));
+        });
+        hooks.playlist_action = Rc::new(move |action| {
+            actions_hook.borrow_mut().push(action);
+        });
+        let (owner, ()) = nsh_core::element::create_root(|| {
+            let store = SettingsStore::new(
+                DeferredPort(Rc::clone(&state)),
+                ReadyTasks,
+                NoNotices,
+                NoKeyboard,
+                hooks,
+            );
+            store.open();
+            state.parental_allowed.set(false);
+            store.apply_effect(Effect::ConfirmPlaylistDeletion(1));
+            assert!(parked.borrow().is_some());
+
+            store.close();
+            state.parental_allowed.set(true);
+            store.open();
+            let (current, done) = parked.borrow_mut().take().unwrap();
+            assert!(
+                !current(),
+                "reopened Settings session must retire ConfirmPlaylistDeletion guard"
+            );
+            done();
+            assert!(actions.borrow().is_empty());
+
+            state.parental_allowed.set(false);
+            store.apply_effect(Effect::TogglePlaylist(1));
+            assert!(parked.borrow().is_some());
+
+            store.close();
+            state.parental_allowed.set(true);
+            let (current, done) = parked.borrow_mut().take().unwrap();
+            assert!(
+                !current(),
+                "closed Settings session must retire TogglePlaylist guard"
+            );
+            done();
+            assert!(state.toggled_playlists.borrow().is_empty());
         });
         owner.dispose();
     }
