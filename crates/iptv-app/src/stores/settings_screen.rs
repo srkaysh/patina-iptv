@@ -1322,9 +1322,6 @@ impl SettingsStore {
     fn shown_source_targets(&self) -> Option<Vec<(SourceId, String)>> {
         let port = self.port();
         let shown = port.shown_sources();
-        if shown.is_empty() {
-            return None;
-        }
         let playlists = port.playlists();
         let mut targets = Vec::with_capacity(shown.len());
         for id in shown {
@@ -1345,14 +1342,6 @@ impl SettingsStore {
             return;
         }
         let Some(expected) = targets else {
-            if !self.needs_settings_pin() && self.port().shown_sources().is_empty() {
-                if key == "epg.clear" {
-                    self.notices().notify(StoreNotice::NoPlaylistOnScreen);
-                } else {
-                    self.port()
-                        .notify_raw(tr("This playlist has no guide source switched on"));
-                }
-            }
             return;
         };
         if self.shown_source_targets().as_ref() != Some(&expected) {
@@ -1518,6 +1507,9 @@ impl SettingsStore {
                 port.switch_all_playlists();
             }
             "playlists.add" => {
+                // Guard in-session before wiring::navigation::add_playlist's content-only PIN gate
+                // so close/reopen retires the prompt; a verified settings PIN sets
+                // parental_settings_allowed, so the user is not prompted twice.
                 if port.parental_has_pin() && !port.parental_settings_allowed() {
                     let playlist_action = Rc::clone(&hooks.playlist_action);
                     (hooks.request_parental_settings_if)(
@@ -1756,6 +1748,7 @@ mod tests {
         cleared_history: Cell<usize>,
         cleared_guide: Cell<usize>,
         updated_guide: Cell<usize>,
+        raw_notices: RefCell<Vec<String>>,
     }
 
     struct DeferredPort(Rc<DeferredState>);
@@ -1836,11 +1829,17 @@ mod tests {
         }
         fn refresh_watch_order(&self) {}
         fn update_guide_now(&self, on_done: Box<dyn FnOnce()>) -> bool {
+            if self.0.shown_sources.borrow().is_empty() {
+                return false;
+            }
             self.0.updated_guide.set(self.0.updated_guide.get() + 1);
             on_done();
             true
         }
         fn clear_guide_data(&self, on_done: Box<dyn FnOnce(bool)>) -> bool {
+            if self.0.shown_sources.borrow().is_empty() {
+                return false;
+            }
             self.0.cleared_guide.set(self.0.cleared_guide.get() + 1);
             on_done(true);
             true
@@ -1860,7 +1859,9 @@ mod tests {
         fn text_factor(&self) -> f32 {
             1.0
         }
-        fn notify_raw(&self, _message: &str) {}
+        fn notify_raw(&self, message: &str) {
+            self.0.raw_notices.borrow_mut().push(message.to_owned());
+        }
     }
 
     struct ReadyTasks;
@@ -1875,6 +1876,13 @@ mod tests {
     struct NoNotices;
     impl NoticePort for NoNotices {
         fn notify(&self, _notice: StoreNotice) {}
+    }
+
+    struct RecordingNotices(Rc<RefCell<Vec<StoreNotice>>>);
+    impl NoticePort for RecordingNotices {
+        fn notify(&self, notice: StoreNotice) {
+            self.0.borrow_mut().push(notice);
+        }
     }
 
     struct NoKeyboard;
@@ -2442,6 +2450,142 @@ mod tests {
             store.run("playlists.add");
             assert!(parked.borrow().is_none());
             assert_eq!(*actions.borrow(), vec![SettingsPlaylistAction::Add]);
+        });
+        owner.dispose();
+    }
+
+    #[test]
+    fn epg_clear_and_update_with_no_shown_playlist_and_pin_preserve_no_source_notice() {
+        let rt = nsh_core::element::Runtime::default();
+        let _entered = rt.enter();
+        let state = protected_settings_state();
+        state.playlists.borrow_mut().clear();
+        state.shown_sources.borrow_mut().clear();
+        let parked: ParkedGuard = Rc::default();
+        let parked_hook = Rc::clone(&parked);
+        let notices = Rc::new(RefCell::new(Vec::new()));
+        let mut hooks = crate::stores::fakes::settings::hooks();
+        hooks.protected_settings_if = Rc::new(move |current, done| {
+            *parked_hook.borrow_mut() = Some((current, done));
+        });
+        let (owner, ()) = nsh_core::element::create_root(|| {
+            let store = SettingsStore::new(
+                DeferredPort(Rc::clone(&state)),
+                ReadyTasks,
+                RecordingNotices(Rc::clone(&notices)),
+                NoKeyboard,
+                hooks,
+            );
+            store.open();
+            state.parental_allowed.set(false);
+            store.run("epg.clear");
+            assert!(
+                parked.borrow().is_some(),
+                "epg.clear with no shown playlist and PIN required must still park for PIN"
+            );
+
+            state.parental_allowed.set(true);
+            let (current, done) = parked.borrow_mut().take().unwrap();
+            assert!(
+                current(),
+                "epg.clear guard must stay current while shown sources remain empty"
+            );
+            done();
+            assert_eq!(*notices.borrow(), vec![StoreNotice::NoPlaylistOnScreen]);
+            assert_eq!(state.cleared_guide.get(), 0);
+
+            state.parental_allowed.set(false);
+            store.run("epg.update_now");
+            assert!(
+                parked.borrow().is_some(),
+                "epg.update_now with no shown playlist and PIN required must still park for PIN"
+            );
+
+            state.parental_allowed.set(true);
+            let (current, done) = parked.borrow_mut().take().unwrap();
+            assert!(
+                current(),
+                "epg.update_now guard must stay current while shown sources remain empty"
+            );
+            done();
+            assert_eq!(
+                *state.raw_notices.borrow(),
+                vec![tr("This playlist has no guide source switched on").to_owned()]
+            );
+            assert_eq!(state.updated_guide.get(), 0);
+        });
+        owner.dispose();
+    }
+
+    #[test]
+    fn epg_clear_and_update_with_no_shown_playlist_reject_newly_appearing_playlist_after_pin() {
+        let rt = nsh_core::element::Runtime::default();
+        let _entered = rt.enter();
+        let state = protected_settings_state();
+        state.playlists.borrow_mut().clear();
+        state.shown_sources.borrow_mut().clear();
+        let parked: ParkedGuard = Rc::default();
+        let parked_hook = Rc::clone(&parked);
+        let mut hooks = crate::stores::fakes::settings::hooks();
+        hooks.protected_settings_if = Rc::new(move |current, done| {
+            *parked_hook.borrow_mut() = Some((current, done));
+        });
+        let (owner, ()) = nsh_core::element::create_root(|| {
+            let store = SettingsStore::new(
+                DeferredPort(Rc::clone(&state)),
+                ReadyTasks,
+                NoNotices,
+                NoKeyboard,
+                hooks,
+            );
+            store.open();
+            state.parental_allowed.set(false);
+            store.run("epg.clear");
+            assert!(parked.borrow().is_some());
+
+            // A playlist appears while PIN is pending.
+            state
+                .playlists
+                .borrow_mut()
+                .push(synthetic_playlist(1, "inc-new"));
+            state.shown_sources.borrow_mut().push(SourceId(1));
+            state.parental_allowed.set(true);
+            let (current, done) = parked.borrow_mut().take().unwrap();
+            assert!(
+                !current(),
+                "epg.clear guard must retire when a playlist newly appears during PIN"
+            );
+            done();
+            assert_eq!(
+                state.cleared_guide.get(),
+                0,
+                "epg.clear started with no playlist must never clear a newly appearing playlist"
+            );
+
+            // Reset to empty, start epg.update_now, then let a playlist appear during PIN.
+            state.playlists.borrow_mut().clear();
+            state.shown_sources.borrow_mut().clear();
+            state.parental_allowed.set(false);
+            store.run("epg.update_now");
+            assert!(parked.borrow().is_some());
+
+            state
+                .playlists
+                .borrow_mut()
+                .push(synthetic_playlist(2, "inc-new-2"));
+            state.shown_sources.borrow_mut().push(SourceId(2));
+            state.parental_allowed.set(true);
+            let (current, done) = parked.borrow_mut().take().unwrap();
+            assert!(
+                !current(),
+                "epg.update_now guard must retire when a playlist newly appears during PIN"
+            );
+            done();
+            assert_eq!(
+                state.updated_guide.get(),
+                0,
+                "epg.update_now started with no playlist must never update a newly appearing playlist"
+            );
         });
         owner.dispose();
     }
