@@ -170,7 +170,7 @@ root/live_tune.rs	play_recent	builder-or-workflow	-
 root/live_tune.rs	try_reserve_viewing	feature-operation	-
 root/live_tune.rs	tune	feature-operation	-
 root/live_tune.rs	tune_registered	builder-or-workflow	-
-root/live_tune.rs	tune_scoped	forwarder	-
+root/live_tune.rs	tune_scoped	builder-or-workflow	-
 root/live_tune.rs	tune_with_grant	feature-operation	-
 root/live_tune.rs	watch_focused	builder-or-workflow	-
 root/live_tune/selection.rs	cancel	builder-or-workflow	-
@@ -237,6 +237,7 @@ root/multiview.rs	is_open	feature-operation	-
 root/multiview.rs	layout_for	feature-operation	-
 root/multiview.rs	open_picker	builder-or-workflow	-
 root/multiview.rs	pick_from	feature-operation	-
+root/multiview.rs	pick_main_tile	builder-or-workflow	-
 root/multiview.rs	picker_command	feature-operation	-
 root/multiview.rs	picker_is_open	entry-point	-
 root/multiview.rs	picker_key	builder-or-workflow	-

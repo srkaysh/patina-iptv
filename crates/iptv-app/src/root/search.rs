@@ -117,11 +117,12 @@ pub(crate) fn hooks(ui: nsh_core::prelude::Owner) -> SearchHooks {
         watch: Rc::new(move |channel, playback| {
             if let crate::Playback::CatchUp { .. } = playback {
                 if let Some(search) = store(ui) {
+                    let ticket = search.replay_ticket();
                     super::live_tune::tune_scoped(
                         ui,
                         channel,
                         playback,
-                        search.replay_ticket(),
+                        move || ticket.upgrade().is_some(),
                         move |admitted| {
                             search.replay_admitted();
                             crate::guide::lists::tap(

@@ -311,6 +311,26 @@ mod sports_tests {
     }
 }
 
+/// Stage a pick for the main surface until ordinary live admission succeeds.
+pub(crate) fn pick_main_tile(owner: Owner, previous: Option<usize>, channel: usize) {
+    let Some(grid) = store(owner) else {
+        return;
+    };
+    grid.command(MultiviewCommand::RollbackSurface {
+        surface: 0,
+        previous,
+    });
+    super::live_tune::tune_scoped(
+        owner,
+        channel,
+        crate::Playback::Live,
+        move || owner.is_live() && grid.awaiting_pin(0),
+        move |admitted| {
+            grid.restore_tile(0, admitted);
+        },
+    );
+}
+
 pub(crate) fn awaiting_pin(owner: Owner, surface: usize) -> bool {
     store(owner).is_some_and(|s| s.awaiting_pin(surface))
 }
