@@ -38,6 +38,10 @@ pub(crate) enum ProgramSearch {
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct SearchScreen {
     pub(crate) state: SearchState,
+    // Only explicit interaction since the last save, never the displayed
+    // snapshot. One clear invalidates pending edits in every window.
+    history_epoch: (u64, u64),
+    edits: SearchHistory,
     /// The screen returns to the active result after leaving its destination.
     suspended: Option<Suspension>,
     replay: Option<Rc<()>>,
@@ -79,6 +83,27 @@ impl SearchRegistry {
         self.0.borrow_mut().retain(|(s, _)| *s != surface);
     }
 
+    // A merge can supersede a pending startup load. Whichever response
+    // first establishes the baseline can fill untouched screens.
+    fn fill_empty_history(&self, port: &dyn SearchPort) {
+        let epoch = port.search_history_epoch();
+        for store in self.open_stores() {
+            if store.owner.is_live() && untracked(|| store.show_history()) {
+                store.screen.update(|screen| {
+                    if let Some(screen) = screen
+                        && screen.history_epoch == epoch
+                        && screen.state.history().is_empty()
+                    {
+                        *screen.state.history_mut() = SearchHistory::from_list(
+                            port.search_history(),
+                            SearchHistory::DEFAULT_CAPACITY,
+                        );
+                    }
+                });
+            }
+        }
+    }
+
     fn open_stores(&self) -> Vec<SearchStore> {
         self.0
             .borrow()
@@ -87,19 +112,6 @@ impl SearchRegistry {
             .filter(|store| store.is_mounted_untracked())
             .collect()
     }
-}
-
-/// The recent searches to save: with the history hidden the screen started
-/// empty, so its queries go on top of the saved ones.
-fn to_save(shown: bool, saved: SearchHistory, session: &SearchHistory) -> Vec<String> {
-    if shown {
-        return session.to_list();
-    }
-    let mut all = saved;
-    for q in session.entries().iter().rev() {
-        all.push(q);
-    }
-    all.to_list()
 }
 
 /// The remote's action on the search screen.
@@ -131,13 +143,11 @@ pub(crate) fn display_minute(t: UnixTime, epoch: UnixTime) -> i32 {
 pub(crate) trait SearchPort {
     fn is_desktop(&self) -> bool;
     fn search_history(&self) -> Vec<String>;
-    fn search_history_loaded(&self) -> bool;
-    fn search_history_matches(&self, list: &[String]) -> bool;
-    fn clear_loaded_search_history(&self);
-    fn install_search_history(&self, list: Vec<String>);
-    fn load_search_history(&self) -> BoxFuture<Result<Vec<String>, ()>>;
+    fn search_history_epoch(&self) -> (u64, u64);
+    fn load_search_history(&self) -> BoxFuture<Result<bool, ()>>;
     fn clear_search_history(&self) -> BoxFuture<Result<(), ()>>;
-    fn save_search_history(&self, list: Vec<String>) -> BoxFuture<Result<(), ()>>;
+    /// True if the merge or its readback supplied a previously unknown history.
+    fn merge_search_history(&self, edits: SearchHistory) -> BoxFuture<bool>;
     fn prepare_search_channels(&self, version: u64);
     fn has_program_source(&self) -> bool;
     fn has_program_index(&self) -> bool;
@@ -207,7 +217,6 @@ struct SearchDeps {
 pub(crate) struct SearchStore {
     owner: Owner,
     screen: Signal<Option<SearchScreen>>,
-    history_revision: Signal<u64>,
     deps: Stored<SearchDeps>,
 }
 
@@ -224,7 +233,6 @@ impl SearchStore {
         let store = Self {
             owner: Owner::current(),
             screen: signal(None),
-            history_revision: signal(0),
             deps: stored(SearchDeps {
                 surface,
                 registry: registry.clone(),
@@ -308,82 +316,55 @@ impl SearchStore {
     }
 
     pub(crate) fn refresh_saved_history(&self) -> BoxFuture<()> {
-        let revision = self.history_revision.get_untracked();
         let port = self.port();
-        port.clear_loaded_search_history();
+        let registry = self.registry();
         let loaded = port.load_search_history();
-        let store = *self;
         Box::pin(async move {
-            let Ok(list) = loaded.await else {
-                return;
-            };
-            if !store.owner.is_live() {
-                port.install_search_history(list);
+            if !matches!(loaded.await, Ok(true)) {
                 return;
             }
-            if store.history_revision.get_untracked() != revision {
-                return;
-            }
-            if untracked(|| store.show_history()) {
-                store.screen.update(|screen| {
-                    if let Some(screen) = screen
-                        && screen.state.history().is_empty()
-                    {
-                        *screen.state.history_mut() =
-                            SearchHistory::from_list(&list, SearchHistory::DEFAULT_CAPACITY);
-                    }
-                });
-            }
-            port.install_search_history(list);
+            registry.fill_empty_history(&*port);
         })
     }
 
-    /// Clears saved searches immediately and invalidates pending startup loads.
     pub(crate) fn clear_history(&self) {
-        self.history_revision.update(|revision| *revision += 1);
-        let port = self.port();
         let notices = self.notices();
-        let saved = port.clear_search_history();
-        port.install_search_history(Vec::new());
+        let saved = self.port().clear_search_history();
         self.screen.update(|screen| {
             if let Some(screen) = screen {
                 *screen.state.history_mut() = SearchHistory::default();
+                screen.edits.clear();
             }
         });
         let store = *self;
         self.tasks().spawn(Box::pin(async move {
             if saved.await.is_err() && store.owner.is_live() {
-                notices.notify(StoreNotice::RecentChannelChangesSaveFailed);
+                notices.notify(StoreNotice::SearchHistoryClearFailed);
             }
         }));
     }
 
     fn save_history(&self) {
         let port = self.port();
-        if !port.search_history_loaded() {
-            return;
-        }
-        let Some(session) = self
-            .screen
-            .with_untracked(|s| s.as_ref().map(|s| s.state.history().clone()))
-        else {
-            return;
-        };
-        let list = to_save(
-            untracked(|| self.show_history()),
-            self.load_history(),
-            &session,
-        );
-        if port.search_history_matches(&list) {
-            return;
-        }
-        port.install_search_history(list.clone());
-        let saved = port.save_search_history(list);
-        self.tasks().spawn(Box::pin(async move {
-            if saved.await.is_err() {
-                log::warn!("iptv search: could not save the recent searches");
+        let epoch = port.search_history_epoch();
+        let mut edits = SearchHistory::default();
+        self.screen.update(|screen| {
+            if let Some(screen) = screen {
+                let pending = std::mem::take(&mut screen.edits);
+                if screen.history_epoch == epoch {
+                    edits = pending;
+                }
             }
-        }));
+        });
+        if !edits.is_empty() {
+            let saved = port.merge_search_history(edits);
+            let registry = self.registry();
+            self.tasks().spawn(Box::pin(async move {
+                if saved.await {
+                    registry.fill_empty_history(&*port);
+                }
+            }));
+        }
     }
 
     fn prepare(&self) {
@@ -518,6 +499,8 @@ impl SearchStore {
                 };
                 let state = SearchState::new(history);
                 self.screen.set(Some(SearchScreen {
+                    history_epoch: self.port().search_history_epoch(),
+                    edits: SearchHistory::default(),
                     state: if scope == SearchScope::Library {
                         state.with_filter()
                     } else {
@@ -547,6 +530,8 @@ impl SearchStore {
         };
         log::info!("iptv search: picking for multiview");
         self.screen.set(Some(SearchScreen {
+            history_epoch: self.port().search_history_epoch(),
+            edits: SearchHistory::default(),
             state: SearchState::new(history),
             suspended: None,
             replay: None,
@@ -652,7 +637,14 @@ impl SearchStore {
         self.screen.update(|s| {
             if let Some(s) = s {
                 s.replay = None;
-                effect = s.state.apply(action);
+                effect = s.state.apply_with_history(action, |query| {
+                    let epoch = self.port().search_history_epoch();
+                    if s.history_epoch != epoch {
+                        s.edits.clear();
+                        s.history_epoch = epoch;
+                    }
+                    s.edits.push(query);
+                });
             }
         });
         match effect {
@@ -875,17 +867,6 @@ mod tests {
             catchup,
             score: MatchQuality::Substring,
         }
-    }
-
-    #[test]
-    fn to_save_prepends_new_queries_when_history_was_hidden() {
-        let saved = SearchHistory::from_list(["alpha", "beta"], 10);
-        let mut session = SearchHistory::default();
-        session.push("gamma");
-        assert_eq!(
-            to_save(false, saved, &session),
-            vec!["gamma", "alpha", "beta"]
-        );
     }
 
     #[test]

@@ -72,6 +72,8 @@ use iptv_store_sqlite::StoreError;
 pub(crate) struct Connection {
     store: Option<Store>,
     retry_open_at: Option<crate::time::Instant>,
+    // Writer only. Unapplied history belongs to the service that admitted it.
+    search_edits: Option<(u64, iptv_search::SearchHistory)>,
 }
 
 pub use crate::model::StoreQueueStats;
@@ -992,14 +994,29 @@ impl Services {
         R: Send + 'static,
         F: FnOnce(&mut Store) -> Result<R, StoreError> + Send + 'static,
     {
+        self.queue_writer_job(move |owner, epoch, connection| {
+            if matches!(policy, OpenPolicy::Retry) && owner.epochs.permits(epoch) {
+                connection.retry_open_at = None;
+            }
+            owner.write(epoch, connection, operation)
+        })
+    }
+
+    // A history merge has to retain accepted edits even if opening the
+    // database fails before the store operation can run.
+    fn queue_writer_job<R, F>(
+        &self,
+        job: F,
+    ) -> impl Future<Output = Result<R, StoreError>> + use<R, F>
+    where
+        R: Send + 'static,
+        F: FnOnce(&Service, u64, &mut Connection) -> Result<R, StoreError> + Send + 'static,
+    {
         let (sender, receiver) = oneshot::channel();
         let queued = self.affinity().and_then(|epoch| {
             let owner = self.service.clone();
             self.service.writer.queue(Box::new(move |connection| {
-                if matches!(policy, OpenPolicy::Retry) && owner.epochs.permits(epoch) {
-                    connection.retry_open_at = None;
-                }
-                let _ = sender.send(owner.write(epoch, connection, operation));
+                let _ = sender.send(job(&owner, epoch, connection));
             }))
         });
         async move {
@@ -2197,7 +2214,7 @@ mod tests {
     fn open() -> Connection {
         Connection {
             store: Some(iptv_store_sqlite::Store::open_in_memory().unwrap()),
-            retry_open_at: None,
+            ..Connection::default()
         }
     }
     #[test]

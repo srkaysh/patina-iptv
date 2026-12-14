@@ -78,6 +78,13 @@ impl SearchHistory {
         true
     }
 
+    /// Apply a newer batch in recency order, including deliberate repeats.
+    pub fn merge(&mut self, newer: &Self) {
+        for query in newer.entries.iter().rev() {
+            self.push(query);
+        }
+    }
+
     /// Forgets one query (and any wording that folds the same).
     pub fn remove(&mut self, query: &str) {
         let key = fold(query);
@@ -97,6 +104,16 @@ impl SearchHistory {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn merging_a_session_preserves_recency_spelling_and_capacity() {
+        let mut saved = SearchHistory::from_list(["first", "second", "third"], 3);
+        let edits = SearchHistory::from_list([" third ", "new", "THIRD"], 3);
+        saved.merge(&edits);
+        assert_eq!(saved.entries(), ["third", "new", "first"]);
+        saved.merge(&SearchHistory::from_list(["NEW"], 3));
+        assert_eq!(saved.entries(), ["NEW", "third", "first"]);
+    }
 
     #[test]
     fn most_recent_first_and_deduplicated() {

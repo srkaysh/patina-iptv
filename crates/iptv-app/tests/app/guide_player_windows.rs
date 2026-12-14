@@ -1533,3 +1533,160 @@ fn a_closed_windows_browse_timer_does_not_tune_its_replacement() {
     assert_eq!(iptv_app::player_opens(1), opens);
     assert_eq!(iptv_app::player_opens(0), main_opens);
 }
+
+fn history_path(home: &crate::isolated::Home) -> std::path::PathBuf {
+    home.data_dir().join("iptv.sqlite")
+}
+
+fn seed_history(home: &crate::isolated::Home) {
+    std::fs::create_dir_all(home.data_dir()).unwrap();
+    crate::isolated::open_database(history_path(home))
+        .unwrap()
+        .set_search_history(&["older".to_string()])
+        .unwrap();
+}
+
+fn saved_history(home: &crate::isolated::Home) -> Vec<String> {
+    crate::isolated::open_database(history_path(home))
+        .unwrap()
+        .search_history()
+        .unwrap()
+}
+
+fn clear_with_secondary(home: &crate::isolated::Home, close_first: bool) {
+    seed_history(home);
+    let (mut app, props, _server) = launch(home);
+    let wait = Duration::from_secs(10);
+    let root = "auxiliary-player-1";
+    step(app.wait_for("id:guide-row >> text:Local A"));
+    step(app.right_click("id:guide-row >> text:Local B"));
+    open_in_new_window(&mut app);
+    step(app.wait_outside("the window plays Local B", wait, || {
+        iptv_app::player_has_source(1) && has_published_source(&props, 1)
+    }));
+    step(app.wait_for("id:auxiliary-player-1 >> label:Video"));
+    step(app.press_remote_in(nsh_tv::RemoteKey::Search, Some(root)));
+    step(app.wait_for("id:auxiliary-player-1 >> id:search-screen >> text:older"));
+
+    let close = |app: &mut crate::Headless| {
+        step(app.press("id:auxiliary-player-1 >> id:search-screen >> label:Close"));
+        step(app.wait_for_gone("id:auxiliary-player-1 >> id:search-screen", wait));
+    };
+    if close_first {
+        close(&mut app);
+    }
+    step(app.press("id:app-ui >> id:guide-row >> text:Local A"));
+    step(app.press("id:app-ui >> id:guide-corner-back >> label:Groups"));
+    step(app.wait_for("id:app-ui >> id:navigation-rail >> label:Settings"));
+    step(app.press("id:app-ui >> id:navigation-rail >> label:Settings"));
+    let search = "id:settings-content >> role:tab[Other]";
+    step(app.wait_for(search));
+    step(app.press(search));
+    step(app.wait_for("text:Clear recent searches"));
+    step(app.press("text:Clear recent searches"));
+    step(app.wait_for("text:Clear recent searches?"));
+    step(app.press("role:button[Clear recent searches]"));
+    step(app.wait_for_gone("text:Clear recent searches?", wait));
+    step(app.wait_outside("Settings persisted the clear", wait, || {
+        crate::isolated::open_database(history_path(home))
+            .and_then(|store| store.search_history())
+            .is_ok_and(|history| history.is_empty())
+    }));
+    if !close_first {
+        close(&mut app);
+    }
+    drop(app);
+    let after = saved_history(home);
+    assert!(after.is_empty(), "stale search persisted: {after:?}");
+}
+
+#[test]
+fn history_order_settings_clear_survives_secondary_search_close() {
+    let Some(home) = isolated!() else { return };
+    clear_with_secondary(&home, false);
+}
+
+#[test]
+fn history_order_secondary_search_closes_before_clear() {
+    let Some(home) = isolated!() else { return };
+    clear_with_secondary(&home, true);
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum HistoryReply {
+    BeforeOpen,
+    BeforeSubmit,
+    BeforeClose,
+    AfterClose,
+}
+
+fn history_on_startup(home: &crate::isolated::Home, order: HistoryReply) {
+    use iptv_runtime::boundary_delay::hold_next;
+    let wait = Duration::from_secs(10);
+    seed_history(home);
+    let read = hold_next("search_history", "read");
+    // This fences runtime publication. The store can still be waiting to
+    // backfill, so the untouched cases also wait for the actual query row.
+    let processed = hold_next("search_history", "processed");
+    let (mut app, _props, _server) = launch(home);
+    step(app.wait_outside("old queries have been read", wait, || read.is_entered()));
+    step(app.wait_for("id:app-ui >> id:guide-row >> text:Local A"));
+    let mut deliver = Some(move |app: &mut crate::Headless| {
+        read.release();
+        step(app.wait_outside("startup reply processed", wait, || processed.is_entered()));
+        processed.release();
+    });
+    if order == HistoryReply::BeforeOpen {
+        deliver.take().unwrap()(&mut app);
+    }
+    step(app.press_remote_in(nsh_tv::RemoteKey::Search, None));
+    step(app.wait_for("id:app-ui >> id:search-field"));
+    if order == HistoryReply::BeforeOpen {
+        step(app.wait_for("id:search-screen >> text:older"));
+    } else {
+        step(app.wait_for("id:search-screen >> text:No recent searches yet"));
+    }
+    if order == HistoryReply::BeforeSubmit {
+        deliver.take().unwrap()(&mut app);
+        step(app.wait_for("id:search-screen >> text:older"));
+    }
+    step(app.type_text("id:search-field", "local"));
+    step(app.press_key("enter"));
+    step(app.press("id:search-screen >> text:Clear"));
+    step(app.wait_for("id:search-screen >> text:local"));
+    if order == HistoryReply::BeforeClose {
+        deliver.take().unwrap()(&mut app);
+    }
+    step(app.press("id:search-screen >> label:Close"));
+    step(app.wait_for_gone("id:search-screen", wait));
+    if let Some(deliver) = deliver {
+        deliver(&mut app);
+    }
+    drop(app);
+    let after = saved_history(home);
+    assert_eq!(after, ["local", "older"], "{order:?}");
+}
+
+#[test]
+fn history_order_startup_before_open() {
+    let Some(home) = isolated!() else { return };
+    history_on_startup(&home, HistoryReply::BeforeOpen);
+}
+
+#[test]
+fn history_order_startup_before_close() {
+    let Some(home) = isolated!() else { return };
+    history_on_startup(&home, HistoryReply::BeforeClose);
+}
+
+#[test]
+fn history_order_startup_after_close() {
+    let Some(home) = isolated!() else { return };
+    history_on_startup(&home, HistoryReply::AfterClose);
+}
+
+#[test]
+fn history_order_startup_before_submit() {
+    let Some(home) = isolated!() else { return };
+    history_on_startup(&home, HistoryReply::BeforeSubmit);
+}

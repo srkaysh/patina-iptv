@@ -405,6 +405,16 @@ impl SearchState {
     }
 
     pub fn apply(&mut self, action: SearchAction) -> SearchEffect {
+        self.apply_with_history(action, |_| {})
+    }
+
+    /// Reports a deliberate search even when it was already the newest entry.
+    /// The host can record the query before acting on the returned effect.
+    pub fn apply_with_history(
+        &mut self,
+        action: SearchAction,
+        record: impl FnOnce(&str),
+    ) -> SearchEffect {
         if !matches!(action, SearchAction::KeyboardHidden) {
             self.enter_on_first_results = false;
         }
@@ -419,7 +429,7 @@ impl SearchState {
                 self.focus = Focus::Input;
                 SearchEffect::None
             }
-            SearchAction::Ok => self.ok(),
+            SearchAction::Ok => self.ok(record),
             SearchAction::Back => self.back(),
             SearchAction::Up => {
                 self.step(-1);
@@ -437,7 +447,7 @@ impl SearchState {
                 self.keyboard = false;
                 SearchEffect::None
             }
-            SearchAction::Pick(target) => self.pick(target),
+            SearchAction::Pick(target) => self.pick(target, record),
             SearchAction::ShowTab(tab) => {
                 self.show_tab(tab);
                 SearchEffect::None
@@ -445,7 +455,7 @@ impl SearchState {
         }
     }
 
-    fn pick(&mut self, target: Focus) -> SearchEffect {
+    fn pick(&mut self, target: Focus, record: impl FnOnce(&str)) -> SearchEffect {
         match target {
             Focus::Input => self.apply(SearchAction::ShowKeyboard),
             Focus::History(entry) if self.phase == Phase::Idle => {
@@ -453,14 +463,14 @@ impl SearchState {
                     return SearchEffect::None;
                 }
                 self.focus = Focus::History(entry);
-                self.ok()
+                self.ok(record)
             }
             Focus::Result(id) => {
                 if !self.focus_listed(&id) {
                     return SearchEffect::None;
                 }
                 self.keyboard = false;
-                self.ok()
+                self.ok(record)
             }
             Focus::Filter if self.filter_shown() => {
                 self.keyboard = false;
@@ -517,11 +527,13 @@ impl SearchState {
         }
     }
 
-    fn ok(&mut self) -> SearchEffect {
+    fn ok(&mut self, record: impl FnOnce(&str)) -> SearchEffect {
         match self.focus.clone() {
             Focus::Input if self.phase != Phase::Idle => {
                 self.keyboard = false;
-                self.history.push(&self.query);
+                if self.history.push(&self.query) {
+                    record(self.query.trim());
+                }
                 if self.phase == Phase::Results {
                     self.enter_results();
                 } else {
@@ -532,7 +544,9 @@ impl SearchState {
             Focus::Input => SearchEffect::None,
             Focus::History(entry) => {
                 self.keyboard = false;
-                self.history.push(&entry);
+                if self.history.push(&entry) {
+                    record(entry.trim());
+                }
                 self.enter_on_first_results = true;
                 self.set_query(entry)
             }
@@ -542,7 +556,9 @@ impl SearchState {
             }
             Focus::Filter => self.toggle_filter(),
             Focus::Result(id) => {
-                self.history.push(&self.query);
+                if self.history.push(&self.query) {
+                    record(self.query.trim());
+                }
                 SearchEffect::Play(id)
             }
         }

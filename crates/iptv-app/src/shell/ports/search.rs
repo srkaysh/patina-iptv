@@ -16,9 +16,6 @@ use nsh_core::time::Instant;
 use crate::stores::ports::BoxFuture;
 use crate::stores::search::SearchPort;
 
-/// Where builds before the store kept the recent searches, as plaintext.
-const LEGACY_HISTORY_FILE: &str = "search-history.json";
-
 pub(crate) struct LiveSearchPort {
     runtime: Rc<Runtime>,
 }
@@ -47,44 +44,40 @@ impl SearchPort for LiveSearchPort {
         self.runtime.search_history()
     }
 
-    fn search_history_loaded(&self) -> bool {
-        self.runtime.search_history_loaded()
+    fn search_history_epoch(&self) -> (u64, u64) {
+        self.runtime.search_history_epoch()
     }
 
-    fn search_history_matches(&self, list: &[String]) -> bool {
-        self.runtime.search_history_matches(list)
-    }
-
-    fn clear_loaded_search_history(&self) {
-        self.runtime.clear_loaded_search_history();
-    }
-
-    fn install_search_history(&self, list: Vec<String>) {
-        self.runtime.install_search_history(list);
-    }
-
-    fn load_search_history(&self) -> BoxFuture<Result<Vec<String>, ()>> {
-        let legacy = self.runtime.data_dir().join(LEGACY_HISTORY_FILE);
-        let fut = iptv_runtime::commands::load_search_history(&self.runtime, legacy);
+    fn load_search_history(&self) -> BoxFuture<Result<bool, ()>> {
+        let read = self.runtime.refresh_search_history();
         Box::pin(async move {
-            fut.await.map_err(|error| {
+            read.await.map_err(|error| {
                 log::warn!("iptv search: cannot read the recent searches: {error}");
             })
         })
     }
 
     fn clear_search_history(&self) -> BoxFuture<Result<(), ()>> {
-        let legacy = self.runtime.data_dir().join(LEGACY_HISTORY_FILE);
-        let fut = iptv_runtime::commands::clear_search_history(&self.runtime, legacy);
-        Box::pin(async move { fut.await.map_err(|_| ()) })
+        let cleared = self.runtime.clear_search_history();
+        Box::pin(async move { cleared.await.map(|_| ()).map_err(|_| ()) })
     }
 
-    fn save_search_history(&self, list: Vec<String>) -> BoxFuture<Result<(), ()>> {
-        let fut = iptv_runtime::commands::save_search_history(&self.runtime, list);
+    fn merge_search_history(&self, edits: iptv_search::SearchHistory) -> BoxFuture<bool> {
+        let loading = !self.runtime.search_history_loaded();
+        let saved = self.runtime.merge_search_history(edits);
         Box::pin(async move {
-            fut.await.map_err(|error| {
-                log::warn!("iptv search: could not save the recent searches: {error}");
-            })
+            match saved.await {
+                Ok(current) => loading && current,
+                Err(failure) => {
+                    log::warn!(
+                        "iptv search: could not save the recent searches: {}",
+                        failure.error
+                    );
+                    // Even a loaded history becomes unknown during readback.
+                    // A window may have opened in that interval.
+                    failure.recovered
+                }
+            }
         })
     }
 

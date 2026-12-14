@@ -531,3 +531,26 @@ fn sports_search_retains_the_exact_fixture_across_reordering() {
     assert_eq!(state.focus(), &Focus::Result(result.clone()));
     assert_eq!(state.apply(SearchAction::Ok), SearchEffect::Play(result));
 }
+
+#[test]
+fn explicit_searches_are_reported_even_when_the_history_does_not_change() {
+    let mut state = SearchState::new(SearchHistory::from_list(["local"], 20));
+    let mut touches = Vec::new();
+    let mut record = |query: &str| touches.push(query.to_owned());
+    state.apply_with_history(Pick(Focus::History("local".into())), &mut record);
+    state.apply_with_history(Type("local".into()), &mut record);
+    assert_eq!(
+        state.apply_with_history(Ok, &mut record),
+        SearchEffect::None
+    );
+    let hit = pr(4, 1200);
+    let id = ResultId::program(&hit);
+    state.set_results("local", vec![], vec![hit]);
+    state.apply_with_history(Pick(Focus::Result(P(99, 1234))), &mut record);
+    assert_eq!(
+        state.apply_with_history(Pick(Focus::Result(id.clone())), &mut record),
+        SearchEffect::Play(id)
+    );
+    assert_eq!(touches, ["local", "local", "local"]);
+    assert_eq!(state.history().entries(), ["local"]);
+}

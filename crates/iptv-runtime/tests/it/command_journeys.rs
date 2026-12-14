@@ -449,3 +449,191 @@ fn search_history_clear_orders_unpolled_saves_and_consumes_legacy_input() {
             .is_empty()
     );
 }
+
+fn queries(entries: &[&str]) -> iptv_search::SearchHistory {
+    iptv_search::SearchHistory::from_list(entries, iptv_search::SearchHistory::DEFAULT_CAPACITY)
+}
+
+#[test]
+fn search_history_recovery_keeps_unapplied_queries_unless_cleared() {
+    for clear in [false, true] {
+        let (dir, key, _, _, _) = seeded();
+        let legacy = dir.path().join("search-history.json");
+        // A directory cannot be read as a file, even with elevated privileges.
+        std::fs::create_dir(&legacy).unwrap();
+        let runtime = owner(dir.path(), &key);
+        for query in ["first", "second"] {
+            let failed = block_on(runtime.merge_search_history(queries(&[query]))).unwrap_err();
+            assert!(!failed.recovered);
+            assert!(!runtime.search_history_loaded());
+        }
+        let db = dir.path().join("iptv.sqlite");
+        assert!(
+            Store::open_encrypted(&db, &key)
+                .unwrap()
+                .search_history()
+                .unwrap()
+                .is_empty()
+        );
+        std::fs::remove_dir(&legacy).unwrap();
+        std::fs::write(&legacy, br#"["older"]"#).unwrap();
+        if clear {
+            block_on(runtime.clear_search_history()).unwrap();
+        }
+        assert!(block_on(runtime.refresh_search_history()).unwrap());
+        let expected = if clear {
+            vec![]
+        } else {
+            vec!["second", "first", "older"]
+        };
+        assert_eq!(runtime.search_history(), expected);
+        assert!(!legacy.exists());
+        assert!(runtime.drain_services());
+        drop(runtime);
+        assert_eq!(
+            Store::open_encrypted(&db, &key)
+                .unwrap()
+                .search_history()
+                .unwrap(),
+            expected
+        );
+    }
+}
+
+#[test]
+fn search_history_replies_cannot_replay_edits_or_hide_a_failed_clear() {
+    let (dir, key, _, _, _) = seeded();
+    let legacy = dir.path().join("search-history.json");
+    let runtime = owner(dir.path(), &key);
+    let old = runtime.merge_search_history(queries(&["older"]));
+    let newer = runtime.merge_search_history(queries(&["newer"]));
+    assert!(block_on(newer).unwrap());
+    assert!(!block_on(old).unwrap());
+    assert_eq!(runtime.search_history(), ["newer", "older"]);
+
+    // The SQLite clear commits, but legacy removal fails. A later successful
+    // save must not make the failure disappear or have its cache invalidated.
+    std::fs::create_dir(&legacy).unwrap();
+    let failed = runtime.clear_search_history();
+    // FIFO barrier without attempting legacy migration at this path.
+    let other = dir.path().join("absent.json");
+    assert!(
+        block_on(commands::load_search_history(&runtime, other))
+            .unwrap()
+            .is_empty()
+    );
+    std::fs::remove_dir(&legacy).unwrap();
+    assert!(block_on(runtime.merge_search_history(queries(&["latest"]))).unwrap());
+    assert!(block_on(failed).is_err());
+    assert_eq!(runtime.search_history(), ["latest"]);
+    assert!(runtime.drain_services());
+    drop(runtime);
+    assert_eq!(
+        Store::open_encrypted(dir.path().join("iptv.sqlite"), &key)
+            .unwrap()
+            .search_history()
+            .unwrap(),
+        ["latest"]
+    );
+}
+
+#[test]
+fn search_history_on_a_restarted_service_rejects_old_edits_and_replies() {
+    let (dir, key, _, _, _) = seeded();
+    let runtime = owner(dir.path(), &key);
+    let legacy = dir.path().join("search-history.json");
+    let stale_read = runtime.refresh_search_history();
+    // Finish the writer read, retaining its reply until after the restart.
+    assert!(
+        block_on(commands::load_search_history(&runtime, legacy.clone()))
+            .unwrap()
+            .is_empty()
+    );
+    std::fs::create_dir(&legacy).unwrap();
+    assert!(block_on(runtime.merge_search_history(queries(&["abandoned"]))).is_err());
+    std::fs::remove_dir(&legacy).unwrap();
+    let previous = runtime.search_history_epoch();
+    runtime.start_services();
+    assert_ne!(runtime.search_history_epoch(), previous);
+    assert!(block_on(runtime.merge_search_history(queries(&["current"]))).unwrap());
+    assert!(!block_on(stale_read).unwrap());
+    assert_eq!(runtime.search_history(), ["current"]);
+    assert_eq!(
+        block_on(commands::load_search_history(&runtime, legacy)).unwrap(),
+        ["current"]
+    );
+    assert!(runtime.drain_services());
+}
+
+#[test]
+fn search_history_reconciles_rejected_sqlite_writes_without_replaying_them() {
+    for operation in ["DELETE", "INSERT"] {
+        let (dir, key, _, _, _) = seeded();
+        let db = dir.path().join("iptv.sqlite");
+        let runtime = owner(dir.path(), &key);
+        assert!(block_on(runtime.merge_search_history(queries(&["original"]))).unwrap());
+        let raw = rusqlite::Connection::open(&db).unwrap();
+        let hex = "74".repeat(32);
+        raw.pragma_update(None, "key", format!("x'{hex}'")).unwrap();
+        raw.execute_batch(&format!(
+            "CREATE TRIGGER generated_history_failure BEFORE {operation} ON search_history
+             BEGIN SELECT RAISE(ABORT, 'synthetic history failure'); END;"
+        ))
+        .unwrap();
+
+        if operation == "DELETE" {
+            assert!(block_on(runtime.clear_search_history()).is_err());
+        } else {
+            let failed =
+                block_on(runtime.merge_search_history(queries(&["rejected"]))).unwrap_err();
+            assert!(failed.recovered);
+        }
+        assert_eq!(runtime.search_history(), ["original"], "{operation}");
+        raw.execute_batch("DROP TRIGGER generated_history_failure")
+            .unwrap();
+        drop(raw);
+        assert!(block_on(runtime.merge_search_history(queries(&["latest"]))).unwrap());
+        assert_eq!(
+            runtime.search_history(),
+            ["latest", "original"],
+            "{operation}"
+        );
+        assert!(runtime.drain_services());
+        drop(runtime);
+        assert_eq!(
+            Store::open_encrypted(&db, &key)
+                .unwrap()
+                .search_history()
+                .unwrap(),
+            ["latest", "original"],
+            "{operation}"
+        );
+    }
+}
+
+#[test]
+fn a_failed_search_history_merge_cannot_publish_after_clear_or_restart() {
+    for restart in [false, true] {
+        let (dir, key, _, _, _) = seeded();
+        let runtime = owner(dir.path(), &key);
+        let legacy = dir.path().join("search-history.json");
+        std::fs::create_dir(&legacy).unwrap();
+        let failed = runtime.merge_search_history(queries(&["discarded"]));
+        // Ensure the write failed while the legacy path was unreadable.
+        assert!(block_on(commands::load_search_history(&runtime, legacy.clone())).is_err());
+        std::fs::remove_dir(&legacy).unwrap();
+        if restart {
+            runtime.start_services();
+        } else {
+            block_on(runtime.clear_search_history()).unwrap();
+        }
+        assert!(block_on(runtime.merge_search_history(queries(&["current"]))).unwrap());
+        assert!(!block_on(failed).unwrap_err().recovered);
+        assert_eq!(runtime.search_history(), ["current"]);
+        assert_eq!(
+            block_on(commands::load_search_history(&runtime, legacy)).unwrap(),
+            ["current"]
+        );
+        assert!(runtime.drain_services());
+    }
+}

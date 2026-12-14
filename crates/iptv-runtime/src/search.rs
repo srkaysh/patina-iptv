@@ -2,15 +2,31 @@
 use iptv_core::guide::Schedule;
 use iptv_epg::{ChannelKey, UnixTime};
 use iptv_library::SourceId;
-use iptv_search::{ChannelIndex, ProgramIndex};
+use iptv_search::{ChannelIndex, ProgramIndex, SearchHistory};
 use std::cell::{Cell, RefCell};
+use std::rc::Rc;
 
 /// Search lifetime state stays together; only this module can mutate it.
 #[derive(Default)]
 pub(crate) struct State {
     indexes: RefCell<Indexes>,
-    history: RefCell<Option<Vec<String>>>,
+    history: RefCell<History>,
     generation: Cell<u64>,
+}
+
+/// A failed operation can still install a current snapshot on readback.
+#[derive(Debug)]
+pub struct SearchHistoryFailure {
+    pub error: crate::Error,
+    pub recovered: bool,
+}
+
+#[derive(Default)]
+struct History {
+    service: u64,
+    clear: u64,
+    revision: u64,
+    saved: Option<Vec<String>>,
 }
 
 #[derive(Default)]
@@ -35,22 +51,143 @@ fn programs_native(
 }
 
 impl crate::Runtime {
+    fn recent_searches(&self) -> std::cell::RefMut<'_, History> {
+        let service = self.services().epoch();
+        let mut history = self.search.history.borrow_mut();
+        if history.service != service {
+            *history = History {
+                service,
+                ..Default::default()
+            };
+        }
+        history
+    }
+
     pub fn search_history(&self) -> Vec<String> {
-        self.search.history.borrow().clone().unwrap_or_default()
+        self.recent_searches().saved.clone().unwrap_or_default()
     }
-    /// An empty saved history is distinct from one that could not be loaded.
+
     pub fn search_history_loaded(&self) -> bool {
-        self.search.history.borrow().is_some()
+        self.recent_searches().saved.is_some()
     }
-    pub fn clear_loaded_search_history(&self) {
-        *self.search.history.borrow_mut() = None;
+
+    /// A window can keep displaying earlier rows, but a pending interaction
+    /// from before a clear or service restart must never write them back.
+    pub fn search_history_epoch(&self) -> (u64, u64) {
+        let history = self.recent_searches();
+        (history.service, history.clear)
     }
-    pub fn install_search_history(&self, history: Vec<String>) {
-        *self.search.history.borrow_mut() = Some(history);
+
+    fn legacy_history(&self) -> std::path::PathBuf {
+        self.data_dir().join("search-history.json")
     }
-    pub fn search_history_matches(&self, history: &[String]) -> bool {
-        self.search.history.borrow().as_deref() == Some(history)
+
+    /// Returns true only for a reply that may backfill an empty live screen.
+    pub fn refresh_search_history(
+        self: &Rc<Self>,
+    ) -> impl Future<Output = Result<bool, crate::Error>> + use<> {
+        self.recent_searches().saved = None;
+        let read = crate::commands::load_search_history(self, self.legacy_history());
+        let observed = self.observe_history(async move {
+            let list = read.await?;
+            #[cfg(feature = "test-support")]
+            crate::boundary_delay::wait_for_hold("search_history", "read").await;
+            Ok(list)
+        });
+        async move {
+            let result = observed.await;
+            #[cfg(feature = "test-support")]
+            crate::boundary_delay::wait_for_hold("search_history", "processed").await;
+            match result {
+                Err(SearchHistoryFailure {
+                    error,
+                    recovered: true,
+                }) => {
+                    log::warn!(
+                        "iptv search: initial history read failed, recovered on readback: {error}"
+                    );
+                    Ok(true)
+                }
+                result => result.map_err(|failure| failure.error),
+            }
+        }
     }
+
+    pub fn merge_search_history(
+        self: &Rc<Self>,
+        edits: SearchHistory,
+    ) -> impl Future<Output = Result<bool, SearchHistoryFailure>> + use<> {
+        if let Some(list) = self.recent_searches().saved.as_mut() {
+            let mut updated = SearchHistory::from_list(&*list, SearchHistory::DEFAULT_CAPACITY);
+            updated.merge(&edits);
+            *list = updated.to_list();
+        }
+        let saved = crate::commands::merge_search_history(self, self.legacy_history(), edits);
+        self.observe_history(saved)
+    }
+
+    pub fn clear_search_history(
+        self: &Rc<Self>,
+    ) -> impl Future<Output = Result<bool, crate::Error>> + use<> {
+        {
+            let mut history = self.recent_searches();
+            history.clear = history.clear.wrapping_add(1);
+            history.saved = Some(Vec::new());
+        }
+        let cleared = crate::commands::clear_search_history(self, self.legacy_history());
+        let observed = self.observe_history(async move { cleared.await.map(|()| Vec::new()) });
+        async move { observed.await.map_err(|failure| failure.error) }
+    }
+
+    // Replies may arrive out of order or after the originating window is
+    // gone. Only the writer owns pending edits. A reply replaces a snapshot
+    // and never submits those edits again.
+    fn observe_history<F: Future<Output = Result<Vec<String>, crate::Error>> + 'static>(
+        self: &Rc<Self>,
+        reply: F,
+    ) -> impl Future<Output = Result<bool, SearchHistoryFailure>> + use<F> {
+        let revision = {
+            let mut history = self.recent_searches();
+            history.revision = history.revision.wrapping_add(1);
+            history.revision
+        };
+        let services = self.services();
+        let owner = Rc::clone(self);
+        async move {
+            let current =
+                || services.is_current() && owner.search.history.borrow().revision == revision;
+            match reply.await {
+                Ok(list) if current() => {
+                    owner.search.history.borrow_mut().saved = Some(list);
+                    Ok(true)
+                }
+                Ok(_) => Ok(false),
+                Err(error) => {
+                    if current() {
+                        owner.search.history.borrow_mut().saved = None;
+                        // One ordered reconciliation, including after a
+                        // partially successful clear. Do not retry the clear.
+                        let read =
+                            crate::commands::load_search_history(&owner, owner.legacy_history());
+                        if let Ok(list) = read.await
+                            && current()
+                        {
+                            owner.search.history.borrow_mut().saved = Some(list);
+                            return Err(SearchHistoryFailure {
+                                error,
+                                recovered: true,
+                            });
+                        }
+                    }
+                    Err(SearchHistoryFailure {
+                        error,
+                        recovered: false,
+                    })
+                }
+            }
+        }
+    }
+
     pub fn begin_search(&self) -> u64 {
         let next = self.search.generation.get() + 1;
         self.search.generation.set(next);

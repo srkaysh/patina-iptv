@@ -47,6 +47,7 @@ fn every_public_command_returns_its_declared_application_value() {
     check!(hide_group(source, "generated-group".into()) => ());
     check!(remember_combined_channel("generated-channel".into()) => ());
     check!(channel(source, content()) => Option<PlaybackChannel>);
+    check!(merge_search_history(std::path::PathBuf::new(), iptv_search::SearchHistory::default()) => Vec<String>);
     check!(save_search_history(vec!["Generated".into()]) => ());
     check!(organization_items(source, scope(), Vec::new()) => Vec<Item>);
     check!(organization_editor(source, scope(), Vec::new(), None) => commands::OrganizationItems);
