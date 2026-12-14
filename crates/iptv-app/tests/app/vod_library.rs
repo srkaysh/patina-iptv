@@ -1570,9 +1570,8 @@ fn exercise_admission(
         let opens = iptv_app::player_opens(0);
         for dy in [-300.0, 300.0] {
             crate::touch_zap::swipe_without_preview(&mut app, dy);
-            // Keep the system clock used by the rest of the movie journey.
-            // Allow the default 500 ms live switch delay to elapse each time.
-            step(app.wait(Duration::from_secs(1)));
+            // Cross the 500 ms live switch delay before ruling out a zap.
+            step(app.run_for(Duration::from_secs(1)));
             assert_eq!(player(&app), surface);
             assert_eq!(iptv_app::player_opens(0), opens);
             assert_eq!(props.lock().unwrap()["source"], opened);
