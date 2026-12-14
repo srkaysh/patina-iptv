@@ -89,6 +89,15 @@ impl Pool {
         self.shared.ready.notify_all();
     }
 
+    pub(crate) fn is_drained(&self) -> bool {
+        let state = self
+            .shared
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        state.closed && state.active == 0
+    }
+
     /// Stops accepting or starting queued work and waits up to `limit` for
     /// active workers to finish and release any open staging connections.
     pub(crate) fn close_and_drain(&self, limit: std::time::Duration) -> bool {
@@ -411,7 +420,7 @@ mod tests {
             })
         ));
 
-        assert!(!pool.close_and_drain(Duration::from_millis(50)));
+        assert!(!pool.close_and_drain(Duration::ZERO));
         assert!(!pool.submit(true, Box::new(|| panic!("closed pool must refuse work"))));
         release_tx.send(()).unwrap();
         assert!(pool.close_and_drain(Duration::from_secs(5)));

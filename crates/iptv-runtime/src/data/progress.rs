@@ -152,10 +152,13 @@ pub(crate) fn start_import_with(
                 // on the browser lane should not delay that result.
                 let cancel_while_queued =
                     (job.stored.is_none() && job.has_required_guide()).then(|| cancel.clone());
+                let cancel_guard = services.track_import_cancel(cancel.clone());
+                let guide_guard = services.track_import_cancel(revoked.clone());
                 if !services.submit_import(
                     visible,
                     cancel_while_queued,
                     move |worker| async move {
+                        let (_cancel_guard, _guide_guard) = (cancel_guard, guide_guard);
                         pipeline(
                             &worker,
                             job,

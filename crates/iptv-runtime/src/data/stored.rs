@@ -181,10 +181,12 @@ pub(super) fn download(
             let visible = visible();
             let services = owner.services();
             let failed = tx.clone();
+            let cancel_guard = services.track_import_cancel(cancel.clone());
             let accepted = services.submit_import(
                 visible,
                 None,
                 move |worker| async move {
+                    let _cancel_guard = cancel_guard;
                     download_now(&worker, source, guides, &tx, &cancel).await;
                 },
                 move || {

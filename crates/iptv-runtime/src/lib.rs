@@ -464,6 +464,7 @@ impl Drop for Runtime {
         // Cancel it before fallback draining waits for that lane's barrier.
         self.vod.cancel_discovery();
         self.recordings.detach_ui();
+        self.cancel_guide_checks();
         self.cancel_active_imports();
         self.cancel_all_stream_resolutions();
         // Hosts normally drain explicitly. Unwinding or an abandoned owner must
@@ -1140,7 +1141,7 @@ mod shutdown_tests {
                 })
                 .unwrap();
             entered_tx.send(()).unwrap();
-            let _ = release_rx.recv_timeout(std::time::Duration::from_secs(5));
+            let _ = release_rx.recv();
             drop(_stage);
             let _ = done_tx.send(());
         }));
@@ -1151,8 +1152,14 @@ mod shutdown_tests {
         owner
             .store
             .hooks
-            .set_drain_limit(Some(std::time::Duration::from_millis(80)));
+            .set_drain_limit(Some(std::time::Duration::ZERO));
         let drained = owner.drain_services();
+        // Verify specifically that the pool itself still reports undrained while
+        // the CatalogStage worker is held (independent of store-lane timeout).
+        assert!(
+            !owner.store.drain_pool(crate::time::Instant::now()),
+            "drain_pool must report false while a CatalogStage worker is still held"
+        );
         // Queued work submitted after shutdown must be refused.
         assert!(!owner.services().submit(true, move || {
             queued_ran_worker.store(true, Ordering::SeqCst);
@@ -1203,6 +1210,7 @@ mod shutdown_tests {
     }
 
     #[test]
+    #[cfg(feature = "test-support")]
     fn drain_services_does_not_deadlock_when_import_worker_waits_on_store_writer() {
         use std::sync::{
             Arc,
@@ -1219,6 +1227,8 @@ mod shutdown_tests {
         let services = owner.services();
         let worker = services.clone();
         let (entered_tx, entered_rx) = mpsc::channel();
+        let (proceed_tx, proceed_rx) = mpsc::channel();
+        let (calling_tx, calling_rx) = mpsc::channel();
         let finished = Arc::new(AtomicBool::new(false));
         let finished_worker = Arc::clone(&finished);
 
@@ -1230,7 +1240,10 @@ mod shutdown_tests {
                 })
                 .unwrap();
             entered_tx.send(()).unwrap();
-            // Exercise a writer-lane call right across shutdown admission close.
+            let _ = proceed_rx.recv();
+            calling_tx.send(()).unwrap();
+            // Exercise a writer-lane call while the writer is held across
+            // shutdown admission close.
             let _ = worker.blocking(|store| store.sources());
             drop(_stage);
             finished_worker.store(true, Ordering::SeqCst);
@@ -1239,7 +1252,240 @@ mod shutdown_tests {
             .recv_timeout(std::time::Duration::from_secs(5))
             .expect("worker did not open CatalogStage");
 
+        let writer_hold = services.hold_writer();
+        assert!(writer_hold.wait_entered(std::time::Duration::from_secs(5)));
+        proceed_tx.send(()).unwrap();
+        calling_rx
+            .recv_timeout(std::time::Duration::from_secs(5))
+            .expect("worker did not reach writer call");
+
+        let admission_closed = owner.store.hooks.observe_admission_close();
+        let releaser = std::thread::spawn(move || {
+            // Proves drain_services entered store drain (closing admission)
+            // before pool drain; if pool drain ran first, admission_closed
+            // would never fire and this test would time out.
+            assert!(admission_closed.wait_entered(std::time::Duration::from_secs(5)));
+            writer_hold.release();
+            admission_closed.release();
+        });
+
         assert!(owner.drain_services());
+        releaser.join().unwrap();
+        assert!(finished.load(Ordering::SeqCst));
+    }
+
+    #[test]
+    fn drop_cancels_active_imports_and_guide_checks_and_drains_pool() {
+        use std::sync::{
+            Arc,
+            atomic::{AtomicBool, Ordering},
+            mpsc,
+        };
+
+        let directory = tempfile::tempdir().unwrap();
+        let owner = Runtime::new(Ports::new(directory.path().into(), |_| {
+            Ok(crate::model::DatabaseKey::from_bytes([0x6e; 32]))
+        }));
+        owner.start_services();
+
+        let import_cancel = CancelToken::new();
+        owner
+            .imports
+            .imports
+            .borrow_mut()
+            .insert(SourceId(1), (1, import_cancel.clone()));
+        let generation = owner.imports.generation.with(std::cell::Cell::get);
+        let (_, guide_cancel) = owner
+            .schedule_guide_work(
+                SourceId(2),
+                generation,
+                crate::guide_checks::GuideWork::Check,
+            )
+            .expect("guide work should schedule");
+
+        let services = owner.services();
+        let worker = services.clone();
+        let (entered_tx, entered_rx) = mpsc::channel();
+        let worker_finished = Arc::new(AtomicBool::new(false));
+        let worker_finished_flag = Arc::clone(&worker_finished);
+        let cancel_worker = guide_cancel.clone();
+
+        assert!(services.submit(true, move || {
+            let _stage =
+                iptv_store_sqlite::CatalogStage::create_in_with(worker.directory(), |path| {
+                    let path = path.to_owned();
+                    worker.blocking(move |store| store.open_staging_connection(&path))
+                })
+                .unwrap();
+            entered_tx.send(()).unwrap();
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+            while !cancel_worker.is_canceled() && std::time::Instant::now() < deadline {
+                std::thread::yield_now();
+            }
+            drop(_stage);
+            worker_finished_flag.store(true, Ordering::SeqCst);
+        }));
+        entered_rx
+            .recv_timeout(std::time::Duration::from_secs(5))
+            .expect("worker did not open CatalogStage");
+
+        drop(owner);
+
+        assert!(import_cancel.is_canceled());
+        assert!(guide_cancel.is_canceled());
+        assert!(
+            worker_finished.load(Ordering::SeqCst),
+            "Runtime::drop must cancel guide checks and drain active pool workers"
+        );
+    }
+
+    #[test]
+    fn cancel_active_imports_cancels_wizard_completions_and_updating() {
+        let directory = tempfile::tempdir().unwrap();
+        let owner = Runtime::new(Ports::new(directory.path().into(), |_| {
+            Ok(crate::model::DatabaseKey::from_bytes([0x6f; 32]))
+        }));
+        owner.start_services();
+
+        let wizard_cancel = CancelToken::new();
+        *owner.imports.wizard_import.borrow_mut() =
+            Some((iptv_core::add_playlist::ImportId(1), wizard_cancel.clone()));
+
+        let completion_cancel = CancelToken::new();
+        let completion = crate::library::import_completion(completion_cancel.clone());
+        crate::library::track_import(&owner, SourceId(10), &completion);
+
+        let updating_cancel = CancelToken::new();
+        let updating = crate::library::import_completion(updating_cancel.clone());
+        owner
+            .imports
+            .updating
+            .borrow_mut()
+            .push((SourceId(20), updating.clone()));
+
+        assert!(owner.drain_services());
+
+        assert!(wizard_cancel.is_canceled());
+        assert!(owner.imports.wizard_import.borrow().is_none());
+        assert!(completion.cancel.is_canceled());
+        assert!(completion.guide.is_canceled());
+        assert!(updating.cancel.is_canceled());
+        assert!(updating.guide.is_canceled());
+    }
+
+    #[test]
+    #[cfg(feature = "test-support")]
+    fn timed_out_pool_stays_tracked_across_restart_until_worker_exits() {
+        use std::sync::mpsc;
+
+        let directory = tempfile::tempdir().unwrap();
+        let owner = Runtime::new(Ports::new(directory.path().into(), |_| {
+            Ok(crate::model::DatabaseKey::from_bytes([0x70; 32]))
+        }));
+        owner.start_services();
+
+        let services = owner.services();
+        let (entered_tx, entered_rx) = mpsc::channel();
+        let (release_tx, release_rx) = mpsc::channel();
+        let (done_tx, done_rx) = mpsc::channel();
+
+        assert!(services.submit(true, move || {
+            entered_tx.send(()).unwrap();
+            let _ = release_rx.recv();
+            let _ = done_tx.send(());
+        }));
+        entered_rx
+            .recv_timeout(std::time::Duration::from_secs(5))
+            .expect("old worker did not start");
+
+        owner
+            .store
+            .hooks
+            .set_drain_limit(Some(std::time::Duration::ZERO));
+        assert!(!owner.drain_services());
+
+        // Restart services while the old worker is still active.
+        owner.start_services();
+        let restarted = owner.services();
+        let (new_tx, new_rx) = mpsc::channel();
+        assert!(restarted.submit(true, move || {
+            let _ = new_tx.send(());
+        }));
+        new_rx
+            .recv_timeout(std::time::Duration::from_secs(5))
+            .expect("restarted pool should accept new work");
+
+        // Pool drain itself must still report false across restart while the
+        // old pool's worker has not finished (independent of store-lane timeout).
+        assert!(!owner.store.drain_pool(crate::time::Instant::now()));
+        assert!(!owner.drain_services());
+
+        let _ = release_tx.send(());
+        done_rx
+            .recv_timeout(std::time::Duration::from_secs(5))
+            .expect("old worker did not exit after release");
+
+        owner.store.hooks.set_drain_limit(None);
+        owner.start_services();
+        assert!(owner.drain_services());
+    }
+
+    #[test]
+    fn worker_cancel_guard_cancels_post_playlist_guide_after_ui_completion_drops() {
+        use std::sync::{
+            Arc,
+            atomic::{AtomicBool, Ordering},
+            mpsc,
+        };
+
+        let directory = tempfile::tempdir().unwrap();
+        let owner = Runtime::new(Ports::new(directory.path().into(), |_| {
+            Ok(crate::model::DatabaseKey::from_bytes([0x71; 32]))
+        }));
+        owner.start_services();
+
+        let cancel = CancelToken::new();
+        let completion = crate::library::import_completion(cancel.clone());
+        let guide = completion.guide.clone();
+        crate::library::track_import(&owner, SourceId(30), &completion);
+
+        let services = owner.services();
+        let cancel_guard = services.track_import_cancel(cancel.clone());
+        let guide_guard = services.track_import_cancel(guide.clone());
+        let (entered_tx, entered_rx) = mpsc::channel();
+        let finished = Arc::new(AtomicBool::new(false));
+        let finished_worker = Arc::clone(&finished);
+        let cancel_worker = cancel.clone();
+        let guide_worker = guide.clone();
+
+        assert!(services.submit(true, move || {
+            let (_cancel_guard, _guide_guard) = (cancel_guard, guide_guard);
+            entered_tx.send(()).unwrap();
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+            while !cancel_worker.is_canceled()
+                && !guide_worker.is_canceled()
+                && std::time::Instant::now() < deadline
+            {
+                std::thread::yield_now();
+            }
+            finished_worker.store(true, Ordering::SeqCst);
+        }));
+        entered_rx
+            .recv_timeout(std::time::Duration::from_secs(5))
+            .expect("guide worker did not start");
+
+        // Simulate UI task disposal before drain_services(): the Weak entry in
+        // imports.completions can no longer upgrade.
+        drop(completion);
+
+        let drained = owner.drain_services();
+        let cancel_seen = cancel.is_canceled();
+        let guide_seen = guide.is_canceled();
+        cancel.cancel();
+        guide.cancel();
+
+        assert!(drained);
+        assert!(cancel_seen && guide_seen);
         assert!(finished.load(Ordering::SeqCst));
     }
 }

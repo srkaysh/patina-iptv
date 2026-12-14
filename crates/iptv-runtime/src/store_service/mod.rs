@@ -255,7 +255,33 @@ enum PoolSlot {
     #[default]
     Idle,
     Open(Arc<super::workers::Pool>),
-    Closed(Option<Arc<super::workers::Pool>>),
+    Closed,
+}
+
+#[derive(Default)]
+struct Pools {
+    current: PoolSlot,
+    retired: Vec<Arc<super::workers::Pool>>,
+    cancels: Vec<(u64, CancelToken)>,
+    next_cancel_id: u64,
+}
+
+pub(crate) struct ImportCancelGuard {
+    service: Arc<Service>,
+    id: Option<u64>,
+}
+
+impl Drop for ImportCancelGuard {
+    fn drop(&mut self) {
+        if let Some(id) = self.id.take() {
+            let mut pools = self
+                .service
+                .pool
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            pools.cancels.retain(|(entry_id, _)| *entry_id != id);
+        }
+    }
 }
 
 pub(crate) struct Service {
@@ -270,7 +296,7 @@ pub(crate) struct Service {
     /// The owner's task executor from its execution port, made on first use.
     pub(crate) tasks: OnceLock<Box<dyn crate::execution::Tasks>>,
     files: super::file_writer::Files,
-    pool: Mutex<PoolSlot>,
+    pool: Mutex<Pools>,
     settings: super::settings::Shared,
     /// The thread that started the services; it may not block on the store.
     ui_thread: OnceLock<ThreadId>,
@@ -312,7 +338,7 @@ impl Service {
             ports,
             epochs: Epochs::default(),
             tasks: OnceLock::new(),
-            pool: Mutex::new(PoolSlot::Idle),
+            pool: Mutex::new(Pools::default()),
             settings: Default::default(),
             ui_thread: OnceLock::new(),
             me: OnceLock::new(),
@@ -359,14 +385,15 @@ impl Service {
     /// The calling (UI) thread starts accepting store work for this owner.
     pub(crate) fn begin(&self) {
         let _ = self.ui_thread.set(std::thread::current().id());
-        let mut pool = self
+        let mut pools = self
             .pool
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if matches!(*pool, PoolSlot::Closed(_)) {
-            *pool = PoolSlot::Idle;
+        pools.retired.retain(|pool| !pool.is_drained());
+        if matches!(pools.current, PoolSlot::Closed) {
+            pools.current = PoolSlot::Idle;
         }
-        drop(pool);
+        drop(pools);
         self.epochs.begin();
     }
 
@@ -405,42 +432,54 @@ impl Service {
         }
     }
 
+    fn close_pool_slot(&self) -> (Vec<Arc<super::workers::Pool>>, Vec<CancelToken>) {
+        let mut pools = self
+            .pool
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let PoolSlot::Open(pool) = std::mem::replace(&mut pools.current, PoolSlot::Closed) {
+            pools.retired.push(pool);
+        }
+        pools.retired.retain(|pool| !pool.is_drained());
+        let active_pools = pools.retired.clone();
+        let cancels = pools
+            .cancels
+            .iter()
+            .map(|(_, cancel)| cancel.clone())
+            .collect();
+        (active_pools, cancels)
+    }
+
     pub(crate) fn close_pool(&self) {
-        let pool = {
-            let mut slot = self
-                .pool
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            match std::mem::replace(&mut *slot, PoolSlot::Closed(None)) {
-                PoolSlot::Idle => None,
-                PoolSlot::Open(pool) | PoolSlot::Closed(Some(pool)) => {
-                    *slot = PoolSlot::Closed(Some(Arc::clone(&pool)));
-                    Some(pool)
-                }
-                PoolSlot::Closed(None) => None,
-            }
-        };
-        if let Some(pool) = pool {
+        let (pools, cancels) = self.close_pool_slot();
+        for cancel in cancels {
+            cancel.cancel();
+        }
+        for pool in pools {
             pool.close();
         }
     }
 
     pub(crate) fn drain_pool(&self, deadline: Instant) -> bool {
-        let pool = {
-            let mut slot = self
+        let (pools, cancels) = self.close_pool_slot();
+        for cancel in cancels {
+            cancel.cancel();
+        }
+        for pool in &pools {
+            pool.close();
+        }
+        let mut drained = true;
+        for pool in &pools {
+            drained &= pool.close_and_drain(remaining(deadline));
+        }
+        if !pools.is_empty() {
+            let mut state = self
                 .pool
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            match std::mem::replace(&mut *slot, PoolSlot::Closed(None)) {
-                PoolSlot::Idle => None,
-                PoolSlot::Open(pool) | PoolSlot::Closed(Some(pool)) => {
-                    *slot = PoolSlot::Closed(Some(Arc::clone(&pool)));
-                    Some(pool)
-                }
-                PoolSlot::Closed(None) => None,
-            }
-        };
-        pool.is_none_or(|pool| pool.close_and_drain(remaining(deadline)))
+            state.retired.retain(|pool| !pool.is_drained());
+        }
+        drained
     }
 
     pub(crate) fn retire(&self) {
@@ -919,6 +958,32 @@ impl Services {
 
     /// Queues refresh `work` on the owner's bounded pool; false when it is
     /// full. Work for the visible source precedes background work.
+    /// Tracks a worker-lifetime cancellation token independently of UI
+    /// completion handles so shutdown still cancels in-flight guide work if
+    /// UI tasks were disposed first.
+    pub(crate) fn track_import_cancel(&self, cancel: CancelToken) -> ImportCancelGuard {
+        let mut pools = self
+            .service
+            .pool
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if matches!(pools.current, PoolSlot::Closed) || !self.is_current() {
+            drop(pools);
+            cancel.cancel();
+            return ImportCancelGuard {
+                service: Arc::clone(&self.service),
+                id: None,
+            };
+        }
+        let id = pools.next_cancel_id;
+        pools.next_cancel_id = pools.next_cancel_id.wrapping_add(1);
+        pools.cancels.push((id, cancel));
+        ImportCancelGuard {
+            service: Arc::clone(&self.service),
+            id: Some(id),
+        }
+    }
+
     pub(crate) fn submit(&self, visible: bool, work: impl FnOnce() + Send + 'static) -> bool {
         #[cfg(feature = "test-support")]
         if self.service.hooks.refuse() {
@@ -929,13 +994,13 @@ impl Services {
         }
         let accepted = self.clone();
         let pool = {
-            let mut slot = self
+            let mut pools = self
                 .service
                 .pool
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            match &mut *slot {
-                PoolSlot::Closed(_) => return false,
+            match &mut pools.current {
+                PoolSlot::Closed => return false,
                 PoolSlot::Open(pool) => Arc::clone(pool),
                 PoolSlot::Idle => {
                     if !self.is_current() {
@@ -944,7 +1009,7 @@ impl Services {
                     let pool = Arc::new(super::workers::Pool::standard(
                         &*self.service.ports.execution,
                     ));
-                    *slot = PoolSlot::Open(Arc::clone(&pool));
+                    pools.current = PoolSlot::Open(Arc::clone(&pool));
                     pool
                 }
             }
@@ -2219,10 +2284,10 @@ mod tests {
         owner.epochs.begin();
         let new = owner.accept();
         assert!(old.blocking(|_| Ok(())).is_err());
-        // The pool takes the retired work, and skips it when its turn comes.
+        // Retired services are refused immediately on submission.
         let ran = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let flag = ran.clone();
-        assert!(old.submit(true, move || {
+        assert!(!old.submit(true, move || {
             flag.store(true, std::sync::atomic::Ordering::SeqCst)
         }));
         // Both workers meet here only after the queue before them is done.
