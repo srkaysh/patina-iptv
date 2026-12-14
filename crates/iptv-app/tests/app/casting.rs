@@ -1,6 +1,6 @@
 //! The actual picker and playback controls with a generated Cast receiver.
 use crate::AppHeadlessExt;
-use crate::{Headless, browse_fixture, personalization};
+use crate::{Headless, personalization, recorded::Recorded};
 use iptv_app::{CastHandoffWrite, CastPublication, take_cast_publications, take_handoff_writes};
 use iptv_core::{
     cast::{Command, Controls, Error, NetworkProtocol, Receiver, RemoteState},
@@ -24,6 +24,7 @@ use std::{
 struct FakeCast {
     events: Arc<Mutex<Vec<&'static str>>>,
     states: Arc<Mutex<VecDeque<Result<RemoteState, Error>>>>,
+    observations: Recorded<usize>,
     next_command: Arc<Mutex<Option<tokio::sync::oneshot::Receiver<()>>>>,
     load_error: Option<Error>,
     prepare_error: Arc<Mutex<Option<Error>>>,
@@ -258,6 +259,8 @@ impl Remote for FakeCast {
         self.state_with_phase("network.state")
     }
     fn viewer_stopped(&self) -> bool {
+        // The runtime reads this on the engine thread after receiving the worker reply.
+        self.observations.record(|count| *count += 1);
         self.viewer_stopped.load(Ordering::SeqCst)
     }
     fn retire(&self) -> Retirement<'_> {
@@ -266,6 +269,33 @@ impl Remote for FakeCast {
             iptv_runtime::boundary_delay::wait("cast", "network.retire", None).await;
         })
     }
+}
+
+// These fixtures disable guide.switch_delay. Keep time fixed until the player
+// actually opens the preview, then activate the same channel to expand it.
+fn choose_fullscreen(app: &mut Headless) {
+    step(app.press_key("enter"));
+    wait_for_preview(app);
+    step(app.press_key("enter"));
+}
+
+fn wait_for_preview(app: &mut Headless) {
+    step(
+        app.wait_outside("the preview plays", Duration::from_secs(5), || {
+            iptv_app::player_has_source(0)
+        }),
+    );
+}
+
+// After the caller observes admission or a poll reply, finish that engine
+// turn at fixed time. NSH's set_timeout starts its delay when the spawned
+// task first runs, which can be after the handoff clears its busy flag.
+fn poll_receiver(app: &mut Headless) {
+    assert!(
+        app.settle(),
+        "arm the receiver monitor before advancing time"
+    );
+    step(app.fast_forward(Duration::from_secs(3)));
 }
 
 fn show_controls(app: &mut Headless) {
@@ -319,9 +349,9 @@ fn start_generated_tv(home: crate::isolated::Home, fake: &FakeCast) -> personali
     settings
         .set("playlists.max_connections", Value::Int(1))
         .unwrap();
-    let mut fixture = personalization::start(home, settings, false);
+    let mut fixture = personalization::start(home, settings);
     let app = &mut fixture.app;
-    browse_fixture::choose_fullscreen(app);
+    choose_fullscreen(app);
     fixture
 }
 
@@ -717,7 +747,6 @@ fn a_cast_return_keeps_the_saved_group_after_its_pin() {
     let mut fixture = personalization::launch_prepared(
         home,
         settings,
-        false,
         |path, source| {
             let mut store = crate::isolated::open_database(path).unwrap();
             crate::resume_favorites::set_pin(&mut store);
@@ -846,6 +875,7 @@ fn an_unconfirmed_system_stop_reports_the_receiver_result_and_releases_the_cast(
             count(&fake, "allow") == 1 && !iptv_app::cast_busy()
         }),
     );
+    poll_receiver(app);
     step(app.wait_for("text:Could not confirm that the TV stopped playback."));
     step(app.wait_for("text:Casting ended."));
     assert!(!iptv_app::player_has_source(0));
@@ -879,6 +909,7 @@ fn an_unconfirmed_provider_stop_keeps_local_playback_stopped() {
             count(&fake, "allow") == 1 && !iptv_app::cast_busy()
         }),
     );
+    poll_receiver(app);
     step(app.wait_for("text:Could not confirm that the TV stopped playback."));
     assert!(!iptv_app::player_has_source(0));
     assert!(!app.screen().matches("id:cast-ended-status").unwrap());
@@ -911,6 +942,7 @@ fn an_unconfirmed_system_stop_is_reported_while_forgetting_another_pairing() {
         .lock()
         .unwrap()
         .push_back(Err(Error::StopUnconfirmed));
+    poll_receiver(app);
     step(app.wait_for("text:Could not confirm that the TV stopped playback."));
     assert!(!iptv_app::player_has_source(0));
     release.send(()).unwrap();
@@ -1115,13 +1147,25 @@ fn a_successful_status_resets_the_disconnect_budget() {
         missing,
     ]);
     let mut fixture = select_generated_tv(home, &fake);
+    let app = &mut fixture.app;
     step(
-        fixture
-            .app
-            .wait_for_within("text:Casting ended.", Duration::from_secs(35)),
+        app.wait_outside("cast admitted", Duration::from_secs(10), || {
+            count(&fake, "allow") == 1 && !iptv_app::cast_busy()
+        }),
     );
-    play_after_cast_ends(&mut fixture.app);
-    step(fixture.app.wait_outside(
+    // With no commands in flight, each observation acknowledges one poll.
+    for poll in 1..=6 {
+        poll_receiver(app);
+        fake.observations.wait(
+            app,
+            "receiver status handled",
+            Duration::from_secs(10),
+            |seen| *seen == poll,
+        );
+    }
+    step(app.wait_for("text:Casting ended."));
+    play_after_cast_ends(app);
+    step(app.wait_outside(
         "reopen after receiver loss",
         Duration::from_secs(10),
         || iptv_app::player_has_source(0),
@@ -1239,6 +1283,7 @@ fn queued_play_here_resumes_locally_after_an_unconfirmed_system_stop() {
         .lock()
         .unwrap()
         .push_back(Err(Error::StopUnconfirmed));
+    poll_receiver(app);
     step(app.wait_for("text:Could not confirm that the TV stopped playback."));
     assert!(!iptv_app::player_has_source(0));
     assert_eq!(
@@ -1540,8 +1585,8 @@ fn start_with_airplay_beside_cast(
     settings
         .set("playlists.max_connections", Value::Int(1))
         .unwrap();
-    let mut fixture = personalization::start(home, settings, false);
-    browse_fixture::choose_fullscreen(&mut fixture.app);
+    let mut fixture = personalization::start(home, settings);
+    choose_fullscreen(&mut fixture.app);
     fixture
 }
 
@@ -1607,13 +1652,14 @@ fn an_ipad_offers_airplay_as_its_only_destination_control() {
     settings
         .set("playlists.max_connections", Value::Int(1))
         .unwrap();
-    let mut fixture = personalization::start(home, settings, false);
+    settings.set("guide.switch_delay", Value::ms(0)).unwrap();
+    let mut fixture = personalization::start(home, settings);
     let app = &mut fixture.app;
     step(app.set_environment("iPad", |env| {
         env.idiom = nsh_core::platform::Idiom::Pad;
         env.os = nsh_core::platform::Os::Ios;
     }));
-    browse_fixture::choose_fullscreen(app);
+    choose_fullscreen(app);
     show_controls(app);
     step(app.wait_for("id:play-bar-airplay"));
     // AirPlay ends the trailing cluster (#478).
@@ -1977,6 +2023,8 @@ fn stop_during_the_return_to_local_does_not_reopen_the_local_stream() {
     let mut fixture = select_generated_tv(home, &fake);
     let app = &mut fixture.app;
     open_cast(app);
+    let opens = iptv_app::player_opens(0);
+    take_handoff_writes();
     let reply = fake.hold_next_command();
     step(app.press("id:chooser-items >> text:This device"));
     step(
@@ -1993,7 +2041,26 @@ fn stop_during_the_return_to_local_does_not_reopen_the_local_stream() {
     );
     step(app.press_remote(nsh_tv::RemoteKey::Stop));
     reply.send(()).unwrap();
+    // The bar can hide while Stop is still in flight. Observe the handoff
+    // itself before checking for even a transient return to local playback.
+    let mut writes = Vec::new();
+    step(
+        app.wait_outside("remote stop handled", Duration::from_secs(10), || {
+            writes.extend(take_handoff_writes());
+            writes.contains(&CastHandoffWrite::ClearPlaying) && !iptv_app::cast_busy()
+        }),
+    );
     step(app.wait_for_gone("id:play-bar-cast", Duration::from_secs(10)));
+    app.settle();
+    writes.extend(take_handoff_writes());
+    assert!(
+        !writes.iter().any(|write| matches!(
+            write,
+            CastHandoffWrite::ReturnAfterControl(_) | CastHandoffWrite::QueuedReturn(_)
+        )),
+        "{writes:?}"
+    );
+    assert_eq!(iptv_app::player_opens(0), opens);
     assert!(
         !iptv_app::player_has_source(0),
         "a newer Stop intent was overridden by return-to-local"
@@ -2021,8 +2088,8 @@ fn open_loopback_cast(
     settings
         .set("playlists.max_connections", Value::Int(1))
         .unwrap();
-    let mut fixture = personalization::start_with_playlist(home, settings, false, &playlist);
-    browse_fixture::choose_fullscreen(&mut fixture.app);
+    let mut fixture = personalization::start_with_playlist(home, settings, &playlist);
+    choose_fullscreen(&mut fixture.app);
     open_cast(&mut fixture.app);
     step(
         fixture
@@ -2069,7 +2136,6 @@ fn open_provider_cast(
     let mut fixture = personalization::launch_playlist(
         home,
         settings,
-        false,
         &playlist,
         |path, id| {
             let mut store = crate::isolated::open_database(path).unwrap();
@@ -2086,7 +2152,7 @@ fn open_provider_cast(
     let app = &mut fixture.app;
     step(app.open_guide_groups());
     step(app.press_key("right"));
-    browse_fixture::choose_fullscreen(app);
+    choose_fullscreen(app);
     open_cast(app);
     step(app.wait_for("id:chooser-items >> text:Generated Chromecast"));
     step(app.press("id:chooser-items >> text:Generated Chromecast"));
@@ -2382,7 +2448,7 @@ fn start_with_apple_view_held(
     settings
         .set("playlists.max_connections", Value::Int(connections))
         .unwrap();
-    let mut fixture = personalization::start(home, settings, false);
+    let mut fixture = personalization::start(home, settings);
     step(
         fixture
             .app
@@ -2396,7 +2462,7 @@ fn start_with_apple_view_held(
                 }
             }),
     );
-    browse_fixture::choose_fullscreen(&mut fixture.app);
+    choose_fullscreen(&mut fixture.app);
     if !ipad {
         // Apple's detector sees a destination: the Mac shows the control.
         airplay_event(&mut fixture.app, "routes-detected", serde_json::json!(true));
@@ -2506,6 +2572,7 @@ fn a_dropped_airplay_route_offers_play_here_and_restores_the_bar(
         .lock()
         .unwrap()
         .push_back(Ok(RemoteState::Ended));
+    poll_receiver(app);
     step(app.wait_for("text:Casting ended."));
     play_after_cast_ends(app);
     step(app.wait_outside(
@@ -2636,6 +2703,7 @@ fn a_cast_that_ends_during_a_remote_command_can_resume_before_its_reply() {
         .lock()
         .unwrap()
         .push_back(Ok(RemoteState::Ended));
+    poll_receiver(app);
     step(app.wait_outside(
         "the monitor retires the cast",
         Duration::from_secs(10),
@@ -2759,6 +2827,7 @@ fn a_lost_receiver_offers_play(home: crate::isolated::Home, via: Via) {
         .lock()
         .unwrap()
         .push_back(Ok(RemoteState::Ended));
+    poll_receiver(app);
     step(app.wait_for("text:Casting ended."));
     play_after_cast_ends(app);
     step(
@@ -2801,6 +2870,7 @@ fn a_lost_tv_can_be_rediscovered_and_recast_from_the_guide_without_local_playbac
         .lock()
         .unwrap()
         .push_back(Ok(RemoteState::Ended));
+    poll_receiver(app);
     step(app.wait_for("id:cast-ended-status"));
     step(app.press("id:guide-preview"));
 
@@ -2845,6 +2915,7 @@ fn a_lost_tv_can_be_rediscovered_and_recast_from_the_guide_without_local_playbac
         .lock()
         .unwrap()
         .push_back(Ok(RemoteState::Ended));
+    poll_receiver(app);
     step(app.wait_for("id:cast-ended-status"));
     open_cast(app);
     step(app.wait_for("id:chooser-items >> text:This device"));
@@ -2871,19 +2942,14 @@ fn a_discovery_scan_in_progress_cannot_restore_the_receiver_that_just_ended() {
             count(&fake, "scanning") == 1
         }),
     );
+    let receiver = "id:chooser-items >> text:/Generated TV/";
+    step(app.wait_for(receiver));
     fake.states
         .lock()
         .unwrap()
         .push_back(Ok(RemoteState::Ended));
-    step(app.wait_until(
-        "the lost TV is no longer in the picker",
-        Duration::from_secs(10),
-        |screen| {
-            !screen
-                .matches("id:chooser-items >> text:/Generated TV/")
-                .unwrap()
-        },
-    ));
+    poll_receiver(app);
+    step(app.wait_for_gone(receiver, Duration::from_secs(10)));
     release.send(()).unwrap();
     step(app.wait_for("id:chooser-items >> text:Try again"));
     assert!(!app.screen().matches(generated_tv_row(false)).unwrap());
@@ -2978,6 +3044,7 @@ fn a_system_stop_seen_while_preparing_cancels_the_replacement() {
         .lock()
         .unwrap()
         .push_back(Ok(RemoteState::Ended));
+    poll_receiver(app);
     let mut cleared = false;
     step(app.wait_outside(
         "the monitor cleared the cast",
@@ -3026,6 +3093,7 @@ fn a_viewer_stop_from_system_controls_does_not_offer_recovery() {
         .lock()
         .unwrap()
         .push_back(Ok(RemoteState::Ended));
+    poll_receiver(app);
     let mut cleared = false;
     step(app.wait_outside(
         "the system stop cleared the cast",
@@ -3216,7 +3284,15 @@ fn apples_menu_is_forgotten_when_its_button_goes() {
     );
     step(app.press_remote(nsh_tv::RemoteKey::Stop));
     step(app.wait_for_gone("id:play-bar-airplay", Duration::from_secs(3)));
-    browse_fixture::tap_fullscreen(app, "id:guide-ui >> text:/Local A$/");
+    step(
+        app.wait_outside("local playback stopped", Duration::from_secs(5), || {
+            !iptv_app::player_has_source(0)
+        }),
+    );
+    let row = "id:guide-ui >> text:/Local A$/";
+    step(app.press(row));
+    wait_for_preview(app);
+    step(app.press(row));
     show_controls(app);
     step(app.wait_for("id:play-bar-airplay-picker"));
     assert_eq!(
@@ -3335,8 +3411,13 @@ fn a_new_window_past_the_stream_limit_says_so_instead_of_reconnecting() {
     let mut fixture = start_with_apple_view(home, &fake, false);
     let app = &mut fixture.app;
     play_in_a_new_window(app, "/Local B$/");
-    step(app.wait_for("text:/stop another stream or check Streams at once/"));
-    app.idle(Duration::from_millis(1500)).unwrap();
+    let refusal = "id:auxiliary-player-1 >> text:/stop another stream or check Streams at once/";
+    step(app.wait_for(refusal));
+    // Cross the first retry deadline while the refusal remains on screen.
+    let retry = iptv_presentation::playback_health::RetryPolicy::default();
+    step(app.run_for(Duration::from_millis(retry.first_delay_ms)));
+    assert!(app.screen().matches(refusal).unwrap());
+    assert_eq!(iptv_app::player_opens(1), 0);
     assert!(!iptv_app::player_has_source(1));
     assert!(
         !app.screen()
@@ -3459,7 +3540,6 @@ fn a_validated_extensionless_channel_hands_off_as_dash_from_runtime_playback() {
     let mut fixture = personalization::launch_playlist(
         home,
         settings,
-        false,
         &playlist,
         |_, _| {},
         |_| {},
@@ -3483,7 +3563,7 @@ fn a_validated_extensionless_channel_hands_off_as_dash_from_runtime_playback() {
     let app = &mut fixture.app;
     step(app.open_guide_groups());
     step(app.press_key("right"));
-    browse_fixture::choose_fullscreen(app);
+    choose_fullscreen(app);
     step(app.wait_outside(
         "a native viewing capability",
         Duration::from_secs(10),
@@ -3632,7 +3712,6 @@ fn chromecast_fails_fast_without_relay_fallback_when_receiver_is_unreachable() {
     let mut fixture = personalization::launch_playlist(
         home,
         settings,
-        false,
         &playlist,
         |path, id| {
             let mut store = crate::isolated::open_database(path).unwrap();
@@ -3649,7 +3728,7 @@ fn chromecast_fails_fast_without_relay_fallback_when_receiver_is_unreachable() {
     let app = &mut fixture.app;
     step(app.open_guide_groups());
     step(app.press_key("right"));
-    browse_fixture::choose_fullscreen(app);
+    choose_fullscreen(app);
     step(
         app.wait_outside("local playback", Duration::from_secs(10), || {
             iptv_app::player_has_source(0)

@@ -80,7 +80,6 @@ fn launch(
     let mut fixture = launch_playlist(
         home,
         settings,
-        true,
         &playlist,
         |path, source| {
             let mut store = open_database(path).unwrap();

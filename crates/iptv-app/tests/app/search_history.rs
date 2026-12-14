@@ -28,7 +28,7 @@ fn a_recent_search_shows_its_matches_again() {
         viewport: Size::new(px(1920.0), px(1080.0)),
         ..EngineConfig::new(Root::of::<iptv_app::App>())
     };
-    let mut app = Headless::start(config).unwrap();
+    let mut app = Headless::start_controlled(config).unwrap();
     app.on_pick(move |_| {
         vec![PickedFile::new(
             "synthetic.m3u",
@@ -46,7 +46,7 @@ fn a_recent_search_shows_its_matches_again() {
     step(app.press("text:Choose a file…"));
     step(app.wait_for("text:synthetic.m3u"));
     step(app.press("text:Add playlist"));
-    step(app.wait_for_within("text:Playlist added", IMPORT));
+    step(app.wait_for_import("text:Playlist added"));
     step(app.press("text:Watch"));
     step(app.wait_for_within("text:US : Chicago Lakeside", IMPORT));
 
@@ -54,6 +54,8 @@ fn a_recent_search_shows_its_matches_again() {
     open_search(&mut app);
     step(app.wait_for("text:No recent searches yet"));
     step(app.type_text("id:search-field", "new york"));
+    // SearchStore debounces edits for 200 ms before starting the worker.
+    step(app.run_for(Duration::from_millis(200)));
     step(app.wait_for_within("text:1   US : New York Metro", RESULTS));
     step(app.press_key("enter"));
 
@@ -61,6 +63,7 @@ fn a_recent_search_shows_its_matches_again() {
     step(app.press("text:Clear"));
     step(app.wait_for("text:Recent searches"));
     step(app.press("text:new york"));
+    step(app.run_for(Duration::from_millis(200)));
     step(app.wait_for_within("text:1   US : New York Metro", RESULTS));
 
     // Closed and opened again: the saved recent search does too.
@@ -69,6 +72,7 @@ fn a_recent_search_shows_its_matches_again() {
     open_search(&mut app);
     step(app.wait_for("text:Recent searches"));
     step(app.press("text:new york"));
+    step(app.run_for(Duration::from_millis(200)));
     step(app.wait_for_within("text:1   US : New York Metro", RESULTS));
 }
 
@@ -95,7 +99,7 @@ fn an_old_history_file_moves_into_the_store() {
     let playlist = "#EXTM3U\n\
          #EXTINF:-1 group-title=\"Local\",US : New York Metro\nhttp://stream.example.test/1.m3u8\n";
     let start = || {
-        Headless::start(EngineConfig {
+        Headless::start_controlled(EngineConfig {
             viewport: Size::new(px(1920.0), px(1080.0)),
             ..EngineConfig::new(Root::of::<iptv_app::App>())
         })
@@ -119,13 +123,14 @@ fn an_old_history_file_moves_into_the_store() {
     step(app.press("text:Choose a file…"));
     step(app.wait_for("text:synthetic.m3u"));
     step(app.press("text:Add playlist"));
-    step(app.wait_for_within("text:Playlist added", IMPORT));
+    step(app.wait_for_import("text:Playlist added"));
     step(app.press("text:Watch"));
     step(app.wait_for_within("text:US : New York Metro", IMPORT));
     open_search(&mut app);
     step(app.wait_for("text:synthetic legacy query"));
     assert!(!legacy.exists(), "the plaintext file is deleted");
     step(app.type_text("id:search-field", "metro"));
+    step(app.run_for(Duration::from_millis(200)));
     step(app.wait_for_within("text:1   US : New York Metro", RESULTS));
     step(app.press_key("enter"));
     step(app.press("text:Close"));
@@ -155,7 +160,7 @@ fn keyboard_search_keeps_the_editor_and_reaches_named_results_at_narrow_width() 
     use nsh_core::platform::Idiom;
 
     let Some(home) = isolated!() else { return };
-    let mut fixture = personalization::start(home, Settings::new(), false);
+    let mut fixture = personalization::start(home, Settings::new());
     let app = &mut fixture.app;
     step(app.set_environment("desktop layout", |env| env.idiom = Idiom::Desktop));
     step(app.press_key("mod+f"));
@@ -166,6 +171,7 @@ fn keyboard_search_keeps_the_editor_and_reaches_named_results_at_narrow_width() 
     for key in ["l", "o", "c", "a", "l"] {
         step(app.press_key(key));
     }
+    step(app.run_for(Duration::from_millis(200)));
     step(app.wait_for("id:search-screen >> role:button[/Local A/]"));
     let field = |app: &Headless| {
         app.screen()
@@ -185,6 +191,7 @@ fn keyboard_search_keeps_the_editor_and_reaches_named_results_at_narrow_width() 
 
     step(app.press_key("space"));
     step(app.press_key("z"));
+    step(app.run_for(Duration::from_millis(200)));
     step(app.wait_for("text:Nothing found for “local z”"));
     let status = app
         .screen()
@@ -205,6 +212,7 @@ fn keyboard_search_keeps_the_editor_and_reaches_named_results_at_narrow_width() 
     step(app.wait_for("text:Enter edit query   Esc close"));
     step(app.press_key("enter"));
     step(app.press_key("backspace"));
+    step(app.run_for(Duration::from_millis(200)));
     step(app.wait_for("id:search-screen >> role:button[/Local A/]"));
 
     // Result selection via Return exposes the state on the named action.

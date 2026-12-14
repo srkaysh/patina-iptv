@@ -58,7 +58,7 @@ fn choosing_a_channels_guide_data() {
         viewport: Size::new(px(1920.0), px(1080.0)),
         ..EngineConfig::new(Root::of::<iptv_app::App>())
     };
-    let mut t = T::new(config);
+    let mut t = T::new_controlled(config);
     t.app.on_pick(move |_| support::picked(playlist.clone()));
     t.wait("id:wizard-welcome", 5);
     t.press("id:wizard-welcome-add");
@@ -72,7 +72,8 @@ fn choosing_a_channels_guide_data() {
     // is in the form (as the other file-import scenarios do).
     t.wait("text:synthetic.m3u", 10);
     t.press("text:Add playlist");
-    t.wait("text:Playlist added", 30);
+    let imported = t.app.wait_for_import("text:Playlist added");
+    t.ok("wait Playlist added", imported);
     t.press("text:Watch");
     t.wait("text:Test Channel Three", 30);
 
@@ -119,7 +120,8 @@ fn add_sources(t: &mut T, srv: &Server) {
         "text:Update the guide now"
     };
     t.press(action);
-    t.wait("text:Guide updated", 15);
+    let updated = t.app.wait_for_import("text:Guide updated");
+    t.ok("wait Guide updated", updated);
     t.wait("text:Quiet Harbour", 5);
     leave_settings(t);
 }
@@ -201,7 +203,8 @@ fn lists_and_narrows(t: &mut T) {
     // Nothing stored for it yet: the guide downloads, then shows it.
     t.wait("text:Saved; the guide is downloading to show it", 5);
     back_to_one(t);
-    t.wait("text:Alt Bulletin", 15);
+    let bulletin = t.app.wait_for_import("text:Alt Bulletin");
+    t.ok("wait Alt Bulletin", bulletin);
 }
 
 fn choices(t: &mut T, database: &std::path::Path) {
@@ -229,13 +232,16 @@ fn choices(t: &mut T, database: &std::path::Path) {
     back_to_one(t);
     t.count("text:Quiet Harbour", harbour + 1, 5);
     assert!(!t.shows("text:Alt Bulletin"));
-    t.gone("text:Guide data changed", 15);
+    let dismissed = t.app.run_for(std::time::Duration::from_millis(2_500));
+    t.ok("advance toast timer", dismissed);
+    t.gone("text:Guide data changed", 5);
 
     // No guide data.
     open_three(t);
     t.wait("text:Now: Guide One (Main Guide, chosen by you)", 2);
     let held = iptv_app::hold_writer();
     assert!(held.wait_entered(std::time::Duration::from_secs(5)));
+    let callback = iptv_runtime::boundary_delay::hold_next("store_results", "guide_assign_done");
     t.press("text:No guide data");
     t.key("backspace");
     back_to_one(t);
@@ -259,6 +265,14 @@ fn choices(t: &mut T, database: &std::path::Path) {
         },
     );
     t.ok("old guide choice committed", result);
+    let delivered = t.app.wait_outside(
+        "retired guide save callback delivered",
+        std::time::Duration::from_secs(10),
+        || callback.is_entered(),
+    );
+    t.ok("retired guide save callback delivered", delivered);
+    callback.release();
+    t.app.assert_quiet(std::time::Duration::from_millis(100));
     t.gone("id:guide-row >> nth=2 >> text:Quiet Harbour", 5);
     assert!(
         t.shows(TITLE),
@@ -309,7 +323,12 @@ fn every_source_off(t: &mut T) {
         t.gone("text:Switch on", 2);
     }
     leave_settings(t);
-    t.gone("text:Quiet Harbour", 15);
+    let cleared = t
+        .app
+        .run_until("Quiet Harbour gone", crate::headless::IMPORT, |s| {
+            !s.matches("text:Quiet Harbour").unwrap()
+        });
+    t.ok("wait Quiet Harbour gone", cleared);
     t.key("m");
     t.press("text:Choose guide data…");
     t.wait(
@@ -362,7 +381,7 @@ fn guide_assign_handoff_held_key_cover_ime_and_accessibility() {
         viewport: Size::new(px(1920.0), px(1080.0)),
         ..EngineConfig::new(Root::of::<iptv_app::App>())
     };
-    let mut t = T::new(config);
+    let mut t = T::new_controlled(config);
     t.app.on_pick(move |_| support::picked(playlist.clone()));
     t.wait("id:wizard-welcome", 5);
     t.press("id:wizard-welcome-add");
@@ -373,7 +392,8 @@ fn guide_assign_handoff_held_key_cover_ime_and_accessibility() {
     t.press("text:Choose a file…");
     t.wait("text:synthetic.m3u", 10);
     t.press("text:Add playlist");
-    t.wait("text:Playlist added", 30);
+    let imported = t.app.wait_for_import("text:Playlist added");
+    t.ok("wait Playlist added", imported);
     t.press("text:Watch");
     t.wait("text:Test Channel Three", 30);
 
@@ -413,7 +433,8 @@ fn guide_assign_handoff_held_key_cover_ime_and_accessibility() {
         "text:Update the guide now"
     };
     t.press(action);
-    t.wait("text:Guide updated", 15);
+    let updated = t.app.wait_for_import("text:Guide updated");
+    t.ok("wait Guide updated", updated);
     t.wait("text:Quiet Harbour", 5);
     for _ in 0..3 {
         let r = t.app.back();
@@ -533,6 +554,7 @@ fn guide_assign_handoff_held_key_cover_ime_and_accessibility() {
     t.wait("text:5 shown · OK to switch", 5);
     let held = iptv_app::hold_writer();
     assert!(held.wait_entered(Duration::from_secs(5)));
+    let callback = iptv_runtime::boundary_delay::hold_next("store_results", "guide_assign_done");
     t.press("text:No guide data");
     t.wait("text:Applying…", 2);
     let r = t.app.back();
@@ -560,7 +582,14 @@ fn guide_assign_handoff_held_key_cover_ime_and_accessibility() {
         },
     );
     t.ok("pending guide choice committed", committed);
-    t.app.idle(Duration::from_millis(300)).unwrap();
+    let delivered = t.app.wait_outside(
+        "retired guide save callback delivered",
+        Duration::from_secs(10),
+        || callback.is_entered(),
+    );
+    t.ok("retired guide save callback delivered", delivered);
+    callback.release();
+    t.app.assert_quiet(Duration::from_millis(100));
     t.wait("text:5 shown · OK to switch", 5);
     assert!(
         t.shows(TITLE),

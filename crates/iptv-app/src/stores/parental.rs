@@ -532,6 +532,8 @@ impl ParentalStore {
         tasks.spawn(Box::pin(async move {
             let result = deps.port.check(target.clone()).await;
             if !self.is_gate_current(ticket) || !current() {
+                #[cfg(feature = "test-support")]
+                iptv_runtime::parental::check_discarded().await;
                 return;
             }
             let check = Rc::clone(&current);

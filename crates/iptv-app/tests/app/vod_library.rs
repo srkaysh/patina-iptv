@@ -384,7 +384,7 @@ fn continue_watching_refreshes_without_reopening_after_a_queued_save() {
     let Some(home) = isolated!() else { return };
     let (_server, _) = seed_discovery(&home);
     let idiom = nsh_core::platform::Idiom::Desktop;
-    let mut app = Headless::start(engine(idiom)).unwrap();
+    let mut app = Headless::start_controlled(engine(idiom)).unwrap();
     let props = observe_props(&mut app);
     step(app.wait_for("id:guide-row >> text:Generated live"));
     crate::browse_fixture::open_rail_item(&mut app, "Movies");
@@ -521,7 +521,7 @@ fn deep_focus(home: crate::isolated::Home, idiom: nsh_core::platform::Idiom) {
     };
     store.set_source_policy(source, quiet).unwrap();
     drop(store);
-    let mut app = Headless::start(engine(idiom)).unwrap();
+    let mut app = Headless::start_controlled(engine(idiom)).unwrap();
     step(app.wait_for_within("text:Generated group", Duration::from_secs(20)));
     let surface = player(&app);
     step(app.open_guide_groups());
@@ -674,7 +674,7 @@ fn rebind(home: crate::isolated::Home, idiom: nsh_core::platform::Idiom) {
         )
         .unwrap();
     drop(store);
-    let mut app = Headless::start(engine(idiom)).unwrap();
+    let mut app = Headless::start_controlled(engine(idiom)).unwrap();
     let props = observe_props(&mut app);
     step(app.wait_for_within("text:Generated group", Duration::from_secs(20)));
     let surface = player(&app);
@@ -903,10 +903,12 @@ fn recover(home: crate::isolated::Home, idiom: nsh_core::platform::Idiom) {
                 iptv_core::vod::Progress::observed(ms, Some(120_000), false),
             )
             .unwrap();
-        std::thread::sleep(Duration::from_millis(1100));
     }
     drop(store);
-    let mut app = Headless::start(engine(idiom)).unwrap();
+    set_progress_updated_at(&path, &episode_key(&series_key, "101"), 1_700_000_100);
+    set_progress_updated_at(&path, &episode_key(&series_key, "102"), 1_700_000_200);
+    set_progress_updated_at(&path, &series_key, 1_700_000_200);
+    let mut app = Headless::start_controlled(engine(idiom)).unwrap();
     let props = observe_props(&mut app);
     step(app.wait_for_within("text:Generated group", Duration::from_secs(20)));
     let surface = player(&app);
@@ -1107,7 +1109,6 @@ fn seed_discovery(home: &crate::isolated::Home) -> (Server, Vec<iptv_core::vod::
             iptv_core::vod::Progress::observed(37_000, Some(120_000), false),
         )
         .unwrap();
-    std::thread::sleep(Duration::from_millis(1100));
     store
         .save_vod_progress(
             &keys[1],
@@ -1116,7 +1117,21 @@ fn seed_discovery(home: &crate::isolated::Home) -> (Server, Vec<iptv_core::vod::
         )
         .unwrap();
     drop(store);
+    set_progress_updated_at(&path, &keys[0], 1_700_000_100);
+    set_progress_updated_at(&path, &keys[1], 1_700_000_200);
     (server, keys)
+}
+
+fn set_progress_updated_at(path: &std::path::Path, key: &iptv_core::vod::Key, updated_at: i64) {
+    let conn = rusqlite::Connection::open(path).unwrap();
+    conn.pragma_update(None, "key", format!("x'{}'", "54".repeat(32)))
+        .unwrap();
+    let changed = conn.execute(
+        "UPDATE vod_progress SET updated_at = ?4 WHERE source_id = ?1 AND kind = ?2 AND content_id = ?3",
+        rusqlite::params![key.source, key.kind.name(), key.id, updated_at],
+    )
+    .unwrap();
+    assert_eq!(changed, 1, "expected one saved progress row for {key:?}");
 }
 
 /// Two generated Xtream playlists on one local mock server carry the same
@@ -1127,11 +1142,7 @@ fn discover(home: crate::isolated::Home, idiom: nsh_core::platform::Idiom) {
     let (_server, keys) = seed_discovery(&home);
     let path = crate::isolated::data_dir(home.path()).join("iptv.sqlite");
     let config = engine(idiom);
-    let mut app = if idiom == nsh_core::platform::Idiom::Pad {
-        Headless::start_controlled(config).unwrap()
-    } else {
-        Headless::start(config).unwrap()
-    };
+    let mut app = Headless::start_controlled(config).unwrap();
     let props = observe_props(&mut app);
     // The guide stays the start screen, with both playlists' channels. Not
     // the groups column: it shows only when the guide was empty first, and
@@ -1456,7 +1467,7 @@ fn exercise_admission(
     if check_movie_swipes {
         config.environment.os = nsh_core::platform::Os::Android;
     }
-    let mut app = Headless::start(config).unwrap();
+    let mut app = Headless::start_controlled(config).unwrap();
     let props: Arc<Mutex<HashMap<String, Value>>> = Arc::default();
     let observed = props.clone();
     let drawings: Drawings = Arc::default();
@@ -2047,7 +2058,7 @@ fn an_m3u_only_library_offers_no_movies_or_shows_on_desktop_and_tv() {
             iptv_settings::Value::Bool(false),
         )
         .unwrap();
-    let mut fixture = crate::personalization::start(home, settings, true);
+    let mut fixture = crate::personalization::start(home, settings);
     let app = &mut fixture.app;
     let surface = player(app);
     for idiom in [
@@ -2112,9 +2123,25 @@ struct Provider {
     requests: usize,
 }
 
+struct ProviderControl {
+    state: Mutex<Provider>,
+    released: std::sync::Condvar,
+}
+
+impl ProviderControl {
+    fn lock(&self) -> std::sync::LockResult<std::sync::MutexGuard<'_, Provider>> {
+        self.state.lock()
+    }
+
+    fn release_hold(&self) {
+        self.state.lock().unwrap().holding = false;
+        self.released.notify_all();
+    }
+}
+
 /// A local Xtream Codes server answering as `provider` says at each
 /// request. Its base URL.
-fn provider_server(provider: Arc<Mutex<Provider>>) -> String {
+fn provider_server(provider: Arc<ProviderControl>) -> String {
     use std::io::{BufRead, BufReader, Write};
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let port = listener.local_addr().unwrap().port();
@@ -2136,11 +2163,17 @@ fn provider_server(provider: Arc<Mutex<Provider>>) -> String {
                 .find_map(|p| p.strip_prefix("action="))
                 .unwrap_or("");
             let now = crate::support::now();
-            provider.lock().unwrap().requests += 1;
-            while action == "get_vod_streams" && provider.lock().unwrap().holding {
-                std::thread::sleep(Duration::from_millis(20));
-            }
-            let answer = *provider.lock().unwrap();
+            let answer = {
+                let mut guard = provider.state.lock().unwrap();
+                guard.requests += 1;
+                if action == "get_vod_streams" {
+                    guard = provider
+                        .released
+                        .wait_while(guard, |state| state.holding)
+                        .unwrap();
+                }
+                *guard
+            };
             let (status, body) = if answer.failing
                 || (answer.failing_movies && action == "get_vod_streams")
             {
@@ -2269,12 +2302,15 @@ fn empty_action(app: &mut Headless, tv: bool, label: &str) {
     }
 }
 
-fn provider(failing: bool, movies: bool) -> Arc<Mutex<Provider>> {
-    Arc::new(Mutex::new(Provider {
-        failing,
-        movies,
-        ..Default::default()
-    }))
+fn provider(failing: bool, movies: bool) -> Arc<ProviderControl> {
+    Arc::new(ProviderControl {
+        state: Mutex::new(Provider {
+            failing,
+            movies,
+            ..Default::default()
+        }),
+        released: std::sync::Condvar::new(),
+    })
 }
 
 #[test]
@@ -2304,21 +2340,16 @@ fn refreshing_the_catalog_keeps_focus_on_the_vod_rail_item() {
         )
         .unwrap();
     drop(store);
-    let mut app = Headless::start(engine(nsh_core::platform::Idiom::Desktop)).unwrap();
+    let mut app = Headless::start_controlled(engine(nsh_core::platform::Idiom::Desktop)).unwrap();
     step(app.wait_for_within("text:Generated live", IMPORT));
     step(app.open_guide_groups());
     step(app.wait_for("id:navigation-rail >> label:Recently added"));
     iptv_app::hold_reports(true);
     rail(&mut app, "Playlists");
     act(&mut app, "Generated provider", "Refresh now");
-    // `cov_data::until` moves a manual clock; this app runs on the
-    // system's, and the report comes from off the UI thread.
-    step(crate::isolated::wait_outside(
-        &mut app,
-        "refresh report held",
-        IMPORT,
-        || iptv_app::reports_waiting() > 0,
-    ));
+    step(app.wait_outside("refresh report held", IMPORT, || {
+        iptv_app::reports_waiting() > 0
+    }));
     to_guide(&mut app);
     step(app.open_guide_groups());
     step(app.press_key("left"));
@@ -2326,7 +2357,7 @@ fn refreshing_the_catalog_keeps_focus_on_the_vod_rail_item() {
         step(app.press_key("down"));
     }
     iptv_app::hold_reports(false);
-    step(app.wait_for_within("text:Generated refreshed live", IMPORT));
+    step(app.wait_for_import("text:Generated refreshed live"));
     step(app.press_key("enter"));
     step(app.wait_for_within("text:/^Generated Aurora · Film/", IMPORT));
 }
@@ -2349,14 +2380,14 @@ fn failed_then_empty(home: crate::isolated::Home, idiom: nsh_core::platform::Idi
         .unwrap();
     drop(store);
     let tv = idiom == nsh_core::platform::Idiom::Tv;
-    let mut app = Headless::start(engine(idiom)).unwrap();
+    let mut app = Headless::start_controlled(engine(idiom)).unwrap();
     step(app.wait_for_within("text:Generated group", Duration::from_secs(20)));
     open_movies(&mut app);
     step(app.wait_for("text:Last refresh failed: no answer from the server"));
     // The provider answers now, still without movies: Retry imports again.
     provider.lock().unwrap().failing = false;
     empty_action(&mut app, tv, "Retry");
-    step(app.wait_for_within(EMPTY_MOVIES, Duration::from_secs(20)));
+    step(app.wait_for_import(EMPTY_MOVIES));
     assert_eq!(
         app.screen()
             .count("text:Last refresh failed: no answer from the server")
@@ -2386,8 +2417,8 @@ fn failed_then_empty(home: crate::isolated::Home, idiom: nsh_core::platform::Idi
         step(app.wait_for_gone("id:vod-search", Duration::from_secs(2)));
         step(app.press_key("left"));
     }
-    provider.lock().unwrap().holding = false;
-    step(app.wait_for_within("text:Generated Aurora", Duration::from_secs(20)));
+    provider.release_hold();
+    step(app.wait_for_import("text:Generated Aurora"));
     assert_eq!(app.screen().count("id:vod-empty").unwrap(), 0);
     if !tv {
         // Right from the categories enters the titles; Up from the first
@@ -2423,19 +2454,16 @@ fn a_movie_list_that_failed_offers_retry_not_an_empty_catalog() {
     provider.lock().unwrap().failing_movies = true;
     let base = provider_server(provider.clone());
     provider_playlist(&home, &base, true);
-    let mut app = Headless::start(engine(nsh_core::platform::Idiom::Desktop)).unwrap();
+    let mut app = Headless::start_controlled(engine(nsh_core::platform::Idiom::Desktop)).unwrap();
     step(app.wait_for_within("text:Generated group", Duration::from_secs(20)));
     open_movies(&mut app);
     empty_action(&mut app, false, "Refresh now");
-    step(app.wait_for_within(
-        "text:Last refresh failed: the server turned the request down",
-        Duration::from_secs(20),
-    ));
+    step(app.wait_for_import("text:Last refresh failed: the server turned the request down"));
     assert_eq!(app.screen().count(EMPTY_MOVIES).unwrap(), 0);
     assert!(app.screen().count("text:Generated live").unwrap() > 0);
     provider.lock().unwrap().failing_movies = false;
     empty_action(&mut app, false, "Retry");
-    step(app.wait_for_within("text:Generated Aurora", Duration::from_secs(20)));
+    step(app.wait_for_import("text:Generated Aurora"));
 }
 
 /// The catalog reads every enabled playlist, so its empty state does too:
@@ -2476,7 +2504,7 @@ fn the_empty_state_covers_every_playlist_the_catalog_reads() {
     store.set_active_source(local).unwrap();
     store.set_all_playlists(false).unwrap();
     drop(store);
-    let mut app = Headless::start(engine(nsh_core::platform::Idiom::Desktop)).unwrap();
+    let mut app = Headless::start_controlled(engine(nsh_core::platform::Idiom::Desktop)).unwrap();
     step(app.wait_for_within("text:/^Generated local live/", Duration::from_secs(20)));
     // The M3U playlist alone on screen, from its Settings → Playlists row.
     step(app.open_playlist_actions("Generated file playlist"));
@@ -2540,25 +2568,45 @@ fn tv_remote_never_moves_onto_another_playlists_action() {
         .unwrap();
     store.set_all_playlists(true).unwrap();
     drop(store);
-    let mut app = Headless::start(engine(nsh_core::platform::Idiom::Tv)).unwrap();
+    let mut app = Headless::start_controlled(engine(nsh_core::platform::Idiom::Tv)).unwrap();
     // The combined guide's channel, not its groups column (see `discover`).
     step(app.wait_for_within(
         "id:guide-row >> text:Generated live",
         Duration::from_secs(20),
     ));
     open_movies(&mut app);
-    step(app.wait_for("text:Last refresh failed: no answer from the server"));
+    step(app.wait_for_import("text:Last refresh failed: no answer from the server"));
     empty_action(&mut app, true, "Retry");
-    step(app.wait_for_within(
-        "text:Last refresh failed: the server turned the request down",
-        Duration::from_secs(20),
+    step(app.wait_for_import("text:Last refresh failed: the server turned the request down"));
+    step(app.wait_until(
+        "second playlist Retry is visible without remote focus",
+        Duration::from_secs(5),
+        |screen| {
+            screen
+                .matches("id:vod-empty >> label:Retry")
+                .unwrap_or(false)
+                && screen
+                    .accessibility_state("id:vod-empty-action")
+                    .is_ok_and(|state| !state.selected)
+        },
     ));
     let asked = second.lock().unwrap().requests;
-    // OK where the remote now is (the categories) retries nothing.
+    // OK where the remote now is (the categories) moves focus onto the
+    // second playlist's Retry without dispatching it.
     step(app.press_key("enter"));
-    step(app.wait_for("id:vod-empty >> label:Retry"));
-    std::thread::sleep(Duration::from_millis(300));
-    app.settle();
+    step(app.wait_until(
+        "first OK moves remote focus onto the second playlist's Retry",
+        Duration::from_secs(5),
+        |screen| {
+            screen
+                .matches("id:vod-empty >> label:Retry")
+                .unwrap_or(false)
+                && screen
+                    .accessibility_state("id:vod-empty-action")
+                    .is_ok_and(|state| state.selected)
+        },
+    ));
+    app.assert_quiet(Duration::from_millis(50));
     assert_eq!(
         second.lock().unwrap().requests,
         asked,
@@ -2581,7 +2629,7 @@ fn an_import_switched_off_opens_that_playlists_import_switch() {
     let Some(home) = isolated!() else { return };
     let base = provider_server(provider(false, true));
     provider_playlist(&home, &base, false);
-    let mut app = Headless::start(engine(nsh_core::platform::Idiom::Desktop)).unwrap();
+    let mut app = Headless::start_controlled(engine(nsh_core::platform::Idiom::Desktop)).unwrap();
     step(app.wait_for_within("text:Generated group", Duration::from_secs(20)));
     open_movies(&mut app);
     step(app.wait_for("text:Movie and series imports are off for this playlist."));
@@ -2591,9 +2639,9 @@ fn an_import_switched_off_opens_that_playlists_import_switch() {
     step(app.press("text:Movies and series: No"));
     step(app.wait_for("text:Movies and series: Yes"));
     step(app.press("text:Refresh now"));
-    step(app.wait_for_within("text:Generated provider", Duration::from_secs(20)));
+    step(app.wait_for_import("text:Generated provider"));
     step(app.back());
     step(app.wait_for_gone("text:Generated provider", Duration::from_secs(5)));
     open_movies(&mut app);
-    step(app.wait_for_within("text:Generated Aurora", Duration::from_secs(20)));
+    step(app.wait_for_import("text:Generated Aurora"));
 }

@@ -74,7 +74,7 @@ fn menus_favorites_and_settings() {
         viewport: Size::new(px(1920.0), px(1080.0)),
         ..EngineConfig::new(Root::of::<iptv_app::App>())
     };
-    let mut app = Headless::start(config).unwrap();
+    let mut app = Headless::start_controlled(config).unwrap();
     app.answer_picks_myself();
     step(app.wait_for("id:wizard-welcome"));
     step(app.press("id:wizard-welcome-add"));
@@ -96,7 +96,7 @@ fn menus_favorites_and_settings() {
     )]));
     step(app.wait_for("text:synthetic.m3u"));
     step(app.press("text:Add playlist"));
-    step(app.wait_for_within("text:Playlist added", IMPORT));
+    step(app.wait_for_import("text:Playlist added"));
     step(app.press("text:Watch"));
     step(app.wait_for_within("text:Golden Engine", IMPORT));
 
@@ -488,21 +488,22 @@ fn guide_data(app: &mut Headless, home: &Path) {
     let sources = "text:/^Guide data · /";
     step(app.wait_for(sources));
     step(app.press("text:Update the guide now"));
-    step(app.wait_until("the guide updated", IMPORT, |s| {
+    step(app.run_until("the guide updated", IMPORT, |s| {
         s.texts().iter().any(|t| t.starts_with("Last update "))
     }));
     let guide_path = home.join("guide.xml");
     let kept = std::fs::read(&guide_path).unwrap();
     std::fs::remove_file(&guide_path).unwrap();
     step(app.press("text:Update the guide now"));
-    step(app.wait_for_within("id:guide-data-list >> text:Retry", IMPORT));
+    step(app.wait_for_import("id:guide-data-list >> text:Retry"));
     step(app.press("text:1.  The provider's guide"));
     let retry = "id:guide-source-actions >> text:Retry";
     step(app.wait_for(retry));
+    step(app.run_for(Duration::from_millis(2_500)));
     step(app.wait_for_gone("text:Guide updated", GONE));
     std::fs::write(&guide_path, kept).unwrap();
     step(app.press(retry));
-    step(app.wait_for_within("text:Guide updated", IMPORT));
+    step(app.wait_for_import("text:Guide updated"));
     assert!(app.screen().matches(retry).unwrap());
     step(app.back());
     step(app.wait_for_gone("id:guide-source-actions", GONE));
@@ -521,7 +522,8 @@ fn guide_data(app: &mut Headless, home: &Path) {
     step(app.press_key("down"));
     step(app.press_key("enter"));
     step(app.wait_for_within("text:Guide data deleted", IMPORT));
-    step(app.wait_for_gone("text:Guide data deleted", Duration::from_secs(60)));
+    step(app.run_for(Duration::from_millis(2_500)));
+    step(app.wait_for_gone("text:Guide data deleted", GONE));
     back_until(app, |s| s.matches(sources) == Ok(false));
 }
 
@@ -588,7 +590,7 @@ fn leaving(app: &mut Headless) {
         .expect_err("Back at the top level is the platform's");
     assert!(handed.contains("nothing to go back from"), "{handed}");
     step(app.press_key("backspace"));
-    step(app.wait(Duration::from_millis(300)));
+    app.assert_quiet(Duration::from_millis(100));
     assert!(!app.screen().matches("role:alert").unwrap());
     assert!(!app.shows("Press Back again to leave"));
 
@@ -637,9 +639,14 @@ fn leaving(app: &mut Headless) {
 #[test]
 fn favorites_bulk_removal_keeps_other_lists() {
     let Some(home) = isolated!() else { return };
-    let mut fixture =
-        crate::personalization::start(home, iptv_settings::Settings::default(), false);
+    let mut fixture = crate::personalization::start(home, iptv_settings::Settings::default());
     let app = &mut fixture.app;
+    // Wait for the initial startup refresh to finish publishing on the UI
+    // thread so it cannot land mid-test and close the favorites editor
+    // (docs/test-stability.md category 1).
+    step(app.open_settings_playlists());
+    step(app.wait_for_import("text:/ · Updated /"));
+    step(app.close_settings());
     crate::personalization::menu(app, "Manage favorites…");
     step(app.wait_for("text:/ · 3 of 3$/"));
     step(app.back());

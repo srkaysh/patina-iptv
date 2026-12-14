@@ -36,7 +36,7 @@ fn first(home: Home) -> Fixture {
         .unwrap();
     settings.set("guide.autoplay", Value::Bool(false)).unwrap();
     settings.set("guide.switch_delay", Value::ms(0)).unwrap();
-    personalization::start_with_playlist(home, settings, true, &playlist())
+    personalization::start_with_playlist(home, settings, &playlist())
 }
 
 #[component]

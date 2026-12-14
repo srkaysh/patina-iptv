@@ -29,6 +29,7 @@ use nsh_core::{
 use nsh_engine::EngineConfig;
 use serde_json::{Value, json};
 
+const SWITCH_DELAY: Duration = Duration::from_millis(500);
 const CHANNELS: usize = 40;
 const MOVIES: usize = 48;
 const RECORDINGS: usize = 36;
@@ -147,14 +148,14 @@ pub(crate) fn start(
     home: crate::isolated::Home,
     settings: impl FnOnce(&mut iptv_settings::Settings),
 ) -> Fixture {
-    start_with_stream_limit(home, settings, 3)
+    start_with(home, settings, 3, RECORDINGS)
 }
 
-/// The same synthetic fixture with an explicit account stream allowance.
-pub(crate) fn start_with_stream_limit(
+/// A controlled desktop fixture with an explicit account stream allowance.
+pub(crate) fn start_controlled(
     home: crate::isolated::Home,
-    settings: impl FnOnce(&mut iptv_settings::Settings),
     streams: i64,
+    settings: impl FnOnce(&mut iptv_settings::Settings),
 ) -> Fixture {
     start_with(home, settings, streams, RECORDINGS)
 }
@@ -270,7 +271,7 @@ fn start_with(
     config.viewport = Size::new(px(1280.0), px(720.0));
     config.environment.os = nsh_core::platform::Os::Linux;
     config.environment.idiom = Idiom::Desktop;
-    let mut app = Headless::start(config).unwrap();
+    let mut app = Headless::start_controlled(config).unwrap();
     let seen = Observed::default();
     let observed = seen.clone();
     let control = app.engine().control().clone();
@@ -355,8 +356,11 @@ fn start_with(
 /// virtual list mounts the rows around its viewport only, so scrolling
 /// shows as a change of names.
 fn names(app: &Headless, prefix: &str) -> Vec<String> {
-    let mut names: Vec<String> = app
-        .screen()
+    screen_names(app.screen(), prefix)
+}
+
+fn screen_names(screen: &nsh_testing::Screen, prefix: &str) -> Vec<String> {
+    let mut names: Vec<String> = screen
         .layout_nodes()
         .into_iter()
         .filter(|n| !n.hidden)
@@ -387,7 +391,7 @@ fn menu_closed(app: &mut Headless) {
 #[test]
 fn the_wheel_right_click_and_hover_never_tune_and_context_menus_target_their_rows() {
     let Some(home) = isolated!() else { return };
-    let mut fixture = start(home, |_| {});
+    let mut fixture = start_controlled(home, 3, |_| {});
     let app = &mut fixture.app;
     let opens = iptv_app::player_opens(0);
 
@@ -406,7 +410,7 @@ fn the_wheel_right_click_and_hover_never_tune_and_context_menus_target_their_row
     for delta in [(0.0, 600.0), (-900.0, 0.0), (900.0, 0.0), (0.0, -600.0)] {
         step(app.wheel("id:guide-timeline", Point::new(px(delta.0), px(delta.1))));
     }
-    app.idle(Duration::from_millis(400)).unwrap();
+    app.assert_quiet(Duration::from_millis(50));
     assert_eq!(iptv_app::player_opens(0), opens, "the wheel tunes nothing");
     assert!(!iptv_app::player_has_source(0));
 
@@ -460,25 +464,35 @@ fn the_wheel_right_click_and_hover_never_tune_and_context_menus_target_their_row
     step(app.press("id:navigation-rail >> label:Recordings"));
     step(app.wait_for("id:recording-job >> nth=1"));
     let before = names(app, "Generated recording ");
-    // Wheel inside the viewport. If the list is already against one end,
-    // the opposite direction should still move it.
-    for delta in [3000.0, -3000.0] {
-        step(app.wheel("id:recordings-screen", Point::new(px(0.0), px(delta))));
-        app.idle(Duration::from_millis(400)).unwrap();
-        if names(app, "Generated recording ") != before {
-            break;
-        }
+    step(app.wheel("id:recordings-screen", Point::new(px(0.0), px(3000.0))));
+    let scrolled = names(app, "Generated recording ");
+    assert_ne!(scrolled, before, "the wheel scrolls recordings");
+
+    // Change a job in the scrolled viewport without changing the list order.
+    // Only a published reload can show the new status.
+    let title = &scrolled[scrolled.len() / 2];
+    {
+        use iptv_core::recording::Status;
+        let mut store =
+            crate::isolated::open_database(fixture._home.data_dir().join("iptv.sqlite")).unwrap();
+        let job = store
+            .recording_jobs()
+            .unwrap()
+            .into_iter()
+            .find(|job| &job.request.title == title)
+            .unwrap();
+        assert!(
+            store
+                .transition_recording(job.id, Status::Scheduled, Status::Canceled, 0, "")
+                .unwrap()
+        );
     }
-    // The list reloads once a second; a reload must not scroll it back to
-    // the focused row. Let one pass before checking.
-    let reload_passed = std::time::Instant::now() + Duration::from_millis(1500);
-    while std::time::Instant::now() < reload_passed {
-        app.idle(Duration::from_millis(200)).unwrap();
-    }
-    assert_ne!(
+    step(app.run_for(Duration::from_secs(1)));
+    step(app.wait_for(&format!("label:/^Canceled · {title} ·/")));
+    assert_eq!(
         names(app, "Generated recording "),
-        before,
-        "the wheel scrolls recordings"
+        scrolled,
+        "reload preserves scroll"
     );
     let more = "role:button[/^More options for Generated recording/] >> nth=0";
     // After keys, moving the mouse over the list shows the ⋯ again.
@@ -509,23 +523,26 @@ fn the_wheel_scrolls_posters_and_a_right_click_on_one_plays_nothing() {
     step(app.wait_for("id:vod-title >> nth=1"));
     let before = names(app, "Generated film ");
     step(app.wheel("id:vod-title >> nth=1", Point::new(px(0.0), px(2000.0))));
-    app.idle(Duration::from_millis(400)).unwrap();
-    assert_ne!(
-        names(app, "Generated film "),
-        before,
-        "the wheel scrolls the poster grid"
-    );
+    step(app.wait_until(
+        "the wheel scrolls the poster grid",
+        Duration::from_secs(3),
+        |screen| {
+            screen_names(screen, "Generated film ")
+                .iter()
+                .any(|name| !before.contains(name))
+        },
+    ));
     // A sideways wheel over posters has no time to move: nothing plays.
     step(app.wheel("id:vod-title >> nth=1", Point::new(px(600.0), px(0.0))));
     step(app.right_click("id:vod-title >> nth=1"));
-    app.idle(Duration::from_millis(300)).unwrap();
+    app.assert_quiet(Duration::from_millis(50));
     assert_eq!(iptv_app::player_opens(0), opens, "nothing plays");
     assert!(!iptv_app::player_has_source(0));
 }
 
 /// The channel list's rows on screen ("12  Desk 12").
-fn list_rows(app: &Headless) -> Vec<String> {
-    let nodes = app.screen().layout_nodes();
+fn list_rows(screen: &nsh_testing::Screen) -> Vec<String> {
+    let nodes = screen.layout_nodes();
     let viewport = nodes
         .iter()
         .find(|n| n.test_id.as_deref() == Some("channel-list"))
@@ -580,7 +597,8 @@ fn window_full_screen_resizing_and_display_scale_keep_the_stream_and_the_channel
     let seen = fixture.seen.clone();
 
     // Click the channel to play its preview, then click again to expand it.
-    crate::browse_fixture::tap_fullscreen(app, &format!("id:guide-ui >> text:{}", channel(3)));
+    play_then_guide(app, &fixture.seen, 3);
+    step(app.press("id:guide-ui >> text:Desk 03"));
     assert!(video_full_screen(app), "the preview is expanded");
     let opens = iptv_app::player_opens(0);
     let player = seen.player(0).expect("the persistent player");
@@ -657,7 +675,7 @@ fn window_full_screen_resizing_and_display_scale_keep_the_stream_and_the_channel
 
     // The channel already playing: back to full screen, no new stream.
     step(app.press(&format!("id:guide-ui >> text:{}", channel(3))));
-    app.idle(Duration::from_millis(1200)).unwrap();
+    assert!(video_full_screen(app));
     assert_eq!(
         iptv_app::player_opens(0),
         opens,
@@ -669,14 +687,17 @@ fn window_full_screen_resizing_and_display_scale_keep_the_stream_and_the_channel
     show_controls(app, "id:app-ui >> label:Channel list");
     step(app.press("id:app-ui >> label:Channel list"));
     step(app.wait_for("id:channel-list >> text:/Desk 03/"));
-    let before = list_rows(app);
+    let before = list_rows(app.screen());
     step(app.wheel(
         "id:channel-list >> text:/Desk 02/",
         Point::new(px(0.0), px(2400.0)),
     ));
-    app.idle(Duration::from_millis(400)).unwrap();
-    assert_ne!(list_rows(app), before, "the wheel scrolls the channel list");
-    let shown = list_rows(app);
+    step(app.wait_until(
+        "the wheel scrolls the channel list",
+        Duration::from_secs(3),
+        |screen| list_rows(screen).iter().any(|row| !before.contains(row)),
+    ));
+    let shown = list_rows(app.screen());
     let row = format!("id:channel-list >> text:{}", shown[shown.len() / 2]);
     step(app.hover(&row));
     step(app.right_click(&row));
@@ -696,11 +717,13 @@ fn window_full_screen_resizing_and_display_scale_keep_the_stream_and_the_channel
 
 /// Plays `n` from the guide, then comes back to the guide with it playing
 /// in the preview.
-pub(crate) fn play_then_guide(app: &mut Headless, n: usize) {
+pub(crate) fn play_then_guide(app: &mut Headless, seen: &Observed, n: usize) {
     step(app.press(&format!("id:guide-ui >> text:{}", channel(n))));
+    step(app.run_for(SWITCH_DELAY));
+    let suffix = format!("/{n}.m3u8");
     step(
         app.wait_outside("the channel plays", Duration::from_secs(5), || {
-            iptv_app::player_has_source(0)
+            iptv_app::player_has_source(0) && main_stream(seen).ends_with(&suffix)
         }),
     );
     for _ in 0..3 {
@@ -718,7 +741,7 @@ fn typing_shortcut_characters_in_a_field_edits_it_and_controls_no_player() {
     let mut fixture = start(home, |_| {});
     let app = &mut fixture.app;
     let seen = fixture.seen.clone();
-    play_then_guide(app, 3);
+    play_then_guide(app, &fixture.seen, 3);
     let opens = iptv_app::player_opens(0);
     let volume = seen.prop(0, "volume");
 
@@ -760,7 +783,7 @@ fn typing_shortcut_characters_in_a_field_edits_it_and_controls_no_player() {
         &nsh_core::PasteEvent::new("  synthetic paste"),
     ));
     assert!(field(app).ends_with("synthetic paste"), "{}", field(app));
-    app.idle(Duration::from_millis(1200)).unwrap();
+    step(app.run_for(Duration::from_millis(1_500))); // Numeric channel entry timeout.
     assert_eq!(iptv_app::player_opens(0), opens, "typing zapped nothing");
     assert!(iptv_app::player_has_source(0), "typing stopped nothing");
     assert_eq!(seen.prop(0, "volume"), volume, "typing changed no sound");
@@ -788,23 +811,32 @@ fn typing_shortcut_characters_in_a_field_edits_it_and_controls_no_player() {
     step(app.wait_for_gone("id:search-screen", Duration::from_secs(3)));
 }
 
+fn wait_for_muted_window(app: &mut Headless, seen: &Observed) {
+    step(app.wait_outside(
+        "Desk 05 plays muted in its window",
+        Duration::from_secs(5),
+        || {
+            iptv_app::player_has_source(1)
+                && surface_stream(seen, 1).ends_with("/5.m3u8")
+                && seen.prop(1, "muted") == json!(true)
+                && seen.title("player-window-1") == "Desk 05 · muted"
+        },
+    ));
+}
+
 #[test]
 fn keys_follow_the_focused_window_and_focus_never_moves_the_sound() {
     let Some(home) = isolated!() else { return };
     let mut fixture = start(home, |_| {});
     let app = &mut fixture.app;
     let seen = fixture.seen.clone();
-    play_then_guide(app, 3);
+    play_then_guide(app, &fixture.seen, 3);
     let main_opens = iptv_app::player_opens(0);
 
     step(app.right_click(&format!("id:guide-ui >> text:{}", channel(5))));
     step(app.wait_for("id:menu-panel >> text:Open in new window"));
     step(app.press("id:menu-panel >> text:Open in new window"));
-    step(
-        app.wait_outside("the second player plays", Duration::from_secs(5), || {
-            iptv_app::player_has_source(1)
-        }),
-    );
+    wait_for_muted_window(app, &seen);
     assert!(app.window_state("player-window-1").unwrap().is_some());
     // The main player keeps the sound; the new window says it has none.
     app.settle();
@@ -899,7 +931,7 @@ fn new_window_opens_a_window_on_its_own_guide_playing_nothing() {
     let mut fixture = start(home, |_| {});
     let app = &mut fixture.app;
     let seen = fixture.seen.clone();
-    play_then_guide(app, 3);
+    play_then_guide(app, &fixture.seen, 3);
     let main_opens = iptv_app::player_opens(0);
     // The playing channel again: full screen, then its play bar's New window.
     step(app.press(&format!("id:guide-ui >> text:{}", channel(3))));
@@ -912,7 +944,11 @@ fn new_window_opens_a_window_on_its_own_guide_playing_nothing() {
         "id:auxiliary-player-1 >> id:guide-header >> text:{}",
         channel(3)
     )));
-    app.settle();
+    step(
+        app.wait_outside("empty window title", Duration::from_secs(5), || {
+            seen.title("player-window-1") == "Patina"
+        }),
+    );
     assert!(!iptv_app::player_has_source(1), "it plays nothing yet");
     assert_eq!(seen.title("player-window-1"), "Patina");
     assert_eq!(iptv_app::player_opens(0), main_opens);
@@ -922,12 +958,8 @@ fn new_window_opens_a_window_on_its_own_guide_playing_nothing() {
         "id:auxiliary-player-1 >> id:guide-row >> text:{}",
         channel(5)
     )));
-    step(
-        app.wait_outside("the new window plays", Duration::from_secs(5), || {
-            iptv_app::player_has_source(1)
-        }),
-    );
-    app.settle();
+    step(app.run_for(SWITCH_DELAY));
+    wait_for_muted_window(app, &seen);
     assert_eq!(iptv_app::player_opens(0), main_opens);
     assert_eq!(seen.prop(0, "muted"), json!(false));
     assert_eq!(seen.prop(1, "muted"), json!(true));
@@ -973,7 +1005,7 @@ fn new_window_opens_a_window_on_its_own_guide_playing_nothing() {
     step(app.wait_for("id:auxiliary-player-1 >> id:pip-video"));
     step(app.press("id:auxiliary-player-1 >> id:pip-video"));
     step(app.press_key(new_window));
-    app.idle(Duration::from_millis(300)).unwrap();
+    app.assert_quiet(Duration::from_millis(50));
     assert!(app.window_state("player-window-4").unwrap().is_none());
 }
 
@@ -982,7 +1014,7 @@ fn closing_the_main_window_during_recordings_hides_it_while_player_windows_play_
     let Some(home) = isolated!() else { return };
     let mut fixture = start(home, |_| {});
     let app = &mut fixture.app;
-    play_then_guide(app, 3);
+    play_then_guide(app, &fixture.seen, 3);
     let opens = iptv_app::player_opens(0);
     step(app.right_click(&format!("id:guide-ui >> text:{}", channel(6))));
     step(app.press("id:menu-panel >> text:Open in new window"));
@@ -1001,8 +1033,7 @@ fn closing_the_main_window_during_recordings_hides_it_while_player_windows_play_
     );
     show_controls(app, "id:app-ui >> label:Picture in picture");
     step(app.press("id:app-ui >> label:Picture in picture"));
-    app.settle();
-    assert!(app.screen().matches("id:pip-video").unwrap());
+    step(app.wait_for("id:pip-video"));
     assert!(
         app.window_state("pip").unwrap().is_none(),
         "no window of its own"
@@ -1053,13 +1084,14 @@ fn closing_the_main_window_during_recordings_hides_it_while_player_windows_play_
     // Opening Patina again plays nothing by itself, and choosing the same
     // channel plays it again (it no longer counts as playing).
     reopen(app);
-    app.idle(Duration::from_millis(300)).unwrap();
+    step(app.run_for(SWITCH_DELAY));
     assert!(!iptv_app::player_has_source(0), "reopening plays nothing");
     assert!(app.window_state("pip").unwrap().is_none());
     assert!(app.window_state("player-window-1").unwrap().is_none());
     step(app.wait_for(&format!("id:guide-ui >> text:{}", channel(3))));
     let before = iptv_app::player_opens(0);
-    crate::browse_fixture::tap_fullscreen(app, &format!("id:guide-ui >> text:{}", channel(3)));
+    play_then_guide(app, &fixture.seen, 3);
+    step(app.press("id:guide-ui >> text:Desk 03"));
     assert!(iptv_app::player_opens(0) > before);
     assert!(video_full_screen(app));
 
@@ -1080,10 +1112,11 @@ fn closing_the_main_window_during_recordings_hides_it_while_player_windows_play_
     ));
     assert!(!iptv_app::player_has_source(0));
     reopen(app);
-    app.idle(Duration::from_millis(300)).unwrap();
+    step(app.run_for(SWITCH_DELAY));
     assert!(!iptv_app::player_has_source(0), "reopening plays nothing");
     let before = iptv_app::player_opens(0);
     step(app.press(&format!("id:guide-ui >> text:{}", channel(3))));
+    step(app.run_for(SWITCH_DELAY));
     step(app.wait_outside(
         "the same channel plays again",
         Duration::from_secs(5),
@@ -1120,7 +1153,7 @@ fn closing_the_main_window_during_a_capture_asks_whether_to_stop_and_quit() {
     };
     let mut fixture = start(home, |_| {});
     let app = &mut fixture.app;
-    play_then_guide(app, 3);
+    play_then_guide(app, &fixture.seen, 3);
     for keep in ["id:quit-confirm-keep", "back"] {
         step(app.press_window_close("main"));
         step(app.wait_for("id:quit-confirm"));
@@ -1133,8 +1166,7 @@ fn closing_the_main_window_during_a_capture_asks_whether_to_stop_and_quit() {
         } else {
             step(app.press(keep));
         }
-        app.settle();
-        assert!(!app.screen().matches("id:quit-confirm").unwrap());
+        step(app.wait_for_gone("id:quit-confirm", Duration::from_secs(5)));
         assert!(app.window_state("main").unwrap().unwrap().visible);
         assert!(iptv_app::player_has_source(0), "playback goes on");
         assert_eq!(active(), RECORDINGS, "the recordings go on");
@@ -1146,8 +1178,15 @@ fn closing_the_main_window_during_a_capture_asks_whether_to_stop_and_quit() {
     // The database changes before the recorder's snapshot observes the stop.
     // Wait for the window to close too, within the original quit budget.
     step(
-        app.wait_until("Patina quits", Duration::from_secs(15), |screen| {
-            active() == 0 && !screen.matches("id:app-ui").unwrap()
+        app.wait_outside("all recordings stopped", Duration::from_secs(15), || {
+            active() == 0
+        }),
+    );
+    // After the durable stops, the quit task polls the recorder snapshot
+    // every 200 ms of app time until the host is idle.
+    step(
+        app.run_until("Patina quits", Duration::from_secs(10), |screen| {
+            !screen.matches("id:app-ui").unwrap()
         }),
     );
     assert!(
@@ -1186,7 +1225,7 @@ fn closing_the_main_window_keeps_player_windows_and_the_last_window_quits() {
     let Some(home) = isolated!() else { return };
     let mut fixture = start_without_recordings(home);
     let app = &mut fixture.app;
-    play_then_guide(app, 3);
+    play_then_guide(app, &fixture.seen, 3);
     open_in_new_window(app, 6, 1);
     let opens = iptv_app::player_opens(1);
 
@@ -1196,6 +1235,7 @@ fn closing_the_main_window_keeps_player_windows_and_the_last_window_quits() {
         Duration::from_secs(5),
         || !iptv_app::player_has_source(0),
     ));
+    wait_main_visible(app, false);
     assert!(!main_visible(app), "the main window hides");
     assert!(
         app.window_state("main").unwrap().is_some(),
@@ -1246,20 +1286,16 @@ fn a_minimized_main_window_is_not_hidden_by_closing() {
     let Some(home) = isolated!() else { return };
     let mut fixture = start_without_recordings(home);
     let app = &mut fixture.app;
-    play_then_guide(app, 3);
+    play_then_guide(app, &fixture.seen, 3);
     open_in_new_window(app, 6, 1);
     MINIMIZE.store(true, std::sync::atomic::Ordering::SeqCst);
-    let deadline =
-        std::time::Instant::now() + crate::isolated::scaled_duration(Duration::from_secs(5));
-    while !app
-        .window_state("main")
-        .unwrap()
-        .is_some_and(|window| window.minimized)
-    {
-        assert!(std::time::Instant::now() < deadline, "minimized");
-        app.settle();
-        step(app.wait(Duration::from_millis(5)));
-    }
+    step(app.run_for(Duration::from_millis(10))); // WindowHarness polls MINIMIZE.
+    assert!(
+        app.window_state("main")
+            .unwrap()
+            .is_some_and(|window| window.minimized),
+        "minimized"
+    );
     assert!(iptv_app::player_has_source(0), "minimized, it plays on");
 
     step(app.press("id:auxiliary-player-1 >> label:Video"));
@@ -1297,7 +1333,7 @@ fn with_a_player_window_open_the_recording_question_waits_for_the_last_window() 
     };
     let mut fixture = start(home, |_| {});
     let app = &mut fixture.app;
-    play_then_guide(app, 3);
+    play_then_guide(app, &fixture.seen, 3);
     open_in_new_window(app, 6, 1);
 
     step(app.press_window_close("main"));
@@ -1315,7 +1351,7 @@ fn with_a_player_window_open_the_recording_question_waits_for_the_last_window() 
     step(app.wait_for("id:quit-confirm"));
     assert!(main_visible(app), "the question shows in the main window");
     step(app.press("id:quit-confirm-keep"));
-    app.settle();
+    step(app.wait_for_gone("id:quit-confirm", Duration::from_secs(5)));
     assert!(!app.screen().matches("id:quit-confirm").unwrap());
     assert!(main_visible(app), "keep recording: the main window stays");
     assert!(app.screen().matches("id:app-ui").unwrap());
@@ -1329,7 +1365,7 @@ fn with_autoplay_closing_the_main_window_plays_nothing_until_the_viewer_moves() 
         settings.set("guide.autoplay", Setting::Bool(true)).unwrap();
     });
     let app = &mut fixture.app;
-    play_then_guide(app, 3);
+    play_then_guide(app, &fixture.seen, 3);
     // Closed from full screen: the guide comes back under the hidden
     // window with a live channel focused, which autoplay would tune.
     step(app.press(&format!("id:guide-ui >> text:{}", channel(3))));
@@ -1342,22 +1378,23 @@ fn with_autoplay_closing_the_main_window_plays_nothing_until_the_viewer_moves() 
         || !iptv_app::player_has_source(0),
     ));
     wait_main_visible(app, false);
-    app.idle(Duration::from_millis(2500)).unwrap();
+    step(app.run_for(SWITCH_DELAY));
     assert!(!app.window_state("main").unwrap().unwrap().visible);
     assert!(!iptv_app::player_has_source(0), "nothing plays hidden");
     assert_eq!(iptv_app::player_opens(0), opens, "nothing was tuned hidden");
 
     reopen(app);
-    app.idle(Duration::from_millis(2500)).unwrap();
+    step(app.run_for(SWITCH_DELAY));
     assert!(!iptv_app::player_has_source(0), "nor on showing again");
     assert_eq!(iptv_app::player_opens(0), opens);
 
     // Moving to another channel is the viewer's own: autoplay again.
     step(app.press_key("down"));
+    step(app.run_for(SWITCH_DELAY));
     step(app.wait_outside(
         "autoplay tunes the next channel",
         Duration::from_secs(5),
-        || iptv_app::player_has_source(0),
+        || main_stream(&fixture.seen).ends_with("/4.m3u8"),
     ));
 }
 
@@ -1617,8 +1654,20 @@ fn back_from_a_movie_keeps_a_deep_continue_watching_title_focused() {
     let deep = "label:/^Generated film 48 ·/";
 
     step(app.press("id:navigation-rail >> label:Movies"));
-    step(app.press("id:vod-continue"));
+    // Let All movies populate first. Both categories show the same first
+    // page, and Load more ignores presses while the replacement is loading.
     step(app.wait_for("text:1 / 80+"));
+    step(app.press("id:vod-continue"));
+    step(app.wait_until(
+        "Continue watching has loaded its first page",
+        Duration::from_secs(5),
+        |s| {
+            s.accessibility_state("id:vod-continue")
+                .is_ok_and(|state| state.selected)
+                && !s.matches("id:vod-screen >> text:Loading…").unwrap()
+                && s.matches("text:1 / 80+").unwrap()
+        },
+    ));
     step(app.press("text:Load more"));
     let total = MOVIES + 40;
     step(app.wait_for(&format!("text:1 / {total}")));
@@ -1713,13 +1762,24 @@ fn main_stream(seen: &Observed) -> String {
 #[test]
 fn with_autoplay_dismissing_a_right_clicked_menu_tunes_nothing() {
     let Some(home) = isolated!() else { return };
-    let mut fixture = start(home, |settings| {
+    let mut fixture = start_controlled(home, 3, |settings| {
+        settings
+            .set("guide.switch_delay", Setting::ms(500))
+            .unwrap();
         settings.set("guide.autoplay", Setting::Bool(true)).unwrap();
     });
     let app = &mut fixture.app;
     let seen = fixture.seen.clone();
-    // The baseline: whatever start-up played has settled.
-    app.idle(Duration::from_millis(2500)).unwrap();
+    // Move focus deliberately so both the engine and the observer have a
+    // known stream before sampling the baseline.
+    let switch = Duration::from_millis(500);
+    step(app.press(&format!("id:guide-ui >> text:{}", channel(2))));
+    step(app.run_for(switch));
+    step(
+        app.wait_outside("Desk 02 playing", Duration::from_secs(5), || {
+            main_stream(&seen).ends_with("/2.m3u8")
+        }),
+    );
     let opens = iptv_app::player_opens(0);
     let before = main_stream(&seen);
 
@@ -1732,7 +1792,8 @@ fn with_autoplay_dismissing_a_right_clicked_menu_tunes_nothing() {
             step(app.press_key("backspace"));
         }
         menu_closed(app);
-        app.idle(Duration::from_millis(2500)).unwrap();
+        step(app.run_for(switch));
+        crate::personalization::observe_native_workers(app);
         assert_eq!(
             iptv_app::player_opens(0),
             opens,
@@ -1743,11 +1804,14 @@ fn with_autoplay_dismissing_a_right_clicked_menu_tunes_nothing() {
 
     // A key moves the focus on from Desk 05: autoplay as before.
     step(app.press_key("down"));
+    step(app.run_for(switch));
     step(app.wait_outside(
         "autoplay tunes the next channel",
         Duration::from_secs(5),
         || main_stream(&seen).ends_with("/6.m3u8"),
     ));
+
+    assert_eq!(iptv_app::player_opens(0), opens + 1, "only Desk 06 tuned");
 
     // A click on a right-clicked channel is a choice: it plays.
     step(app.right_click(&format!("id:guide-ui >> text:{}", channel(8))));
@@ -1755,6 +1819,7 @@ fn with_autoplay_dismissing_a_right_clicked_menu_tunes_nothing() {
     step(app.back());
     menu_closed(app);
     step(app.press(&format!("id:guide-ui >> text:{}", channel(8))));
+    step(app.run_for(switch));
     step(
         app.wait_outside("the chosen channel plays", Duration::from_secs(5), || {
             main_stream(&seen).ends_with("/8.m3u8")
@@ -1823,6 +1888,7 @@ fn a_secondary_window_touch_zap_keeps_its_banner_after_switch_delay() {
     }
     step(app.wait_for("id:auxiliary-player-1 >> id:play-bar-next-channel"));
     step(app.press("id:auxiliary-player-1 >> id:play-bar-next-channel"));
+    step(app.run_for(Duration::from_secs(5))); // Configured switch delay.
     step(app.wait_for_gone(
         "id:auxiliary-player-1 >> id:play-bar-next-channel",
         Duration::from_secs(5),

@@ -63,7 +63,7 @@ fn the_guide_uses_the_bundled_fonts_and_proportions() {
         viewport: Size::new(px(1920.0), px(1080.0)),
         ..EngineConfig::new(Root::of::<iptv_app::App>())
     };
-    let mut app = Headless::start(config).unwrap();
+    let mut app = Headless::start_controlled(config).unwrap();
     app.on_pick(move |_| {
         vec![PickedFile::new(
             "synthetic.m3u",
@@ -81,7 +81,7 @@ fn the_guide_uses_the_bundled_fonts_and_proportions() {
     step(app.press("text:Choose a file…"));
     step(app.wait_for("text:synthetic.m3u"));
     step(app.press("text:Add playlist"));
-    step(app.wait_for_within("text:Playlist added", IMPORT));
+    step(app.wait_for_import("text:Playlist added"));
     step(app.press("text:Watch"));
     step(app.wait_for_within("text:Golden Engine", IMPORT));
 
@@ -107,7 +107,7 @@ fn the_guide_uses_the_bundled_fonts_and_proportions() {
     assert_eq!(row_pitch(&mut app), 50.0);
 
     // Text without a family of its own takes the app's default (font-sans).
-    let default = styles(&mut app, "+ Add playlist");
+    let default = styles(app.screen(), "+ Add playlist");
     assert!(
         default.iter().all(|(f, _, _)| f.is_none() || *f == roboto),
         "default family: {default:?}"
@@ -143,7 +143,10 @@ fn the_guide_uses_the_bundled_fonts_and_proportions() {
             let y = number_y_when(&mut app, focus, shown);
             assert!(y.is_some_and(shown), "row {focus} at {y:?} in {w}x{h}");
         }
-        let (above, at) = (number_y(&mut app, focus - 1), number_y(&mut app, focus));
+        let (above, at) = (
+            number_y(app.screen(), focus - 1),
+            number_y(app.screen(), focus),
+        );
         assert_eq!((at.unwrap() - above.unwrap()).round(), pitch, "{w}x{h}");
     }
     assert!(focus < FILLERS);
@@ -162,7 +165,7 @@ fn the_guide_uses_the_bundled_fonts_and_proportions() {
         let guide = styles_when(&mut app, "Test Channel One", |g| close_to(g, &name));
         assert!(close_to(&guide, &name), "guide names: {guide:?}");
         // (The header's group line reads "News" too, in its own type.)
-        let group = styles(&mut app, "News");
+        let group = styles(app.screen(), "News");
         assert!(close_to(&group, &name), "group rows: {group:?}");
         for label in ["Search", "Live TV"] {
             let rail = app
@@ -171,7 +174,7 @@ fn the_guide_uses_the_bundled_fonts_and_proportions() {
                 .unwrap();
             assert!((rail.font_size.0 - name.1).abs() < 0.01, "{label}");
         }
-        let row = styles(&mut app, "1  Test Channel One");
+        let row = styles(app.screen(), "1  Test Channel One");
         assert!(close_to(&row, &name), "channel list row: {row:?}");
         // What is on, in the list: the programs' family.
         let on = app
@@ -183,7 +186,7 @@ fn the_guide_uses_the_bundled_fonts_and_proportions() {
             .expect("the list's program line");
         let condensed = Some("'Roboto Condensed', Roboto, sans-serif".to_owned());
         assert!(close_to(
-            &styles(&mut app, &on),
+            &styles(app.screen(), &on),
             &(condensed, 16.0 * scale, 400)
         ));
     }
@@ -209,36 +212,28 @@ fn close_to(found: &[(Option<String>, f32, u16)], want: &(Option<String>, f32, u
 
 /// The family, size and weight of every span reading `text` (hidden
 /// layers, such as the channel list, are mounted too).
-fn styles(app: &mut Headless, text: &str) -> Vec<(Option<String>, f32, u16)> {
+fn styles(screen: &nsh_testing::Screen, text: &str) -> Vec<(Option<String>, f32, u16)> {
     let mut out = Vec::new();
-    while let Ok(style) = app
-        .screen()
-        .span_style(&format!("text:{text} >> nth={}", out.len()))
-    {
+    while let Ok(style) = screen.span_style(&format!("text:{text} >> nth={}", out.len())) {
         let family = style.font_family.map(|f| f.name().to_string());
         out.push((family, style.font_size.0, style.font_weight));
     }
     out
 }
 
-/// [`styles`] once `ok` holds for them, or after 3 s.
+/// [`styles`] once `ok` holds for them, within 3 s.
 fn styles_when(
     app: &mut Headless,
     text: &str,
     ok: impl Fn(&[(Option<String>, f32, u16)]) -> bool,
 ) -> Vec<(Option<String>, f32, u16)> {
-    let start = std::time::Instant::now();
-    loop {
-        // The screen moves only as its batches are applied.
-        app.catch_up();
-        let found = styles(app, text);
-        if ok(&found)
-            || start.elapsed() > crate::isolated::scaled_duration(std::time::Duration::from_secs(3))
-        {
-            return found;
-        }
-        std::thread::sleep(std::time::Duration::from_millis(50));
-    }
+    app.wait_until(
+        &format!("guide styles for {text}"),
+        Duration::from_secs(3),
+        |screen| ok(&styles(screen, text)),
+    )
+    .unwrap();
+    styles(app.screen(), text)
 }
 
 /// Whether `text` has a span in `family` at `size` (to a hundredth) and
@@ -324,10 +319,9 @@ fn check_ruler(app: &mut Headless) {
 }
 
 /// Where row `row`'s channel number is (y), if it is mounted.
-fn number_y(app: &mut Headless, row: usize) -> Option<f32> {
+fn number_y(screen: &nsh_testing::Screen, row: usize) -> Option<f32> {
     let row = row.to_string();
-    let found: Vec<f32> = app
-        .screen()
+    let found: Vec<f32> = screen
         .layout_nodes()
         .into_iter()
         .filter(|n| n.text.as_ref().is_some_and(|t| *t.text.text == *row))
@@ -337,24 +331,23 @@ fn number_y(app: &mut Headless, row: usize) -> Option<f32> {
     found.first().copied()
 }
 
-/// [`number_y`] once `ok` holds for it, or after 3 s (applying the
+/// [`number_y`] once `ok` holds for it, within 3 s (applying the
 /// screen's batches meanwhile).
 fn number_y_when(app: &mut Headless, row: usize, ok: impl Fn(f32) -> bool) -> Option<f32> {
-    let start = std::time::Instant::now();
-    loop {
-        app.catch_up();
-        let y = number_y(app, row);
-        if y.is_some_and(&ok)
-            || start.elapsed() > crate::isolated::scaled_duration(std::time::Duration::from_secs(3))
-        {
-            return y;
-        }
-        std::thread::sleep(std::time::Duration::from_millis(20));
-    }
+    app.wait_until(
+        &format!("guide number y for {row}"),
+        Duration::from_secs(3),
+        |screen| number_y(screen, row).is_some_and(&ok),
+    )
+    .unwrap();
+    number_y(app.screen(), row)
 }
 
 /// The distance between the first two rows: their channel numbers.
 fn row_pitch(app: &mut Headless) -> f32 {
-    let (one, two) = (number_y(app, 1).unwrap(), number_y(app, 2).unwrap());
+    let (one, two) = (
+        number_y(app.screen(), 1).unwrap(),
+        number_y(app.screen(), 2).unwrap(),
+    );
     (two - one).round()
 }

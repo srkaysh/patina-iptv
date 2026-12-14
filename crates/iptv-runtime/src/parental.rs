@@ -16,6 +16,12 @@ use std::{
 };
 use zeroize::Zeroizing;
 
+/// Acknowledge a stale check after the window rejects its gate ticket.
+#[cfg(feature = "test-support")]
+pub async fn check_discarded() {
+    crate::boundary_delay::wait_for_hold("store_results", "parental_check_discarded").await;
+}
+
 #[derive(Default)]
 pub(crate) struct State {
     pub access: Access,

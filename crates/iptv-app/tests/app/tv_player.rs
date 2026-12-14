@@ -27,7 +27,6 @@ http://stream.example.test/two.m3u8
 http://stream.example.test/three.m3u8
 ";
 
-const IMPORT: Duration = Duration::from_secs(20);
 const BANNER: &str = "id:player-banner";
 const CARD: &str = "id:player-card";
 const ACTIONS: &str = "id:player-actions";
@@ -45,7 +44,7 @@ fn the_remote_shows_one_time_line_a_banner_on_zap_the_card_on_ok_and_the_strip_o
         viewport: Size::new(px(960.0), px(540.0)),
         ..EngineConfig::new(Root::of::<iptv_app::App>())
     };
-    let mut app = Headless::start(config).unwrap();
+    let mut app = Headless::start_controlled(config).unwrap();
     app.on_pick(|_| {
         vec![PickedFile::new(
             "synthetic.m3u",
@@ -65,7 +64,7 @@ fn the_remote_shows_one_time_line_a_banner_on_zap_the_card_on_ok_and_the_strip_o
     step(app.press("text:Choose a file…"));
     step(app.wait_for("text:synthetic.m3u"));
     step(app.press("text:Add playlist"));
-    step(app.wait_for_within("text:Playlist added", IMPORT));
+    step(app.wait_for_import("text:Playlist added"));
     step(app.press("text:Watch"));
     step(app.wait_for("text:Test Channel One"));
     step(app.set_environment("a TV", |e| e.idiom = Idiom::Tv));
@@ -84,7 +83,11 @@ fn the_remote_shows_one_time_line_a_banner_on_zap_the_card_on_ok_and_the_strip_o
     step(app.press_key("up"));
     step(app.wait_for(&format!("{BANNER} >> text:/Test Channel Two$/")));
     assert_eq!(count(&app, LINE), 1);
-    step(app.wait_for_gone(BANNER, Duration::from_secs(5)));
+    step(
+        app.run_until("zap banner times out", Duration::from_secs(5), |screen| {
+            !screen.matches(BANNER).unwrap()
+        }),
+    );
 
     // OK: the info card with its action cards; still one time line (the
     // card's), no separate bar. OK again hides it.

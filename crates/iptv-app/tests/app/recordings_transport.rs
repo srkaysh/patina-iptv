@@ -130,7 +130,7 @@ fn saved_fixture_with_protection(
         ..EngineConfig::new(Root::of::<iptv_app::App>())
     };
     config.environment.idiom = Idiom::Tv;
-    let mut app = Headless::start(config).unwrap();
+    let mut app = Headless::start_controlled(config).unwrap();
     let props = Arc::new(Mutex::new(HashMap::<String, Value>::new()));
     let observed = props.clone();
     app.observe(move |_, batch| {
@@ -152,7 +152,7 @@ fn saved_fixture_with_protection(
     (app, database, id, props)
 }
 
-fn wait_for_source(app: &mut Headless, props: &Arc<Mutex<HashMap<String, Value>>>) -> Value {
+fn wait_for_source(app: &mut Headless, props: &Observed) -> Value {
     step(
         app.wait_outside("recording source published", Duration::from_secs(5), || {
             props
@@ -163,6 +163,22 @@ fn wait_for_source(app: &mut Headless, props: &Arc<Mutex<HashMap<String, Value>>
         }),
     );
     props.lock().unwrap()["source"].clone()
+}
+
+#[track_caller]
+fn wait_for_seek(app: &mut Headless, props: &Observed, ms: u64) -> Value {
+    step(app.wait_outside(
+        &format!("recording seeks to {ms} ms"),
+        Duration::from_secs(5),
+        || {
+            props
+                .lock()
+                .unwrap()
+                .get("seek")
+                .is_some_and(|seek| seek["ms"] == ms)
+        },
+    ));
+    props.lock().unwrap()["seek"].clone()
 }
 
 #[test]
@@ -202,7 +218,7 @@ fn saved_recording_resumes_seeks_paused_and_starts_again_without_changing_surfac
         "timeline",
         json!({"token":token,"seekId":0,"ms":0,"durationMs":120000,"seekable":true}),
     );
-    assert_eq!(props.lock().unwrap()["seek"]["ms"], 30000);
+    wait_for_seek(&mut app, &props, 30_000);
     send(
         &mut app,
         "timeline",
@@ -210,10 +226,13 @@ fn saved_recording_resumes_seeks_paused_and_starts_again_without_changing_surfac
     );
     let before = iptv_app::player_opens(0);
     step(app.press_key("space"));
-    assert_eq!(props.lock().unwrap()["paused"], true);
+    step(
+        app.wait_outside("the recording pauses", Duration::from_secs(5), || {
+            props.lock().unwrap().get("paused") == Some(&Value::Bool(true))
+        }),
+    );
     step(app.press_key("left"));
-    let seek = props.lock().unwrap()["seek"].clone();
-    assert_eq!(seek["ms"], 0);
+    let seek = wait_for_seek(&mut app, &props, 0);
     step(app.wait_for("id:player-time-line"));
     step(app.wait_for("text:0:00"));
     step(app.wait_for("text:2:00"));
@@ -239,8 +258,13 @@ fn saved_recording_resumes_seeks_paused_and_starts_again_without_changing_surfac
     // The open counts before its batch comes: wait for the new source too.
     step(
         app.wait_outside("recording reopened", Duration::from_secs(10), || {
-            iptv_app::player_opens(0) == before + 1
-                && props.lock().unwrap()["source"]["token"].as_u64() != Some(token)
+            iptv_app::player_opens(0) == before + 1 && {
+                let props = props.lock().unwrap();
+                props["source"]["token"]
+                    .as_u64()
+                    .is_some_and(|next| next != token)
+                    && props["paused"] == false
+            }
         }),
     );
     let next_token = props.lock().unwrap()["source"]["token"].as_u64().unwrap();
@@ -266,8 +290,7 @@ fn saved_recording_resumes_seeks_paused_and_starts_again_without_changing_surfac
     step(app.wait_for("id:play-bar-time-line >> text:2:00"));
     let touch_opens = iptv_app::player_opens(0);
     step(app.drag("id:play-bar-seek", Point::new(px(0.0), px(0.0))));
-    let touch_seek = props.lock().unwrap()["seek"].clone();
-    assert_eq!(touch_seek["ms"], 60_000);
+    let touch_seek = wait_for_seek(&mut app, &props, 60_000);
     assert_eq!(props.lock().unwrap()["paused"], true);
     assert_eq!(iptv_app::player_opens(0), touch_opens);
     send(
@@ -450,7 +473,8 @@ fn back_returns_to_the_library_and_delete_handles_the_playing_file_after_consent
     step(app.wait_for_gone("id:recordings-screen", Duration::from_secs(2)));
     assert_eq!(iptv_app::player_opens(0), opens);
     step(app.press("label:TV guide"));
-    step(app.wait_for("id:guide-preview"));
+    // The preview is mounted behind the full-screen player.
+    step(app.wait_for_gone("label:TV guide", Duration::from_secs(2)));
     assert!(
         !app.screen()
             .matches("id:guide-preview >> text:Nothing playing")
@@ -485,6 +509,8 @@ fn back_returns_to_the_library_and_delete_handles_the_playing_file_after_consent
     )
     .unwrap();
     drop(store);
+    // Pick up the externally inserted job on the library's next refresh.
+    step(app.run_for(Duration::from_secs(1)));
     step(app.wait_for_within(
         "label:/^Delete recording · Generated other program/",
         Duration::from_secs(10),
@@ -511,7 +537,11 @@ fn back_returns_to_the_library_and_delete_handles_the_playing_file_after_consent
     step(app.press("label:/^Delete recording · Generated saved program/"));
     step(app.press("id:recording-delete-confirmation >> text:Delete recording"));
     step(app.wait_for_within("text:/No recordings here/", Duration::from_secs(10)));
-    assert!(props.lock().unwrap()["source"].is_null());
+    step(app.wait_outside(
+        "deletion clears the player source",
+        Duration::from_secs(10),
+        || props.lock().unwrap()["source"].is_null(),
+    ));
     assert!(
         !iptv_runtime::recordings::media_directory(&home.data_dir())
             .join("97.ts")
@@ -644,7 +674,7 @@ fn foreground_before_ready_reauthorizes_retained_recording_without_transport_err
             data: json!({"token":token,"allowed":true}),
         },
     );
-    step(app.wait(Duration::from_millis(100)));
+    app.assert_quiet(Duration::from_millis(100));
     assert_eq!(
         props.lock().unwrap()["source"]["token"],
         next,

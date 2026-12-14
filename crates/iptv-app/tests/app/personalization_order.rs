@@ -53,7 +53,6 @@ http://example.test/e
     let mut fixture = launch_playlist(
         home,
         Settings::new(),
-        false,
         playlist,
         |path, source| {
             let mut store = crate::isolated::open_database(path).unwrap();
@@ -269,8 +268,14 @@ fn inline_reorder_waits_for_its_rows_and_back_works_while_loading() {
     use nsh_tv::RemoteKey;
 
     let Some(home) = isolated!() else { return };
-    let mut fixture = start(home, Settings::new(), false);
+    let mut fixture = start(home, Settings::new());
     let app = &mut fixture.app;
+    // A late startup schedule can retire the editor under test.
+    step(
+        app.wait_outside("stored guide adopted", Duration::from_secs(10), || {
+            iptv_app::startup::marked("guide window shown")
+        }),
+    );
     let groups = "id:organization-screen";
     let grip = "id:guide-reorder-handle";
     let save = "id:organization-screen >> text:Save";
@@ -333,7 +338,7 @@ fn reorder_favorites(app: &mut crate::headless::Headless, row: usize) {
 #[test]
 fn the_guide_uses_independent_favorite_and_provider_group_orders() {
     let Some(home) = isolated!() else { return };
-    let mut f = start(home, Settings::new(), false);
+    let mut f = start(home, Settings::new());
     let app = &mut f.app;
     group(app, "Favorites");
     reorder_favorites(app, 2);
@@ -436,7 +441,7 @@ fn tv_reorders_channels_in_the_guide_and_grabs_only_after_ok() {
     use nsh_core::platform::Idiom;
 
     let Some(home) = isolated!() else { return };
-    let mut f = start(home, Settings::new(), false);
+    let mut f = start(home, Settings::new());
     let app = &mut f.app;
     step(app.set_environment("a TV", |env| env.idiom = Idiom::Tv));
     step(app.press_key("tab"));
@@ -500,7 +505,7 @@ fn a_held_grip_scrolls_at_the_edge_and_moves_the_row_past_the_viewport() {
     use nsh_core::{Size, geometry::point, prelude::px};
 
     let Some(home) = isolated!() else { return };
-    let mut f = start(home, Settings::new(), true);
+    let mut f = start(home, Settings::new());
     let app = &mut f.app;
     open_inline_order(app);
     let first_grip = "role:row[Local A] >> id:guide-reorder-handle";
@@ -551,7 +556,7 @@ fn custom_channel_order_from_a_group_menu_opens_the_drag_editor() {
     };
 
     let Some(home) = isolated!() else { return };
-    let mut f = start(home, Settings::new(), false);
+    let mut f = start(home, Settings::new());
     let app = &mut f.app;
     step(app.set_environment("a Linux desktop", |env| {
         env.os = Os::Linux;
@@ -633,7 +638,7 @@ fn fullscreen_channel_order(home: crate::isolated::Home, overlay: bool) {
     }
     let visibility = std::sync::Arc::new(std::sync::Mutex::new(std::collections::HashMap::new()));
     let observed = visibility.clone();
-    let mut f = start_with_setup(home, settings, false, move |app| {
+    let mut f = start_with_setup(home, settings, move |app| {
         app.observe(move |_, batch| {
             for item in &batch.items {
                 if let nsh_core::MountItem::ViewProps { id, props } = item {
@@ -724,7 +729,7 @@ fn tablet_channel_grip_keeps_a_diagonal_drag_across_the_timeline() {
     use nsh_core::{geometry::point, platform::Idiom, prelude::px};
 
     let Some(home) = isolated!() else { return };
-    let mut fixture = start(home, Settings::new(), false);
+    let mut fixture = start(home, Settings::new());
     let app = &mut fixture.app;
     step(app.set_environment("Android tablet", |env| {
         env.idiom = Idiom::Pad;
@@ -754,7 +759,7 @@ fn tablet_channel_drop_uses_the_position_delivered_on_finger_up() {
     };
 
     let Some(home) = isolated!() else { return };
-    let mut fixture = start(home, Settings::new(), false);
+    let mut fixture = start(home, Settings::new());
     let app = &mut fixture.app;
     step(app.set_environment("iPad", |env| {
         env.idiom = Idiom::Pad;
@@ -814,7 +819,7 @@ fn channel_context_reorders_inline_with_the_pointer() {
     use nsh_core::{geometry::point, platform::Idiom, prelude::px};
 
     let Some(home) = isolated!() else { return };
-    let mut fixture = start(home, Settings::new(), false);
+    let mut fixture = start(home, Settings::new());
     let app = &mut fixture.app;
     step(app.set_environment("desktop input", |env| {
         env.idiom = Idiom::Desktop;

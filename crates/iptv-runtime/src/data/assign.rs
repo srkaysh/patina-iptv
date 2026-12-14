@@ -58,6 +58,8 @@ pub fn choose(
             );
             log::info!("iptv data: a channel's guide was chosen ({applied:?})");
             done(applied);
+            #[cfg(feature = "test-support")]
+            crate::boundary_delay::wait_for_hold("store_results", "guide_assign_done").await;
         }
     });
 }

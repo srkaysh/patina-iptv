@@ -39,11 +39,7 @@ fn unfocused(app: &Headless, field: NodeId) -> bool {
 
 fn fixture(here: &str) -> Option<personalization::Fixture> {
     let home = crate::isolated::run_with_env(here, &[("IPTV_TEST_FLOATING_IME", "1")])?;
-    Some(personalization::start(
-        home,
-        iptv_settings::Settings::new(),
-        false,
-    ))
+    Some(personalization::start(home, iptv_settings::Settings::new()))
 }
 
 #[test]
@@ -62,6 +58,7 @@ fn search_blurs_only_after_the_floating_keyboard_was_shown_and_hidden() {
     assert!(!unfocused(app, field), "initial hidden state keeps editing");
     visibility(app, true);
     step(app.type_text("id:search-field", "Local"));
+    step(app.run_for(Duration::from_millis(200)));
     let tab = "id:search-screen >> text:Channels · 3";
     step(app.wait_for(tab));
     assert!(!unfocused(app, field), "typing keeps the editor focused");
@@ -104,12 +101,13 @@ fn a_late_program_index_keeps_the_dismissed_search_field_focused() {
     step(app.wait_for("id:search-field"));
     visibility(app, true);
     step(app.type_text("id:search-field", "Local"));
+    step(app.run_for(Duration::from_millis(200)));
     let tab = "id:search-screen >> text:Channels · 3";
     step(app.wait_for(tab));
-    step(app.wait_outside(
+    step(app.run_until(
         "program index ready to publish",
         Duration::from_secs(5),
-        || index.is_entered(),
+        |_| index.is_entered(),
     ));
     visibility(app, false);
 
@@ -133,6 +131,7 @@ fn multiview_picker_blurs_after_the_floating_keyboard_is_hidden() {
     let app = &mut fixture.app;
 
     step(app.press("id:guide-channel >> text:Local A"));
+    step(app.run_for(Duration::from_millis(500)));
     step(app.wait_for("text:▶"));
     step(app.press("id:guide-channel >> text:Local A"));
     step(app.press("label:Video"));

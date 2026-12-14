@@ -444,7 +444,7 @@ fn start_app() -> Headless {
 }
 
 fn start_app_at(viewport: Size<Points>) -> Headless {
-    Headless::start(EngineConfig {
+    Headless::start_controlled(EngineConfig {
         viewport,
         ..EngineConfig::new(Root::of::<iptv_app::App>())
     })
@@ -475,13 +475,13 @@ fn ipad_settings_show_no_backup_rows() {
     iptv_app::set_pickers_for_test(iptv_app::Pickers::of(
         iptv_core::capabilities::Platform::Ipad,
     ));
-    let mut fixture = crate::personalization::start(home, Settings::default(), false);
+    let mut fixture = crate::personalization::start(home, Settings::default());
     let app = &mut fixture.app;
     open_settings(app);
+    step(app.wait_for(&message("Send a diagnostic log")));
     for label in ["Back up", "Restore a backup"] {
         absent(app, label);
     }
-    step(app.wait_for(&message("Send a diagnostic log")));
 }
 
 /// Each action follows its own picker: a device that creates files but
@@ -494,7 +494,7 @@ fn each_backup_action_follows_its_own_picker() {
         create: true,
         open: false,
     });
-    let mut fixture = crate::personalization::start(home, Settings::default(), false);
+    let mut fixture = crate::personalization::start(home, Settings::default());
     {
         let app = &mut fixture.app;
         open_settings(app);
@@ -535,7 +535,6 @@ fn without_pickers_a_scheduled_restore_stays_reviewable_and_cancelable() {
     let mut fixture = crate::personalization::launch_prepared(
         home,
         Settings::default(),
-        false,
         |path, source| {
             let stored = path.parent().unwrap().join("playlists/generated/list.m3u");
             std::fs::create_dir_all(stored.parent().unwrap()).unwrap();
@@ -709,7 +708,7 @@ fn first_run_explains_backup_compatibility_and_keeps_the_scheduled_restore() {
 #[test]
 fn settings_explains_backup_compatibility_and_keeps_current_data_and_scheduled_restore() {
     let Some(home) = isolated!() else { return };
-    let mut fixture = crate::personalization::start(home, Settings::default(), false);
+    let mut fixture = crate::personalization::start(home, Settings::default());
     open_settings(&mut fixture.app);
     let root = fixture.home.data_dir();
     let settings = std::fs::read(root.join("settings.json")).unwrap();
@@ -1111,7 +1110,7 @@ fn root_disposal_and_engine_drop_with_pending_backup_do_not_invoke_ui_callbacks(
     // its confirmation dialog and an accepted favorite write is pending.
     let first_archive = home.path().join("pending-root-disposal.patinabackup");
     {
-        let mut app = Headless::start(EngineConfig {
+        let mut app = Headless::start_controlled(EngineConfig {
             viewport: Size::new(px(1920.0), px(1080.0)),
             ..EngineConfig::new(Root::of::<MountableApp>())
         })
@@ -1169,7 +1168,7 @@ fn root_disposal_and_engine_drop_with_pending_backup_do_not_invoke_ui_callbacks(
     // is pending.
     let second_archive = home.path().join("pending-engine-drop.patinabackup");
     {
-        let mut app = Headless::start(EngineConfig {
+        let mut app = Headless::start_controlled(EngineConfig {
             viewport: Size::new(px(1920.0), px(1080.0)),
             ..EngineConfig::new(Root::of::<iptv_app::App>())
         })
@@ -1228,7 +1227,7 @@ fn vpn_profile_import_cancel_save_and_delete() {
     use base64::{Engine, engine::general_purpose::STANDARD};
     use nsh_core::{ImageData, picker::PickedFile};
     let Some(home) = isolated!() else { return };
-    let mut fixture = crate::personalization::start(home, Settings::default(), true);
+    let mut fixture = crate::personalization::start(home, Settings::default());
     let dir = fixture.path.parent().unwrap();
     let path = dir.join("wireguard.v1");
     let app = &mut fixture.app;
@@ -1296,7 +1295,6 @@ fn vpn_locked_startup_can_be_disabled_by_tv_remote() {
     let mut fixture = crate::personalization::launch_prepared(
         home,
         Settings::default(),
-        true,
         |path, _| {
             let root = path.parent().unwrap();
             std::fs::write(root.join("wireguard.v1"), b"unreadable").unwrap();
@@ -1346,7 +1344,7 @@ fn vpn_locked_startup_can_be_disabled_by_tv_remote() {
 fn vpn_subscription_selects_only_the_reviewed_server() {
     use nsh_core::{ImageData, picker::PickedFile};
     let Some(home) = isolated!() else { return };
-    let mut fixture = crate::personalization::start(home, Settings::default(), true);
+    let mut fixture = crate::personalization::start(home, Settings::default());
     let path = fixture.path.parent().unwrap().join("wireguard.v1");
     let app = &mut fixture.app;
     app.on_pick(|_| {

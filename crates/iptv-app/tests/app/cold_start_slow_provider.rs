@@ -115,7 +115,7 @@ fn serve(mut socket: TcpStream, segments: &AtomicUsize, released: &AtomicBool) {
 }
 
 fn app() -> Headless {
-    Headless::start(EngineConfig {
+    Headless::start_controlled(EngineConfig {
         viewport: Size::new(px(1280.0), px(720.0)),
         ..EngineConfig::new(Root::of::<iptv_app::App>())
     })
@@ -183,7 +183,9 @@ fn a_slow_live_edge_does_not_hold_the_resumed_stream_behind_the_guide() {
     first.wait_for("text:synthetic.m3u").unwrap();
     first.press("text:Add playlist").unwrap();
     first
-        .wait_for_within("text:Playlist added", IMPORT)
+        .run_until("playlist added", IMPORT, |screen| {
+            screen.matches("text:Playlist added").unwrap()
+        })
         .unwrap();
     first.press("text:Watch").unwrap();
     first.wait_for_within("text:Show 0", IMPORT).unwrap();
@@ -266,6 +268,9 @@ fn a_slow_live_edge_does_not_hold_the_resumed_stream_behind_the_guide() {
     provider.released.store(true, Ordering::SeqCst);
     // The guide arrives with the resumed channel; it is not opened again.
     app.wait_for_within("text:Resumed Channel", IMPORT).unwrap();
-    app.idle(Duration::from_millis(500)).unwrap();
+    app.wait_outside("stored guide window adopted", IMPORT, || {
+        iptv_app::startup::marked("guide window shown")
+    })
+    .unwrap();
     assert_eq!(iptv_app::player_opens(0), opens + 1, "opened once");
 }

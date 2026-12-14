@@ -101,7 +101,7 @@ fn guide_activates_a_live_channel_twice_and_wraps_rows_and_groups() {
 
     let Some(home) = isolated!() else { return };
     let mut observed = None;
-    let mut f = start_with_setup(home, Settings::new(), true, |app| {
+    let mut f = start_with_setup(home, Settings::new(), |app| {
         observed = Some(record_players(app));
     });
     let lifetime = observed.unwrap();
@@ -205,7 +205,7 @@ fn rapid_navigation_cancels_tuning_menus_cancel_preview_and_input_extends_fullsc
     }
     let opened: Arc<Mutex<Vec<String>>> = Arc::default();
     let observed = opened.clone();
-    let mut f = start_with_setup(home, s, true, |app| {
+    let mut f = start_with_setup(home, s, |app| {
         app.observe(move |_, batch| {
             for item in &batch.items {
                 if let MountItem::ComponentProps { props, .. } = item {
@@ -302,7 +302,7 @@ fn cold_start_resumes_the_stored_channel_with_an_auto_hiding_banner() {
     settings
         .set("general.resume_last_channel", Value::Bool(true))
         .unwrap();
-    let fixture = start(home, settings, true);
+    let fixture = start(home, settings);
     drop(fixture.app);
     let key = iptv_providers::m3u::parse_m3u(M3U).channels.items[0]
         .id

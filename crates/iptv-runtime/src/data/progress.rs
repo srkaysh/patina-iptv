@@ -193,7 +193,19 @@ pub(crate) fn start_import_with(
                     && !merge_requested.get()
                     && has_multiple_enabled(&owner);
                 let source = imported.source;
+                #[cfg(feature = "test-support")]
+                let window = purpose == Purpose::Startup && held.is_none();
+                #[cfg(feature = "test-support")]
+                let before = owner.catalog.schedule_revision();
                 show_part(&owner, imported, generation, resume, held, Some(&job)).await;
+                // The first screen can already show current programs while the
+                // stored window is still being read. Observe its adoption too.
+                #[cfg(feature = "test-support")]
+                if window && owner.catalog.schedule_revision() != before {
+                    owner
+                        .services()
+                        .mark("guide window shown", format_args!(""));
+                }
                 if merge {
                     merge_requested.set(true);
                     join_after_add(&owner, source, generation, previous.take());
@@ -374,6 +386,12 @@ pub(crate) fn start_import_with(
             {
                 keep_shown_check(&owner, still_shown, generation);
             }
+            #[cfg(feature = "test-support")]
+            crate::boundary_delay::wait_for_hold(
+                "import_finished",
+                import_publication_phase(purpose),
+            )
+            .await;
         }
     });
 }

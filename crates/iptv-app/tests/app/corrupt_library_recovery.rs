@@ -43,7 +43,7 @@ fn start_app() -> Headless {
     };
     config.environment.window = size;
     config.environment.idiom = nsh_core::platform::Idiom::Tv;
-    Headless::start(config).unwrap()
+    Headless::start_controlled(config).unwrap()
 }
 
 fn seed_encrypted_library(root: &Path, key: [u8; 32], source_name: &str) -> PathBuf {

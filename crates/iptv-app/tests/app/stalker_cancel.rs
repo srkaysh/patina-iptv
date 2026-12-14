@@ -21,6 +21,7 @@ use nsh_core::{Size, element::Root, prelude::*};
 use nsh_engine::EngineConfig;
 
 const WAIT: Duration = Duration::from_secs(20);
+const SWITCH_DELAY: Duration = Duration::from_millis(500);
 const GENRES: &str = r#"{"js":[{"id":"1","title":"News","censored":0}]}"#;
 const CHANNELS: &str = concat!(
     r#"{"js":{"total_items":"2","max_page_items":"14","data":["#,
@@ -208,7 +209,15 @@ fn start_portal_on(
         config.environment.os = os;
         config.environment.idiom = nsh_core::platform::Idiom::Desktop;
     }
-    let app = Headless::start(config).unwrap();
+    let mut app = Headless::start_controlled(config).unwrap();
+    // Resume follows the startup import's progress timer. Once full screen,
+    // the pending link itself runs on the real loopback socket.
+    app.run_until("resume after the startup refresh", WAIT, |screen| {
+        screen.layout_nodes().iter().any(|node| {
+            node.test_id.as_deref() == Some("video-player") && node.bounds.size.width.0 > 1900.0
+        })
+    })
+    .unwrap();
     (app, state)
 }
 
@@ -230,6 +239,7 @@ fn zapping_away_cancels_a_pending_stalker_link_request() {
     .unwrap();
     // Another channel: the slow request is no longer wanted.
     app.press_key("down").unwrap();
+    app.run_for(SWITCH_DELAY).unwrap();
     wait(
         &mut app,
         "the abandoned link request",
@@ -267,7 +277,7 @@ fn retrying_an_auxiliary_player_keeps_the_main_stalker_request_alive() {
     .unwrap();
     app.hover("label:Video").unwrap();
     app.press("label:TV guide").unwrap();
-    let auxiliary = Arc::new(Mutex::new(None));
+    let auxiliary = crate::recorded::Recorded::<Option<nsh_core::NodeId>>::default();
     let seen = auxiliary.clone();
     app.observe(move |_, batch| {
         for item in &batch.items {
@@ -276,7 +286,7 @@ fn retrying_an_auxiliary_player_keeps_the_main_stalker_request_alive() {
                     .iter()
                     .any(|(key, value)| key.as_ref() == "popupSurface" && *value == Some(json!(1)))
             {
-                *seen.lock().unwrap() = Some(*id);
+                seen.record(|player| *player = Some(*id));
             }
         }
     });
@@ -291,8 +301,12 @@ fn retrying_an_auxiliary_player_keeps_the_main_stalker_request_alive() {
         iptv_app::player_has_source(1)
     })
     .unwrap();
+    let player = auxiliary
+        .wait(&mut app, "auxiliary player mounted", WAIT, Option::is_some)
+        .unwrap();
+    let opens = iptv_app::player_opens(1);
     app.engine().control().dispatch_event(
-        auxiliary.lock().unwrap().unwrap(),
+        player,
         EventKind::NativeEvent,
         EventPayload::Native {
             name: "error".into(),
@@ -307,7 +321,10 @@ fn retrying_an_auxiliary_player_keeps_the_main_stalker_request_alive() {
         state.0.lock().unwrap().quick_calls >= 2
     })
     .unwrap();
-    app.idle(Duration::from_millis(150)).unwrap();
+    app.wait_outside("retried auxiliary source published", WAIT, || {
+        iptv_app::player_opens(1) > opens && iptv_app::player_has_source(1)
+    })
+    .unwrap();
     assert!(
         !state.0.lock().unwrap().abandoned,
         "retrying B must not cancel A's runtime slot"
@@ -328,6 +345,7 @@ fn closing_an_auxiliary_window_cancels_its_pending_stalker_link() {
     })
     .unwrap();
     app.press_key("down").unwrap();
+    app.run_for(SWITCH_DELAY).unwrap();
     app.wait_outside("main switches to the quick channel", WAIT, || {
         let portal = portal.0.lock().unwrap();
         portal.abandoned_count == 1 && portal.quick_asked
@@ -349,6 +367,7 @@ fn closing_an_auxiliary_window_cancels_its_pending_stalker_link() {
     let slow = "id:auxiliary-player-1 >> id:guide-ui >> label:Slow portal channel";
     app.wait_for(slow).unwrap();
     app.press(slow).unwrap();
+    app.run_for(SWITCH_DELAY).unwrap();
     app.wait_outside("pending auxiliary link", WAIT, || {
         portal.0.lock().unwrap().asked_count == 2
     })
@@ -415,7 +434,7 @@ fn cached_static_stalker_playback_keeps_its_origin_without_a_portal_session() {
         .unwrap();
     store.set_active_source(source).unwrap();
     drop(store);
-    let mut app = Headless::start(EngineConfig {
+    let mut app = Headless::start_controlled(EngineConfig {
         viewport: Size::new(px(1920.0), px(1080.0)),
         ..EngineConfig::new(Root::of::<iptv_app::App>())
     })
@@ -449,6 +468,7 @@ fn cached_static_stalker_playback_keeps_its_origin_without_a_portal_session() {
     let before = iptv_app::player_opens(0);
     app.press_key("home").unwrap();
     app.press_key("enter").unwrap();
+    app.run_for(SWITCH_DELAY).unwrap();
     app.wait_outside(
         "the cached static source reaches the native player",
         WAIT,
@@ -552,7 +572,7 @@ fn start_portal_with_options(
     if resume_last {
         std::fs::write(data.join(format!("last_channel-{}", source.0)), quick).unwrap();
     }
-    let app = Headless::start(EngineConfig {
+    let app = Headless::start_controlled(EngineConfig {
         viewport: Size::new(px(1920.0), px(1080.0)),
         ..EngineConfig::new(Root::of::<iptv_app::App>())
     })
@@ -572,12 +592,6 @@ fn stopping_cast_while_a_stalker_link_is_pending_cancels_the_portal_request() {
     let (mut app, state) = start_portal_on(&home, Some(os));
     crate::isolated::wait_outside(&mut app, "local slow link", WAIT, || {
         state.0.lock().unwrap().asked_count == 1
-    })
-    .unwrap();
-    app.wait_until("app entered full screen", WAIT, |screen| {
-        screen.layout_nodes().iter().any(|node| {
-            node.test_id.as_deref() == Some("video-player") && node.bounds.size.width.0 > 1900.0
-        })
     })
     .unwrap();
     if !app.screen().matches("id:play-bar-back").unwrap() {
@@ -609,8 +623,7 @@ fn closing_an_external_handoff_while_a_stalker_link_is_pending_cancels_the_porta
     // The stored channels show before the startup refresh, but a Stalker
     // channel has no portal session to ask for its link until that refresh
     // lands: wait for the channel only the refresh brings.
-    app.wait_for_within("text:Quick portal channel", WAIT)
-        .unwrap();
+    app.wait_for_import("text:Quick portal channel").unwrap();
     app.wait_for_within("text:News", WAIT).unwrap();
     // Enter the News group (which has external_player enabled).
     app.press("text:News").unwrap();
@@ -618,6 +631,7 @@ fn closing_an_external_handoff_while_a_stalker_link_is_pending_cancels_the_porta
         .unwrap();
     // Selecting Slow portal channel starts an external-player Stalker link lookup.
     app.press("text:Slow portal channel").unwrap();
+    app.run_for(SWITCH_DELAY).unwrap();
     crate::isolated::wait_outside(&mut app, "external slow link", WAIT, || {
         state.0.lock().unwrap().asked
     })

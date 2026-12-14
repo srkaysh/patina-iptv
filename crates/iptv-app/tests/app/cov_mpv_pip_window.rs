@@ -9,6 +9,7 @@
 use std::time::Duration;
 
 use crate::headless::Headless;
+use iptv_presentation::pip_window::{DOUBLE_CLICK_MS, HIDE_AFTER_MS};
 use nsh_core::picker::PickedFile;
 use nsh_core::platform::{Idiom, Os};
 use nsh_core::{ImageData, Size, element::Root, prelude::*};
@@ -44,7 +45,7 @@ fn the_pip_windows_controls_follow_the_pointer() {
         ..EngineConfig::new(Root::of::<iptv_app::App>())
     };
     config.environment.os = Os::Linux;
-    let mut app = Headless::start(config).unwrap();
+    let mut app = Headless::start_controlled(config).unwrap();
     app.on_pick(|_| {
         vec![PickedFile::new(
             "synthetic.m3u",
@@ -61,13 +62,20 @@ fn the_pip_windows_controls_follow_the_pointer() {
     step(app.press("text:Choose a file…"));
     step(app.wait_for("text:synthetic.m3u"));
     step(app.press("text:Add playlist"));
-    step(app.wait_for_within("text:Playlist added", Duration::from_secs(20)));
+    step(app.wait_for_import("text:Playlist added"));
     step(app.press("text:Watch"));
     step(app.wait_for("text:Synthetic One"));
     step(app.set_environment("a TV", |e| e.idiom = Idiom::Tv));
 
     // Full screen, then the control strip's Picture in picture.
-    crate::browse_fixture::choose_fullscreen(&mut app);
+    step(app.press_key("enter"));
+    step(app.run_for(Duration::from_millis(500))); // Guide switch delay.
+    step(
+        app.wait_outside("preview playing", Duration::from_secs(5), || {
+            iptv_app::player_has_source(0)
+        }),
+    );
+    step(app.press_key("enter"));
     step(app.wait_for("id:player-banner"));
     step(app.press_key("m"));
     step(app.wait_for("text:Picture in picture"));
@@ -84,7 +92,13 @@ fn the_pip_windows_controls_follow_the_pointer() {
     step(app.hover("id:pip-video"));
     step(app.wait_for(CONTROLS));
     step(app.hover(CONTROLS));
-    step(app.wait_for_gone(CONTROLS, Duration::from_secs(20)));
+    step(app.run_for(Duration::from_millis(HIDE_AFTER_MS - 1)));
+    assert!(shows_controls(&app));
+    step(app.run_until(
+        "pointer controls hide on the next frame",
+        Duration::from_millis(100),
+        |screen| !screen.matches(CONTROLS).unwrap(),
+    ));
     assert!(pip_open(&mut app));
 
     // Moving again shows them.
@@ -96,10 +110,9 @@ fn the_pip_windows_controls_follow_the_pointer() {
     // Click clear of the centered playback controls on the PiP overlay.
     let video_spot = point(px(16.0), px(100.0));
     step(app.press_at("id:pip-video", video_spot));
-    app.wait(Duration::from_millis(900)).unwrap();
+    step(app.run_for(Duration::from_millis(DOUBLE_CLICK_MS + 1)));
     step(app.press_at("id:pip-video", video_spot));
-    app.idle(Duration::from_millis(300)).unwrap();
     assert!(pip_open(&mut app), "not a double click");
-    app.wait(Duration::from_millis(900)).unwrap();
+    step(app.run_for(Duration::from_millis(DOUBLE_CLICK_MS + 1)));
     assert!(pip_open(&mut app));
 }

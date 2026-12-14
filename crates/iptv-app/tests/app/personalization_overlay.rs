@@ -29,7 +29,7 @@ fn player(app: &mut crate::headless::Headless) -> nsh_testing::LayoutNode {
 #[test]
 fn overlay_choosing_a_channel_watches_it_full_screen_by_default() {
     let Some(home) = isolated!() else { return };
-    let mut f = start(home, overlay(None), true);
+    let mut f = start(home, overlay(None));
     let app = &mut f.app;
     // In the overlay layout, OK tunes after the switch delay and closes the guide.
     step(app.press_key("enter"));
@@ -49,7 +49,7 @@ fn overlay_choosing_a_channel_watches_it_full_screen_by_default() {
 #[test]
 fn overlay_keeps_the_guide_when_the_viewer_asks_and_back_returns_to_video() {
     let Some(home) = isolated!() else { return };
-    let mut f = start(home, overlay(Some(true)), true);
+    let mut f = start(home, overlay(Some(true)));
     let app = &mut f.app;
     step(app.press_key("enter"));
     step(app.run_for(Duration::from_millis(500)));
@@ -74,7 +74,7 @@ fn overlay_keeps_the_guide_when_the_viewer_asks_and_back_returns_to_video() {
 #[test]
 fn fullscreen_and_overlay_shortcuts_reuse_the_player_with_overlay_preferred() {
     let Some(home) = isolated!() else { return };
-    let mut f = start(home, overlay(None), true);
+    let mut f = start(home, overlay(None));
     let app = &mut f.app;
     let id = player(app).id;
     let wait_for_width = |app: &mut crate::headless::Headless, full_width| {
@@ -102,7 +102,7 @@ fn fullscreen_and_overlay_shortcuts_reuse_the_player_with_overlay_preferred() {
 #[test]
 fn returning_from_a_compact_window_does_not_restore_a_forced_overlay() {
     let Some(home) = isolated!() else { return };
-    let mut f = start(home, Settings::new(), true);
+    let mut f = start(home, Settings::new());
     let app = &mut f.app;
     let id = player(app).id;
     let assert_width = |app: &mut crate::headless::Headless, width, full_width| {
@@ -147,7 +147,6 @@ fn disabling_the_playing_playlist_keeps_the_overlay_and_player_surface() {
     let mut f = personalization::launch_prepared(
         home,
         overlay(Some(true)),
-        true,
         |path, first| {
             let mut store = crate::isolated::open_database(path).unwrap();
             let text = personalization::M3U.replace("Local ", "Second ");
@@ -222,7 +221,7 @@ fn disabling_the_playing_playlist_keeps_the_overlay_and_player_surface() {
 #[test]
 fn overlay_rail_with_nothing_playing_hands_back_to_the_platform() {
     let Some(home) = isolated!() else { return };
-    let mut f = start(home, overlay(None), true);
+    let mut f = start(home, overlay(None));
     let app = &mut f.app;
     step(app.set_environment("TV remote", |env| {
         env.idiom = nsh_core::platform::Idiom::Tv;
@@ -255,7 +254,7 @@ fn a_host_that_asks_before_leaving_confirms_back_at_the_top_level() {
     iptv_app::confirm_leaving(|| {
         LEFT.fetch_add(1, Ordering::SeqCst);
     });
-    let mut f = start(home, overlay(None), true);
+    let mut f = start(home, overlay(None));
     let app = &mut f.app;
     step(app.set_environment("TV remote", |env| {
         env.idiom = nsh_core::platform::Idiom::Tv;
@@ -327,7 +326,7 @@ fn a_host_that_asks_before_leaving_confirms_back_on_the_welcome_screen() {
         ..nsh_engine::EngineConfig::new(nsh_core::element::Root::of::<iptv_app::App>())
     };
     config.environment.idiom = nsh_core::platform::Idiom::Tv;
-    let mut app = crate::headless::Headless::start(config).unwrap();
+    let mut app = crate::headless::Headless::start_controlled(config).unwrap();
     step(app.wait_for("id:wizard-welcome"));
     step(app.back());
     step(app.wait_for("id:leave-panel >> text:Close Patina?"));

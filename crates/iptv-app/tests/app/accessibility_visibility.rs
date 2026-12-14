@@ -312,7 +312,7 @@ fn fixture_with_settings(
     settings
         .set("guide.stay_on_guide", Value::Bool(true))
         .unwrap();
-    let fixture = personalization::start_with_setup(home, settings, true, move |app| {
+    let fixture = personalization::start_with_setup(home, settings, move |app| {
         app.observe(move |_, batch| observed.record(batch));
     });
     (fixture, exposure)
@@ -376,7 +376,6 @@ fn guide_assignment_titles_keep_full_native_names_at_largest_text() {
     let mut fixture = personalization::launch_prepared(
         home,
         settings,
-        true,
         |path, source| {
             let mut store = crate::isolated::open_database(path).unwrap();
             let channels = iptv_providers::m3u::parse_m3u(personalization::M3U);
@@ -714,7 +713,7 @@ fn first_run_large_text_exposes_source_choices_and_scrolls_focused_fields() {
     config.environment.idiom = Idiom::Tv;
     config.environment.font_scale = 1.3;
     config.environment.screen_reader = true;
-    let mut app = crate::headless::Headless::start(config).unwrap();
+    let mut app = crate::headless::Headless::start_controlled(config).unwrap();
     step(app.wait_for("id:wizard-welcome"));
     step(app.press("role:button[/^Add a playlist$/]"));
     step(app.wait_for("id:wizard-form"));
@@ -1002,7 +1001,6 @@ fn a_screen_readers_activation_plays_from_the_guide_and_keeps_the_play_bar() {
     let mut fixture = personalization::launch_prepared(
         home,
         settings,
-        true,
         move |path, source| {
             let mut store = crate::isolated::open_database(path).unwrap();
             store

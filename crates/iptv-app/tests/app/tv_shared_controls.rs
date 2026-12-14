@@ -118,7 +118,7 @@ pub(crate) fn preview_fixture_with(
         .set("general.resume_last_channel", Value::Bool(false))
         .unwrap();
     adjust(&mut settings);
-    let fixture = personalization::start_with_setup(home, settings, true, move |app| {
+    let fixture = personalization::start_with_setup(home, settings, move |app| {
         record_players_into(app, recorder);
     });
     (fixture, lifetime)
@@ -142,7 +142,6 @@ fn tv_can_scroll_long_program_details_and_reopen_at_the_top() {
     let mut fixture = personalization::launch_prepared(
         home,
         settings,
-        true,
         |path, source| {
             crate::isolated::open_database(path)
                 .unwrap()
@@ -588,7 +587,7 @@ fn live_play_bar_expires_and_back_dismisses_without_stopping() {
     // The local 404 drives the shared-input probe to its fallback without DNS.
     let server = crate::support::Server::start(&[]);
     let playlist = personalization::M3U.replace("http://example.test/", &server.url("/"));
-    let mut fixture = personalization::start_with_playlist(home, settings, true, &playlist);
+    let mut fixture = personalization::start_with_playlist(home, settings, &playlist);
     let app = &mut fixture.app;
     step(app.set_environment("TV remote", |env| env.idiom = Idiom::Tv));
     choose_fullscreen(app);
@@ -629,7 +628,7 @@ fn live_play_bar_expires_and_back_dismisses_without_stopping() {
 #[test]
 fn tv_shows_a_visible_back_once_touch_is_used_and_hides_it_for_keys() {
     let Some(home) = isolated!() else { return };
-    let mut fixture = personalization::start(home, Settings::new(), true);
+    let mut fixture = personalization::start(home, Settings::new());
     let app = &mut fixture.app;
     step(app.set_environment("TV remote", |env| env.idiom = Idiom::Tv));
     choose_fullscreen(app);
@@ -682,7 +681,7 @@ fn menu_opens_for(app: &mut crate::Headless, channel: &str) {
 #[test]
 fn touch_and_pointer_reach_the_menu_without_a_shortcut() {
     let Some(home) = isolated!() else { return };
-    let mut fixture = personalization::start(home, Settings::new(), true);
+    let mut fixture = personalization::start(home, Settings::new());
     let app = &mut fixture.app;
     // A desktop: a mouse to right-click with, a touch screen to long-press.
     step(app.set_environment("desktop", |env| {
@@ -783,7 +782,6 @@ fn preview_autoplay_waits_for_the_stored_library_and_the_last_channel_resumes() 
     let mut fixture = personalization::launch_prepared(
         home,
         settings,
-        true,
         |path, source| {
             let store = crate::isolated::open_database(path).unwrap();
             let b = store

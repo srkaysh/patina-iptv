@@ -9,7 +9,7 @@ use std::{
 #[test]
 fn repeated_player_zaps_skip_intermediate_streams_and_menu_cancels_the_last() {
     let Some(home) = isolated!() else { return };
-    let mut f = start(home, Settings::new(), true);
+    let mut f = start(home, Settings::new());
     let app = &mut f.app;
     let opened: Arc<Mutex<Vec<String>>> = Arc::default();
     let seen = opened.clone();

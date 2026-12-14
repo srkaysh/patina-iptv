@@ -88,7 +88,7 @@ fn app() -> Headless {
         viewport: Size::new(px(1280.0), px(720.0)),
         ..EngineConfig::new(Root::of::<iptv_app::App>())
     };
-    Headless::start(config).unwrap()
+    Headless::start_controlled(config).unwrap()
 }
 
 #[test]
@@ -337,7 +337,7 @@ fn cold_start(home: crate::isolated::Home, hold_preparation: bool) {
     )]));
     step(first.wait_for("text:synthetic.m3u"));
     step(first.press("text:Add playlist"));
-    step(first.wait_for_within("text:Playlist added", IMPORT));
+    step(first.wait_for_import("text:Playlist added"));
     step(first.press("text:Watch"));
     step(first.wait_for_within("text:Now Show", IMPORT));
     drop(first);
@@ -387,7 +387,7 @@ fn cold_start(home: crate::isolated::Home, hold_preparation: bool) {
     let journey = crate::performance::Sample::start("cached-guide", 0);
     OPEN_SESSIONS.0.lock().unwrap().clear();
     let mut app = if hold_preparation {
-        Headless::start(EngineConfig {
+        Headless::start_controlled(EngineConfig {
             viewport: Size::new(px(1280.0), px(720.0)),
             ..EngineConfig::new(Root::of::<HeldEarlyApp>())
         })
@@ -413,7 +413,7 @@ fn cold_start(home: crate::isolated::Home, hold_preparation: bool) {
         // Program cells only arrive with the catalog/guide, so this passes
         // the actual adoption boundary while the first request is still held.
         step(app.wait_for_within("text:Now Show", IMPORT));
-        step(app.idle(Duration::from_millis(500)).map(|_| ()));
+        step(app.wait_for_within("id:guide-playing-marker", IMPORT));
         assert_eq!(
             iptv_app::player_opens(0),
             opens,
@@ -441,14 +441,12 @@ fn cold_start(home: crate::isolated::Home, hold_preparation: bool) {
             "adoption must keep the original health request: {sessions:?}"
         );
     }
-    // The guide arrives (first screen, then the whole window) and the
-    // playing channel is found in it: back to the guide shows it, with
-    // programs past the first screen. Its first screen is on the tree
-    // under the video once "Now Show" is; the whole window follows from
-    // the store without a text of its own, so the app is left to finish
-    // rendering before the count is read.
+    // The first screen shows "Now Show" before the full stored window
+    // arrives. Measure through the subsequent schedule adoption.
     step(app.wait_for_within("text:Now Show", IMPORT));
-    step(app.idle(Duration::from_millis(500)).map(|_| ()));
+    step(app.wait_outside("stored guide window adopted", IMPORT, || {
+        iptv_app::startup::marked("guide window shown")
+    }));
     journey.finish(
         "guide-mounted",
         0,
@@ -526,7 +524,7 @@ fn a_newer_database_shows_recovery_details_instead_of_the_first_run_wizard() {
         .expect_err("after closing recovery details, Back is the platform's again");
     assert!(handed.contains("nothing to go back from"), "{handed}");
     app.press_remote(nsh_tv::RemoteKey::Menu).unwrap();
-    app.wait(Duration::from_secs(3)).unwrap();
+    app.run_for(Duration::from_secs(3)).unwrap();
     let screen = app.screen();
     assert!(screen.matches("id:store-startup-failure").unwrap());
     assert!(!screen.shows("Set up your library"));
@@ -547,7 +545,7 @@ fn a_host_that_asks_before_leaving_confirms_recovery_after_details_close() {
         ..EngineConfig::new(Root::of::<iptv_app::App>())
     };
     config.environment.idiom = nsh_core::platform::Idiom::Tv;
-    let mut app = Headless::start(config).unwrap();
+    let mut app = Headless::start_controlled(config).unwrap();
     app.wait_for("id:store-startup-failure").unwrap();
     app.back().unwrap();
     app.wait_for("id:leave-panel >> text:Close Patina?")

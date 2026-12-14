@@ -1326,7 +1326,7 @@ fn sports_master_setting_defaults_off_and_updates_the_live_rail() {
         settings.set(key, Value::Bool(false)).unwrap();
     }
     let playlist = "#EXTM3U\n#EXTINF:-1,Local A\nhttp://127.0.0.1:1/generated.ts\n";
-    let mut fixture = crate::personalization::start_with_playlist(home, settings, true, playlist);
+    let mut fixture = crate::personalization::start_with_playlist(home, settings, playlist);
     let app = &mut fixture.app;
     const TAB: &str = "id:navigation-rail >> role:tab[Sports hub]";
     const SETTINGS: &str = "id:navigation-rail >> role:tab[Settings]";

@@ -236,10 +236,13 @@ evidence in the PR.
 
 ### Runtime checks
 
-The Linux `cargo test` parent counts uncontrolled starts in each isolated
-child, including starts inside shared fixtures. A new scenario gets zero.
-When converting a scenario, lower its count or remove its row from
-[uncontrolled-starts.tsv](../crates/iptv-app/tests/app/architecture-data/uncontrolled-starts.tsv).
+The Linux `cargo test` parent requires every isolated scenario to have zero
+uncontrolled starts. This includes starts inside shared fixtures and each
+restart in a scenario. Use `Headless::start_controlled` even when measuring
+wall time. Use `Instant` for elapsed time and advance only the app timers
+needed for the action. The harness contract tests exercise clock modes
+directly outside the isolated scenarios.
+
 A filtered run checks only the scenarios it executes. Nextest runs without
 this parent. On every platform, successful real-time waits on a paused
 clock reject unexpected changes in app time after startup.

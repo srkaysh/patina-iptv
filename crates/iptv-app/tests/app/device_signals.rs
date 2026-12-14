@@ -61,7 +61,7 @@ fn expect(app: &mut Headless, signals: &str) {
 
 fn fixture(here: &str) -> Option<personalization::Fixture> {
     let home = crate::isolated::run_with_env(here, &[("IPTV_TEST_DEVICE_SIGNALS", "1")])?;
-    let mut fixture = personalization::start(home, iptv_settings::Settings::new(), false);
+    let mut fixture = personalization::start(home, iptv_settings::Settings::new());
     step(fixture.app.set_viewport(Size::new(px(1280.0), px(720.0))));
     fixture.app.settle();
     Some(fixture)
@@ -127,7 +127,7 @@ fn a_narrow_android_tablet_keeps_its_scale_and_a_tv_uses_its_reported_form() {
     ) else {
         return;
     };
-    let mut fixture = personalization::start(home, iptv_settings::Settings::new(), false);
+    let mut fixture = personalization::start(home, iptv_settings::Settings::new());
     let app = &mut fixture.app;
     step(app.set_viewport(Size::new(px(490.0), px(660.0))));
     step(app.set_environment("narrow Android window", |env| {
@@ -188,7 +188,7 @@ fn ipad_keyboard_reports_attach_and_detach_without_changing_form_factor() {
     ) else {
         return;
     };
-    let mut fixture = personalization::start(home, iptv_settings::Settings::new(), false);
+    let mut fixture = personalization::start(home, iptv_settings::Settings::new());
     let app = &mut fixture.app;
     step(app.set_viewport(Size::new(px(1280.0), px(720.0))));
     for keyboard in [false, true, false] {

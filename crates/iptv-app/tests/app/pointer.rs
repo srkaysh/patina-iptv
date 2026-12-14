@@ -48,7 +48,7 @@ fn clicks_reach_the_guide_under_the_hidden_layers() {
         viewport: Size::new(px(1280.0), px(720.0)),
         ..EngineConfig::new(Root::of::<iptv_app::App>())
     };
-    let mut app = Headless::start(config).unwrap();
+    let mut app = Headless::start_controlled(config).unwrap();
     let opened: Arc<Mutex<Vec<String>>> = Arc::default();
     let seen = opened.clone();
     let control = app.engine().control().clone();
@@ -105,7 +105,7 @@ fn clicks_reach_the_guide_under_the_hidden_layers() {
     step(app.press("text:Choose a file…"));
     step(app.wait_for("text:synthetic.m3u"));
     step(app.press("text:Add playlist"));
-    step(app.wait_for_within("text:Playlist added", IMPORT));
+    step(app.wait_for_import("text:Playlist added"));
     step(app.press("text:Watch"));
 
     // The guide: a channel's name plays it (the name column lies under
@@ -119,6 +119,7 @@ fn clicks_reach_the_guide_under_the_hidden_layers() {
     );
     drop(store);
     step(app.press("text:Test Channel Two"));
+    step(app.run_for(Duration::from_millis(500)));
     step(app.wait_for("text:▶"));
     crate::personalization::loaded_stream(&mut app, &opened, "http://stream.example.test/two.m3u8");
 
@@ -187,9 +188,9 @@ fn moving_mouse(app: &mut Headless, step: impl Fn(Result<(), String>)) {
     // second after the last one that counted (`desktop::pointer_moved`).
     let pause = Duration::from_millis(300);
     let no_bar = |app: &mut Headless, at: &str| {
-        step(app.wait(pause));
+        step(app.run_for(pause));
         step(app.hover(at));
-        step(app.wait(pause));
+        step(app.run_for(pause));
         assert!(
             !app.screen().matches("label:Mute").unwrap(),
             "the play bar came up over the channel list (mouse over {at})"
@@ -199,7 +200,7 @@ fn moving_mouse(app: &mut Headless, step: impl Fn(Result<(), String>)) {
     step(app.hover("label:Video"));
     step(app.wait_for("label:Mute"));
     // A separate click, outside the desktop's double-click interval.
-    step(app.wait(Duration::from_millis(600)));
+    step(app.run_for(Duration::from_millis(600)));
     step(app.press("label:Video"));
     step(app.wait_for_gone("label:Mute", Duration::from_secs(2)));
 
@@ -215,10 +216,10 @@ fn moving_mouse(app: &mut Headless, step: impl Fn(Result<(), String>)) {
     // once it moves from where it last showed it (the moves over the list
     // did not count).
     step(app.press(BESIDE));
-    step(app.wait(pause));
+    step(app.run_for(pause));
     step(app.hover(BESIDE));
     step(app.wait_for("label:Mute"));
-    step(app.wait(Duration::from_millis(600)));
+    step(app.run_for(Duration::from_millis(600)));
     step(app.press("label:Video"));
     step(app.wait_for_gone("label:Mute", Duration::from_secs(2)));
 }
@@ -544,7 +545,7 @@ fn back_navigation_with_mode(home: &crate::isolated::Home, device: Idiom, overla
     } else {
         nsh_core::platform::Os::Android
     };
-    let mut app = Headless::start(config).unwrap();
+    let mut app = Headless::start_controlled(config).unwrap();
     app.on_pick(|_| crate::support::picked(PLAYLIST.to_owned()));
     let step = |r: Result<(), String>| r.unwrap_or_else(|e| panic!("{e}"));
     step(app.wait_for("id:wizard-welcome"));
@@ -556,7 +557,7 @@ fn back_navigation_with_mode(home: &crate::isolated::Home, device: Idiom, overla
     step(app.press("text:Choose a file…"));
     step(app.wait_for("text:synthetic.m3u"));
     step(app.press("text:Add playlist"));
-    step(app.wait_for_within("text:Playlist added", IMPORT));
+    step(app.wait_for_import("text:Playlist added"));
     step(app.press("text:Watch"));
     step(app.wait_for("text:Test Channel One"));
     // A key must not remove the visible route back on desktop or tablet.
@@ -593,7 +594,7 @@ fn back_navigation_with_mode(home: &crate::isolated::Home, device: Idiom, overla
         moving_mouse(&mut app, step);
     }
     // A separate tap, outside the desktop's double-click interval.
-    step(app.wait(Duration::from_millis(600)));
+    step(app.run_for(Duration::from_millis(600)));
     step(app.press("label:Video"));
     step(app.wait_for("label:Mute"));
     step(app.wait_for("label:Guide"));

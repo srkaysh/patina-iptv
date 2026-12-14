@@ -176,7 +176,7 @@ fn keys_drive_the_guide_search_the_channel_list_and_multiview() {
         viewport: Size::new(px(1280.0), px(720.0)),
         ..EngineConfig::new(Root::of::<iptv_app::App>())
     };
-    let mut app = Headless::start(config).unwrap();
+    let mut app = Headless::start_controlled(config).unwrap();
     app.on_pick(move |_| {
         vec![PickedFile::new(
             "synthetic.m3u",
@@ -193,7 +193,7 @@ fn keys_drive_the_guide_search_the_channel_list_and_multiview() {
     step(app.press("text:Choose a file…"));
     step(app.wait_for("text:synthetic.m3u"));
     step(app.press("text:Add playlist"));
-    step(app.wait_for_within("text:Playlist added", IMPORT));
+    step(app.wait_for_import("text:Playlist added"));
     step(app.press("text:Watch"));
     step(app.wait_for_within("text:Morning Talk", IMPORT));
 
@@ -278,10 +278,24 @@ fn guide_keys(app: &mut Headless) {
     // Down: the News group shows; OK takes it, with the keys' hint card,
     // which goes by itself (6 s): then Back goes to the groups at once,
     // Back again to the rail on TV, Up to Search, OK searches.
+    const GUIDE_HINT: &str = "text:◀  ·  earlier programs, then groups";
     step(app.press_key("down"));
+    step(app.run_for(Duration::from_millis(300)));
     step(app.wait_for("role:grid[News]"));
     step(app.press_key("enter"));
-    step(app.wait(Duration::from_millis(6500)));
+    step(app.wait_until("guide hint shown", WAIT, |s| {
+        s.view_style(GUIDE_HINT)
+            .ok()
+            .flatten()
+            .is_some_and(|st| st.effective_opacity > 0.0)
+    }));
+    step(app.run_for(Duration::from_secs(6)));
+    step(app.wait_until("guide hint dismissed", WAIT, |s| {
+        s.view_style(GUIDE_HINT)
+            .ok()
+            .flatten()
+            .is_some_and(|st| st.effective_opacity == 0.0)
+    }));
     step(app.press_key("backspace"));
     step(app.press_key("backspace"));
     // The rail (on TV): Menu does nothing there; Up to Search, OK opens it
@@ -349,6 +363,7 @@ fn guide_keys(app: &mut Headless) {
     }
     step(app.press_key("enter"));
     step(app.press_key("up"));
+    step(app.run_for(Duration::from_millis(300)));
     step(app.wait_for("role:grid[All channels]"));
     step(app.press_key("enter"));
     step(app.press_key("right"));
@@ -398,6 +413,7 @@ fn search_keys(app: &mut Headless) {
     // the keyboard down, Down to the tabs, Right (no other tab with
     // results), Down past the filter row to it, OK: its details.
     step(app.type_text(FIELD, "Gala"));
+    step(app.run_for(Duration::from_millis(200)));
     step(app.wait_for("text:/^Programs · 1$/"));
     step(app.back());
     step(app.press_key("down"));
@@ -412,11 +428,13 @@ fn search_keys(app: &mut Headless) {
     assert!(app.screen().matches(FIELD).unwrap(), "search stays");
     // A digit pressed on a result goes into the query: nothing found.
     step(app.press_key("1"));
+    step(app.run_for(Duration::from_millis(200)));
     step(app.wait_for("text:Nothing found for “Gala1”"));
     // A past program with replay: played from its start, full screen;
     // leaving full screen brings the screen back with its query.
     step(app.clear(FIELD));
     step(app.type_text(FIELD, "Recital"));
+    step(app.run_for(Duration::from_millis(200)));
     step(app.wait_for("text:Earlier · ↺ replay"));
     step(app.back());
     step(app.press_key("down"));
@@ -432,10 +450,12 @@ fn search_keys(app: &mut Headless) {
     // OK again leaves them out.
     step(app.clear(FIELD));
     step(app.type_text(FIELD, "Old Concert"));
+    step(app.run_for(Duration::from_millis(200)));
     step(app.wait_for("text:Nothing found for “Old Concert”"));
     step(app.back());
     step(app.press_key("down"));
     step(app.press_key("enter"));
+    step(app.run_for(Duration::from_millis(200)));
     step(app.wait_for("text:/^Programs · 1$/"));
     assert_eq!(
         app.screen()
@@ -445,12 +465,14 @@ fn search_keys(app: &mut Headless) {
         Some(nsh_core::Checked::True)
     );
     step(app.press_key("enter"));
+    step(app.run_for(Duration::from_millis(200)));
     step(app.wait_for("text:Nothing found for “Old Concert”"));
     // A channel by its number (programs match it too; the programs'
     // tab stays chosen): Right and Left switch the tabs; the channel plays
     // live. Search over the video brings the waiting screen back at once.
     step(app.clear(FIELD));
     step(app.type_text(FIELD, "3"));
+    step(app.run_for(Duration::from_millis(200)));
     step(app.wait_for("text:/^Channels · 1$/"));
     step(app.wait_for("text:Show 3"));
     step(app.back());
@@ -524,6 +546,7 @@ fn channel_list_keys(app: &mut Headless) {
     step(app.press_key("up"));
     step(app.wait_until("recent", WAIT, |s| lit(s, "Recently watched")));
     step(app.press_key("up"));
+    step(app.run_for(Duration::from_millis(300)));
     step(app.wait_for("text:No favorites yet"));
     step(app.press_key("right"));
     assert!(lit(app.screen(), "Favorites"), "still in the groups");
@@ -684,9 +707,10 @@ fn multiview_keys(app: &mut Headless) {
     step(app.wait_for(&tile_channel("Test Channel Two")));
     assert_eq!(app.screen().count(TILE).unwrap(), 2);
     wait_list(app, false);
-    // The key hint, which goes by itself.
+    // The key hint, which goes by itself (5 s).
     step(app.wait_for(HINT));
-    step(app.wait_for_gone(HINT, Duration::from_secs(60)));
+    step(app.run_for(Duration::from_secs(5)));
+    gone(app, HINT);
 
     // Menu (the key) opens the tile's menu too; Back closes it.
     step(app.press_key("m"));
@@ -770,8 +794,16 @@ fn multiview_keys(app: &mut Headless) {
     // Full screen again, then a zap: the session ends there.
     choose(app, "Full screen");
     gone(app, TILE);
+    let opens_before = iptv_app::player_opens(0);
     step(app.press_key("-"));
-    step(app.wait(Duration::from_millis(300)));
+    step(app.wait_outside(
+        "zap tuned the main player and ended multiview",
+        WAIT,
+        || {
+            iptv_app::player_opens(0) > opens_before
+                && (1..4).all(|surface| !iptv_app::player_has_source(surface))
+        },
+    ));
     step(app.press_key("m"));
     step(app.wait_for("text:Multiview"));
     assert!(!app.screen().matches("text:Back to multiview").unwrap());

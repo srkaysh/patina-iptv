@@ -605,7 +605,7 @@ const OBSERVERS_LOCKING_STATE: &[(&str, usize)] = &[
     ("rate_match.rs", 1),
     ("recordings_transport.rs", 1),
     ("sports_playback.rs", 1),
-    ("stalker_cancel.rs", 2),
+    ("stalker_cancel.rs", 1),
     ("store_latency.rs", 1),
     ("tablet_gestures.rs", 1),
     ("tablet_journey.rs", 1),

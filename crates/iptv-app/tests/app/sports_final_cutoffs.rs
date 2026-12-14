@@ -63,7 +63,6 @@ fn check(here: &str, league: &str, kickoff: bool, league_tab: Option<&str>) {
     let mut fixture = launch_playlist(
         home,
         settings,
-        true,
         &playlist,
         |path, _| {
             open_database(path)

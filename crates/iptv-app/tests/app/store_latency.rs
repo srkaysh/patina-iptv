@@ -35,7 +35,7 @@ fn ten_thousand_channels(home: &crate::isolated::Home) -> Headless {
     }
     guide.push_str("</tv>");
     std::fs::write(guide_path, guide).unwrap();
-    let mut app = Headless::start(EngineConfig {
+    let mut app = Headless::start_controlled(EngineConfig {
         viewport: Size::new(px(1280.0), px(720.0)),
         ..EngineConfig::new(Root::of::<iptv_app::App>())
     })
@@ -58,8 +58,12 @@ fn ten_thousand_channels(home: &crate::isolated::Home) -> Headless {
     // the wizard before submitting the form.
     app.wait_for("text:synthetic.m3u").unwrap();
     app.press("text:Add playlist").unwrap();
-    app.wait_for_within("text:Playlist added", Duration::from_secs(120))
-        .unwrap();
+    app.run_until(
+        "large playlist imported",
+        Duration::from_secs(120),
+        |screen| screen.matches("text:Playlist added").unwrap(),
+    )
+    .unwrap();
     app.press("text:Watch").unwrap();
     app.wait_for_within("text:Synthetic day 0", Duration::from_secs(120))
         .unwrap();
@@ -84,8 +88,11 @@ fn guide_input_stays_under_budget_while_the_database_writer_is_locked() {
     for _ in 0..40 {
         app.press_key("down").unwrap();
     }
-    app.idle(Duration::from_millis(150)).unwrap();
 
+    // Let the guide header settle after the held-key burst, including
+    // its deferred program description lookup in the work counters.
+    let settle = Duration::from_millis(160);
+    app.run_for(settle).unwrap();
     let lock = hold_writer(&home);
     // This action queues a real database write while the other connection owns
     // SQLite's writer lock. The UI change and later navigation must still render.
@@ -141,7 +148,8 @@ fn guide_input_stays_under_budget_while_the_database_writer_is_locked() {
         .query_row("SELECT count(*) FROM favorites", [], |row| row.get(0))
         .unwrap();
     assert_eq!(pending, 0, "the writer stayed locked during navigation");
-    app.idle(Duration::from_millis(500)).unwrap();
+
+    app.run_for(settle).unwrap();
     journey.observe("key_to_mounted_frame_max_us", maximum.as_micros() as u64);
     journey.finish_at(
         "navigation-mounted",
@@ -176,20 +184,18 @@ fn guide_input_stays_under_budget_while_the_database_writer_is_locked() {
             "guide input budget exceeded: {maximum:?}"
         );
     }
-    let end = Instant::now() + crate::isolated::scaled_duration(Duration::from_secs(10));
-    loop {
-        let saved: i64 = lock
-            .query_row("SELECT count(*) FROM favorites", [], |row| row.get(0))
-            .unwrap();
-        if saved == 1 {
-            break;
-        }
-        assert!(
-            Instant::now() < end,
-            "queued favorite was not saved after unlocking"
-        );
-        app.wait(Duration::from_millis(50)).unwrap();
-    }
+    app.wait_outside(
+        "queued favorite saved after unlocking",
+        Duration::from_secs(10),
+        || {
+            lock.query_row("SELECT count(*) FROM favorites", [], |row| {
+                row.get::<_, i64>(0)
+            })
+            .unwrap()
+                == 1
+        },
+    )
+    .unwrap();
 }
 
 /// A UI read while the app's writer is busy with a long publish (a job
@@ -210,6 +216,8 @@ fn a_store_read_does_not_wait_for_a_busy_writer() {
     app.press_key("/").unwrap();
     app.wait_for("id:search-field").unwrap();
     app.type_text("id:search-field", "Synthetic").unwrap();
+    // Fire SearchStore’s debounce before waiting for the database reader.
+    app.run_for(Duration::from_millis(200)).unwrap();
     app.wait_for_within("text:Programs · 200+", Duration::from_secs(30))
         .unwrap();
     let elapsed = started.elapsed();
@@ -227,7 +235,7 @@ fn a_store_read_does_not_wait_for_a_busy_writer() {
 fn root_shutdown_drains_a_favorite_write_that_is_waiting_for_sqlite() {
     use crate::personalization::{menu, start};
     let Some(home) = isolated!() else { return };
-    let mut fixture = start(home, iptv_settings::Settings::new(), false);
+    let mut fixture = start(home, iptv_settings::Settings::new());
     let lock = rusqlite::Connection::open(&fixture.path).unwrap();
     lock.pragma_update(None, "key", format!("x'{}'", "54".repeat(32)))
         .unwrap();
@@ -264,7 +272,7 @@ fn root_shutdown_drains_a_favorite_write_that_is_waiting_for_sqlite() {
 fn root_shutdown_saves_the_channel_zapped_to_just_before() {
     use crate::personalization::{M3U, start, step};
     let Some(home) = isolated!() else { return };
-    let mut fixture = start(home, iptv_settings::Settings::new(), true);
+    let mut fixture = start(home, iptv_settings::Settings::new());
     let app = &mut fixture.app;
     crate::browse_fixture::choose_fullscreen(app);
     step(app.press_key("up"));

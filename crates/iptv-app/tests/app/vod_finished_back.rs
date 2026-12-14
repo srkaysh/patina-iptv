@@ -85,7 +85,8 @@ fn finished_movie(home: crate::isolated::Home, pause_after_end: bool) {
     };
     config.environment.idiom = nsh_core::platform::Idiom::Pad;
     config.environment.font_scale = 1.15;
-    let mut app = Headless::start(config).unwrap();
+    // Keep the same Back control mounted while the host delivers the final events.
+    let mut app = Headless::start_controlled(config).unwrap();
     let props = observe_props(&mut app);
     step(app.wait_for_within("text:Generated group", Duration::from_secs(20)));
     let surface = player(&app);
@@ -145,12 +146,20 @@ fn finished_movie(home: crate::isolated::Home, pause_after_end: bool) {
     let opens = iptv_app::player_opens(0);
     if pause_after_end {
         step(app.press_remote(nsh_tv::RemoteKey::Pause));
+        step(
+            app.wait_outside("the player received Pause", Duration::from_secs(5), || {
+                props
+                    .lock()
+                    .unwrap()
+                    .get("paused")
+                    .is_some_and(|v| v == true)
+            }),
+        );
         assert_eq!(
             iptv_app::player_opens(0),
             opens,
             "Pause cannot restart a finished movie"
         );
-        assert_eq!(props.lock().unwrap()["paused"], true);
         return;
     }
     // A press on the ‹'s center (its chevron), as a finger lands there:

@@ -349,7 +349,6 @@ fn check_strip_channels(home: crate::isolated::Home, idiom: nsh_core::platform::
     let mut fixture = crate::personalization::launch_playlist(
         home,
         settings,
-        true,
         &playlist,
         |path, source| {
             let mut store = crate::isolated::open_database(path).unwrap();

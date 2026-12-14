@@ -8,7 +8,7 @@ use std::time::Duration;
 #[test]
 fn copy_channels_from_the_guide_is_scoped_to_its_group() {
     let Some(home) = isolated!() else { return };
-    let mut f = start(home, Settings::new(), false);
+    let mut f = start(home, Settings::new());
     let app = &mut f.app;
     group(app, "News");
     menu(app, "Copy channels to a group…");
@@ -26,7 +26,6 @@ fn guide_group_rename_requires_a_custom_name_and_can_restore_a_provider_name() {
     let mut f = launch_prepared(
         home,
         Settings::new(),
-        false,
         |path, source| {
             crate::isolated::open_database(path)
                 .unwrap()
@@ -84,7 +83,7 @@ fn guide_group_rename_requires_a_custom_name_and_can_restore_a_provider_name() {
 #[test]
 fn custom_groups_filter_select_copy_move_rename_delete_and_restore_focus() {
     let Some(home) = isolated!() else { return };
-    let mut f = start(home, Settings::new(), false);
+    let mut f = start(home, Settings::new());
     let app = &mut f.app;
     menu(app, "New group…");
     step(app.wait_for("id:custom-groups-screen"));
@@ -251,7 +250,7 @@ fn custom_groups_filter_select_copy_move_rename_delete_and_restore_focus() {
 #[test]
 fn a_group_edit_finishes_after_its_editor_is_closed_during_write_contention() {
     let Some(home) = isolated!() else { return };
-    let mut f = start(home, Settings::new(), false);
+    let mut f = start(home, Settings::new());
     let app = &mut f.app;
     menu(app, "New group…");
     step(app.wait_for("id:custom-groups-screen"));
@@ -281,7 +280,7 @@ fn guide_group_controls_and_channel_visibility_work_without_a_pin() {
     use nsh_core::{geometry::point, prelude::px};
 
     let Some(home) = isolated!() else { return };
-    let mut f = start(home, Settings::new(), false);
+    let mut f = start(home, Settings::new());
     let app = &mut f.app;
     group(app, "News");
     let checked = |state| {
@@ -339,6 +338,7 @@ fn guide_group_controls_and_channel_visibility_work_without_a_pin() {
     assert!(!app.screen().matches("id:parental-card").unwrap());
     step(app.back());
     step(app.press_key("enter"));
+    step(app.run_for(Duration::from_millis(500)));
     step(app.wait_for("text:Unblock this channel to play it."));
     menu(app, "Unblock channel");
     step(app.wait_for("text:Content unblocked"));
@@ -393,10 +393,19 @@ fn guide_group_controls_and_channel_visibility_work_without_a_pin() {
     step(app.wait_for("id:guide-groups >> text:News"));
     step(app.right_click("id:guide-groups >> text:News"));
     step(app.wait_for("id:menu-panel >> text:Hide group"));
+    // The store posts the notice before installing the updated guide policy.
+    let installed = iptv_runtime::boundary_delay::hold_next("organization", "installed");
     step(app.press("text:Block group"));
     step(app.wait_for("text:Content blocked"));
+    step(app.wait_outside(
+        "group block applied to the guide",
+        Duration::from_secs(5),
+        || installed.is_entered(),
+    ));
+    installed.release();
     step(app.press_key("right"));
     step(app.press_key("enter"));
+    step(app.run_for(Duration::from_millis(500)));
     step(app.wait_for("text:Unblock the group to play this channel."));
     menu(app, "Group options…");
     step(app.wait_for("text:Unblock group"));
@@ -438,7 +447,6 @@ fn a_provider_group_named_other_can_be_reordered() {
     let mut fixture = launch_prepared(
         home,
         Settings::new(),
-        false,
         |path, source| {
             let playlist = format!(
                 "{M3U}#EXTINF:-1 group-title=\"Other\",Generated grouped channel\nhttp://example.test/other\n"
@@ -469,7 +477,7 @@ fn a_repeated_notice_keeps_its_full_time_after_the_earlier_one_expires() {
     const SHOWN: Duration = Duration::from_millis(2_500);
     let notice = "id:app-notice >> text:Content blocked";
     let Some(home) = isolated!() else { return };
-    let mut f = start(home, Settings::new(), true);
+    let mut f = start(home, Settings::new());
     let app = &mut f.app;
     group(app, "News");
     menu(app, "Manage blocked channels…");
@@ -506,7 +514,7 @@ fn a_repeated_notice_keeps_its_full_time_after_the_earlier_one_expires() {
 #[test]
 fn standalone_group_preferences_apply_to_the_selected_group() {
     let Some(home) = isolated!() else { return };
-    let mut fixture = start(home, Settings::new(), false);
+    let mut fixture = start(home, Settings::new());
     let app = &mut fixture.app;
     group(app, "News");
     step(app.long_press("id:guide-row >> text:/Local B/"));
@@ -562,7 +570,7 @@ fn standalone_group_preferences_apply_to_the_selected_group() {
 #[test]
 fn the_empty_guide_group_can_turn_off_favorites_only() {
     let Some(home) = isolated!() else { return };
-    let mut fixture = start(home, Settings::new(), false);
+    let mut fixture = start(home, Settings::new());
     let app = &mut fixture.app;
     group(app, "News");
     for channel in ["Local A", "Local B"] {
@@ -599,7 +607,7 @@ fn the_empty_guide_group_can_turn_off_favorites_only() {
 #[test]
 fn the_external_player_option_needs_a_player_and_falls_back_without_one() {
     let Some(home) = isolated!() else { return };
-    let mut fixture = start(home, Settings::new(), false);
+    let mut fixture = start(home, Settings::new());
     let app = &mut fixture.app;
     let news = "id:guide-groups >> text:News";
     let option = "id:menu-panel >> role:menuitem[/^Use external player:/]";
@@ -626,7 +634,14 @@ fn the_external_player_option_needs_a_player_and_falls_back_without_one() {
     step(app.back());
     menu(app, "Group options…");
     step(app.press("id:menu-panel >> text:Group settings"));
+    let installed = iptv_runtime::boundary_delay::hold_next("organization", "installed");
     step(app.press(option));
+    step(app.wait_outside(
+        "external player enabled in the guide",
+        Duration::from_secs(5),
+        || installed.is_entered(),
+    ));
+    installed.release();
     step(crate::isolated::wait_outside(
         app,
         "external player on",
@@ -648,13 +663,21 @@ fn the_external_player_option_needs_a_player_and_falls_back_without_one() {
     step(app.press(news));
     step(app.press_key("right"));
     step(app.press_key("enter"));
+    step(app.run_for(Duration::from_millis(500)));
     step(app.wait_for("text:No external player is installed, so this channel plays here."));
     step(
         app.wait_outside("the channel playing here", Duration::from_secs(5), || {
             iptv_app::player_has_source(0)
         }),
     );
+    let installed = iptv_runtime::boundary_delay::hold_next("organization", "installed");
     step(app.press("id:menu-panel >> text:Turn off external player"));
+    step(app.wait_outside(
+        "external player disabled in the guide",
+        Duration::from_secs(5),
+        || installed.is_entered(),
+    ));
+    installed.release();
     step(crate::isolated::wait_outside(
         app,
         "external player off",
