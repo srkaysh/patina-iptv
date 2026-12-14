@@ -8,7 +8,7 @@ Browse the guide over live TV, keep your favorites close, and make your
 own IPTV playlists feel at home. Pick up a remote, tap the screen, or
 reach for your mouse and keyboard.
 
-For Android TV, Android tablets, Linux, macOS, Windows (experimental) and
+For Android TV, Android phones and tablets, Linux, macOS, Windows (experimental) and
 iPad, and Live TV on Samsung Tizen TVs (experimental, see
 [hosts/tizen](hosts/tizen/README.md)). Built in Rust with
 [Native Shell (NSH)](https://github.com/longbridge/nsh).
@@ -47,28 +47,49 @@ your IPTV provider gave you.
 A patina is the finish that metal earns with age and handling, like the
 green of weathered copper. Rust is iron's patina, and Patina is written in
 Rust. The name also fits the app's look (dark ink surfaces with mineral
-accents, and the metal P of its icon) and the way it is meant to be used:
+accents, and the vintage TV of its icon) and the way it is meant to be used:
 a player that settles into a household's habits through its favorites,
 custom groups and history.
 
 ## Features
 
-- **Sources:** M3U playlists (by URL or file), Xtream Codes and Stalker
-  portals, with several playlists browsable together.
-- **Guide:** XMLTV EPG (plain or gzip) with automatic channel matching,
-  per-channel guide choice, catch-up playback where the provider offers it.
+- **Sources:** M3U playlists (by URL or file, including `.m3u.xz`, with HLS,
+  MPEG-TS and clear MPEG-DASH `.mpd` channels), Xtream Codes, Stalker portals
+  (including optional box serial number) and Emby servers, with several
+  playlists browsable together, plus [import from TiviMate](#import-from-tivimate)
+  `.tmb` backups.
+- **Guide:** XMLTV EPG (plain, gzip or xz) with automatic channel matching,
+  per-channel guide choice, customizable current-time line, option to open on
+  Favorites or All channels, and catch-up playback where the provider offers it.
+- **Sports (alpha):** opt-in **Sports Hub** (**Settings → Sports → Sports Hub**, off
+  by default) covering NFL, NBA, college football and Premier League. Loads
+  ESPN schedules and team logos, matches games to channels in your guide with
+  preferred/fallback channel and group mappings, hides scores by default for
+  spoiler-free watching, and offers a **Live games** strip in the play bar,
+  kickoff reminders, and favorite or hidden teams and leagues.
 - **Watching:** guide over live video, channel list beside the video,
-  multiview (up to four tiles on desktop, two on Android tablets and iPad),
-  picture in picture on the desktops, Android phones and tablets and iPad,
-  several player windows on the desktops, track and picture-size choice.
-- **Casting:** send the channel to a Chromecast or Google TV from Android,
-  Linux, macOS and Windows, and to AirPlay receivers from all of them and
-  the iPad. **Play here** brings the channel back to your device.
-- **Library:** favorites, custom groups, reordering, hiding, history and
-  channel/program search.
-- **Movies and series:** browse provider catalogs by playlist and category,
-  search and sort titles, choose seasons and episodes, resume unfinished items
-  and continue to the next episode.
+  multiview (up to four tiles on desktop, two on Android TV, Android tablets,
+  Android phones in landscape and iPad), picture in picture on the desktops,
+  Android phones and tablets and iPad, several player windows on the desktops,
+  frame-rate matching on Android and desktop, subtitles, North American closed
+  captions (CEA-608/708), audio/video track and picture-size choice, a
+  customizable play bar and remappable remote/keyboard controls.
+- **Casting:** send the channel to a Chromecast or Google TV from Android
+  phones and tablets, Linux, macOS and Windows, and to AirPlay receivers from
+  all of them and the iPad, using direct provider playback or a private local
+  relay. **Play here** brings the channel back to your device.
+- **Library:** favorites, custom groups, reordering, renaming, hiding, history
+  and channel/program search.
+- **Device sharing:** copy playlists, favorites, custom groups and watch
+  history to another device with no account (**Settings → Playlists → Share
+  with another device**) over a peer-to-peer connection using a QR code,
+  one-time code or nearby discovery, with optional guide settings and VPN
+  profile transfer during TV setup.
+- **Movies and series:** browse Xtream Codes, Stalker and Emby catalogs by
+  playlist and category, search and sort titles, watch trailers where
+  provided, choose seasons and episodes, browse cross-playlist **Continue
+  watching** and **Recently added** shelves, resume unfinished items (synced
+  with Emby) and continue to the next episode.
 - **Parental controls:** protect channels, groups, movies and series with a PIN,
   timed or session unlocks, protected settings and a one-time recovery code.
 - **Recording:** record the live channel you are watching, from the play bar
@@ -77,8 +98,13 @@ custom groups and history.
   recordings support pause, seeking, resume and playback from the beginning.
   MPEG-TS and unencrypted MPEG-TS HLS use private local storage outside backups;
   [background execution depends on the host](#recordings-on-tv-tablet-and-desktop).
-- **Resilient live playback:** streams that the provider cuts reconnect
-  without dropping to an error screen.
+- **Resilient live playback:** streams that the provider cuts, stalls or skips
+  HLS segments on reconnect without dropping to an error screen.
+- **App-only VPN (pre-alpha, opt-in):** on supported builds, route Patina's own traffic
+  through a WireGuard, Shadowsocks, SOCKS5/HTTP CONNECT over TLS, VLESS, VMess
+  or Hysteria 2 profile (**Settings → General → Network → VPN profile**) from a
+  `.conf` file or HTTPS subscription (Clash/Mihomo, v2rayN, sing-box); see
+  [app-only VPN setup](docs/plans/2026-12-13-app-vpn.md).
 - **Interface languages:** 11 language options with system-language detection
   and a live language picker; [coverage and translation guide](docs/localization.md).
 - **Private by default:** on desktop, iPad and Android the local catalog,
@@ -87,6 +113,8 @@ custom groups and history.
   the default transport. Desktop and Android support whole-app backup and
   restore with a `.ptn` file (legacy `.patinabackup` files still restore). Backups keep the TV guide's setup and
   the app downloads the guide programs again after a restore.
+- **Updates:** in-app update checks with **Stable** and **Beta** update
+  channels (**Settings → General → Update channel**).
 
 ### Import from TiviMate
 
@@ -147,6 +175,8 @@ Some buttons appear only when they apply:
   teams first, then the recently watched channels. Scores never show. The top
   line then names the matchup, with **LIVE**, or a grey **NOT VERIFIED** when
   nothing confirms that the channel shows the game.
+- **Search** can be added to the play bar in **Settings → Playback → Play bar**
+  (where **Display**, **Record** and **Multiview** can also be hidden).
 - **More** holds the buttons a narrow window has no room for. A wider window
   shows them all.
 
@@ -180,7 +210,7 @@ works the same as the arrow keys.
 | Show the controls | Enter or M | Move the mouse | Tap the video | OK or Menu |
 | Play or pause | Space | ⏯ in the play bar | ⏯ in the play bar | Play/Pause |
 | Next or previous channel | ↑ ↓, or `=` `-` | ⏭ ⏮ in the play bar | Swipe up or down, or ⏭ ⏮ | ↑ ↓ or Ch+ Ch− |
-| The channel you watched before | P | — | — | → (hold for recently watched) |
+| The channel you watched before | P | — | — | → (hold, or hold OK on TV, for recently watched) |
 | A channel by number | 0–9 | — | — | Number keys |
 | Channel list | ← | Channel list button | Channel list button | ← (hold to show it beside the video) |
 | Program information | I | Program details button | Program details button | Info |
@@ -208,7 +238,7 @@ Release builds are published on
 
 | Platform | Package |
 | --- | --- |
-| Android TV and tablets (Android 8.0+) | `.apk` |
+| Android TV, phones and tablets (Android 8.0+) | `.apk` |
 | Linux x86_64 (glibc 2.39+, GTK 4.14+) | `.deb`, `.rpm`, `.pkg.tar.zst`, `.AppImage` |
 | macOS 14+ (Apple silicon) | `.dmg` (preview: ad hoc signed, not notarized) |
 | Windows x64 (experimental) | `-setup.exe` installer (preview: unsigned) |
@@ -361,10 +391,9 @@ retention.
 Settings and encrypted data live in `%LOCALAPPDATA%\Patina`; the database
 key lives in Windows Credential Manager. The existing desktop keyboard,
 fullscreen, multiview and picture-in-picture paths are enabled. PiP shares
-the original player. Video is composed below the UI through mpv's software
-renderer, with output capped at 1920×1080 and scaled by Direct2D. This is
-CPU intensive; high-resolution playback and multiview need performance
-validation. GPU rendering is not yet implemented on Windows.
+the original player. Video is composed below the UI with ANGLE (OpenGL ES on
+Direct3D 11) into shared Direct2D surfaces, with automatic fallback to mpv's
+software renderer when GPU rendering is unavailable.
 
 To build the installer locally (requires Python and `cargo-about` 0.9.3):
 
@@ -607,7 +636,7 @@ directory stays playable.
 | `crates/iptv-presentation` | Shared feature state, display data and localization |
 | `crates/iptv-nav` | Remote keys, long presses, key-to-action map |
 | `crates/iptv-settings` | Settings schema, store and backup JSON |
-| `crates/iptv-providers` | M3U parser, Xtream and Stalker clients |
+| `crates/iptv-providers` | M3U parser, Xtream, Stalker and Emby clients |
 | `crates/iptv-epg` | XMLTV parser and channel matching |
 | `crates/iptv-guide` | Guide schedule and stream resolution |
 | `crates/iptv-import` | Source and guide import pipeline |
