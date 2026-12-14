@@ -62,7 +62,11 @@ pub fn now_minute() -> i32 {
 }
 
 pub(crate) fn now_minute_in(schedule: &dyn guide::Schedule) -> i32 {
-    guide::now_minute(schedule, wall_unix(), shown_secs())
+    minute_at(schedule, wall_unix())
+}
+
+pub(crate) fn minute_at(schedule: &dyn guide::Schedule, now: i64) -> i32 {
+    guide::now_minute(schedule, now, shown_secs())
 }
 
 /// Format a duration in seconds as `H:MM:SS` or `M:SS`.

@@ -10,10 +10,16 @@ shortcuts, menu actions, labels and pending state. The app's
 The store calls the runtime through its port. A delete confirmation belongs
 to one prompt, and a write result belongs to one pending request.
 
-Guide sends the original airing and source incarnation with Record.
-The runtime validates these in the transaction that accepts the adjusted
-capture window. SQLite stores source-scoped intent without resolved stream
-URLs. Cancel and the scheduler both require a Scheduled job at the write.
+Guide and verified Sports recordings carry the original airing and playlist
+incarnation through parental approval. Both use the same recording submission
+path. The accepting transaction checks the original window and stored title
+even when the capture window has been adjusted. A Guide gap must still be
+empty. Sports also requires the original subtitle, including its absence.
+The Sports workflow still checks the matchup and originating session before
+submission. The fullscreen channel toggle can record without a listing.
+
+SQLite stores source-scoped intent without resolved stream URLs.
+Cancel and the scheduler both require a Scheduled job at the write.
 If the scheduler wins, Cancel cannot signal the worker. Stop remains
 available for an active capture. Jobs are host-local and are removed from
 portable snapshots and restores.

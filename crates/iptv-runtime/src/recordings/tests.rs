@@ -1556,7 +1556,7 @@ async fn recording_admission_cannot_follow_a_reused_numeric_source() {
     let captured = iptv_core::recording::AiringTarget {
         original: immediate.clone(),
         incarnation: admission.incarnation.clone(),
-        listing: None,
+        listing: iptv_core::recording::AiringListing::Unlisted,
     };
     owner.services().call(move |store| {
         let config = store.source(source)?.unwrap().source;
@@ -1920,7 +1920,7 @@ async fn a_missing_guide_listing_is_refused_at_the_accepting_write() {
             .read(move |s| s.source_incarnation(source))
             .await
             .unwrap(),
-        listing: Some(request.title.clone()),
+        listing: iptv_core::recording::AiringListing::Title(request.title.clone()),
     };
     request.start = now();
     let err = owner

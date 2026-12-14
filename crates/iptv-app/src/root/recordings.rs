@@ -93,6 +93,10 @@ pub(crate) fn record_sports(ui: Owner, choice: SportsOption) {
     };
     let owner = crate::wiring::runtime_owner::runtime();
     let now = crate::kit::clock::wall_unix();
+    let Some(target) = owner.sports_recording_target(&choice) else {
+        crate::kit::toast::notify(crate::kit::i18n::tr("Channel unavailable"));
+        return;
+    };
     let request = owner.revalidate_sports(choice.clone(), now, InspectionControl::default());
     crate::wiring::tasks::spawn_in_app(async move {
         let Ok(admission) = request.await else {
@@ -128,10 +132,7 @@ pub(crate) fn record_sports(ui: Owner, choice: SportsOption) {
             && let Some(store) = store(ui)
         {
             ui.run(|| {
-                store.record_origin(
-                    origin,
-                    Some(Rc::new(move || valid_origin() == Some(origin))),
-                );
+                store.record_airing(target, Rc::new(move || valid_origin() == Some(origin)));
             });
         }
     });
@@ -144,20 +145,25 @@ fn sports_origin(owner: &Runtime, choice: &SportsOption, now: i64) -> Option<(Or
     }
     let channel = owner.sports_option_current_row(choice)?;
     let schedule = owner.schedule();
-    let minute = crate::kit::clock::now_minute_in(&*schedule);
+    let minute = crate::kit::clock::minute_at(&*schedule, now);
     let program = schedule.program_at(channel, minute);
-    (iptv_core::guide::unix_of(&*schedule, program.start) == option.airing.start()).then_some((
-        Origin {
-            channel,
-            program_start: program.start,
-        },
-        minute,
-    ))
+    // Guide cells round down to the minute. The recording target and
+    // Sports admission independently retain the exact airing in seconds.
+    let start = iptv_core::guide::unix_of(&*schedule, program.start);
+    (start..start + 60)
+        .contains(&option.airing.start())
+        .then_some((
+            Origin {
+                channel,
+                program_start: program.start,
+            },
+            minute,
+        ))
 }
 
 pub(crate) fn record_origin(owner: Owner, origin: Origin) {
     if let Some(s) = store(owner) {
-        s.record_origin(origin, None);
+        s.record_origin(origin);
     }
 }
 

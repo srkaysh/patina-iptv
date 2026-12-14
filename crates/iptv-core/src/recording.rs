@@ -76,13 +76,26 @@ pub struct Request {
     pub start: i64,
     pub end: i64,
 }
-/// Immutable Guide selection. The capture window may be adjusted separately.
+/// Listing evidence to check inside the accepting transaction.
+#[derive(Clone, PartialEq, Eq)]
+pub enum AiringListing {
+    /// A Guide slot which had no program when selected.
+    Unlisted,
+    /// The Guide identifies a program by its window and stored title.
+    Title(String),
+    /// A verified matchup also depends on the subtitle, including its absence.
+    Exact {
+        title: String,
+        sub_title: Option<String>,
+    },
+}
+
+/// Immutable selection. The capture window may be adjusted separately.
 #[derive(Clone, PartialEq, Eq)]
 pub struct AiringTarget {
     pub original: Request,
     pub incarnation: String,
-    /// Exact stored title, absent only when the viewer chose an unlisted slot.
-    pub listing: Option<String>,
+    pub listing: AiringListing,
 }
 
 impl Request {

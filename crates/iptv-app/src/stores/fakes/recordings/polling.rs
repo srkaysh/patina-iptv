@@ -173,7 +173,7 @@ fn ticks_during_start_preserve_stop_before_the_follow_up_read() {
     let target = iptv_core::recording::AiringTarget {
         original: job.request.clone(),
         incarnation: "generated".into(),
-        listing: None,
+        listing: iptv_core::recording::AiringListing::Unlisted,
     };
     let action = polls.hold_read();
     polls.on_store(move |store| store.current(Some(target)));

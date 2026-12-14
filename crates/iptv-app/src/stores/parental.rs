@@ -67,6 +67,22 @@ enum Completion {
     },
 }
 
+impl Completion {
+    fn take_cancel(&mut self) -> Option<Box<dyn FnOnce()>> {
+        match self {
+            Self::Granted(_) => None,
+            Self::Handoff { cancel, .. } => cancel.take(),
+        }
+    }
+
+    fn finish(self, grant: Option<VerifiedGrant>) {
+        match self {
+            Self::Granted(done) => done(),
+            Self::Handoff { grant: done, .. } => done(grant),
+        }
+    }
+}
+
 type UnlockSlot = RefCell<Option<Completion>>;
 type AfterUnlock = Rc<UnlockSlot>;
 
@@ -139,11 +155,7 @@ fn replace_prompt(slot: Signal<Option<Open>>, next: Option<Open>) {
     slot.update(|open| {
         displaced = std::mem::replace(open, next).and_then(|o| o.done.borrow_mut().take());
     });
-    if let Some(Completion::Handoff {
-        cancel: Some(cancel),
-        ..
-    }) = displaced
-    {
+    if let Some(cancel) = displaced.as_mut().and_then(Completion::take_cancel) {
         cancel();
     }
 }
@@ -469,10 +481,8 @@ impl ParentalStore {
         if let Some(deps) = self.deps() {
             deps.keyboard.dismiss_keyboard();
         }
-        match done {
-            Some(Completion::Granted(done)) => done(),
-            Some(Completion::Handoff { grant: done, .. }) => done(grant),
-            None => {}
+        if let Some(done) = done {
+            done.finish(grant);
         }
     }
 
@@ -523,38 +533,14 @@ impl ParentalStore {
         current: impl Fn() -> bool + 'static,
         done: impl FnOnce() + 'static,
     ) {
-        let Some(deps) = self.deps() else {
-            return;
-        };
-        let ticket = self.begin_gate(None);
         let current: Rc<dyn Fn() -> bool> = Rc::new(current);
-        let tasks = Rc::clone(&deps.tasks);
-        tasks.spawn(Box::pin(async move {
-            let result = deps.port.check(target.clone()).await;
-            if !self.is_gate_current(ticket) || !current() {
-                #[cfg(feature = "test-support")]
-                iptv_runtime::parental::check_discarded().await;
-                return;
+        let check = Rc::clone(&current);
+        let done = move || {
+            if self.is_live() && check() {
+                done();
             }
-            let check = Rc::clone(&current);
-            let done = move || {
-                if self.is_live() && check() {
-                    done();
-                }
-            };
-            match result {
-                Ok(()) => done(),
-                Err(Error::Locked) => {
-                    let phase = if deps.port.has_pin() {
-                        Phase::Unlock
-                    } else {
-                        Phase::New
-                    };
-                    self.show_if(target, phase, current, done);
-                }
-                Err(_) => deps.notices.notify(StoreNotice::ParentalUnavailable),
-            }
-        }));
+        };
+        self.check_access(target, current, Completion::Granted(Box::new(done)));
     }
 
     /// Like [`Self::request_if`], but on PIN verification hands the unconsumed
@@ -597,46 +583,54 @@ impl ParentalStore {
         on_grant: impl FnOnce(Option<VerifiedGrant>) + 'static,
         cancel: Option<Box<dyn FnOnce()>>,
     ) {
+        let check = Rc::clone(&current);
+        let grant = move |grant| {
+            if self.is_live() && check() {
+                on_grant(grant);
+            }
+        };
+        self.check_access(
+            target,
+            current,
+            Completion::Handoff {
+                grant: Box::new(grant),
+                cancel,
+            },
+        );
+    }
+
+    fn check_access(self, target: Target, current: Rc<dyn Fn() -> bool>, mut done: Completion) {
         let Some(deps) = self.deps() else {
             return;
         };
-        let ticket = self.begin_gate(cancel);
+        // Only the gate owns cancellation while the check is in flight.
+        let ticket = self.begin_gate(done.take_cancel());
         let tasks = Rc::clone(&deps.tasks);
         tasks.spawn(Box::pin(async move {
             let result = deps.port.check(target.clone()).await;
-            if !self.is_gate_current(ticket) {
-                return;
+            let active = self.is_gate_current(ticket);
+            if active && let Completion::Handoff { cancel, .. } = &mut done {
+                *cancel = self.gate.try_with(|gate| gate.cancel.take()).flatten();
             }
-            let cancel = self.gate.try_with(|gate| gate.cancel.take()).flatten();
-            if !current() {
-                return;
-            }
-            let check = Rc::clone(&current);
-            let done = move |grant| {
-                if self.is_live() && check() {
-                    on_grant(grant);
+            if !active || !current() {
+                #[cfg(feature = "test-support")]
+                if matches!(done, Completion::Granted(_)) {
+                    iptv_runtime::parental::check_discarded().await;
                 }
-            };
+                return;
+            }
             match result {
-                Ok(()) => done(None),
+                Ok(()) => done.finish(None),
                 Err(Error::Locked) => {
                     let phase = if deps.port.has_pin() {
                         Phase::Unlock
                     } else {
                         Phase::New
                     };
-                    self.show_completion(
-                        target,
-                        phase,
-                        current,
-                        Completion::Handoff {
-                            grant: Box::new(done),
-                            cancel,
-                        },
-                    );
+                    self.show_completion(target, phase, current, done);
                 }
                 Err(_) => {
-                    if let Some(cancel) = cancel {
+                    if let Some(cancel) = done.take_cancel() {
                         cancel();
                     }
                     deps.notices.notify(StoreNotice::ParentalUnavailable);
@@ -1358,6 +1352,54 @@ mod tests {
         }
         store.submit();
         assert!(store.busy());
+    }
+
+    #[test]
+    fn mixed_requests_supersede_only_the_pending_check() {
+        with_grant_store(|store, queue, state, notices| {
+            let grant = request_grant(store, || true);
+            state.borrow_mut().check_error = None;
+            let ran = Rc::new(Cell::new(false));
+            store.request(Target::live(1, "ch-2"), {
+                let ran = Rc::clone(&ran);
+                move || assert!(!ran.replace(true))
+            });
+            assert_eq!(grant.get(), Reply::Cancelled);
+            queue.pump();
+            assert!(ran.get());
+            assert!(!store.is_open());
+
+            store.request(Target::live(1, "ch-2"), || panic!("superseded"));
+            state.borrow_mut().check_error = Some(Error::Locked);
+            let grant = request_grant(store, || true);
+            queue.pump();
+            assert_eq!(store.phase(), Some(Phase::Unlock));
+            assert_eq!(grant.get(), Reply::Pending);
+            store.close();
+            assert_eq!(grant.get(), Reply::Cancelled);
+            assert!(notices.0.borrow().is_empty());
+        });
+    }
+
+    #[test]
+    fn a_discarded_check_cannot_cancel_a_later_request() {
+        with_grant_store(|store, queue, state, _| {
+            let current = Rc::new(Cell::new(false));
+            let stale = request_grant(store, {
+                let current = Rc::clone(&current);
+                move || current.get()
+            });
+            queue.pump();
+            assert!(!store.is_open());
+            // The user returns to the same channel. A new gate must not find
+            // the discarded check's cancellation callback still installed.
+            current.set(true);
+            state.borrow_mut().check_error = None;
+            let next = request_grant(store, || true);
+            queue.pump();
+            assert_eq!(stale.get(), Reply::Pending);
+            assert_eq!(next.get(), Reply::Allowed);
+        });
     }
 
     #[test]

@@ -1,0 +1,131 @@
+diff --git a/crates/iptv-app/src/root/recordings.rs b/crates/iptv-app/src/root/recordings.rs
+index d183af809..fd6cb68b6 100644
+--- a/crates/iptv-app/src/root/recordings.rs
++++ b/crates/iptv-app/src/root/recordings.rs
+@@ -127,10 +127,23 @@ pub(crate) fn record_sports(ui: Owner, choice: SportsOption) {
+         if let Some(origin) = valid_origin()
+             && let Some(store) = store(ui)
+         {
++            let schedule = crate::wiring::runtime_owner::runtime().schedule();
++            let Some((epg, local)) = iptv_guide::combined::epg_channel(&*schedule, origin.channel)
++            else {
++                return;
++            };
++            let minute = epg.minute(iptv_core::guide::unix_of(&*schedule, origin.program_start));
++            let Some(target) = epg
++                .recording_target(local, minute, "")
++                .filter(|t| t.listing.is_some())
++            else {
++                return;
++            };
+             ui.run(|| {
+-                store.record_origin(
+-                    origin,
+-                    Some(Rc::new(move || valid_origin() == Some(origin))),
++                store.start_request(
++                    target.original.clone(),
++                    Some(target),
++                    Rc::new(move || valid_origin() == Some(origin)),
+                 );
+             });
+         }
+diff --git a/crates/iptv-app/src/stores/recordings.rs b/crates/iptv-app/src/stores/recordings.rs
+index de748dcef..353f5fe65 100644
+--- a/crates/iptv-app/src/stores/recordings.rs
++++ b/crates/iptv-app/src/stores/recordings.rs
+@@ -485,7 +485,7 @@ impl RecordingsStore {
+         self.start_request(request, None, current);
+     }
+
+-    fn start_request(
++    pub(crate) fn start_request(
+         &self,
+         mut request: Request,
+         airing: Option<iptv_core::recording::AiringTarget>,
+diff --git a/crates/iptv-app/tests/app/sports_playback.rs b/crates/iptv-app/tests/app/sports_playback.rs
+index 278219857..f97e9999a 100644
+--- a/crates/iptv-app/tests/app/sports_playback.rs
++++ b/crates/iptv-app/tests/app/sports_playback.rs
+@@ -1808,16 +1808,28 @@ fn hiding_and_restoring_a_team_updates_the_saved_sports_layout() {
+ #[test]
+ fn recording_a_verified_game_uses_its_current_airing_and_leaves_playback_alone() {
+     fn here() {}
+-    record_verified_game(std::any::type_name_of_val(&here), false);
++    record_verified_game(std::any::type_name_of_val(&here), false, false);
+ }
+
+ #[test]
+ fn full_screen_program_details_record_the_verified_game() {
+     fn here() {}
+-    record_verified_game(std::any::type_name_of_val(&here), true);
++    record_verified_game(std::any::type_name_of_val(&here), true, false);
+ }
+
+-fn record_verified_game(test: &str, fullscreen: bool) {
++#[test]
++fn audit_removed_guide_hub() {
++    fn here() {}
++    record_verified_game(std::any::type_name_of_val(&here), false, true);
++}
++
++#[test]
++fn audit_removed_guide_fullscreen() {
++    fn here() {}
++    record_verified_game(std::any::type_name_of_val(&here), true, true);
++}
++
++fn record_verified_game(test: &str, fullscreen: bool, clear: bool) {
+     let Some(home) = crate::isolated::run_with_env(test, &[("PATINA_SPORTS_HUB", "1")]) else {
+         return;
+     };
+@@ -1855,14 +1867,37 @@ fn record_verified_game(test: &str, fullscreen: bool) {
+         step(app.press_key("m"));
+     }
+     let opens = iptv_app::player_opens(0);
++    let gate = iptv_runtime::boundary_delay::hold_next("audit_record", "before_write");
+     step(app.press("id:menu-panel >> role:menuitem[Record now]"));
+
++    step(
++        app.wait_outside("recording reached writer boundary", WAIT, || {
++            gate.is_entered()
++        }),
++    );
++    if clear {
++        let mut db = open_database(&fixture.path).unwrap();
++        assert!(db.recording_jobs().unwrap().is_empty());
++        assert!(db.delete_epg(fixture.source).unwrap());
++        assert!(db.epg_guide(fixture.source).unwrap().is_none());
++    }
++    gate.release();
+     let jobs = || {
+         open_database(&fixture.path)
+             .unwrap()
+             .recording_jobs()
+             .unwrap()
+     };
++    if clear {
++        step(app.wait_for_within(
++            "id:app-notice >> text:Saved guide channel is unavailable",
++            WAIT,
++        ));
++        assert!(jobs().is_empty());
++        assert_eq!(iptv_app::player_opens(0), opens);
++        assert_eq!(crate::vod_library::player(app), player);
++        return;
++    }
+     step(app.wait_outside(
+         "the Sports recording reached the durable job store",
+         WAIT,
+diff --git a/crates/iptv-runtime/src/recordings.rs b/crates/iptv-runtime/src/recordings.rs
+index 922295476..3adffad4e 100644
+--- a/crates/iptv-runtime/src/recordings.rs
++++ b/crates/iptv-runtime/src/recordings.rs
+@@ -972,6 +972,8 @@ impl Runtime {
+         (self.services().ports().entropy)(&mut random)
+             .map_err(|_| Error::unavailable("Recording identity unavailable"))?;
+         let id = JobId((i64::from_ne_bytes(random) & i64::MAX).max(1));
++        #[cfg(feature = "test-support")]
++        crate::boundary_delay::wait("audit_record", "before_write", None).await;
+         let id = self
+             .services()
+             .call(move |store| {
