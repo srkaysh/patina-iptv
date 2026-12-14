@@ -135,10 +135,9 @@ fn numbered_ts_segments(dir: &Path, count: usize) -> Option<Vec<Vec<u8>>> {
                 frame.extend_from_slice(&rgb);
             }
             for _ in 0..SEG_FPS {
-                match stdin.write_all(&frame) {
-                    Ok(()) => {}
-                    Err(e) if e.kind() == ErrorKind::BrokenPipe => break 'feed,
-                    Err(e) => panic!("write synthetic frame to ffmpeg stdin: {e}"),
+                if let Err(e) = stdin.write_all(&frame) {
+                    assert_eq!(e.kind(), ErrorKind::BrokenPipe, "write frame: {e}");
+                    break 'feed;
                 }
             }
         }
@@ -146,10 +145,9 @@ fn numbered_ts_segments(dir: &Path, count: usize) -> Option<Vec<Vec<u8>>> {
 
     let output = child.wait_with_output().expect("wait ffmpeg");
     if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr);
         unavailable(&format!(
-            "ffmpeg could not generate numbered synthetic TS segments: {}",
-            stderr.trim()
+            "ffmpeg: {}",
+            String::from_utf8_lossy(&output.stderr).trim()
         ));
         return None;
     }
@@ -157,8 +155,7 @@ fn numbered_ts_segments(dir: &Path, count: usize) -> Option<Vec<Vec<u8>>> {
     let mut segments = Vec::with_capacity(count);
     for id in 0..count {
         let path = dir.join(format!("num_{id:03}.ts"));
-        let bytes = std::fs::read(&path)
-            .unwrap_or_else(|e| panic!("missing generated segment {id} ({}): {e}", path.display()));
+        let bytes = std::fs::read(&path).expect("generated segment must exist");
         assert!(
             !bytes.is_empty() && bytes.len().is_multiple_of(188),
             "segment {id} must be non-empty 188-byte aligned TS"

@@ -83,6 +83,16 @@ impl Drop for Service {
 }
 
 async fn supervise(route: Route, outbound: Arc<Outbound>, status: watch::Sender<VpnState>) {
+    supervise_with_intervals(route, outbound, status, HEARTBEAT, Duration::from_secs(1)).await;
+}
+
+async fn supervise_with_intervals(
+    route: Route,
+    outbound: Arc<Outbound>,
+    status: watch::Sender<VpnState>,
+    heartbeat: Duration,
+    min_backoff: Duration,
+) {
     let mut streams = JoinSet::new();
     let mut backoff = Duration::ZERO;
     loop {
@@ -105,7 +115,7 @@ async fn supervise(route: Route, outbound: Arc<Outbound>, status: watch::Sender<
             backoff = Duration::ZERO;
             let monitor = async {
                 loop {
-                    sleep(HEARTBEAT).await;
+                    sleep(heartbeat).await;
                     if !outbound.health().await {
                         break;
                     }
@@ -129,7 +139,7 @@ async fn supervise(route: Route, outbound: Arc<Outbound>, status: watch::Sender<
         status.send_replace(VpnState::Blocked);
         streams.shutdown().await;
         outbound.adapter.reset_sessions();
-        backoff = (backoff * 2).clamp(Duration::from_secs(1), Duration::from_secs(30));
+        backoff = (backoff * 2).clamp(min_backoff, Duration::from_secs(30));
     }
 }
 
@@ -669,5 +679,713 @@ mod tests {
             task.abort();
             assert!(task.await.unwrap_err().is_cancelled());
         }
+    }
+
+    mod fake_adapter {
+        use super::*;
+        use hickory_proto::rr::{
+            Record,
+            rdata::{A, AAAA, CNAME, SOA, TXT},
+        };
+        use meow_common::{
+            AdapterType, MeowError, ProxyConn, ProxyHealth, ProxyPacketConn, Result as MeowResult,
+        };
+        use std::{
+            future::Future,
+            net::{Ipv4Addr, Ipv6Addr},
+            pin::Pin,
+            sync::{
+                Mutex,
+                atomic::{AtomicBool, AtomicUsize, Ordering},
+            },
+            task::{Context, Poll},
+        };
+        use tokio::io::{AsyncRead, AsyncWrite, DuplexStream, ReadBuf};
+
+        pub(super) struct DuplexConn(pub(super) DuplexStream);
+
+        impl AsyncRead for DuplexConn {
+            fn poll_read(
+                mut self: Pin<&mut Self>,
+                cx: &mut Context<'_>,
+                buf: &mut ReadBuf<'_>,
+            ) -> Poll<io::Result<()>> {
+                Pin::new(&mut self.0).poll_read(cx, buf)
+            }
+        }
+
+        impl AsyncWrite for DuplexConn {
+            fn poll_write(
+                mut self: Pin<&mut Self>,
+                cx: &mut Context<'_>,
+                buf: &[u8],
+            ) -> Poll<io::Result<usize>> {
+                Pin::new(&mut self.0).poll_write(cx, buf)
+            }
+            fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+                Pin::new(&mut self.0).poll_flush(cx)
+            }
+            fn poll_shutdown(
+                mut self: Pin<&mut Self>,
+                cx: &mut Context<'_>,
+            ) -> Poll<io::Result<()>> {
+                Pin::new(&mut self.0).poll_shutdown(cx)
+            }
+        }
+
+        impl ProxyConn for DuplexConn {}
+
+        #[derive(Clone)]
+        pub(super) enum UdpBehavior {
+            Dns,
+            Truncated,
+            WrongSender,
+            Malformed,
+            Fail,
+        }
+
+        pub(super) struct FakeState {
+            pub(super) healthy: AtomicBool,
+            pub(super) resets: AtomicUsize,
+            pub(super) tcp_dials: AtomicUsize,
+            pub(super) fail_upstream_tcp: AtomicBool,
+            pub(super) udp_by_server: Mutex<std::collections::HashMap<IpAddr, UdpBehavior>>,
+            pub(super) records: Mutex<std::collections::HashMap<(String, RecordType), Vec<Record>>>,
+        }
+
+        impl FakeState {
+            pub(super) fn new() -> Arc<Self> {
+                Arc::new(Self {
+                    healthy: AtomicBool::new(true),
+                    resets: AtomicUsize::new(0),
+                    tcp_dials: AtomicUsize::new(0),
+                    fail_upstream_tcp: AtomicBool::new(false),
+                    udp_by_server: Mutex::new(std::collections::HashMap::new()),
+                    records: Mutex::new(std::collections::HashMap::new()),
+                })
+            }
+
+            pub(super) fn set_records(&self, host: &str, kind: RecordType, recs: Vec<Record>) {
+                self.records
+                    .lock()
+                    .unwrap()
+                    .insert((host.to_owned(), kind), recs);
+            }
+
+            fn build_dns_reply(&self, req_bytes: &[u8], truncated: bool) -> Option<Vec<u8>> {
+                let req = Message::from_vec(req_bytes).ok()?;
+                let query = req.queries.first()?;
+                if query.query_type == RecordType::SOA && !self.healthy.load(Ordering::SeqCst) {
+                    return None;
+                }
+                let mut resp = Message::response(req.metadata.id, OpCode::Query);
+                resp.add_query(query.clone());
+                resp.metadata.truncation = truncated;
+                if query.query_type == RecordType::SOA {
+                    resp.add_answer(Record::from_rdata(
+                        Name::root(),
+                        60,
+                        RData::SOA(SOA::new(
+                            Name::from_ascii("ns.test.").unwrap(),
+                            Name::from_ascii("admin.test.").unwrap(),
+                            1,
+                            60,
+                            60,
+                            60,
+                            60,
+                        )),
+                    ));
+                } else {
+                    let key = (query.name.to_ascii(), query.query_type);
+                    if let Some(recs) = self.records.lock().unwrap().get(&key) {
+                        for r in recs {
+                            resp.add_answer(r.clone());
+                        }
+                    }
+                }
+                resp.to_vec().ok()
+            }
+        }
+
+        pub(super) fn a_record(owner: &str, ip: Ipv4Addr) -> Record {
+            Record::from_rdata(Name::from_ascii(owner).unwrap(), 60, RData::A(A(ip)))
+        }
+
+        pub(super) fn aaaa_record(owner: &str, ip: Ipv6Addr) -> Record {
+            Record::from_rdata(Name::from_ascii(owner).unwrap(), 60, RData::AAAA(AAAA(ip)))
+        }
+
+        pub(super) fn cname_record(owner: &str, target: &str) -> Record {
+            Record::from_rdata(
+                Name::from_ascii(owner).unwrap(),
+                60,
+                RData::CNAME(CNAME(Name::from_ascii(target).unwrap())),
+            )
+        }
+
+        pub(super) fn txt_record(owner: &str, text: &str) -> Record {
+            Record::from_rdata(
+                Name::from_ascii(owner).unwrap(),
+                60,
+                RData::TXT(TXT::try_new([text.as_bytes()].into_iter()).unwrap()),
+            )
+        }
+
+        struct FakeUdp {
+            state: Arc<FakeState>,
+            server: SocketAddr,
+            reply: Mutex<Option<(Vec<u8>, SocketAddr)>>,
+        }
+
+        impl ProxyPacketConn for FakeUdp {
+            fn read_packet<'life0, 'life1, 'async_trait>(
+                &'life0 self,
+                buf: &'life1 mut [u8],
+            ) -> Pin<Box<dyn Future<Output = MeowResult<(usize, SocketAddr)>> + Send + 'async_trait>>
+            where
+                'life0: 'async_trait,
+                'life1: 'async_trait,
+                Self: 'async_trait,
+            {
+                let item = self.reply.lock().unwrap().take();
+                Box::pin(async move {
+                    let (bytes, from) =
+                        item.ok_or_else(|| MeowError::Other("no udp reply".into()))?;
+                    let n = bytes.len().min(buf.len());
+                    buf[..n].copy_from_slice(&bytes[..n]);
+                    Ok((n, from))
+                })
+            }
+
+            fn write_packet<'life0, 'life1, 'life2, 'async_trait>(
+                &'life0 self,
+                buf: &'life1 [u8],
+                addr: &'life2 SocketAddr,
+            ) -> Pin<Box<dyn Future<Output = MeowResult<usize>> + Send + 'async_trait>>
+            where
+                'life0: 'async_trait,
+                'life1: 'async_trait,
+                'life2: 'async_trait,
+                Self: 'async_trait,
+            {
+                let behavior = self
+                    .state
+                    .udp_by_server
+                    .lock()
+                    .unwrap()
+                    .get(&self.server.ip())
+                    .cloned()
+                    .unwrap_or(UdpBehavior::Dns);
+                let len = buf.len();
+                let target = *addr;
+                let outcome = match behavior {
+                    UdpBehavior::Fail => Err(MeowError::Other("udp write failed".into())),
+                    UdpBehavior::Malformed => {
+                        *self.reply.lock().unwrap() = Some((vec![0xff, 0x00], target));
+                        Ok(len)
+                    }
+                    UdpBehavior::WrongSender => {
+                        if let Some(reply) = self.state.build_dns_reply(buf, false) {
+                            let wrong =
+                                SocketAddr::new(IpAddr::V4(Ipv4Addr::new(198, 51, 100, 99)), 53);
+                            *self.reply.lock().unwrap() = Some((reply, wrong));
+                        }
+                        Ok(len)
+                    }
+                    UdpBehavior::Truncated => {
+                        if let Some(reply) = self.state.build_dns_reply(buf, true) {
+                            *self.reply.lock().unwrap() = Some((reply, target));
+                        }
+                        Ok(len)
+                    }
+                    UdpBehavior::Dns => {
+                        if let Some(reply) = self.state.build_dns_reply(buf, false) {
+                            *self.reply.lock().unwrap() = Some((reply, target));
+                        }
+                        Ok(len)
+                    }
+                };
+                Box::pin(async move { outcome })
+            }
+
+            fn local_addr(&self) -> MeowResult<SocketAddr> {
+                Ok(SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0))
+            }
+
+            fn close(&self) -> MeowResult<()> {
+                Ok(())
+            }
+        }
+
+        pub(super) struct FakeAdapter {
+            pub(super) state: Arc<FakeState>,
+            health: ProxyHealth,
+        }
+
+        impl FakeAdapter {
+            pub(super) fn new(state: Arc<FakeState>) -> Self {
+                Self {
+                    state,
+                    health: ProxyHealth::new(),
+                }
+            }
+        }
+
+        impl ProxyAdapter for FakeAdapter {
+            fn name(&self) -> &str {
+                "fake"
+            }
+            fn adapter_type(&self) -> AdapterType {
+                AdapterType::Direct
+            }
+            fn addr(&self) -> &str {
+                "127.0.0.1:0"
+            }
+            fn support_udp(&self) -> bool {
+                true
+            }
+            fn dial_tcp<'life0, 'life1, 'async_trait>(
+                &'life0 self,
+                metadata: &'life1 Metadata,
+            ) -> Pin<Box<dyn Future<Output = MeowResult<Box<dyn ProxyConn>>> + Send + 'async_trait>>
+            where
+                'life0: 'async_trait,
+                'life1: 'async_trait,
+                Self: 'async_trait,
+            {
+                let state = self.state.clone();
+                let dst_port = metadata.dst_port;
+                state.tcp_dials.fetch_add(1, Ordering::SeqCst);
+                Box::pin(async move {
+                    if dst_port == 53 {
+                        let (client, mut server) = tokio::io::duplex(4096);
+                        tokio::spawn(async move {
+                            let Ok(len) = server.read_u16().await else {
+                                return;
+                            };
+                            let mut req = vec![0u8; len as usize];
+                            if server.read_exact(&mut req).await.is_err() {
+                                return;
+                            }
+                            if let Some(resp) = state.build_dns_reply(&req, false) {
+                                let _ = server.write_u16(resp.len() as u16).await;
+                                let _ = server.write_all(&resp).await;
+                            }
+                        });
+                        return Ok(Box::new(DuplexConn(client)) as Box<dyn ProxyConn>);
+                    }
+                    if state.fail_upstream_tcp.load(Ordering::SeqCst) {
+                        return Err(MeowError::Other("upstream tcp refused".into()));
+                    }
+                    let (client, mut server) = tokio::io::duplex(4096);
+                    tokio::spawn(async move {
+                        let mut buf = [0u8; 1024];
+                        let _ = server.read(&mut buf).await;
+                        let _ = server
+                            .write_all(
+                                b"HTTP/1.1 200 OK\r\nContent-Length: 6\r\nConnection: close\r\n\r\npatina",
+                            )
+                            .await;
+                    });
+                    Ok(Box::new(DuplexConn(client)) as Box<dyn ProxyConn>)
+                })
+            }
+
+            fn dial_udp<'life0, 'life1, 'async_trait>(
+                &'life0 self,
+                metadata: &'life1 Metadata,
+            ) -> Pin<
+                Box<
+                    dyn Future<Output = MeowResult<Box<dyn ProxyPacketConn>>> + Send + 'async_trait,
+                >,
+            >
+            where
+                'life0: 'async_trait,
+                'life1: 'async_trait,
+                Self: 'async_trait,
+            {
+                let state = self.state.clone();
+                let ip = metadata.dst_ip.unwrap_or(IpAddr::V4(Ipv4Addr::LOCALHOST));
+                let server = SocketAddr::new(ip, metadata.dst_port);
+                Box::pin(async move {
+                    Ok(Box::new(FakeUdp {
+                        state,
+                        server,
+                        reply: Mutex::new(None),
+                    }) as Box<dyn ProxyPacketConn>)
+                })
+            }
+
+            fn reset_sessions(&self) {
+                self.state.resets.fetch_add(1, Ordering::SeqCst);
+            }
+
+            fn health(&self) -> &ProxyHealth {
+                &self.health
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn wireguard_construction_service_start_and_proxy_validation() {
+        use std::net::{Ipv4Addr, Ipv6Addr};
+        use zeroize::Zeroizing;
+
+        let make_wg = |ipv6: Option<Ipv6Addr>| wireguard::Profile {
+            private_key: Zeroizing::new([7u8; 32]),
+            public_key: [9u8; 32],
+            preshared_key: Some(Zeroizing::new([3u8; 32])),
+            endpoint: SocketAddr::new(IpAddr::V4(Ipv4Addr::new(192, 0, 2, 10)), 51820),
+            ipv4: Ipv4Addr::new(10, 64, 0, 2),
+            ipv6,
+            dns: vec![IpAddr::V4(Ipv4Addr::new(192, 0, 2, 53))],
+            mtu: 1280,
+            keepalive: 25,
+        };
+
+        let v4_only = Outbound::wireguard(make_wg(None)).unwrap();
+        assert!(!v4_only.ipv6);
+        assert!(!v4_only.tcp_dns);
+
+        let dual = Outbound::wireguard(make_wg(Some("fd00::2".parse().unwrap()))).unwrap();
+        assert!(dual.ipv6);
+        assert!(!dual.tcp_dns);
+
+        let mut service = Service::start(make_wg(None)).await.unwrap();
+        assert_eq!(service.state(), VpnState::Connecting);
+        service.task.abort();
+        let _ = (&mut service.task).await;
+        assert_eq!(service.state(), VpnState::Blocked);
+
+        // Hysteria2 accepts a certificate pin fingerprint.
+        let hy2_raw = b"[Hysteria2]\nEndpoint=192.0.2.1:443\nDNS=192.0.2.2\nServerName=edge.test\nPassword=generated-secret\n";
+        let Profile::Proxy(hy2) = Profile::parse(hy2_raw).unwrap() else {
+            panic!("expected proxy profile");
+        };
+        assert!(Outbound::proxy(hy2, Some([0xab; 32])).is_ok());
+
+        // TLS-requiring proxies without ServerName fail with InvalidData.
+        for raw in [
+            b"[SOCKS5]\nEndpoint=192.0.2.1:443\nDNS=192.0.2.2\nServerName=edge.test\n".as_slice(),
+            b"[HTTP CONNECT]\nEndpoint=192.0.2.1:443\nDNS=192.0.2.2\nServerName=edge.test\n",
+            b"[VLESS]\nEndpoint=192.0.2.1:443\nDNS=192.0.2.2\nServerName=edge.test\nUUID=01234567-89ab-4cde-abcd-0123456789ab\n",
+            b"[VMess]\nEndpoint=192.0.2.1:443\nDNS=192.0.2.2\nServerName=edge.test\nUUID=01234567-89ab-4cde-abcd-0123456789ab\n",
+        ] {
+            let Profile::Proxy(mut p) = Profile::parse(raw).unwrap() else {
+                panic!("expected proxy profile");
+            };
+            p.server_name = None;
+            assert_eq!(
+                Outbound::proxy(p, None).err().map(|e| e.kind()),
+                Some(io::ErrorKind::InvalidData)
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn dns_query_covers_udp_failover_truncation_tcp_fallback_and_tcp_only() {
+        use fake_adapter::{FakeAdapter, FakeState, UdpBehavior, a_record};
+        use std::net::Ipv4Addr;
+
+        let dns1 = IpAddr::V4(Ipv4Addr::new(192, 0, 2, 1));
+        let dns2 = IpAddr::V4(Ipv4Addr::new(192, 0, 2, 2));
+        let dns3 = IpAddr::V4(Ipv4Addr::new(192, 0, 2, 3));
+        let dns4 = IpAddr::V4(Ipv4Addr::new(192, 0, 2, 4));
+        let state = FakeState::new();
+        state.set_records(
+            "stream.test.",
+            RecordType::A,
+            vec![a_record("stream.test.", Ipv4Addr::new(93, 184, 216, 34))],
+        );
+        {
+            let mut map = state.udp_by_server.lock().unwrap();
+            map.insert(dns1, UdpBehavior::Fail);
+            map.insert(dns2, UdpBehavior::WrongSender);
+            map.insert(dns3, UdpBehavior::Malformed);
+            map.insert(dns4, UdpBehavior::Truncated);
+        }
+        let outbound = Outbound {
+            adapter: Box::new(FakeAdapter::new(state.clone())),
+            dns: vec![dns1, dns2, dns3, dns4],
+            ipv6: true,
+            tcp_dns: false,
+        };
+        let name = Name::from_ascii("stream.test.").unwrap();
+        let reply = outbound.query(&name, RecordType::A).await.unwrap();
+        assert_eq!(reply.answers.len(), 1);
+        assert!(
+            state.tcp_dials.load(std::sync::atomic::Ordering::SeqCst) >= 1,
+            "truncated UDP reply must fall back to TCP DNS"
+        );
+
+        // tcp_dns skips UDP entirely and uses TCP directly.
+        let tcp_outbound = Outbound {
+            adapter: Box::new(FakeAdapter::new(state.clone())),
+            dns: vec![dns1],
+            ipv6: true,
+            tcp_dns: true,
+        };
+        assert_eq!(
+            tcp_outbound
+                .query(&name, RecordType::A)
+                .await
+                .unwrap()
+                .answers
+                .len(),
+            1
+        );
+
+        // When all resolvers fail, query returns NetworkUnreachable.
+        let broken = Outbound {
+            adapter: Box::new(FakeAdapter::new(state)),
+            dns: vec![dns1, dns2, dns3],
+            ipv6: true,
+            tcp_dns: false,
+        };
+        assert_eq!(
+            broken.query(&name, RecordType::A).await.unwrap_err().kind(),
+            io::ErrorKind::NetworkUnreachable
+        );
+    }
+
+    #[tokio::test]
+    async fn dns_lookup_follows_cnames_and_rejects_malformed_answers() {
+        use fake_adapter::{
+            FakeAdapter, FakeState, a_record, aaaa_record, cname_record, txt_record,
+        };
+        use std::net::{Ipv4Addr, Ipv6Addr};
+
+        let dns = IpAddr::V4(Ipv4Addr::new(192, 0, 2, 10));
+        let state = FakeState::new();
+        let outbound = Outbound {
+            adapter: Box::new(FakeAdapter::new(state.clone())),
+            dns: vec![dns],
+            ipv6: true,
+            tcp_dns: false,
+        };
+
+        // CNAME chain with an ignored TXT record at the leaf resolves to A.
+        state.set_records(
+            "alias.test.",
+            RecordType::A,
+            vec![
+                cname_record("alias.test.", "target.test."),
+                txt_record("target.test.", "ignored"),
+                a_record("target.test.", Ipv4Addr::new(93, 184, 216, 34)),
+            ],
+        );
+        let addrs = outbound
+            .lookup(&Name::from_ascii("alias.test.").unwrap(), RecordType::A)
+            .await
+            .unwrap();
+        assert_eq!(addrs, vec![IpAddr::V4(Ipv4Addr::new(93, 184, 216, 34))]);
+
+        // AAAA lookup resolves IPv6.
+        let v6: Ipv6Addr = "2001:db8::42".parse().unwrap();
+        state.set_records(
+            "v6.test.",
+            RecordType::AAAA,
+            vec![aaaa_record("v6.test.", v6)],
+        );
+        assert_eq!(
+            outbound
+                .lookup(&Name::from_ascii("v6.test.").unwrap(), RecordType::AAAA)
+                .await
+                .unwrap(),
+            vec![IpAddr::V6(v6)]
+        );
+
+        // Non-IN class record is rejected.
+        let mut chaos = a_record("chaos.test.", Ipv4Addr::new(93, 184, 216, 34));
+        chaos.dns_class = DNSClass::CH;
+        state.set_records("chaos.test.", RecordType::A, vec![chaos]);
+        assert_eq!(
+            outbound
+                .lookup(&Name::from_ascii("chaos.test.").unwrap(), RecordType::A)
+                .await
+                .unwrap_err()
+                .kind(),
+            io::ErrorKind::InvalidData
+        );
+
+        // Duplicate CNAME for the same owner is rejected.
+        state.set_records(
+            "dup.test.",
+            RecordType::A,
+            vec![
+                cname_record("dup.test.", "a.test."),
+                cname_record("dup.test.", "b.test."),
+            ],
+        );
+        assert_eq!(
+            outbound
+                .lookup(&Name::from_ascii("dup.test.").unwrap(), RecordType::A)
+                .await
+                .unwrap_err()
+                .kind(),
+            io::ErrorKind::InvalidData
+        );
+
+        // Mixed CNAME and A for the same owner is rejected.
+        state.set_records(
+            "mix.test.",
+            RecordType::A,
+            vec![
+                cname_record("mix.test.", "a.test."),
+                a_record("mix.test.", Ipv4Addr::new(93, 184, 216, 34)),
+            ],
+        );
+        assert_eq!(
+            outbound
+                .lookup(&Name::from_ascii("mix.test.").unwrap(), RecordType::A)
+                .await
+                .unwrap_err()
+                .kind(),
+            io::ErrorKind::InvalidData
+        );
+
+        // CNAME chain deeper than 8 hops is rejected.
+        let mut loop_recs = Vec::new();
+        for i in 0..10 {
+            loop_recs.push(cname_record(
+                &format!("h{i}.test."),
+                &format!("h{}.test.", i + 1),
+            ));
+        }
+        state.set_records("h0.test.", RecordType::A, loop_recs);
+        assert_eq!(
+            outbound
+                .lookup(&Name::from_ascii("h0.test.").unwrap(), RecordType::A)
+                .await
+                .unwrap_err()
+                .kind(),
+            io::ErrorKind::InvalidData
+        );
+    }
+
+    #[tokio::test]
+    async fn supervise_serves_name_and_ip_requests_handles_outage_and_reconnects() {
+        use fake_adapter::{FakeAdapter, FakeState, a_record, aaaa_record};
+        use std::net::{Ipv4Addr, Ipv6Addr};
+        use std::sync::atomic::Ordering;
+
+        let dns = IpAddr::V4(Ipv4Addr::new(192, 0, 2, 10));
+        let state = FakeState::new();
+        state.set_records(
+            "public.test.",
+            RecordType::A,
+            vec![a_record("public.test.", Ipv4Addr::new(93, 184, 216, 34))],
+        );
+        state.set_records(
+            "v6only.test.",
+            RecordType::AAAA,
+            vec![aaaa_record(
+                "v6only.test.",
+                "2606:2800:220:1:248:1893:25c8:1946"
+                    .parse::<Ipv6Addr>()
+                    .unwrap(),
+            )],
+        );
+        state.set_records(
+            "private.test.",
+            RecordType::A,
+            vec![a_record("private.test.", Ipv4Addr::new(10, 0, 0, 5))],
+        );
+
+        let route = Route::bind().await.unwrap();
+        let outbound = Arc::new(Outbound {
+            adapter: Box::new(FakeAdapter::new(state.clone())),
+            dns: vec![dns],
+            ipv6: false,
+            tcp_dns: false,
+        });
+        let (tx, mut status) = watch::channel(VpnState::Connecting);
+        let task = tokio::spawn(supervise_with_intervals(
+            route.clone(),
+            outbound,
+            tx,
+            Duration::from_millis(15),
+            Duration::from_millis(15),
+        ));
+
+        let cur = timeout(CONNECT, status.wait_for(|s| *s == VpnState::Connected))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(*cur, VpnState::Connected);
+        drop(cur);
+
+        let client = iptv_net::NetClient::new(iptv_net::NetConfig {
+            tunnel: Some(route),
+            ..Default::default()
+        })
+        .unwrap();
+
+        // 1. Hostname resolution + HTTP relay through serve().
+        let mut req = iptv_providers::HttpRequest::get("http://public.test:8080/mock");
+        req.public_only = true;
+        let resp = client.fetch(req).await.unwrap();
+        assert_eq!(resp.body, b"patina");
+
+        // 2. Literal IP target (Target::Address).
+        let ip_resp = client
+            .fetch(iptv_providers::HttpRequest::get(
+                "http://93.184.216.34:8080/mock",
+            ))
+            .await
+            .unwrap();
+        assert_eq!(ip_resp.body, b"patina");
+
+        // 3. IPv6-only target is filtered out when ipv6 == false -> unreachable.
+        assert!(
+            client
+                .fetch(iptv_providers::HttpRequest::get(
+                    "http://v6only.test:8080/mock"
+                ))
+                .await
+                .is_err()
+        );
+
+        // 4. Private IP rejected when public_only == true.
+        let mut priv_req = iptv_providers::HttpRequest::get("http://private.test:8080/mock");
+        priv_req.public_only = true;
+        assert!(client.fetch(priv_req).await.is_err());
+
+        // 5. Upstream dial_tcp failure propagates as request error.
+        state.fail_upstream_tcp.store(true, Ordering::SeqCst);
+        assert!(
+            client
+                .fetch(iptv_providers::HttpRequest::get(
+                    "http://public.test:8080/mock"
+                ))
+                .await
+                .is_err()
+        );
+        state.fail_upstream_tcp.store(false, Ordering::SeqCst);
+
+        // 6. Trigger a heartbeat outage -> reset_sessions -> backoff -> reconnect
+        //    and wait on the level-triggered watch channel for each transition.
+        state.healthy.store(false, Ordering::SeqCst);
+        let blocked = timeout(CONNECT, status.wait_for(|s| *s == VpnState::Blocked))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(*blocked, VpnState::Blocked);
+        drop(blocked);
+        assert!(
+            state.resets.load(Ordering::SeqCst) >= 1,
+            "outage must call reset_sessions"
+        );
+
+        state.healthy.store(true, Ordering::SeqCst);
+        let reconnected = timeout(CONNECT, status.wait_for(|s| *s == VpnState::Connected))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(*reconnected, VpnState::Connected);
+        drop(reconnected);
+
+        task.abort();
+        assert!(task.await.unwrap_err().is_cancelled());
     }
 }

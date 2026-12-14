@@ -1553,4 +1553,81 @@ mod tests {
         assert_eq!(request(&server.path, "j/clients"), Some("[]".into()));
         server.finish();
     }
+
+    #[test]
+    fn restore_confirmation_failure_and_addressed_mode_probe_work() {
+        let server = IpcMock::new(vec![(
+            "eval assert(type(hl.dsp.window.fullscreen_state) == 'function')",
+            b"ok\n".to_vec(),
+        )]);
+        assert!(query_addressed_modes(&server.path));
+        server.finish();
+
+        let _ = supports_addressed_modes();
+
+        // Install a pending restore on the schedule, bind it via remember_restore,
+        // and confirm it when the compositor reports the expected pinned state.
+        let generation = {
+            let mut schedule = SCHEDULE.lock().expect("PiP schedule poisoned");
+            schedule.restores.clear();
+            schedule.generation = schedule.generation.wrapping_add(1);
+            schedule.generation
+        };
+        let (tx, rx) = std::sync::mpsc::channel();
+        {
+            let mut schedule = SCHEDULE.lock().expect("PiP schedule poisoned");
+            schedule.restores.push(PendingRestore {
+                title: "Synthetic restored title".into(),
+                window: None,
+                complete: Box::new(move |ok| {
+                    let _ = tx.send(ok);
+                }),
+            });
+        }
+        let mut restored_client = client("0x77");
+        restored_client["title"] = json!("Synthetic restored title");
+        restored_client["pinned"] = json!(false);
+        remember_restore(&restored_client, "0x77", false);
+
+        // Stale generation returns early without touching callbacks.
+        let server = IpcMock::new(vec![(
+            "j/clients",
+            serde_json::to_vec(&json!([restored_client.clone()])).unwrap(),
+        )]);
+        assert!(confirm_restores(&server.path, generation.wrapping_sub(1)));
+        server.finish();
+        assert!(rx.try_recv().is_err());
+
+        // Malformed reply keeps the restore pending.
+        let server = IpcMock::new(vec![("j/clients", b"not-json".to_vec())]);
+        assert!(!confirm_restores(&server.path, generation));
+        server.finish();
+        assert!(rx.try_recv().is_err());
+
+        // Matching reply completes the callback with true.
+        let server = IpcMock::new(vec![(
+            "j/clients",
+            serde_json::to_vec(&json!([restored_client])).unwrap(),
+        )]);
+        assert!(confirm_restores(&server.path, generation));
+        server.finish();
+        assert_eq!(rx.try_recv(), Ok(true));
+
+        // fail_restores ignores stale generations and fails active ones with false.
+        let (tx2, rx2) = std::sync::mpsc::channel();
+        {
+            let mut schedule = SCHEDULE.lock().expect("PiP schedule poisoned");
+            schedule.restores.push(PendingRestore {
+                title: "Synthetic failed restore".into(),
+                window: None,
+                complete: Box::new(move |ok| {
+                    let _ = tx2.send(ok);
+                }),
+            });
+        }
+        fail_restores(generation.wrapping_sub(1));
+        assert!(rx2.try_recv().is_err());
+        fail_restores(generation);
+        assert_eq!(rx2.try_recv(), Ok(false));
+    }
 }
