@@ -58,9 +58,9 @@ def bump(root, requested, dry_run=False):
     changes = {}
     locks = [
         ("Cargo.lock", names, names),
-        # The terminal binary and dev-only headless test harness are built in CI
-        # but are not NSH runner dependencies.
-        ("tools/ci/package.Cargo.lock", names, names - {"iptv-tui", "iptv-test-headless"}),
+        # Match UNPACKAGED_MEMBERS in check-package-lock.py. The tunnel is
+        # a separate native library built from the workspace lock.
+        ("tools/ci/package.Cargo.lock", names, names - {"iptv-tui", "iptv-test-headless", "iptv-tunnel"}),
     ]
     # Each standalone workspace names a subset of Patina crates. Keep its
     # own package version independent while updating those local crates.

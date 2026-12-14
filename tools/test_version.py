@@ -39,13 +39,15 @@ class VersionTests(unittest.TestCase):
 
     def test_runner_locks_follow_their_own_members(self):
         workspace = self.root / "Cargo.toml"
-        workspace.write_text(workspace.read_text().replace(
-            '["crates/iptv-app"]', '["crates/iptv-app", "crates/iptv-tui"]'))
-        terminal = self.root / "crates/iptv-tui"
-        terminal.mkdir()
-        (terminal / "Cargo.toml").write_text('[package]\nname = "iptv-tui"\nversion.workspace = true\n')
+        separate = ("iptv-tui", "iptv-test-headless", "iptv-tunnel")
+        members = ["crates/iptv-app", *(f"crates/{name}" for name in separate)]
+        workspace.write_text(workspace.read_text().replace('["crates/iptv-app"]', json.dumps(members)))
         lock = self.root / "Cargo.lock"
-        lock.write_text(lock.read_text() + '\n[[package]]\nname = "iptv-tui"\nversion = "1.2.3"\n')
+        for name in separate:
+            crate = self.root / "crates" / name
+            crate.mkdir()
+            (crate / "Cargo.toml").write_text(f'[package]\nname = "{name}"\nversion.workspace = true\n')
+            lock.write_text(lock.read_text() + f'\n[[package]]\nname = "{name}"\nversion = "1.2.3"\n')
 
         tizen = self.root / "hosts/tizen-nsh"
         tizen.mkdir(parents=True)
@@ -55,7 +57,9 @@ class VersionTests(unittest.TestCase):
                                         + '\n[[package]]\nname = "patina-tizen"\nversion = "1.2.3"\n')
 
         bump_version.bump(self.root, "patch")
-        self.assertIn('name = "iptv-tui"\nversion = "1.2.4"', lock.read_text())
+        for name in separate:
+            self.assertIn(f'name = "{name}"\nversion = "1.2.4"', lock.read_text())
+            self.assertNotIn(f'name = "{name}"', (self.root / "tools/ci/package.Cargo.lock").read_text())
         self.assertIn('name = "synthetic-app"\nversion = "1.2.4"',
                       (self.root / "tools/ci/package.Cargo.lock").read_text())
         self.assertIn('version = "1.2.4"', (tizen / "Cargo.toml").read_text())
