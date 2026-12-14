@@ -126,7 +126,7 @@ jobs:
             shard: '3/3'
             target_kind: app
           - name: seams
-            operations: source_preparation,cast,file_picks,import_publication,dns
+            operations: source_preparation,cast,file_picks,import_publication,dns,playback_retirement,live_viewing_capacity,recording_startup
             shard: ''
             target_kind: app
           - name: unit

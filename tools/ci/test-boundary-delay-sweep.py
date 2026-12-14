@@ -910,6 +910,28 @@ class WorkflowContract(unittest.TestCase):
         workflow_ops = set(re.findall(r"^\s+-\s+([a-z0-9_]+)\s*$", options_block, re.M)) - {"all"}
         self.assertEqual(workflow_ops, rust_seams)
 
+    def test_nightly_matrix_slices_cover_all_default_nightly_operations(self):
+        _, nightly_block = self.workflow.split("  nightly-sweep:", 1)
+        matrix_block = nightly_block.split("matrix:\n", 1)[1].split("    steps:\n", 1)[0]
+        app_slice_ops: set[str] = set()
+        slice_blocks = re.split(r"(?=^\s+-\s+name:\s+)", matrix_block, flags=re.M)
+        for block in slice_blocks:
+            if not re.match(r"^\s+-\s+name:\s+", block):
+                continue
+            kind_match = re.search(r"^\s+target_kind:\s+(\S+)\s*$", block, re.M)
+            ops_match = re.search(r"^\s+operations:\s+(\S+)\s*$", block, re.M)
+            self.assertIsNotNone(kind_match, f"missing target_kind in slice:\n{block}")
+            self.assertIsNotNone(ops_match, f"missing operations in slice:\n{block}")
+            if kind_match.group(1) == "app":
+                ops = [op.strip() for op in ops_match.group(1).split(",") if op.strip()]
+                self.assertEqual(len(ops), len(set(ops)), f"duplicate operations in slice:\n{block}")
+                app_slice_ops.update(ops)
+        self.assertEqual(
+            app_slice_ops,
+            set(sweep.DEFAULT_NIGHTLY_OPERATIONS),
+            "nightly-sweep app matrix slices drifted from DEFAULT_NIGHTLY_OPERATIONS",
+        )
+
 
 class LibUnitSweep(unittest.TestCase):
     def test_build_cargo_command_and_pr_selection_for_lib_targets(self):
