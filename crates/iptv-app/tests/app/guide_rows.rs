@@ -569,22 +569,21 @@ fn the_combined_guide_stays_where_the_viewer_moved_before_favorites_arrive() {
         Duration::from_secs(20),
         || second_window.is_entered(),
     ));
-    // The next swap, the first playlist's whole guide window.
-    let finished = boundary_delay::hold_next("import_finished", "combined");
+    // Both first screens are installed. The first playlist's full guide
+    // re-reads channel names, so only that swap can show the new name
+    // for the same channel while the second window is still held.
+    let mut store = crate::isolated::open_database(home.data_dir().join("iptv.sqlite")).unwrap();
+    let source = store.active_source().unwrap().unwrap();
+    let channels = store.load_channels(source, &Default::default()).unwrap();
+    store
+        .rename_channel(source, &channels[0].channel.id, Some("Plain Revised"))
+        .unwrap();
+    drop(store);
     first_window.release();
-    step(app.wait_outside(
-        "the first playlist's full guide installed",
+    step(app.wait_for_within(
+        "role:grid[Without favorites] >> id:guide-row >> text:Plain Revised",
         Duration::from_secs(20),
-        || finished.is_entered(),
     ));
-    assert!(
-        app.screen()
-            .matches("id:guide-row >> text:Plain One")
-            .unwrap()
-            && !app.screen().matches("role:grid[Favorites]").unwrap(),
-        "{:?}",
-        app.screen().texts()
-    );
     drop(second_window);
 }
 
