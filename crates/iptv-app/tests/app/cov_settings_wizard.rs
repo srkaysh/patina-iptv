@@ -455,10 +455,13 @@ fn a_late_result_from_a_closed_wizard_cannot_complete_its_reopened_successor() {
     // The successor cannot finish until the server releases its response.
     // The old terminal report must leave it in the processing step.
     let delivered = iptv_app::wizard_reports_delivered();
-    iptv_app::hold_reports(false);
+    // Keep the worker behind the gate through the first progress frame.
+    // A queued progress update can arm another frame before the terminal
+    // report arrives, so drive the import until its callback has run.
     step(app.run_for(crate::headless::PROGRESS_FRAME));
+    iptv_app::hold_reports(false);
     step(
-        app.wait_outside("the old report was delivered", IMPORT, || {
+        app.run_until("delivery of the old import report", IMPORT, |_| {
             iptv_app::wizard_reports_delivered() > delivered
         }),
     );
