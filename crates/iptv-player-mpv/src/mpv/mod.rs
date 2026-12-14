@@ -23,10 +23,11 @@
 //!   `volume` (0–100), `muted`, `audioDelay` (ms: mpv's `audio-delay`);
 //! - prop `pip` `{window}`: the desktops' picture-in-picture window shows
 //!   this player too ([`pip`]: its picture, no second stream);
-//! - events `state` {state: idle|buffering|ready|ended} (Ready carries the
-//!   source token), `size` {width, height}, `error` {code, http?} with Media3's code names
-//!   ([`map::Clues::error`]), never addresses or messages, `position`
-//!   {ms} once a second while playing (from where the source opened),
+//! - events `state` {state: idle|buffering|ready|ended, token?},
+//!   `size` {width, height}, `error` {code, http?, token?} with Media3's code names
+//!   ([`map::Clues::error`]), never addresses or messages. This adapter tags
+//!   state and error events with the source token when one is assigned.
+//!   `position` {ms} once a second while playing (from where the source opened),
 //!   `tracks` (from mpv's `track-list`, [`map::tracks`]) and `format`
 //!   {fps?, channels?}.
 //!
@@ -385,12 +386,17 @@ impl State {
     fn state(&mut self, out: &mut Out, state: PlayerState) {
         if self.last_state != state {
             self.last_state = state;
-            let (name, mut data) = PlayerEvent::State(state).wire();
-            if state == PlayerState::Ready && self.token > 0 {
-                data["token"] = Value::from(self.token);
-            }
-            out.push((name, data));
+            self.source_event(out, PlayerEvent::State(state));
         }
+    }
+
+    fn source_event(&self, out: &mut Out, event: PlayerEvent) {
+        let (name, mut data) = event.wire();
+        // The persistent surface can publish another source before NSH delivers this event.
+        if self.token > 0 {
+            data["token"] = Value::from(self.token);
+        }
+        out.push((name, data));
     }
 }
 
@@ -1450,7 +1456,7 @@ fn fail(state: &RefCell<State>, out: &mut Out, code: &'static str, http: Option<
     }
     st.playing = false;
     let code = code.to_owned();
-    out.push(PlayerEvent::Error { code, http }.wire());
+    st.source_event(out, PlayerEvent::Error { code, http });
     st.state(out, PlayerState::Idle);
 }
 

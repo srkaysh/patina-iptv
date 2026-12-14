@@ -215,10 +215,15 @@ mod sports_tests {
             assert!(!awaiting_pin(owner, 2));
             assert!(!restore_tile(owner, 2, 3));
             provisional();
+            retain_surfaces(owner, [Some(1), None, None, None]).unwrap();
+            assert!(
+                awaiting_pin(owner, 2),
+                "the main row moved but stayed in the grid"
+            );
             assert!(restore_tile(owner, 2, 3));
             assert_eq!(
                 state_untracked(owner).unwrap().assignments(),
-                [Some(0), None, Some(3), None]
+                [Some(1), None, Some(3), None]
             );
             assert!(!restore_tile(owner, 2, 4));
 
@@ -257,8 +262,47 @@ mod sports_tests {
             let grid = state_untracked(owner).unwrap();
             assert_eq!(grid.tiles()[1].channel, 3);
             assert!(grid.tiles()[1].paused);
+            retain_surfaces(owner, [Some(2), None, Some(5), None]).unwrap();
+            let grid = state_untracked(owner).unwrap();
+            assert_eq!(grid.assignments(), [Some(2), None, Some(5), None]);
+            assert!(grid.tiles()[1].paused, "the incumbent remains paused");
             assert!(restore_tile(owner, 2, 4));
-            assert!(!state_untracked(owner).unwrap().tiles()[1].paused);
+            let grid = state_untracked(owner).unwrap();
+            assert_eq!(grid.assignments(), [Some(2), None, Some(4), None]);
+            assert!(!grid.tiles()[1].paused);
+            command(
+                owner,
+                MultiviewCommand::RollbackSurface {
+                    surface: 2,
+                    previous: Some(5),
+                },
+            );
+            let grid = state_untracked(owner).unwrap();
+            assert_eq!(grid.assignments(), [Some(2), None, Some(5), None]);
+            assert!(
+                grid.tiles()[1].paused,
+                "capacity refused the approved replacement"
+            );
+
+            open();
+            provisional();
+            retain_surfaces(owner, [Some(3), None, None, None]).unwrap();
+            assert!(!restore_tile(owner, 2, 3), "a duplicate cannot add a tile");
+            assert_eq!(
+                state_untracked(owner).unwrap().assignments(),
+                [Some(3), None, None, None]
+            );
+
+            open();
+            provisional();
+            run(MultiviewStep::Add);
+            assert!(!restore_tile(owner, 2, 4), "a newer pick retired the PIN");
+
+            open();
+            provisional();
+            let retained = retain_surfaces(owner, [None; MAX_SURFACES]).unwrap();
+            assert_eq!(retained.gone, [0]);
+            assert!(!restore_tile(owner, 2, 4), "removal retired the PIN");
         });
         owner.dispose();
     }
