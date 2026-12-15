@@ -4,7 +4,6 @@ use std::rc::Rc;
 
 use iptv_core::cast::Command;
 use iptv_nav::Action;
-use iptv_presentation::cast::LocalPlaybackRestriction;
 use nsh_core::prelude::*;
 
 use crate::stores::cast::{CastChooserAction, CastHooks, CastStore, PairingAction};
@@ -63,8 +62,10 @@ pub(crate) fn destination_selected(owner: Owner, value: &str) -> bool {
     store(owner).is_some_and(|s| s.destination_selected(value))
 }
 
-/// Silent query for views and callers that supply their own response.
-pub(crate) fn local_playback_restriction(owner: Owner) -> Option<LocalPlaybackRestriction> {
+#[cfg(test)]
+pub(crate) fn local_playback_restriction(
+    owner: Owner,
+) -> Option<iptv_presentation::cast::LocalPlaybackRestriction> {
     crate::playback::player::cast_playback(owner).restriction()
 }
 
@@ -76,10 +77,6 @@ pub(crate) fn refuse_local_playback(owner: Owner) -> bool {
 pub(crate) fn paused(owner: Owner) -> bool {
     store(owner).is_some_and(|cast| cast.interrupted())
         || paused_intent(owner).unwrap_or_else(|| crate::root::player::paused(owner))
-}
-
-pub(crate) fn paused_now(owner: Owner) -> bool {
-    untracked(|| paused(owner))
 }
 
 pub(crate) fn open(owner: Owner) {
@@ -102,22 +99,6 @@ pub(crate) fn bump_airplay_menu(owner: Owner) {
 
 pub(crate) fn change(owner: Owner, channel: usize) -> bool {
     store(owner).is_some_and(|s| s.change(channel))
-}
-
-pub(crate) fn set_paused(owner: Owner, paused: bool) -> bool {
-    store(owner).is_some_and(|s| s.set_paused(paused))
-}
-
-pub(crate) fn stop(owner: Owner) {
-    if let Some(s) = store(owner) {
-        s.stop();
-    }
-}
-
-pub(crate) fn clear_interruption(owner: Owner) {
-    if let Some(s) = store(owner) {
-        s.clear_interruption();
-    }
 }
 
 pub(crate) fn volume(owner: Owner, command: Command) -> bool {
