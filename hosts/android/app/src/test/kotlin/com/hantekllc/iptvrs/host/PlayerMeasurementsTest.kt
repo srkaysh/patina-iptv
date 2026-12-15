@@ -7,7 +7,10 @@ import androidx.media3.exoplayer.analytics.AnalyticsListener
 import androidx.media3.exoplayer.source.MediaSource
 import androidx.media3.exoplayer.source.SinglePeriodTimeline
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertSame
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class PlayerMeasurementsTest {
@@ -52,61 +55,82 @@ class PlayerMeasurementsTest {
 
     @Test
     fun aReplacedItemCannotReportForTheNewOpen() {
+        val previous = item("37")
         val current = item("38")
-        assertNull(report(item("37"), current).measurementToken(current))
-        assertEquals(38L, report(current, current).measurementToken(current))
+        assertSame(previous, report(previous, current).readingItem())
+        assertSame(current, report(current, current).readingItem())
+        assertNull(report(current, current, hasPeriod = false).readingItem())
+        assertNull(report(current, current, index = 1).readingItem())
     }
 
     @Test
-    fun reopeningTheSameAddressRejectsReportsFromItsPreviousToken() {
+    fun sameAddressAndEqualTokenRetriesStillRequireTheOriginalTag() {
         val url = "https://stream.example.test/a.m3u8"
 
-        fun open(token: Long): MediaItem {
+        fun open(token: Long): PlayerMeasurements {
             val source = requireNotNull(PlayerSource.from(mapOf("url" to url, "token" to token)))
-            return item(source.token.toString())
+            return PlayerMeasurements(source.token)
         }
 
-        val first = open(37)
-        val reopened = open(38)
-        assertNull(report(first, reopened).measurementToken(reopened))
-        val fresh = report(reopened, reopened)
-        val token = requireNotNull(fresh.measurementToken(reopened))
-        assertEquals(38L, PlayerEvent.Size(640, 360, token).data()["token"])
-        assertEquals(38L, PlayerTracks.format(Format.Builder().setFrameRate(25f).build(), null, token).data()["token"])
-    }
-
-    @Test
-    fun anInternalRetryCanReuseTheTokenButNotTheOpener() {
-        for (id in listOf("0", "37")) {
-            val previous = item(id)
-            val retry = item(id)
-            assertNull(report(previous, retry).measurementToken(retry))
-            assertEquals(id.toLong(), report(retry, retry).measurementToken(retry))
+        for (token in listOf(0L, 37L)) {
+            val previous = open(token)
+            val retry = open(token)
+            val replacement = open(38L)
+            val id = token.toString()
+            assertFalse(retry.owns(id, previous))
+            assertTrue(retry.owns(id, retry))
+            assertFalse(replacement.owns(id, retry))
+            assertFalse(replacement.owns(id, replacement))
+            assertFalse(replacement.owns("bad", replacement))
+            assertFalse(replacement.owns("38", null))
+            assertTrue(replacement.owns("38", replacement))
         }
     }
 
     @Test
-    fun firstFrameResendsUnchangedMeasurementsOnlyForItsOwnOpen() {
-        val previous = item("37")
-        val active = item("38")
+    fun firstFrameReplaysOnlyMeasurementsSeenOnThisOpen() {
+        val first = PlayerMeasurements(37L)
         val video = Format.Builder().setFrameRate(25f).build()
+        val audio = Format.Builder().setChannelCount(2).build()
         val size = VideoSize(640, 360)
+        first.size(size)
+        first.format(video, audio)
+        val next = PlayerMeasurements(38L)
         val sent = mutableListOf<PlayerEvent>()
-        report(previous, active).replayMeasurements(active, 38L, size, video, null, sent::add)
-        report(active, active).replayMeasurements(active, 37L, size, video, null, sent::add)
-        report(active, active, hasPeriod = false).replayMeasurements(active, 38L, size, video, null, sent::add)
+        next.replay(38L, sent::add)
         assertEquals(emptyList<PlayerEvent>(), sent)
-        report(active, active).replayMeasurements(active, 38L, size, video, null, sent::add)
-        assertEquals(listOf(PlayerEvent.Size(640, 360, 38L), PlayerEvent.Format(25f, null, 38L)), sent)
+
+        assertNull(next.size(VideoSize.UNKNOWN))
+        assertEquals(PlayerEvent.Size(640, 360, 38L), next.size(size))
+        assertEquals(PlayerEvent.Format(25f, null, 38L), next.format(video, null))
+        assertEquals(PlayerEvent.Format(null, 2, 38L), next.format(null, audio))
+        next.replay(37L, sent::add)
+        assertEquals(emptyList<PlayerEvent>(), sent)
+        next.replay(38L, sent::add)
+        assertEquals(listOf(PlayerEvent.Size(640, 360, 38L), PlayerEvent.Format(25f, 2, 38L)), sent)
     }
 
     @Test
-    fun unknownOriginsCannotFallBackToTheCurrentWindow() {
-        val invalid = item("bad")
-        val current = item("38")
-        assertNull(report(invalid, invalid).measurementToken(invalid))
-        assertNull(report(current, current, hasPeriod = false).measurementToken(current))
-        assertNull(report(current, current, index = 1).measurementToken(current))
-        assertNull(report(current, current).measurementToken(null))
+    fun unchangedDimensionsCanComeFromTheCurrentDecoderWithoutASizeCallback() {
+        val active = PlayerMeasurements(38L)
+        val sent = mutableListOf<PlayerEvent>()
+
+        fun video(
+            width: Int,
+            height: Int,
+        ) = Format
+            .Builder()
+            .setWidth(width)
+            .setHeight(height)
+            .build()
+
+        active.format(video(320, 180), null)
+        active.format(video(640, 360), null)
+        active.replay(38L, sent::add)
+        assertEquals(listOf(PlayerEvent.Size(640, 360, 38L)), sent)
+        sent.clear()
+        active.size(VideoSize(1280, 720))
+        active.replay(38L, sent::add)
+        assertEquals(listOf(PlayerEvent.Size(1280, 720, 38L)), sent)
     }
 }

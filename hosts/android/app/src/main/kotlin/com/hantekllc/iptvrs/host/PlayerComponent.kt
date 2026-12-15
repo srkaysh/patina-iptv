@@ -199,7 +199,7 @@ class PlayerComponent(
     private var url: String? = null
 
     /** The open whose decoder reports can update measurements on the main thread. */
-    private var measuring: MediaItem? = null
+    private var measurements: PlayerMeasurements? = null
     private var token: Long = 0
     private var seekId: Long = 0
 
@@ -387,28 +387,22 @@ class PlayerComponent(
         if (next != player.trackSelectionParameters) player.trackSelectionParameters = next
     }
 
-    private fun emitFormat(
-        origin: Long,
-        video: Format?,
-        audio: Format?,
-    ) {
-        val format = PlayerTracks.format(video, audio, origin)
-        if (!format.isEmpty) emit(format)
-    }
-
-    /** Frame rate and audio channels as the decoders get them. */
+    /** App-thread reports must belong to the reading item of this open. */
     private val formats =
         object : AnalyticsListener {
+            private fun origin(eventTime: AnalyticsListener.EventTime): PlayerMeasurements? {
+                val item = eventTime.readingItem() ?: return null
+                return measurements?.takeIf { it.owns(item.mediaId, item.localConfiguration?.tag) }
+            }
+
             override fun onVideoSizeChanged(
                 eventTime: AnalyticsListener.EventTime,
                 size: VideoSize,
             ) {
-                val source = eventTime.measurementToken(measuring) ?: return
-                if (size.width > 0 && size.height > 0) {
-                    root.videoAspect = size.width * size.pixelWidthHeightRatio / size.height
-                    pip?.videoAspect(this@PlayerComponent, root.videoAspect)
-                    emit(PlayerEvent.Size(size.width, size.height, source))
-                }
+                val event = origin(eventTime)?.size(size) ?: return
+                root.videoAspect = size.width * size.pixelWidthHeightRatio / size.height
+                pip?.videoAspect(this@PlayerComponent, root.videoAspect)
+                emit(event)
             }
 
             override fun onVideoInputFormatChanged(
@@ -416,7 +410,7 @@ class PlayerComponent(
                 format: Format,
                 decoderReuseEvaluation: DecoderReuseEvaluation?,
             ) {
-                emitFormat(eventTime.measurementToken(measuring) ?: return, format, null)
+                origin(eventTime)?.format(format, null)?.let(::emit)
             }
 
             override fun onAudioInputFormatChanged(
@@ -424,7 +418,7 @@ class PlayerComponent(
                 format: Format,
                 decoderReuseEvaluation: DecoderReuseEvaluation?,
             ) {
-                emitFormat(eventTime.measurementToken(measuring) ?: return, null, format)
+                origin(eventTime)?.format(null, format)?.let(::emit)
             }
 
             /**
@@ -443,14 +437,7 @@ class PlayerComponent(
                 if (renderTimeMs > stream.atMs) {
                     // The app forgets measurements on each new source. Resend even
                     // unchanged dimensions, but only for this frame's own item.
-                    eventTime.replayMeasurements(
-                        measuring,
-                        stream.token,
-                        player.videoSize,
-                        player.videoFormat,
-                        player.audioFormat,
-                        ::emit,
-                    )
+                    origin(eventTime)?.replay(stream.token, ::emit)
                     diagnostics.firstFrame(stream.diagnosticEntry)
                     emit(PlayerEvent.FirstRender(stream.token))
                 }
@@ -620,6 +607,7 @@ class PlayerComponent(
                 // A live stream keeps its last frame: the app reconnects it,
                 // with "Reconnecting…" or its card over the frame.
                 if (!live || !rendered) shutter.visibility = View.VISIBLE
+                measurements = null
                 val code = if (refused) "ERROR_CODE_UNSUPPORTED_SCHEME" else transportError ?: error.errorCodeName
                 emit(PlayerEvent.Error(code, status))
             }
@@ -806,7 +794,7 @@ class PlayerComponent(
                 nextPublicOnly != publicOnly ||
                 nextAllowHttpsDowngrade != allowHttpsDowngrade
         if (changed) {
-            measuring = null
+            measurements = null
             transport.close()
         }
         sourceHeaders = source?.headers ?: emptyMap()
@@ -848,7 +836,7 @@ class PlayerComponent(
     fun background() {
         if (away) return
         away = true
-        measuring = null
+        measurements = null
         diagnostics.close()
         pacingReport.dirty()
         vsync.stop()
@@ -890,6 +878,7 @@ class PlayerComponent(
         try {
             transport.update(all)
         } catch (_: java.io.IOException) {
+            measurements = null
             transport.close()
             player.stop()
             emit(PlayerEvent.Error("ERROR_CODE_IO_UNSPECIFIED"))
@@ -908,7 +897,7 @@ class PlayerComponent(
         target: String,
         mime: String?,
     ) {
-        measuring = null
+        measurements = null
         diagnostics.close()
         val local =
             try {
@@ -932,8 +921,9 @@ class PlayerComponent(
         }
         // A container fallback or quick reopen reuses the wire token. Give
         // each open its own identity, shared only by its live spare items.
-        val item = builder.setTag(Any()).build()
-        measuring = item
+        val owner = PlayerMeasurements(token)
+        val item = builder.setTag(owner).build()
+        measurements = owner
         this.mime = mime
         val diagnosticEntry = diagnostics.open(player.playWhenReady)
         val progressive =
@@ -954,6 +944,7 @@ class PlayerComponent(
     }
 
     override fun destroy() {
+        measurements = null
         ticker.removeCallbacks(tick)
         diagnostics.close()
         pacingReport.open(0L, facts())?.let { emitPacing(it) }
