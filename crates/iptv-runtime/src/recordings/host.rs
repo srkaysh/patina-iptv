@@ -204,13 +204,36 @@ impl State {
             run(services.clone(), state.clone(), shutdown).await;
             state.set_shutdown_phase(ShutdownPhase::RetiringService);
             let closed = if state.background() {
+                let map_phase = |phase| match phase {
+                    crate::store_service::RetirePhase::Writer => {
+                        ShutdownPhase::RetiringServiceWriterBarrier
+                    }
+                    crate::store_service::RetirePhase::Reader => {
+                        ShutdownPhase::RetiringServiceReaderBarrier
+                    }
+                    crate::store_service::RetirePhase::Analysis => {
+                        ShutdownPhase::RetiringServiceAnalysisBarrier
+                    }
+                    crate::store_service::RetirePhase::Retire => {
+                        ShutdownPhase::RetiringServiceRetire
+                    }
+                };
                 let retiring = services.clone();
+                let phase_state = state.clone();
                 services
-                    .spawn_blocking(move || retiring.service_retire())
+                    .spawn_blocking(move || {
+                        retiring.service_retire_with_phase(|phase| {
+                            phase_state.set_shutdown_phase(map_phase(phase));
+                        })
+                    })
                     .await
                     // If the OS refuses another worker, the existing store
                     // lanes can still drain from this task.
-                    .unwrap_or_else(|_| services.service_retire())
+                    .unwrap_or_else(|_| {
+                        services.service_retire_with_phase(|phase| {
+                            state.set_shutdown_phase(map_phase(phase));
+                        })
+                    })
             } else {
                 true
             };

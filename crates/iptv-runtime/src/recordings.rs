@@ -218,6 +218,10 @@ pub(crate) enum ShutdownPhase {
     ProcessingJobs,
     IdleWait,
     RetiringService,
+    RetiringServiceWriterBarrier,
+    RetiringServiceReaderBarrier,
+    RetiringServiceAnalysisBarrier,
+    RetiringServiceRetire,
     Completed,
     ServiceRetireFailed,
 }
@@ -239,6 +243,10 @@ impl ShutdownPhase {
             Self::ProcessingJobs => "processing-jobs",
             Self::IdleWait => "idle-wait",
             Self::RetiringService => "retiring-service",
+            Self::RetiringServiceWriterBarrier => "retiring-service:writer-barrier",
+            Self::RetiringServiceReaderBarrier => "retiring-service:reader-barrier",
+            Self::RetiringServiceAnalysisBarrier => "retiring-service:analysis-barrier",
+            Self::RetiringServiceRetire => "retiring-service:retire",
             Self::Completed => "completed",
             Self::ServiceRetireFailed => "service-retire-failed",
         }
@@ -506,6 +514,17 @@ impl State {
     }
     pub(crate) fn set_shutdown_phase(&self, phase: ShutdownPhase) {
         self.lock().shutdown_phase = phase;
+        self.changed.notify_all();
+    }
+
+    #[cfg(all(test, feature = "test-support"))]
+    pub(crate) fn wait_for_shutdown_phase(&self, phase: ShutdownPhase, limit: Duration) -> bool {
+        let data = self.lock();
+        let (data, _) = self
+            .changed
+            .wait_timeout_while(data, limit, |data| data.shutdown_phase != phase)
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        data.shutdown_phase == phase
     }
 
     pub(crate) fn stop(&self) -> bool {

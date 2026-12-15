@@ -247,6 +247,49 @@ impl Epochs {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum RetirePhase {
+    Writer,
+    Reader,
+    Analysis,
+    #[cfg(feature = "native")]
+    Retire,
+}
+
+#[derive(Default)]
+enum PoolSlot {
+    #[default]
+    Idle,
+    Open(Arc<super::workers::Pool>),
+    Closed,
+}
+
+#[derive(Default)]
+struct Pools {
+    current: PoolSlot,
+    retired: Vec<Arc<super::workers::Pool>>,
+    cancels: Vec<(u64, CancelToken)>,
+    next_cancel_id: u64,
+}
+
+struct ImportCancelGuard {
+    service: Arc<Service>,
+    id: Option<u64>,
+}
+
+impl Drop for ImportCancelGuard {
+    fn drop(&mut self) {
+        if let Some(id) = self.id.take() {
+            let mut pools = self
+                .service
+                .pool
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            pools.cancels.retain(|(entry_id, _)| *entry_id != id);
+        }
+    }
+}
+
 /// The services of one application owner: its two store lanes, file
 /// writer, task executor, refresh pool, settings and platform ports.
 /// Nothing here is process-wide: a second owner has its own.
@@ -262,7 +305,7 @@ pub(crate) struct Service {
     /// The owner's task executor from its execution port, made on first use.
     pub(crate) tasks: OnceLock<Box<dyn crate::execution::Tasks>>,
     files: super::file_writer::Files,
-    pool: OnceLock<super::workers::Pool>,
+    pool: Mutex<Pools>,
     settings: super::settings::Shared,
     /// The thread that started the services; it may not block on the store.
     ui_thread: OnceLock<ThreadId>,
@@ -304,7 +347,7 @@ impl Service {
             ports,
             epochs: Epochs::default(),
             tasks: OnceLock::new(),
-            pool: OnceLock::new(),
+            pool: Mutex::new(Pools::default()),
             settings: Default::default(),
             ui_thread: OnceLock::new(),
             me: OnceLock::new(),
@@ -351,6 +394,15 @@ impl Service {
     /// The calling (UI) thread starts accepting store work for this owner.
     pub(crate) fn begin(&self) {
         let _ = self.ui_thread.set(std::thread::current().id());
+        let mut pools = self
+            .pool
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        pools.retired.retain(|pool| !pool.is_drained());
+        if matches!(pools.current, PoolSlot::Closed) {
+            pools.current = PoolSlot::Idle;
+        }
+        drop(pools);
         self.epochs.begin();
     }
 
@@ -389,14 +441,75 @@ impl Service {
         }
     }
 
+    fn close_pool_slot(&self) -> (Vec<Arc<super::workers::Pool>>, Vec<CancelToken>) {
+        let mut pools = self
+            .pool
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let PoolSlot::Open(pool) = std::mem::replace(&mut pools.current, PoolSlot::Closed) {
+            pools.retired.push(pool);
+        }
+        pools.retired.retain(|pool| !pool.is_drained());
+        let active_pools = pools.retired.clone();
+        let cancels = pools
+            .cancels
+            .iter()
+            .map(|(_, cancel)| cancel.clone())
+            .collect();
+        (active_pools, cancels)
+    }
+
+    pub(crate) fn close_pool(&self) {
+        #[cfg(feature = "test-support")]
+        self.hooks.release();
+        let (pools, cancels) = self.close_pool_slot();
+        for cancel in cancels {
+            cancel.cancel();
+        }
+        for pool in pools {
+            pool.close();
+        }
+    }
+
+    pub(crate) fn drain_pool(&self, deadline: Instant) -> bool {
+        #[cfg(feature = "test-support")]
+        self.hooks.release();
+        let (pools, cancels) = self.close_pool_slot();
+        for cancel in cancels {
+            cancel.cancel();
+        }
+        for pool in &pools {
+            pool.close();
+        }
+        let mut drained = true;
+        for pool in &pools {
+            drained &= pool.close_and_drain(remaining(deadline));
+        }
+        if !pools.is_empty() {
+            let mut state = self
+                .pool
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            state.retired.retain(|pool| !pool.is_drained());
+        }
+        drained
+    }
+
+    #[cfg(test)]
+    pub(crate) fn tracked_import_cancels(&self) -> usize {
+        self.pool
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .cancels
+            .len()
+    }
+
     pub(crate) fn retire(&self) {
         self.epochs.close(self.epochs.active.load(Ordering::SeqCst));
         #[cfg(feature = "test-support")]
         self.hooks.release();
         self.files.close();
-        if let Some(pool) = self.pool.get() {
-            pool.close();
-        }
+        self.close_pool();
     }
 
     pub(crate) fn files(&self) -> &super::file_writer::Files {
@@ -460,7 +573,7 @@ impl Service {
         deadline: Instant,
         after_writer: impl FnOnce(),
     ) -> bool {
-        self.drain_on_shutdown_with_deadline(Some(deadline), after_writer)
+        self.drain_on_shutdown_with_deadline(Some(deadline), after_writer, |_| {})
     }
 
     pub(crate) fn drain_limit(&self) -> std::time::Duration {
@@ -579,13 +692,14 @@ impl Service {
         limit: std::time::Duration,
         after_writer: impl FnOnce(),
     ) -> bool {
-        self.drain_on_shutdown_with_deadline(Some(Instant::now() + limit), after_writer)
+        self.drain_on_shutdown_with_deadline(Some(Instant::now() + limit), after_writer, |_| {})
     }
 
     fn drain_on_shutdown_with_deadline(
         self: &Arc<Self>,
         deadline: Option<Instant>,
         after_writer: impl FnOnce(),
+        mut on_phase: impl FnMut(RetirePhase),
     ) -> bool {
         let limit = || deadline.map(remaining);
         let epoch = self.epochs.active.load(Ordering::SeqCst);
@@ -605,9 +719,11 @@ impl Service {
                 // The other native lanes may already own connections even
                 // though the writer never started. Retire those handles with
                 // whatever remains of the same shutdown deadline.
+                on_phase(RetirePhase::Reader);
                 self.reader.barrier(limit(), |connection| {
                     *connection = Connection::default();
                 });
+                on_phase(RetirePhase::Analysis);
                 self.analysis.barrier(limit(), |connection| {
                     *connection = Connection::default();
                 });
@@ -623,6 +739,7 @@ impl Service {
         }
         // The writer first: once it closed the epoch, a late read cannot open
         // the reader's connection again.
+        on_phase(RetirePhase::Writer);
         let owner = self.clone();
         let writer = self.writer.barrier(limit(), move |connection| {
             // Release SQLite handles before a new app instance opens or restores
@@ -634,9 +751,11 @@ impl Service {
         });
         // Queued writes have acknowledged before transient read/probe cancellation.
         after_writer();
+        on_phase(RetirePhase::Reader);
         let reader = self.reader.barrier(limit(), |connection| {
             *connection = Connection::default();
         });
+        on_phase(RetirePhase::Analysis);
         let analysis = self.analysis.barrier(limit(), |connection| {
             *connection = Connection::default();
         });
@@ -749,11 +868,14 @@ impl Services {
     }
 
     #[cfg(feature = "native")]
-    pub(crate) fn service_retire(&self) -> bool {
+    pub(crate) fn service_retire_with_phase(&self, mut on_phase: impl FnMut(RetirePhase)) -> bool {
         // The recorder publishes shutdown completion when its store closes.
         // Losing the barrier reply to a deadline would strand its generation,
         // even if the queued store work finishes while a caller still waits.
-        let drained = self.service.drain_on_shutdown_with_deadline(None, || {});
+        let drained = self
+            .service
+            .drain_on_shutdown_with_deadline(None, || {}, &mut on_phase);
+        on_phase(RetirePhase::Retire);
         self.service.retire();
         drained
     }
@@ -865,6 +987,32 @@ impl Services {
         crate::execution::timeout(self.service.tasks(), limit, future).await
     }
 
+    /// Tracks a worker-lifetime cancellation token independently of UI
+    /// completion handles so shutdown still cancels in-flight guide work if
+    /// UI tasks were disposed first.
+    fn track_import_cancel(&self, cancel: CancelToken) -> ImportCancelGuard {
+        let mut pools = self
+            .service
+            .pool
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if matches!(pools.current, PoolSlot::Closed) || !self.is_current() {
+            drop(pools);
+            cancel.cancel();
+            return ImportCancelGuard {
+                service: Arc::clone(&self.service),
+                id: None,
+            };
+        }
+        let id = pools.next_cancel_id;
+        pools.next_cancel_id = pools.next_cancel_id.wrapping_add(1);
+        pools.cancels.push((id, cancel));
+        ImportCancelGuard {
+            service: Arc::clone(&self.service),
+            id: Some(id),
+        }
+    }
+
     /// Queues refresh `work` on the owner's bounded pool; false when it is
     /// full. Work for the visible source precedes background work.
     pub(crate) fn submit(&self, visible: bool, work: impl FnOnce() + Send + 'static) -> bool {
@@ -872,21 +1020,42 @@ impl Services {
         if self.service.hooks.refuse() {
             return false;
         }
+        if !self.is_current() {
+            return false;
+        }
         let accepted = self.clone();
-        self.service
-            .pool
-            .get_or_init(|| super::workers::Pool::standard(&*self.service.ports.execution))
-            .submit(
-                visible,
-                Box::new(move || {
-                    // Retired queued refreshes must not spend a new app's network
-                    // budget. Running work remains guarded again at every store
-                    // operation.
-                    if accepted.is_current() {
-                        work();
+        let pool = {
+            let mut pools = self
+                .service
+                .pool
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            match &mut pools.current {
+                PoolSlot::Closed => return false,
+                PoolSlot::Open(pool) => Arc::clone(pool),
+                PoolSlot::Idle => {
+                    if !self.is_current() {
+                        return false;
                     }
-                }),
-            )
+                    let pool = Arc::new(super::workers::Pool::standard(
+                        &*self.service.ports.execution,
+                    ));
+                    pools.current = PoolSlot::Open(Arc::clone(&pool));
+                    pool
+                }
+            }
+        };
+        pool.submit(
+            visible,
+            Box::new(move || {
+                // Retired queued refreshes must not spend a new app's network
+                // budget. Running work remains guarded again at every store
+                // operation.
+                if accepted.is_current() {
+                    work();
+                }
+            }),
+        )
     }
 
     /// Imports and guide downloads can run here: on the refresh pool's
@@ -907,6 +1076,7 @@ impl Services {
         &self,
         visible: bool,
         cancel_while_queued: Option<CancelToken>,
+        cancels: impl IntoIterator<Item = CancelToken>,
         work: impl FnOnce(Services) -> F + Send + 'static,
         unavailable: impl FnOnce() + Send + 'static,
     ) -> bool
@@ -918,8 +1088,13 @@ impl Services {
                 unavailable();
                 return true;
             }
+            let cancel_guards: Vec<ImportCancelGuard> = cancels
+                .into_iter()
+                .map(|cancel| self.track_import_cancel(cancel))
+                .collect();
             let worker = self.clone();
             return self.submit(visible, move || {
+                let _cancel_guards = cancel_guards;
                 let services = worker.clone();
                 if worker.try_block_on(work(services)).is_none() {
                     unavailable();
@@ -928,8 +1103,13 @@ impl Services {
         }
         #[cfg(not(feature = "native"))]
         if self.can_import() {
+            let cancel_guards: Vec<ImportCancelGuard> = cancels
+                .into_iter()
+                .map(|cancel| self.track_import_cancel(cancel))
+                .collect();
             let accepted = self.clone();
             drop(self.spawn(async move {
+                let _cancel_guards = cancel_guards;
                 let service = accepted.service.clone();
                 let turn = cooperative_import_turn(
                     &service.cooperative_imports,
@@ -942,7 +1122,7 @@ impl Services {
             }));
             return true;
         }
-        let _ = (visible, cancel_while_queued, work, unavailable);
+        let _ = (visible, cancel_while_queued, cancels, work, unavailable);
         false
     }
 
@@ -1730,6 +1910,7 @@ mod tests {
         assert!(services.submit_import(
             true,
             None,
+            [],
             |_| async {},
             move || {
                 reported.store(true, Ordering::SeqCst);
@@ -2146,10 +2327,10 @@ mod tests {
         owner.epochs.begin();
         let new = owner.accept();
         assert!(old.blocking(|_| Ok(())).is_err());
-        // The pool takes the retired work, and skips it when its turn comes.
+        // Retired services are refused immediately on submission.
         let ran = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let flag = ran.clone();
-        assert!(old.submit(true, move || {
+        assert!(!old.submit(true, move || {
             flag.store(true, std::sync::atomic::Ordering::SeqCst)
         }));
         // Both workers meet here only after the queue before them is done.

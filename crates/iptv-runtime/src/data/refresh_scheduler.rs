@@ -698,6 +698,7 @@ pub(super) async fn read_guide(
     if !services.submit_import(
         source_is_visible(owner, source),
         None,
+        [cancel.clone()],
         move |worker| async move {
             guide_pipeline(&worker, source, &tx, read, &cancel).await;
         },

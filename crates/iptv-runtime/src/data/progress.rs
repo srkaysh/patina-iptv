@@ -157,6 +157,7 @@ pub(crate) fn start_import_with(
                 if !services.submit_import(
                     visible,
                     cancel_while_queued,
+                    [cancel.clone(), revoked.clone()],
                     move |worker| async move {
                         pipeline(
                             &worker,

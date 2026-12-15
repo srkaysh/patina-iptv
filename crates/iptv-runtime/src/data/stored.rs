@@ -184,6 +184,7 @@ pub(super) fn download(
             let accepted = services.submit_import(
                 visible,
                 None,
+                [cancel.clone()],
                 move |worker| async move {
                     download_now(&worker, source, guides, &tx, &cancel).await;
                 },

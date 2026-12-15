@@ -14,17 +14,26 @@ const WAITING: usize = 32;
 struct State {
     visible: VecDeque<Work>,
     background: VecDeque<Work>,
+    active: usize,
     closed: bool,
 }
+
+#[derive(Default)]
+struct Shared {
+    state: Mutex<State>,
+    ready: Condvar,
+    finished: Condvar,
+}
+
 pub(crate) struct Pool {
-    shared: Arc<(Mutex<State>, Condvar)>,
+    shared: Arc<Shared>,
     /// Workers that started; with none, work is refused.
     workers: usize,
     capacity: usize,
 }
 impl Pool {
     fn new(execution: &dyn crate::execution::Execution, parallel: usize, capacity: usize) -> Self {
-        let shared = Arc::new((Mutex::new(State::default()), Condvar::new()));
+        let shared = Arc::new(Shared::default());
         let mut workers = 0;
         for index in 0..parallel {
             let shared = shared.clone();
@@ -47,14 +56,16 @@ impl Pool {
         Self::new(execution, PARALLEL, WAITING)
     }
     pub(crate) fn submit(&self, visible: bool, work: Work) -> bool {
-        let (lock, ready) = &*self.shared;
-        let mut state = lock
+        let mut state = self
+            .shared
+            .state
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         if self.workers == 0
             || state.closed
             || state.visible.len() + state.background.len() >= self.capacity
         {
+            drop(state);
             return false;
         }
         if visible {
@@ -62,20 +73,53 @@ impl Pool {
         } else {
             state.background.push_back(work);
         }
-        ready.notify_one();
+        self.shared.ready.notify_one();
         true
     }
 }
 impl Pool {
     pub(crate) fn close(&self) {
-        let (lock, ready) = &*self.shared;
-        let mut state = lock
+        let (dropped_visible, dropped_background) = {
+            let mut state = self
+                .shared
+                .state
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            state.closed = true;
+            let visible = std::mem::take(&mut state.visible);
+            let background = std::mem::take(&mut state.background);
+            self.shared.ready.notify_all();
+            (visible, background)
+        };
+        drop((dropped_visible, dropped_background));
+    }
+
+    pub(crate) fn is_drained(&self) -> bool {
+        let state = self
+            .shared
+            .state
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        state.closed = true;
-        state.visible.clear();
-        state.background.clear();
-        ready.notify_all();
+        state.closed && state.active == 0
+    }
+
+    /// Stops accepting or starting queued work and waits up to `limit` for
+    /// active workers to finish and release any open staging connections.
+    pub(crate) fn close_and_drain(&self, limit: std::time::Duration) -> bool {
+        let start = crate::time::Instant::now();
+        self.close();
+        let remaining = limit.saturating_sub(start.elapsed());
+        let state = self
+            .shared
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let (state, _) = self
+            .shared
+            .finished
+            .wait_timeout_while(state, remaining, |state| state.active != 0)
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        state.active == 0
     }
 }
 impl Drop for Pool {
@@ -84,13 +128,29 @@ impl Drop for Pool {
     }
 }
 
+struct ActiveJob<'a>(&'a Shared);
+
+impl Drop for ActiveJob<'_> {
+    fn drop(&mut self) {
+        let mut state = self
+            .0
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        state.active = state.active.saturating_sub(1);
+        if state.active == 0 {
+            self.0.finished.notify_all();
+        }
+    }
+}
+
 /// One worker: runs queued work, the visible source's first, until the
 /// pool closes.
-fn work(shared: &(Mutex<State>, Condvar)) {
+fn work(shared: &Shared) {
     loop {
         let work = {
-            let (lock, ready) = shared;
-            let mut state = lock
+            let mut state = shared
+                .state
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             loop {
@@ -102,13 +162,16 @@ fn work(shared: &(Mutex<State>, Condvar)) {
                     .pop_front()
                     .or_else(|| state.background.pop_front())
                 {
+                    state.active += 1;
                     break work;
                 }
-                state = ready
+                state = shared
+                    .ready
                     .wait(state)
                     .unwrap_or_else(std::sync::PoisonError::into_inner);
             }
         };
+        let _active = ActiveJob(shared);
         if std::panic::catch_unwind(std::panic::AssertUnwindSafe(work)).is_err() {
             log::error!("iptv refresh: task panicked; worker remains available");
         }
@@ -334,5 +397,100 @@ mod tests {
         for _ in 2..20 {
             received.recv_timeout(Duration::from_secs(5)).unwrap();
         }
+    }
+
+    #[test]
+    fn close_and_drain_drops_queued_work_and_waits_for_active_worker() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        let pool = pool(1, 4);
+        let (started_tx, started_rx) = mpsc::channel();
+        let (release_tx, release_rx) = mpsc::channel();
+        let queued_ran = Arc::new(AtomicBool::new(false));
+        let queued_ran_worker = Arc::clone(&queued_ran);
+
+        assert!(pool.submit(
+            true,
+            Box::new(move || {
+                started_tx.send(()).unwrap();
+                release_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+            })
+        ));
+        started_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        assert!(pool.submit(
+            false,
+            Box::new(move || {
+                queued_ran_worker.store(true, Ordering::SeqCst);
+            })
+        ));
+
+        assert!(!pool.close_and_drain(Duration::ZERO));
+        assert!(!pool.submit(true, Box::new(|| panic!("closed pool must refuse work"))));
+        release_tx.send(()).unwrap();
+        assert!(pool.close_and_drain(Duration::from_secs(5)));
+        assert!(!queued_ran.load(Ordering::SeqCst));
+    }
+
+    #[test]
+    fn close_and_drain_completes_after_a_panicking_worker() {
+        let pool = pool(1, 2);
+        let (tx, rx) = mpsc::channel();
+        assert!(pool.submit(false, Box::new(|| panic!("synthetic refresh panic"))));
+        assert!(pool.submit(
+            false,
+            Box::new(move || {
+                tx.send(()).unwrap();
+            })
+        ));
+        rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        assert!(pool.close_and_drain(Duration::from_secs(5)));
+    }
+
+    #[test]
+    fn close_drops_queued_work_outside_pool_state_lock() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        let pool = Arc::new(pool(1, 4));
+        let (started_tx, started_rx) = mpsc::channel();
+        let (release_tx, release_rx) = mpsc::channel();
+        let dropped = Arc::new(AtomicBool::new(false));
+
+        assert!(pool.submit(
+            true,
+            Box::new(move || {
+                started_tx.send(()).unwrap();
+                let _ = release_rx.recv();
+            })
+        ));
+        started_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+
+        struct ReentrantDrop {
+            pool: Arc<Pool>,
+            dropped: Arc<AtomicBool>,
+        }
+        impl Drop for ReentrantDrop {
+            fn drop(&mut self) {
+                // Re-entering Pool methods from a queued closure's Drop must
+                // not deadlock against shared.state.
+                assert!(!self.pool.is_drained());
+                assert!(!self.pool.submit(true, Box::new(|| {})));
+                self.dropped.store(true, Ordering::SeqCst);
+            }
+        }
+        let guard = ReentrantDrop {
+            pool: Arc::clone(&pool),
+            dropped: Arc::clone(&dropped),
+        };
+        assert!(pool.submit(
+            false,
+            Box::new(move || {
+                let _guard = guard;
+            })
+        ));
+
+        assert!(!pool.close_and_drain(Duration::ZERO));
+        assert!(dropped.load(Ordering::SeqCst));
+        let _ = release_tx.send(());
+        assert!(pool.close_and_drain(Duration::from_secs(5)));
     }
 }

@@ -282,6 +282,31 @@ impl Runtime {
         self.store.begin();
         self.inspection.renew();
     }
+    fn cancel_active_imports(&self) {
+        if let Ok(mut wizard) = self.imports.wizard_import.try_borrow_mut()
+            && let Some((_, cancel)) = wizard.take()
+        {
+            cancel.cancel();
+        }
+        if let Ok(imports) = self.imports.imports.try_borrow() {
+            for (_, cancel) in imports.values() {
+                cancel.cancel();
+            }
+        }
+        if let Ok(completions) = self.imports.completions.try_borrow() {
+            for completion in completions.values().filter_map(Weak::upgrade) {
+                completion.cancel.cancel();
+                completion.guide.cancel();
+            }
+        }
+        if let Ok(updating) = self.imports.updating.try_borrow() {
+            for (_, work) in updating.iter() {
+                work.cancel.cancel();
+                work.guide.cancel();
+            }
+        }
+    }
+
     pub fn drain_services(&self) -> bool {
         let deadline = crate::time::Instant::now() + self.store.drain_limit();
         self.unbind();
@@ -291,6 +316,8 @@ impl Runtime {
         self.parental_lock();
         self.backup.sync.shut_down();
         self.cancel_guide_checks();
+        self.cancel_active_imports();
+        self.store.close_pool();
         self.cancel_all_stream_resolutions();
         // A Recently added sort still running must not hold the analysis
         // lane's teardown barrier.
@@ -301,9 +328,7 @@ impl Runtime {
         let drained = self
             .store
             .drain_on_shutdown_until(deadline, || self.inspection.cancel_requests());
-        if let Some((_, cancel)) = self.imports.wizard_import.borrow_mut().take() {
-            cancel.cancel();
-        }
+        let imports_drained = self.store.drain_pool(deadline);
         let probes_drained = self
             .inspection
             .drain_workers(deadline.saturating_duration_since(crate::time::Instant::now()));
@@ -314,7 +339,7 @@ impl Runtime {
         self.store.retire();
         self.inspection.clear();
         self.repairs.borrow_mut().clear();
-        drained && probes_drained && cast_drained && vod_drained
+        drained && imports_drained && probes_drained && cast_drained && vod_drained
     }
 
     pub fn bind_browser(&self, observe: impl Fn() -> BrowserState + 'static) {
@@ -441,22 +466,9 @@ impl Drop for Runtime {
         // Cancel it before fallback draining waits for that lane's barrier.
         self.vod.cancel_discovery();
         self.recordings.detach_ui();
-        if let Some((_, cancel)) = self.imports.wizard_import.borrow().as_ref() {
-            cancel.cancel();
-        }
+        self.cancel_guide_checks();
+        self.cancel_active_imports();
         self.cancel_all_stream_resolutions();
-        for (_, cancel) in self.imports.imports.borrow().values() {
-            cancel.cancel();
-        }
-        for completion in self
-            .imports
-            .completions
-            .borrow()
-            .values()
-            .filter_map(Weak::upgrade)
-        {
-            completion.cancel.cancel();
-        }
         // Hosts normally drain explicitly. Unwinding or an abandoned owner must
         // also attempt to close its cipher connections before process-level
         // SQLCipher cleanup can free their private heap. These are this UI owner's lanes;
@@ -466,12 +478,16 @@ impl Drop for Runtime {
         if !self.lifecycle.shutdown_requested().replace(true) {
             let deadline = crate::time::Instant::now() + self.store.drain_limit();
             self.inspection.close_workers();
+            self.store.close_pool();
             self.close_cast();
             if !self
                 .store
                 .drain_on_shutdown_until(deadline, || self.inspection.cancel_requests())
             {
                 log::error!("iptv persistence: fallback store drain did not finish at disposal");
+            }
+            if !self.store.drain_pool(deadline) {
+                log::error!("iptv imports: fallback worker drain did not finish at disposal");
             }
             if !self
                 .inspection
