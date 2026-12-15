@@ -311,6 +311,30 @@ fn template_offsets_follow_the_corrected_buffered_seek_and_live_suffix() {
 }
 
 #[test]
+fn template_lookup_runs_once_per_distinct_formatted_instant() {
+    thread_local! {
+        static CALLS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    }
+    let ch = channel(
+        r#"catchup="append" catchup-days="1" catchup-source="?start={H}{M}{S}&end={end:H-M}&now={now:H-M}""#,
+        "https://live.example.test/{lutc:H-M}",
+    );
+    let request = CatchupRequest {
+        template_offset_at: Some(|_| {
+            CALLS.set(CALLS.get() + 1);
+            0
+        }),
+        ..CatchupRequest::new(60, 120, 120)
+    };
+    CALLS.set(0);
+    assert_eq!(
+        build_catchup_url(&ch, request).as_deref(),
+        Ok("https://live.example.test/00-02?start=000100&end=00-02&now=00-02")
+    );
+    assert_eq!(CALLS.get(), 2);
+}
+
+#[test]
 fn shift_keeps_query_bytes() {
     // A signed token whose bytes a re-encoding would change.
     let live = "http://live.example.com/ch/1.m3u8?sig=ab~c%2fd%7e&k=a=b&flag&utc=5#frag";

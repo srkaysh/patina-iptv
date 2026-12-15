@@ -148,6 +148,7 @@ pub fn expand_live_url(url: &str, now: i64, local_offset_secs: i32) -> String {
         on_air: true,
         local_offset_secs,
         template_offset_at: None,
+        local_times: Default::default(),
         catchup_id: None,
     };
     // Live scope never fails: `{catchup-id}` is left as it is there.
@@ -277,6 +278,7 @@ fn window<'a>(
         on_air: end > now,
         local_offset_secs: req.local_offset_secs,
         template_offset_at: req.template_offset_at,
+        local_times: Default::default(),
         catchup_id: req.catchup_id,
     })
 }
