@@ -3,7 +3,7 @@ use iptv_core::guide::Schedule;
 use iptv_epg::{ChannelKey, UnixTime};
 use iptv_library::SourceId;
 use iptv_search::{ChannelIndex, ProgramIndex, SearchHistory};
-use std::cell::{Cell, RefCell};
+use std::cell::RefCell;
 use std::rc::Rc;
 
 /// Search lifetime state stays together; only this module can mutate it.
@@ -11,7 +11,6 @@ use std::rc::Rc;
 pub(crate) struct State {
     indexes: RefCell<Indexes>,
     history: RefCell<History>,
-    generation: Cell<u64>,
 }
 
 /// A failed operation can still install a current snapshot on readback.
@@ -186,15 +185,6 @@ impl crate::Runtime {
                 }
             }
         }
-    }
-
-    pub fn begin_search(&self) -> u64 {
-        let next = self.search.generation.get() + 1;
-        self.search.generation.set(next);
-        next
-    }
-    pub fn search_is_current(&self, ticket: u64) -> bool {
-        self.search.generation.get() == ticket
     }
 
     pub fn prepare_search_channels(&self, version: u64, schedule: &dyn iptv_core::guide::Schedule) {

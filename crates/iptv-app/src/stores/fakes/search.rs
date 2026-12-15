@@ -21,7 +21,6 @@ pub(crate) struct FakeSearchPort {
     timing: Rc<Cell<(UnixTime, u8)>>,
     history: Rc<RefCell<Option<Vec<String>>>>,
     clear: Rc<Cell<u64>>,
-    ticket: Rc<Cell<u64>>,
 }
 
 impl FakeSearchPort {
@@ -90,16 +89,6 @@ impl SearchPort for FakeSearchPort {
     fn install_program_index(&self, _index: ProgramIndex) {}
 
     fn release_program_index(&self) {}
-
-    fn begin_search(&self) -> u64 {
-        let ticket = self.ticket.get().wrapping_add(1);
-        self.ticket.set(ticket);
-        ticket
-    }
-
-    fn search_is_current(&self, ticket: u64) -> bool {
-        self.ticket.get() == ticket
-    }
 
     fn search_channels(
         &self,

@@ -207,14 +207,6 @@ impl SearchPort for LiveSearchPort {
         self.runtime.release_program_index();
     }
 
-    fn begin_search(&self) -> u64 {
-        self.runtime.begin_search()
-    }
-
-    fn search_is_current(&self, ticket: u64) -> bool {
-        self.runtime.search_is_current(ticket)
-    }
-
     fn search_channels(
         &self,
         query: &str,
