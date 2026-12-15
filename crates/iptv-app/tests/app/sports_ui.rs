@@ -1227,8 +1227,15 @@ fn fixture_search_opens_the_same_game_and_restores_its_result() {
     config.environment.os = Os::Linux;
     let mut app = Headless::start_controlled(config).unwrap();
     step(app.press("id:wizard-welcome-sports"));
-    wait_text(&mut app, "sports-focused-event", "Northport – Lake City");
-    step(app.press("id:sports-groups >> role:tab[NFL]"));
+    // The live game can have started yesterday, so Today may focus another league.
+    step(app.wait_for("id:sports-timeline >> role:cell[/Northport – Lake City/]"));
+    let nfl = "id:sports-groups >> role:tab[NFL]";
+    step(app.press(nfl));
+    step(
+        app.wait_until("NFL selected", Duration::from_secs(3), |screen| {
+            screen.selected(nfl).unwrap_or(false)
+        }),
+    );
     wait_text(&mut app, "sports-focused-event", "Ridgefield – High Plains");
     step(app.wait_for("id:sports-timeline >> role:cell[/Ridgefield – High Plains/]"));
     step(app.press("id:sports-groups >> role:tab[College football]"));

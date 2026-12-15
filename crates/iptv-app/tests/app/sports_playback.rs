@@ -341,6 +341,16 @@ fn an_ordinary_guide_replay_returns_to_the_guide_after_the_same_sports_replay() 
     assert!(!app.screen().matches("id:sports-screen").unwrap());
 }
 
+// Summit tips off in an hour and can fall outside Today near midnight.
+fn open_nba_schedule(app: &mut Headless) {
+    open_rail_item(app, "Sports hub");
+    let nba = "id:sports-groups >> role:tab[NBA]";
+    step(app.press(nba));
+    step(app.wait_until("NBA schedule selected", WAIT, |screen| {
+        screen.selected(nba).unwrap_or(false)
+    }));
+}
+
 #[test]
 fn portrait_tap_plays_a_game_and_more_options_leaves_the_preview_in_place() {
     fn here() {}
@@ -369,7 +379,7 @@ fn portrait_tap_plays_a_game_and_more_options_leaves_the_preview_in_place() {
     let surface = crate::vod_library::player(app);
     let requests = iptv_app::main_tune_requests();
     let before = iptv_app::player_opens(0);
-    open_rail_item(app, "Sports hub");
+    open_nba_schedule(app);
     step(app.wait_for("id:sports-timeline >> role:cell[/^Northport – Summit/]"));
     assert!(!app.screen().matches("id:sports-agenda").unwrap());
     for node in app
@@ -483,7 +493,7 @@ fn watching_a_verified_airing_previews_then_promotes_and_back_restores_the_game(
     let ordinary = iptv_app::player_opens(0);
     let requests = iptv_app::main_tune_requests();
 
-    open_rail_item(app, "Sports hub");
+    open_nba_schedule(app);
     wait_text(app, "sports-focused-event", CURRENT_GAME);
     step(app.press_key("down"));
     step(app.press_key("right"));
@@ -2102,7 +2112,7 @@ fn a_pin_protected_channel_offers_no_game_panel_row() {
     );
     let app = &mut fixture.app;
     let before = iptv_app::player_opens(0);
-    open_rail_item(app, "Sports hub");
+    open_nba_schedule(app);
     wait_text(app, "sports-focused-event", OTHER_GAME);
     assert!(!app.screen().matches("text:Northport – Lake City").unwrap());
     step(app.press_key("m"));
