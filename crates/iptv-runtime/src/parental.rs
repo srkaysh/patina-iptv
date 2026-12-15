@@ -132,7 +132,8 @@ pub enum SettingsGuard<'a> {
     ConfiguredPin,
     /// Editing setting `key`: stricter for `parental.*` keys (always requires a
     /// configured PIN and active settings grant) and requires a configured PIN
-    /// or grant when [`SettingsPinScope::BlockedContentAndSettings`] is active.
+    /// and active settings grant when [`SettingsPinScope::BlockedContentAndSettings`]
+    /// is active.
     SettingEdit(&'a str),
 }
 
@@ -729,11 +730,20 @@ impl Runtime {
     /// Evaluates a typed [`SettingsGuard`] against the live PIN scope,
     /// credential presence, and active settings grant.
     pub fn parental_settings_guard(&self, guard: SettingsGuard<'_>) -> bool {
-        guard.requires_pin(
-            self.parental_pin_scope(),
-            self.parental_has_pin(),
-            self.parental_settings_allowed(),
-        )
+        match guard {
+            SettingsGuard::SettingsArea => {
+                self.parental_pin_scope() == SettingsPinScope::BlockedContentAndSettings
+                    && !self.parental_settings_allowed()
+            }
+            SettingsGuard::ConfiguredPin => {
+                self.parental_has_pin() && !self.parental_settings_allowed()
+            }
+            SettingsGuard::SettingEdit(key) => {
+                (key.starts_with("parental.")
+                    || self.parental_pin_scope() == SettingsPinScope::BlockedContentAndSettings)
+                    && (!self.parental_has_pin() || !self.parental_settings_allowed())
+            }
+        }
     }
     pub async fn parental_set_blocked(&self, target: Target, blocked: bool) -> Result<(), Error> {
         self.parental_refresh().await?;
@@ -2207,63 +2217,76 @@ mod source_tests {
         )));
         owner.start_services();
 
-        // Pure truth-table check across all (scope, has_pin, settings_allowed) combinations.
-        assert!(!SettingsGuard::SettingsArea.requires_pin(
+        // Exhaustive truth-table check across all 32 (guard, scope, has_pin, settings_allowed) cells.
+        for scope in [
             SettingsPinScope::BlockedContent,
-            true,
-            false
-        ));
-        assert!(SettingsGuard::SettingsArea.requires_pin(
             SettingsPinScope::BlockedContentAndSettings,
-            false,
-            false
-        ));
-        assert!(!SettingsGuard::SettingsArea.requires_pin(
-            SettingsPinScope::BlockedContentAndSettings,
-            false,
-            true
-        ));
-        assert!(SettingsGuard::ConfiguredPin.requires_pin(
-            SettingsPinScope::BlockedContent,
-            true,
-            false
-        ));
-        assert!(!SettingsGuard::ConfiguredPin.requires_pin(
-            SettingsPinScope::BlockedContentAndSettings,
-            false,
-            false
-        ));
-        assert!(
-            SettingsGuard::SettingEdit("parental.live_enabled").requires_pin(
-                SettingsPinScope::BlockedContent,
-                false,
-                true
-            )
-        );
-        assert!(!SettingsGuard::SettingEdit("guide.autoplay").requires_pin(
-            SettingsPinScope::BlockedContent,
-            true,
-            false
-        ));
-        assert!(SettingsGuard::SettingEdit("guide.autoplay").requires_pin(
-            SettingsPinScope::BlockedContentAndSettings,
-            false,
-            true
-        ));
-        assert!(
-            !SettingsGuard::SettingEdit("parental.live_enabled").requires_pin(
-                SettingsPinScope::BlockedContentAndSettings,
-                true,
-                true
-            )
-        );
+        ] {
+            let covers_settings = scope == SettingsPinScope::BlockedContentAndSettings;
+            for has_pin in [false, true] {
+                for settings_allowed in [false, true] {
+                    assert_eq!(
+                        SettingsGuard::SettingsArea.requires_pin(scope, has_pin, settings_allowed),
+                        covers_settings && !settings_allowed,
+                        "SettingsArea ({scope:?}, has_pin={has_pin}, allowed={settings_allowed})"
+                    );
+                    assert_eq!(
+                        SettingsGuard::ConfiguredPin.requires_pin(scope, has_pin, settings_allowed),
+                        has_pin && !settings_allowed,
+                        "ConfiguredPin ({scope:?}, has_pin={has_pin}, allowed={settings_allowed})"
+                    );
+                    assert_eq!(
+                        SettingsGuard::SettingEdit("guide.autoplay").requires_pin(
+                            scope,
+                            has_pin,
+                            settings_allowed
+                        ),
+                        covers_settings && (!has_pin || !settings_allowed),
+                        "SettingEdit(ordinary) ({scope:?}, has_pin={has_pin}, allowed={settings_allowed})"
+                    );
+                    assert_eq!(
+                        SettingsGuard::SettingEdit("parental.live_enabled").requires_pin(
+                            scope,
+                            has_pin,
+                            settings_allowed
+                        ),
+                        !has_pin || !settings_allowed,
+                        "SettingEdit(parental.*) ({scope:?}, has_pin={has_pin}, allowed={settings_allowed})"
+                    );
+                }
+            }
+        }
 
-        // Live Runtime check: missing PIN -> configured locked -> granted -> relocked.
+        // Pre-refresh (!ready) under default BlockedContent: fail-closed on parental_settings_allowed.
+        assert!(!owner.parental_is_ready());
+        assert!(!owner.parental_settings_guard(SettingsGuard::SettingsArea));
+        assert!(!owner.parental_settings_guard(SettingsGuard::ConfiguredPin));
+        assert!(!owner.parental_settings_guard(SettingsGuard::SettingEdit("guide.autoplay")));
+        assert!(owner.parental_settings_guard(SettingsGuard::SettingEdit("parental.live_enabled")));
+
+        // Live Runtime check: missing PIN under both scopes -> configured locked -> granted -> expired -> relocked.
         owner.parental_refresh().await.unwrap();
         assert_eq!(owner.parental_pin_scope(), SettingsPinScope::BlockedContent);
         assert!(!owner.parental_settings_guard(SettingsGuard::SettingsArea));
         assert!(!owner.parental_settings_guard(SettingsGuard::ConfiguredPin));
         assert!(!owner.parental_settings_guard(SettingsGuard::SettingEdit("guide.autoplay")));
+        assert!(owner.parental_settings_guard(SettingsGuard::SettingEdit("parental.live_enabled")));
+
+        // Missing PIN under BlockedContentAndSettings: SettingsArea & ConfiguredPin allow,
+        // SettingEdit (both ordinary and parental.*) still requires PIN setup.
+        owner
+            .set_setting(
+                "parental.require_pin_for",
+                iptv_settings::Value::choice("blocked_content_and_settings"),
+            )
+            .unwrap();
+        assert_eq!(
+            owner.parental_pin_scope(),
+            SettingsPinScope::BlockedContentAndSettings
+        );
+        assert!(!owner.parental_settings_guard(SettingsGuard::SettingsArea));
+        assert!(!owner.parental_settings_guard(SettingsGuard::ConfiguredPin));
+        assert!(owner.parental_settings_guard(SettingsGuard::SettingEdit("guide.autoplay")));
         assert!(owner.parental_settings_guard(SettingsGuard::SettingEdit("parental.live_enabled")));
 
         owner
@@ -2274,6 +2297,12 @@ mod source_tests {
             .set_setting(
                 "parental.require_pin_for",
                 iptv_settings::Value::choice("blocked_content"),
+            )
+            .unwrap();
+        owner
+            .set_setting(
+                "parental.unlock_window",
+                iptv_settings::Value::choice("min_10"),
             )
             .unwrap();
         owner.parental_lock();
@@ -2305,6 +2334,24 @@ mod source_tests {
             !owner.parental_settings_guard(SettingsGuard::SettingEdit("parental.live_enabled"))
         );
 
+        // Time-expired grant under min_10: backdate grant timestamp to 0 without explicit lock.
+        owner
+            .parental
+            .borrow_mut()
+            .access
+            .unlock(Target::settings(), 0);
+        assert!(owner.parental_settings_guard(SettingsGuard::SettingsArea));
+        assert!(owner.parental_settings_guard(SettingsGuard::ConfiguredPin));
+        assert!(owner.parental_settings_guard(SettingsGuard::SettingEdit("guide.autoplay")));
+        assert!(owner.parental_settings_guard(SettingsGuard::SettingEdit("parental.live_enabled")));
+
+        // Re-grant then verify settings-only relock revokes access.
+        let grant = owner
+            .parental_verify_pin(Target::settings(), Pin::parse("2468").unwrap())
+            .await
+            .unwrap();
+        owner.parental_grant(grant).unwrap();
+        assert!(!owner.parental_settings_guard(SettingsGuard::SettingsArea));
         owner.parental_lock_settings();
         assert!(owner.parental_settings_guard(SettingsGuard::SettingsArea));
         assert!(owner.parental_settings_guard(SettingsGuard::ConfiguredPin));
@@ -2312,5 +2359,24 @@ mod source_tests {
         assert!(owner.parental_settings_guard(SettingsGuard::SettingEdit("parental.live_enabled")));
 
         assert!(owner.drain_services());
+
+        // Reopened persisted runtime pre-refresh (!ready) with BlockedContentAndSettings:
+        // SettingsArea and SettingEdit fail closed before parental_refresh().
+        let reopened = std::rc::Rc::new(Runtime::new(crate::Ports::new(
+            directory.path().to_owned(),
+            |_| Ok(iptv_store_sqlite::DatabaseKey::from_bytes([0x7a; 32])),
+        )));
+        reopened.load_settings();
+        assert!(!reopened.parental_is_ready());
+        assert_eq!(
+            reopened.parental_pin_scope(),
+            SettingsPinScope::BlockedContentAndSettings
+        );
+        assert!(reopened.parental_settings_guard(SettingsGuard::SettingsArea));
+        assert!(!reopened.parental_settings_guard(SettingsGuard::ConfiguredPin));
+        assert!(reopened.parental_settings_guard(SettingsGuard::SettingEdit("guide.autoplay")));
+        assert!(
+            reopened.parental_settings_guard(SettingsGuard::SettingEdit("parental.live_enabled"))
+        );
     }
 }
