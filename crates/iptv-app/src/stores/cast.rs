@@ -471,13 +471,8 @@ impl CastStore {
                 || self.airplay_in_use())
     }
 
-    pub(crate) fn local_blocked(&self) -> bool {
-        if self.remote.get_untracked() || self.busy.get_untracked() {
-            self.notices().notify(StoreNotice::CastLocalBlocked);
-            true
-        } else {
-            false
-        }
+    pub(crate) fn notify_local_blocked(&self) {
+        self.notices().notify(StoreNotice::CastLocalBlocked);
     }
 
     pub(crate) fn supports(&self, command: Command) -> bool {
@@ -2460,6 +2455,274 @@ mod tests {
 
                 fx.dispose();
             })
+        });
+    }
+}
+
+#[cfg(test)]
+mod eligibility_tests {
+    //! A connection, active receiver, and pending return have different UI effects.
+    //! Drive each transition with the fake transport's completions.
+
+    use super::*;
+    use crate::playback::multiview;
+    use crate::root::cast;
+    use crate::stores::fakes::cast::{
+        DeferredTasks, FakeCastPort, RecordingUi, fake_prepared, hooks, sample_receiver,
+    };
+    use crate::stores::fakes::playback_controllers_tests::{
+        record_effect,
+        seeded::{SeedOptions, run_seeded_async},
+    };
+    use crate::stores::window::FixtureStores;
+    use iptv_presentation::capabilities::{Availability, Reason};
+    use iptv_presentation::cast::LocalPlaybackRestriction::{Busy, Casting};
+    use nsh_core::element::{Runtime, create_root};
+
+    const CAST_OFFER_BLOCKED: Availability = Availability::Unavailable(Reason::Casting);
+
+    #[test]
+    fn eligibility_tracks_both_flags_and_refusal_posts_once_without_subscribing() {
+        let runtime = Runtime::default();
+        let _entered = runtime.enter();
+        let (owner, ()) = create_root(|| {
+            let ui = Owner::current();
+            let log = RecordingUi::default();
+            let store = CastStore::new(
+                true,
+                FakeCastPort::default(),
+                DeferredTasks::default(),
+                log.clone(),
+                log.clone(),
+                hooks(),
+            );
+            FixtureStores::default().with(store).provide();
+            let evaluations = Rc::new(std::cell::Cell::new(0usize));
+            let count = Rc::clone(&evaluations);
+            let query = computed(move || {
+                count.set(count.get() + 1);
+                cast::local_playback_restriction(ui)
+            });
+            let action = computed(move || cast::refuse_local_playback(ui));
+            assert_eq!(query.get(), None);
+            assert!(!action.get());
+            for (remote, busy, expected) in [
+                (true, false, Some(Casting)),
+                (true, true, Some(Casting)),
+                (false, true, Some(Busy)),
+                (false, false, None),
+            ] {
+                let before = evaluations.get();
+                store.state.update(|state| {
+                    state.remote = remote;
+                    state.busy = busy;
+                });
+                // Even a busy change masked by active casting must update the subscription.
+                assert_eq!(query.get(), expected);
+                assert!(evaluations.get() > before);
+                assert!(!action.get());
+                assert_eq!(untracked(|| cast::local_playback_restriction(ui)), expected);
+            }
+            assert!(log.notices.borrow().is_empty());
+            assert!(!cast::refuse_local_playback(ui));
+            assert!(log.notices.borrow().is_empty());
+            store.state.update(|s| s.busy = true);
+            assert!(cast::refuse_local_playback(ui));
+            assert_eq!(*log.notices.borrow(), vec![StoreNotice::CastLocalBlocked]);
+        });
+        owner.dispose();
+    }
+
+    #[test]
+    fn multiview_offer_distinguishes_remote_from_busy() {
+        crate::stores::fakes::playback_controllers_tests::with_fixture(|fx| {
+            for (remote, busy) in [(false, false), (false, true), (true, false), (true, true)] {
+                fx.cast.state.update(|state| {
+                    state.remote = remote;
+                    state.busy = busy;
+                });
+                assert_eq!(
+                    multiview::availability(fx.owner) == CAST_OFFER_BLOCKED,
+                    remote
+                );
+            }
+            fx.dispose();
+        });
+    }
+
+    struct Session {
+        ui: Owner,
+        store: CastStore,
+        port: FakeCastPort,
+        tasks: DeferredTasks,
+        log: RecordingUi,
+        key: String,
+    }
+
+    impl Session {
+        fn connect(&self, admitted: Result<bool, Error>) {
+            let (finish_prep, prep_rx) = futures_channel::oneshot::channel();
+            *self.port.state.pending_prepare_native.borrow_mut() = Some(prep_rx);
+            let (finish_admit, admit_rx) = futures_channel::oneshot::channel();
+            *self.port.state.pending_admit.borrow_mut() = Some(admit_rx);
+            self.store.select_airplay();
+            self.tasks.poll();
+            assert_eq!(
+                (cast::is_remote(self.ui), cast::is_busy(self.ui)),
+                (false, true)
+            );
+            assert_eq!(
+                untracked(|| cast::local_playback_restriction(self.ui)),
+                Some(Busy)
+            );
+            assert!(finish_prep.send(Ok(fake_prepared())).is_ok());
+            self.tasks.poll();
+            assert!(finish_admit.send(admitted).is_ok());
+            self.tasks.poll();
+        }
+    }
+
+    fn with_session(test: impl FnOnce(Session, &dyn Fn()) + Send + 'static) {
+        run_seeded_async(SeedOptions::default(), |env| {
+            Box::pin(async move {
+                let schedule = env.runtime.schedule();
+                let authority = iptv_runtime::Runtime::playback_authority(&*schedule, 0)
+                    .expect("seeded authority");
+                let grant = env
+                    .runtime
+                    .authorize_cast_playback(authority.clone())
+                    .await
+                    .unwrap()
+                    .expect("seeded grant");
+                let (epg, local) = iptv_guide::combined::epg_channel(&*schedule, 0).unwrap();
+                let key = schedule.channel_key(0).unwrap();
+                let target = authority.channel_target(key.clone());
+                let port = FakeCastPort::default();
+                port.state.native_cast_available.set(true);
+                port.state.allow_reserve_and_load.set(true);
+                *port.state.cast_channel_target.borrow_mut() = Some(target.clone());
+                *port.state.resolved_channels.borrow_mut() = vec![(target, 0)];
+                let reset_plan = || {
+                    let resolve = || {
+                        epg.resolve(
+                            local,
+                            None,
+                            iptv_runtime::time::playback_clock(1_800_000_000, None),
+                        )
+                    };
+                    *port.state.plan_channel.borrow_mut() = Some(CastChannelPlan {
+                        key: key.clone(),
+                        resolution: resolve(),
+                        context: None,
+                        authority: authority.clone(),
+                    });
+                    *port.state.authorize_grant.borrow_mut() = Some(grant.clone());
+                    *port.state.resolve_source.borrow_mut() = Some(resolve().ready().unwrap());
+                };
+                reset_plan();
+                let tasks = DeferredTasks::default();
+                let log = RecordingUi::default();
+                let (ui, store) = create_root(|| {
+                    let mut h = hooks();
+                    let live = iptv_core::parental::Target::live(
+                        authority.source(),
+                        authority.channel().id.as_str(),
+                    );
+                    h.live_target = Rc::new(move |_| Some(live.clone()));
+                    let store = CastStore::new(
+                        true,
+                        port.clone(),
+                        tasks.clone(),
+                        log.clone(),
+                        log.clone(),
+                        h,
+                    );
+                    FixtureStores::default().with(store).provide();
+                    store
+                });
+                test(
+                    Session {
+                        ui,
+                        store,
+                        port: port.clone(),
+                        tasks,
+                        log,
+                        key: key.clone(),
+                    },
+                    &reset_plan,
+                );
+            })
+        });
+    }
+
+    #[test]
+    fn multiview_tracks_cast_admission_and_return_to_local() {
+        with_session(|session, _| {
+            let ui = session.ui;
+            let trace = record_effect(ui, move || {
+                (
+                    cast::is_remote(ui),
+                    cast::is_busy(ui),
+                    multiview::availability(ui) == CAST_OFFER_BLOCKED,
+                )
+            });
+            assert_eq!(trace.borrow().last(), Some(&(false, false, false)));
+            session.connect(Ok(false));
+            assert!(trace.borrow().contains(&(false, true, false)));
+            assert_eq!(trace.borrow().last(), Some(&(true, false, true)));
+            *session.port.state.cast_target.borrow_mut() =
+                Some((Target::Network(sample_receiver("tv-1", "TV")), session.key));
+            session.port.state.active_ticket.set(Some(1));
+            let (finish_stop, stop_rx) = futures_channel::oneshot::channel();
+            *session.port.state.pending_command.borrow_mut() = Some(stop_rx);
+            session.store.local_action(LocalAction::PlayHere);
+            session.tasks.poll();
+            assert_eq!(trace.borrow().last(), Some(&(true, true, true)));
+            finish_stop.send(Ok(())).unwrap();
+            session.tasks.poll();
+            assert_eq!(trace.borrow().last(), Some(&(false, false, false)));
+            assert!(
+                trace
+                    .borrow()
+                    .iter()
+                    .all(|(remote, _, blocked)| remote == blocked)
+            );
+            assert!(
+                !session
+                    .log
+                    .notices
+                    .borrow()
+                    .contains(&StoreNotice::CastLocalBlocked)
+            );
+            ui.dispose();
+        });
+    }
+
+    #[test]
+    fn cancelled_connection_allows_retry_and_disposal_clears_restriction() {
+        with_session(|session, reset_plan| {
+            let ui = session.ui;
+            session.connect(Err(Error::Cancelled));
+            assert_eq!((cast::is_remote(ui), cast::is_busy(ui)), (false, false));
+            assert_eq!(untracked(|| cast::local_playback_restriction(ui)), None);
+            assert!(
+                !session
+                    .log
+                    .notices
+                    .borrow()
+                    .contains(&StoreNotice::CastLocalBlocked)
+            );
+            reset_plan();
+            session.connect(Ok(false));
+            assert_eq!((cast::is_remote(ui), cast::is_busy(ui)), (true, false));
+            assert_eq!(multiview::availability(ui), CAST_OFFER_BLOCKED);
+            let notices = session.log.notices.borrow().len();
+            ui.dispose();
+            assert!(!cast::is_remote(ui));
+            assert!(!cast::is_busy(ui));
+            assert_eq!(untracked(|| cast::local_playback_restriction(ui)), None);
+            assert_ne!(multiview::availability(ui), CAST_OFFER_BLOCKED);
+            assert_eq!(session.log.notices.borrow().len(), notices);
         });
     }
 }

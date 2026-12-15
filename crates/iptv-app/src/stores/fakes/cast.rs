@@ -477,7 +477,7 @@ impl TaskPort for ReadyTasks {
 
 #[derive(Clone, Default)]
 pub(crate) struct RecordingUi {
-    notices: Rc<RefCell<Vec<StoreNotice>>>,
+    pub(crate) notices: Rc<RefCell<Vec<StoreNotice>>>,
     keyboard_dismissed: Rc<Cell<usize>>,
 }
 

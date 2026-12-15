@@ -155,9 +155,8 @@ playback/browse_playback.rs	root::shared::library_shown_untracked
 playback/browse_playback.rs	root::shared::now_ms
 playback/browse_playback.rs	root::sports::visible
 playback/external_player.rs	root::cast::clear_interruption
-playback/external_player.rs	root::cast::is_busy
-playback/external_player.rs	root::cast::is_remote
-playback/external_player.rs	root::cast::local_blocked
+playback/external_player.rs	root::cast::local_playback_restriction
+playback/external_player.rs	root::cast::refuse_local_playback
 playback/external_player.rs	root::chrome::ChromeCommand
 playback/external_player.rs	root::chrome::apply
 playback/external_player.rs	root::chrome::mode_untracked
@@ -193,9 +192,8 @@ playback/interruption.rs	root::player::command
 playback/interruption.rs	root::player::paused
 playback/interruption.rs	root::player::player
 playback/interruption.rs	root::player::report_interruption
-playback/multiview.rs	root::cast::is_busy
 playback/multiview.rs	root::cast::is_remote
-playback/multiview.rs	root::cast::local_blocked
+playback/multiview.rs	root::cast::local_playback_restriction
 playback/multiview.rs	root::chrome::ChromeCommand
 playback/multiview.rs	root::chrome::apply
 playback/multiview.rs	root::chrome::keys_shown
@@ -294,8 +292,7 @@ playback/picker.rs	stores::player::PicturePickerPort
 playback/picker.rs	stores::player::PlaybackFacts
 playback/picker.rs	stores::shared::SharedCommand
 playback/picker.rs	stores::shared::SharedStore
-playback/pip.rs	root::cast::is_busy
-playback/pip.rs	root::cast::is_remote
+playback/pip.rs	root::cast::local_playback_restriction
 playback/pip.rs	root::channels_list::close
 playback/pip.rs	root::channels_list::is_open_untracked
 playback/pip.rs	root::chrome::ChromeCommand
@@ -330,8 +327,8 @@ playback/play_bar/progress.rs	stores::play_bar::PlayBarStore
 playback/play_bar/strip.rs	stores::play_bar::PlayBarCommand
 playback/play_bar/strip.rs	stores::play_bar::PlayBarStore
 playback/player.rs	root::cast::is_remote
-playback/player.rs	root::cast::local_blocked
 playback/player.rs	root::cast::paused_now
+playback/player.rs	root::cast::refuse_local_playback
 playback/player.rs	root::cast::set_paused
 playback/player.rs	root::cast::store
 playback/player.rs	root::chrome::ChromeCommand
@@ -643,7 +640,7 @@ root/guide.rs	stores::window::WindowSet
 root/guide.rs	stores::window::WindowSet.guide
 root/live_tune.rs	root::cast::change
 root/live_tune.rs	root::cast::is_busy
-root/live_tune.rs	root::cast::local_blocked
+root/live_tune.rs	root::cast::refuse_local_playback
 root/live_tune.rs	root::chrome::ChromeCommand
 root/live_tune.rs	root::chrome::apply
 root/live_tune.rs	root::guide::GuideCommand
@@ -963,7 +960,7 @@ root/rate_match.rs	root::player::try_player
 root/rate_match.rs	stores::rate_match::RateMatchStore
 root/rate_match.rs	stores::window::WindowSet
 root/rate_match.rs	stores::window::WindowSet.rate_match
-root/recordings.rs	root::cast::local_blocked
+root/recordings.rs	root::cast::refuse_local_playback
 root/recordings.rs	root::chrome::ChromeCommand
 root/recordings.rs	root::chrome::apply
 root/recordings.rs	root::chrome::mode_untracked
@@ -1095,7 +1092,7 @@ root/sports.rs	stores::window::WindowSet
 root/sports.rs	stores::window::WindowSet.menu
 root/sports.rs	stores::window::WindowSet.wizard
 root/sports_tune.rs	root::cast::is_busy
-root/sports_tune.rs	root::cast::local_blocked
+root/sports_tune.rs	root::cast::refuse_local_playback
 root/sports_tune.rs	root::chrome::ChromeCommand
 root/sports_tune.rs	root::chrome::apply
 root/sports_tune.rs	root::live_tune::LiveTuneEpoch

@@ -8,7 +8,7 @@ use iptv_presentation::external_player::Handoff;
 use iptv_presentation::lists::{Entry, ListId};
 use iptv_runtime::Runtime;
 use iptv_runtime::model::{ResolveFailure, StreamPurpose};
-use nsh_core::prelude::Owner;
+use nsh_core::prelude::{Owner, untracked};
 use std::rc::Rc;
 
 use crate::root::external_player::ExternalTransport;
@@ -276,15 +276,12 @@ fn open_from(
     let Some((list, group_index)) = group(ui) else {
         return Outcome::Internal;
     };
-    if nsh_core::prelude::untracked(|| {
-        crate::root::cast::is_remote(ui) || crate::root::cast::is_busy(ui)
-    }) {
-        return if archive.is_some() || choice.is_some() {
-            let _ = crate::root::cast::local_blocked(ui);
-            Outcome::Handled
-        } else {
-            Outcome::Internal
-        };
+    if archive.is_some() || choice.is_some() {
+        if crate::root::cast::refuse_local_playback(ui) {
+            return Outcome::Handled;
+        }
+    } else if untracked(|| crate::root::cast::local_playback_restriction(ui)).is_some() {
+        return Outcome::Internal;
     }
     let schedule = crate::wiring::runtime_owner::schedule();
     if !schedule.group_channels(group_index).contains(&channel) {
@@ -408,9 +405,7 @@ fn open_from(
     crate::playback::browse_playback::hold(ui);
     let current = move || {
         crate::root::external_player::request_untracked(ui) == ticket
-            && !nsh_core::prelude::untracked(|| {
-                crate::root::cast::is_remote(ui) || crate::root::cast::is_busy(ui)
-            })
+            && untracked(|| crate::root::cast::local_playback_restriction(ui)).is_none()
             && group(ui).is_some_and(|(now, _)| now == list)
             && guarded
                 .as_ref()

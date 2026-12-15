@@ -269,9 +269,7 @@ fn sports_state(ui: Owner) -> Option<State> {
     if !ui.is_live()
         || crate::root::player::surface(ui) != Some(0)
         || crate::root::player::playback(ui) != Playback::Live
-        || crate::root::cast::is_remote(ui)
-        || crate::root::cast::is_busy(ui)
-        || crate::root::cast::local_blocked(ui)
+        || crate::root::cast::local_playback_restriction(ui).is_some()
     {
         return None;
     }
