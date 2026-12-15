@@ -1095,7 +1095,7 @@ fn verified_channels_offer_no_answer_to_forget_and_keep_playing() {
     let channel = "id:menu-panel >> role:menuitem[/^Local B.*Verified$/]";
     step(app.wait_for(channel));
     step(app.press_key("m"));
-    step(app.wait_for_gone("id:menu-title >> text:Northport – Lake City", WAIT));
+    step(app.wait_for_gone("id:menu-title", WAIT));
     wait_text(app, "player-card-game", "Live · On your channels");
     step(app.wait_for("id:player-card >> text:/Local B$/"));
     assert_eq!(iptv_app::player_opens(0), opens);
