@@ -2,6 +2,7 @@
 use crate::Playback;
 use crate::playback::player::TuneGroup;
 use iptv_core::guide::{Listing, Program, Schedule};
+use iptv_guide::combined::listing_window;
 use iptv_guide::playback::Archive;
 use iptv_presentation::lists::{ChannelList, ListId};
 use std::rc::Rc;
@@ -56,16 +57,6 @@ pub(crate) struct Choice {
     playing_context: bool,
     pending: crate::playback::player::PendingArchive,
     end: i64,
-}
-
-// Match the instant used by EpgSchedule::program_at. A gap or a generated
-// channel has no EPG occurrence and retains its existing minute-based path.
-fn listing_window(schedule: &dyn Schedule, channel: usize, start: i32) -> Option<Archive> {
-    let (epg, local) = iptv_guide::combined::epg_channel(schedule, channel)?;
-    epg.archive_at(
-        local,
-        iptv_core::guide::unix_of(schedule, start).checked_add(59)?,
-    )
 }
 
 impl Choice {
@@ -670,6 +661,8 @@ mod tests {
         )
         .unwrap();
         for after in [
+            // The displayed minutes and title are unchanged.
+            guide(false, NOW, "original", NOW - 1799, false),
             guide(false, NOW, "original", NOW - 1200, false),
             guide(false, NOW, "replacement", NOW - 1800, false),
             guide(false, NOW, "original", NOW - 1800, true),

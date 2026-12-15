@@ -617,7 +617,10 @@ mod tap_tests {
         assert_eq!(tapped_row(&removed, Some(&key)), None);
     }
 
-    struct VersionedSchedule(u64);
+    struct VersionedSchedule {
+        version: u64,
+        revised: bool,
+    }
 
     impl Schedule for VersionedSchedule {
         fn channel_count(&self) -> usize {
@@ -644,7 +647,7 @@ mod tap_tests {
             SyntheticSchedule.catchup_days(channel)
         }
         fn channel_name(&self, channel: usize) -> String {
-            format!("Version {} Channel {}", self.0, channel + 1)
+            format!("Version {} Channel {}", self.version, channel + 1)
         }
         fn group_label(&self, group: usize) -> iptv_core::guide::GroupName {
             SyntheticSchedule.group_label(group)
@@ -654,13 +657,21 @@ mod tap_tests {
             channel: usize,
             program: iptv_core::guide::Program,
         ) -> Option<iptv_core::guide::Listing> {
+            if program == self.program_at(channel, 0) {
+                let title = if self.revised {
+                    "New listing"
+                } else {
+                    "Original listing"
+                };
+                return Some(iptv_core::guide::Listing::Title(title.to_owned()));
+            }
             SyntheticSchedule.listing(channel, program)
         }
         fn channel_key(&self, channel: usize) -> Option<String> {
-            Some(format!("synthetic:{}:{channel}", self.0))
+            Some(format!("synthetic:{}:{channel}", self.version))
         }
         fn find_channel(&self, key: &str) -> Option<usize> {
-            key.strip_prefix(&format!("synthetic:{}:", self.0))?
+            key.strip_prefix(&format!("synthetic:{}:", self.version))?
                 .parse()
                 .ok()
         }
@@ -749,16 +760,23 @@ mod tap_tests {
         let list = signal(Rc::new(ChannelList::new(0, vec![0])));
         let watched = signal(None::<usize>);
         let version = signal(0_u64);
+        let revised = signal(false);
+        let opened = signal(0);
+        let catalog = move || {
+            Rc::new(VersionedSchedule {
+                version: version.get(),
+                revised: revised.get(),
+            })
+        };
         let holder = stored(None::<GuideStore>);
         let store = GuideStore::new(
             list.get_untracked(),
             GuideHooks {
-                catalog: Rc::new(move || Rc::new(VersionedSchedule(version.get()))),
-                list_view: Rc::new(move || {
-                    ListView::new(Rc::new(VersionedSchedule(version.get())), list.get())
-                }),
+                catalog: Rc::new(move || catalog()),
+                list_view: Rc::new(move || ListView::new(catalog(), list.get())),
                 data_version: Rc::new(move || version.get()),
-                guide_data: Rc::new(move || version.get()),
+                guide_data: Rc::new(move || version.get() * 2 + u64::from(revised.get())),
+                open_timeline_context: Rc::new(move || opened.update(|count| *count += 1)),
                 watch_focused: Rc::new(move || {
                     let row = holder.with(|s| s.unwrap().focus_untracked().channel);
                     watched.set(list.get_untracked().channel(row));
@@ -774,6 +792,16 @@ mod tap_tests {
         view()
             .w(px(1280.))
             .h(px(720.))
+            .child(text("Revise").on_press(move || revised.set(true)))
+            .child(text("Return to live").on_press(move || store.command(GuideCommand::JumpToNow)))
+            .child(text("Scroll").on_press(move || {
+                store.command(GuideCommand::JumpToNow);
+                store.command(GuideCommand::StepTime {
+                    minutes: 480,
+                    view: (store.hooks().list_view)(),
+                });
+            }))
+            .child(text(move || format!("Menus {}", opened.get())))
             .child(text("Publish catalog").on_press(move || {
                 watched.set(None);
                 version.set(1);
@@ -842,6 +870,136 @@ mod tap_tests {
         app.press("label:Channel 4").unwrap();
         app.wait_for("text:Watched 3").unwrap();
     }
+
+    #[test]
+    fn a_second_finger_cannot_redirect_a_hold_after_a_listing_change() {
+        check_second_finger(false);
+        check_second_finger(true);
+    }
+
+    fn check_second_finger(lift_before_press_down: bool) {
+        use nsh_core::{EventKind, EventPayload, TouchEvent, TouchPhase, TouchPoint};
+        let config =
+            nsh_engine::EngineConfig::new(nsh_core::element::Root::of::<CatalogRowFixture>());
+        let mut app = crate::test_support::headless::Headless::start_controlled(config).unwrap();
+        let live = "role:cell[Original listing]";
+        app.wait_for(live).unwrap();
+        let cell = app.screen().id(live).unwrap();
+        let touch = |phase, count| {
+            EventPayload::Touch(Box::new(TouchEvent {
+                phase,
+                timestamp: 0.0,
+                points: (1..=count)
+                    .map(|id| TouchPoint {
+                        id,
+                        target: cell,
+                        path: vec![cell],
+                        page: Default::default(),
+                        location: Default::default(),
+                        changed: id == count,
+                        pointer_type: nsh_core::PointerType::Touch,
+                        pressure: TouchPoint::default_pressure(phase, id == count),
+                        tilt_x: 0.0,
+                        tilt_y: 0.0,
+                        barrel: false,
+                        eraser: false,
+                        coalesced: Vec::new(),
+                    })
+                    .collect(),
+                modifiers: Default::default(),
+                activated: None,
+            }))
+        };
+        app.engine()
+            .control()
+            .dispatch_event(cell, EventKind::Touch, touch(TouchPhase::Start, 1));
+        app.press("text:Revise").unwrap();
+        app.wait_for("role:cell[New listing]").unwrap();
+        assert_eq!(app.screen().id("role:cell[New listing]").unwrap(), cell);
+        app.engine()
+            .control()
+            .dispatch_event(cell, EventKind::Touch, touch(TouchPhase::Start, 2));
+        if lift_before_press_down {
+            app.engine().control().dispatch_event(
+                cell,
+                EventKind::Touch,
+                touch(TouchPhase::End, 2),
+            );
+        }
+        for kind in [EventKind::PressDown, EventKind::LongPress] {
+            app.engine()
+                .control()
+                .dispatch_event(cell, kind, EventPayload::None);
+        }
+        app.settle();
+        assert!(app.screen().shows("Menus 0"));
+    }
+
+    #[test]
+    fn an_accessibility_long_click_opens_the_current_program_without_a_touch() {
+        use nsh_core::{EventKind, EventPayload, PayloadValue};
+        let config =
+            nsh_engine::EngineConfig::new(nsh_core::element::Root::of::<CatalogRowFixture>());
+        let mut app = crate::test_support::headless::Headless::start_controlled(config).unwrap();
+        let live = "role:cell[Original listing]";
+        app.wait_for(live).unwrap();
+        let cell = app.screen().id(live).unwrap();
+        app.engine().control().dispatch_event(
+            cell,
+            EventKind::AccessibilityAction,
+            EventPayload::Map(vec![("actionName", PayloadValue::Str("longpress".into()))]),
+        );
+        app.settle();
+        assert!(app.screen().shows("Menus 1"));
+    }
+
+    #[test]
+    fn a_program_hold_cannot_follow_a_replaced_listing_or_a_recycled_slot() {
+        use nsh_core::{EventKind, EventPayload};
+        let config =
+            nsh_engine::EngineConfig::new(nsh_core::element::Root::of::<CatalogRowFixture>());
+        let mut app = crate::test_support::headless::Headless::start_controlled(config).unwrap();
+        let live = "role:cell[Original listing]";
+        app.wait_for(live).unwrap();
+        for change in ["Release", "Publish catalog", "Scroll", "Revise"] {
+            let old = app.screen().id(live).unwrap();
+            app.engine()
+                .control()
+                .dispatch_event(old, EventKind::PressDown, EventPayload::None);
+            match change {
+                "Release" => app.engine().control().dispatch_event(
+                    old,
+                    EventKind::PressUp,
+                    EventPayload::None,
+                ),
+                "Publish catalog" => {
+                    app.press("text:Publish catalog").unwrap();
+                    app.wait_for("label:Version 1 Channel 1").unwrap();
+                }
+                "Scroll" => {
+                    app.press("text:Scroll").unwrap();
+                    app.wait_for_gone(live, std::time::Duration::from_secs(2))
+                        .unwrap();
+                }
+                _ => {
+                    app.press("text:Revise").unwrap();
+                    app.wait_for("role:cell[New listing]").unwrap();
+                }
+            }
+            app.engine()
+                .control()
+                .dispatch_event(old, EventKind::LongPress, EventPayload::None);
+            app.settle();
+            assert!(app.screen().shows("Menus 0"), "{change}");
+            if change == "Scroll" {
+                app.press("text:Return to live").unwrap();
+                app.wait_for(live).unwrap();
+            }
+        }
+        app.long_press("role:cell[New listing]").unwrap();
+        app.wait_for("text:Menus 1").unwrap();
+    }
+
     #[test]
     fn a_catalog_only_republication_invalidates_old_row_events() {
         use nsh_core::{EventKind, EventPayload};
