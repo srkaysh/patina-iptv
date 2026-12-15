@@ -804,11 +804,20 @@ fn a_source_plays_through_the_render_api() {
     p.wait_prop(c"pause", "no");
 
     p.wait(Some(&gpu), "size", |p| !p.events("size").is_empty());
-    assert_eq!(p.events("size"), [json!({ "width": 320, "height": 180 })]);
-    p.wait(Some(&gpu), "format", |p| {
-        let f = p.events("format");
-        f.iter().any(|f| f["fps"] == json!(25.0)) && f.iter().any(|f| f["channels"] == json!(2))
-    });
+    assert_eq!(
+        p.events("size"),
+        [json!({ "width": 320, "height": 180, "token": 7 })]
+    );
+    let reports_format = |p: &Player, token: u64| {
+        let format = p.events("format");
+        format
+            .iter()
+            .any(|event| event["token"] == token && event["fps"] == json!(25.0))
+            && format
+                .iter()
+                .any(|event| event["token"] == token && event["channels"] == 2)
+    };
+    p.wait(Some(&gpu), "format", |p| reports_format(p, 7));
     p.wait(Some(&gpu), "tracks", |p| !p.events("tracks").is_empty());
     let tracks = p.events("tracks").pop().unwrap();
     assert_eq!(tracks["video"].as_array().unwrap().len(), 1);
@@ -865,7 +874,13 @@ fn a_source_plays_through_the_render_api() {
     p.wait(Some(&gpu), "same-size retry", |p| {
         !p.events("size").is_empty()
     });
-    assert_eq!(p.events("size"), [json!({ "width": 320, "height": 180 })]);
+    assert_eq!(
+        p.events("size"),
+        [json!({ "width": 320, "height": 180, "token": 1 })]
+    );
+    p.wait(Some(&gpu), "same-size retry format", |p| {
+        reports_format(p, 1)
+    });
     // This source names no agent: the player's own, not the last source's.
     let head = server.heads("/red.ts").pop().unwrap();
     let own = format!("user-agent: {}", DEFAULT_UA.to_ascii_lowercase());
@@ -1377,12 +1392,47 @@ fn a_same_size_reopen_holds_refresh_while_loading_and_reports_dimensions_again()
         assert!(p.note(Note::Width(1920)).is_empty());
         assert_eq!(
             p.note(Note::Height(1080)),
-            [("size", json!({"width":1920,"height":1080}))]
+            [("size", json!({"width":1920,"height":1080,"token":token}))]
         );
         assert!(p.note(Note::Height(1080)).is_empty());
     }
     p.set("source", Value::Null);
     assert!(!p.inner.refresh_active(&p.inner.state.borrow()));
+}
+
+#[test]
+fn format_notes_during_replacement_cannot_seed_the_new_source() {
+    let _serial = serial();
+    let p = Player::new();
+    p.current(URL, 7);
+    p.inner.state.borrow_mut().token = 23;
+
+    let replacement = "http://stream.example.test/two.ts";
+    p.set("source", json!({ "url": replacement, "token": 24 }));
+    assert!(!p.inner.current(&p.inner.state.borrow()));
+
+    // Queued properties can arrive while the new source is waiting to start.
+    assert!(p.note(Note::Fps(25.0)).is_empty());
+    assert!(p.note(Note::Channels(2)).is_empty());
+    {
+        let st = p.inner.state.borrow();
+        assert_eq!((st.fps, st.channels), (0.0, 0));
+    }
+
+    p.current(replacement, 8);
+    assert_eq!(
+        p.note(Note::Restarted { audio_out: None }),
+        [("state", json!({ "state": "ready", "token": 24 }))],
+        "starting the replacement emits no format cached from the prior file",
+    );
+    assert_eq!(
+        p.note(Note::Fps(50.0)),
+        [("format", json!({ "fps": 50.0, "token": 24 }))],
+    );
+    assert_eq!(
+        p.note(Note::Channels(6)),
+        [("format", json!({ "channels": 6, "token": 24 }))],
+    );
 }
 
 /// The current file's notes become events; another file's are ignored.
@@ -1403,26 +1453,27 @@ fn notes_of_the_current_file_become_events() {
     let out = p.note(Note::Restarted {
         audio_out: Some("null".into()),
     });
-    // Format seen before it started is sent now.
-    assert_eq!(
-        out,
-        [
-            ("state", json!({ "state": "ready", "token": 23 })),
-            ("format", json!({ "fps": 25.0, "channels": 2 })),
-        ]
-    );
+    assert_eq!(out, [("state", json!({ "state": "ready", "token": 23 }))]);
     assert!(!p.inner.state.borrow().shutter);
+    assert_eq!(
+        p.note(Note::Fps(25.0)),
+        [("format", json!({ "fps": 25.0, "token": 23 }))]
+    );
+    assert_eq!(
+        p.note(Note::Channels(2)),
+        [("format", json!({ "channels": 2, "token": 23 }))]
+    );
     assert!(p.note(Note::Fps(25.0)).is_empty(), "unchanged");
     assert!(p.note(Note::Fps(f64::NAN)).is_empty());
     assert!(p.note(Note::Fps(0.0)).is_empty());
     assert_eq!(
         p.note(Note::Fps(50.0)),
-        [("format", json!({ "fps": 50.0 }))]
+        [("format", json!({ "fps": 50.0, "token": 23 }))]
     );
     assert!(p.note(Note::Channels(0)).is_empty());
     assert_eq!(
         p.note(Note::Channels(6)),
-        [("format", json!({ "channels": 6 }))]
+        [("format", json!({ "channels": 6, "token": 23 }))]
     );
 
     assert_eq!(
@@ -1450,13 +1501,13 @@ fn notes_of_the_current_file_become_events() {
     assert!(p.note(Note::Width(640)).is_empty(), "no height yet");
     assert_eq!(
         p.note(Note::Height(360)),
-        [("size", json!({ "width": 640, "height": 360 }))]
+        [("size", json!({ "width": 640, "height": 360, "token": 23 }))]
     );
     assert!(p.note(Note::Height(360)).is_empty(), "unchanged");
     let wide = (1_i64 << 32) + 1280;
     assert_eq!(
         p.note(Note::Width(wide)),
-        [("size", json!({ "width": wide, "height": 360 }))]
+        [("size", json!({ "width": wide, "height": 360, "token": 23 }))]
     );
 
     let tracks = r#"[{"id":1,"type":"video","selected":true,"demux-w":640,"demux-h":360}]"#;

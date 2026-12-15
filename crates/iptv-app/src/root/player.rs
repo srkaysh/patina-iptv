@@ -341,9 +341,11 @@ impl VideoCoord {
             | PlayerEvent::FirstRender { token } => stream.accepts_native(Some(*token)),
             PlayerEvent::Pip { .. } | PlayerEvent::PipAction(_) | PlayerEvent::Audio(_) => true,
             PlayerEvent::Pacing(_) => true,
-            PlayerEvent::State(_) | PlayerEvent::Error { .. } | PlayerEvent::Tracks(_) => {
-                stream.accepts_native(source_token)
-            }
+            PlayerEvent::State(_)
+            | PlayerEvent::Error { .. }
+            | PlayerEvent::Tracks(_)
+            | PlayerEvent::Size { .. }
+            | PlayerEvent::Format { .. } => stream.accepts_native(source_token),
             _ => stream.accepts_native(None),
         };
         if !accepts {

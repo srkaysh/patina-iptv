@@ -589,6 +589,89 @@ fn tracks_from_the_previous_native_source_cannot_be_selected() {
 }
 
 #[test]
+fn a_replaced_source_cannot_change_desktop_stream_information() {
+    let Some(home) = isolated!() else { return };
+    let mut fixture = crate::desktop_workflows::start(home, |settings| {
+        settings
+            .set("guide.after_choosing", iptv_settings::Value::choice("stay"))
+            .unwrap();
+        settings
+            .set("guide.switch_delay", iptv_settings::Value::ms(0))
+            .unwrap();
+    });
+    let app = &mut fixture.app;
+    let published = &fixture.seen;
+    let wait_for_source = |app: &mut Headless, name: &str, url: &str| {
+        step(app.wait_outside(name, Duration::from_secs(5), || {
+            published.has_published_source(0)
+                && crate::support::upstream_source(&published.prop(0, "source"))["url"] == url
+        }));
+        published.prop(0, "source")["token"].as_u64().unwrap()
+    };
+
+    let first_channel = "id:guide-ui >> text:Desk 03";
+    step(app.press(first_channel));
+    let retired = wait_for_source(app, "Desk 03 source", "http://stream.example.test/3.m3u8");
+    let surface = player(app);
+    step(app.press(first_channel));
+    assert!(crate::desktop_workflows::video_full_screen(app));
+
+    // Keep both outgoing payloads until the replacement has published.
+    let held_size = json!({ "token": retired, "width": 640, "height": 360 });
+    let held_format = json!({ "token": retired, "fps": 25.0, "channels": 2 });
+    step(app.press_key("up"));
+    let current = wait_for_source(app, "Desk 04 source", "http://stream.example.test/4.m3u8");
+    assert_ne!(retired, current);
+    assert_eq!(
+        player(app),
+        surface,
+        "the persistent player receives both reports"
+    );
+
+    send(
+        app,
+        "size",
+        json!({ "token": current, "width": 1920, "height": 1080 }),
+    );
+    send(
+        app,
+        "format",
+        json!({ "token": current, "fps": 50.0, "channels": 6 }),
+    );
+    step(app.press_key("i"));
+    let current_badges = ["FHD", "50 fps", "5.1"];
+    for badge in current_badges {
+        step(app.wait_for(&format!("{CARD} >> text:{badge}")));
+    }
+
+    send(app, "size", held_size);
+    send(app, "format", held_format);
+    let retired_badges = ["SD", "25 fps", "Stereo"];
+    assert_eq!(
+        (
+            current_badges.map(|badge| seen(app, &format!("{CARD} >> text:{badge}"))),
+            retired_badges.map(|badge| seen(app, &format!("{CARD} >> text:{badge}"))),
+        ),
+        ([true; 3], [false; 3]),
+        "size, frame rate and audio layout still describe the replacement source",
+    );
+
+    send(
+        app,
+        "size",
+        json!({ "token": current, "width": 3840, "height": 2160 }),
+    );
+    send(
+        app,
+        "format",
+        json!({ "token": current, "fps": 60.0, "channels": 8 }),
+    );
+    for badge in ["4K", "60 fps", "7.1"] {
+        step(app.wait_for(&format!("{CARD} >> text:{badge}")));
+    }
+}
+
+#[test]
 fn the_player_follows_its_host_through_waits_failures_and_replays() {
     let Some(home) = isolated!() else { return };
     browse_fixture::two_step_preview_with(home.path(), browse_fixture::bind_ok_to_info_card);
