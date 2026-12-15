@@ -169,6 +169,54 @@ mod tests {
     use iptv_core::sports::leagues::Schedule;
 
     #[test]
+    fn sports_midnight_gap_preserves_the_last_hour_and_joins_the_next_day() {
+        // Santiago, 2025-09-07. The clock jumps from 23:59:59 to 01:00.
+        let change = 1_757_217_600;
+        let offset = |at| if at < change { -240 } else { -180 };
+        let windows = |now| sports_windows_with_offset(now, Schedule::overview(), offset).unwrap();
+        let (before, _) = windows(change - 1_800);
+        let (after, query) = windows(change);
+        assert!(before.contains(change - 1_800));
+        assert_eq!(before.end(), change);
+        assert_eq!(before.end(), after.start());
+        assert_eq!(after.duration(), DAY - 3_600);
+        assert_eq!(query.start(), before.start());
+        assert_eq!(windows(after.end() - 1), (after, query));
+    }
+
+    #[test]
+    fn sports_midnight_fold_includes_both_occurrences_in_one_day() {
+        // Havana, 2025-11-02. Midnight occurs twice, one hour apart.
+        let first = 1_762_056_000;
+        let second = first + 3_600;
+        let offset = |at| if at < second { -240 } else { -300 };
+        let windows = |now| sports_windows_with_offset(now, Schedule::overview(), offset).unwrap();
+        let (today, query) = windows(first + 1_800);
+        assert_eq!(windows(second + 1_800), (today, query));
+        assert_eq!(today.start(), first);
+        assert_eq!(today.duration(), DAY + 3_600);
+        assert_eq!(windows(first - 1).0.end(), first);
+        assert_eq!(windows(today.end()).1.start(), first);
+        assert_eq!(query.duration(), Schedule::MAX_QUERY_SECONDS);
+    }
+
+    #[test]
+    fn sports_midnight_inside_a_gap_uses_the_first_representable_instant() {
+        // Skip from 23:30 to 00:30. Neither offset maps midnight to the transition.
+        let change = 20 * DAY - 1_800;
+        let offset = |at| if at < change { 0 } else { 60 };
+        let short = Schedule {
+            look_ahead_days_from_today: 1,
+            ..Schedule::DEFAULT
+        };
+        let (previous, query) = sports_windows_with_offset(change - 1, short, offset).unwrap();
+        let (next, _) = sports_windows_with_offset(change, short, offset).unwrap();
+        assert_eq!(previous.end(), change);
+        assert_eq!(next.start(), change);
+        assert_eq!(query.end(), change);
+    }
+
+    #[test]
     fn sports_request_includes_local_yesterday_and_caps_a_long_dst_window() {
         const DAY: i64 = 86_400;
         const HOUR: i64 = 3_600;
