@@ -642,6 +642,22 @@ impl Player {
         self.stop_selection(ui);
     }
 
+    fn leave_live_for_on_demand(self, ui: Owner) {
+        crate::root::player::command(ui, crate::root::player::PlayerCommand::CancelPendingZap);
+        crate::root::guide::command(ui, crate::root::guide::GuideCommand::ResetBrowsePlayback);
+        self.leave_selection(ui);
+        self.manual_tune();
+        crate::root::player::command(ui, crate::root::player::PlayerCommand::SetPlaying(None));
+        let stream = self.main();
+        stream.archive.replace(None);
+        stream.key.set(None);
+        stream.channel_target.set(None);
+        crate::root::player::command(
+            ui,
+            crate::root::player::PlayerCommand::SetPlayback(Playback::Live),
+        );
+    }
+
     fn manual_tune(self) {
         self.main().reopen_seek.set(None);
         self.resume.set(Resume::Finished);
@@ -1254,18 +1270,7 @@ pub fn play_recording(
     native_player.vod.set(None);
     crate::playback::multiview::close(ui);
     cancel_resolve(0);
-    crate::root::player::command(ui, crate::root::player::PlayerCommand::CancelPendingZap);
-    crate::root::guide::command(ui, crate::root::guide::GuideCommand::ResetBrowsePlayback);
-    native_player.leave_selection(ui);
-    native_player.manual_tune();
-    crate::root::player::command(ui, crate::root::player::PlayerCommand::SetPlaying(None));
-    native_player.main().archive.replace(None);
-    native_player.main().key.set(None);
-    native_player.main().channel_target.set(None);
-    crate::root::player::command(
-        ui,
-        crate::root::player::PlayerCommand::SetPlayback(Playback::Live),
-    );
+    native_player.leave_live_for_on_demand(ui);
     native_player.recorded.set(Some((job, source.clone())));
     crate::root::player::command(ui, crate::root::player::PlayerCommand::SetPaused(false));
     release_viewing(0);
@@ -1310,18 +1315,7 @@ pub fn play_vod(
     crate::playback::multiview::close(ui);
     cancel_resolve(0);
     crate::wiring::runtime_owner::runtime().close_recording_playback();
-    crate::root::player::command(ui, crate::root::player::PlayerCommand::CancelPendingZap);
-    crate::root::guide::command(ui, crate::root::guide::GuideCommand::ResetBrowsePlayback);
-    native_player.leave_selection(ui);
-    native_player.manual_tune();
-    crate::root::player::command(ui, crate::root::player::PlayerCommand::SetPlaying(None));
-    native_player.main().archive.replace(None);
-    native_player.main().key.set(None);
-    native_player.main().channel_target.set(None);
-    crate::root::player::command(
-        ui,
-        crate::root::player::PlayerCommand::SetPlayback(Playback::Live),
-    );
+    native_player.leave_live_for_on_demand(ui);
     native_player.recorded.set(None);
     native_player.vod.set(Some((playing, source.clone())));
     crate::root::player::command(ui, crate::root::player::PlayerCommand::SetPaused(false));
