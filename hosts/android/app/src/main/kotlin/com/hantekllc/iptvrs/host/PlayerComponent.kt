@@ -27,6 +27,7 @@ import androidx.media3.common.util.UnstableApi
 import androidx.media3.common.util.Util
 import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.datasource.HttpDataSource
+import androidx.media3.exoplayer.DecoderCounters
 import androidx.media3.exoplayer.DecoderReuseEvaluation
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.DefaultRenderersFactory
@@ -72,10 +73,10 @@ import com.longbridge.nsh.NshComponentContext
  * idle|buffering|ready|ended, token?}, `error` {code, http?}
  * (code is Media3's error code name, or `ERROR_CODE_UNSUPPORTED_SCHEME` for
  * a load outside the relay, [RelayGuard]; no URLs or messages), `size` {width,
- * height}, `firstRender` {token} (a stream's first frame, with the token
+ * height, token}, `firstRender` {token} (a stream's first frame, with the token
  * of the source [start] opened), `position` {ms} (from where the stream
  * opened; once a second while playing), `tracks` (whenever they change; [PlayerTracks.event])
- * and `format` {fps?, channels?} for what plays; `audio` {change} when the
+ * and `format` {fps?, channels?, token} for what plays; `audio` {change} when the
  * activity's audio focus or route changes ([AudioFocusHost]: this player
  * only says whether it means to play aloud, and never pauses itself). Subtitles of the chosen
  * text track show in a [SubtitleView] over the picture. Each component has
@@ -197,6 +198,9 @@ class PlayerComponent(
         }
 
     private var url: String? = null
+
+    /** The open whose decoder reports can update measurements on the main thread. */
+    private var measurements: PlayerMeasurements? = null
     private var token: Long = 0
     private var seekId: Long = 0
 
@@ -384,28 +388,53 @@ class PlayerComponent(
         if (next != player.trackSelectionParameters) player.trackSelectionParameters = next
     }
 
-    private fun emitFormat(
-        video: Format?,
-        audio: Format?,
-    ) {
-        val format = PlayerTracks.format(video, audio)
-        if (!format.isEmpty) emit(format)
-    }
-
-    /** Frame rate and audio channels as the decoders get them. */
+    /** App-thread reports must belong to the reading item of this open. */
     private val formats =
         object : AnalyticsListener {
+            private fun origin(eventTime: AnalyticsListener.EventTime): PlayerMeasurements? {
+                val item = eventTime.readingItem() ?: return null
+                return measurements?.takeIf { it.owns(item.mediaId, item.localConfiguration?.tag) }
+            }
+
+            override fun onVideoSizeChanged(
+                eventTime: AnalyticsListener.EventTime,
+                size: VideoSize,
+            ) {
+                val event = origin(eventTime)?.size(size) ?: return
+                root.videoAspect = size.width * size.pixelWidthHeightRatio / size.height
+                pip?.videoAspect(this@PlayerComponent, root.videoAspect)
+                emit(event)
+            }
+
             override fun onVideoInputFormatChanged(
                 eventTime: AnalyticsListener.EventTime,
                 format: Format,
                 decoderReuseEvaluation: DecoderReuseEvaluation?,
-            ) = emitFormat(format, null)
+            ) {
+                origin(eventTime)?.format(format, null)?.let(::emit)
+            }
 
             override fun onAudioInputFormatChanged(
                 eventTime: AnalyticsListener.EventTime,
                 format: Format,
                 decoderReuseEvaluation: DecoderReuseEvaluation?,
-            ) = emitFormat(null, format)
+            ) {
+                origin(eventTime)?.format(null, format)?.let(::emit)
+            }
+
+            override fun onVideoDisabled(
+                eventTime: AnalyticsListener.EventTime,
+                counters: DecoderCounters,
+            ) {
+                origin(eventTime)?.videoDisabled()
+            }
+
+            override fun onAudioDisabled(
+                eventTime: AnalyticsListener.EventTime,
+                counters: DecoderCounters,
+            ) {
+                origin(eventTime)?.audioDisabled()
+            }
 
             /**
              * `firstRender` with the token of the stream the player had
@@ -420,6 +449,9 @@ class PlayerComponent(
                 renderTimeMs: Long,
             ) {
                 val stream = opened ?: return
+                // Measurements already have a verified reading item. A current
+                // frame in the same millisecond as the open may resend them.
+                origin(eventTime)?.replay(stream.token, ::emit)
                 if (renderTimeMs > stream.atMs) {
                     diagnostics.firstFrame(stream.diagnosticEntry)
                     emit(PlayerEvent.FirstRender(stream.token))
@@ -516,12 +548,6 @@ class PlayerComponent(
                 transport.takeError()
                 shutter.visibility = View.GONE
                 rendered = true
-                // Again for each stream: the app forgets the last one's.
-                val size = player.videoSize
-                if (size.width > 0 && size.height > 0) {
-                    emit(PlayerEvent.Size(size.width, size.height))
-                }
-                emitFormat(player.videoFormat, player.audioFormat)
             }
 
             override fun onMediaItemTransition(
@@ -548,14 +574,6 @@ class PlayerComponent(
 
             override fun onCues(cueGroup: CueGroup) {
                 subtitles.setCues(cueGroup.cues)
-            }
-
-            override fun onVideoSizeChanged(size: VideoSize) {
-                if (size.width > 0 && size.height > 0) {
-                    root.videoAspect = size.width * size.pixelWidthHeightRatio / size.height
-                    pip?.videoAspect(this@PlayerComponent, root.videoAspect)
-                    emit(PlayerEvent.Size(size.width, size.height))
-                }
             }
 
             override fun onPlayerError(error: PlaybackException) {
@@ -604,6 +622,7 @@ class PlayerComponent(
                 // A live stream keeps its last frame: the app reconnects it,
                 // with "Reconnecting…" or its card over the frame.
                 if (!live || !rendered) shutter.visibility = View.VISIBLE
+                measurements = null
                 val code = if (refused) "ERROR_CODE_UNSUPPORTED_SCHEME" else transportError ?: error.errorCodeName
                 emit(PlayerEvent.Error(code, status))
             }
@@ -789,7 +808,10 @@ class PlayerComponent(
                 nextToken != token ||
                 nextPublicOnly != publicOnly ||
                 nextAllowHttpsDowngrade != allowHttpsDowngrade
-        if (changed) transport.close()
+        if (changed) {
+            measurements = null
+            transport.close()
+        }
         sourceHeaders = source?.headers ?: emptyMap()
         url = next
         publicOnly = nextPublicOnly
@@ -829,6 +851,7 @@ class PlayerComponent(
     fun background() {
         if (away) return
         away = true
+        measurements = null
         diagnostics.close()
         pacingReport.dirty()
         vsync.stop()
@@ -870,6 +893,7 @@ class PlayerComponent(
         try {
             transport.update(all)
         } catch (_: java.io.IOException) {
+            measurements = null
             transport.close()
             player.stop()
             emit(PlayerEvent.Error("ERROR_CODE_IO_UNSPECIFIED"))
@@ -888,6 +912,7 @@ class PlayerComponent(
         target: String,
         mime: String?,
     ) {
+        measurements = null
         diagnostics.close()
         val local =
             try {
@@ -909,7 +934,11 @@ class PlayerComponent(
                     .build(),
             )
         }
-        val item = builder.build()
+        // A container fallback or quick reopen reuses the wire token. Give
+        // each open its own identity, shared only by its live spare items.
+        val owner = PlayerMeasurements(token)
+        val item = builder.setTag(owner).build()
+        measurements = owner
         this.mime = mime
         val diagnosticEntry = diagnostics.open(player.playWhenReady)
         val progressive =
@@ -930,6 +959,7 @@ class PlayerComponent(
     }
 
     override fun destroy() {
+        measurements = null
         ticker.removeCallbacks(tick)
         diagnostics.close()
         pacingReport.open(0L, facts())?.let { emitPacing(it) }

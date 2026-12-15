@@ -285,7 +285,7 @@ class PlayerContractTest {
                 PlayerEvent.State(PlayerState.BUFFERING),
                 PlayerEvent.State(PlayerState.READY),
                 PlayerEvent.State(PlayerState.ENDED),
-                PlayerEvent.Size(1280, 720),
+                PlayerEvent.Size(1280, 720, 37L),
                 PlayerEvent.Reauthorize(37L, true),
                 PlayerEvent.Error("ERROR_CODE_IO_BAD_HTTP_STATUS", 404),
                 PlayerEvent.Error("ERROR_CODE_IO_NETWORK_CONNECTION_FAILED"),
@@ -294,9 +294,9 @@ class PlayerContractTest {
                 PlayerEvent.FirstRender(37L),
                 tracks,
                 PlayerEvent.Tracks(emptyList(), emptyList(), emptyList(), "auto", null, "off"),
-                PlayerEvent.Format(25f, 2),
-                PlayerEvent.Format(50f, null),
-                PlayerEvent.Format(null, 6),
+                PlayerEvent.Format(25f, 2, 37L),
+                PlayerEvent.Format(50f, null, 37L),
+                PlayerEvent.Format(null, 6, 37L),
                 PlayerEvent.Pip(supported = true, tv = false, active = true),
                 PlayerEvent.PipAction(PipButton.PLAY),
                 PlayerEvent.PipAction(PipButton.PAUSE),
@@ -318,7 +318,15 @@ class PlayerContractTest {
             val entry = fixture[index] as Map<*, *>
             assertEquals(setOf("name", "data"), entry.keys)
             assertEquals("event $index", entry["name"], event.name)
-            assertEquals("event $index (${event.name})", canon(entry["data"]), canon(event.data()))
+            // Size and format carry the source token outside the shared Rust event.
+            val data =
+                if (event is PlayerEvent.Size || event is PlayerEvent.Format) {
+                    assertEquals(37L, event.data()["token"])
+                    event.data() - "token"
+                } else {
+                    event.data()
+                }
+            assertEquals("event $index (${event.name})", canon(entry["data"]), canon(data))
         }
         // Every state of the contract and every button the host can name
         // is in the fixture.
@@ -355,7 +363,7 @@ class PlayerContractTest {
             }
         }
         // Nothing known is no `format` event; one known field is.
-        assertTrue(PlayerEvent.Format(null, null).isEmpty)
-        assertFalse(PlayerEvent.Format(null, 2).isEmpty)
+        assertTrue(PlayerEvent.Format(null, null, 37L).isEmpty)
+        assertFalse(PlayerEvent.Format(null, 2, 37L).isEmpty)
     }
 }

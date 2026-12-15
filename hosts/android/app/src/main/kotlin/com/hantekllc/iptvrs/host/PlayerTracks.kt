@@ -155,8 +155,10 @@ internal object PlayerTracks {
     fun format(
         video: Format?,
         audio: Format?,
+        token: Long,
     ): PlayerEvent.Format =
         PlayerEvent.Format(
+            token = token,
             fps = video?.frameRate?.let { positive(it) },
             channels = audio?.channelCount?.let { positive(it) },
         )
