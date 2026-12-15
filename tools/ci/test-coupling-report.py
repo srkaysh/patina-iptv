@@ -330,8 +330,22 @@ playback-root\topen_more\troot/play_bar.rs
         self.assertEqual([report.relations["lateral"] for report in (base, pilot, revised)], [3, 6, 3])
         out = []
         REPORT.category_tables(out, pilot, base)
-        self.assertIn("| 2 · Query then notice | 5 | 0 | 0 | 5 | 5 | 5 |", out)
+        self.assertIn("| 2 · Query then notice | 5 | 0 | 0 | 5 | 5 | 0 |", out)
         self.assertIn("| 1 · Fact | 0 | 5 | 5 | 0 | -5 | -5 |", out)
+
+    def test_paired_edge_does_not_relabel_standalone_calls_in_another_function(self):
+        self.rows("operation-roles", "root::a::can_open\tdecision\nroot::a::notify_failure\tcommand\n")
+        self.rows("protocol-candidates", "root/b.rs\topen\troot::a::can_open\troot::a::notify_failure\n")
+        self.rows("root-call-sites", "root/b.rs\troot::a::can_open\tlateral\t1\n"
+                  "root/b.rs\troot::a::notify_failure\tlateral\t2\n")
+        edges = [("root/b.rs", "root::a::can_open"), ("root/b.rs", "root::a::notify_failure")]
+        report = REPORT.categories(self.data, edges, None)
+        self.assertEqual(report.edges[edges[1]], "paired")
+        self.assertEqual(report.calls, {"decision": 1, "command": 2})
+        out = []
+        REPORT.category_tables(out, report)
+        self.assertIn("| Measure | Count |", out)
+        self.assertIn("| 3 · Lateral root calls | 3 |", out)
 
     def test_category_totals_do_not_double_count_or_disguise_reclassifications(self):
         self.rows("operation-roles", "root::a::status\tfact\n")

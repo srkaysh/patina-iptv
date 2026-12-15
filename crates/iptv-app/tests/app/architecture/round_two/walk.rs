@@ -111,7 +111,7 @@ pub(super) fn functions(source: &Source, index: &Index) -> Vec<Function> {
                     functions.push(Function {
                         name: function.sig.ident.to_string(),
                         visible: !matches!(function.vis, Visibility::Inherited),
-                        role: super::categories::role(&function.sig),
+                        role: super::categories::function_role(source, function),
                         observations: observe(
                             source,
                             index,

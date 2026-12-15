@@ -24,7 +24,7 @@ root/cast.rs	pairing_key	entry-point	-
 root/cast.rs	pairing_open	entry-point	-
 root/cast.rs	paused	builder-or-workflow	-
 root/cast.rs	paused_intent	entry-point	Both windows build and bind the play bar, and closed windows can deliver late events.
-root/cast.rs	paused_now	fact	-
+root/cast.rs	paused_now	decision	-
 root/cast.rs	picker_open	entry-point	Both windows build and bind the play bar, and closed windows can deliver late events.
 root/cast.rs	refuse_local_playback	builder-or-workflow	-
 root/cast.rs	select_airplay	entry-point	Both windows build and bind the play bar, and closed windows can deliver late events.
@@ -103,7 +103,7 @@ root/favorites_editor.rs	close	command	-
 root/guide.rs	autoplay_held	fact	-
 root/guide.rs	browse_deadline_untracked	fact	-
 root/guide.rs	browse_playback_untracked	fact	-
-root/guide.rs	browse_tick	fact	-
+root/guide.rs	browse_tick	command	-
 root/guide.rs	build_guide_store	builder-or-workflow	-
 root/guide.rs	build_secondary_guide_store	builder-or-workflow	-
 root/guide.rs	bump_preview_wait	command	-
@@ -117,7 +117,7 @@ root/guide.rs	focus_channel_untracked	fact	-
 root/guide.rs	focus_now	fact	-
 root/guide.rs	focus_now_untracked	fact	-
 root/guide.rs	focus_pane	entry-point	-
-root/guide.rs	focus_preview	fact	-
+root/guide.rs	focus_preview	command	-
 root/guide.rs	focus_untracked	builder-or-workflow	-
 root/guide.rs	groups_width	entry-point	Organization is mounted for both windows and its edits/settings hooks can outlive a surface callback.
 root/guide.rs	guide_header_now	forwarder	-
@@ -238,7 +238,7 @@ root/multiview.rs	detour	fact	-
 root/multiview.rs	is_open	fact	-
 root/multiview.rs	layout_for	fact	-
 root/multiview.rs	open_picker	builder-or-workflow	-
-root/multiview.rs	pick_from	command	-
+root/multiview.rs	pick_from	fact	-
 root/multiview.rs	pick_main_tile	builder-or-workflow	-
 root/multiview.rs	picker_command	command	-
 root/multiview.rs	picker_is_open	entry-point	-
@@ -320,7 +320,7 @@ root/pip.rs	ui_shown	fact	-
 root/play_bar.rs	activate	builder-or-workflow	-
 root/play_bar.rs	bind	builder-or-workflow	-
 root/play_bar.rs	build_play_bar_store	builder-or-workflow	-
-root/play_bar.rs	captures	fact	-
+root/play_bar.rs	captures	decision	-
 root/play_bar.rs	height	fact	-
 root/play_bar.rs	hide	entry-point	-
 root/play_bar.rs	holding_untracked	entry-point	-

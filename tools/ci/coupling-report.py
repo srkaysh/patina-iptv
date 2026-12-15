@@ -18,7 +18,7 @@ DATA = "crates/iptv-app/tests/app/architecture-data"
 # possible protocols are overlapping annotations, never extra edges.
 LABELS = {
     "fact": "1 · Fact",
-    "guard": "2 · Notifying predicate",
+    "guard": "8 · Notifying guard (legacy)",
     "paired": "2 · Query then notice",
     "ambient": "4 · Ambient access",
     "variant": "6 · Variant duplication",
@@ -52,14 +52,10 @@ def categories(ref, edges, counts):
         if roles.get(first) == "decision" and second.rsplit("::", 1)[-1].startswith("notify_")
     }
     sites = load_rows(ref, "root-call-sites", 4, required=True, key_columns=3)
-    callers = set(edges) | {(file, symbol) for file, symbol, _, _ in sites}
+    callers = set(edges)
 
-    def category(file, symbol):
+    def operation_role(symbol):
         name = symbol.rsplit("::", 1)[-1]
-        if (file, symbol) in notices:
-            return "paired"
-        if name.endswith("_untracked") and (file, symbol.removesuffix("_untracked")) in callers:
-            return "variant"
         if name == "store" or name.startswith("WindowSet."):
             return "ambient"
         if symbol in roles:
@@ -70,13 +66,22 @@ def categories(ref, edges, counts):
             return "type"
         return "unknown"
 
-    tagged = {(file, symbol): category(file, symbol) for file, symbol in edges}
+    # Only distinct edges inherit the file context. Aggregated call counts
+    # cannot distinguish other uses of the same operation in unrelated functions.
+    def edge_role(file, symbol):
+        if (file, symbol) in notices:
+            return "paired"
+        if symbol.endswith("_untracked") and (file, symbol.removesuffix("_untracked")) in callers:
+            return "variant"
+        return operation_role(symbol)
+
+    tagged = {(file, symbol): edge_role(file, symbol) for file, symbol in edges}
     call_rows = []
     calls, relations = Counter(), Counter()
     for file, symbol, relation, count in sites:
         if relation not in {"outside", "same", "lateral"} or int(count) <= 0:
             raise ValueError("invalid root-call-sites.tsv relation or count")
-        kind = category(file, symbol)
+        kind = operation_role(symbol)
         call_rows.append((file, symbol, kind, relation, int(count)))
         relations[relation] += int(count)
         if relation != "same":
@@ -95,7 +100,8 @@ def category_tables(out, head, base=None):
     current = Counter(head.edges.values())
     out.extend([
         "", "### Structural coupling by category", "",
-        "Roles are review hints. Distinct file/operation edges and repeated root calls use different units.",
+        "Roles are review hints. File-level protocol and variant labels apply to edges only. "
+        "Root calls use the target role.",
         "Same-feature calls are excluded from historical call totals. Forwarders (5) remain a declaration "
         "count in Architecture. Lateral calls (3) and possible protocols overlap other categories.", "",
     ])
@@ -122,9 +128,12 @@ def category_tables(out, head, base=None):
         ("Same-feature root calls", lambda c: c.relations["same"]),
         ("Possible protocol pairs (review only)", lambda c: c.pairs),
     ]:
-        rows.append((label, metric(head), metric(base) if base else "—",
-                     metric(head) - metric(base) if base else "—"))
-    heading(out, "Call context", ("Measure", "Head", "Base", "Delta"), rows)
+        row = (label, metric(head))
+        if base:
+            row += (metric(base), metric(head) - metric(base))
+        rows.append(row)
+    columns = ("Measure", "Head", "Base", "Delta") if base else ("Measure", "Count")
+    heading(out, "Call context", columns, rows)
 
 
 class RevisionReport(NamedTuple):

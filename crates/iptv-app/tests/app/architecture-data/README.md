@@ -69,17 +69,23 @@ The edge table counts newly added and removed identities separately. A retained
 edge that changes role affects the category deltas only. A raw fact that is
 also a forwarder still counts once. Category 5 counts forwarder declarations.
 Category 3 counts calls between root modules. Same-feature calls are shown
-separately and excluded from the historical root-to-root total.
+separately and excluded from the historical root-to-root total. A call
+count uses the operation's role, even when the distinct file edge is
+labelled as a protocol or a variant. A file can use the same operation in
+several unrelated functions.
 
 For review, a boolean decision with a matching store method that posts a
-notice is a possible notifying guard. A decision followed by a notification
+notice is a possible notifying guard. Keep this command subtype separate for
+historical comparisons. Calling it once does not create a two-call protocol.
+A boolean query ending in a conjunction or disjunction, or a direct untracked
+read of that query, suggests a composed decision. A decision followed by a notification
 marks the notification edge in that file. An untracked variant counts as
 duplication only when that file also uses its counterpart. An explicit store
 lookup counts as ambient access. Unresolved labels stay visible.
 
 These are source patterns. The protocol scan groups calls to distinct
 functions on the same feature within a lexical path, separates sibling match
-arms, if branches and callbacks, and looks for import cancellation tracking
+arms, if branches and deferred callbacks, follows immediate untracked reads, and looks for import cancellation tracking
 before submission on the same named receiver. It does not prove reachability,
 resolve all aliases, expand macros or infer effects across functions. A
 rendering read may be legitimate. Check the code before considering a change.

@@ -1419,6 +1419,11 @@ fn role_evidence_distinguishes_a_silent_predicate_and_a_notification() {
             pub fn entry_blocked() -> bool { store().entry_blocked() }
             pub fn exit_blocked() -> bool { store().exit_blocked() }
             pub use actions::start as go;
+            pub use crate::root::example::actions::start as via_crate;
+            pub use super::example::actions::start as via_parent;
+            pub use self::actions::start as via_self;
+            pub fn effective() -> bool { first() || fallback() }
+            pub fn effective_now() -> bool { untracked(|| effective()) }
             #[cfg(test)]
             fn fake() {}
         "#,
@@ -1429,9 +1434,56 @@ fn role_evidence_distinguishes_a_silent_predicate_and_a_notification() {
         super::categories::roles(&app),
         [
             "root::example::actions::start\tcommand",
+            "root::example::effective\tdecision",
+            "root::example::effective_now\tdecision",
             "root::example::entry_blocked\tguard",
             "root::example::exit_blocked\tdecision",
             "root::example::go\tcommand",
+            "root::example::via_crate\tcommand",
+            "root::example::via_parent\tcommand",
+            "root::example::via_self\tcommand",
         ]
+    );
+}
+
+#[test]
+fn synchronous_untracked_callbacks_and_value_returning_actions_keep_their_meaning() {
+    let sources = [
+        Source::parse(
+            "root/provider.rs",
+            "provider",
+            r#"
+            pub fn focus_preview() -> bool { store().focus_preview() }
+            pub fn browse_tick() -> Option<Effect> { store().browse_tick() }
+            pub fn perform_action() -> bool { store().perform_action() }
+            pub fn pick_from() -> Option<usize> { store().pick_from() }
+            pub fn open_kind() -> Option<Kind> { store().open_kind() }
+        "#,
+        ),
+        Source::parse(
+            "playback/keys.rs",
+            "playback",
+            r#"
+            use nsh_core::prelude::untracked as sample;
+            fn check() {
+                if sample(|| crate::root::provider::is_busy()) { crate::root::provider::stop(); }
+                register(|| crate::root::provider::other());
+            }
+        "#,
+        ),
+    ];
+    assert_eq!(
+        super::categories::roles(&sources),
+        [
+            "root::provider::browse_tick\tcommand",
+            "root::provider::focus_preview\tcommand",
+            "root::provider::open_kind\tfact",
+            "root::provider::perform_action\tcommand",
+            "root::provider::pick_from\tfact",
+        ]
+    );
+    assert_eq!(
+        super::categories::candidates(&sources, &[]),
+        ["playback/keys.rs\tcheck\troot::provider::is_busy\troot::provider::stop",]
     );
 }

@@ -24,6 +24,7 @@ pub(super) fn role(signature: &Signature) -> &'static str {
         "activate",
         "admit",
         "apply",
+        "back",
         "begin",
         "bind",
         "bump",
@@ -37,15 +38,19 @@ pub(super) fn role(signature: &Signature) -> &'static str {
         "configure",
         "defer",
         "dispatch",
+        "expire",
         "handle",
         "hide",
         "invalidate",
+        "key",
         "load",
         "mark",
         "notify",
         "offer",
         "open",
+        "perform",
         "pick",
+        "prompt",
         "probe",
         "refresh",
         "refuse",
@@ -54,6 +59,8 @@ pub(super) fn role(signature: &Signature) -> &'static str {
         "report",
         "request",
         "reset",
+        "restore",
+        "reuse",
         "retain",
         "run",
         "save",
@@ -66,6 +73,7 @@ pub(super) fn role(signature: &Signature) -> &'static str {
         "stop",
         "submit",
         "supersede",
+        "take",
         "toggle",
         "tune",
         "update",
@@ -87,13 +95,56 @@ pub(super) fn role(signature: &Signature) -> &'static str {
     .any(|suffix| noun.ends_with(suffix))
     {
         "decision"
-    } else if name.ends_with("_untracked") {
+    } else if name.ends_with("_untracked")
+        || matches!(noun, "open_kind" | "pick_from" | "show_channel_logos")
+    {
+        // These getter names look imperative but read the current selection or a setting.
         "fact"
-    } else if ACTIONS.contains(&verb) || noun.starts_with("try_reserve_") {
+    } else if ACTIONS.contains(&verb)
+        || noun.starts_with("try_reserve_")
+        || matches!(noun, "browse_tick" | "focus_preview")
+    {
+        // Tick and focus_preview update state and return the resulting effect or movement.
         "command"
     } else {
         "fact"
     }
+}
+
+/// A composed boolean answer and an immediate, untracked read of that answer
+/// are both decisions. Plain boolean getters remain facts.
+pub(super) fn function_role(source: &Source, f: &syn::ItemFn) -> &'static str {
+    let kind = role(&f.sig);
+    if kind != "fact" || return_type(&f.sig.output).and_then(type_name).as_deref() != Some("bool") {
+        return kind;
+    }
+    if composed(f) {
+        return "decision";
+    }
+    if let [syn::Stmt::Expr(Expr::Call(call), None)] = f.block.stmts.as_slice()
+        && let Expr::Path(path) = call.func.as_ref()
+        && path
+            .path
+            .segments
+            .last()
+            .is_some_and(|s| s.ident == "untracked")
+        && let Some(Expr::Closure(read)) = call.args.first()
+        && let Expr::Call(query) = read.body.as_ref()
+        && let Expr::Path(target) = query.func.as_ref()
+        && let Some(name) = target.path.get_ident()
+        && source.syntax.items.iter().any(|item| {
+            matches!(item, Item::Fn(inner) if inner.sig.ident == *name && !test_only(&inner.attrs)
+                && (composed(inner) || role(&inner.sig) == "decision"))
+        })
+    {
+        return "decision";
+    }
+    kind
+}
+
+fn composed(f: &syn::ItemFn) -> bool {
+    matches!(f.block.stmts.last(), Some(syn::Stmt::Expr(Expr::Binary(test), None))
+        if matches!(test.op, syn::BinOp::Or(_) | syn::BinOp::And(_)))
 }
 
 #[derive(Default)]
@@ -121,6 +172,7 @@ pub(super) fn roles(sources: &[Source]) -> Vec<String> {
             matches!(item, Item::Use(entry) if !matches!(entry.vis, syn::Visibility::Inherited))
         }));
         for (alias, path) in exports.into_paths() {
+            let path = Imports::absolute(path, &module);
             let target = path.join("::");
             let target = if matches!(path.first().map(String::as_str), Some("root" | "stores")) {
                 target
@@ -140,7 +192,7 @@ pub(super) fn roles(sources: &[Source]) -> Vec<String> {
                     {
                         "wiring"
                     } else {
-                        role(&f.sig)
+                        function_role(source, f)
                     };
                     roles.insert(symbol, kind);
                 }
@@ -284,15 +336,25 @@ impl<'ast> Visit<'ast> for Paths<'_> {
                 self.seen = parent;
             }
             Expr::Call(call) => {
-                visit::visit_expr_call(self, call);
                 if let Expr::Path(path) = call.func.as_ref() {
                     let parts = self.imports.resolve(&path.path, &self.module);
+                    // NSH's untracked executes the closure immediately in the current action.
+                    if parts.last().is_some_and(|name| name == "untracked")
+                        && let Some(Expr::Closure(body)) = call.args.first()
+                        && call.args.len() == 1
+                    {
+                        self.visit_expr(&body.body);
+                        return;
+                    }
+                    visit::visit_expr_call(self, call);
                     if let [root, feature, name] = parts.as_slice()
                         && root == "root"
                         && name.starts_with(char::is_lowercase)
                     {
                         self.observe(feature.clone(), parts.join("::"));
                     }
+                } else {
+                    visit::visit_expr_call(self, call);
                 }
             }
             Expr::MethodCall(call) => {
