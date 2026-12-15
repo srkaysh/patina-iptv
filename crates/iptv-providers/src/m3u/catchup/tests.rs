@@ -286,6 +286,55 @@ fn date_parts_use_the_viewer_clock() {
 }
 
 #[test]
+fn template_offsets_follow_the_corrected_buffered_seek_and_live_suffix() {
+    let ch = channel(
+        r#"catchup="append" catchup-days="1" catchup-correction="0.5" catchup-source="?start={H}-{M}&end={utcend:H-M}&from={utc}&to={utcend}""#,
+        "https://live.example.test/{lutc:H-M}",
+    );
+    // A synthetic clock jumps forward at 00:30 UTC. After correction, buffers
+    // and seek, the request spans 00:25 to 01:10 UTC. Now remains 02:00 UTC.
+    let req = CatchupRequest {
+        buffer_before_secs: 600,
+        buffer_after_secs: 600,
+        offset_secs: 300,
+        template_offset_at: Some(|t| match t {
+            1500 => 0,
+            4200 | 7200 => 3600,
+            _ => panic!("unexpected lookup for {t}"),
+        }),
+        ..CatchupRequest::new(0, 1800, 7200)
+    };
+    assert_eq!(
+        build_catchup_url(&ch, req).as_deref(),
+        Ok("https://live.example.test/03-00?start=00-25&end=02-10&from=1500&to=4200")
+    );
+}
+
+#[test]
+fn template_lookup_runs_once_per_distinct_formatted_instant() {
+    thread_local! {
+        static CALLS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    }
+    let ch = channel(
+        r#"catchup="append" catchup-days="1" catchup-source="?start={H}{M}{S}&end={end:H-M}&now={now:H-M}""#,
+        "https://live.example.test/{lutc:H-M}",
+    );
+    let request = CatchupRequest {
+        template_offset_at: Some(|_| {
+            CALLS.set(CALLS.get() + 1);
+            0
+        }),
+        ..CatchupRequest::new(60, 120, 120)
+    };
+    CALLS.set(0);
+    assert_eq!(
+        build_catchup_url(&ch, request).as_deref(),
+        Ok("https://live.example.test/00-02?start=000100&end=00-02&now=00-02")
+    );
+    assert_eq!(CALLS.get(), 2);
+}
+
+#[test]
 fn shift_keeps_query_bytes() {
     // A signed token whose bytes a re-encoding would change.
     let live = "http://live.example.com/ch/1.m3u8?sig=ab~c%2fd%7e&k=a=b&flag&utc=5#frag";

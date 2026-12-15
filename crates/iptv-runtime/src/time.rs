@@ -33,17 +33,67 @@ pub fn playback_clock(now: i64, at: Option<i64>) -> iptv_guide::playback::Clock 
 fn clock_with_offset(
     now: i64,
     at: Option<i64>,
-    offset: impl FnOnce(i64) -> i32,
+    offset: fn(i64) -> i32,
 ) -> iptv_guide::playback::Clock {
     iptv_guide::playback::Clock {
         now,
         local_offset_secs: offset(at.unwrap_or(now)),
+        template_offset_at: Some(offset),
     }
 }
 
 #[cfg(test)]
 mod clock_tests {
     use super::*;
+    #[test]
+    fn replay_templates_follow_each_instant_across_gap_and_fold() {
+        use iptv_guide::playback::{Archive, resolve};
+
+        let channel = iptv_providers::m3u::parse_m3u(concat!(
+            "#EXTM3U\n",
+            "#EXTINF:-1 catchup=\"default\" catchup-days=\"2\" ",
+            "catchup-source=\"https://archive.example.test/{utc}/{utcend}/{now}/",
+            "{duration}/{offset}/{start:H-M}/{end:H-M}/{now:H-M}\",Generated\n",
+            "https://example.test/generated.ts\n"
+        ))
+        .channels
+        .items
+        .remove(0);
+
+        // New York 2025. Each transition is 30 minutes into the airing.
+        let offset = |instant| {
+            if (1_741_503_600..1_762_063_200).contains(&instant) {
+                -4 * 3600
+            } else {
+                -5 * 3600
+            }
+        };
+        for (original, first, sought, end_and_now) in [
+            (1_736_058_600, "01-30", "02-30", "03-00/03-30"),
+            (1_741_501_800, "01-30", "03-30", "04-00/04-30"),
+            (1_762_061_400, "01-30", "01-30", "02-00/02-30"),
+        ] {
+            let end = original + 5400;
+            let now = original + 7200;
+            let clock = clock_with_offset(now, Some(original), offset);
+            for (seek, local_start) in [(0, first), (3600, sought)] {
+                let start = original + seek;
+                let archive = Archive { start, end };
+                let source = resolve(None, &channel, Some(archive), clock)
+                    .ready()
+                    .unwrap();
+                assert_eq!(
+                    source.url,
+                    format!(
+                        "https://archive.example.test/{start}/{end}/{now}/{}/{}/{local_start}/{end_and_now}",
+                        end - start,
+                        now - start,
+                    )
+                );
+            }
+        }
+    }
+
     #[test]
     fn shared_live_resolver_uses_the_same_nonzero_local_offset_as_viewing() {
         let clock = clock_with_offset(0, None, |instant| {
