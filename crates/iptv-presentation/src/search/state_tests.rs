@@ -554,3 +554,152 @@ fn explicit_searches_are_reported_even_when_the_history_does_not_change() {
     assert_eq!(touches, ["local", "local", "local"]);
     assert_eq!(state.history().entries(), ["local"]);
 }
+
+fn sports_listing() -> (Event, WatchOption) {
+    use iptv_core::sports::Interval;
+    let option = WatchOption {
+        event: EventKey("game".into()),
+        channel: iptv_core::live::Identity {
+            source: 1,
+            incarnation: "generated".into(),
+            channel: "fixture".into(),
+        },
+        airing: Interval::new(200, 400).unwrap(),
+        revision: String::new(),
+        name: "Generated Arena".into(),
+        status: WatchStatus::Confirmed,
+    };
+    let event = Event {
+        key: option.event.clone(),
+        league: iptv_core::sports::LeagueKey("nba".into()),
+        participants: Vec::new(),
+        interval: Interval::new(240, 400),
+        status: EventStatus::Live,
+        scores: None,
+    };
+    (event, option)
+}
+
+#[test]
+fn sports_watch_observes_airing_kickoff_and_final_status() {
+    use iptv_core::sports::Interval;
+    let (mut event, mut option) = sports_listing();
+    for (now, expected) in [
+        (100, SportsWatch::Upcoming),
+        (199, SportsWatch::Upcoming),
+        (200, SportsWatch::Upcoming),
+        (201, SportsWatch::Upcoming),
+        (239, SportsWatch::Upcoming),
+        (240, SportsWatch::Live),
+        (241, SportsWatch::Live),
+        (399, SportsWatch::Live),
+    ] {
+        assert_eq!(
+            SportsWatch::Unlisted.consider(&event, &option, now, || panic!()),
+            expected
+        );
+    }
+    event.interval = None;
+    assert_eq!(
+        SportsWatch::Unlisted.consider(&event, &option, 200, || panic!()),
+        SportsWatch::Live
+    );
+    event.interval = Interval::new(240, 320);
+    assert_eq!(
+        SportsWatch::Unlisted.consider(&event, &option, 399, || panic!()),
+        SportsWatch::Live
+    );
+
+    for status in [EventStatus::Live, EventStatus::Final] {
+        event.status = status;
+        for now in [400, 401] {
+            for (available, expected) in [(true, SportsWatch::Replay), (false, SportsWatch::Aired)]
+            {
+                let mut called = false;
+                let watch = SportsWatch::Unlisted.consider(&event, &option, now, || {
+                    called = true;
+                    available
+                });
+                assert!(called);
+                assert_eq!(watch, expected);
+            }
+        }
+    }
+    assert_eq!(
+        SportsWatch::Unlisted.consider(&event, &option, 199, || panic!()),
+        SportsWatch::Upcoming
+    );
+    for now in [200, 320] {
+        assert_eq!(
+            SportsWatch::Unlisted.consider(&event, &option, now, || panic!()),
+            SportsWatch::Aired
+        );
+    }
+    for status in [
+        WatchStatus::Possible,
+        WatchStatus::Stale,
+        WatchStatus::Restricted,
+    ] {
+        option.status = status;
+        for now in [199, 300, 400] {
+            assert_eq!(
+                SportsWatch::Unlisted.consider(&event, &option, now, || panic!()),
+                SportsWatch::Unverified(status)
+            );
+        }
+    }
+}
+
+#[test]
+fn sports_watch_ranks_options_without_skipping_ended_listings() {
+    use SportsWatch::*;
+    use iptv_core::sports::Interval;
+    let (event, live) = sports_listing();
+    let listing = |start, status, key: &str| WatchOption {
+        airing: Interval::new(start, start + 100).unwrap(),
+        status,
+        revision: key.into(),
+        ..live.clone()
+    };
+    let replay = listing(10, WatchStatus::Confirmed, "replay");
+    let later = listing(500, WatchStatus::Confirmed, "later");
+    let aired = listing(110, WatchStatus::Confirmed, "aired");
+    let possible = listing(110, WatchStatus::Possible, "possible");
+    let stale = listing(110, WatchStatus::Stale, "stale");
+    let restricted = listing(110, WatchStatus::Restricted, "restricted");
+    let options = [
+        (&live, Live),
+        (&replay, Replay),
+        (&later, Upcoming),
+        (&aired, Aired),
+        (&possible, Unverified(WatchStatus::Possible)),
+        (&stale, Unverified(WatchStatus::Stale)),
+        (&restricted, Unverified(WatchStatus::Restricted)),
+    ];
+    for (i, &(stronger, expected)) in options.iter().enumerate() {
+        for &(weaker, _) in &options[i..] {
+            for pair in [[stronger, weaker], [weaker, stronger]] {
+                let mut calls = Vec::new();
+                let winner = pair.into_iter().fold(Unlisted, |current, option| {
+                    current.consider(&event, option, 300, || {
+                        calls.push(option.revision.as_str());
+                        option.revision == "replay"
+                    })
+                });
+                assert_eq!(winner, expected, "{pair:?}");
+                let probes: Vec<_> = pair
+                    .iter()
+                    .map(|o| o.revision.as_str())
+                    .filter(|key| matches!(*key, "replay" | "aired"))
+                    .collect();
+                assert_eq!(calls, probes);
+            }
+        }
+    }
+    // The defensive Confirmed label has the same precedence as Possible.
+    let incumbent = Unverified(WatchStatus::Confirmed);
+    assert_eq!(
+        incumbent.consider(&event, &possible, 300, || panic!()),
+        incumbent
+    );
+}
