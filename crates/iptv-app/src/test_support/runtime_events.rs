@@ -10,8 +10,11 @@ use nsh_core::prelude::*;
 
 use super::*;
 use crate::ViewMode;
+use crate::root;
 use crate::root::guide::{GuideCommand, GuideStore};
+use crate::root::player::PlayerCommand;
 use crate::stores::chrome::ChromeStore;
+use crate::stores::fakes::playback_controllers_tests::with_fixture;
 use crate::stores::panels::{PanelsPort, PanelsStore, noop_test_hooks};
 use crate::stores::shared::{SharedCommand, SharedStore};
 use crate::stores::window::FixtureStores;
@@ -278,6 +281,88 @@ fn resume_channel_waits_while_the_add_playlist_wizard_is_open() {
         apply(ui, resume());
         assert_eq!(crate::root::player::playing_untracked(ui), Some(1));
         assert_eq!(untracked(|| fx.chrome.mode()), ViewMode::Fullscreen);
+        fx.dispose();
+    });
+}
+
+fn combined_resume() -> RuntimeEvent {
+    RuntimeEvent::ResumeChannel {
+        channel: 1,
+        name: "Combined channel".into(),
+        group: Some("no-longer-listed".into()),
+    }
+}
+
+fn assert_late_resume(event: fn() -> RuntimeEvent, name: &'static str, focus: usize) {
+    with_fixture(move |fx| {
+        let ui = fx.owner;
+        ui.run(|| root::live_tune::LiveTuneEpoch::new(0).provide());
+        fx.runtime
+            .save_last_watched(None, "synthetic:1", Some("no-longer-listed"));
+        crate::guide::lists::rebuild(ui, false);
+        let focused = || fx.guide.list_rc().channel(fx.guide.focus_channel());
+        assert_eq!(focused(), Some(0));
+
+        let refused = |playing| {
+            apply(ui, event());
+            assert!(fx.player.wants_resume());
+            assert_eq!(root::player::playing_untracked(ui), playing);
+            assert_eq!(fx.player.startup_channel(), None);
+            assert_eq!(focused(), Some(0));
+            assert_eq!(root::chrome::mode_untracked(ui), ViewMode::Guide);
+        };
+        let key = iptv_settings::keys::RESUME_LAST_CHANNEL.as_str();
+        fx.runtime
+            .set_setting(key, iptv_settings::Value::Bool(false))
+            .unwrap();
+        refused(None);
+        fx.runtime
+            .set_setting(key, iptv_settings::Value::Bool(true))
+            .unwrap();
+
+        root::player::command(ui, PlayerCommand::SetPlaying(Some(0)));
+        refused(Some(0));
+        root::player::command(ui, PlayerCommand::SetPlaying(None));
+
+        fx.wizard.open_add();
+        refused(None);
+        fx.wizard.close_after_external_import();
+
+        apply(ui, event());
+        assert_eq!(root::player::playing_untracked(ui), Some(1));
+        assert_eq!(fx.player.startup_channel().as_deref(), Some(name));
+        assert_eq!(focused(), Some(focus));
+        assert_eq!(root::chrome::mode_untracked(ui), ViewMode::Fullscreen);
+        assert_eq!(fx.panels.shown_untracked(), Shown::Banner);
+        fx.dispose();
+    });
+}
+
+#[test]
+fn late_single_playlist_resume_falls_back_to_the_channel_for_a_missing_group() {
+    assert_late_resume(|| RuntimeEvent::SourceReady(true), "Channel 2", 1);
+}
+
+#[test]
+fn late_combined_resume_keeps_guide_focus_for_a_missing_group() {
+    assert_late_resume(combined_resume, "Combined channel", 0);
+}
+
+#[test]
+fn late_resume_does_not_reclaim_a_request_canceled_by_a_source_change() {
+    with_fixture(|fx| {
+        let ui = fx.owner;
+        ui.run(|| root::live_tune::LiveTuneEpoch::new(0).provide());
+        fx.runtime.save_last_channel(None, "synthetic:1");
+        assert!(fx.player.request_resume());
+        apply(ui, RuntimeEvent::SourceChanged);
+        assert!(!fx.player.resume_pending());
+        for event in [RuntimeEvent::SourceReady(true), combined_resume()] {
+            apply(ui, event);
+            assert_eq!(root::player::playing_untracked(ui), None);
+            assert_eq!(fx.player.startup_channel(), None);
+            assert_eq!(root::chrome::mode_untracked(ui), ViewMode::Guide);
+        }
         fx.dispose();
     });
 }

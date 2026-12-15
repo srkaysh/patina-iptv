@@ -560,7 +560,12 @@ fn a_locked_resumed_favorite_moves_the_guide_only_after_its_pin() {
     let refresh_seconds = u32::try_from((now - attempted).max(0) + 1).unwrap();
     std::fs::write(
         home.path().join("Synthetic resume.m3u"),
-        format!("{M3U}#EXTINF:-1 group-title=\"Sport\",Local D\nhttp://example.test/d\n"),
+        // Move C from row 2 to row 3 while its PIN prompt is open.
+        M3U.replacen(
+            "#EXTM3U\n",
+            "#EXTM3U\n#EXTINF:-1 group-title=\"News\",Local D\nhttp://example.test/d\n",
+            1,
+        ),
     )
     .unwrap();
     store
@@ -595,6 +600,8 @@ fn a_locked_resumed_favorite_moves_the_guide_only_after_its_pin() {
                 == 4
         },
     ));
+    // The SQLite write can finish before the refreshed guide is published.
+    step(app.wait_for_import("id:guide-ui >> label:Local D"));
     unlock(&mut app);
     playing(&mut app, before);
     to_guide(&mut app);
