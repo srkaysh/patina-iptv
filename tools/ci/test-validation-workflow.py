@@ -591,14 +591,19 @@ class Workflows(unittest.TestCase):
         self.assertIn('needs: dispatch-plan', desktop)
         self.assertIn('fromJSON(inputs.desktop-matrix || needs.dispatch-plan.outputs.desktop', desktop)
 
-    def test_android_vpn_candidate_is_manual_and_checked_during_assembly(self):
+    def test_vpn_engine_enabled_by_default_in_linux_and_android_release_candidates(self):
         unsigned = (ROOT / '.github/workflows/unsigned-candidate.yml').read_text()
         manual, reusable = unsigned.split('  workflow_call:', 1)
-        self.assertRegex(manual, r'android-vpn:\n +description: [^\n]+\n +type: boolean\n +default: false')
-        self.assertNotIn('android-vpn:', reusable.split('permissions:', 1)[0])
+        self.assertRegex(manual, r'android-vpn:\n +description: [^\n]+\n +type: boolean\n +default: true')
+        self.assertRegex(reusable.split('permissions:', 1)[0], r'android-vpn:\n +type: boolean\n +default: true')
         jobs = module('test-release-workflow').jobs(ROOT / '.github/workflows/unsigned-candidate.yml')
         for job in ('android-native', 'android-package'):
             self.assertIn("PATINA_VPN: ${{ inputs.android-vpn && '1' || '0' }}", jobs[job].split('    steps:', 1)[0])
+        linux_step = jobs['package'].split('- name: Linux packages', 1)[1].split('\n      - ', 1)[0]
+        self.assertIn("PATINA_VPN: '1'", linux_step)
+        pkg_check = (ROOT / '.github/workflows/package-check.yml').read_text()
+        pkg_linux_step = pkg_check.split('- name: Linux package installation and smoke tests', 1)[1].split('\n      - ', 1)[0]
+        self.assertIn("PATINA_VPN: '1'", pkg_linux_step)
 
     def test_candidate_android_assembly_uses_the_native_matrix_result(self):
         expressions = module('test-release-workflow')

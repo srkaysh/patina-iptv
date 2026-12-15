@@ -28,7 +28,7 @@ TOOLS = Path(__file__).resolve().parents[1]
 RECIPE, LIBRARY, TEST_TOOL, SOURCE_ARCHIVE = "a" * 64, "b" * 64, "c" * 64, "d" * 64
 
 
-def document(names=("iptv-core", "iptv-net", "iptv-store-sqlite", "nsh-core", "synthetic-dependency")):
+def document(names=("iptv-core", "iptv-net", "iptv-store-sqlite", "iptv-tunnel", "nsh-core", "synthetic-dependency")):
     return json.dumps({
         "bomFormat": "CycloneDX",
         "metadata": {"component": {"bom-ref": f"path+file://{ROOT}/crates/iptv-app#1.2.3"}},
@@ -41,13 +41,13 @@ class Sbom(unittest.TestCase):
     def test_build_directories_become_repository_relative(self):
         result = json.loads(sbom.finish(document(), ROOT, "a" * 40))
         self.assertEqual(result["metadata"]["component"]["bom-ref"], "path+file://./crates/iptv-app#1.2.3")
-        self.assertEqual(result["components"][3]["bom-ref"], "path+file://../nsh/crates/nsh-core#1.0.0")
+        self.assertEqual(result["components"][4]["bom-ref"], "path+file://../nsh/crates/nsh-core#1.0.0")
         self.assertNotIn("/synthetic/build", json.dumps(result))
 
     def test_nsh_commit_and_scope_are_recorded(self):
         properties = json.loads(sbom.finish(document(), ROOT, "a" * 40))["metadata"]["properties"]
         self.assertIn({"name": "patina:nsh-revision", "value": "a" * 40}, properties)
-        self.assertTrue(any(item["name"] == "patina:scope" for item in properties))
+        self.assertTrue(any(item["name"] == "patina:scope" and "iptv-tunnel" in item["value"] for item in properties))
 
     def test_remaining_build_path_is_refused(self):
         text = document().replace('"bomFormat"', f'"note": "built in {ROOT}", "bomFormat"')
@@ -58,7 +58,56 @@ class Sbom(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "no component list"):
             sbom.finish(document(names=()), ROOT, "a" * 40)
         with self.assertRaisesRegex(ValueError, "nsh-core"):
-            sbom.finish(document(names=("iptv-core", "iptv-net", "iptv-store-sqlite")), ROOT, "a" * 40)
+            sbom.finish(document(names=("iptv-core", "iptv-net", "iptv-store-sqlite", "iptv-tunnel")), ROOT, "a" * 40)
+        with self.assertRaisesRegex(ValueError, "iptv-tunnel"):
+            sbom.finish(document(names=("iptv-core", "iptv-net", "iptv-store-sqlite", "nsh-core")), ROOT, "a" * 40)
+
+    def test_merge_rust_includes_iptv_tunnel_and_deduplicates_shared_crates(self):
+        app_ref = f"path+file://{ROOT}/crates/iptv-app#1.2.3"
+        tunnel_ref = f"path+file://{ROOT}/crates/iptv-tunnel#1.2.3"
+        shared_ref = f"path+file://{ROOT}/crates/iptv-net#1.2.3"
+        boring_ref = "pkg:cargo/boring-sys@5.6.1"
+        app = json.dumps({
+            "bomFormat": "CycloneDX",
+            "metadata": {"component": {"name": "iptv-app", "bom-ref": app_ref}},
+            "components": [
+                {"name": "iptv-core", "bom-ref": f"path+file://{ROOT}/crates/iptv-core#1.2.3"},
+                {"name": "iptv-net", "bom-ref": shared_ref},
+                {"name": "iptv-store-sqlite", "bom-ref": f"path+file://{ROOT}/crates/iptv-store-sqlite#1.2.3"},
+                {"name": "nsh-core", "bom-ref": "path+file:///synthetic/build/nsh/crates/nsh-core#1.0.0"},
+            ],
+            "dependencies": [{"ref": app_ref, "dependsOn": [shared_ref]}],
+        })
+        tunnel = json.dumps({
+            "bomFormat": "CycloneDX",
+            "metadata": {"component": {"name": "iptv-tunnel", "bom-ref": tunnel_ref}},
+            "components": [
+                {"name": "iptv-net", "bom-ref": shared_ref},
+                {"name": "boring-sys", "bom-ref": boring_ref},
+            ],
+            "dependencies": [
+                {"ref": tunnel_ref, "dependsOn": [shared_ref, boring_ref]},
+                {"ref": boring_ref},
+            ],
+        })
+        merged = json.loads(sbom.finish(sbom.merge_rust(app, tunnel), ROOT, "a" * 40))
+        names = [c["name"] for c in merged["components"]]
+        self.assertEqual(names.count("iptv-net"), 1)
+        self.assertIn("iptv-tunnel", names)
+        self.assertIn("boring-sys", names)
+        deps = {d["ref"]: d.get("dependsOn", []) for d in merged["dependencies"]}
+        self.assertIn("path+file://./crates/iptv-tunnel#1.2.3", deps["path+file://./crates/iptv-app#1.2.3"])
+        self.assertEqual(deps["path+file://./crates/iptv-tunnel#1.2.3"],
+                         ["path+file://./crates/iptv-net#1.2.3", boring_ref])
+
+    def test_merge_rust_rejects_malformed_tunnel_document(self):
+        app = document()
+        for bad in (
+            json.dumps({"bomFormat": "CycloneDX", "components": []}),
+            json.dumps({"bomFormat": "CycloneDX", "metadata": {}, "components": [{"name": "x", "bom-ref": "x"}]}),
+        ):
+            with self.assertRaises(ValueError):
+                sbom.merge_rust(app, bad)
 
 
 def component(name, version, digit, role="source", licenses=(("COPYING", "9"),)):

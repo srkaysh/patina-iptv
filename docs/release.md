@@ -628,9 +628,9 @@ Every release carries, next to the packages:
   `-android-classpath-sbom.cdx.json` for the Android release classpath
   (`tools/ci/sbom.py`).
 - `Patina-<version>-sbom.cdx.json`: a CycloneDX 1.5 SBOM written by
-  `tools/ci/sbom.py` (`cargo cyclonedx` 0.5.10). It lists the app crate's
-  resolved `Cargo.lock` graph for all targets (normal and build dependencies,
-  with registry checksums) and records the NSH commit. It does not list the
+  `tools/ci/sbom.py` (`cargo cyclonedx` 0.5.10). It lists the app and
+  `iptv-tunnel` crates' resolved `Cargo.lock` graphs for all targets (normal
+  and build dependencies, with registry checksums) and records the NSH commit. It does not list the
   platform host crates of the generated NSH runners (those are in
   `runner-components.json` inside each package) or the native media libraries
   (see "Corresponding source for bundled media libraries").

@@ -1,10 +1,16 @@
 #!/usr/bin/env python3
 """Require nonempty generated notices in a package's extracted file tree."""
+import os
 from pathlib import Path
 import sys
+
 root = Path(sys.argv[1])
-for name in ("THIRD-PARTY.html", "components.json", "NSH-RUNNERS.html",
-             "runner-components.json", "NOTICE-pyatv.md"):
+required = ["THIRD-PARTY.html", "components.json", "NSH-RUNNERS.html",
+            "runner-components.json", "NOTICE-pyatv.md"]
+if os.environ.get("PATINA_VPN") == "1" or any(root.rglob("libiptv_tunnel.so")):
+    required.extend(["native-crypto/BoringSSL-LICENSE.txt",
+                     "native-crypto/AWS-LC-LICENSE.txt"])
+for name in required:
     matches = list(root.rglob(name))
     if not matches or not all(p.stat().st_size > 0 for p in matches):
         raise SystemExit(f"missing or empty package notice: {name}")

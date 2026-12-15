@@ -24,17 +24,26 @@ python3 tools/mpv-runtime-unix/runtime.py fetch "${fetch[@]}"
 # Link every package against the guarded runtime. Native packages retain it
 # in a private directory so distribution libmpv cannot lose the IO guard.
 export LIBRARY_PATH="$runtime/lib${LIBRARY_PATH:+:$LIBRARY_PATH}"
+# Linux release packages include the opt-in VPN engine (off by default).
+export PATINA_VPN=${PATINA_VPN:-1}
 (cd crates/iptv-app && "$NSH" package --target linux -o "$root/target/linux" .)
 bash "$root/tools/ci/notices.sh"
 native="$root/target/linux/Patina"
 cp -R target/notices "$native/notices"
 cp LICENSE "$native/LICENSE"
 cp crates/iptv-app/fonts/OFL.txt "$native/OFL.txt"
-python3 tools/ci/check-notices.py "$native"
 license=$(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml", "rb"))["workspace"]["package"]["license"])')
 mapfile -t executables < <(find "$native" -maxdepth 1 -type f -executable -printf '%f\n')
 test "${#executables[@]}" -eq 1
 exe=${executables[0]}
+if [[ ${PATINA_VPN:-0} == 1 ]]; then
+  CARGO_PROFILE_RELEASE_OPT_LEVEL=s \
+  CARGO_PROFILE_RELEASE_STRIP=symbols \
+  CARGO_PROFILE_RELEASE_LTO=false \
+  "${IPTV_REAL_CARGO:-cargo}" build --locked --release -p iptv-tunnel
+  install -m 644 "${CARGO_TARGET_DIR:-target}/release/libiptv_tunnel.so" "$native/libiptv_tunnel.so"
+fi
+python3 tools/ci/check-notices.py "$native"
 id=com.hantekllc.iptvrs
 icon_dir="$stage/usr/share/icons/hicolor/256x256/apps"
 mkdir -p "$stage/opt/patina" "$stage/usr/bin" "$stage/usr/share/applications" "$icon_dir"
