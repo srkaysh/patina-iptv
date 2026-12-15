@@ -3130,33 +3130,169 @@ mod admitted_start_tests {
 
     #[test]
     fn on_demand_takeover_invalidates_a_waiting_live_grant() {
-        let ns = Runtime::default();
-        let _entered = ns.enter();
-        let directory = tempfile::tempdir().unwrap();
-        let runtime = Rc::new(runtime_owner::new_runtime(directory.path().to_owned()));
-        let (ui, epoch) = create_root(|| {
-            let (player, _) = crate::root::player::build_player_store();
-            crate::stores::window::FixtureStores::default()
-                .with(player)
-                .provide();
-            let epoch = crate::root::live_tune::LiveTuneEpoch::new(0);
-            epoch.provide();
-            epoch
-        });
-        let ticket = epoch.advance();
-        assert!(epoch.is_current(ticket));
-        runtime_owner::with_runtime(runtime, || {
-            ui.run(|| {
-                play_vod(
+        use crate::root::{guide, live_tune::LiveTuneEpoch, player};
+        use crate::stores::fakes::playback_controllers_tests::{record_effect, with_fixture};
+        use iptv_presentation::browse_playback::{Policy, Surface, Target};
+
+        for recording in [true, false] {
+            with_fixture(move |fx| {
+                let ui = fx.owner;
+                let epoch = ui.run(|| {
+                    let epoch = LiveTuneEpoch::new(0);
+                    epoch.provide();
+                    epoch
+                });
+                let native = fx.player;
+                let stream = native.main();
+                let catch_up = Playback::CatchUp {
+                    window: None,
+                    start: 60,
+                    offset: 0,
+                };
+                let incumbent = iptv_core::live::ChannelTarget {
+                    key: "incumbent".to_owned(),
+                    identity: None,
+                };
+                fx.player_store.command(PlayerCommand::SetPlaying(Some(0)));
+                fx.player_store
+                    .command(PlayerCommand::SetPlayback(catch_up));
+                stream.key.set(Some(incumbent.key.clone()));
+                stream.channel_target.set(Some(incumbent.clone()));
+                stream.archive.replace(Some(PendingArchive {
+                    key: incumbent.key.clone(),
+                    at: 3_600,
+                    offset: 0,
+                    window: None,
+                    authority: None,
+                    guide_offset: 0,
+                }));
+                assert!(native.request_resume());
+                native.set_startup_channel("Starting live channel".to_owned());
+                stream.resume_ms.set(Some(12_000));
+                let mut old_session = 0;
+                stream.health.update(|h| old_session = h.start(true, 0));
+                let pending = Target {
+                    channel: iptv_core::live::ChannelTarget {
+                        key: "next-channel".to_owned(),
+                        identity: None,
+                    },
+                    source: None,
+                    surface: Surface::Guide,
+                };
+                fx.guide.command(GuideCommand::BrowseFocus {
+                    target: Some(pending.clone()),
+                    policy: Policy {
+                        autoplay: true,
+                        delay_ms: 50,
+                        ..Policy::default()
+                    },
+                    now_ms: 0,
+                    playing_live_key: Some(incumbent.key.clone()),
+                });
+                fx.player_store.command(PlayerCommand::SchedulePendingZap {
+                    target: pending,
+                    touch: true,
+                });
+                let waiting = epoch.begin_test_selection();
+                assert!(epoch.continues(waiting) && native.waiting_for_admission());
+                assert_eq!(guide::browse_deadline_untracked(ui), Some(50));
+
+                let start = || {
+                    let mut source = PlaySource::new("https://example.test/recorded.ts");
+                    if recording {
+                        play_recording(ui, generated_recording(), source, 30_000);
+                    } else {
+                        let mut movie = generated_vod();
+                        movie.progress.position_ms = 40_000;
+                        source.timeline_offset_ms = 10_000;
+                        play_vod(ui, movie, source, false);
+                    }
+                };
+
+                fx.cast.set_busy_for_test(true);
+                start();
+                assert!(epoch.continues(waiting) && native.waiting_for_admission());
+                assert!(native.resume_pending());
+                assert_eq!(
+                    native.startup_channel.get_untracked().as_deref(),
+                    Some("Starting live channel")
+                );
+                assert_eq!(player::playing_untracked(ui), Some(0));
+                assert_eq!(player::playback_untracked(ui), catch_up);
+                assert!(player::pending_zap_untracked(ui).is_some());
+                assert!(player::touch_zapped_untracked(ui));
+                assert_eq!(guide::browse_deadline_untracked(ui), Some(50));
+                assert_eq!(
+                    stream.key.get_untracked().as_deref(),
+                    Some(incumbent.key.as_str())
+                );
+                assert_eq!(stream.channel_target.get_untracked(), Some(incumbent));
+                assert!(stream.archive.with(|archive| archive.is_some()));
+                assert!(stream.is_current(old_session));
+                assert_eq!(stream.resume_ms.get_untracked(), Some(12_000));
+                assert!(native.vod.get_untracked().is_none());
+                assert!(native.recorded.get_untracked().is_none());
+
+                let at_title = record_effect(ui, move || {
+                    let vod = native.vod.with(Option::is_some);
+                    let recorded = native.recorded.with(Option::is_some);
+                    (vod || recorded).then(|| {
+                        untracked(|| {
+                            (
+                                vod,
+                                recorded,
+                                stream.archive.with(|archive| archive.is_some()),
+                                stream.key.get_untracked(),
+                                stream.channel_target.get_untracked(),
+                                player::playback_untracked(ui),
+                                native.resume.get_untracked() == Resume::Finished,
+                            )
+                        })
+                    })
+                });
+                fx.cast.set_busy_for_test(false);
+                start();
+                // Check the interlock before source admission. The synthetic
+                // VOD title has no provider publication authority.
+                assert_eq!(
+                    at_title.borrow().iter().flatten().next(),
+                    Some(&(
+                        !recording,
+                        recording,
+                        false,
+                        None,
+                        None,
+                        Playback::Live,
+                        true
+                    ))
+                );
+                assert!(!epoch.continues(waiting) && !native.waiting_for_admission());
+                assert_eq!(player::playing_untracked(ui), None);
+                assert_eq!(player::playback_untracked(ui), Playback::Live);
+                assert!(player::pending_zap_untracked(ui).is_none());
+                assert!(!player::touch_zapped_untracked(ui));
+                assert_eq!(guide::browse_deadline_untracked(ui), None);
+                assert!(stream.key.get_untracked().is_none());
+                assert!(stream.channel_target.get_untracked().is_none());
+                assert!(stream.archive.with(|archive| archive.is_none()));
+                assert!(native.resume.get_untracked() == Resume::Finished);
+                assert!(native.startup_channel.get_untracked().is_none());
+                assert_eq!(stream.resume_ms.get_untracked(), Some(30_000));
+
+                let token = stream.token.get_untracked();
+                publish_source(
                     ui,
-                    generated_vod(),
-                    PlaySource::new("https://example.test/movie.ts"),
-                    false,
-                )
+                    native,
+                    0,
+                    old_session,
+                    PlaySource::new("https://example.test/late-live.ts"),
+                    None,
+                );
+                assert_eq!(stream.token.get_untracked(), token);
+                assert_eq!(stream.resume_ms.get_untracked(), Some(30_000));
+                fx.dispose();
             });
-        });
-        assert!(!epoch.is_current(ticket));
-        ui.dispose();
+        }
     }
 
     fn generated_vod() -> iptv_core::vod::Playing {
