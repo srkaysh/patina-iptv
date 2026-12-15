@@ -197,6 +197,9 @@ class PlayerComponent(
         }
 
     private var url: String? = null
+
+    /** The open whose decoder reports can update measurements on the main thread. */
+    private var measuring: MediaItem? = null
     private var token: Long = 0
     private var seekId: Long = 0
 
@@ -396,14 +399,11 @@ class PlayerComponent(
     /** Frame rate and audio channels as the decoders get them. */
     private val formats =
         object : AnalyticsListener {
-            private fun origin(eventTime: AnalyticsListener.EventTime): Long? =
-                if (away || url == null) null else eventTime.measurementToken(token)
-
             override fun onVideoSizeChanged(
                 eventTime: AnalyticsListener.EventTime,
                 size: VideoSize,
             ) {
-                val source = origin(eventTime) ?: return
+                val source = eventTime.measurementToken(measuring) ?: return
                 if (size.width > 0 && size.height > 0) {
                     root.videoAspect = size.width * size.pixelWidthHeightRatio / size.height
                     pip?.videoAspect(this@PlayerComponent, root.videoAspect)
@@ -416,7 +416,7 @@ class PlayerComponent(
                 format: Format,
                 decoderReuseEvaluation: DecoderReuseEvaluation?,
             ) {
-                emitFormat(origin(eventTime) ?: return, format, null)
+                emitFormat(eventTime.measurementToken(measuring) ?: return, format, null)
             }
 
             override fun onAudioInputFormatChanged(
@@ -424,7 +424,7 @@ class PlayerComponent(
                 format: Format,
                 decoderReuseEvaluation: DecoderReuseEvaluation?,
             ) {
-                emitFormat(origin(eventTime) ?: return, null, format)
+                emitFormat(eventTime.measurementToken(measuring) ?: return, null, format)
             }
 
             /**
@@ -443,13 +443,14 @@ class PlayerComponent(
                 if (renderTimeMs > stream.atMs) {
                     // The app forgets measurements on each new source. Resend even
                     // unchanged dimensions, but only for this frame's own item.
-                    if (origin(eventTime) == stream.token) {
-                        val size = player.videoSize
-                        if (size.width > 0 && size.height > 0) {
-                            emit(PlayerEvent.Size(size.width, size.height, stream.token))
-                        }
-                        emitFormat(stream.token, player.videoFormat, player.audioFormat)
-                    }
+                    eventTime.replayMeasurements(
+                        measuring,
+                        stream.token,
+                        player.videoSize,
+                        player.videoFormat,
+                        player.audioFormat,
+                        ::emit,
+                    )
                     diagnostics.firstFrame(stream.diagnosticEntry)
                     emit(PlayerEvent.FirstRender(stream.token))
                 }
@@ -804,7 +805,10 @@ class PlayerComponent(
                 nextToken != token ||
                 nextPublicOnly != publicOnly ||
                 nextAllowHttpsDowngrade != allowHttpsDowngrade
-        if (changed) transport.close()
+        if (changed) {
+            measuring = null
+            transport.close()
+        }
         sourceHeaders = source?.headers ?: emptyMap()
         url = next
         publicOnly = nextPublicOnly
@@ -844,6 +848,7 @@ class PlayerComponent(
     fun background() {
         if (away) return
         away = true
+        measuring = null
         diagnostics.close()
         pacingReport.dirty()
         vsync.stop()
@@ -903,6 +908,7 @@ class PlayerComponent(
         target: String,
         mime: String?,
     ) {
+        measuring = null
         diagnostics.close()
         val local =
             try {
@@ -924,7 +930,10 @@ class PlayerComponent(
                     .build(),
             )
         }
-        val item = builder.build()
+        // A container fallback or quick reopen reuses the wire token. Give
+        // each open its own identity, shared only by its live spare items.
+        val item = builder.setTag(Any()).build()
+        measuring = item
         this.mime = mime
         val diagnosticEntry = diagnostics.open(player.playWhenReady)
         val progressive =
