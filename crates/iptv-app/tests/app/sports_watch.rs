@@ -1086,6 +1086,7 @@ fn a_protected_verified_tile_prompts_after_the_main_game_reopens() {
     });
     send(app, next_main[0].as_ref().unwrap(), "state");
     unlock(app);
+    crate::parental::wait_for_unlock(app);
     let next_tile = players.wait(app, "protected tile resumes after main", PIN_WAIT, |p| {
         p[1].as_ref().is_some_and(|(id, token, url)| {
             *id == tile.0 && *token != tile.1 && url == &expected[1]
