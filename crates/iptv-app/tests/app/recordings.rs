@@ -507,6 +507,55 @@ fn future_program(home: crate::isolated::Home, idiom: Idiom, listing: GuideFixtu
 }
 
 #[test]
+fn upcoming_guide_menu_and_search_open_the_same_airing_details() {
+    let Some(home) = isolated!() else { return };
+    let (mut app, path, _, _) = fixture(
+        &home,
+        Idiom::Desktop,
+        "https://example.test/generated.ts",
+        Some(GuideFixture::Listing("Generated upcoming airing")),
+    );
+    let airing = "role:cell[Generated upcoming airing]";
+    let details = "id:description-layer >> text:Generated upcoming airing";
+    step(app.wait_for(airing));
+    step(app.press_key("right"));
+    assert!(app.screen().accessibility_state(airing).unwrap().selected);
+    step(app.press_key("enter"));
+    step(app.wait_for(details));
+    assert!(
+        !app.screen()
+            .matches("id:description-layer >> text:Record")
+            .unwrap()
+    );
+    step(app.back());
+    step(app.wait_for_gone(details, Duration::from_secs(5)));
+
+    crate::personalization::open_program_menu(&mut app);
+    step(app.press("id:menu-panel >> role:menuitem[Details]"));
+    step(app.wait_for(details));
+    step(app.back());
+    step(app.wait_for_gone(details, Duration::from_secs(5)));
+
+    step(app.press_remote(nsh_tv::RemoteKey::Search));
+    step(app.wait_for("id:search-field"));
+    step(app.type_text("id:search-field", "Generated upcoming airing"));
+    step(app.run_for(Duration::from_millis(200)));
+    let programs = "id:search-screen >> text:Programs · 1";
+    step(app.wait_for(programs));
+    step(app.press(programs));
+    let result = "id:search-screen >> role:button[/Generated upcoming airing/]";
+    step(app.wait_for(result));
+    step(app.press(result));
+    step(app.wait_for(details));
+    assert!(
+        !app.screen()
+            .matches("id:description-layer >> text:Record")
+            .unwrap()
+    );
+    assert!(jobs(&path).is_empty());
+}
+
+#[test]
 fn right_click_on_a_future_program_offers_no_scheduling() {
     let Some(home) = isolated!() else { return };
     future_program(
@@ -828,6 +877,29 @@ impl Drop for RecordNowObservation {
             );
         }
     }
+}
+
+#[test]
+fn play_bar_details_offer_record_for_the_playing_airing() {
+    let Some(home) = isolated!() else { return };
+    let (url, server) = local_capture();
+    let (mut app, path, _) = capture_fixture(&home, Idiom::Pad, &url);
+    step(app.press("text:A"));
+    step(app.press("text:A"));
+    step(app.wait_outside(
+        "playback opened for the seeded channel",
+        Duration::from_secs(10),
+        || iptv_app::player_opens(0) > 0,
+    ));
+    step(app.wait_for("label:Video"));
+    step(app.press("label:Video"));
+    step(app.wait_for("id:play-bar-details"));
+    step(app.press("id:play-bar-details"));
+    step(app.wait_for("id:description-layer >> text:Generated live program"));
+    step(app.wait_for("id:description-layer >> text:Record"));
+    assert!(jobs(&path).is_empty());
+    drop(app);
+    server.join().unwrap();
 }
 
 #[test]

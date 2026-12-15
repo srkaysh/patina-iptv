@@ -1910,6 +1910,48 @@ fn menu_store_description_view_matches_baseline() {
     );
 }
 
+#[component]
+fn ProgramMenuAiringFixture() -> impl IntoElement {
+    let port = RecordedMenuPort::default();
+    let log = Rc::clone(&port.log);
+    let mut hooks = recording_hooks(Rc::clone(&log), 150, ALL, false, false, None, false, None);
+    hooks.recording_details_can_record =
+        Rc::new(|origin, now| (origin.program_start..origin.program_start + 60).contains(&now));
+    let store = MenuStore::new(0, port, ReadyTasks, QuietNotices, hooks);
+    store.open();
+    let remember_calls = || {
+        log.borrow()
+            .iter()
+            .filter(|call| call.starts_with("hook::recording_action(Remember"))
+            .cloned()
+            .collect::<Vec<_>>()
+    };
+    let expected = ["hook::recording_action(Remember(Origin { channel: 0, program_start: 120 }))"];
+    assert_eq!(remember_calls(), expected);
+
+    store.perform(
+        MenuItem::Description,
+        crate::stores::menu::MenuActivation::SELECT,
+    );
+    let description = store
+        .description_view()
+        .expect("program menu Details opens");
+    assert_eq!(description.title, "Late Show");
+    assert!(!description.can_record);
+    assert_eq!(remember_calls(), expected);
+    text("Program menu airing verified")
+}
+
+#[test]
+fn program_menu_remembers_its_airing_once_before_opening_details() {
+    let root = Root::new::<ProgramMenuAiringFixture>(|| ());
+    let mut app = crate::test_support::headless::Headless::start_controlled(
+        nsh_engine::EngineConfig::new(root),
+    )
+    .unwrap();
+    app.wait_for("text:Program menu airing verified").unwrap();
+}
+
 #[test]
 fn recordings_and_favorites_activations_pin_hooks_args_order_and_close() {
     let root = Root::new::<ActivationFixture>(|| ());
