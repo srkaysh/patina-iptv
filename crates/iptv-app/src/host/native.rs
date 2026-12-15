@@ -106,6 +106,11 @@ pub(crate) fn ports(directory: PathBuf, _pairing_label: String) -> iptv_runtime:
     if !demo_profile {
         credential_key::vpn::control::attach(&directory, &mut ports);
     }
+    ports.sports_default = || {
+        crate::host::sports_supported()
+            && (cfg!(feature = "sports-hub")
+                || std::env::var_os("PATINA_SPORTS_HUB").is_some_and(|enabled| enabled == "1"))
+    };
     if crate::host::sports_supported() && (crate::host::DESKTOP || crate::host::ANDROID) {
         ports.sports_reminder_delivery = iptv_core::sports::reminders::Delivery::Foreground;
     }

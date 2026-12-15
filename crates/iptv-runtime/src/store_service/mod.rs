@@ -156,6 +156,7 @@ fn remaining(deadline: Instant) -> Duration {
 
 #[derive(Default)]
 struct RootServices {
+    sports: std::sync::Weak<super::settings::SportsPreference>,
     replacing: Arc<AtomicBool>,
     owners: Vec<std::sync::Weak<Service>>,
 }
@@ -413,6 +414,26 @@ impl Service {
         let service = Arc::new(Self::new(ports));
         service.register();
         service
+    }
+
+    /// Only overlapping native UI roots for the same directory share a preference.
+    /// The next launch reads its own settings file once the last owner is gone.
+    pub(crate) fn sports_preference(
+        &self,
+        initial: Option<bool>,
+    ) -> Option<Arc<super::settings::SportsPreference>> {
+        if !self.ports.file_storage || self.ports.store_host.is_some() {
+            return None;
+        }
+        let mut roots = services_by_root()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let root = roots.entry(self.directory().to_owned()).or_default();
+        Some(root.sports.upgrade().unwrap_or_else(|| {
+            let preference = Arc::new(super::settings::SportsPreference::new(initial));
+            root.sports = Arc::downgrade(&preference);
+            preference
+        }))
     }
 
     fn register(self: &Arc<Self>) {
@@ -2225,6 +2246,25 @@ mod tests {
             directory.to_owned(),
             move |_| Ok(iptv_store_sqlite::DatabaseKey::from_bytes([key; 32])),
         )))
+    }
+
+    #[test]
+    fn sports_preference_is_local_to_overlapping_owners_of_one_directory() {
+        let directory = tempfile::tempdir().unwrap();
+        let profile = directory.path().join("one");
+        let first = service(&profile, 1);
+        let peer = service(&profile, 1);
+        let other = service(&directory.path().join("two"), 2);
+        let choice = first.sports_preference(None).unwrap();
+        let shared = peer.sports_preference(Some(true)).unwrap();
+        assert!(Arc::ptr_eq(&choice, &shared));
+        assert!(!Arc::ptr_eq(
+            &choice,
+            &other.sports_preference(None).unwrap()
+        ));
+        let weak = Arc::downgrade(&choice);
+        drop((choice, shared));
+        assert!(weak.upgrade().is_none());
     }
 
     #[test]

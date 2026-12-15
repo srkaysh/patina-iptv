@@ -145,6 +145,7 @@ pub(crate) fn start(
         });
     }
     runtime().start_services();
+    runtime().bind_sports_preference();
     crate::root::recordings::bind(ui);
 
     // On engine exit, run explicit shutdown while the reactive graph is still

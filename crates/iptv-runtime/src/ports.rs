@@ -38,6 +38,8 @@ pub struct Ports {
     /// Read whether TV standby currently prevents a capture from opening
     /// or resuming. Runs on a native blocking worker.
     pub recording_standby: Option<fn() -> bool>,
+    /// Default for a profile with no explicit Sports preference.
+    pub sports_default: fn() -> bool,
     /// Whether this host provides foreground delivery of Sports reminders.
     pub sports_reminder_delivery: iptv_core::sports::reminders::Delivery,
     pub database_key: Arc<KeyBroker>,
@@ -83,6 +85,7 @@ impl Ports {
             recording_schedule: |_| {},
             recording_failed: |_| {},
             recording_standby: None,
+            sports_default: || false,
             sports_reminder_delivery: iptv_core::sports::reminders::Delivery::Unavailable,
             database_key: Arc::new(database_key),
             exclude_from_backup: |_| Ok(()),

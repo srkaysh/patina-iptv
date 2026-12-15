@@ -52,7 +52,12 @@ type Reply = oneshot::Sender<Result<(), WriteError>>;
 /// What to leave at a path: bytes, or no file.
 type Content = Option<Vec<u8>>;
 
+/// A native file shared by independent writers can serialize publication on
+/// the worker. Keep the ordinary queued bytes available for read-your-writes.
+pub(crate) type Publication = Box<dyn FnOnce(&Path, &[u8]) -> Result<(), WriteError> + Send>;
+
 struct Entry {
+    publication: Option<Publication>,
     content: Content,
     waiters: Vec<Reply>,
 }
@@ -166,7 +171,16 @@ impl Files {
         path: PathBuf,
         bytes: Vec<u8>,
     ) -> impl Future<Output = Result<(), WriteError>> + 'static {
-        self.submit(path, Some(bytes))
+        self.submit(path, Some(bytes), None)
+    }
+
+    pub(crate) fn write_with(
+        &self,
+        path: PathBuf,
+        bytes: Vec<u8>,
+        publication: Option<Publication>,
+    ) -> impl Future<Output = Result<(), WriteError>> + 'static {
+        self.submit(path, Some(bytes), publication)
     }
 
     /// Queues the removal of `path` behind any write queued for it.
@@ -174,13 +188,14 @@ impl Files {
         &self,
         path: PathBuf,
     ) -> impl Future<Output = Result<(), WriteError>> + 'static {
-        self.submit(path, None)
+        self.submit(path, None, None)
     }
 
     fn submit(
         &self,
         path: PathBuf,
         content: Content,
+        publication: Option<Publication>,
     ) -> impl Future<Output = Result<(), WriteError>> + 'static {
         enum Answer {
             Host(crate::file_host::Stored),
@@ -194,7 +209,7 @@ impl Files {
                 Answer::Host(host.write(&path, content))
             }
         } else {
-            Answer::Writer(self.queue(path, content))
+            Answer::Writer(self.queue(path, content, publication))
         };
         async move {
             match answer {
@@ -211,7 +226,12 @@ impl Files {
     }
 
     /// Queues `content` for `path` on the file writer.
-    fn queue(&self, path: PathBuf, content: Content) -> oneshot::Receiver<Result<(), WriteError>> {
+    fn queue(
+        &self,
+        path: PathBuf,
+        content: Content,
+        publication: Option<Publication>,
+    ) -> oneshot::Receiver<Result<(), WriteError>> {
         let (reply, answer) = oneshot::channel();
         let writer = self.writer();
         {
@@ -220,12 +240,14 @@ impl Files {
                 let _ = reply.send(Err(WriteError::Storage(io::ErrorKind::Interrupted)));
             } else if let Some(entry) = queue.entries.get_mut(&path) {
                 entry.content = content;
+                entry.publication = publication;
                 entry.waiters.push(reply);
             } else {
                 queue.order.push_back(path.clone());
                 queue.entries.insert(
                     path,
                     Entry {
+                        publication,
                         content,
                         waiters: vec![reply],
                     },
@@ -306,14 +328,14 @@ impl Files {
 
 fn run(writer: &Writer) {
     loop {
-        let (path, content, waiters) = {
+        let (path, content, publication, waiters) = {
             let mut queue = lock(writer);
             loop {
                 if let Some(path) = queue.order.pop_front()
                     && let Some(entry) = queue.entries.remove(&path)
                 {
                     queue.writing = Some((path.clone(), entry.content.clone()));
-                    break (path, entry.content, entry.waiters);
+                    break (path, entry.content, entry.publication, entry.waiters);
                 }
                 writer.idle.notify_all();
                 if queue.closed {
@@ -332,10 +354,13 @@ fn run(writer: &Writer) {
                 pause.pause();
             }
         }
-        let result = std::panic::catch_unwind(|| match &content {
-            Some(bytes) => publish(&path, bytes, sync_directory),
-            None => unlink(&path),
-        })
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            match (&content, publication) {
+                (Some(bytes), Some(commit)) => commit(&path, bytes),
+                (Some(bytes), None) => publish(&path, bytes, sync_directory),
+                (None, _) => unlink(&path),
+            }
+        }))
         .unwrap_or(Err(WriteError::Storage(io::ErrorKind::Other)));
         if let Err(error) = result {
             log::warn!("iptv files: a small file {error}");
@@ -347,7 +372,7 @@ fn run(writer: &Writer) {
     }
 }
 
-fn sync_directory(dir: &Path) -> io::Result<()> {
+pub(crate) fn sync_directory(dir: &Path) -> io::Result<()> {
     #[cfg(unix)]
     std::fs::File::open(dir)?.sync_all()?;
     #[cfg(not(unix))]

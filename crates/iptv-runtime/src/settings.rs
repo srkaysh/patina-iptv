@@ -11,7 +11,110 @@ use std::sync::{Arc, PoisonError, RwLock};
 
 type SavedSettings = Option<(u64, Arc<Settings>)>;
 
+/// Only the explicit choice crosses UI roots. An unset choice keeps
+/// inheriting each root's host default.
+struct Choice {
+    revision: u64,
+    current: Option<bool>,
+    saved: Option<bool>,
+    pending: bool,
+}
+
+pub(crate) struct SportsPreference {
+    live: tokio::sync::watch::Sender<Choice>,
+    // Only native file workers take this lock, never the UI thread.
+    published: std::sync::Mutex<u64>,
+}
+
+impl SportsPreference {
+    pub(crate) fn new(initial: Option<bool>) -> Self {
+        Self {
+            live: tokio::sync::watch::Sender::new(Choice {
+                revision: 0,
+                current: initial,
+                saved: initial,
+                pending: false,
+            }),
+            published: std::sync::Mutex::new(0),
+        }
+    }
+
+    /// Order whole settings.json snapshots at admission, including unrelated
+    /// edits queued before the peer processes its change notification.
+    fn admit(
+        self: &Arc<Self>,
+        before: &Settings,
+        next: &mut Arc<Settings>,
+    ) -> (u64, crate::file_writer::Publication) {
+        let requested = sports_choice(next);
+        let mut version = 0;
+        self.live.send_if_modified(|choice| {
+            choice.revision += 1;
+            version = choice.revision;
+            choice.pending = true;
+            if requested != sports_choice(before) {
+                choice.current = requested;
+                true
+            } else {
+                if requested != choice.current {
+                    apply_sports_choice(next, choice.current);
+                }
+                false
+            }
+        });
+        let value = sports_choice(next);
+        let profile = self.clone();
+        (
+            version,
+            Box::new(move |path, bytes| {
+                let mut published = profile
+                    .published
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner);
+                if *published > version {
+                    // A different root published its own snapshot. It may
+                    // lack this edit, so we cannot acknowledge this save.
+                    return Err(WriteError::Storage(std::io::ErrorKind::Interrupted));
+                }
+                let result =
+                    crate::file_writer::publish(path, bytes, crate::file_writer::sync_directory);
+                if settle(result) == Settled::Saved {
+                    *published = version;
+                    profile.live.send_if_modified(|choice| {
+                        choice.saved = value;
+                        if choice.revision == version {
+                            choice.pending = false;
+                        }
+                        // An older write may succeed after a newer one failed.
+                        if !choice.pending && choice.current != value {
+                            choice.current = value;
+                            return true;
+                        }
+                        false
+                    });
+                } else {
+                    profile.failed(version);
+                }
+                result
+            }),
+        )
+    }
+
+    fn failed(&self, version: u64) {
+        self.live.send_if_modified(|choice| {
+            if choice.revision != version {
+                return false;
+            }
+            choice.pending = false;
+            let changed = choice.current != choice.saved;
+            choice.current = choice.saved;
+            changed
+        });
+    }
+}
+
 pub(crate) struct State {
+    sports: std::cell::OnceCell<Arc<SportsPreference>>,
     saved: crate::Slot<RefCell<SavedSettings>>,
     changed: crate::Slot<Cell<u64>>,
     read_only: Cell<Option<std::io::ErrorKind>>,
@@ -20,6 +123,7 @@ pub(crate) struct State {
 impl Default for State {
     fn default() -> Self {
         Self {
+            sports: Default::default(),
             saved: crate::Slot::default(),
             changed: crate::Slot::default(),
             read_only: Cell::new(None),
@@ -53,6 +157,58 @@ fn replace(shared: &Shared, settings: Arc<Settings>) {
     *shared.write().unwrap_or_else(PoisonError::into_inner) = Some(settings);
 }
 
+fn sports_choice(settings: &Settings) -> Option<bool> {
+    match settings.stored(keys::SPORTS_ENABLED.as_str(), &Target::Global) {
+        Some(Value::Bool(enabled)) => Some(*enabled),
+        _ => None,
+    }
+}
+
+impl crate::Runtime {
+    /// Mirror the explicit Sports preference between live UI roots sharing a
+    /// native profile. Each root keeps its own defaults, settings and writer.
+    pub fn bind_sports_preference(self: &std::rc::Rc<Self>) {
+        let Some(shared) = self
+            .store
+            .sports_preference(sports_choice(&self.settings()))
+        else {
+            return;
+        };
+        let mut updates = shared.live.subscribe();
+        if self.settings.sports.set(shared).is_err() {
+            return;
+        }
+        let owner = std::rc::Rc::downgrade(self);
+        self.spawn(async move {
+            loop {
+                let choice = updates.borrow_and_update().current;
+                {
+                    let Some(owner) = owner.upgrade() else { break };
+                    let mut current = owner.settings();
+                    if sports_choice(&current) != choice {
+                        apply_sports_choice(&mut current, choice);
+                        replace(owner.services().shared_settings(), current);
+                        owner.emit(crate::RuntimeEvent::SettingsChanged);
+                    }
+                }
+                if updates.changed().await.is_err() {
+                    break;
+                }
+            }
+        });
+    }
+}
+
+fn apply_sports_choice(settings: &mut Arc<Settings>, choice: Option<bool>) {
+    let key = keys::SPORTS_ENABLED.as_str();
+    let settings = Arc::make_mut(settings);
+    match choice {
+        Some(value) => settings.set(key, Value::Bool(value)),
+        None => settings.clear_in(key, &Target::Global),
+    }
+    .expect("Sports has a global boolean setting");
+}
+
 fn publish(owner: &std::rc::Rc<super::Runtime>, before: &Settings, next: Arc<Settings>) {
     let order_changed = choice(before, keys::PLAYLIST_SORT) != choice(&next, keys::PLAYLIST_SORT);
     replace(owner.services().shared_settings(), next);
@@ -70,7 +226,9 @@ pub(crate) fn load(owner: &super::Runtime) {
     let services = owner.services();
     let (settings, read_only) = read_file(services.files(), &path(services.directory()));
     owner.settings.read_only.set(read_only);
-    let settings = Arc::new(adopt_retired(settings));
+    let mut settings = adopt_retired(settings);
+    settings.set_sports_default(services.ports().sports_default);
+    let settings = Arc::new(settings);
     owner
         .settings
         .saved
@@ -379,8 +537,14 @@ fn apply_with_reply(
     let before = services.settings();
     let mut next = (*before).clone();
     let changes = edit(&mut next).map_err(SaveError::Invalid)?;
+    let mut next = Arc::new(next);
+    let (profile_revision, publication) = owner
+        .settings
+        .sports
+        .get()
+        .map(|shared| shared.admit(&before, &mut next))
+        .unzip();
     let json = next.to_json_string();
-    let next = Arc::new(next);
     publish(owner, &before, next.clone());
     if key == iptv_settings::keys::PLAYLISTS_MAX_CONNECTIONS.as_str() {
         owner.stream_limit_changed();
@@ -388,7 +552,7 @@ fn apply_with_reply(
     if key.starts_with("parental.") {
         owner.parental_policy_changed();
     }
-    if !changes.is_empty() {
+    if !changes.is_empty() || sports_choice(&before) != sports_choice(&next) {
         log::info!("iptv settings: {key} changed");
         owner.emit(super::RuntimeEvent::SettingsChanged);
     }
@@ -403,9 +567,10 @@ fn apply_with_reply(
         }
         return Ok(());
     }
-    let saved = services
-        .files()
-        .write(path(services.directory()), json.into_bytes());
+    let saved =
+        services
+            .files()
+            .write_with(path(services.directory()), json.into_bytes(), publication);
     let task_owner = owner.clone();
     owner.spawn(async move {
         let owner = task_owner;
@@ -428,6 +593,16 @@ fn apply_with_reply(
                         && flag(&previous, keys::SPORTS_ESPN_FIXTURES)
                     {
                         disable_fixture_data(&mut previous);
+                    }
+                    if let (Some(shared), Some(version)) =
+                        (owner.settings.sports.get(), profile_revision)
+                    {
+                        // Also covers a queue rejected before the worker ran.
+                        shared.failed(version);
+                        let live = shared.live.borrow().current;
+                        if sports_choice(&previous) != live {
+                            apply_sports_choice(&mut previous, live);
+                        }
                     }
                     publish(&owner, &current, previous);
                     owner.emit(super::RuntimeEvent::SettingsChanged);
@@ -728,6 +903,127 @@ mod host_tests {
         }
         fn now(&self) -> std::time::Duration {
             std::time::Duration::ZERO
+        }
+    }
+
+    #[cfg(feature = "test-support")]
+    #[test]
+    fn a_superseded_playlist_save_reports_failure_and_preserves_the_newer_sports_choice() {
+        let home = tempfile::tempdir().unwrap();
+        let directory = home.path();
+        let mut seed = Settings::new();
+        seed.set(keys::PLAYLIST_SORT.as_str(), Value::choice("name"))
+            .unwrap();
+        std::fs::write(directory.join("settings.json"), seed.to_json_string()).unwrap();
+        let executor = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap();
+        tokio::task::LocalSet::new().block_on(&executor, async {
+            let launch = || {
+                let ports = crate::Ports::new(directory.to_owned(), |_| {
+                    Ok(crate::model::DatabaseKey::from_bytes([0x74; 32]))
+                });
+                let owner = std::rc::Rc::new(crate::Runtime::new(ports));
+                owner.bind_tasks(
+                    |task| {
+                        tokio::task::spawn_local(task);
+                    },
+                    |_| Box::pin(std::future::pending()),
+                );
+                owner.start_services();
+                owner.load_settings();
+                owner.bind_sports_preference();
+                owner
+            };
+            let writer = launch();
+            let peer = launch();
+            let gate = writer.host_handle().hold_file_write().unwrap();
+            let sort = keys::PLAYLIST_SORT;
+            let sports = keys::SPORTS_ENABLED;
+            let original = writer.settings().get(sort.as_str()).unwrap();
+            assert_ne!(original, Value::choice("manual"));
+            let mut save =
+                std::pin::pin!(writer.set_setting_and_wait(sort.as_str(), Value::choice("manual")));
+            assert!(
+                save.as_mut()
+                    .poll(&mut std::task::Context::from_waker(std::task::Waker::noop()))
+                    .is_pending()
+            );
+            assert!(gate.wait_entered(std::time::Duration::from_secs(5)));
+            peer.set_setting_and_wait(sports.as_str(), Value::Bool(true))
+                .await
+                .unwrap();
+            gate.release();
+            let reply = save.await;
+            let relaunched = launch();
+            assert!(relaunched.settings().bool(sports, &Target::Global));
+            let actual = relaunched.settings().get(sort.as_str()).unwrap();
+            assert!(reply.is_err(), "the superseded sort was never published");
+            assert_eq!(actual, original);
+            assert_eq!(writer.settings().get(sort.as_str()).unwrap(), original);
+            assert!(writer.setting_flag(sports));
+        });
+    }
+
+    #[test]
+    fn a_stale_failure_does_not_undo_a_newer_sports_choice() {
+        let profile = Arc::new(SportsPreference::new(None));
+        let before = Settings::new();
+        let mut off = Arc::new(before.clone());
+        apply_sports_choice(&mut off, Some(false));
+        let (first, _) = profile.admit(&before, &mut off);
+        let mut on = off.clone();
+        apply_sports_choice(&mut on, Some(true));
+        let (second, _) = profile.admit(&off, &mut on);
+        profile.failed(first);
+        assert_eq!(profile.live.borrow().current, Some(true));
+        profile.failed(second);
+        assert_eq!(profile.live.borrow().current, None);
+    }
+
+    #[test]
+    fn sports_changes_follow_the_inherited_value_without_persisting_it() {
+        for default in [false, true] {
+            let directory = tempfile::tempdir().unwrap();
+            let mut ports = crate::Ports::for_tests();
+            ports.directory = directory.path().to_owned();
+            ports.sports_default = if default { || true } else { || false };
+            ports.execution = Arc::new(crate::execution::Cooperative::new(Arc::new(Unpolled)));
+            let owner = std::rc::Rc::new(crate::Runtime::new(ports));
+            owner.start_services();
+            owner.load_settings();
+            for choice in [None, Some(false), Some(true)] {
+                let mut settings = (*owner.settings()).clone();
+                if let Some(value) = choice {
+                    settings
+                        .set(keys::SPORTS_ENABLED.as_str(), Value::Bool(value))
+                        .unwrap();
+                }
+                assert!(!settings.sports_enabled(false));
+                assert_eq!(settings.sports_enabled(true), choice.unwrap_or(default));
+            }
+            let events = std::rc::Rc::new(Cell::new(0));
+            let observed = events.clone();
+            owner.bind(move |event| {
+                if matches!(event, crate::RuntimeEvent::SettingsChanged) {
+                    observed.set(observed.get() + 1);
+                }
+            });
+            let key = keys::SPORTS_ENABLED;
+            assert_eq!(owner.setting_flag(key), default);
+            assert_eq!(owner.settings().stored(key.as_str(), &Target::Global), None);
+            let (plain, _) = Settings::from_json(&owner.settings().to_json_string()).unwrap();
+            assert_eq!(plain.stored(key.as_str(), &Target::Global), None);
+            for (value, count) in [(!default, 1), (!default, 0), (default, 1)] {
+                owner.set_setting(key.as_str(), Value::Bool(value)).unwrap();
+                assert_eq!(owner.setting_flag(key), value);
+                assert_eq!(events.replace(0), count);
+                let (loaded, _) = Settings::from_json(&owner.settings().to_json_string()).unwrap();
+                assert_eq!(
+                    loaded.stored(key.as_str(), &Target::Global),
+                    Some(&Value::Bool(value))
+                );
+            }
         }
     }
 

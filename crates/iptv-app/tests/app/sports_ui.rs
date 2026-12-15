@@ -1329,6 +1329,12 @@ fn sports_master_setting_defaults_off_and_updates_the_live_rail() {
     };
     let path = home.data_dir().join("settings.json");
     let mut settings = Settings::new();
+    // Environment 0 leaves a Sports-enabled build's default on.
+    if cfg!(feature = "sports-hub") {
+        settings
+            .set(SPORTS_ENABLED.as_str(), Value::Bool(false))
+            .unwrap();
+    }
     for key in ["general.resume_last_channel", "guide.autoplay"] {
         settings.set(key, Value::Bool(false)).unwrap();
     }
