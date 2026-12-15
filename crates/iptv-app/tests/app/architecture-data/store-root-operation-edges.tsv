@@ -140,11 +140,10 @@ playback/browse_playback.rs	root::panels::show_playing
 playback/browse_playback.rs	root::play_bar::shows
 playback/browse_playback.rs	root::player::PlayerCommand
 playback/browse_playback.rs	root::player::command
+playback/browse_playback.rs	root::player::facts
 playback/browse_playback.rs	root::player::pending_zap
 playback/browse_playback.rs	root::player::playback
-playback/browse_playback.rs	root::player::playback_untracked
 playback/browse_playback.rs	root::player::playing
-playback/browse_playback.rs	root::player::playing_untracked
 playback/browse_playback.rs	root::player::touch_zapped_untracked
 playback/browse_playback.rs	root::shared::guide_data
 playback/browse_playback.rs	root::shared::library_catalog_shown
@@ -271,6 +270,7 @@ playback/multiview_view.rs	stores::multiview::State
 playback/multiview_view.rs	stores::multiview::SurfaceStatusFact
 playback/multiview_view/chrome.rs	stores::multiview::MultiviewStore
 playback/multiview_view/menu.rs	stores::multiview::MultiviewStore
+playback/on_demand.rs	root::player::playback
 playback/on_demand.rs	root::player::player
 playback/on_demand.rs	root::player::try_player
 playback/on_demand.rs	root::vod::observe
@@ -793,7 +793,6 @@ root/panels.rs	root::play_bar::used
 root/panels.rs	root::player::layout_rect
 root/panels.rs	root::player::paused
 root/panels.rs	root::player::playback
-root/panels.rs	root::player::playback_untracked
 root/panels.rs	root::player::playing
 root/panels.rs	root::player::seek_target
 root/panels.rs	root::player::surface

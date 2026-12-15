@@ -5,6 +5,11 @@ pub fn active(owner: Owner) -> bool {
     let p = crate::root::player::player(owner);
     p.recorded.with(Option::is_some) || p.vod.with(Option::is_some)
 }
+
+pub(crate) fn replay_controls(owner: Owner) -> bool {
+    crate::root::player::playback(owner).is_replay(|| active(owner))
+}
+
 pub fn seekable(owner: Owner) -> bool {
     let stream = crate::root::player::player(owner).main();
     let published = stream.native_published();

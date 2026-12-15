@@ -20,9 +20,11 @@ use iptv_nav::{
 use iptv_presentation::channel_list::ListMode;
 use iptv_presentation::panels::{Control, Pick, QuickAction};
 use iptv_presentation::zap::{ZapOrigin, zap_from_list};
-use nsh_core::prelude::Owner;
+use nsh_core::prelude::{Owner, untracked};
 
-use crate::{Playback, ViewMode};
+#[cfg(test)]
+use crate::Playback;
+use crate::ViewMode;
 
 /// The player's action for `key` after the settings that change it: the
 /// seek keys in a replay, and Up/Down's choice.
@@ -35,11 +37,8 @@ pub(crate) fn remap(
     if !matches!(ctx, Context::Player | Context::Controls) {
         return action;
     }
-    let on_demand = crate::playback::on_demand::active(*ui);
-    let replay = matches!(
-        crate::root::player::playback_untracked(*ui),
-        Playback::CatchUp { .. }
-    ) || on_demand;
+    let on_demand = untracked(|| crate::playback::on_demand::active(*ui));
+    let replay = crate::root::player::playback_untracked(*ui).is_replay(|| on_demand);
     let action = if replay && ctx == Context::Player {
         seek_key(seek_scheme(), key, action)
     } else {
@@ -58,10 +57,7 @@ pub(crate) fn remap(
 /// Whether `key` seeks now (in a replay, under the panels' Player context):
 /// it then has no long press, so holding it repeats the step.
 pub(crate) fn seeks(owner: Owner, ctx: Context, key: RemoteKey) -> bool {
-    let replay = matches!(
-        crate::root::player::playback_untracked(owner),
-        Playback::CatchUp { .. }
-    ) || crate::playback::on_demand::active(owner);
+    let replay = untracked(|| crate::playback::on_demand::replay_controls(owner));
     replay && ctx == Context::Player && seek_arrows(seek_scheme()).contains(&key)
 }
 
@@ -72,10 +68,7 @@ fn seek_scheme() -> &'static str {
 /// Seeking in a replay: whether OK plays and pauses (the arrows seek, as
 /// in a media player) instead of showing the card.
 fn ok_pauses(owner: Owner) -> bool {
-    let replay = matches!(
-        crate::root::player::playback_untracked(owner),
-        Playback::CatchUp { .. }
-    ) || crate::playback::on_demand::active(owner);
+    let replay = untracked(|| crate::playback::on_demand::replay_controls(owner));
     replay && !seek_arrows(seek_scheme()).is_empty()
 }
 

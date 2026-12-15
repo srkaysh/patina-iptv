@@ -147,6 +147,12 @@ pub(crate) struct PlayBarHooks {
     pub(crate) strip_picked: Rc<dyn Fn(StripPick)>,
 }
 
+impl PlayBarHooks {
+    fn replay_controls(&self) -> bool {
+        (self.playback_kind)().is_replay(|| (self.on_demand_active)())
+    }
+}
+
 /// Per-window store for the play bar's visibility, focus, idle deadline, and measured size.
 #[derive(Clone, Copy)]
 pub(crate) struct PlayBarStore {
@@ -173,11 +179,7 @@ impl PlayBarStore {
     /// recording, a movie or an episode.
     pub(crate) fn strip_offered_untracked(self) -> bool {
         let hooks = self.hooks();
-        untracked(|| {
-            (hooks.playback_kind)() == Playback::Live
-                && !(hooks.on_demand_active)()
-                && (hooks.playing_channel)().is_some()
-        })
+        untracked(|| !hooks.replay_controls() && (hooks.playing_channel)().is_some())
     }
 
     /// The strip's channels with their keys, in order: none but while a
@@ -198,7 +200,7 @@ impl PlayBarStore {
     fn strip_list(self) -> (Vec<(usize, String)>, bool) {
         let hooks = self.hooks();
         (hooks.guide_data)();
-        if (hooks.playback_kind)() != Playback::Live || (hooks.on_demand_active)() {
+        if hooks.replay_controls() {
             return (Vec::new(), false);
         }
         let Some(playing) = (hooks.playing_channel)() else {
@@ -222,7 +224,7 @@ impl PlayBarStore {
     /// game is live.
     pub(crate) fn strip_games(self) -> Option<LiveGames> {
         let hooks = self.hooks();
-        if (hooks.playback_kind)() != Playback::Live || (hooks.on_demand_active)() {
+        if hooks.replay_controls() {
             return None;
         }
         (hooks.live_games)()

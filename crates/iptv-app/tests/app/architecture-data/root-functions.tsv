@@ -295,7 +295,7 @@ root/panels.rs	shown_untracked	entry-point	-
 root/panels.rs	snapshot_untracked	entry-point	-
 root/panels.rs	take_channel_number	builder-or-workflow	-
 root/panels.rs	touch_zap_act	forwarder	-
-root/panels.rs	touch_zap_changes_channel	builder-or-workflow	-
+root/panels.rs	touch_zap_changes_channel	forwarder	-
 root/panels.rs	touch_zap_live	builder-or-workflow	-
 root/panels.rs	touch_zap_touched	builder-or-workflow	-
 root/panels.rs	touch_zap_zap	builder-or-workflow	-

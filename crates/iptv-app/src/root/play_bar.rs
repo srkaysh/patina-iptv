@@ -249,10 +249,7 @@ impl PlayBarCoord {
     }
 
     fn show_timeline(self) -> bool {
-        matches!(
-            crate::root::player::playback(self.0),
-            Playback::CatchUp { .. }
-        ) || crate::playback::on_demand::active(self.0)
+        crate::playback::on_demand::replay_controls(self.0)
     }
 
     fn focused(self, control: Control) -> bool {

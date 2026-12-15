@@ -120,16 +120,12 @@ pub(crate) fn build_panels_store(epoch: Instant) -> PanelsStore {
             video_rect: Rc::new(move || crate::root::player::layout_rect(owner, 0)),
             play_bar_captures: Rc::new(move || crate::root::play_bar::captures(owner)),
             main_health_status: Rc::new(move || {
-                let catch_up = matches!(
-                    crate::root::player::playback(owner),
-                    Playback::CatchUp { .. }
-                );
-                let demand = crate::playback::on_demand::active(owner);
+                let replay = crate::playback::on_demand::replay_controls(owner);
                 let now = crate::root::shared::now_ms(owner);
                 crate::root::player::try_player(owner).map_or(MainHealthFact::Hidden, |p| {
                     let startup_channel = p.channel_before_guide();
                     p.main().health.with(|h| match (h.phase(), h.failure()) {
-                        (Phase::Idle, _) if catch_up || demand => MainHealthFact::Over,
+                        (Phase::Idle, _) if replay => MainHealthFact::Over,
                         (_, Some(f)) => MainHealthFact::Failed {
                             kind: f.kind.clone(),
                             detail: f.detail.clone(),
@@ -287,8 +283,7 @@ pub(crate) fn touch_zap_live(owner: Owner) -> bool {
 }
 
 pub(crate) fn touch_zap_changes_channel(owner: Owner) -> bool {
-    crate::root::player::playback(owner) == Playback::Live
-        && !crate::playback::on_demand::active(owner)
+    !crate::playback::on_demand::replay_controls(owner)
 }
 
 fn touch_zap_takes_swipes(owner: Owner) -> bool {
@@ -412,8 +407,7 @@ pub(crate) fn take_channel_number(owner: Owner) -> Option<ChannelId> {
 /// What just started playing over full-screen video: the banner for
 /// a live channel, the card with its seek bar for a replay.
 pub(crate) fn show_playing(owner: Owner) {
-    let live = crate::root::player::playback_untracked(owner) == crate::Playback::Live
-        && !crate::playback::on_demand::active(owner);
+    let live = untracked(|| !crate::playback::on_demand::replay_controls(owner));
     command(
         owner,
         if live {

@@ -92,8 +92,7 @@ fn progress(store: PanelsStore) -> f32 {
 /// The one time line's kind now.
 fn line_kind(store: PanelsStore) -> Line {
     let hooks = store.hooks();
-    let replay =
-        matches!((hooks.playback_kind)(), Playback::CatchUp { .. }) || (hooks.on_demand_active)();
+    let replay = (hooks.playback_kind)().is_replay(|| (hooks.on_demand_active)());
     store
         .panels_snapshot()
         .line(replay)
