@@ -101,6 +101,14 @@ fake-store	stores/recordings.rs	tests::back_retires_playback_while_the_recording
 fake-store	stores/recordings.rs	tests::back_retires_the_recording_choice_before_a_late_parental_check
 fake-store	stores/recordings.rs	tests::cast_starting_during_relay_preparation_clears_pending_playback_without_adoption
 fake-store	stores/recordings.rs	tests::channel_recording_matches_the_airing_and_owning_playlist
+fake-store	stores/recordings.rs	tests::list_reuse_controls
+fake-store	stores/recordings.rs	tests::list_reuse_more_after_swap
+fake-store	stores/recordings.rs	tests::list_reuse_remove_hold
+fake-store	stores/recordings.rs	tests::list_reuse_remove_tap
+fake-store	stores/recordings.rs	tests::list_reuse_scroll_hold
+fake-store	stores/recordings.rs	tests::list_reuse_scroll_tap
+fake-store	stores/recordings.rs	tests::list_reuse_swap_hold
+fake-store	stores/recordings.rs	tests::list_reuse_swap_tap
 fake-store	stores/recordings.rs	tests::open_reload_and_confirm_delete_updates_store_state
 fake-store	stores/recordings.rs	tests::overlapping_deletes_unlock_only_the_matching_row_and_allow_back
 fake-store	stores/recordings.rs	tests::record_now_never_asks_for_a_window_the_recorder_cannot_claim
