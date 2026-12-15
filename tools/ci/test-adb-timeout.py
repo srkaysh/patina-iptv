@@ -157,6 +157,68 @@ while True: signal.pause()
             self.assertIn("category='shell'", log.read())
 
 
+@unittest.skipUnless(os.name == "posix", "Android smoke runs on Linux/macOS")
+class SmokeLog(unittest.TestCase):
+    def setUp(self):
+        smoke = (ROOT / "tools/ci/android-smoke.sh").read_text()
+        # Exercise the script's own log pipeline and negative check without running device setup.
+        self.assertIn("\nset -euo pipefail\n", smoke)
+        self.log_functions = smoke[smoke.index("applog() {"):smoke.index("\nmark() {")]
+        editor = smoke.index('step "add the synthetic playlist"')
+        self.editor = smoke[smoke.index("for attempt in ", editor):smoke.index("\ndone", editor) + len("\ndone")]
+        start = smoke.index('step "full screen"')
+        self.check = smoke[smoke.index("\nif ", start):smoke.index("\nshot 05-fullscreen", start)]
+
+    def probe(self, output, status, check=None):
+        script = r"""
+set -euo pipefail
+phase=generated
+adb() {
+  [[ $* == 'logcat -d -s nsh:I' ]] || exit 99
+  cat
+  return "$LOG_STATUS"
+}
+fail() { echo "$*" >&2; exit 17; }
+""" + self.log_functions + "\n" + (self.check if check is None else check) + "\necho continued\n"
+        return subprocess.run(["bash", "-c", script], input=output, env=dict(os.environ, LOG_STATUS=str(status)),
+                              capture_output=True, text=True, timeout=5, check=False)
+
+    def test_fullscreen_requires_a_successful_log_read(self):
+        opened = "iptv player 0 open: session 1, token 1\r\n"
+        for output, status in [("", 1), ("unrelated\n", 124), (opened, 124)]:
+            with self.subTest(output=output, status=status):
+                result = self.probe(output, status)
+                self.assertEqual(result.returncode, 17, result.stderr)
+                self.assertIn(f"cannot sample app log during generated (status {status})", result.stderr)
+                self.assertEqual(result.stdout, "")
+
+    def test_fullscreen_distinguishes_match_from_absence(self):
+        for output in ("", "iptv player 1 open: session 2\n"):
+            with self.subTest(output=output):
+                result = self.probe(output, 0)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(result.stdout, "continued\n")
+        result = self.probe("iptv player 0 open: session 1, token 1\r\n" + "other\n" * 15000, 0)
+        self.assertEqual(result.returncode, 17, result.stderr)
+        self.assertIn("reopened the stream", result.stderr)
+
+    def test_failed_editor_read_stops_before_another_ok(self):
+        check = "keys() { echo dispatch; }\npause() { :; }\n" + self.editor
+        for status in (0, 124):
+            with self.subTest(status=status):
+                result = self.probe("key=ok phase=Down ctx=Editor\n", status, check)
+                self.assertEqual(result.returncode, 17 if status else 0, result.stderr)
+                self.assertEqual(result.stdout, "dispatch\n" if status else "dispatch\ncontinued\n")
+                if status:
+                    self.assertIn("cannot sample app log", result.stderr)
+
+    def test_invalid_pattern_is_not_absence(self):
+        # An invalid regex can close the pipe before a nonempty producer finishes.
+        result = self.probe("", 0, "if checked_log_match -E '['; then exit 99; fi")
+        self.assertEqual(result.returncode, 17, result.stderr)
+        self.assertIn("cannot search app log during generated", result.stderr)
+
+
 class Integration(unittest.TestCase):
     def test_smoke_routes_all_adb_calls_through_the_guard_and_names_cleanup(self):
         script = (ROOT / "tools/ci/android-smoke.sh").read_text()
