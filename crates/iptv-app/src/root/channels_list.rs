@@ -9,7 +9,8 @@ use iptv_presentation::lists::{ChannelList as Rows, FAVORITES, RECENT, VisibleEn
 use nsh_core::prelude::*;
 
 use crate::stores::channels_list::{
-    ChannelRowFact, ChannelsListHooks, ChannelsListPort, ChannelsListStore, PreviewInfoFact,
+    ChannelRowFact, ChannelsListHooks, ChannelsListPort, ChannelsListStore, EntryTarget,
+    PreviewInfoFact,
 };
 use crate::stores::window::WindowSet;
 use crate::{ViewMode, clock};
@@ -62,8 +63,37 @@ impl ChannelsListPort for LiveChannelsListPort {
         crate::guide::lists::visible_entries(self.ui)
     }
 
-    fn entry_name(&self, entry: usize) -> String {
-        crate::guide::lists::browser_entry_name(entry, &*crate::wiring::runtime_owner::schedule())
+    fn entry_row(&self, entry: usize) -> (EntryTarget, String) {
+        use iptv_presentation::lists::ListId;
+        crate::root::shared::data_version(self.ui);
+        let runtime = crate::wiring::runtime_owner::runtime();
+        let schedule = runtime.schedule();
+        let group_key = match ListId::of(entry, &*schedule) {
+            ListId::Group(key) => Some(key),
+            _ => None,
+        };
+        let source = if crate::wiring::data::combined::active(&runtime) {
+            group_key.as_deref().and_then(|key| {
+                key.strip_prefix("playlist:")
+                    .and_then(|id| id.parse().ok())
+                    .map(iptv_library::SourceId)
+                    .or_else(|| {
+                        crate::wiring::data::combined::owner(&runtime, key)
+                            .map(|(source, _)| source)
+                    })
+            })
+        } else {
+            crate::root::shared::library_shown(self.ui)
+        };
+        let target = EntryTarget {
+            entry,
+            group_key,
+            source: source.map(|id| (id.0, runtime.playlist_incarnation(id))),
+        };
+        (
+            target,
+            crate::guide::lists::browser_entry_name(entry, &*schedule),
+        )
     }
 
     fn list_name(&self) -> String {

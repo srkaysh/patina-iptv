@@ -50,7 +50,41 @@ pub(super) fn job_row(
     size: Scale,
     at: Position,
 ) -> impl IntoElement {
-    let job = move || store.read_screen(|s| s.visible().nth(at.index()).cloned());
+    // A virtualized position can change jobs while the pointer is down.
+    // Keep the gesture through progress updates, retire it on replacement.
+    each(
+        move || {
+            store.read_screen(|s| {
+                s.visible()
+                    .nth(at.index())
+                    .map(|j| j.id)
+                    .into_iter()
+                    .collect::<Vec<_>>()
+            })
+        },
+        |id| *id,
+        move |rendered, _| job_content(store, kit, touch, size, at, rendered),
+    )
+}
+
+fn job_content(
+    store: RecordingsStore,
+    kit: Kit,
+    touch: TouchHook,
+    size: Scale,
+    at: Position,
+    rendered: ReadSignal<iptv_core::recording::JobId>,
+) -> impl IntoElement {
+    let job = move || {
+        let id = rendered.try_get()?;
+        store.read_screen(|s| s.visible().nth(at.index()).filter(|j| j.id == id).cloned())
+    };
+    let open_options = move || {
+        touch.notify();
+        if let Some(j) = job() {
+            store.select_job(j.id);
+        }
+    };
     let focused = move || {
         store.read_screen(|s| {
             s.visible()
@@ -142,18 +176,8 @@ pub(super) fn job_row(
                                 store.activate_job(j.id);
                             }
                         })
-                        .on_long_press(move || {
-                            touch.notify();
-                            if let Some(j) = job() {
-                                store.select_job(j.id);
-                            }
-                        })
-                        .on_context_menu(move |_: &nsh_core::ContextMenuEvent| {
-                            touch.notify();
-                            if let Some(j) = job() {
-                                store.select_job(j.id);
-                            }
-                        })
+                        .on_long_press(open_options)
+                        .on_context_menu(move |_: &nsh_core::ContextMenuEvent| open_options())
                         .child(
                             ui_kit::label(size, move || {
                                 job().map(|j| j.request.title).unwrap_or_default()
@@ -223,12 +247,7 @@ pub(super) fn job_row(
                                             &[("name", name.as_str().into())],
                                         )
                                     },
-                                    move || {
-                                        touch.notify();
-                                        if let Some(j) = job() {
-                                            store.select_job(j.id);
-                                        }
-                                    },
+                                    open_options,
                                 )
                                 .test_id("recording-more")
                                 .accessibility_state(move || AccessibilityState {

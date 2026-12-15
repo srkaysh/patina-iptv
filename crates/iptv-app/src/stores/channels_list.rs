@@ -34,6 +34,14 @@ pub(crate) struct PreviewInfoFact {
     pub(crate) times: String,
 }
 
+/// Identity of a rendered groups-column entry. Labels can change or repeat.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub(crate) struct EntryTarget {
+    pub(crate) entry: usize,
+    pub(crate) group_key: Option<String>,
+    pub(crate) source: Option<(i64, Option<String>)>,
+}
+
 /// Host/guide data port for [`ChannelsListStore`].
 pub(crate) trait ChannelsListPort {
     fn browse_mode_is_preview(&self) -> bool;
@@ -42,7 +50,7 @@ pub(crate) trait ChannelsListPort {
     fn group_rest_delay(&self) -> Duration;
     fn schedule_timeout(&self, duration: Duration, on_fire: Box<dyn FnOnce()>);
     fn visible_entries(&self) -> VisibleEntries;
-    fn entry_name(&self, entry: usize) -> String;
+    fn entry_row(&self, entry: usize) -> (EntryTarget, String);
     fn list_name(&self) -> String;
     fn list_len(&self) -> usize;
     fn empty_text(&self) -> String;
@@ -134,8 +142,9 @@ impl ChannelsListStore {
         self.port().visible_entries()
     }
 
-    pub(crate) fn entry_name(self, entry: usize) -> String {
-        self.port().entry_name(entry)
+    pub(crate) fn entry_row(self, row: usize) -> Option<(EntryTarget, String)> {
+        let port = self.port();
+        Some(port.entry_row(port.visible_entries().entry(row)?))
     }
 
     pub(crate) fn list_name(self) -> String {
@@ -487,10 +496,28 @@ mod tests {
             self.timers.borrow_mut().push(on_fire);
         }
         fn visible_entries(&self) -> VisibleEntries {
+            if self.refresh.is_some_and(|s| s.get() == Change::Filter) {
+                let mut enabled = [true; iptv_presentation::lists::FIRST_GROUP];
+                enabled[0] = false;
+                return VisibleEntries::new(80, enabled);
+            }
             *self.entries.borrow()
         }
-        fn entry_name(&self, entry: usize) -> String {
-            format!("Group {entry}")
+        fn entry_row(&self, entry: usize) -> (EntryTarget, String) {
+            let change = self.refresh.map(|s| s.get()).unwrap_or_default();
+            let incarnation = if change == Change::GroupSource {
+                "replacement"
+            } else {
+                "original"
+            };
+            (
+                EntryTarget {
+                    entry,
+                    group_key: Some(group_key(entry, change).to_string()),
+                    source: Some((1, Some(incarnation.to_owned()))),
+                },
+                format!("Group {entry}"),
+            )
         }
         fn list_name(&self) -> String {
             "All channels".to_owned()
@@ -620,7 +647,21 @@ mod tests {
         ReplaceSource,
         Scroll,
         Preview,
+        Group,
+        Filter,
+        GroupScroll,
+        GroupReplacement,
+        GroupSource,
     }
+    // The replacement has the same name and ordinal, but a new group key.
+    fn group_key(entry: usize, change: Change) -> usize {
+        if entry == 4 && change == Change::GroupReplacement {
+            84
+        } else {
+            entry
+        }
+    }
+
     #[derive(Clone, PartialEq, Props)]
     struct FixtureProps {
         update: Change,
@@ -630,8 +671,17 @@ mod tests {
     fn ChannelListFixture(props: FixtureProps) -> impl IntoElement {
         let change = signal(Change::Stable);
         let action = signal("No action".to_owned());
+        let groups = matches!(
+            props.update,
+            Change::Group
+                | Change::Filter
+                | Change::GroupScroll
+                | Change::GroupReplacement
+                | Change::GroupSource
+        );
         let port = Rc::new(FakePort {
             refresh: Some(change),
+            entries: RefCell::new(VisibleEntries::all(if groups { 80 } else { 2 })),
             list: RefCell::new(Rows::new(ALL, (10..90).collect())),
             ..Default::default()
         });
@@ -648,14 +698,28 @@ mod tests {
                 on_list_closed: Rc::new(|| {}),
                 on_multiview_picked: Rc::new(|_| false),
                 preview_group: Rc::new(move |entry| {
+                    if groups {
+                        assert_eq!(action.get_untracked(), "No action");
+                        action.set(format!(
+                            "Preview {}",
+                            group_key(entry, change.get_untracked())
+                        ));
+                        return;
+                    }
                     *preview.list.borrow_mut() = Rows::new(entry, (110..190).collect());
                     change.set(Change::Preview);
                 }),
                 play_channel: Rc::new(move |ch| action.set(format!("Play {ch}"))),
                 zap: Rc::new(|_| {}),
                 toggle_pause: Rc::new(|| {}),
-                has_group_options: Rc::new(|_| false),
-                open_group_options: Rc::new(|_| {}),
+                has_group_options: Rc::new(move |_| groups),
+                open_group_options: Rc::new(move |entry| {
+                    assert_eq!(action.get_untracked(), "No action");
+                    action.set(format!(
+                        "Options {}",
+                        group_key(entry, change.get_untracked())
+                    ))
+                }),
                 open_channel_menu: Rc::new(move |ch| action.set(format!("Menu {ch}"))),
                 on_drag: Rc::new(|| {}),
             },
@@ -665,6 +729,9 @@ mod tests {
             ThemeFacts::new(signal(crate::theme::Theme::default())),
             InputFacts::new(signal(crate::Input::Pointer)),
         );
+        if groups {
+            store.open_groups_column();
+        }
         if props.update == Change::Preview {
             store.open_groups_column();
             store.key(Action::MoveDown);
@@ -678,7 +745,7 @@ mod tests {
                     ids.swap(1, 2);
                     *port.list.borrow_mut() = Rows::new(ALL, ids);
                 }
-                Change::Scroll => {
+                Change::Scroll | Change::GroupScroll => {
                     for _ in 0..6 {
                         store.key(Action::PageDown);
                     }
@@ -687,7 +754,13 @@ mod tests {
                     let task = port.timers.borrow_mut().pop().unwrap();
                     task();
                 }
-                Change::Program | Change::ReplaceSource | Change::Stable => {}
+                Change::Group
+                | Change::Filter
+                | Change::GroupReplacement
+                | Change::GroupSource
+                | Change::Program
+                | Change::ReplaceSource
+                | Change::Stable => {}
             }
             change.set(props.update);
         }));
@@ -775,5 +848,96 @@ mod tests {
     #[test]
     fn a_replaced_source_cancels_a_press_even_when_the_channel_key_is_reused() {
         press_during(Change::ReplaceSource, false, "No action");
+    }
+
+    fn probe_group(update: Change, gesture: &str) {
+        use crate::test_support::headless::Headless;
+        let root =
+            nsh_core::element::Root::new::<ChannelListFixture>(move || FixtureProps { update });
+        let mut config = nsh_engine::EngineConfig::new(root);
+        config.viewport = nsh_core::Size::new(px(1280.), px(720.));
+        let mut app = Headless::start_controlled(config).unwrap();
+        // Use two ordinary groups. ALL would enter the current list without preview.
+        let row = "id:channel-list-groups >> role:tab[Group 4]";
+        app.wait_for(row).unwrap();
+        let before = app.screen().id(row).unwrap();
+        let marker = format!("Published {update:?}");
+        assert!(!app.screen().shows(&marker));
+        if gesture == "hold" {
+            app.long_press(row).unwrap();
+        } else {
+            let delta = if gesture == "drag" { -155. } else { 0. };
+            app.drag_and_hold(row, nsh_core::geometry::point(px(0.), px(delta)))
+                .unwrap();
+            app.run_for(Duration::from_millis(200)).unwrap();
+        }
+        assert!(app.screen().shows(&marker));
+        if update == Change::GroupScroll {
+            assert!(!app.screen().matches(row).unwrap());
+            assert!(
+                app.screen()
+                    .matches("id:channel-list-groups >> role:tab[Group 68]")
+                    .unwrap()
+            );
+        }
+        if gesture != "hold" {
+            app.drop_held().unwrap();
+        }
+        app.settle();
+        let seen = app
+            .screen()
+            .texts()
+            .into_iter()
+            .find(|t| t.starts_with("Preview ") || t.starts_with("Options ") || *t == "No action")
+            .unwrap()
+            .to_owned();
+        eprintln!(
+            "PROBE {update:?} gesture={gesture} pressed=4 old={before:?} current={:?} outcome={seen}",
+            app.screen().id(row).ok()
+        );
+        let expected = match (update, gesture) {
+            (Change::Group, "hold") => "Options 4",
+            (Change::Group, "tap") => "Preview 4",
+            _ => "No action",
+        };
+        assert_eq!(seen, expected);
+        if update == Change::GroupSource {
+            app.press(row).unwrap();
+            app.wait_for("text:Preview 4").unwrap();
+        }
+    }
+    #[test]
+    fn list_reuse_group_controls() {
+        probe_group(Change::Group, "tap");
+        probe_group(Change::Group, "hold");
+        probe_group(Change::Group, "drag");
+    }
+    #[test]
+    fn list_reuse_group_filter_release() {
+        probe_group(Change::Filter, "tap");
+    }
+    #[test]
+    fn list_reuse_group_filter_hold() {
+        probe_group(Change::Filter, "hold");
+    }
+    #[test]
+    fn list_reuse_group_scroll_release() {
+        probe_group(Change::GroupScroll, "tap");
+    }
+    #[test]
+    fn list_reuse_group_scroll_hold() {
+        probe_group(Change::GroupScroll, "hold");
+    }
+    #[test]
+    fn list_reuse_group_same_position_replacement() {
+        probe_group(Change::GroupReplacement, "hold");
+    }
+    #[test]
+    fn list_reuse_group_source_replaced_on_hold() {
+        probe_group(Change::GroupSource, "hold");
+    }
+    #[test]
+    fn list_reuse_group_source_replaced_on_release() {
+        probe_group(Change::GroupSource, "tap");
     }
 }

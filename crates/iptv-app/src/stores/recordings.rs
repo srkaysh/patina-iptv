@@ -1038,6 +1038,7 @@ mod tests {
 
     #[derive(Default)]
     struct FakeState {
+        played_job: Cell<Option<JobId>>,
         workers_unavailable: Cell<bool>,
         channel_unavailable: Cell<bool>,
         jobs: RefCell<Vec<Job>>,
@@ -1233,7 +1234,8 @@ mod tests {
                 playing_recorded: Rc::new(|| None),
                 playing_live_channel: Rc::new(|| None),
                 checkpoint_before_playback: Rc::new(move || !admission.playback_blocked.get()),
-                play_recording: Rc::new(move |_, _, _| {
+                play_recording: Rc::new(move |job, _, _| {
+                    playing.played_job.set(Some(job.id));
                     playing.played.set(playing.played.get() + 1)
                 }),
                 stop_playback: Rc::new(move || {
@@ -1542,5 +1544,151 @@ mod tests {
             assert_eq!(state.played.get(), 0);
         });
         root.dispose();
+    }
+
+    use crate::test_support::row_press::{
+        self,
+        Gesture::{self, Drag, Hold, Tap},
+    };
+
+    #[derive(Clone, PartialEq, Props)]
+    struct RowProbeProps {
+        case: String,
+    }
+
+    #[component]
+    fn RowProbe(props: RowProbeProps) -> impl IntoElement {
+        use crate::kit::facts::{InputFacts, Kit, ThemeFacts, TouchHook};
+        let input = signal(crate::Input::Pointer);
+        let kit = Kit::new(
+            ThemeFacts::new(signal(crate::theme::Theme::default())),
+            InputFacts::new(input),
+        );
+        let published = signal(false);
+        let result = signal("Not sampled".to_owned());
+
+        let state = Rc::new(FakeState::default());
+        let store = fake_store(&state);
+        let (release, reply) = oneshot::channel();
+        *state.open_reply.borrow_mut() = Some(reply);
+        release.send(()).unwrap();
+        store.screen.update(|s| {
+            s.open();
+            s.reload((1..41).map(sample_recording).collect());
+        });
+        drop(set_timeout(row_press::PUBLISH_AT, move || {
+            if props.case == "scroll" {
+                input.set(crate::Input::Keys);
+                for _ in 0..31 {
+                    store.key(Action::MoveDown);
+                }
+            } else {
+                let mut jobs: Vec<_> = (1..41).map(sample_recording).collect();
+                match props.case.as_str() {
+                    "swap" => jobs.swap(1, 2),
+                    "remove" => {
+                        jobs.remove(1);
+                    }
+                    "metadata" => jobs[1].bytes += 100,
+                    "stable" => {}
+                    _ => unreachable!(),
+                }
+                store.screen.update(|s| {
+                    let generation = s.begin_reload();
+                    s.finish_reload(generation, Ok(jobs), vec![], vec![]);
+                });
+            }
+            published.set(true);
+        }));
+        let inspect = move || {
+            let pending = store.read_screen(|s| s.pending_play);
+            state.drain();
+            assert_eq!(state.activated.get(), usize::from(pending.is_some()));
+            assert_eq!(state.played.get(), usize::from(pending.is_some()));
+            assert_eq!(state.played_job.get(), pending);
+            store.read_screen(|s| {
+                if let Some(job) = pending {
+                    assert!(!s.actions);
+                    format!("Play {}", job.0)
+                } else if s.actions {
+                    format!("Options {}", s.focus.unwrap().0)
+                } else {
+                    "Canceled".into()
+                }
+            })
+        };
+
+        view()
+            .w(px(1280.))
+            .h(px(720.))
+            .child(text(move || {
+                if published.get() {
+                    "Published"
+                } else {
+                    "Initial"
+                }
+            }))
+            .child(text(move || result.get()))
+            .child(text("Sample").on_press(move || result.set(inspect())))
+            .child(crate::screens::recordings_view::layer(
+                store,
+                kit,
+                TouchHook::new(|| {}),
+                || false,
+            ))
+    }
+
+    fn check_press(case: &'static str, selector: &str, gesture: Gesture, expected: &str) {
+        let root =
+            nsh_core::element::Root::new::<RowProbe>(move || RowProbeProps { case: case.into() });
+        row_press::check(
+            nsh_engine::EngineConfig::new(root),
+            selector,
+            gesture,
+            expected,
+            (case == "scroll").then_some("role:button[/^Completed · Generated recording 27 · /]"),
+            (case == "swap").then_some((
+                "role:button[/^Completed · Generated recording 3 · /]",
+                "Play 3",
+            )),
+        );
+    }
+    const ROW: &str = "role:button[/^Completed · Generated recording 2 · /]";
+    const MORE: &str = "label:More options for Generated recording 2";
+    #[test]
+    fn list_reuse_controls() {
+        check_press("stable", ROW, Tap, "Play 2");
+        check_press("stable", ROW, Hold, "Options 2");
+        check_press("stable", ROW, Drag, "Canceled");
+        check_press("metadata", ROW, Tap, "Play 2");
+        check_press("stable", MORE, Tap, "Options 2");
+    }
+    #[test]
+    fn list_reuse_swap_tap() {
+        check_press("swap", ROW, Tap, "Canceled");
+    }
+    #[test]
+    fn list_reuse_swap_hold() {
+        check_press("swap", ROW, Hold, "Canceled");
+    }
+    #[test]
+    fn list_reuse_remove_tap() {
+        check_press("remove", ROW, Tap, "Canceled");
+    }
+    #[test]
+    fn list_reuse_remove_hold() {
+        check_press("remove", ROW, Hold, "Canceled");
+    }
+    #[test]
+    fn list_reuse_scroll_tap() {
+        check_press("scroll", ROW, Tap, "Canceled");
+    }
+    #[test]
+    fn list_reuse_scroll_hold() {
+        check_press("scroll", ROW, Hold, "Canceled");
+    }
+    #[test]
+    fn list_reuse_more_after_swap() {
+        check_press("swap", MORE, Tap, "Canceled");
     }
 }

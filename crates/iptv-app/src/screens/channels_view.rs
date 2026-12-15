@@ -15,7 +15,7 @@ use crate::kit::i18n::{tr, trf};
 use crate::kit::layout::ListPanel;
 use crate::kit::list_rows::{self, INSET, Mark, ROW, ROW_TWO};
 use crate::kit::scale::Scale;
-use crate::stores::channels_list::ChannelsListStore;
+use crate::stores::channels_list::{ChannelsListStore, EntryTarget};
 use crate::theme::BRIGHT_TEXT;
 use crate::tint;
 
@@ -117,7 +117,15 @@ pub(crate) fn layer(store: ChannelsListStore, kit: Kit, touch: TouchHook) -> imp
         .child(
             list(
                 move || store.visible_entries().len(),
-                move |at| entry_row(store, kit, touch, at, entry_focus, size),
+                move |at| {
+                    each(
+                        move || store.entry_row(at.index()).into_iter().collect::<Vec<_>>(),
+                        |(target, _)| target.clone(),
+                        move |rendered, _| {
+                            entry_row(store, kit, touch, at, entry_focus, size, rendered)
+                        },
+                    )
+                },
             )
             .estimated_item_size(list_rows::pitch(size, ROW))
             .element_ref(&entries)
@@ -217,14 +225,30 @@ fn entry_row(
     at: Position,
     focus: Memo<Option<(usize, bool)>>,
     size: Scale,
+    rendered: ReadSignal<(EntryTarget, String)>,
 ) -> impl IntoElement {
-    let visible = move || store.visible_entries().entry(at.index());
+    let visible = move || rendered.try_get().map(|(target, _)| target.entry);
+    let name = move || {
+        rendered
+            .try_get()
+            .map_or_else(String::new, |(_, name)| name)
+    };
+    let selected = move || {
+        let (shown, _) = rendered.try_get()?;
+        (store.is_open_untracked() && store.entry_row(at.index())?.0 == shown)
+            .then_some(shown.entry)
+    };
     let entry = move || visible().unwrap_or(ALL);
     let current = move || visible() == Some(store.current_entry());
     let focused = move || {
         kit.keys_shown() && visible().is_some_and(|entry| focus.get() == Some((entry, true)))
     };
-    let name = move || visible().map_or_else(String::new, |entry| store.entry_name(entry));
+    let open_options = move || {
+        touch.notify();
+        if let Some(entry) = selected() {
+            store.open_group_options(entry);
+        }
+    };
     let mark = move || Mark::of(focused(), current());
     list_rows::row(size, ROW, mark)
         .role(AccessibilityRole::Tab)
@@ -236,22 +260,12 @@ fn entry_row(
         .mx(px(8.0))
         .on_press(move || {
             touch.notify();
-            if let Some(entry) = visible() {
+            if let Some(entry) = selected() {
                 store.tap_entry(entry);
             }
         })
-        .on_long_press(move || {
-            touch.notify();
-            if let Some(entry) = visible() {
-                store.open_group_options(entry);
-            }
-        })
-        .on_context_menu(move |_: &nsh_core::ContextMenuEvent| {
-            touch.notify();
-            if let Some(entry) = visible() {
-                store.open_group_options(entry);
-            }
-        })
+        .on_long_press(open_options)
+        .on_context_menu(move |_: &nsh_core::ContextMenuEvent| open_options())
         .child(
             list_rows::name(size, name)
                 .text_color(move || mark().text())
@@ -267,7 +281,7 @@ fn entry_row(
         .child(group_more(
             store,
             kit,
-            touch,
+            open_options,
             size,
             entry,
             current,
@@ -280,7 +294,7 @@ fn entry_row(
 fn group_more(
     store: ChannelsListStore,
     kit: Kit,
-    touch: TouchHook,
+    open_options: impl Fn() + Copy + 'static,
     size: Scale,
     entry: impl Fn() -> usize + Copy + 'static,
     current: impl Fn() -> bool + Copy + 'static,
@@ -308,10 +322,7 @@ fn group_more(
                                 trf("More options for {name}", &[("name", name.as_str().into())])
                             }
                         },
-                        move || {
-                            touch.notify();
-                            store.open_group_options(entry());
-                        },
+                        open_options,
                     )
                     .test_id("group-more"),
                 )
