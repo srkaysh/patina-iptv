@@ -95,6 +95,7 @@ jobs:
           CARGO_TARGET_DIR: ${{ github.workspace }}/target/desktop-cargo
           IPTV_CARGO_TIMINGS: '1'
           IPTV_DENY_ADVISORIES: ${{ inputs.advisories }}
+          PATINA_VPN: '1'
         run: |
           sudo gem install fpm -v 1.16.0 --no-document
           bash tools/ci/setup-linux-packaging.sh

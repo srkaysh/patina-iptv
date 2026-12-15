@@ -71,4 +71,80 @@ class PinnedRuntime(unittest.TestCase):
         self.assertEqual(notices.runtime_libraries(None), set())
 
 
+class LinuxVpnPackaging(unittest.TestCase):
+    def test_package_linux_bundles_iptv_tunnel_after_discovering_single_executable(self):
+        script = (Path(__file__).with_name("package-linux.sh")).read_text()
+        self.assertIn("export PATINA_VPN=${PATINA_VPN:-1}", script)
+        self.assertLess(script.index("export PATINA_VPN=${PATINA_VPN:-1}"),
+                        script.index('"$NSH" package --target linux'))
+        self.assertLess(script.index("exe=${executables[0]}"),
+                        script.index('build --locked --release -p iptv-tunnel'))
+        self.assertLess(script.index('install -m 644 "${CARGO_TARGET_DIR:-target}/release/libiptv_tunnel.so" "$native/libiptv_tunnel.so"'),
+                        script.index('check-notices.py "$native"'))
+
+    def test_check_linux_packages_verifies_bundled_tunnel_library(self):
+        script = (Path(__file__).with_name("check-linux-packages.sh")).read_text()
+        self.assertIn("/opt/patina/libiptv_tunnel.so", script)
+        self.assertIn("opt/patina/libiptv_tunnel.so", script)
+        self.assertIn("target/Patina.AppDir/usr/bin/libiptv_tunnel.so", script)
+
+    def test_check_notices_requires_tunnel_crypto_notices_when_vpn_is_bundled(self):
+        import os
+        import subprocess
+        import sys
+        import tempfile
+
+        check = Path(__file__).with_name("check-notices.py")
+        base_notices = ("THIRD-PARTY.html", "components.json", "NSH-RUNNERS.html",
+                        "runner-components.json", "NOTICE-pyatv.md")
+        vpn_notices = ("native-crypto/BoringSSL-LICENSE.txt",
+                       "native-crypto/AWS-LC-LICENSE.txt")
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            for rel in base_notices:
+                path = root / "notices" / rel
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text("synthetic\n")
+
+            env_off = {k: v for k, v in os.environ.items() if k != "PATINA_VPN"}
+            ok = subprocess.run([sys.executable, str(check), str(root)],
+                                env=env_off, capture_output=True, text=True)
+            self.assertEqual(ok.returncode, 0, ok.stderr)
+
+            # With PATINA_VPN=1, missing BoringSSL/AWS-LC notices must fail.
+            env_on = dict(env_off, PATINA_VPN="1")
+            fail_env = subprocess.run([sys.executable, str(check), str(root)],
+                                      env=env_on, capture_output=True, text=True)
+            self.assertNotEqual(fail_env.returncode, 0)
+            self.assertIn("BoringSSL-LICENSE.txt", fail_env.stderr)
+
+            # With libiptv_tunnel.so present, missing notices fail even with PATINA_VPN=0.
+            (root / "libiptv_tunnel.so").write_bytes(b"\x7fELFsynthetic")
+            for env in (env_off, dict(env_off, PATINA_VPN="0")):
+                fail_lib = subprocess.run([sys.executable, str(check), str(root)],
+                                          env=env, capture_output=True, text=True)
+                self.assertNotEqual(fail_lib.returncode, 0)
+                self.assertIn("BoringSSL-LICENSE.txt", fail_lib.stderr)
+
+            # Adding only BoringSSL still fails when AWS-LC is missing or empty.
+            boring = root / "notices" / vpn_notices[0]
+            boring.parent.mkdir(parents=True, exist_ok=True)
+            boring.write_text("synthetic license\n")
+            aws = root / "notices" / vpn_notices[1]
+            for write_empty in (False, True):
+                if write_empty:
+                    aws.write_text("")
+                fail_aws = subprocess.run([sys.executable, str(check), str(root)],
+                                          env=env_on, capture_output=True, text=True)
+                self.assertNotEqual(fail_aws.returncode, 0)
+                self.assertIn("AWS-LC-LICENSE.txt", fail_aws.stderr)
+
+            # Adding both non-empty crypto notices makes the check pass.
+            aws.write_text("synthetic license\n")
+            ok_vpn = subprocess.run([sys.executable, str(check), str(root)],
+                                    env=env_on, capture_output=True, text=True)
+            self.assertEqual(ok_vpn.returncode, 0, ok_vpn.stderr)
+
+
 unittest.main()

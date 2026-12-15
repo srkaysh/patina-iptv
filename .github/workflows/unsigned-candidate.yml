@@ -11,7 +11,7 @@ on:
       android-vpn:
         description: Include the opt-in VPN engine in unsigned Android packages
         type: boolean
-        default: false
+        default: true
   workflow_call:
     inputs:
       prepared-linux-tools:
@@ -24,6 +24,9 @@ on:
         type: boolean
         required: true
       windows:
+        type: boolean
+        default: true
+      android-vpn:
         type: boolean
         default: true
 permissions:
@@ -256,6 +259,7 @@ jobs:
         env:
           CARGO_TARGET_DIR: ${{ github.workspace }}/target/desktop-cargo
           IPTV_CARGO_TIMINGS: '1'
+          PATINA_VPN: '1'
         run: |
           sudo gem install fpm -v 1.16.0 --no-document
           bash tools/ci/setup-linux-packaging.sh

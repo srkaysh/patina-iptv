@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
 """Write CycloneDX SBOMs for the Rust dependency graph, a media runtime, and the Android classpath.
 
-rust: runs `cargo cyclonedx` (0.5.10) for the app crate with every target
-enabled, so one document covers the Android, desktop, Windows and iPad
-dependency sets resolved in Cargo.lock: normal and build dependencies, no
-dev-dependencies. Build paths are replaced by paths relative to the
-repository, and the NSH commit (a path dependency, so it has no registry
-checksum) is recorded.
+rust: runs `cargo cyclonedx` (0.5.10) for the app and tunnel engine crates
+with every target enabled, so one document covers the Android, desktop,
+Windows and iPad dependency sets resolved in Cargo.lock: normal and build
+dependencies, no dev-dependencies. Build paths are replaced by paths relative
+to the repository, and the NSH commit (a path dependency, so it has no
+registry checksum) is recorded.
 
 media-runtime: one document per platform, from the components.json packaged
 inside that platform's libmpv runtime archive (Windows: tools/mpv-runtime,
@@ -52,18 +52,65 @@ def portable(text, root):
     return text
 
 
+def merge_rust(app_text, tunnel_text):
+    """Merge the separately loaded iptv-tunnel CycloneDX graph into iptv-app's."""
+    app = json.loads(app_text)
+    tunnel = json.loads(tunnel_text)
+    if app.get("bomFormat") != "CycloneDX" or not app.get("components"):
+        raise ValueError("cargo cyclonedx produced no app component list")
+    if tunnel.get("bomFormat") != "CycloneDX" or not tunnel.get("components"):
+        raise ValueError("cargo cyclonedx produced no tunnel component list")
+    tunnel_root = (tunnel.get("metadata") or {}).get("component")
+    if not isinstance(tunnel_root, dict) or not tunnel_root.get("bom-ref"):
+        raise ValueError("tunnel SBOM lacks metadata.component bom-ref")
+
+    components = list(app["components"])
+    seen = {item["bom-ref"] for item in components if "bom-ref" in item}
+    app_root = (app.get("metadata") or {}).get("component")
+    app_root_ref = app_root.get("bom-ref") if isinstance(app_root, dict) else None
+    if app_root_ref:
+        seen.add(app_root_ref)
+    for item in [tunnel_root, *tunnel["components"]]:
+        ref = item.get("bom-ref")
+        if ref and ref in seen:
+            continue
+        if ref:
+            seen.add(ref)
+        components.append(item)
+    app["components"] = components
+
+    dep_map = {}
+    for entry in app.get("dependencies", []):
+        dep_map[entry["ref"]] = list(entry.get("dependsOn", []))
+    if app_root_ref:
+        root_deps = dep_map.setdefault(app_root_ref, [])
+        if tunnel_root["bom-ref"] not in root_deps:
+            root_deps.append(tunnel_root["bom-ref"])
+    for entry in tunnel.get("dependencies", []):
+        target = dep_map.setdefault(entry["ref"], [])
+        for dep in entry.get("dependsOn", []):
+            if dep not in target:
+                target.append(dep)
+    if dep_map:
+        app["dependencies"] = [
+            {"ref": ref, **({"dependsOn": deps} if deps else {})}
+            for ref, deps in dep_map.items()
+        ]
+    return json.dumps(app)
+
+
 def finish(text, root, nsh_revision):
     document = json.loads(portable(text, root))
     if document.get("bomFormat") != "CycloneDX" or not document.get("components"):
         raise ValueError("cargo cyclonedx produced no component list")
     names = {component["name"] for component in document["components"]}
-    workspace = {"iptv-core", "iptv-net", "iptv-store-sqlite", "nsh-core"}
+    workspace = {"iptv-core", "iptv-net", "iptv-store-sqlite", "iptv-tunnel", "nsh-core"}
     if not workspace <= names:
         raise ValueError(f"SBOM lacks workspace or NSH crates: {sorted(workspace - names)}")
     properties = document["metadata"].setdefault("properties", [])
     properties.append({"name": "patina:nsh-revision", "value": nsh_revision})
     properties.append({"name": "patina:scope", "value":
-                       "Cargo.lock graph of iptv-app for all targets; normal and build dependencies"})
+                       "Cargo.lock graph of iptv-app and iptv-tunnel for all targets; normal and build dependencies"})
     return json.dumps(document, indent=2) + "\n"
 
 
@@ -491,21 +538,29 @@ def main(arguments):
     spec.loader.exec_module(pins)
     lock = (ROOT / "Cargo.lock").read_bytes()
     commit_time = subprocess.check_output(["git", "-C", str(ROOT), "log", "-1", "--format=%ct"], text=True).strip()
-    generated = ROOT / "crates/iptv-app/iptv-app.cdx.json"
+    app_generated = ROOT / "crates/iptv-app/iptv-app.cdx.json"
+    tunnel_generated = ROOT / "crates/iptv-tunnel/iptv-tunnel.cdx.json"
     try:
-        # It writes one file beside every workspace manifest; only the app's is kept.
+        # It writes one file beside every workspace manifest; keep only the
+        # packaged app and separately loaded tunnel engine graphs.
+        env = dict(os.environ, SOURCE_DATE_EPOCH=commit_time)
         subprocess.run(["cargo", "cyclonedx", "--manifest-path", str(ROOT / "crates/iptv-app/Cargo.toml"),
                         "--format", "json", "--spec-version", "1.5", "--target", "all"],
-                       cwd=ROOT, check=True, env=dict(os.environ, SOURCE_DATE_EPOCH=commit_time))
-        text = generated.read_text()
+                       cwd=ROOT, check=True, env=env)
+        app_text = app_generated.read_text()
+        subprocess.run(["cargo", "cyclonedx", "--manifest-path", str(ROOT / "crates/iptv-tunnel/Cargo.toml"),
+                        "--format", "json", "--spec-version", "1.5", "--target", "all"],
+                       cwd=ROOT, check=True, env=env)
+        tunnel_text = tunnel_generated.read_text()
     finally:
-        for leftover in ROOT.glob("crates/*/*.cdx.json"):
-            leftover.unlink()
+        for pattern in ("crates/*/*.cdx.json", "vendor/*/*.cdx.json"):
+            for leftover in ROOT.glob(pattern):
+                leftover.unlink()
     # cargo cyclonedx has no --locked: make sure it described the committed lock.
     if (ROOT / "Cargo.lock").read_bytes() != lock:
         raise SystemExit("cargo cyclonedx changed Cargo.lock; the SBOM would not describe the release")
     output.parent.mkdir(parents=True, exist_ok=True)
-    output.write_text(finish(text, ROOT, pins.nsh_revision()))
+    output.write_text(finish(merge_rust(app_text, tunnel_text), ROOT, pins.nsh_revision()))
     print(output)
 
 
