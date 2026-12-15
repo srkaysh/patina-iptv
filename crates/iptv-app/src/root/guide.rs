@@ -2,10 +2,11 @@
 
 use std::rc::Rc;
 
+use iptv_core::guide::Schedule;
 use iptv_presentation::browse::{Columns, Outcome};
 use iptv_presentation::browse_playback::{BrowsePlayback, Effect as BrowseEffect, PanAnchor};
 use iptv_presentation::guide::{Focus, Pane};
-use iptv_presentation::lists::{ChannelList, ListView};
+use iptv_presentation::lists::{ChannelList, ListId, ListView};
 use nsh_core::prelude::*;
 
 use crate::kit::guide_appearance::NowLine;
@@ -287,6 +288,11 @@ pub(crate) fn list_entry(owner: Owner) -> usize {
 
 pub(crate) fn list_entry_untracked(owner: Owner) -> usize {
     store(owner).map_or(0, |s| s.list_entry_untracked())
+}
+
+/// Identity of the mounted list in the caller's catalog snapshot.
+pub(crate) fn list_id_untracked(owner: Owner, catalog: &dyn Schedule) -> ListId {
+    ListId::of(list_entry_untracked(owner), catalog)
 }
 
 pub(crate) fn list_channel(owner: Owner, row: usize) -> Option<usize> {

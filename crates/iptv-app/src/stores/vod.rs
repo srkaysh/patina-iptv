@@ -327,6 +327,12 @@ impl VodStore {
         self.owner.is_live()
     }
 
+    /// Whether this store is still live and its current screen generation still
+    /// accepts asynchronous replies for `generation`.
+    fn accepts_reply(self, generation: u64) -> bool {
+        self.is_live() && self.screen.with_untracked(|s| s.accepts_reply(generation))
+    }
+
     fn deps(self) -> Option<Rc<Deps>> {
         self.deps.try_with(|d| Rc::clone(d))
     }
@@ -1065,7 +1071,7 @@ impl VodStore {
         });
         let tasks = Rc::clone(&deps.tasks);
         tasks.spawn(Box::pin(async move {
-            if !self.is_live() || !self.screen.with_untracked(|s| s.accepts_reply(generation)) {
+            if !self.accepts_reply(generation) {
                 return;
             }
             let request = match (shelf, anchor) {
@@ -1085,11 +1091,7 @@ impl VodStore {
                 deps.port.queued_progress(&request)
             };
             let mut result = deps.port.list(request.clone(), queued.is_none()).await;
-            if result.is_err()
-                && queued.take().is_some()
-                && self.is_live()
-                && self.screen.with_untracked(|s| s.accepts_reply(generation))
-            {
+            if result.is_err() && queued.take().is_some() && self.accepts_reply(generation) {
                 result = deps.port.list(request, true).await;
             }
             if !self.is_live() {
@@ -1190,14 +1192,12 @@ impl VodStore {
         };
         let generation = self.screen.with_untracked(|s| s.generation);
         let target = deps.port.vod_target(&item);
-        let current = Box::new(move || {
-            self.is_live() && self.screen.with_untracked(|s| s.accepts_reply(generation))
-        });
+        let current = Box::new(move || self.accepts_reply(generation));
         (deps.hooks.request_parental)(
             target,
             current,
             Box::new(move || {
-                if !self.is_live() || !self.screen.with_untracked(|s| s.accepts_reply(generation)) {
+                if !self.accepts_reply(generation) {
                     return;
                 }
                 let Some(deps) = self.deps() else {
@@ -1277,7 +1277,7 @@ impl VodStore {
         let current = port
             .vod_is_incarnation(key.source, incarnation.clone())
             .await;
-        if !self.is_live() || !self.screen.with_untracked(|s| s.accepts_reply(generation)) {
+        if !self.accepts_reply(generation) {
             return None;
         }
         Some(match current {
@@ -1300,14 +1300,12 @@ impl VodStore {
         }
         let generation = self.screen.with_untracked(|s| s.generation);
         let target = deps.port.vod_target(&key);
-        let current = Box::new(move || {
-            self.is_live() && self.screen.with_untracked(|s| s.accepts_reply(generation))
-        });
+        let current = Box::new(move || self.accepts_reply(generation));
         (deps.hooks.request_parental)(
             target,
             current,
             Box::new(move || {
-                if self.is_live() && self.screen.with_untracked(|s| s.accepts_reply(generation)) {
+                if self.accepts_reply(generation) {
                     self.select_authorized(key, expected);
                 }
             }),
@@ -1675,7 +1673,7 @@ impl VodStore {
         let opened = deps.port.open_trailer(url);
         deps.tasks.spawn(Box::pin(async move {
             let opened = opened.await;
-            if self.is_live() && self.screen.with_untracked(|s| s.accepts_reply(generation)) {
+            if self.accepts_reply(generation) {
                 self.trailer_open
                     .set((!opened).then_some(TrailerOpen::Failed(generation)));
             }
@@ -2884,6 +2882,173 @@ mod tests {
         queue.pump();
         assert!(state.borrow().opened_trailers.is_empty());
         assert_eq!(store.chrome().status, VodStatusFact::Idle);
+        owner.dispose();
+    }
+
+    #[test]
+    fn stale_pin_for_select_and_retry_play_is_rejected_after_close_reopen_or_dispose() {
+        let rt = nsh_core::element::Runtime::default();
+        let _entered = rt.enter();
+        for dispose in [false, true] {
+            let queue = Rc::new(TestQueue::default());
+            let details = show();
+            let first = card("a");
+            let state = Rc::new(RefCell::new(FakeVodState {
+                cards: vec![first.clone()],
+                retry_details: Some(details.clone()),
+                ..Default::default()
+            }));
+            type HeldPin = (Box<dyn Fn() -> bool>, Box<dyn FnOnce()>);
+            let held: Rc<RefCell<Vec<HeldPin>>> = Rc::new(RefCell::new(Vec::new()));
+            let held_hook = Rc::clone(&held);
+            let hooks = VodHooks {
+                request_parental: Rc::new(move |_, current, done| {
+                    held_hook.borrow_mut().push((current, done));
+                }),
+                ..VodHooks::default()
+            };
+            let (owner, store) = create_root(|| {
+                VodStore::new(
+                    FakeVodPort(Rc::clone(&state)),
+                    QueuePort(Rc::clone(&queue)),
+                    hooks,
+                )
+            });
+
+            // 1. Hold PIN for `select`, then close+reopen (or dispose).
+            store.open(Kind::Movie);
+            queue.pump();
+            store.select(first.key.clone());
+            let (select_current, select_done) = held.borrow_mut().pop().expect("select PIN");
+            assert!(select_current());
+
+            if dispose {
+                owner.dispose();
+            } else {
+                store.close();
+                store.open(Kind::Movie);
+                queue.pump();
+            }
+            assert!(!select_current());
+            select_done();
+            queue.pump();
+            if !dispose {
+                assert!(!store.chrome().has_details);
+            }
+
+            if dispose {
+                continue;
+            }
+
+            // 2. Hold PIN for `retry` of a failed Play operation, then close+reopen.
+            store.screen.update(|screen| {
+                screen.show_details(details.clone());
+                screen.fail(
+                    VodMessage::PlaybackUnavailable.tag(),
+                    Operation::Play {
+                        item: details.item.key.clone(),
+                        key: details.episodes[0].key.clone(),
+                        restart: false,
+                        incarnation: details.incarnation.clone(),
+                    },
+                );
+            });
+            store.retry();
+            let (retry_current, retry_done) = held.borrow_mut().pop().expect("retry_play PIN");
+            assert!(retry_current());
+
+            store.close();
+            store.open(Kind::Series);
+            queue.pump();
+            assert!(!retry_current());
+            let reopened = store.screen.with_untracked(|s| s.generation);
+            retry_done();
+            queue.pump();
+            assert!(
+                state.borrow().retry_details.is_some(),
+                "stale retry fetched details"
+            );
+            assert_eq!(store.screen.with_untracked(|s| s.generation), reopened);
+            assert_eq!(store.chrome().status, VodStatusFact::Idle);
+            assert_eq!(store.chrome().notice, None);
+            assert!(!store.chrome().has_details);
+            assert!(state.borrow().plays.is_empty());
+
+            // 3. Also verify disposal rejects a held `retry_play` PIN cleanly.
+            store.screen.update(|screen| {
+                screen.show_details(details.clone());
+                screen.fail(
+                    VodMessage::PlaybackUnavailable.tag(),
+                    Operation::Play {
+                        item: details.item.key.clone(),
+                        key: details.episodes[0].key.clone(),
+                        restart: false,
+                        incarnation: details.incarnation.clone(),
+                    },
+                );
+            });
+            store.retry();
+            let (disposed_current, disposed_done) =
+                held.borrow_mut().pop().expect("disposed retry_play PIN");
+            assert!(disposed_current());
+            owner.dispose();
+            assert!(!disposed_current());
+            disposed_done();
+            queue.pump();
+            assert!(state.borrow().plays.is_empty());
+        }
+    }
+
+    #[test]
+    fn trailer_reply_after_close_and_reopen_same_details_does_not_surface_stale_notice() {
+        let rt = nsh_core::element::Runtime::default();
+        let _entered = rt.enter();
+        let queue = Rc::new(TestQueue::default());
+        let first = card("a");
+        let (release, pending) = futures_channel::oneshot::channel();
+        let state = Rc::new(RefCell::new(FakeVodState {
+            cards: vec![first.clone()],
+            trailer: Some("fakeVideo01".into()),
+            fail_trailer_open: true,
+            trailer_reply: Some(pending),
+            ..Default::default()
+        }));
+        let (owner, store) = create_root(|| {
+            VodStore::new(
+                FakeVodPort(Rc::clone(&state)),
+                QueuePort(Rc::clone(&queue)),
+                VodHooks::default(),
+            )
+        });
+        store.open(Kind::Movie);
+        queue.pump();
+        store.select(first.key.clone());
+        queue.pump();
+        store.open_trailer();
+        queue.pump();
+        assert_eq!(state.borrow().opened_trailers.len(), 1);
+
+        // Close and reopen the exact same movie's details before the old trailer reply arrives.
+        store.close();
+        store.open(Kind::Movie);
+        queue.pump();
+        store.select(first.key);
+        queue.pump();
+        assert!(store.chrome().has_details);
+        assert_eq!(store.chrome().notice, None);
+
+        let reopened = store.trailer_open.get_untracked();
+        release.send(()).expect("old trailer reply waiting");
+        queue.pump();
+        assert!(
+            store.trailer_open.get_untracked() == reopened,
+            "stale trailer completion changed the reopened screen"
+        );
+        assert_eq!(
+            store.chrome().notice,
+            None,
+            "stale trailer failure from closed screen must not leak onto reopened details"
+        );
         owner.dispose();
     }
 }

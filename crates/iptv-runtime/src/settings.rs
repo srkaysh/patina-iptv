@@ -498,6 +498,11 @@ pub fn long_press_ms(settings: &Settings) -> u64 {
     u64::try_from(duration_ms(settings, keys::LONG_PRESS)).unwrap_or(0)
 }
 
+/// Whether global playlist ordering is manual (`playlists.sort == "manual"`).
+fn playlists_by_hand(settings: &Settings) -> bool {
+    choice(settings, keys::PLAYLIST_SORT) == "manual"
+}
+
 impl crate::Runtime {
     /// Reads a global boolean setting using the effective settings snapshot.
     pub fn setting_flag(&self, key: BoolKey) -> bool {
@@ -512,6 +517,11 @@ impl crate::Runtime {
     /// Returns the configured remote long-press threshold in milliseconds.
     pub fn long_press_ms(&self) -> u64 {
         long_press_ms(&self.settings())
+    }
+
+    /// Returns whether global playlist ordering is manual (`playlists.sort == "manual"`).
+    pub fn playlists_by_hand(&self) -> bool {
+        playlists_by_hand(&self.settings())
     }
 
     /// Returns the effective network settings for provider requests.
@@ -539,6 +549,19 @@ fn the_user_agent_goes_where_none_is_named() {
     let mut own = vec![("user-agent".to_owned(), "ChannelAgent".to_owned())];
     add_user_agent(&mut own, Some("SyntheticPlayer/1.0".into()));
     assert_eq!(own.len(), 1, "the channel's own agent wins");
+}
+
+#[cfg(test)]
+#[test]
+fn playlists_by_hand_decodes_manual_name_and_added_choices() {
+    let mut settings = Settings::new();
+    assert!(playlists_by_hand(&settings));
+    for (value, expected) in [("name", false), ("added", false), ("manual", true)] {
+        settings
+            .set(keys::PLAYLIST_SORT.as_str(), Value::choice(value))
+            .unwrap();
+        assert_eq!(playlists_by_hand(&settings), expected);
+    }
 }
 
 #[cfg(all(test, feature = "native"))]

@@ -1903,3 +1903,43 @@ fn back_restores_a_guide_channel_promoted_before_ready() {
     ready_live_source(app, &source, Some(canceled), &channel);
     assert_live_plays(fixture, &["Local A"]);
 }
+
+#[test]
+fn opening_game_details_restores_a_connecting_channel_after_staged_selection() {
+    let Some(home) = sports_home!() else { return };
+    let server = streams();
+    let mut fixture = launch(&server, home, true, &[]);
+    let app: &mut Headless = &mut fixture.app;
+    let source = record_live_source(app);
+    let channel = server.url("/a.m3u8");
+    step(app.press("id:guide-row >> label:Local A"));
+    step(app.run_for(DELAY));
+    let preview = source.wait(app, "Local A is connecting", WAIT, |s| {
+        s["url"] == channel && s["token"].is_u64()
+    });
+    let token = preview["token"].as_u64().unwrap();
+    let opens = iptv_app::player_opens(0);
+
+    // Hold the competing source while A is still awaiting native Ready.
+    open_rail_item(app, "Sports hub");
+    wait_text(app, "sports-focused-event", CURRENT_GAME);
+    let preparation = iptv_app::hold_source_preparation();
+    let finished =
+        iptv_app::watch_playback_continuation(0, iptv_app::PlaybackContinuation::LivePreparation);
+    select(app);
+    step(app.wait_outside("Local B is preparing", WAIT, || {
+        preparation.wait_entered(Duration::ZERO)
+    }));
+    step(app.press_key("m"));
+    wait_text(app, "menu-title", CURRENT_GAME);
+    drop(preparation);
+    step(
+        app.wait_outside("the canceled preparation returned", WAIT, || {
+            finished.load(Ordering::Acquire)
+        }),
+    );
+
+    ready_live_source(app, &source, Some(token), &channel);
+    assert_eq!(iptv_app::player_opens(0), opens + 1);
+    assert_live_plays(fixture, &["Local A"]);
+}

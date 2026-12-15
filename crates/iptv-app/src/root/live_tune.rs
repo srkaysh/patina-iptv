@@ -468,13 +468,7 @@ pub(crate) fn watch_focused(ui: nsh_core::prelude::Owner) {
             crate::playback::browse_playback::select(ui, channel)
         }
         crate::guide::ProgramSelection::Replay => {
-            let list = {
-                let list = crate::root::guide::list_rc_untracked(ui);
-                iptv_presentation::lists::ListId::of(
-                    list.entry(),
-                    &*crate::wiring::runtime_owner::schedule(),
-                )
-            };
+            let list = crate::root::guide::list_id_untracked(ui, &**view.catalog());
             crate::playback::archive_playback::select(ui, list, channel, program, false);
         }
         crate::guide::ProgramSelection::Upcoming | crate::guide::ProgramSelection::Unavailable => {
@@ -747,7 +741,8 @@ impl Tune {
     }
 }
 
-fn retire(ui: Owner, id: TuneId) {
+/// Retires an unpublished admission and resumes its parked predecessor.
+pub(super) fn retire(ui: Owner, id: TuneId) {
     if let Some(epoch) = LiveTuneEpoch::of(ui).filter(|epoch| epoch.continues(id)) {
         epoch.advance();
         epoch.resume_deferred();
@@ -1307,6 +1302,12 @@ mod tests {
         }
         fn set_blocked(&self, _target: Target, _blocked: bool) -> BoxFuture<Result<(), Error>> {
             Box::pin(async { Ok(()) })
+        }
+    }
+
+    impl LiveTuneEpoch {
+        pub(crate) fn begin_test_selection(self) -> TuneId {
+            self.begin(LiveHistoryTiming::OnStart).unwrap().id
         }
     }
 

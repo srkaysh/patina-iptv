@@ -61,10 +61,7 @@ impl OrganizationPort for LiveOrganizationPort {
     }
 
     fn playlists_by_hand(&self) -> bool {
-        self.runtime.settings().choice(
-            iptv_settings::keys::PLAYLIST_SORT,
-            &iptv_settings::Target::Global,
-        ) == "manual"
+        self.runtime.playlists_by_hand()
     }
 
     fn check_playlist_sort_write(&self) -> Result<(), OrgSaveError> {
@@ -290,5 +287,34 @@ impl OrganizationPort for LiveOrganizationPort {
 
     fn favorites_ordered_keys(&self) -> Vec<String> {
         self.runtime.ordered_favorite_keys()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn playlists_by_hand_tracks_live_settings_changes_without_caching() {
+        let dir = tempfile::tempdir().unwrap();
+        let runtime = Rc::new(Runtime::new(iptv_runtime::Ports::new(
+            dir.path().to_owned(),
+            |_| Ok(iptv_runtime::model::DatabaseKey::from_bytes([0x41; 32])),
+        )));
+        let port = LiveOrganizationPort::new(Rc::clone(&runtime));
+
+        assert!(port.playlists_by_hand());
+        assert!(port.check_playlist_sort_write().is_ok());
+
+        for (choice, expected_manual) in [("name", false), ("added", false), ("manual", true)] {
+            runtime
+                .set_setting(
+                    iptv_settings::keys::PLAYLIST_SORT.as_str(),
+                    iptv_settings::Value::choice(choice),
+                )
+                .unwrap();
+            assert_eq!(port.playlists_by_hand(), expected_manual);
+            assert!(port.check_playlist_sort_write().is_ok());
+        }
     }
 }

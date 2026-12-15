@@ -1048,6 +1048,7 @@ mod tests {
         played: Cell<usize>,
         activated: Cell<usize>,
         playback_blocked: Cell<bool>,
+        scheduled: RefCell<Vec<(Request, CaptureSelection)>>,
         parental_prompts: Cell<usize>,
         parental_reply: RefCell<Option<oneshot::Receiver<()>>>,
         delete_replies: RefCell<HashMap<JobId, oneshot::Receiver<()>>>,
@@ -1114,9 +1115,10 @@ mod tests {
         }
         fn schedule_recording(
             &self,
-            _request: Request,
-            _selection: CaptureSelection,
+            request: Request,
+            selection: CaptureSelection,
         ) -> BoxFuture<Result<(), Option<&'static str>>> {
+            self.0.scheduled.borrow_mut().push((request, selection));
             Box::pin(async { Ok(()) })
         }
         fn prepare_recording(&self, _id: JobId) -> BoxFuture<Result<RecordingStart, ()>> {
@@ -1221,6 +1223,7 @@ mod tests {
                         parental.tasks.borrow_mut().push(Box::pin(async move {
                             if reply.await.is_ok() && current() {
                                 state.parental_prompts.set(state.parental_prompts.get() + 1);
+                                done();
                             }
                         }));
                     } else if current() {
@@ -1401,6 +1404,57 @@ mod tests {
                     state.drain();
                 }
                 assert!(store.read_screen(|s| s.jobs.is_empty()));
+            });
+            root.dispose();
+        }
+    }
+
+    #[test]
+    fn sports_recording_late_pin_rechecks_before_submitting_the_exact_airing() {
+        let rt = nsh_core::element::Runtime::default();
+        let _entered = rt.enter();
+        for stale_at in [None, Some(2), Some(3)] {
+            let (root, ()) = create_root(|| {
+                let state = Rc::new(FakeState::default());
+                let store = fake_store(&state);
+                let (release, reply) = oneshot::channel();
+                *state.parental_reply.borrow_mut() = Some(reply);
+                let mut original = sample_recording(1).request;
+                original.start -= 61;
+                let target = AiringTarget {
+                    listing: iptv_core::recording::AiringListing::Exact {
+                        title: original.title.clone(),
+                        sub_title: Some("Generated game".into()),
+                    },
+                    original,
+                    incarnation: "generated".into(),
+                };
+                let checks = Rc::new(Cell::new(0));
+                let counter = Rc::clone(&checks);
+                store.record_airing(
+                    target.clone(),
+                    Rc::new(move || {
+                        counter.set(counter.get() + 1);
+                        Some(counter.get()) != stale_at
+                    }),
+                );
+                let mut pending = state.tasks.borrow_mut().pop().unwrap();
+                let mut cx = Context::from_waker(Waker::noop());
+                assert!(pending.as_mut().poll(&mut cx).is_pending());
+                assert_eq!(checks.get(), 1);
+                assert!(state.scheduled.borrow().is_empty());
+                release.send(()).unwrap();
+                assert!(pending.as_mut().poll(&mut cx).is_ready());
+                state.drain();
+                assert_eq!(checks.get(), stale_at.unwrap_or(3));
+                let writes = state.scheduled.borrow();
+                if stale_at.is_some() {
+                    assert!(writes.is_empty());
+                } else {
+                    assert_eq!(writes.len(), 1);
+                    assert_eq!(writes[0].0.start, 1_800_000_000);
+                    assert!(writes[0].1 == CaptureSelection::Airing(target));
+                }
             });
             root.dispose();
         }

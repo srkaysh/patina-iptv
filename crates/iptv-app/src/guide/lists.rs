@@ -107,21 +107,7 @@ pub fn rail(ui: nsh_core::prelude::Owner) -> Vec<RailItem> {
 const PLAYER_WINDOW_RAIL: [RailItem; 2] = [RailItem::Search, RailItem::Tv];
 
 fn rail_untracked(owner: Owner) -> Vec<RailItem> {
-    let Some(surface) = crate::root::player::surface(owner) else {
-        return Vec::new();
-    };
-    if surface != 0 {
-        return PLAYER_WINDOW_RAIL.to_vec();
-    }
-    rail_of(
-        VodAvailability {
-            shown: crate::root::shared::has_vod_untracked(owner),
-            any: crate::root::shared::any_vod_untracked(owner),
-            live_only: live_only(),
-        },
-        crate::wiring::capabilities::recordings_library_untracked(owner),
-        untracked(|| crate::root::sports::offered(owner)),
-    )
+    untracked(|| rail(owner))
 }
 
 /// Recordings only where the device shows the library
@@ -1099,6 +1085,56 @@ mod identity_tests {
         (0..view.channel_count())
             .map(|row| view.channel_key(row).unwrap())
             .collect()
+    }
+
+    #[test]
+    fn rail_reads_share_destinations_but_only_the_tracked_read_subscribes() {
+        use crate::stores::fakes::playback_controllers_tests::{record_effect, with_fixture};
+        use crate::stores::shared::SharedCommand;
+        use crate::stores::window::FixtureStores;
+        use nsh_core::element::create_root;
+
+        with_fixture(|fixture| {
+            let owner = fixture.owner;
+            let (missing, ()) = owner.run(|| {
+                create_root(|| {
+                    FixtureStores::default().provide();
+                })
+            });
+            assert!(rail(missing).is_empty());
+            assert!(rail_untracked(missing).is_empty());
+            missing.dispose();
+
+            let (auxiliary, ()) = owner.run(|| {
+                create_root(|| {
+                    let (player, _) = crate::root::player::build_secondary_player_store(owner, 1);
+                    FixtureStores::default().with(player).provide();
+                })
+            });
+            assert_eq!(rail(auxiliary), [RailItem::Search, RailItem::Tv]);
+            assert_eq!(rail_untracked(auxiliary), [RailItem::Search, RailItem::Tv]);
+            auxiliary.dispose();
+
+            let tracked = record_effect(owner, move || rail(owner));
+            let snapshot = record_effect(owner, move || rail_untracked(owner));
+            let initial = tracked.borrow()[0].clone();
+            assert_eq!(snapshot.borrow().as_slice(), std::slice::from_ref(&initial));
+            assert!(!initial.contains(&RailItem::Continue));
+
+            fixture.shared.apply(SharedCommand::BumpLibraryVersion);
+            assert_eq!(tracked.borrow().len(), 2);
+            assert_eq!(tracked.borrow()[1], initial);
+            fixture.shared.apply(SharedCommand::SetVod {
+                has_vod: true,
+                any_vod: true,
+            });
+            let updated = rail_untracked(owner);
+            assert!(updated.contains(&RailItem::Continue));
+            assert!(updated.contains(&RailItem::Recent));
+            assert_eq!(tracked.borrow().last(), Some(&updated));
+            assert_eq!(snapshot.borrow().as_slice(), [initial]);
+            fixture.dispose();
+        });
     }
 
     #[test]

@@ -1,5 +1,8 @@
 //! Cancelable tuning and inactivity policy for browsing live channels.
 //! Callers supply a monotonic clock; stale timer callbacks are harmless.
+use iptv_core::capabilities::{FormFactor, Host};
+use iptv_settings::{Settings, Target as SettingsTarget, keys};
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Surface {
     Guide,
@@ -22,6 +25,42 @@ pub struct Policy {
     pub delay_ms: u64,
     pub fullscreen_ms: u64,
     pub stay: bool,
+}
+
+/// Guide autoplay and its delay are offered while the host has keys.
+/// TV and desktop always have keys, even without a connected input report.
+pub fn autoplay_supported(host: Host) -> bool {
+    crate::capabilities::keys(host).is_some()
+}
+
+/// Explicit Guide and Sports choices still wait when autoplay is unavailable.
+pub fn switch_delay_ms(settings: &Settings) -> u64 {
+    settings
+        .duration_ms(keys::SWITCH_DELAY, &SettingsTarget::Global)
+        .max(0) as u64
+}
+
+impl Policy {
+    /// Base policy before the window applies holds and catalog restrictions.
+    /// Window size can change the surface, but never the host's form factor.
+    pub fn for_surface(settings: &Settings, host: Host, surface: Option<Surface>) -> Self {
+        let at = &SettingsTarget::Global;
+        let player = surface == Some(Surface::Player);
+        Self {
+            autoplay: !player && settings.bool(keys::AUTOPLAY, at) && autoplay_supported(host),
+            delay_ms: switch_delay_ms(settings),
+            fullscreen_ms: if !player && host.form_factor == FormFactor::Tv {
+                settings.duration_ms(keys::FULLSCREEN_TIMEOUT, at).max(0) as u64
+            } else {
+                0
+            },
+            // A first choice tunes the preview. Choosing the playing channel
+            // again promotes it. Overlay and List follow the stored choice.
+            stay: matches!(surface, Some(Surface::Guide | Surface::Player))
+                || (matches!(host.form_factor, FormFactor::Desktop | FormFactor::Tv)
+                    && settings.choice(keys::GUIDE_AFTER_CHOOSING, at) == "stay"),
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -189,6 +228,91 @@ impl BrowsePlayback {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use iptv_core::capabilities::{Input, Platform};
+    use iptv_settings::Value;
+
+    #[test]
+    fn handheld_autoplay_and_the_offer_follow_connected_keys() {
+        let mut settings = Settings::new();
+        settings.set("guide.autoplay", Value::Bool(true)).unwrap();
+        for form_factor in [FormFactor::Phone, FormFactor::Tablet] {
+            for (keyboard, dpad, supported) in [
+                (false, false, false),
+                (true, false, true),
+                (false, true, true),
+                (true, true, true),
+            ] {
+                let host = Host {
+                    form_factor,
+                    input: Input { keyboard, dpad },
+                    ..Host::of(Platform::Android)
+                };
+                assert_eq!(autoplay_supported(host), supported, "{host:?}");
+                let policy = Policy::for_surface(&settings, host, Some(Surface::Guide));
+                assert_eq!(policy.autoplay, supported, "{host:?}");
+                assert_eq!(policy.delay_ms, 500);
+            }
+        }
+    }
+
+    #[test]
+    fn surface_and_device_determine_preview_timeout_and_stay() {
+        let mut settings = Settings::new();
+        settings.set("guide.autoplay", Value::Bool(true)).unwrap();
+        settings.set("guide.switch_delay", Value::ms(750)).unwrap();
+        settings
+            .set("guide.fullscreen_timeout", Value::secs(5))
+            .unwrap();
+        settings
+            .set("guide.after_choosing", Value::choice("stay"))
+            .unwrap();
+        let mut off = Settings::new();
+        off.set("guide.switch_delay", Value::ms(0)).unwrap();
+        for (form_factor, keyboard, stays, timeout) in [
+            (FormFactor::Phone, true, false, 0),
+            (FormFactor::Tablet, true, false, 0),
+            (FormFactor::Desktop, false, true, 0),
+            (FormFactor::Tv, false, true, 5000),
+        ] {
+            let host = Host {
+                form_factor,
+                input: Input {
+                    keyboard,
+                    dpad: false,
+                },
+                ..Host::of(Platform::Android)
+            };
+            for surface in [
+                None,
+                Some(Surface::Guide),
+                Some(Surface::Overlay),
+                Some(Surface::List),
+                Some(Surface::Player),
+            ] {
+                let player = surface == Some(Surface::Player);
+                let preview = surface == Some(Surface::Guide);
+                assert_eq!(
+                    Policy::for_surface(&settings, host, surface),
+                    Policy {
+                        autoplay: !player,
+                        delay_ms: 750,
+                        fullscreen_ms: if player { 0 } else { timeout },
+                        stay: stays || player || preview,
+                    },
+                    "{form_factor:?} {surface:?}"
+                );
+                assert_eq!(
+                    Policy::for_surface(&off, host, surface),
+                    Policy {
+                        stay: player || preview,
+                        ..Policy::default()
+                    },
+                    "{form_factor:?} {surface:?}"
+                );
+            }
+        }
+    }
+
     fn target(key: &str) -> Option<Target> {
         Some(Target {
             channel: iptv_core::live::ChannelTarget {

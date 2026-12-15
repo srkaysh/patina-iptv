@@ -150,16 +150,8 @@ impl SharedStore {
         self.has_vod.get()
     }
 
-    pub(crate) fn has_vod_untracked(&self) -> bool {
-        self.has_vod.get_untracked()
-    }
-
     pub(crate) fn any_vod(&self) -> bool {
         self.any_vod.get()
-    }
-
-    pub(crate) fn any_vod_untracked(&self) -> bool {
-        self.any_vod.get_untracked()
     }
 
     pub(crate) fn picture_for_channel(&self, channel: Option<&str>) -> PictureSize {

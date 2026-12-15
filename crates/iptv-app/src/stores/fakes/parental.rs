@@ -15,6 +15,69 @@ use crate::stores::parental::{
 };
 use crate::stores::ports::{BoxFuture, KeyboardPort, NoticePort, StoreNotice, TaskPort};
 
+#[cfg(not(target_family = "wasm"))]
+#[test]
+fn live_port_enables_only_the_protection_for_the_content_kind() {
+    use crate::shell::ports::parental::LiveParentalPort;
+    use iptv_core::parental::ContentKind;
+    use iptv_settings::Value;
+    use iptv_settings::keys::{PARENTAL_LIVE_ENABLED, PARENTAL_VOD_ENABLED};
+
+    // Injected store-result delays use the current Tokio timer.
+    let executor = tokio::runtime::Builder::new_current_thread()
+        .enable_time()
+        .build()
+        .unwrap();
+    executor.block_on(async {
+        let directory = tempfile::tempdir().unwrap();
+        let runtime = Rc::new(iptv_runtime::Runtime::new(iptv_runtime::Ports::new(
+            directory.path().to_owned(),
+            |_| Ok(iptv_runtime::model::DatabaseKey::from_bytes([0x31; 32])),
+        )));
+        runtime.bind_tasks(drop, |_| Box::pin(std::future::pending()));
+        runtime.load_settings();
+        runtime.start_services();
+        runtime
+            .parental_change_pin(None, Pin::parse("2468").unwrap())
+            .await
+            .unwrap();
+        let port = LiveParentalPort::new(Rc::clone(&runtime));
+
+        for (kind, key) in [
+            (ContentKind::Live, PARENTAL_LIVE_ENABLED),
+            (ContentKind::Group, PARENTAL_LIVE_ENABLED),
+            (ContentKind::Movie, PARENTAL_VOD_ENABLED),
+            (ContentKind::Series, PARENTAL_VOD_ENABLED),
+            (ContentKind::Episode, PARENTAL_VOD_ENABLED),
+            (ContentKind::VodCategory, PARENTAL_VOD_ENABLED),
+        ] {
+            for flag in [PARENTAL_LIVE_ENABLED, PARENTAL_VOD_ENABLED] {
+                runtime
+                    .set_setting(flag.as_str(), Value::Bool(false))
+                    .unwrap();
+            }
+            let target = Target {
+                source: 1,
+                kind,
+                id: "generated-target".into(),
+            };
+            let mut expected = (*runtime.settings()).clone();
+            expected.set(key.as_str(), Value::Bool(true)).unwrap();
+            assert!(port.enable_protection(&target).is_ok(), "{kind:?}");
+            assert_eq!(*runtime.settings(), expected, "{kind:?}");
+        }
+
+        runtime.parental_lock();
+        let before = runtime.settings();
+        assert!(
+            port.enable_protection(&Target::live(1, "generated-channel"))
+                .is_err()
+        );
+        assert_eq!(*runtime.settings(), *before);
+        assert!(runtime.drain_services());
+    });
+}
+
 #[derive(Default)]
 pub(crate) struct FakeParentalState {
     pub(crate) has_pin: Cell<bool>,
@@ -287,6 +350,23 @@ fn parental_wrong_pin_and_set_blocked_failures_keep_prompt_and_notify() {
     );
     assert!(state.blocked.borrow().is_empty());
     assert!(!state.notices.borrow().is_empty());
+
+    // A failure to enable protection reports the settings error before blocking.
+    state.fail_enable_protection.set(true);
+    state.calls.borrow_mut().clear();
+    state.notices.borrow_mut().clear();
+    store.block(target, true);
+    assert!(matches!(
+        state.notices.borrow().as_slice(),
+        [StoreNotice::ParentalUnlockSettingsFirst]
+    ));
+    assert!(
+        !state
+            .calls
+            .borrow()
+            .iter()
+            .any(|c| c.starts_with("set_blocked"))
+    );
 
     owner.dispose();
 }

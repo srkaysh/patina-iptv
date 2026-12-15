@@ -7,7 +7,11 @@ fn violations(file: &str, source: &str) -> Vec<String> {
     if file.ends_with("/tests.rs") || file.ends_with("_tests.rs") {
         return Vec::new();
     }
-    if !source.contains("channel_block") && !source.contains("local_playback_restriction") {
+    let browse = file == "playback/browse_playback.rs";
+    if !browse
+        && !source.contains("channel_block")
+        && !source.contains("local_playback_restriction")
+    {
         return Vec::new();
     }
     let production = shipped(source);
@@ -18,6 +22,12 @@ fn violations(file: &str, source: &str) -> Vec<String> {
     for (i, &name) in tokens.iter().enumerate() {
         let previous = i.checked_sub(1).and_then(|j| tokens.get(j)).copied();
         let advice = match (name, previous) {
+            ("AUTOPLAY" | "SWITCH_DELAY" | "FULLSCREEN_TIMEOUT" | "GUIDE_AFTER_CHOOSING", _)
+            | ("autoplay_supported", Some("fn"))
+                if browse =>
+            {
+                "leave the base Guide policy to presentation"
+            }
             ("channel_block", Some("." | "::")) => "use Schedule::playback_eligibility",
             // The presentation function takes receiver flags. A one-argument
             // root query or a store method already delegates the decision.
@@ -88,6 +98,26 @@ fn playback_decisions_stay_with_their_owners() {
 
 #[test]
 fn decision_checks_distinguish_delegation_from_raw_reads() {
+    let browse = "playback/browse_playback.rs";
+    assert!(
+        violations(
+            browse,
+            "fn policy() { Policy::for_surface(s, host, surface) }"
+        )
+        .is_empty()
+    );
+    assert_eq!(
+        violations(
+            browse,
+            "fn delay() { s.duration_ms(keys::SWITCH_DELAY, at) }"
+        )
+        .len(),
+        1
+    );
+    assert_eq!(
+        violations(browse, "fn autoplay_supported(host: Host) -> bool { true }").len(),
+        1
+    );
     let menu = "stores/menu.rs";
     let cast = "stores/cast.rs";
     let consumer = "playback/example.rs";

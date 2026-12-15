@@ -98,6 +98,16 @@ struct PendingWork {
     stage: Option<Stage>,
 }
 
+impl PendingWork {
+    fn install_stage(&mut self, epoch: LiveTuneEpoch, stage: Stage) {
+        if stage.surface == 0 {
+            // The reservation now owns restoration of this session.
+            epoch.stage_owns_resume();
+        }
+        self.stage = Some(stage);
+    }
+}
+
 impl Drop for PendingWork {
     fn drop(&mut self) {
         self.control.cancel.cancel();
@@ -394,11 +404,7 @@ impl Request {
     fn staged(&self, stage: Stage) {
         self.pending.try_with(|pending| {
             if let Some(work) = pending.as_mut().filter(|work| work.tune.id == self.tune.id) {
-                if stage.surface == 0 {
-                    // The reservation now owns restoration of this session.
-                    self.epoch.stage_owns_resume();
-                }
-                work.stage = Some(stage);
+                work.install_stage(self.epoch, stage);
             }
         });
     }
@@ -1127,13 +1133,9 @@ pub(super) fn install_test_pending_select(
     epoch: &LiveTuneEpoch,
     revision: u64,
     prior_session: u64,
-) -> bool {
-    let Some(tune) = epoch.begin(LiveHistoryTiming::OnFirstReady) else {
-        return false;
-    };
-    let Some(slot) = Pending::on(ui, 0) else {
-        return false;
-    };
+) -> Option<TuneId> {
+    let tune = epoch.begin(LiveHistoryTiming::OnFirstReady)?;
+    let slot = Pending::on(ui, 0)?;
     slot.try_with(|pending| {
         *pending = Some(PendingWork {
             tune,
@@ -1145,7 +1147,7 @@ pub(super) fn install_test_pending_select(
             }),
         });
     });
-    true
+    Some(tune.id)
 }
 
 #[cfg(test)]
@@ -1155,7 +1157,7 @@ pub(super) fn install_test_pending_reopen(
     revision: u64,
     prior_session: u64,
 ) -> bool {
-    let Some(tune) = epoch.begin(LiveHistoryTiming::OnFirstReady) else {
+    let Some(tune) = epoch.reopen(0, Reopen::Reauthorize) else {
         return false;
     };
     let Some(slot) = Pending::on(ui, 0) else {
@@ -1163,10 +1165,7 @@ pub(super) fn install_test_pending_reopen(
     };
     slot.try_with(|pending| {
         *pending = Some(PendingWork {
-            tune: TuneRequest {
-                id: tune.id,
-                kind: TuneKind::Reopen(Reopen::Reauthorize),
-            },
+            tune,
             control: InspectionControl::default(),
             stage: Some(Stage {
                 surface: 0,
@@ -1352,8 +1351,7 @@ mod tests {
                 };
                 pending_slot.try_with(|slot| {
                     if let Some(work) = slot.as_mut() {
-                        epoch.stage_owns_resume();
-                        work.stage = Some(stage_1);
+                        work.install_stage(epoch, stage_1);
                     }
                 });
                 assert!(!epoch.has_deferred_reauthorization());
@@ -1414,6 +1412,14 @@ mod tests {
                 // reservation immediately without parking it into `deferred_reauthorization`.
                 epoch.stage_owns_resume();
                 assert!(!epoch.has_deferred_reauthorization());
+                crate::root::live_tune::tune_registered(
+                    ui,
+                    0,
+                    Playback::Live,
+                    LiveHistoryTiming::OnFirstReady,
+                    |_| {},
+                );
+                let prior_session = player::main_session(ui).expect("main live session");
                 assert!(env.runtime.reserve_viewing(0, env.source_id));
                 let rev_4 = env
                     .runtime
@@ -1429,7 +1435,13 @@ mod tests {
                 assert!(!stage_4.active(&env.runtime));
                 assert!(!epoch.has_deferred_reauthorization());
 
+                let restored = player::main_session(ui).expect("reauthorized");
+                assert_ne!(restored, prior_session);
+                assert_eq!(crate::root::player::playing_untracked(ui), Some(0));
+
                 // 6. Stale/already-released revision on surface 0 must not park a resume.
+                epoch.release_stage(&env.runtime, stage_4, StageRelease::RestoreNow);
+                assert_eq!(player::main_session(ui), Some(restored));
                 epoch.release_stage(&env.runtime, stage_4, StageRelease::Park);
                 assert!(!epoch.has_deferred_reauthorization());
 

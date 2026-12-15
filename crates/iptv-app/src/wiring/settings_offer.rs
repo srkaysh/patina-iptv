@@ -414,18 +414,14 @@ pub fn offer(device: Device, key: &str) -> Offer {
     {
         return Offer::Hidden;
     }
-    // Arranging and ordering playlists needs two of them; sorted by name,
-    // there is no hand order to arrange.
-    if matches!(key, "playlists.reorder" | "playlists.sort")
-        && crate::wiring::runtime_owner::runtime()
-            .playlists()
-            .map_or(0, |playlists| playlists.len())
-            < 2
-    {
-        return Offer::Hidden;
-    }
-    if key == "playlists.reorder" && !crate::wiring::settings::playlists_by_hand() {
-        return Offer::Hidden;
+    // Both controls need two playlists. Only manual order can be rearranged.
+    if matches!(key, "playlists.reorder" | "playlists.sort") {
+        let owner = crate::wiring::runtime_owner::runtime();
+        if owner.playlists().map_or(0, |playlists| playlists.len()) < 2
+            || (key == "playlists.reorder" && !owner.playlists_by_hand())
+        {
+            return Offer::Hidden;
+        }
     }
     if NOT_OFFERED.contains(&key) || SUMMED_UP.contains(&key) || RETIRED.contains(&key) {
         return Offer::Hidden;
@@ -450,7 +446,7 @@ pub fn offer(device: Device, key: &str) -> Offer {
         return Offer::Hidden;
     }
     if matches!(key, "guide.autoplay" | "guide.switch_delay") {
-        return if !crate::playback::browse_playback::autoplay_supported(host) {
+        return if !iptv_presentation::browse_playback::autoplay_supported(host) {
             Offer::Hidden
         } else if crate::wiring::device::handheld(host.form_factor) {
             Offer::Active

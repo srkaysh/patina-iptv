@@ -424,6 +424,25 @@ pub(crate) fn bridge(on_host_event: impl Fn(&NativeEvent) + Copy + 'static) -> V
 }
 
 #[cfg(test)]
+pub(crate) fn test_reporter() -> impl Fn(FormFactor, bool, bool) {
+    let reported = signal(Report::default());
+    let displays = Displays {
+        facts: signal(None),
+        report: signal(None),
+        request: signal(DisplayModeProps::default()),
+    };
+    let previous = REPORTED.replace(Some((reported, displays, signal(None))));
+    cleanup(move || REPORTED.set(previous));
+    move |form_factor, keyboard, dpad| {
+        reported.set(Report {
+            form_factor: Some(form_factor),
+            input: Some(Input { keyboard, dpad }),
+            ..Report::default()
+        });
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
 

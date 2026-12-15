@@ -99,5 +99,5 @@ pub fn long_press_ms() -> u64 {
 /// Playlists are listed in their hand order (`playlists.sort`), which
 /// "Reorder playlists" arranges; sorted by name, it is not offered.
 pub fn playlists_by_hand() -> bool {
-    choice(keys::PLAYLIST_SORT) == "manual"
+    crate::wiring::runtime_owner::runtime().playlists_by_hand()
 }

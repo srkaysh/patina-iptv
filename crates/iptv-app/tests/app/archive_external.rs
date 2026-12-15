@@ -332,6 +332,35 @@ fn a_menu_archive_waits_for_parental_pin_and_cancel_opens_nothing() {
     step(app.press("text:Lock now"));
     previous(app);
     let before = iptv_app::player_opens(0);
+    let check = iptv_runtime::boundary_delay::hold_next("store_results", "parental_check");
+    menu_replay(app);
+    step(
+        app.wait_outside("archive PIN check reached its reply boundary", WAIT, || {
+            check.is_entered()
+        }),
+    );
+    personalization::group(app, "Sport");
+    step(app.wait_for("id:guide-row >> label:Local B"));
+    let discarded =
+        iptv_runtime::boundary_delay::hold_next("store_results", "parental_check_discarded");
+    check.release();
+    step(
+        app.wait_outside("superseded archive PIN check discarded", WAIT, || {
+            discarded.is_entered()
+        }),
+    );
+    discarded.release();
+    assert!(
+        !app.screen()
+            .matches("id:parental-layer >> text:Enter parental PIN")
+            .unwrap()
+    );
+    assert_eq!(iptv_app::player_opens(0), before);
+    assert!(sources.lock().unwrap().is_empty());
+
+    personalization::group(app, "News");
+    step(app.wait_for("id:guide-row >> label:Local A"));
+    previous(app);
     menu_replay(app);
     step(app.wait_for("id:parental-layer >> text:Enter parental PIN"));
     assert_eq!(iptv_app::player_opens(0), before);

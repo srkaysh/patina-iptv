@@ -276,6 +276,8 @@ impl Drop for App {
     }
 }
 
+mod recording;
+
 #[test]
 fn live_listing_verification_follows_the_program_displayed_at_a_subminute_boundary() {
     let mut app = App::new();

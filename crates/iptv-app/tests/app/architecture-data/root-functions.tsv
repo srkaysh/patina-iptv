@@ -120,6 +120,7 @@ root/guide.rs	list_channel	fact	-
 root/guide.rs	list_channel_untracked	fact	-
 root/guide.rs	list_entry	fact	-
 root/guide.rs	list_entry_untracked	fact	-
+root/guide.rs	list_id_untracked	fact	-
 root/guide.rs	list_len	fact	-
 root/guide.rs	list_rc	builder-or-workflow	-
 root/guide.rs	list_rc_untracked	builder-or-workflow	-
@@ -166,6 +167,7 @@ root/live_tune.rs	cast_stop_local	builder-or-workflow	-
 root/live_tune.rs	enforce	builder-or-workflow	-
 root/live_tune.rs	live_target	builder-or-workflow	-
 root/live_tune.rs	play_recent	builder-or-workflow	-
+root/live_tune.rs	retire	builder-or-workflow	-
 root/live_tune.rs	try_reserve_viewing	command	-
 root/live_tune.rs	tune	command	-
 root/live_tune.rs	tune_registered	builder-or-workflow	-
@@ -439,7 +441,6 @@ root/settings_screen.rs	open_sports	builder-or-workflow	-
 root/settings_screen.rs	save_failed	command	-
 root/shared.rs	account_streams	fact	-
 root/shared.rs	any_vod	fact	-
-root/shared.rs	any_vod_untracked	fact	-
 root/shared.rs	apply	command	-
 root/shared.rs	build_shared_store	builder-or-workflow	-
 root/shared.rs	data_version	fact	-
@@ -448,7 +449,6 @@ root/shared.rs	favorites_contains	entry-point	Both windows build and bind the pl
 root/shared.rs	guide_data	fact	-
 root/shared.rs	guide_pages	entry-point	Both windows install guide hooks; guide and layout evaluation use the originating Owner.
 root/shared.rs	has_vod	fact	-
-root/shared.rs	has_vod_untracked	fact	-
 root/shared.rs	library_catalog_shown	fact	-
 root/shared.rs	library_catalog_shown_untracked	fact	-
 root/shared.rs	library_shown	fact	-
@@ -505,7 +505,7 @@ root/sports_tune.rs	supersede	forwarder	-
 root/sports_tune.rs	wake_deferred_tile_prompts	forwarder	-
 root/sports_watch.rs	Question::button	forwarder	-
 root/sports_watch.rs	abandon	builder-or-workflow	-
-root/sports_watch.rs	abandon_unstarted	builder-or-workflow	-
+root/sports_watch.rs	abandon_unstarted	forwarder	-
 root/sports_watch.rs	admitted	builder-or-workflow	-
 root/sports_watch.rs	answer	builder-or-workflow	-
 root/sports_watch.rs	answer_button	fact	-
@@ -514,7 +514,7 @@ root/sports_watch.rs	asking	forwarder	-
 root/sports_watch.rs	channel_name	fact	-
 root/sports_watch.rs	confirm	forwarder	-
 root/sports_watch.rs	details_event	fact	-
-root/sports_watch.rs	hand_off_to_channel	builder-or-workflow	-
+root/sports_watch.rs	hand_off_to_channel	forwarder	-
 root/sports_watch.rs	hide	forwarder	-
 root/sports_watch.rs	history_scores_hidden	forwarder	-
 root/sports_watch.rs	is_confirmed	builder-or-workflow	-

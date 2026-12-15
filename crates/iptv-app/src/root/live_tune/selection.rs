@@ -156,6 +156,11 @@ pub(crate) fn cancel(ui: Owner, id: TuneId, prior: Option<PriorLive>) {
         || session.is_some_and(|session| player.abandoned(session));
     if !crate::root::sports_tune::abandon(ui, id, !displaced) {
         epoch.advance();
+        // An ordinary selection can inherit a parked session when it
+        // supersedes a staged Sports choice before admission.
+        if !displaced {
+            epoch.resume_deferred();
+        }
     }
     if !displaced || session.is_none() || crate::playback::player::main_session(ui) != session {
         return;
