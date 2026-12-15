@@ -1,13 +1,12 @@
-//! Adapter for the core's cancelable live-preview policy.
+//! Adapter for presentation's cancelable live-preview policy.
 use crate::playback::player::TuneGroup;
 use crate::{Playback, ViewMode};
-use iptv_core::capabilities::{FormFactor, Host};
 use iptv_core::guide::{Airing, Schedule};
 use iptv_guide::combined::{capture_live, resolve_live};
 use iptv_nav::Context;
 use iptv_presentation::browse_playback::{Effect, Policy, Surface, Target};
 use iptv_presentation::channel_list::ListPane;
-use iptv_settings::{Settings, keys};
+use iptv_settings::keys;
 use nsh_core::prelude::*;
 use std::time::Duration;
 
@@ -90,75 +89,12 @@ pub(super) fn resolve(target: &Target) -> Option<usize> {
     resolve_live(&*crate::wiring::runtime_owner::schedule(), &target.channel)
 }
 
-/// Handhelds need connected keys before guide autoplay and its delay
-/// apply. Desktops and TVs keep them regardless of the input report.
-pub(crate) fn autoplay_supported(host: Host) -> bool {
-    !crate::wiring::device::handheld(host.form_factor)
-        || crate::kit::input::keys_for(host).is_some()
-}
-
-/// Whether choosing a channel in the guide over the video or in the
-/// channel list keeps it open (`guide.after_choosing`) on a device of
-/// `form_factor`. A phone or a tablet always goes full screen. The guide's
-/// preview layout does not ask: there the first choice tunes the preview,
-/// and choosing the playing channel goes full screen (`browse_playback`).
-fn stays_after_choosing(s: &Settings, form_factor: FormFactor) -> bool {
-    !crate::wiring::device::handheld(form_factor)
-        && s.choice(keys::GUIDE_AFTER_CHOOSING, &iptv_settings::Target::Global) == "stay"
-}
-
-/// `guide.fullscreen_timeout` on a device of `form_factor`, in ms: a
-/// TV's only; elsewhere 0 (never).
-fn fullscreen_timeout_ms(s: &Settings, form_factor: FormFactor) -> u64 {
-    if form_factor == FormFactor::Tv {
-        u64::try_from(s.duration_ms(keys::FULLSCREEN_TIMEOUT, &iptv_settings::Target::Global))
-            .unwrap_or(0)
-    } else {
-        0
-    }
-}
-
-/// `guide.switch_delay`, in ms: how long a choice waits before it tunes,
-/// so a quick run of choices tunes only the last.
-fn switch_delay(s: &Settings) -> u64 {
-    s.duration_ms(keys::SWITCH_DELAY, &iptv_settings::Target::Global)
-        .max(0) as u64
-}
-
-/// The switch delay a choice in the guide waits ([`Policy::delay_ms`]):
-/// a game chosen in the Sports hub waits the same (`sports_tune`).
+/// Sports hub choices share the Guide delay, even when autoplay is off.
 pub(crate) fn switch_delay_ms(owner: Owner) -> u64 {
-    switch_delay(&crate::wiring::settings_wiring::read(owner))
+    let settings = crate::wiring::settings_wiring::read(owner);
+    iptv_presentation::browse_playback::switch_delay_ms(&settings)
 }
 
-fn policy(owner: Owner, surface: Option<Surface>) -> Policy {
-    let s = crate::wiring::settings_wiring::read(owner);
-    let at = &iptv_settings::Target::Global;
-    // The form factor only: a resized window changes nothing here.
-    let host = crate::wiring::device::host();
-    let form_factor = host.form_factor;
-    Policy {
-        // Off while its row is not offered (a phone or a tablet with no
-        // keyboard or D-pad, #280), whatever is stored.
-        autoplay: surface != Some(Surface::Player)
-            && s.bool(keys::AUTOPLAY, at)
-            && autoplay_supported(host),
-        delay_ms: switch_delay(&s),
-        fullscreen_ms: if surface == Some(Surface::Player) {
-            0
-        } else {
-            fullscreen_timeout_ms(&s, form_factor)
-        },
-        // The preview layout decides on every device (d77033af): the first
-        // choice tunes the preview, choosing the playing channel again goes
-        // full screen. The guide over the video and the channel list
-        // follow `guide.after_choosing`.
-        stay: match surface {
-            Some(Surface::Guide | Surface::Player) => true,
-            _ => stays_after_choosing(&s, form_factor),
-        },
-    }
-}
 /// Holds guide autoplay on the focused channel until the viewer moves to
 /// another one: the main window closed while recordings run (nothing may
 /// start playing in the hidden window, nor when it shows again), or a
@@ -168,13 +104,18 @@ pub fn hold(ui: nsh_core::prelude::Owner) {
     crate::root::guide::command(ui, crate::root::guide::GuideCommand::HoldAutoplay(focused));
 }
 
-/// `policy`, with autoplay off while it is held on `target`; moving to
+/// Autoplay stays off while held on `target`. Moving to
 /// another target releases the hold. Autoplay also waits for the stored
 /// library: the placeholder guide shown until the startup read returns
 /// has no streams, and tuning it would skip "Play the last channel on
 /// start" (#453).
 fn policy_for(ui: nsh_core::prelude::Owner, target: Option<&Target>) -> Policy {
-    let mut p = policy(ui, target.map(|t| t.surface));
+    let settings = crate::wiring::settings_wiring::read(ui);
+    let mut p = Policy::for_surface(
+        &settings,
+        crate::wiring::device::host(),
+        target.map(|t| t.surface),
+    );
     if !crate::root::shared::library_catalog_shown(ui)
         || crate::root::guide::store(ui).is_some_and(|store| store.facts().game_guide.is_some())
     {
@@ -464,32 +405,24 @@ pub fn zap_by(ui: nsh_core::prelude::Owner, channel: usize, touch: bool) {
 }
 
 #[cfg(test)]
-pub(crate) mod tests {
+mod policy_tests {
+    use super::tests::catalog;
     use super::*;
-    use iptv_guide::{EpgSchedule, playback::SourceAuthority};
-    use iptv_presentation::browse_playback::BrowsePlayback;
-    use iptv_providers::{
-        SecretUrl,
-        model::{M3uSourceConfig, SourceConfig},
-    };
-    use iptv_settings::Value;
-
     use crate::root::guide::{GuideCommand, GuideHooks, GuideStore};
     use crate::root::shared::{SharedCommand, SharedStore};
     use crate::wiring::{device, runtime_owner, settings_offer};
+    use iptv_core::capabilities::FormFactor;
     use iptv_presentation::lists::{ALL, ChannelList, ListView};
     use iptv_presentation::settings::screen::Offer;
+    use iptv_settings::{Settings, Value};
     use std::rc::Rc;
 
     fn with_browse(
-        enabled: bool,
         delay: i64,
         check: impl FnOnce(Owner, GuideStore, SharedStore, &dyn Fn(FormFactor, bool, bool)),
     ) {
         let mut settings = Settings::new();
-        settings
-            .set("guide.autoplay", Value::Bool(enabled))
-            .unwrap();
+        settings.set("guide.autoplay", Value::Bool(true)).unwrap();
         settings
             .set("guide.switch_delay", Value::ms(delay))
             .unwrap();
@@ -527,7 +460,7 @@ pub(crate) mod tests {
 
     #[test]
     fn connected_input_updates_offers_and_cancels_or_arms_the_same_preview() {
-        with_browse(true, 750, |ui, guide, shared, report| {
+        with_browse(750, |ui, guide, shared, report| {
             shared.apply(SharedCommand::SetLibraryCatalogShown(true));
             let target = capture(&catalog(7, "first", false), 0, Some(7), Surface::Guide).unwrap();
             let focused = target.clone();
@@ -584,49 +517,34 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn surfaces_keep_device_timeouts_and_share_the_sports_delay() {
-        for (enabled, delay) in [(false, 0), (true, 750)] {
-            with_browse(enabled, delay, |ui, _, _, report| {
-                for (form, stays, timeout) in [
-                    (FormFactor::Phone, false, 0),
-                    (FormFactor::Tablet, false, 0),
-                    (FormFactor::Desktop, true, 0),
-                    (FormFactor::Tv, true, 5000),
-                ] {
-                    report(
-                        form,
-                        matches!(form, FormFactor::Phone | FormFactor::Tablet),
-                        false,
-                    );
-                    assert_eq!(switch_delay_ms(ui), delay as u64);
-                    for surface in [
-                        None,
-                        Some(Surface::Guide),
-                        Some(Surface::Overlay),
-                        Some(Surface::List),
-                        Some(Surface::Player),
-                    ] {
-                        let player = surface == Some(Surface::Player);
-                        let p = policy(ui, surface);
-                        assert_eq!(
-                            p,
-                            Policy {
-                                autoplay: enabled && !player,
-                                delay_ms: switch_delay_ms(ui),
-                                fullscreen_ms: if player { 0 } else { timeout },
-                                stay: stays || player || surface == Some(Surface::Guide),
-                            },
-                            "{form:?} {surface:?}"
-                        );
-                    }
-                }
+    fn sports_and_explicit_choices_share_the_delay_even_when_autoplay_is_hidden() {
+        for delay in [0, 750] {
+            with_browse(delay, |ui, guide, shared, report| {
+                report(FormFactor::Phone, false, false);
+                shared.apply(SharedCommand::SetLibraryCatalogShown(true));
+                let target =
+                    capture(&catalog(7, "first", false), 0, Some(7), Surface::Overlay).unwrap();
+                sync(ui, Some(target.clone()));
+                assert_eq!(guide.browse_deadline_untracked(), None);
+                guide.command(GuideCommand::BrowseSelect(0));
+                let sports_delay = switch_delay_ms(ui);
+                assert_eq!(sports_delay, delay as u64);
+                assert_eq!(guide.browse_deadline_untracked(), Some(sports_delay));
+                assert_eq!(
+                    guide.browse_tick(sports_delay),
+                    Some(Effect::Tune {
+                        target,
+                        fullscreen: true,
+                        chosen: true,
+                    })
+                );
             });
         }
     }
 
     #[test]
     fn replacing_a_chosen_source_starts_a_fresh_preview_delay() {
-        with_browse(true, 750, |ui, guide, shared, report| {
+        with_browse(750, |ui, guide, shared, report| {
             report(FormFactor::Desktop, false, false);
             shared.apply(SharedCommand::SetLibraryCatalogShown(true));
             let target = |incarnation| {
@@ -659,7 +577,7 @@ pub(crate) mod tests {
     fn placeholder_game_and_held_previews_wait_for_an_eligible_channel() {
         use crate::stores::guide::GameGuide;
         use iptv_core::sports::{Event, EventKey, EventStatus, LeagueKey};
-        with_browse(true, 0, |ui, guide, shared, report| {
+        with_browse(0, |ui, guide, shared, report| {
             report(FormFactor::Tablet, true, false);
             let schedule = Rc::new(catalog(7, "first", false));
             let first = capture(&*schedule, 0, Some(7), Surface::Guide).unwrap();
@@ -716,6 +634,17 @@ pub(crate) mod tests {
             assert!(preview(Some(&first)));
         });
     }
+}
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use super::*;
+    use iptv_guide::{EpgSchedule, playback::SourceAuthority};
+    use iptv_presentation::browse_playback::BrowsePlayback;
+    use iptv_providers::{
+        SecretUrl,
+        model::{M3uSourceConfig, SourceConfig},
+    };
 
     pub(crate) fn catalog(id: i64, incarnation: &str, reverse: bool) -> EpgSchedule {
         let parsed = iptv_providers::m3u::parse_m3u(concat!(
@@ -821,26 +750,5 @@ pub(crate) mod tests {
             })
         );
         assert_eq!(state.tick(151), None);
-    }
-
-    #[test]
-    fn the_stay_choice_and_the_full_screen_timeout_follow_the_device() {
-        let mut s = Settings::new();
-        s.set("guide.after_choosing", Value::choice("stay"))
-            .unwrap();
-        s.set("guide.fullscreen_timeout", Value::secs(5)).unwrap();
-        for (form, stays, timeout) in [
-            (FormFactor::Phone, false, 0),
-            (FormFactor::Tablet, false, 0),
-            (FormFactor::Desktop, true, 0),
-            (FormFactor::Tv, true, 5_000),
-        ] {
-            assert_eq!(stays_after_choosing(&s, form), stays, "{form:?}");
-            assert_eq!(fullscreen_timeout_ms(&s, form), timeout, "{form:?}");
-        }
-        // The default goes full screen everywhere.
-        let s = Settings::new();
-        assert!(!stays_after_choosing(&s, FormFactor::Tv));
-        assert!(!stays_after_choosing(&s, FormFactor::Desktop));
     }
 }

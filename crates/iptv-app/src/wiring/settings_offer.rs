@@ -446,7 +446,7 @@ pub fn offer(device: Device, key: &str) -> Offer {
         return Offer::Hidden;
     }
     if matches!(key, "guide.autoplay" | "guide.switch_delay") {
-        return if !crate::playback::browse_playback::autoplay_supported(host) {
+        return if !iptv_presentation::browse_playback::autoplay_supported(host) {
             Offer::Hidden
         } else if crate::wiring::device::handheld(host.form_factor) {
             Offer::Active
