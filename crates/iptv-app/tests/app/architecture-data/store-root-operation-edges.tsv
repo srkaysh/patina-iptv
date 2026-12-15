@@ -51,11 +51,9 @@ guide/lists.rs	root::recordings::open
 guide/lists.rs	root::search::open
 guide/lists.rs	root::settings_screen::open
 guide/lists.rs	root::shared::any_vod
-guide/lists.rs	root::shared::any_vod_untracked
 guide/lists.rs	root::shared::data_version
 guide/lists.rs	root::shared::guide_data
 guide/lists.rs	root::shared::has_vod
-guide/lists.rs	root::shared::has_vod_untracked
 guide/lists.rs	root::shared::library_version
 guide/lists.rs	root::sports::offered
 guide/lists.rs	root::sports::open
@@ -109,7 +107,7 @@ playback/archive_playback.rs	root::chrome::ChromeCommand
 playback/archive_playback.rs	root::chrome::apply
 playback/archive_playback.rs	root::external_player::request_untracked
 playback/archive_playback.rs	root::guide::focus_now_untracked
-playback/archive_playback.rs	root::guide::list_entry_untracked
+playback/archive_playback.rs	root::guide::list_id_untracked
 playback/archive_playback.rs	root::live_tune::live_target
 playback/archive_playback.rs	root::panels::show_playing
 playback/archive_playback.rs	root::player::playback_untracked
@@ -626,7 +624,7 @@ root/live_tune.rs	root::chrome::apply
 root/live_tune.rs	root::guide::GuideCommand
 root/live_tune.rs	root::guide::command
 root/live_tune.rs	root::guide::focus
-root/live_tune.rs	root::guide::list_rc_untracked
+root/live_tune.rs	root::guide::list_id_untracked
 root/live_tune.rs	root::guide::store
 root/live_tune.rs	root::menu::open_description
 root/live_tune.rs	root::multiview::awaiting_pin
@@ -724,7 +722,7 @@ root/menu.rs	stores::window::WindowSet.menu
 root/menu.rs	stores::window::WindowSet.parental
 root/multiview.rs	root::chrome::keys_shown
 root/multiview.rs	root::guide::focus_now
-root/multiview.rs	root::guide::list_entry_untracked
+root/multiview.rs	root::guide::list_id_untracked
 root/multiview.rs	root::live_tune::tune_scoped
 root/multiview.rs	root::media::is_local_muted
 root/multiview.rs	root::play_bar::hover

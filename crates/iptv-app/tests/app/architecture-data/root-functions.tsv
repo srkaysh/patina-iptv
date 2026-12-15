@@ -120,6 +120,7 @@ root/guide.rs	list_channel	fact	-
 root/guide.rs	list_channel_untracked	fact	-
 root/guide.rs	list_entry	fact	-
 root/guide.rs	list_entry_untracked	fact	-
+root/guide.rs	list_id_untracked	fact	-
 root/guide.rs	list_len	fact	-
 root/guide.rs	list_rc	builder-or-workflow	-
 root/guide.rs	list_rc_untracked	builder-or-workflow	-
@@ -440,7 +441,6 @@ root/settings_screen.rs	open_sports	builder-or-workflow	-
 root/settings_screen.rs	save_failed	command	-
 root/shared.rs	account_streams	fact	-
 root/shared.rs	any_vod	fact	-
-root/shared.rs	any_vod_untracked	fact	-
 root/shared.rs	apply	command	-
 root/shared.rs	build_shared_store	builder-or-workflow	-
 root/shared.rs	data_version	fact	-
@@ -449,7 +449,6 @@ root/shared.rs	favorites_contains	entry-point	Both windows build and bind the pl
 root/shared.rs	guide_data	fact	-
 root/shared.rs	guide_pages	entry-point	Both windows install guide hooks; guide and layout evaluation use the originating Owner.
 root/shared.rs	has_vod	fact	-
-root/shared.rs	has_vod_untracked	fact	-
 root/shared.rs	library_catalog_shown	fact	-
 root/shared.rs	library_catalog_shown_untracked	fact	-
 root/shared.rs	library_shown	fact	-

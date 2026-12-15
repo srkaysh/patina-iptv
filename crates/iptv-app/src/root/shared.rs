@@ -74,16 +74,8 @@ pub(crate) fn has_vod(owner: Owner) -> bool {
     store(owner).is_some_and(|s| s.has_vod())
 }
 
-pub(crate) fn has_vod_untracked(owner: Owner) -> bool {
-    store(owner).is_some_and(|s| s.has_vod_untracked())
-}
-
 pub(crate) fn any_vod(owner: Owner) -> bool {
     store(owner).is_some_and(|s| s.any_vod())
-}
-
-pub(crate) fn any_vod_untracked(owner: Owner) -> bool {
-    store(owner).is_some_and(|s| s.any_vod_untracked())
 }
 
 pub(crate) fn picture_for_channel(owner: Owner, channel: Option<&str>) -> PictureSize {

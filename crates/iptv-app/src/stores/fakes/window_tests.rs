@@ -896,9 +896,7 @@ fn assert_missing_playback_facts(window: Owner) {
     assert!(!root::shared::library_catalog_shown(window));
     assert!(!root::shared::library_catalog_shown_untracked(window));
     assert!(!root::shared::has_vod(window));
-    assert!(!root::shared::has_vod_untracked(window));
     assert!(!root::shared::any_vod(window));
-    assert!(!root::shared::any_vod_untracked(window));
 }
 
 #[cfg(not(target_arch = "wasm32"))]
