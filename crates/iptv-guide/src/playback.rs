@@ -281,12 +281,25 @@ impl PlaybackContext {
 }
 
 /// The viewer's clock.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug)]
 pub struct Clock {
     /// Unix seconds.
     pub now: i64,
-    /// The viewer's UTC offset (date placeholders, Xtream fallback clock).
+    /// Offset for live URLs, fixed clocks and the Xtream fallback clock.
     pub local_offset_secs: i32,
+    /// Resolve viewer-local template dates independently across DST changes.
+    pub template_offset_at: Option<fn(i64) -> i32>,
+}
+
+impl Clock {
+    /// For hosts that supply only a fixed offset in seconds.
+    pub const fn fixed(now: i64, local_offset_secs: i32) -> Self {
+        Self {
+            now,
+            local_offset_secs,
+            template_offset_at: None,
+        }
+    }
 }
 
 /// An archived program to play from its start (Unix seconds).
@@ -516,6 +529,7 @@ fn catch_up(
         (StreamLocator::Url { .. }, _) => {
             let mut req = CatchupRequest::new(archive.start, archive.end, clock.now);
             req.local_offset_secs = clock.local_offset_secs;
+            req.template_offset_at = clock.template_offset_at;
             req.server_offset_minutes = context.and_then(PlaybackContext::server_offset_minutes);
             match build_catchup_url(channel, req) {
                 Ok(url) => Resolution::Play(source(context, url, channel)),

@@ -15,6 +15,7 @@ pub(super) struct Vars<'a> {
     pub on_air: bool,
     /// Viewer's UTC offset for date-part placeholders.
     pub local_offset_secs: i32,
+    pub template_offset_at: Option<fn(i64) -> i32>,
     /// The program's XMLTV `catchup-id`.
     pub catchup_id: Option<&'a str>,
 }
@@ -116,7 +117,12 @@ fn placeholder(token: &str, vars: &Vars) -> Option<String> {
             .filter(|d| *d > 0)
             .map(|d| (v / d).to_string()),
     };
-    let local = |t: i64| t.saturating_add(i64::from(vars.local_offset_secs));
+    let local = |t: i64| {
+        let offset = vars
+            .template_offset_at
+            .map_or(vars.local_offset_secs, |at| at(t));
+        t.saturating_add(i64::from(offset))
+    };
     let formatted = |t: i64| match arg {
         None => Some(t.to_string()),
         Some(fmt) => Some(format_time(fmt, local(t))),

@@ -33,11 +33,12 @@ pub fn playback_clock(now: i64, at: Option<i64>) -> iptv_guide::playback::Clock 
 fn clock_with_offset(
     now: i64,
     at: Option<i64>,
-    offset: impl FnOnce(i64) -> i32,
+    offset: fn(i64) -> i32,
 ) -> iptv_guide::playback::Clock {
     iptv_guide::playback::Clock {
         now,
         local_offset_secs: offset(at.unwrap_or(now)),
+        template_offset_at: Some(offset),
     }
 }
 

@@ -441,10 +441,7 @@ mod tests {
             with_airings(true, NOW, "original", &airings, false).held_only(NOW - 900, NOW + 900);
         assert!(choice.pending.remap(&cold).is_some());
         assert!(!choice.pending.confirmed(&cold, 1, NOW));
-        let clock = iptv_guide::playback::Clock {
-            now: NOW,
-            local_offset_secs: 0,
-        };
+        let clock = iptv_guide::playback::Clock::fixed(NOW, 0);
         assert!(cold.resolve_archive(1, window, 0, clock).is_none());
         let moved = with_airings(true, NOW + 86400, "original", &airings, false);
         let (row, playback) = choice.pending.remap(&moved).unwrap();

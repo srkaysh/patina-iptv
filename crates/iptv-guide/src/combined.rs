@@ -524,10 +524,7 @@ mod tests {
             Some(Listing::Title("Beta program".into()))
         );
         assert_eq!(all.description(1, b).as_deref(), Some("Beta description"));
-        let clock = crate::playback::Clock {
-            now: t + 7200,
-            local_offset_secs: 0,
-        };
+        let clock = crate::playback::Clock::fixed(t + 7200, 0);
         for (channel, name) in [(0, "Alpha"), (1, "Beta")] {
             let live = all.resolve_from(channel, None, 0, clock).ready().unwrap();
             assert!(

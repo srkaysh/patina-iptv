@@ -46,8 +46,8 @@
 //! | `utc:FMT`, `start:FMT`, `utcend:FMT`, `end:FMT`, `lutc:FMT`, `now:FMT`, `timestamp:FMT` | that time formatted with the letters above (`{utc:Y-m-d}`), viewer's clock |
 //! | `catchup-id` | [`CatchupRequest::catchup_id`]; missing → [`CatchupError::MissingTemplate`] |
 //!
-//! The viewer's clock is [`CatchupRequest::local_offset_secs`] (Kodi formats
-//! these in the current locale); Unix numbers stay UTC.
+//! Formatted dates use [`CatchupRequest::template_offset_at`] at each instant,
+//! falling back to [`CatchupRequest::local_offset_secs`]. Unix numbers stay UTC.
 //!
 //! ## Timing
 //!
@@ -86,7 +86,7 @@ use crate::model::{CatchUpKind, Channel, StreamLocator};
 pub const DEFAULT_CATCHUP_WINDOW_DAYS: u32 = 7;
 
 /// What to replay. All times are Unix seconds.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug)]
 pub struct CatchupRequest<'a> {
     /// Program start and end from the guide.
     pub start: i64,
@@ -95,11 +95,12 @@ pub struct CatchupRequest<'a> {
     /// Where to begin inside the replay, from its start (the program start
     /// minus `buffer_before_secs`), for seeking. `0` plays from the start.
     pub offset_secs: u32,
-    /// The viewer's UTC offset in seconds at `start`. Date-part placeholders
-    /// (`{Y}`…`{S}`, `{utc:FMT}`) render in this clock, like Kodi's
-    /// locale-based formatting; Unix-number placeholders stay UTC. The host
-    /// resolves its zone (and DST) to this number; no tz database here.
+    /// Viewer UTC offset at the original start, in seconds. Used as the
+    /// Xtream fallback and by hosts supplying a single fixed offset.
     pub local_offset_secs: i32,
+    /// Viewer UTC offset in seconds for each formatted template timestamp.
+    /// Without a lookup all dates use the fixed `local_offset_secs`.
+    pub template_offset_at: Option<fn(i64) -> i32>,
     /// Only for `catchup="xc"`: the panel's UTC offset
     /// ([`crate::xtream::ServerClock::offset_minutes`]). `None` (unknown)
     /// uses `local_offset_secs`, as IPTVnator falls back to the viewer's clock.
@@ -125,6 +126,7 @@ impl CatchupRequest<'_> {
             now,
             offset_secs: 0,
             local_offset_secs: 0,
+            template_offset_at: None,
             server_offset_minutes: None,
             default_window_days: DEFAULT_CATCHUP_WINDOW_DAYS,
             buffer_before_secs: 0,
@@ -145,6 +147,7 @@ pub fn expand_live_url(url: &str, now: i64, local_offset_secs: i32) -> String {
         now,
         on_air: true,
         local_offset_secs,
+        template_offset_at: None,
         catchup_id: None,
     };
     // Live scope never fails: `{catchup-id}` is left as it is there.
@@ -273,6 +276,7 @@ fn window<'a>(
         now,
         on_air: end > now,
         local_offset_secs: req.local_offset_secs,
+        template_offset_at: req.template_offset_at,
         catchup_id: req.catchup_id,
     })
 }

@@ -612,10 +612,7 @@ impl EpgSchedule {
 
     /// The clock for the trait's URL methods: guide minute `now`, UTC.
     fn clock_at(&self, now: i32) -> playback::Clock {
-        playback::Clock {
-            now: self.unix(now),
-            local_offset_secs: 0,
-        }
+        playback::Clock::fixed(self.unix(now), 0)
     }
 
     /// Unix time of guide minute 0.
