@@ -15,6 +15,7 @@
 //!   the opacity stays).
 
 use nsh_core::prelude::*;
+use nsh_core::{TouchEvent, TouchPhase};
 
 use super::pan::Pan;
 use crate::kit::facts::{Kit, TouchHook};
@@ -37,6 +38,34 @@ type CellContent = (
     Memo<Option<usize>>,
     Memo<Option<String>>,
 );
+
+/// A timeline slot can display a different program before a hold fires.
+/// Keep only the pressed content, without retaining the catalog.
+#[derive(PartialEq, Eq)]
+struct HeldProgram {
+    channel: iptv_core::live::ChannelTarget,
+    epoch: i64,
+    program: Program,
+    listing: Option<Listing>,
+    // A correction can change seconds without changing the displayed minutes.
+    occurrence: Option<iptv_guide::playback::Archive>,
+}
+
+impl HeldProgram {
+    fn capture(
+        catalog: &dyn iptv_core::guide::Schedule,
+        channel: usize,
+        program: Program,
+    ) -> Option<Self> {
+        Some(Self {
+            channel: iptv_guide::combined::capture_live(catalog, channel)?,
+            epoch: catalog.epoch_unix(),
+            program,
+            listing: catalog.listing(channel, program),
+            occurrence: iptv_guide::combined::listing_window(catalog, channel, program.start),
+        })
+    }
+}
 
 pub(super) fn cell(
     store: GuideStore,
@@ -155,10 +184,13 @@ pub(super) fn cell(
         });
         true
     };
-    let open_actions = move || {
-        let Some(p) = program() else {
-            return;
-        };
+    let held = stored(None::<Box<HeldProgram>>);
+    let capture = move || {
+        let p = program()?;
+        let catalog = (store.hooks().catalog)();
+        HeldProgram::capture(&*catalog, channel.get_untracked()?, p).map(Box::new)
+    };
+    let open_actions = move |p: Program| {
         touch.notify();
         if focus_program(p) {
             (store.hooks().open_timeline_context)();
@@ -173,8 +205,46 @@ pub(super) fn cell(
             ..Default::default()
         })
         .label(label)
-        .on_long_press(open_actions)
-        .on_context_menu(move |_: &nsh_core::ContextMenuEvent| open_actions())
+        // Scroll views can delay PressDown. Remember the first touch before
+        // that delay, and use PressDown for hosts that only send presses.
+        .on_touch(move |event: &TouchEvent| match event.phase {
+            TouchPhase::Start => held.with(|slot| *slot = capture()),
+            TouchPhase::Cancel | TouchPhase::End => held.with(|slot| *slot = None),
+            TouchPhase::Move => {}
+        })
+        .on_press_down(move || {
+            held.with(|slot| {
+                if slot.is_none() {
+                    *slot = capture();
+                }
+            })
+        })
+        .on_press_up(move || held.with(|slot| *slot = None))
+        .on_long_press(move || {
+            let Some(pressed) = held.with(Option::take) else {
+                return;
+            };
+            let Some(ch) = channel.get_untracked() else {
+                return;
+            };
+            let p = pressed.program;
+            let hooks = store.hooks();
+            let catalog = (hooks.catalog)();
+            if key.get_untracked().as_ref() != Some(&pressed.channel.key)
+                || !programs.with_untracked(|ps| ps.contains(&p))
+                || catalog.program_at(ch, p.start) != p
+                || HeldProgram::capture(&*catalog, ch, p).as_ref() != Some(&pressed)
+                || (store.facts().game_guide.is_some() && !(hooks.game_guide_includes)(ch, p))
+            {
+                return;
+            }
+            open_actions(p);
+        })
+        .on_context_menu(move |_: &nsh_core::ContextMenuEvent| {
+            if let Some(p) = program() {
+                open_actions(p);
+            }
+        })
         .absolute()
         .top(move || {
             px(
