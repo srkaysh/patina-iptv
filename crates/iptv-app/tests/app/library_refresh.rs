@@ -55,6 +55,7 @@ fn until(app: &mut Headless, what: &str, timeout: Duration, ready: impl Fn() -> 
 }
 #[test]
 fn startup_and_periodic_refresh_skip_disabled_sources_and_failures_keep_the_cache() {
+    const REFRESH: &str = "id:playlist-actions-list >> text:Refresh now";
     let Some(home) = isolated!() else { return };
     let dir = crate::isolated::data_dir(home.path());
     std::fs::create_dir_all(&dir).unwrap();
@@ -98,6 +99,12 @@ fn startup_and_periodic_refresh_skip_disabled_sources_and_failures_keep_the_cach
     step(app.wait_for("text:Show this playlist"));
     step(app.press("text:Show this playlist"));
     step(app.close_settings());
+    // The cached guide can appear before the explicit Switch has finished.
+    step(app.open_playlist_actions("Synthetic A"));
+    step(app.wait_for_import("id:playlist-actions-list >> text:On screen now: back to the guide"));
+    step(app.wait_for_import(REFRESH));
+    step(app.back());
+    step(app.close_settings());
     step(app.wait_for_within("id:guide-row >> text:/^A 0$/", Duration::from_secs(20)));
     until(
         &mut app,
@@ -135,6 +142,7 @@ fn startup_and_periodic_refresh_skip_disabled_sources_and_failures_keep_the_cach
             },
         )
         .unwrap();
+    let prior_success = store.import_status(a).unwrap().last_success_at;
     drop(store);
     // Switching to A above recorded `attempts[a]` in real wall-clock seconds
     // (`now_unix()`), while `fast_forward` moves only the manual app clock.
@@ -159,13 +167,11 @@ fn startup_and_periodic_refresh_skip_disabled_sources_and_failures_keep_the_cach
         "periodic refresh",
         Duration::from_secs(10),
         || {
-            crate::isolated::open_database(&path)
+            let status = crate::isolated::open_database(&path)
                 .unwrap()
                 .import_status(a)
-                .unwrap()
-                .counts
-                .channels
-                == 3
+                .unwrap();
+            status.counts.channels == 3 && status.last_success_at > prior_success
         },
     );
     step(app.wait_for_import("text:A 2")); // Store commit precedes application of the refreshed UI.
@@ -184,8 +190,9 @@ fn startup_and_periodic_refresh_skip_disabled_sources_and_failures_keep_the_cach
     // A failed manual update keeps the successful catalog on screen and on disk.
     std::fs::write(&file_a, "#EXTM3U\n").unwrap();
     step(app.open_playlist_actions("Synthetic A"));
-    step(app.wait_for("text:Refresh now"));
-    step(app.press("text:Refresh now"));
+    // The store can commit before the app processes the import's final frame.
+    step(app.wait_for_import(REFRESH));
+    step(app.press(REFRESH));
     until(
         &mut app,
         "failed import status",
