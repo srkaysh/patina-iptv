@@ -72,10 +72,10 @@ import com.longbridge.nsh.NshComponentContext
  * idle|buffering|ready|ended, token?}, `error` {code, http?}
  * (code is Media3's error code name, or `ERROR_CODE_UNSUPPORTED_SCHEME` for
  * a load outside the relay, [RelayGuard]; no URLs or messages), `size` {width,
- * height}, `firstRender` {token} (a stream's first frame, with the token
+ * height, token}, `firstRender` {token} (a stream's first frame, with the token
  * of the source [start] opened), `position` {ms} (from where the stream
  * opened; once a second while playing), `tracks` (whenever they change; [PlayerTracks.event])
- * and `format` {fps?, channels?} for what plays; `audio` {change} when the
+ * and `format` {fps?, channels?, token} for what plays; `audio` {change} when the
  * activity's audio focus or route changes ([AudioFocusHost]: this player
  * only says whether it means to play aloud, and never pauses itself). Subtitles of the chosen
  * text track show in a [SubtitleView] over the picture. Each component has
@@ -385,27 +385,47 @@ class PlayerComponent(
     }
 
     private fun emitFormat(
+        origin: Long,
         video: Format?,
         audio: Format?,
     ) {
-        val format = PlayerTracks.format(video, audio)
+        val format = PlayerTracks.format(video, audio, origin)
         if (!format.isEmpty) emit(format)
     }
 
     /** Frame rate and audio channels as the decoders get them. */
     private val formats =
         object : AnalyticsListener {
+            private fun origin(eventTime: AnalyticsListener.EventTime): Long? =
+                if (away || url == null) null else eventTime.measurementToken(token)
+
+            override fun onVideoSizeChanged(
+                eventTime: AnalyticsListener.EventTime,
+                size: VideoSize,
+            ) {
+                val source = origin(eventTime) ?: return
+                if (size.width > 0 && size.height > 0) {
+                    root.videoAspect = size.width * size.pixelWidthHeightRatio / size.height
+                    pip?.videoAspect(this@PlayerComponent, root.videoAspect)
+                    emit(PlayerEvent.Size(size.width, size.height, source))
+                }
+            }
+
             override fun onVideoInputFormatChanged(
                 eventTime: AnalyticsListener.EventTime,
                 format: Format,
                 decoderReuseEvaluation: DecoderReuseEvaluation?,
-            ) = emitFormat(format, null)
+            ) {
+                emitFormat(origin(eventTime) ?: return, format, null)
+            }
 
             override fun onAudioInputFormatChanged(
                 eventTime: AnalyticsListener.EventTime,
                 format: Format,
                 decoderReuseEvaluation: DecoderReuseEvaluation?,
-            ) = emitFormat(null, format)
+            ) {
+                emitFormat(origin(eventTime) ?: return, null, format)
+            }
 
             /**
              * `firstRender` with the token of the stream the player had
@@ -421,6 +441,15 @@ class PlayerComponent(
             ) {
                 val stream = opened ?: return
                 if (renderTimeMs > stream.atMs) {
+                    // The app forgets measurements on each new source. Resend even
+                    // unchanged dimensions, but only for this frame's own item.
+                    if (origin(eventTime) == stream.token) {
+                        val size = player.videoSize
+                        if (size.width > 0 && size.height > 0) {
+                            emit(PlayerEvent.Size(size.width, size.height, stream.token))
+                        }
+                        emitFormat(stream.token, player.videoFormat, player.audioFormat)
+                    }
                     diagnostics.firstFrame(stream.diagnosticEntry)
                     emit(PlayerEvent.FirstRender(stream.token))
                 }
@@ -516,12 +545,6 @@ class PlayerComponent(
                 transport.takeError()
                 shutter.visibility = View.GONE
                 rendered = true
-                // Again for each stream: the app forgets the last one's.
-                val size = player.videoSize
-                if (size.width > 0 && size.height > 0) {
-                    emit(PlayerEvent.Size(size.width, size.height))
-                }
-                emitFormat(player.videoFormat, player.audioFormat)
             }
 
             override fun onMediaItemTransition(
@@ -548,14 +571,6 @@ class PlayerComponent(
 
             override fun onCues(cueGroup: CueGroup) {
                 subtitles.setCues(cueGroup.cues)
-            }
-
-            override fun onVideoSizeChanged(size: VideoSize) {
-                if (size.width > 0 && size.height > 0) {
-                    root.videoAspect = size.width * size.pixelWidthHeightRatio / size.height
-                    pip?.videoAspect(this@PlayerComponent, root.videoAspect)
-                    emit(PlayerEvent.Size(size.width, size.height))
-                }
             }
 
             override fun onPlayerError(error: PlaybackException) {

@@ -3,12 +3,26 @@ package com.hantekllc.iptvrs.host
 import androidx.annotation.OptIn
 import androidx.media3.common.C
 import androidx.media3.common.Format
+import androidx.media3.common.Timeline
 import androidx.media3.common.TrackSelectionOverride
 import androidx.media3.common.TrackSelectionParameters
 import androidx.media3.common.Tracks
 import androidx.media3.common.util.UnstableApi
+import androidx.media3.exoplayer.analytics.AnalyticsListener
 import androidx.media3.exoplayer.audio.AudioSink
 import androidx.media3.exoplayer.audio.ForwardingAudioSink
+
+/**
+ * Use the reading period's item, never currentTimeline. The latter can already
+ * belong to a replacement, even when both opens have the same URL and index.
+ * Without a period Media3 may fall back to the current window, so fail closed.
+ */
+@OptIn(UnstableApi::class)
+internal fun AnalyticsListener.EventTime.measurementToken(activeToken: Long?): Long? {
+    if (mediaPeriodId == null || windowIndex !in 0 until timeline.windowCount) return null
+    val item = timeline.getWindow(windowIndex, Timeline.Window()).mediaItem
+    return PlayerTracks.sourceToken(item.mediaId)?.takeIf { it == activeToken }
+}
 
 /**
  * The `tv.player` contract's tracks on Media3: the `tracks` event from
@@ -155,8 +169,10 @@ internal object PlayerTracks {
     fun format(
         video: Format?,
         audio: Format?,
+        token: Long,
     ): PlayerEvent.Format =
         PlayerEvent.Format(
+            token = token,
             fps = video?.frameRate?.let { positive(it) },
             channels = audio?.channelCount?.let { positive(it) },
         )

@@ -251,8 +251,9 @@ internal sealed class PlayerEvent(
     data class Size(
         val width: Int,
         val height: Int,
+        val token: Long,
     ) : PlayerEvent("size") {
-        override fun data(): Map<String, Any?> = mapOf("width" to width, "height" to height)
+        override fun data(): Map<String, Any?> = mapOf("width" to width, "height" to height, "token" to token)
     }
 
     /** Fresh foreground authority, never a synthetic transport error. */
@@ -377,12 +378,13 @@ internal sealed class PlayerEvent(
     data class Format(
         val fps: Float?,
         val channels: Int?,
+        val token: Long,
     ) : PlayerEvent("format") {
         /** Nothing is known: not worth an event. */
         val isEmpty: Boolean get() = fps == null && channels == null
 
         override fun data(): Map<String, Any?> {
-            val data = mutableMapOf<String, Any?>()
+            val data = mutableMapOf<String, Any?>("token" to token)
             fps?.let { data["fps"] = it }
             channels?.let { data["channels"] = it }
             return data
