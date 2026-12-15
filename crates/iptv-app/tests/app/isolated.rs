@@ -267,10 +267,13 @@ struct StallMonitor {
 
 impl StallMonitor {
     fn start() -> Self {
-        Self::start_with_interval(STALL_SAMPLE_INTERVAL)
+        Self::start_with_interval(STALL_SAMPLE_INTERVAL, None)
     }
 
-    fn start_with_interval(interval: Duration) -> Self {
+    fn start_with_interval(
+        interval: Duration,
+        mut first_sample: Option<std::sync::mpsc::Sender<Duration>>,
+    ) -> Self {
         let state = Arc::new((Mutex::new(false), Condvar::new()));
         let worker_state = state.clone();
         let thread = std::thread::Builder::new()
@@ -280,10 +283,15 @@ impl StallMonitor {
                 let mut tracker = StallTracker::new(Instant::now());
                 let mut stopped = lock.lock().unwrap_or_else(PoisonError::into_inner);
                 while !*stopped {
-                    let (guard, _) = cvar
+                    let (guard, wake) = cvar
                         .wait_timeout(stopped, interval)
                         .unwrap_or_else(PoisonError::into_inner);
-                    tracker.record(Instant::now());
+                    let gap = tracker.record(Instant::now());
+                    if wake.timed_out()
+                        && let Some(sender) = first_sample.take()
+                    {
+                        let _ = sender.send(gap);
+                    }
                     stopped = guard;
                 }
                 tracker.max_gap()
@@ -1192,9 +1200,13 @@ mod tests {
         assert_eq!(tracker.max_gap(), Duration::from_millis(3400));
 
         // Live monitor samples cleanly.
-        let monitor = StallMonitor::start_with_interval(Duration::from_millis(10));
-        std::thread::sleep(Duration::from_millis(35));
+        let (sample, received) = std::sync::mpsc::channel();
+        let monitor = StallMonitor::start_with_interval(Duration::from_millis(10), Some(sample));
+        let first = received
+            .recv_timeout(scaled_duration(Duration::from_secs(2)))
+            .expect("stall monitor did not complete a sample interval");
         let observed = monitor.stop();
+        assert!(observed >= first, "the monitor retains its first sample");
         assert!(
             observed >= Duration::from_millis(5),
             "expected monitor to record at least one sample gap, got {observed:?}"
@@ -1202,7 +1214,7 @@ mod tests {
 
         // Stop wakes the monitor promptly without waiting for a long tick interval.
         let long_tick = Duration::from_secs(10);
-        let long_monitor = StallMonitor::start_with_interval(long_tick);
+        let long_monitor = StallMonitor::start_with_interval(long_tick, None);
         let stop_started = Instant::now();
         let _ = long_monitor.stop();
         let stop_limit = scaled_duration(Duration::from_secs(2));

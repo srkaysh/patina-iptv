@@ -1086,6 +1086,7 @@ fn a_protected_verified_tile_prompts_after_the_main_game_reopens() {
     });
     send(app, next_main[0].as_ref().unwrap(), "state");
     unlock(app);
+    crate::parental::wait_for_unlock(app);
     let next_tile = players.wait(app, "protected tile resumes after main", PIN_WAIT, |p| {
         p[1].as_ref().is_some_and(|(id, token, url)| {
             *id == tile.0 && *token != tile.1 && url == &expected[1]
@@ -1469,6 +1470,7 @@ fn play_locked_summit(app: &mut Headless) {
     step(app.press("id:guide-ui >> label:/Local C/"));
     step(app.run_for(DELAY));
     unlock(app);
+    crate::parental::wait_for_unlock(app);
     step(app.wait_for_gone(PIN_PROMPT, WAIT));
     wait_open(app, before);
 
@@ -1495,6 +1497,7 @@ fn leave_summit_and_try_right(app: &mut Headless) -> u64 {
 
 fn resume_summit_after_pin(app: &mut Headless, before: u64) {
     unlock(app);
+    crate::parental::wait_for_unlock(app);
     step(app.wait_for_gone(PIN_PROMPT, WAIT));
     wait_open(app, before);
     // Returning via Right keeps the unverified game without asking again.
@@ -1534,6 +1537,7 @@ fn cancelling_the_game_pin_keeps_a_later_channel_change_game_free() {
     step(app.press_key("down"));
     step(app.run_for(DELAY));
     unlock(app);
+    crate::parental::wait_for_unlock(app);
     step(app.wait_for_gone(PIN_PROMPT, WAIT));
     wait_open(app, opens);
     step(app.wait_for("id:player-banner >> text:/Local C/"));

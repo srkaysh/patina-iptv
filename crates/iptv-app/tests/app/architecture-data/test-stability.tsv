@@ -26,7 +26,6 @@ headless_contract.rs::wait_until_on_manual_clock_advances_in_100ms_steps_up_to_t
 headless_contract.rs::wait_until_with_on_pick_reports_full_timeout system-clock	1
 isolated.rs::fixed_clock_screen_waits_observe_worker_updates_frames_picks_and_exit_without_advancing_clock sleep	1
 isolated.rs::only_unpaused_screen_waits_move_a_manual_clock system-clock	1
-isolated.rs::stall_tracker_and_monitor_track_largest_monotonic_gap sleep	1
 isolated.rs::wait_failure_diagnostics_include_clock_kind_app_time_delta_and_mounted_controls system-clock	1
 isolated.rs::wait_outside_helpers_handle_requested_frames_and_clock_budget sleep	1
 isolated.rs::wait_outside_sees_late_worker_reply_on_idle_screen_with_manual_clock_fixed sleep	1
@@ -41,4 +40,3 @@ store_latency.rs::root_shutdown_drains_a_favorite_write_that_is_waiting_for_sqli
 support.rs::count sleep	1
 tablet_journey.rs::observe_native_workers sleep	1
 tablet_journey.rs::touch_alone_plays_a_movie_and_an_episode_through_rotation_split_screen_and_large_text sleep	1
-touch_zap.rs::quiet sleep	1

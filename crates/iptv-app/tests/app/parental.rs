@@ -159,7 +159,7 @@ fn unlock_settings(app: &mut Headless, pin: &str) {
 }
 
 // Let the store worker finish verifying the PIN before waiting on the destination.
-fn wait_for_unlock(app: &mut Headless) {
+pub(super) fn wait_for_unlock(app: &mut Headless) {
     step(app.wait_for_gone("id:parental-card", Duration::from_secs(20)));
 }
 
@@ -1192,6 +1192,34 @@ mod hidden_window {
         ));
     }
 
+    // Hold the successful result before the store checks its window and prompt.
+    fn hold_second_window_pin(app: &mut Headless) -> iptv_runtime::boundary_delay::BoundaryHold {
+        let reply = iptv_runtime::boundary_delay::hold_next("store_results", "parental_verified");
+        press_window_pin(app, "id:auxiliary-player-1", "2468");
+        step(app.wait_for_within(
+            "id:auxiliary-player-1 >> id:parental-layer >> text:Checking…",
+            Duration::from_secs(20),
+        ));
+        step(app.wait_outside(
+            "second window PIN verified",
+            Duration::from_secs(20),
+            || reply.is_entered(),
+        ));
+        reply
+    }
+
+    fn release_retired_pin(app: &mut Headless, reply: iptv_runtime::boundary_delay::BoundaryHold) {
+        let discarded =
+            iptv_runtime::boundary_delay::hold_next("store_results", "parental_verify_discarded");
+        reply.release();
+        step(app.wait_outside(
+            "retired PIN reply discarded",
+            Duration::from_secs(20),
+            || discarded.is_entered(),
+        ));
+        discarded.release();
+    }
+
     #[test]
     fn delayed_pin_in_second_window_does_not_lock_first_window() {
         let Some(home) = isolated!() else { return };
@@ -1225,21 +1253,13 @@ mod hidden_window {
             Duration::from_secs(20),
         ));
         // Delay verification, then cancel the second window's prompt in flight.
-        let writer = crate::store_latency::hold_writer(&home);
-        press_window_pin(&mut app, "id:auxiliary-player-1", "2468");
-        step(app.wait_for_within(
-            "id:auxiliary-player-1 >> id:parental-layer >> text:Checking…",
-            Duration::from_secs(20),
-        ));
+        let reply = hold_second_window_pin(&mut app);
         step(app.press("id:auxiliary-player-1 >> id:parental-cancel"));
         step(app.wait_for_gone(
             "id:auxiliary-player-1 >> id:parental-layer >> text:Checking…",
             Duration::from_secs(5),
         ));
-        writer.execute_batch("ROLLBACK").unwrap();
-        // Queue a follow-up parental check on the same store worker: its prompt
-        // proves the delayed verify_pin completed and was processed on the UI
-        // thread without granting access to Local B.
+        release_retired_pin(&mut app, reply);
         step(app.press("id:auxiliary-player-1 >> id:guide-row >> text:Local B"));
         step(app.wait_for_within(
             "id:auxiliary-player-1 >> id:parental-layer >> text:Enter parental PIN",
@@ -1286,12 +1306,7 @@ mod hidden_window {
             "id:auxiliary-player-1 >> id:parental-layer >> text:Enter parental PIN",
             Duration::from_secs(20),
         ));
-        let writer = crate::store_latency::hold_writer(&home);
-        press_window_pin(&mut app, "id:auxiliary-player-1", "2468");
-        step(app.wait_for_within(
-            "id:auxiliary-player-1 >> id:parental-layer >> text:Checking…",
-            Duration::from_secs(20),
-        ));
+        let reply = hold_second_window_pin(&mut app);
         // Close the secondary window while verification is in flight, then open
         // a new window that reuses surface 1 before the reply arrives.
         step(app.press_window_close("player-window-1"));
@@ -1303,9 +1318,7 @@ mod hidden_window {
         // Reopen while the PIN reply is held, even if the main play bar has hidden.
         step(app.press_key("mod+n"));
         step(app.wait_for("id:auxiliary-player-2 >> id:guide-ui"));
-        writer.execute_batch("ROLLBACK").unwrap();
-        // Picking Local B in the new window queues behind the retired verify_pin
-        // on the store worker, proving it completed without granting access.
+        release_retired_pin(&mut app, reply);
         step(app.press("id:auxiliary-player-2 >> id:guide-row >> text:Local B"));
         step(app.wait_for_within(
             "id:auxiliary-player-2 >> id:parental-layer >> text:Enter parental PIN",

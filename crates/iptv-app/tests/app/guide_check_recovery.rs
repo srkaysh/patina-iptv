@@ -208,7 +208,8 @@ impl Scenario {
         step(app.press("text:Add playlist"));
         step(app.wait_for_import("text:Playlist added"));
         step(app.press("text:Watch"));
-        step(app.wait_for_within("text:Alpha Now", IMPORT));
+        // The previous program also remains visible in the grid.
+        step(app.wait_for_within("id:guide-header-details >> text:Alpha Now", IMPORT));
         let source = store(&data).sources().unwrap()[0].id;
         let mut scenario = Self {
             app,

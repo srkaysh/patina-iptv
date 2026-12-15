@@ -26,6 +26,10 @@ pub(crate) trait ParentalPort {
     fn refresh(&self) -> BoxFuture<Result<(), Error>>;
     fn check(&self, target: Target) -> BoxFuture<Result<(), Error>>;
     fn verify_pin(&self, target: Target, pin: Pin) -> BoxFuture<Result<VerifiedGrant, Error>>;
+    #[cfg(feature = "test-support")]
+    fn verification_discarded(&self) -> BoxFuture<()> {
+        Box::pin(std::future::ready(()))
+    }
     fn commit_change_pin(
         &self,
         old: Option<Pin>,
@@ -1056,6 +1060,10 @@ impl ParentalStore {
                             let (code, _grant) = committed.into_parts();
                             self.deliver_held_notice_to_fallback(code);
                         }
+                        #[cfg(feature = "test-support")]
+                        if verifying {
+                            deps.port.verification_discarded().await;
+                        }
                         return;
                     }
                     if !self.open.with_untracked(|o| {
@@ -1068,6 +1076,10 @@ impl ParentalStore {
                                 o.state.acknowledge_retired(token);
                             }
                         });
+                        #[cfg(feature = "test-support")]
+                        if verifying {
+                            deps.port.verification_discarded().await;
+                        }
                         return;
                     }
                     let locked = self

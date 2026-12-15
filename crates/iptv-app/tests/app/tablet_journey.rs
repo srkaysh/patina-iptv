@@ -153,7 +153,7 @@ fn opens(seen: &Shared) -> Vec<(String, u64)> {
 
 /// Engine idle does not include native authorization and source-preparation
 /// workers. Retain a bounded observation window at negative playback boundaries,
-/// as touch_zap's quiet check does, without spending the UI's manual deadlines.
+/// without spending the UI's manual deadlines.
 fn observe_native_workers(app: &mut Headless) {
     assert!(app.clock().is_manual());
     let at = app.clock().now();
@@ -852,8 +852,16 @@ fn calls_and_unplugged_headphones_pause_by_policy_and_never_restart_a_stop() {
     }));
     crate::personalization::menu(app, "Manage blocked channels…");
     step(app.wait_for("id:organization-row-1 >> text:Unblocked"));
+    // The editor can show Blocked before the guide installs the new playback policy.
+    let installed = iptv_runtime::boundary_delay::hold_next("organization", "installed");
     step(app.press("id:organization-row-1"));
     step(app.wait_for("id:organization-row-1 >> text:Blocked"));
+    step(
+        app.wait_outside("channel block applied to the guide", WAIT, || {
+            installed.is_entered()
+        }),
+    );
+    installed.release();
     step(app.back());
     step(app.press("id:guide-ui >> text:/Local B$/"));
     step(app.wait_for("text:Unblock this channel to play it."));

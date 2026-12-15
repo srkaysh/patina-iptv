@@ -72,7 +72,26 @@ impl ParentalPort for LiveParentalPort {
 
     fn verify_pin(&self, target: Target, pin: Pin) -> BoxFuture<Result<VerifiedGrant, Error>> {
         let runtime = Rc::clone(&self.runtime);
-        Box::pin(async move { runtime.parental_verify_pin(target, pin).await })
+        Box::pin(async move {
+            let result = runtime.parental_verify_pin(target, pin).await;
+            #[cfg(feature = "test-support")]
+            if result.is_ok() {
+                runtime
+                    .wait_boundary_hold("store_results", "parental_verified")
+                    .await;
+            }
+            result
+        })
+    }
+
+    #[cfg(feature = "test-support")]
+    fn verification_discarded(&self) -> BoxFuture<()> {
+        let runtime = Rc::clone(&self.runtime);
+        Box::pin(async move {
+            runtime
+                .wait_boundary_hold("store_results", "parental_verify_discarded")
+                .await;
+        })
     }
 
     fn commit_change_pin(

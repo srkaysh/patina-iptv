@@ -1036,12 +1036,7 @@ fn the_strip_and_live_panel_hide_relocked_channels_in_the_cached_snapshot() {
     let mut fixture = launch(&server, home, false, &["Local B", "Local C"]);
     let app: &mut Headless = &mut fixture.app;
     play_locked_summit(app);
-    let (entered, release) = iptv_app::hold_analysis();
-    step(app.wait_outside(
-        "the Sports refresh cannot replace the cached snapshot",
-        WAIT,
-        || entered.try_recv().is_ok(),
-    ));
+    let release = crate::sports_playback::hold_analysis(app);
     let opens = iptv_app::player_opens(0);
     step(app.press_key("up"));
     step(app.run_for(DELAY));
@@ -1066,7 +1061,9 @@ fn the_strip_and_live_panel_hide_relocked_channels_in_the_cached_snapshot() {
             .unwrap(),
         "the cached verified feed is protected again"
     );
-    drop(release);
+    release
+        .send(())
+        .expect("analysis hold expired during cached Sports checks");
 }
 
 #[test]
@@ -1100,7 +1097,7 @@ fn verified_channels_offer_no_answer_to_forget_and_keep_playing() {
     let channel = "id:menu-panel >> role:menuitem[/^Local B.*Verified$/]";
     step(app.wait_for(channel));
     step(app.press_key("m"));
-    step(app.wait_for_gone("id:menu-title >> text:Northport – Lake City", WAIT));
+    step(app.wait_for_gone("id:menu-title", WAIT));
     wait_text(app, "player-card-game", "Live · On your channels");
     step(app.wait_for("id:player-card >> text:/Local B$/"));
     assert_eq!(iptv_app::player_opens(0), opens);
@@ -1528,6 +1525,7 @@ fn reauthorize_during_channel_pin(home: crate::isolated::Home, grant: bool) {
     send(app, "reauthorize", json!({"token": token, "allowed": true}));
     if grant {
         unlock(app);
+        crate::parental::wait_for_unlock(app);
     } else {
         step(app.press("id:parental-cancel"));
     }
@@ -1620,6 +1618,7 @@ fn interrupt_guide_switch(home: crate::isolated::Home, menu: bool) {
         step(app.wait_for(PIN_PROMPT));
         assert_eq!(iptv_app::player_opens(0), opens);
         unlock(app);
+        crate::parental::wait_for_unlock(app);
         step(app.wait_for_gone(PIN_PROMPT, WAIT));
         ready_live_source(app, &source, Some(token), &server.url("/c.m3u8"));
     }
