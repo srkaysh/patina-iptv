@@ -17,6 +17,7 @@ Subsystems with a document of their own:
 
 | Topic | Document |
 | --- | --- |
+| Decision ownership, workflow review and enforcement | [Sharing decisions across workflows](architecture/workflow-decisions.md) |
 | The application runtime: owners, ports, store lanes, closing | [Application runtime and commands](architecture/runtime.md) |
 | The versioned service boundary: queries, EPG inspection, guide repair | [Internal application service contract v1](architecture/service-contract.md) |
 | Watching and recording over one provider connection | [Shared live inputs](architecture/live-inputs.md) |

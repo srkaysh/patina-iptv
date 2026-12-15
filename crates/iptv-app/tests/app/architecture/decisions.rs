@@ -1,0 +1,115 @@
+//! Protect decisions whose callers previously had to assemble the policy.
+//! Keep exceptions local to the function with a different responsibility.
+
+use super::*;
+
+fn violations(file: &str, source: &str) -> Vec<String> {
+    if !source.contains("channel_block") && !source.contains("local_playback_restriction") {
+        return Vec::new();
+    }
+    let production = shipped(source);
+    let tokens = rust_tokens(&production);
+    let functions = fn_items(&tokens);
+    let mut seen = BTreeSet::new();
+    let mut problems = Vec::new();
+    for (i, &name) in tokens.iter().enumerate() {
+        let previous = i.checked_sub(1).and_then(|j| tokens.get(j)).copied();
+        let advice = match (name, previous) {
+            ("channel_block", Some("." | "::")) => "use Schedule::playback_eligibility",
+            // The presentation function takes receiver flags. A one-argument
+            // root query or a store method already delegates the decision.
+            ("local_playback_restriction", Some("fn" | ".")) => continue,
+            ("local_playback_restriction", _)
+                if tokens.get(i + 1) == Some(&"(") && call_arguments(&tokens, i + 1).len() >= 2 =>
+            {
+                "delegate to CastStore or CastPlayback"
+            }
+            _ => continue,
+        };
+        let caller = functions
+            .iter()
+            .rev()
+            .find(|f| (f.body.0..f.body.1).contains(&i))
+            .map_or("<module>", |f| f.name);
+        let allowed = matches!(
+            (name, file, caller),
+            // Editing a block needs its precise cause, even for hidden rows.
+            (
+                "channel_block",
+                "stores/menu.rs",
+                "directly_blocked" | "dispatch"
+            ) | (
+                "local_playback_restriction",
+                "stores/cast.rs",
+                "restriction_now"
+            )
+        );
+        if !allowed || !seen.insert((name, caller)) {
+            problems.push(format!("{file}::{caller} uses {name} directly, {advice}"));
+        }
+    }
+    // A renamed import hides the operation name at the call site.
+    if tokens
+        .windows(2)
+        .any(|w| w == ["local_playback_restriction", "as"])
+        && paths_from(&tokens.join(" "), "iptv_presentation")
+            .contains(&vec!["cast", "local_playback_restriction"])
+    {
+        problems.push(format!(
+            "{file} aliases the Cast presentation decision, delegate to CastStore"
+        ));
+    }
+    problems
+}
+
+#[test]
+fn playback_decisions_stay_with_their_owners() {
+    let (root, files) = app_sources();
+    let mut problems = Vec::new();
+    for file in files {
+        let source = std::fs::read_to_string(&file).unwrap();
+        problems.extend(violations(&file_name(&root, &file), &source));
+    }
+    assert!(problems.is_empty(), "{}", problems.join("\n"));
+}
+
+#[test]
+fn decision_checks_distinguish_delegation_from_raw_reads() {
+    let menu = "stores/menu.rs";
+    let cast = "stores/cast.rs";
+    let consumer = "playback/example.rs";
+    let read = "fn dispatch() { schedule.channel_block(row); }";
+    assert!(violations(menu, read).is_empty());
+    assert_eq!(violations(consumer, read).len(), 1);
+    let qualified = "fn play() { Schedule::channel_block(schedule, row); }";
+    assert_eq!(violations(consumer, qualified).len(), 1);
+    assert_eq!(violations(menu, &read.replace("dispatch", "play")).len(), 1);
+    assert_eq!(
+        violations(
+            menu,
+            "fn dispatch() { s.channel_block(a); s.channel_block(b); }"
+        )
+        .len(),
+        1
+    );
+    let raw = "fn restriction_now() { iptv_presentation::cast::local_playback_restriction(r, b) }";
+    assert!(violations(cast, raw).is_empty());
+    assert_eq!(violations(consumer, raw).len(), 1);
+    assert_eq!(
+        violations(
+            consumer,
+            "use iptv_presentation::cast::{local_playback_restriction as check};"
+        )
+        .len(),
+        1
+    );
+    let delegated = r#"
+        // s.channel_block(row)
+        fn allowed() { s.playback_eligibility(row); store.local_playback_restriction(false); }
+        fn query() { crate::root::cast::local_playback_restriction(ui); }
+        const LABEL: &str = "channel_block";
+        #[cfg(test)]
+        mod tests { fn raw() { s.channel_block(row); } }
+    "#;
+    assert!(violations(consumer, delegated).is_empty());
+}

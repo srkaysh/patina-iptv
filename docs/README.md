@@ -7,6 +7,7 @@ link to it instead of repeating it.
 | Need | Source of truth |
 |---|---|
 | Layers, dependency rules, crates and the app shell | [Architecture](architecture.md) |
+| Reviewing shared decisions, caller obligations and identity across waits | [Sharing decisions across workflows](architecture/workflow-decisions.md) |
 | Assessing existing features for migration | [Evidence and review order](plans/2026-12-12-feature-migration.md) |
 | Shared operations across Live TV, Sports, recording and multiview | [Operation audit and experiments](plans/2026-12-14-operation-audit.md) |
 | The runtime, its service contract, shared live inputs, recording, casting | [runtime](architecture/runtime.md), [service contract](architecture/service-contract.md), [live inputs](architecture/live-inputs.md), [recording, parental and on-demand](architecture/recording-parental-vod.md), [casting](architecture/casting.md) |
