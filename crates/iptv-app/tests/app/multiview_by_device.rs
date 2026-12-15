@@ -419,8 +419,14 @@ fn a_tv_at_the_accounts_limit_shows_multiview_disabled_with_its_reason() {
             .as_deref(),
         Some(reason)
     );
+    // Let the remote's 2.5 s notice expire before testing the bar's response.
+    let notice = format!("text:/^{reason}$/");
+    step(app.run_for(Duration::from_millis(2_600)));
+    step(app.wait_for_gone(&notice, Duration::from_secs(2)));
+    bar(app);
+    step(app.wait_for(BAR_MULTIVIEW));
     step(app.press(BAR_MULTIVIEW));
-    step(app.wait_for(&format!("text:/^{reason}$/")));
+    step(app.wait_for(&notice));
     assert_eq!(app.screen().count(PICKER).unwrap(), 0);
     assert_eq!(app.screen().count(TILE).unwrap(), 0);
 
