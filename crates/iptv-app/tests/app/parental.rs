@@ -152,10 +152,14 @@ fn display_names_can_be_edited_while_settings_are_locked() {
     wait(app, "Enter parental PIN");
 }
 
-fn unlock_settings(app: &mut Headless) {
-    digits(app, "2468");
+fn unlock_settings(app: &mut Headless, pin: &str) {
+    digits(app, pin);
     continue_entry(app);
-    // Verification runs Argon2 on the store worker.
+    wait_for_unlock(app);
+}
+
+// Let the store worker finish verifying the PIN before waiting on the destination.
+fn wait_for_unlock(app: &mut Headless) {
     step(app.wait_for_gone("id:parental-card", Duration::from_secs(20)));
 }
 
@@ -256,7 +260,7 @@ fn aggregate_playlist_reorder_requires_the_settings_pin() {
     assert!(!app.screen().matches("id:organization-screen").unwrap());
 
     reorder(app);
-    unlock_settings(app);
+    unlock_settings(app, "2468");
     step(app.wait_for("id:organization-screen >> text:Reorder playlists"));
 }
 
@@ -297,7 +301,7 @@ fn an_open_playlist_menu_checks_the_settings_pin_again_before_changing_policy() 
     step(app.open_guide_groups());
     step(app.press("id:navigation-rail >> label:Settings"));
     wait(&mut app, "Enter parental PIN");
-    unlock_settings(&mut app);
+    unlock_settings(&mut app, "2468");
     step(app.wait_for("id:settings-screen"));
     step(app.open_settings_playlists());
     step(
@@ -339,7 +343,7 @@ fn an_open_playlist_menu_checks_the_settings_pin_again_before_changing_policy() 
 
     step(app.press(refresh));
     wait(&mut app, "Enter parental PIN");
-    unlock_settings(&mut app);
+    unlock_settings(&mut app, "2468");
     step(app.wait_for("id:playlist-menu-panel >> text:Automatic refresh: every hour"));
     assert_eq!(interval(), 3600);
 }
@@ -429,8 +433,7 @@ fn guide_data_mutations_wait_for_pin_and_cancel_keeps_the_store() {
         wait(app, "Enter parental PIN");
         match pin {
             Some(pin) => {
-                digits(app, pin);
-                continue_entry(app);
+                unlock_settings(app, pin);
                 step(app.wait_for("id:settings-screen"));
             }
             None => {
@@ -617,8 +620,7 @@ fn setup_block_remote_unlock_change_and_recovery() {
     // Adding another provider from Playlists still requires the administrative PIN.
     crate::browse_fixture::open_add_playlist(&mut app);
     wait(&mut app, "Enter parental PIN");
-    digits(&mut app, "2468");
-    continue_entry(&mut app);
+    unlock_settings(&mut app, "2468");
     step(app.wait_for("id:wizard-form"));
     step(app.back());
     step(app.wait_for_gone("id:wizard-form", Duration::from_secs(5)));
@@ -693,6 +695,7 @@ fn six_digit_pins_by_dpad_and_number_keys() {
     settings_menu(&mut app);
     wait(&mut app, "Enter parental PIN");
     keypad(&mut app, "246813");
+    wait_for_unlock(&mut app);
     step(app.wait_for("text:Parental control"));
     // Changing it on number keys: OK submits after the sixth digit.
     step(app.press("text:Parental control"));
@@ -756,6 +759,7 @@ fn number_key_entry_protects_settings_and_changes_an_existing_pin() {
     wait(&mut app, "Enter parental PIN");
     digits(&mut app, "2468");
     step(app.press_key("enter"));
+    wait_for_unlock(&mut app);
     step(app.wait_for("text:Parental control"));
     step(app.press("text:Parental control"));
     step(app.press("text:Set the PIN"));
