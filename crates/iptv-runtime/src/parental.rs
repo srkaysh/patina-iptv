@@ -2004,4 +2004,124 @@ mod source_tests {
 
         assert!(owner.drain_services());
     }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn characterize_settings_pin_scope_credentials_grant_and_expiry_matrix() {
+        let directory = tempfile::tempdir().unwrap();
+        let owner = std::rc::Rc::new(Runtime::new(crate::Ports::new(
+            directory.path().to_owned(),
+            |_| Ok(iptv_store_sqlite::DatabaseKey::from_bytes([0x79; 32])),
+        )));
+        owner.start_services();
+
+        // Before parental_refresh, runtime fails closed even with no PIN.
+        assert!(!owner.parental_is_ready());
+        assert!(!owner.parental_has_pin());
+        assert!(!owner.parental_settings_allowed());
+
+        // Missing PIN after refresh: allowed under both scopes.
+        owner.parental_refresh().await.unwrap();
+        assert!(owner.parental_is_ready());
+        assert!(!owner.parental_has_pin());
+        assert!(owner.parental_settings_allowed());
+        owner
+            .set_setting("guide.autoplay", iptv_settings::Value::Bool(false))
+            .unwrap();
+        owner
+            .set_setting(
+                "parental.require_pin_for",
+                iptv_settings::Value::choice("blocked_content_and_settings"),
+            )
+            .unwrap();
+        assert!(owner.parental_settings_allowed());
+        owner
+            .set_setting("guide.autoplay", iptv_settings::Value::Bool(true))
+            .unwrap();
+
+        // Configure PIN and switch to blocked_content scope, then lock.
+        owner
+            .parental_change_pin(None, Pin::parse("2468").unwrap())
+            .await
+            .unwrap();
+        owner
+            .set_setting(
+                "parental.require_pin_for",
+                iptv_settings::Value::choice("blocked_content"),
+            )
+            .unwrap();
+        owner
+            .set_setting(
+                "parental.unlock_window",
+                iptv_settings::Value::choice("min_10"),
+            )
+            .unwrap();
+        owner.parental_lock();
+        assert!(owner.parental_has_pin());
+        assert!(!owner.parental_settings_allowed());
+
+        // Under blocked_content + locked PIN: ordinary setting writes succeed,
+        // stricter parental.* setting writes fail with SettingsLocked.
+        owner
+            .set_setting("guide.autoplay", iptv_settings::Value::Bool(false))
+            .unwrap();
+        assert!(matches!(
+            owner.set_setting("parental.live_enabled", iptv_settings::Value::Bool(false)),
+            Err(crate::model::SaveError::ParentalLocked)
+        ));
+
+        // Open settings grant allows parental.* edits and changing scope.
+        let grant = owner
+            .parental_verify_pin(Target::settings(), Pin::parse("2468").unwrap())
+            .await
+            .unwrap();
+        owner.parental_grant(grant).unwrap();
+        assert!(owner.parental_settings_allowed());
+        owner
+            .set_setting("parental.live_enabled", iptv_settings::Value::Bool(false))
+            .unwrap();
+        owner
+            .set_setting(
+                "parental.require_pin_for",
+                iptv_settings::Value::choice("blocked_content_and_settings"),
+            )
+            .unwrap();
+        // Open settings grant survives policy change.
+        assert!(owner.parental_settings_allowed());
+        owner
+            .set_setting("guide.autoplay", iptv_settings::Value::Bool(true))
+            .unwrap();
+
+        // Settings-only relock revokes the grant: both ordinary and parental.*
+        // edits now fail under blocked_content_and_settings.
+        owner.parental_lock_settings();
+        assert!(owner.parental_has_pin());
+        assert!(!owner.parental_settings_allowed());
+        assert!(matches!(
+            owner.set_setting("guide.autoplay", iptv_settings::Value::Bool(false)),
+            Err(crate::model::SaveError::ParentalLocked)
+        ));
+        assert!(matches!(
+            owner.set_setting("parental.live_enabled", iptv_settings::Value::Bool(true)),
+            Err(crate::model::SaveError::ParentalLocked)
+        ));
+
+        // Re-grant under every_time window and verify relock/expiry revokes access.
+        let grant = owner
+            .parental_verify_pin(Target::settings(), Pin::parse("2468").unwrap())
+            .await
+            .unwrap();
+        owner.parental_grant(grant).unwrap();
+        assert!(owner.parental_settings_allowed());
+        owner
+            .set_setting(
+                "parental.unlock_window",
+                iptv_settings::Value::choice("every_time"),
+            )
+            .unwrap();
+        // EveryTime grant expires once locked.
+        owner.parental_lock();
+        assert!(!owner.parental_settings_allowed());
+
+        assert!(owner.drain_services());
+    }
 }
