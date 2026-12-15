@@ -182,6 +182,63 @@ impl Store {
         self.rebind_epg_inner(source, Some(expected), key, to, match_fingerprint)
     }
 
+    /// Clears a manual override binding (`match_kind = 'override'`) for
+    /// playlist channel `key` without updating `match_fingerprint`, so the
+    /// channel immediately stops displaying a stale overridden source while
+    /// the next guide update still knows to re-match it automatically.
+    pub fn clear_override_epg_binding(
+        &mut self,
+        source: SourceId,
+        key: &ChannelKey,
+    ) -> Result<bool> {
+        self.clear_override_epg_binding_inner(source, None, key)
+    }
+
+    /// Clears a manual override binding only if `source` still has `expected`
+    /// incarnation inside the same immediate writer transaction.
+    pub fn clear_override_epg_binding_if_current(
+        &mut self,
+        source: SourceId,
+        expected: &str,
+        key: &ChannelKey,
+    ) -> Result<bool> {
+        self.clear_override_epg_binding_inner(source, Some(expected), key)
+    }
+
+    fn clear_override_epg_binding_inner(
+        &mut self,
+        source: SourceId,
+        expected: Option<&str>,
+        key: &ChannelKey,
+    ) -> Result<bool> {
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        if let Some(expected) = expected {
+            crate::guide_revisions::ensure_source_incarnation(&tx, source, expected)?;
+        }
+        let removed = tx.execute(
+            "DELETE FROM epg_bindings
+             WHERE source_id = ?1 AND channel_key = ?2 AND match_kind = ?3",
+            params![source.0, key.as_str(), kind_slug(MatchKind::Override)],
+        )?;
+        if removed == 0 {
+            return Ok(false);
+        }
+        tx.execute(
+            "UPDATE epg_guides
+             SET bound_channels = (SELECT COUNT(*) FROM epg_bindings WHERE source_id = ?1)
+             WHERE source_id = ?1",
+            [source.0],
+        )?;
+        tx.execute(
+            "DELETE FROM store_meta WHERE key=?1",
+            [crate::epg::matching_projection_key(source)],
+        )?;
+        tx.commit()?;
+        Ok(true)
+    }
+
     fn rebind_epg_inner(
         &mut self,
         source: SourceId,

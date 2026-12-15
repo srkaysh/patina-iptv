@@ -33,19 +33,12 @@ impl GuideAssignPort for LiveGuideAssignPort {
         let rt = Rc::clone(&self.0);
         Box::pin(async move {
             let channels = assign::guide_channels(&rt, playlist).await;
-            if channels.is_empty() {
-                return LoadedGuideData {
-                    channels,
-                    feeds: Vec::new(),
-                    current: assign::Current::default(),
-                };
-            }
+            let current = assign::current(&rt, playlist, &key).await;
             let feeds = rt
                 .source_lines(playlist)
                 .iter()
                 .map(|line| (line.source.feed, guide_source::title(&line.source)))
                 .collect();
-            let current = assign::current(&rt, playlist, &key).await;
             LoadedGuideData {
                 channels,
                 feeds,

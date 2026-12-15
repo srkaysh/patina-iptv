@@ -41,6 +41,7 @@ fn panel(
     covered: impl Fn() -> bool + Copy + 'static,
 ) -> impl IntoElement {
     let size = Scale::new();
+    let focused = computed(move || store.focus_index());
     view()
         .accessibility_elements_hidden(covered)
         .absolute()
@@ -61,7 +62,8 @@ fn panel(
                 .gap(move || size.px(8.0))
                 .bg(move || rgb(kit.with_theme(|t| t.background.panel)))
                 .child(header(store, kit, size))
-                .child(list(store, kit, touch, size)),
+                .child(search_field(store, kit, size, focused))
+                .child(list(store, kit, touch, size, focused)),
         )
 }
 
@@ -74,7 +76,12 @@ fn format_now(fact: Option<NowFact>) -> String {
             source,
             is_override,
         }) => {
-            let args = [("name", (&name).into()), ("source", (&source).into())];
+            let source = if source.is_empty() {
+                tr("Guide data")
+            } else {
+                source.as_str()
+            };
+            let args = [("name", (&name).into()), ("source", source.into())];
             if is_override {
                 trf("Now: {name} ({source}, chosen by you)", &args)
             } else {
@@ -145,23 +152,27 @@ fn header(store: GuideAssignStore, kit: Kit, size: Scale) -> impl IntoElement {
         }))
 }
 
-fn list(store: GuideAssignStore, kit: Kit, touch: TouchHook, size: Scale) -> impl IntoElement {
+fn list(
+    store: GuideAssignStore,
+    kit: Kit,
+    touch: TouchHook,
+    size: Scale,
+    focused: Memo<Option<usize>>,
+) -> impl IntoElement {
     let rows = element_ref();
-    let count = move || store.row_count();
-    let focused = computed(move || store.focus_index());
+    let count = move || store.row_count().saturating_sub(1);
     effect(move || {
         if let Some(i) = focused.get()
+            && i >= 1
             && kit.keys_shown()
         {
-            rows.scroll_to_index(i as u32, percentage(0.5), px(0.0), false);
+            rows.scroll_to_index((i - 1) as u32, percentage(0.5), px(0.0), false);
         }
     });
-    nsh_core::element::list(count, move |at| {
-        row(store, kit, touch, size, at.index(), focused)
-    })
-    .estimated_item_size(list_rows::pitch(size, ROW_TWO))
-    .element_ref(&rows)
-    .flex_1()
+    nsh_core::element::list(count, move |at| row(store, kit, touch, size, at, focused))
+        .estimated_item_size(list_rows::pitch(size, ROW_TWO))
+        .element_ref(&rows)
+        .flex_1()
 }
 
 fn row(
@@ -169,16 +180,15 @@ fn row(
     kit: Kit,
     touch: TouchHook,
     size: Scale,
-    index: usize,
+    at: Position,
     focused: Memo<Option<usize>>,
-) -> AnyElement {
-    if index == 0 {
-        return search_field(store, kit, size, focused).into_element();
-    }
-    let current = move || store.row_is_current(index);
-    let title = move || format_row_title(store.row_fact(index));
-    let detail = move || format_row_detail(store.row_fact(index));
-    let mark = move || Mark::of(focused.get() == Some(index) && kit.keys_shown(), false);
+) -> impl IntoElement {
+    // A recycled cell takes another row: read its index each time.
+    let index = move || at.index() + 1;
+    let current = move || store.row_is_current(index());
+    let title = move || format_row_title(store.row_fact(index()));
+    let detail = move || format_row_detail(store.row_fact(index()));
+    let mark = move || Mark::of(focused.get() == Some(index()) && kit.keys_shown(), false);
     list_rows::row(size, ROW_TWO, mark)
         .role(AccessibilityRole::Option)
         .accessibility_state(move || AccessibilityState {
@@ -191,7 +201,7 @@ fn row(
         .gap(move || size.px(12.0))
         .on_press(move || {
             touch.notify();
-            store.tap(index);
+            store.tap(index());
         })
         .child(
             view()
@@ -207,11 +217,11 @@ fn row(
                 },
             ),
         )
-        .into_element()
 }
 
 /// The first row: the search field. OK on it (or a tap) types; Return
-/// goes to the first match.
+/// goes to the first match. Kept outside the virtualized list so scrolling
+/// never recycles or unmounts its focus binding.
 fn search_field(
     store: GuideAssignStore,
     kit: Kit,
@@ -221,6 +231,7 @@ fn search_field(
     let field = element_ref();
     let typing = computed(move || store.is_typing());
     crate::kit::input::bind_field_focus(field, move || typing.get());
+    crate::kit::keyboard::on_dismissed(move || typing.get(), move || store.keyboard_hidden());
     view().h(move || size.px(ROW_TWO)).justify_center().child(
         ui_kit::field(size, input())
             .element_ref(&field)

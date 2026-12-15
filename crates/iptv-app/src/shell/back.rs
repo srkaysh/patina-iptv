@@ -67,6 +67,20 @@ pub(crate) fn bind_back(ui: nsh_core::prelude::Owner) {
                 }
             });
         }
+    } else if crate::host::ANDROID {
+        // Hardware keyboards and remotes on Android send KEYCODE_ESCAPE without
+        // invoking Android's Back callback, and EditText does not blur on Escape.
+        // Route Escape through go_back in both editing and non-editing states so
+        // it matches Android Back (leaving a text field first, then stepping back).
+        let options = KeyOptions {
+            when: nsh_core::keymap::When::Always,
+            ..Default::default()
+        };
+        on_key_with("escape", options, move |_| {
+            if !input::swallow_back(ui) {
+                go_back(ui);
+            }
+        });
     }
     let back_target = computed(move || {
         let panels = crate::root::panels::shown(ui) != iptv_presentation::panels::Shown::Hidden

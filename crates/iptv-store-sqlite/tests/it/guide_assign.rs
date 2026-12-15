@@ -188,6 +188,18 @@ fn a_chosen_guide_applies_to_the_stored_guide_when_its_programs_are_there() {
     assert_eq!(title(&store, a, "k1"), None);
     assert_eq!(store.epg_binding(a, &"k1".into()).unwrap(), None);
     assert_eq!(store.epg_guide(a).unwrap().unwrap().bound_channels, 1);
+
+    // Clearing an override binding leaves match_fingerprint untouched so a
+    // subsequent refresh still knows to re-match automatically.
+    assert!(store.clear_override_epg_binding(a, &"k2".into()).unwrap());
+    assert_eq!(store.epg_binding(a, &"k2".into()).unwrap(), None);
+    assert_eq!(store.epg_guide(a).unwrap().unwrap().bound_channels, 0);
+    assert_eq!(
+        store.epg_guide(a).unwrap().unwrap().match_fingerprint,
+        Some(9)
+    );
+    // Calling again when no override binding exists is a no-op.
+    assert!(!store.clear_override_epg_binding(a, &"k2".into()).unwrap());
 }
 
 #[test]

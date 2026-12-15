@@ -299,11 +299,13 @@ fn mount_guide(state: State, kit: Kit, touch: TouchHook) -> impl IntoElement {
         Current {
             choice: None,
             bound: Some((feed, "pilot".into(), MatchKind::TvgId)),
+            has_legacy_override: false,
         }
     } else {
         Current {
             choice: Some(Choice::NoGuide),
             bound: None,
+            has_legacy_override: false,
         }
     };
     let guide_channel = |id: &str, name: &str, assigned| GuideChannel {
