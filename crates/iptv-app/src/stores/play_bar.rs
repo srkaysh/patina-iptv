@@ -627,4 +627,73 @@ mod tests {
 
         owner.dispose();
     }
+
+    #[test]
+    fn strip_channels_excludes_channel_and_group_blocks_but_keeps_hidden_unblocked() {
+        use iptv_core::guide::{GroupName, Listing, Program, Schedule, SyntheticSchedule};
+        use iptv_core::organization::Block;
+
+        struct MixedBlockSchedule;
+        impl Schedule for MixedBlockSchedule {
+            fn channel_count(&self) -> usize {
+                SyntheticSchedule.channel_count()
+            }
+            fn group_count(&self) -> usize {
+                SyntheticSchedule.group_count()
+            }
+            fn group_start(&self, group: usize) -> usize {
+                SyntheticSchedule.group_start(group)
+            }
+            fn program_at(&self, channel: usize, minute: i32) -> Program {
+                SyntheticSchedule.program_at(channel, minute)
+            }
+            fn programs_between(&self, channel: usize, from: i32, minutes: i32) -> Vec<Program> {
+                SyntheticSchedule.programs_between(channel, from, minutes)
+            }
+            fn catchup_days(&self, channel: usize) -> u8 {
+                SyntheticSchedule.catchup_days(channel)
+            }
+            fn channel_name(&self, channel: usize) -> String {
+                SyntheticSchedule.channel_name(channel)
+            }
+            fn group_label(&self, group: usize) -> GroupName {
+                SyntheticSchedule.group_label(group)
+            }
+            fn listing(&self, channel: usize, program: Program) -> Option<Listing> {
+                SyntheticSchedule.listing(channel, program)
+            }
+            fn channel_key(&self, channel: usize) -> Option<String> {
+                SyntheticSchedule.channel_key(channel)
+            }
+            fn channel_hidden(&self, channel: usize) -> bool {
+                channel == 2
+            }
+            fn channel_block(&self, channel: usize) -> Block {
+                match channel {
+                    3 => Block::Channel,
+                    4 => Block::Group,
+                    _ => Block::None,
+                }
+            }
+        }
+
+        let rt = nsh_core::element::Runtime::default();
+        let _entered = rt.enter();
+        let port = Rc::new(FakePlayBarPort::default());
+        let mut hooks = noop_hooks();
+        hooks.playing_channel = Rc::new(|| Some(1));
+        hooks.catalog = Rc::new(|| Rc::new(MixedBlockSchedule) as Rc<dyn Schedule>);
+        hooks.recent_channels = Rc::new(|| vec![1, 2, 3, 4, 5]);
+
+        let (owner, store) = create_root(|| PlayBarStore::new(Rc::clone(&port), hooks));
+        let (entries, has_history) = store.strip_list();
+        assert!(has_history);
+        let channels: Vec<usize> = entries.into_iter().map(|(ch, _)| ch).collect();
+        assert_eq!(
+            channels,
+            vec![2, 5],
+            "strip_channels must exclude Channel and Group blocks while keeping hidden-but-unblocked channels"
+        );
+        owner.dispose();
+    }
 }

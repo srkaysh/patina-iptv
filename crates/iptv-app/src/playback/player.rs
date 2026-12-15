@@ -3349,4 +3349,95 @@ mod native_pacing_tests {
             forced: 0,
         })
     }
+
+    #[test]
+    fn enforce_guide_blocks_stops_channel_and_group_blocks_but_keeps_hidden_unblocked() {
+        use iptv_core::guide::{GroupName, Listing, Program, Schedule, SyntheticSchedule};
+        use iptv_core::organization::Block;
+        use iptv_core::playback::PlaySource;
+
+        struct BlockTestSchedule;
+        impl Schedule for BlockTestSchedule {
+            fn channel_count(&self) -> usize {
+                SyntheticSchedule.channel_count()
+            }
+            fn group_count(&self) -> usize {
+                SyntheticSchedule.group_count()
+            }
+            fn group_start(&self, group: usize) -> usize {
+                SyntheticSchedule.group_start(group)
+            }
+            fn program_at(&self, channel: usize, minute: i32) -> Program {
+                SyntheticSchedule.program_at(channel, minute)
+            }
+            fn programs_between(&self, channel: usize, from: i32, minutes: i32) -> Vec<Program> {
+                SyntheticSchedule.programs_between(channel, from, minutes)
+            }
+            fn catchup_days(&self, channel: usize) -> u8 {
+                SyntheticSchedule.catchup_days(channel)
+            }
+            fn channel_name(&self, channel: usize) -> String {
+                SyntheticSchedule.channel_name(channel)
+            }
+            fn group_label(&self, group: usize) -> GroupName {
+                SyntheticSchedule.group_label(group)
+            }
+            fn listing(&self, channel: usize, program: Program) -> Option<Listing> {
+                SyntheticSchedule.listing(channel, program)
+            }
+            fn channel_key(&self, channel: usize) -> Option<String> {
+                SyntheticSchedule.channel_key(channel)
+            }
+            fn channel_hidden(&self, channel: usize) -> bool {
+                channel == 2
+            }
+            fn channel_block(&self, channel: usize) -> Block {
+                match channel {
+                    0 => Block::Channel,
+                    1 => Block::Group,
+                    _ => Block::None,
+                }
+            }
+        }
+
+        let directory = tempfile::tempdir().unwrap();
+        let rt_owner = Rc::new(crate::wiring::runtime_owner::new_runtime(
+            directory.path().to_owned(),
+        ));
+        let runtime = Runtime::default();
+        let _entered = runtime.enter();
+        let (owner, player) = create_root(|| {
+            let (store, player) = build_player_store();
+            FixtureStores::default().with(store).provide();
+            for surface in 0..3 {
+                let key = BlockTestSchedule.channel_key(surface).unwrap();
+                player.stream(surface).key.set(Some(key));
+                player
+                    .stream(surface)
+                    .source
+                    .set(Some(PlaySource::new(format!(
+                        "https://example.test/ch-{surface}.ts"
+                    ))));
+            }
+            player
+        });
+
+        crate::wiring::runtime_owner::with_runtime(rt_owner, || {
+            super::enforce_guide_blocks(owner, &BlockTestSchedule);
+        });
+
+        assert!(
+            player.stream(0).source.with_untracked(Option::is_none),
+            "channel-blocked surface 0 must be stopped"
+        );
+        assert!(
+            player.stream(1).source.with_untracked(Option::is_none),
+            "group-blocked surface 1 must be stopped"
+        );
+        assert!(
+            player.stream(2).source.with_untracked(Option::is_some),
+            "hidden-but-unblocked surface 2 must remain playing"
+        );
+        owner.dispose();
+    }
 }

@@ -493,4 +493,13 @@ mod tests {
         assert_eq!(p.airing(90), Airing::Ended);
         assert_eq!(p.progress(90), 0.0);
     }
+
+    #[test]
+    fn default_schedule_block_and_hidden_are_independent() {
+        assert_eq!(
+            SyntheticSchedule.channel_block(0),
+            crate::organization::Block::None
+        );
+        assert!(!SyntheticSchedule.channel_hidden(0));
+    }
 }
