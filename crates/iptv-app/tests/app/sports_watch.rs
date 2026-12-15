@@ -890,26 +890,33 @@ fn desktop_history_keeps_sports_channel_scores_out_of_the_chooser() {
 }
 
 #[test]
-fn entering_full_screen_hides_following_results_after_show_scores() {
+fn entering_full_screen_keeps_following_results_visible_after_show_scores() {
     let Some(home) = sports_home!() else { return };
-    assert_following_results_hidden(
+    assert_following_results(
         home,
         "Northport 2 Lake City 1 (FT)",
         "Red Valley wins on penalties",
+        true,
     );
 }
 
 #[test]
 fn following_results_for_teams_outside_the_snapshot_are_hidden() {
     let Some(home) = sports_home!() else { return };
-    assert_following_results_hidden(
+    assert_following_results(
         home,
         "Thornwick United 2 v 1 Calderby Rovers (FT)",
         "Thornwick United 2 Calderby Rovers 1 Highlights",
+        false,
     );
 }
 
-fn assert_following_results_hidden(home: crate::isolated::Home, first: &str, second: &str) {
+fn assert_following_results(
+    home: crate::isolated::Home,
+    first: &str,
+    second: &str,
+    show_scores: bool,
+) {
     let server = streams();
     let now = crate::support::now().div_euclid(60) * 60;
     let start = iptv_epg::format_xmltv_time(now + 3_600);
@@ -937,8 +944,10 @@ fn assert_following_results_hidden(home: crate::isolated::Home, first: &str, sec
     wait_text(app, "sports-focused-event", CURRENT_GAME);
     select(app);
     wait_open(app, before);
-    step(app.press("role:button[Show scores]"));
-    step(app.wait_for("role:button[Hide scores]"));
+    if show_scores {
+        step(app.press("role:button[Show scores]"));
+        step(app.wait_for("role:button[Hide scores]"));
+    }
     step(app.press("id:sports-preview"));
     step(app.wait_for_gone("id:sports-screen", WAIT));
 
@@ -953,13 +962,19 @@ fn assert_following_results_hidden(home: crate::isolated::Home, first: &str, sec
         }
         seen.push((result, next_title_on_player_surfaces(app, game, result)));
     }
+    let expected = [show_scores; 4];
     assert!(
-        seen.iter().all(|(_, surfaces)| *surfaces == [false; 4]),
-        "result leaked in card text, card accessibility, bar text or bar accessibility: {seen:?}"
+        seen.iter().all(|(_, surfaces)| *surfaces == expected),
+        "unexpected result visibility across card/bar surfaces (expected {expected:?}): {seen:?}"
     );
 
     step(app.back());
-    step(app.wait_for("role:button[Show scores]"));
+    let expected_button = if show_scores {
+        "role:button[Hide scores]"
+    } else {
+        "role:button[Show scores]"
+    };
+    step(app.wait_for(expected_button));
 }
 
 fn accessibility_contains(app: &Headless, result: &str) -> bool {

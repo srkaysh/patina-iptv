@@ -326,9 +326,7 @@ fn channel_row(
             false,
         )
     };
-    let protect_history = move || {
-        entry.get() == iptv_presentation::lists::RECENT && (store.hooks().history_scores_hidden)()
-    };
+    let in_history = move || entry.get() == iptv_presentation::lists::RECENT;
     let mark_name = mark.clone();
     list_rows::row(size, ROW_TWO, mark.clone())
         .on_press(move || {
@@ -341,15 +339,10 @@ fn channel_row(
                     // Its place in the picker's list, shown where the guide
                     // shows numbers (the hook has none while they are hidden).
                     let number = channel_number(c.index).map(|_| c.number);
-                    if protect_history()
-                        && let Some(label) =
-                            crate::kit::sports_words::history_channel_label(&c.name, || number)
-                    {
-                        return label;
-                    }
-                    crate::kit::listing_labels::channel_with_score_privacy(
+                    crate::kit::listing_labels::list_channel_label(
                         &c.name,
                         number,
+                        in_history(),
                         (store.hooks().score_privacy)(),
                     )
                 })
@@ -369,9 +362,10 @@ fn channel_row(
                     format!(
                         "{}  {}",
                         clock(program.start),
-                        crate::kit::listing_labels::listing_with_score_privacy(
+                        crate::kit::listing_labels::listing_with_privacy(
                             catalog.listing(channel.index, program),
-                            (store.hooks().score_privacy)() || protect_history()
+                            in_history(),
+                            (store.hooks().score_privacy)(),
                         )
                     )
                 },

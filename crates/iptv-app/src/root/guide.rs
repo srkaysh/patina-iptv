@@ -67,8 +67,11 @@ fn hooks(owner: Owner) -> GuideHooks {
         catalog: Rc::new(crate::wiring::runtime_owner::schedule),
         channel_label: Rc::new(move |name| {
             if list_entry(owner) == iptv_presentation::lists::RECENT
-                && crate::root::sports_watch::history_scores_hidden(owner)
-                && let Some(label) = crate::kit::sports_words::history_channel_label(&name, || None)
+                && let Some(label) = crate::kit::listing_labels::history_channel_label(
+                    &name,
+                    None,
+                    crate::root::sports_watch::score_privacy(owner),
+                )
             {
                 return label;
             }

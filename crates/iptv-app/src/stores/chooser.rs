@@ -191,8 +191,8 @@ pub(crate) struct ChooserHooks {
     pub(crate) guide_now: Rc<dyn Fn() -> i32>,
     /// The number before a channel's name; none while numbers are hidden.
     pub(crate) channel_number: Rc<dyn Fn(usize) -> Option<u32>>,
-    /// Changes with every catalog swap (tracked).
-    pub(crate) data_version: Rc<dyn Fn() -> u64>,
+    /// Tracks catalog swaps and changes to Recently Watched.
+    pub(crate) observe_history: Rc<dyn Fn()>,
     pub(crate) cast_state: Rc<dyn Fn(CastQuery) -> bool>,
     pub(crate) cast_action: Rc<dyn Fn(CastAction)>,
     pub(crate) touch_zap: Rc<dyn Fn()>,
@@ -409,14 +409,24 @@ impl ChooserStore {
                 // channel. The catalog's version is read first, so that every
                 // swap redraws the row, found or not.
                 Kind::History => {
-                    (hooks.data_version)();
+                    (hooks.observe_history)();
                     let key = c.values.get(index)?;
                     let (labels, keys, _) = self.entries(Kind::History);
-                    let label = keys
+                    let Some(label) = keys
                         .iter()
                         .position(|current| current == key)
                         .and_then(|row| labels.get(row))
-                        .or_else(|| c.labels.get(index))?;
+                    else {
+                        // Another window can clear history while this chooser
+                        // stays open. Keep focus stable without naming the entry.
+                        return Some(ChooserRow {
+                            label: tr("Unavailable").to_owned(),
+                            checked: false,
+                            focused: c.list.focus == index,
+                            disabled: true,
+                            is_action: false,
+                        });
+                    };
                     crate::kit::listing_labels::numbered(
                         self.port()
                             .favorite_channel_of(key)
@@ -743,6 +753,11 @@ impl ChooserStore {
         let hooks = self.hooks();
         let port = self.port();
         let value = open.values.get(index).cloned().unwrap_or_default();
+        if open.kind == Kind::History
+            && untracked(|| self.row(index)).is_none_or(|row| row.disabled)
+        {
+            return;
+        }
         if open.kind == Kind::Cast && value == CAST_RETRY {
             if self.discovery.get_untracked() != Discovery::Looking {
                 (hooks.cast_action)(CastAction::Retry);

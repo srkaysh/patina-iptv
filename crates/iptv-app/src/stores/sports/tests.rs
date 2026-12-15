@@ -1102,7 +1102,13 @@ fn the_playlist_switch_label_obeys_the_games_score_setting() {
 
 #[test]
 fn sports_details_mask_colon_scores_and_keep_clock_and_date_labels() {
-    with_store(Hooks::default(), |store| {
+    let replay = Rc::new(std::cell::Cell::new(false));
+    let protected = replay.clone();
+    let hooks = Hooks {
+        hide_playback_results: Rc::new(move || protected.get()),
+        ..Hooks::default()
+    };
+    with_store(hooks, |store| {
         let live = event("generated-live", -120, EventStatus::Live);
         let mut scored = choice(&live, "Generated Arena 2:1");
         scored.option.status = WatchStatus::Possible;
@@ -1139,6 +1145,14 @@ fn sports_details_mask_colon_scores_and_keep_clock_and_date_labels() {
         let revealed = format!("{:?}", store.panel_rows(&panel).unwrap());
         assert!(revealed.contains("Generated Arena 2:1"));
         assert!(revealed.contains("Generated match 2:1"));
+        replay.set(true);
+        let hidden = format!("{:?}", store.panel_rows(&panel).unwrap());
+        assert!(!hidden.contains("Generated Arena 2:1"));
+        assert!(!hidden.contains("Generated match 2:1"));
+        assert!(!hidden.contains("Hide the score"));
+        assert!(!hidden.contains("Show the score"));
+        replay.set(false);
+        assert_eq!(format!("{:?}", store.panel_rows(&panel).unwrap()), revealed);
     });
 }
 
@@ -1167,6 +1181,8 @@ fn equal_finals_are_visible_only_after_a_score_reveal() {
         assert!(displays(&first, "0–0") && displays(&second, "2–2"));
         store.close();
         store.show(true);
+        assert!(displays(&first, "0–0") && displays(&second, "2–2"));
+        store.control(SportsControl::Scores);
         assert!(!displays(&first, "0–0") && !displays(&second, "2–2"));
     });
 }
@@ -1581,8 +1597,18 @@ fn showing_one_score_reveals_that_game_only_until_the_viewer_leaves_sports() {
         assert_eq!(store.scores_for(&second.key), Scores::Visible);
         store.close();
         store.show(true);
-        assert_eq!(store.scores(), Scores::Hidden, "every score hides again");
-        assert_eq!(store.scores_for(&first.key), Scores::Hidden);
+        assert_eq!(
+            store.scores(),
+            Scores::Visible,
+            "global Show scores persists for the session"
+        );
+        store.control(SportsControl::Scores);
+        assert_eq!(store.scores(), Scores::Hidden);
+        assert_eq!(
+            store.scores_for(&first.key),
+            Scores::Hidden,
+            "per-game reveal cleared when leaving Sports"
+        );
     });
 }
 

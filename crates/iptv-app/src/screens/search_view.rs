@@ -536,7 +536,7 @@ fn result_row(
                 let league = crate::kit::sports_words::league_name(&hit.event.league);
                 let time = crate::kit::sports_words::event_time_for_league(
                     &hit.event,
-                    iptv_presentation::sports::Scores::Hidden,
+                    crate::kit::listing_labels::sports_scores(),
                 );
                 match sports_watch_label(hit.watch) {
                     Some(watch) if hit.event.status == iptv_core::sports::EventStatus::Final => {

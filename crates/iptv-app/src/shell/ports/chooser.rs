@@ -14,20 +14,17 @@ use crate::stores::ports::BoxFuture;
 /// Live implementation of [`ChooserPort`] backed by an explicit [`Runtime`].
 pub(crate) struct LiveChooserPort {
     runtime: Rc<Runtime>,
-    history_scores_hidden: Rc<dyn Fn() -> bool>,
-    protect_history_listing: Rc<dyn Fn(&str) -> bool>,
+    score_privacy: Rc<dyn Fn() -> crate::kit::listing_labels::ScorePrivacy>,
 }
 
 impl LiveChooserPort {
     pub(crate) fn new(
         runtime: Rc<Runtime>,
-        history_scores_hidden: Rc<dyn Fn() -> bool>,
-        protect_history_listing: Rc<dyn Fn(&str) -> bool>,
+        score_privacy: Rc<dyn Fn() -> crate::kit::listing_labels::ScorePrivacy>,
     ) -> Self {
         Self {
             runtime,
-            history_scores_hidden,
-            protect_history_listing,
+            score_privacy,
         }
     }
 }
@@ -48,7 +45,7 @@ impl ChooserPort for LiveChooserPort {
         let schedule = self.runtime.schedule();
         let recent = self.runtime.recent_channels();
         let history = iptv_presentation::favorites::history(recent, playing);
-        let scores_hidden = (self.history_scores_hidden)();
+        let privacy = (self.score_privacy)();
         let items = history
             .channels
             .iter()
@@ -59,15 +56,12 @@ impl ChooserPort for LiveChooserPort {
                     listing: schedule.listing(ch, p),
                     key: schedule.channel_key(ch).unwrap_or_default(),
                 };
-                if scores_hidden
-                    && let Some(label) =
-                        crate::kit::sports_words::history_channel_label(&item.name, || None)
+                if let Some(label) =
+                    crate::kit::listing_labels::history_channel_label(&item.name, None, privacy)
                 {
                     item.name = label;
                 }
-                if item.listing.is_some()
-                    && (scores_hidden || (self.protect_history_listing)(&item.key))
-                {
+                if item.listing.is_some() && privacy.hides_history() {
                     item.listing = crate::kit::listing_labels::score_safe_listing(item.listing)
                         .or(Some(Listing::Gap));
                 }

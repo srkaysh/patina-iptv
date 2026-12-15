@@ -314,6 +314,7 @@ pub(crate) struct Hooks {
     pub play: Rc<dyn Fn(WatchOption, PlaybackIntent, bool)>,
     pub switch: Rc<dyn Fn(WatchOption)>,
     pub playing: Rc<PlayingGame>,
+    pub hide_playback_results: Rc<dyn Fn() -> bool>,
     pub can_multiview: Rc<dyn Fn(&WatchOption) -> bool>,
     pub add_multiview: Rc<dyn Fn(WatchOption)>,
     pub can_record: Rc<dyn Fn(&WatchOption) -> bool>,
@@ -367,6 +368,7 @@ impl Default for Hooks {
             play: Rc::new(|_, _, _| {}),
             switch: Rc::new(|_| {}),
             playing: Rc::new(|_| None),
+            hide_playback_results: Rc::new(|| false),
             can_multiview: Rc::new(|_| false),
             add_multiview: Rc::new(|_| {}),
             can_record: Rc::new(|_| false),
@@ -577,7 +579,7 @@ impl SportsStore {
         self.search_origin.set(None);
         self.schedule_day.set(None);
         self.panel.set(Pane::Grid);
-        // Scores stay shown only until the viewer leaves Sports.
+        // Per-game reveals end here. The session preference survives.
         self.clear_score_reveals();
         self.failed_game.set(None);
     }
@@ -731,14 +733,20 @@ impl SportsStore {
 
     /// Whether this game's score shows: every score, or this one alone.
     fn scores_for(self, event: &EventKey) -> Scores {
-        if self.scores.get() == Scores::Visible
-            || self.revealed.with(|revealed| {
-                revealed.contains(event)
-                    || self
-                        .snapshot
-                        .with(|snapshot| revealed.contains(snapshot.canonical(event)))
-            })
-        {
+        // The same game panel opens from the hub and over playback.
+        // Only playback shields the replay, without changing the hub preference.
+        if self.hooks.with(|hooks| (hooks.hide_playback_results)()) {
+            return Scores::Hidden;
+        }
+        if self.scores.get() == Scores::Visible {
+            return Scores::Visible;
+        }
+        if self.revealed.with(|revealed| {
+            revealed.contains(event)
+                || self
+                    .snapshot
+                    .with(|snapshot| revealed.contains(snapshot.canonical(event)))
+        }) {
             Scores::Visible
         } else {
             Scores::Hidden
@@ -2316,6 +2324,7 @@ impl SportsStore {
         if event.as_ref().is_some_and(|event| {
             matches!(event.status, EventStatus::Live | EventStatus::Final)
                 && self.scores() == Scores::Hidden
+                && !self.hooks.with(|hooks| (hooks.hide_playback_results)())
         }) {
             actions.push(DetailsAction::Score(key.clone()));
         }

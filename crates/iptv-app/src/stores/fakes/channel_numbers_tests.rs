@@ -101,7 +101,9 @@ fn an_open_history_numbers_its_channels_in_the_current_catalog() {
         let catalog = signal(0u64);
         let mut hooks = chooser::hooks();
         hooks.channel_number = Rc::new(|channel| Some(channel as u32 + 1));
-        hooks.data_version = Rc::new(move || catalog.get());
+        hooks.observe_history = Rc::new(move || {
+            catalog.get();
+        });
         let store = ChooserStore::new(port, NoTasks, hooks);
         store.open(Kind::History);
         // The row's label as its view draws it: recomputed only when what

@@ -1,6 +1,6 @@
 //! The app's persistent announcement and transient toast line.
 
-use std::{cell::Cell, time::Duration};
+use std::{cell::Cell, rc::Rc, time::Duration};
 
 use nsh_core::prelude::*;
 
@@ -13,6 +13,8 @@ use crate::{
 
 const NOTICE_FOR: Duration = Duration::from_millis(2_500);
 const ACTION_FOR: Duration = Duration::from_secs(6);
+
+type Message = Rc<dyn Fn() -> String>;
 
 struct Action {
     label: String,
@@ -59,7 +61,7 @@ pub(crate) fn active() -> usize {
 /// layer's owner, which its timers run under.
 #[derive(Clone, Copy)]
 pub(crate) struct Notice {
-    pub(crate) text: Signal<Option<String>>,
+    text: Signal<Option<Message>>,
     shown: Signal<u64>,
     focused: Signal<bool>,
     action: Stored<Option<Action>>,
@@ -67,10 +69,14 @@ pub(crate) struct Notice {
 }
 
 impl Notice {
+    fn message(self) -> Option<String> {
+        self.text.get().map(|message| message())
+    }
+
     /// Made with the layer, under its owner.
     pub(crate) fn new() -> Self {
         Self {
-            text: signal(None),
+            text: nsh_core::element::signal_with(None, nsh_core::element::SignalEquals::Never),
             shown: signal(0),
             focused: signal(false),
             action: stored(None),
@@ -103,7 +109,7 @@ pub(crate) fn layer(
     set_active(0);
     line_at(
         "app-notice",
-        move || state.text.get(),
+        move || state.message(),
         placement,
         Some((state, action_allowed)),
     )
@@ -127,7 +133,7 @@ pub(crate) fn window_layer(
     });
     line_at(
         "window-notice",
-        move || state.text.get(),
+        move || state.message(),
         placement,
         Some((state, move |_| action_allowed())),
     )
@@ -263,7 +269,7 @@ fn action_bubble(
                 .bg(tint(0x000000, 0xE8))
                 .pointer_events(PointerEvents::BoxNone)
                 .child(
-                    ui_kit::body(size, move || notice.text.get().unwrap_or_default())
+                    ui_kit::body(size, move || notice.message().unwrap_or_default())
                         .flex_shrink(1.0)
                         .py(move || size.px(8.0))
                         .text_color(rgb(LIST_TEXT)),
@@ -324,7 +330,8 @@ pub(crate) fn notify(text: &str) {
 /// Shows `text` briefly at the bottom of the window on `surface` (else the
 /// main window's, once that window is gone).
 pub(crate) fn notify_on(surface: usize, text: &str) {
-    show(surface, text, None);
+    let text = text.to_owned();
+    show(surface, Rc::new(move || text.clone()), None);
 }
 
 /// A handle that can retire this particular notice even if another has replaced it.
@@ -353,9 +360,20 @@ pub(crate) fn notify_action_on(
     label: &str,
     run: impl FnOnce() + 'static,
 ) -> Option<Dismissal> {
+    let text = text.to_owned();
+    notify_action_message(surface, move || text.clone(), label, run)
+}
+
+/// Keep the action and its timer while the visible label changes.
+pub(crate) fn notify_action_message(
+    surface: usize,
+    text: impl Fn() -> String + 'static,
+    label: &str,
+    run: impl FnOnce() + 'static,
+) -> Option<Dismissal> {
     show(
         surface,
-        text,
+        Rc::new(text),
         Some(Action {
             label: label.to_owned(),
             sports_watch: false,
@@ -365,10 +383,13 @@ pub(crate) fn notify_action_on(
 }
 
 /// The kickoff notice can be selected from the Sports hub with the remote.
-pub(crate) fn notify_sports_watch(text: &str, run: impl FnOnce() + 'static) -> Option<Dismissal> {
+pub(crate) fn notify_sports_watch(
+    text: impl Fn() -> String + 'static,
+    run: impl FnOnce() + 'static,
+) -> Option<Dismissal> {
     show(
         0,
-        text,
+        Rc::new(text),
         Some(Action {
             label: crate::kit::i18n::tr("Watch").to_owned(),
             sports_watch: true,
@@ -421,8 +442,8 @@ fn perform(notice: Notice) {
     }
 }
 
-fn show(surface: usize, text: &str, action: Option<Action>) -> Option<Dismissal> {
-    announce_for_accessibility(text);
+fn show(surface: usize, text: Message, action: Option<Action>) -> Option<Dismissal> {
+    announce_for_accessibility(untracked(|| text()));
     let notice = notice_of(surface).or_else(|| notice_of(0))?;
     // A layer already gone (its window closed) shows nothing more.
     let duration = if action.is_some() {
@@ -431,7 +452,7 @@ fn show(surface: usize, text: &str, action: Option<Action>) -> Option<Dismissal>
         NOTICE_FOR
     };
     let shown = batch(|| {
-        if !notice.text.try_set(Some(text.to_owned())) {
+        if !notice.text.try_set(Some(text)) {
             return None;
         }
         notice.action.replace(action);

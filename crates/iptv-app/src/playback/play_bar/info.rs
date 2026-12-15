@@ -51,7 +51,7 @@ fn program_info(
     let (channel, program) = progress::program(store);
     let catalog = (hooks.catalog)();
     let replay = (hooks.replay_labels)();
-    let protect = game.is_some() || replay.is_some() || (hooks.score_privacy)();
+    let privacy = (hooks.score_privacy)();
     let channel_label = game
         .map(|game| game.channel.as_str())
         .or_else(|| replay.as_ref().map(|replay| replay.channel.as_str()));
@@ -61,7 +61,7 @@ fn program_info(
             Some(Listing::Title(title) | Listing::Live(title))
                 if next.start >= program.end
                     && !title.trim().is_empty()
-                    && (!protect || crate::kit::listing_labels::sports_next_visible(&title)) =>
+                    && privacy.playback_title_visible(&title) =>
             {
                 Some((clock(next.start), title))
             }
@@ -73,7 +73,7 @@ fn program_info(
     let number = (hooks.channel_number)(channel);
     let name = (hooks.channel_name)(channel);
     let (channel_number, display_channel) = if compact && number.is_some() {
-        let name = if looks_scored(&name) {
+        let name = if privacy.hides_playback() && looks_scored(&name) {
             String::new()
         } else {
             name
@@ -82,12 +82,12 @@ fn program_info(
     } else if channel_label.is_some() {
         (
             None,
-            crate::kit::listing_labels::playback_channel(number, &name, channel_label),
+            crate::kit::listing_labels::playback_channel(number, &name, channel_label, privacy),
         )
     } else {
         (
             None,
-            crate::kit::listing_labels::channel_with_score_privacy(&name, number, protect),
+            crate::kit::listing_labels::channel_label(&name, number, privacy),
         )
     };
     Some(ProgramInfo {
@@ -99,7 +99,7 @@ fn program_info(
                 match &replay {
                     Some(replay) => replay.listing(listing),
                     None => {
-                        crate::kit::listing_labels::listing_with_score_privacy(listing, protect)
+                        crate::kit::listing_labels::listing_with_privacy(listing, false, privacy)
                     }
                 }
             },
@@ -185,7 +185,7 @@ pub(super) fn header(store: PlayBarStore) -> impl IntoElement {
                 (!on_demand_active() && program.with(Option::is_none))
                     .then(|| {
                         playing_channel().map(|ch| {
-                            crate::kit::listing_labels::channel_with_score_privacy(
+                            crate::kit::listing_labels::channel_label(
                                 &channel_name(ch),
                                 None,
                                 score_privacy(),

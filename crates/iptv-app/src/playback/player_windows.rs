@@ -345,10 +345,10 @@ fn player_window(
             else {
                 return "Patina".to_owned();
             };
-            let channel = crate::kit::listing_labels::channel_with_score_privacy(
+            let channel = crate::kit::listing_labels::channel_label(
                 &crate::channel_name(channel),
                 None,
-                crate::root::sports_watch::protects_playback_labels(ui),
+                crate::root::sports_watch::live_score_privacy(ui),
             );
             // Which window has the sound shows in its title, where the
             // taskbar and window switcher show it too (`docs/interaction.md`).
@@ -546,6 +546,9 @@ fn player_content(
         search: local_search,
         shared: local_shared,
     } = *install_stores(local, parent, surface);
+    crate::kit::listing_labels::provide_window_privacy(move || {
+        crate::root::sports_watch::score_privacy(local)
+    });
     let local_kit =
         crate::kit::facts::Kit::new(local_shared.theme_facts(), local_chrome.input_facts());
     let controls = crate::wiring::playback_chrome::PlaybackChrome::new(local_chrome);

@@ -398,7 +398,8 @@ use the guide's context menu.
   time, asks **Is this…?**, and keeps the guide title hidden. **Show the
   score** stays last. In the Premier League, it puts the revealed home and
   away scores on their own line, or shows **Score not available**. Leaving
-  Sports, including opening full-screen playback, clears either score reveal.
+  Sports, including opening full-screen playback, clears individual per-game
+  score reveals while keeping the session's **Show scores** choice.
 - A Premier League replay requests the fixture start within the archive.
   If that time is outside the programme, it starts at the programme's start.
   The playback banner identifies the replay and says scores are hidden.
@@ -424,8 +425,9 @@ use the guide's context menu.
   game panel and the saved club’s guide-only cup line. A cached game channel
   that needs a PIN shows a lock and withholds the guide title. Starting
   playback uses Live TV admission.
-- **Now:** a score shown for one game, and **Show scores** in the header,
-  stay on only until the fan leaves Sports.
+- **Now:** a score shown for one game stays on only until the fan leaves
+  Sports, while **Show scores** in the header stays on for the current session
+  (defaulting to hidden on a fresh launch).
 - **Now:** rows run the fan's teams first, then live games, then by kickoff,
   then covered empty rows. Two saved teams live both come first, in kickoff
   order (`iptv_presentation::sports::order_rows`). With complete schedule
@@ -700,13 +702,15 @@ Live games rechecks parental access before offering cached options.
 
 The banner and the info card show the matchup, then its state (Live, Final,
 Upcoming, Postponed or Canceled), the channel and how sure Patina is: **On your channels** (verified),
-**Confirmed on this TV** (the viewer said so) or **Not verified**. Sports
-playback and announcements keep scores hidden even when the hub shows them.
+**Confirmed on this TV** (the viewer said so) or **Not verified**. When the
+session shows scores, live Sports playback, announcements, play bar tiles,
+Live games tiles and Recently Watched lists show scores too. Replays and
+**Watch from kickoff** keep scores hidden for the duration of that playback.
 Back from a replay started in Sports returns to its game. Back from the same
 programme opened through Live TV returns to the guide.
 A replay banner names kickoff when the archive opens there. If the archive
 opens at the programme start, the banner says **Watching from the start**.
-A channel name containing a score uses a channel label. When scores are hidden,
+When scores are hidden, a channel name containing a score uses a channel label, and
 the info card and play bar skip a Next title that names a team in the current
 Sports snapshot and contains a number or result wording. Even for other teams,
 they hide explicit scores, named scores in highlights and replays, and results
@@ -862,8 +866,9 @@ name stays visible. Above the tiles, the live-games summary gives priority
 to the count of games unavailable on the viewer's channels. It uses a shorter
 count sentence when space is tight. The focused game's channel takes the
 remaining width, with a middle ellipsis for a long name.
-The tile marked **Playing** names the channel actually playing. Scores never
-show. Focus opens on the first game
+The tile marked **Playing** names the channel actually playing. Scores follow
+the session's **Show scores** choice (hidden by default and during replays).
+Focus opens on the first game
 not playing (else Sports Hub). OK on a game plays it through the game's path,
 full screen; on the game playing, its banner; on Sports Hub, the hub with the
 video in its preview. The channels are the runtime's watch history

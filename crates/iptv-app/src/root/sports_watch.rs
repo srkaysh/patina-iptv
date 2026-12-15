@@ -167,6 +167,15 @@ struct Pending {
     prior_live: Option<PriorLive>,
 }
 
+/// The choice outlives a particular native session, including a pending
+/// seek that waits for admission while the same replay reauthorizes.
+#[derive(Clone, PartialEq, Eq)]
+struct Replay {
+    choice: TuneId,
+    session: u64,
+    game: Game,
+}
+
 #[derive(Clone, Copy)]
 struct Watch {
     /// The game each playlist channel plays, newest last.
@@ -174,7 +183,7 @@ struct Watch {
     // Replay labels also depend on pending metadata before Ready.
     pending: Signal<Option<Pending>>,
     /// The selected replay owns its native session, including after a seek.
-    replay: Signal<Option<(u64, Game)>>,
+    replay: Signal<Option<Replay>>,
     /// The playlist channel last seen playing on the main player.
     last: Stored<Option<Identity>>,
     asking: Signal<Option<Asking>>,
@@ -187,6 +196,46 @@ struct Watch {
 }
 
 impl Watch {
+    fn bind_replay(self, ui: Owner, choice: TuneId, mut game: Game) {
+        if let Some(session) = crate::playback::player::main_session(ui) {
+            game.fixture_replay = game.fixture_replay.map(|replay| replay.applied(ui));
+            self.replay.set(Some(Replay {
+                choice,
+                session,
+                game,
+            }));
+        }
+    }
+
+    fn session_for(self, choice: TuneId) -> Option<u64> {
+        self.replay.with_untracked(|slot| {
+            let replay = slot.as_ref()?;
+            (replay.choice == choice).then_some(replay.session)
+        })
+    }
+
+    fn transfer(self, previous: u64, session: u64) {
+        if previous != session
+            && self.replay.with_untracked(|slot| {
+                slot.as_ref()
+                    .is_some_and(|replay| replay.session == previous)
+            })
+        {
+            self.replay.update(|slot| {
+                if let Some(replay) = slot {
+                    replay.session = session;
+                }
+            });
+        }
+    }
+
+    /// Admission may complete after this choice has already reauthorized.
+    fn seek_admitted(self, choice: TuneId, session: u64) {
+        if let Some(previous) = self.session_for(choice) {
+            self.transfer(previous, session);
+        }
+    }
+
     fn take(self, id: TuneId) -> Option<Selection> {
         let mut pending = None;
         self.pending
@@ -329,14 +378,16 @@ pub(super) fn on_outcome(ui: Owner, outcome: Outcome<TuneId>) {
             watch.take(id);
             return;
         }
-        Outcome::Started(id) | Outcome::Reused(id) => watch.take(id),
+        Outcome::Started(id) | Outcome::Reused(id) => {
+            watch.take(id).map(|selection| (id, selection))
+        }
         Outcome::Recovered => None,
     };
     let Some(channel) = crate::root::live_tune::current_channel(ui) else {
         return;
     };
     let live = crate::root::player::playback(ui) == Playback::Live;
-    let selection = selection.filter(|selection| {
+    let selection = selection.filter(|(_, selection)| {
         selection.game.option.channel == channel
             && selection.replay != live
             && crate::root::sports::store(ui).is_some()
@@ -347,13 +398,13 @@ pub(super) fn on_outcome(ui: Owner, outcome: Outcome<TuneId>) {
             ordinary_channel(ui, watch, &channel);
         }
     }
-    if let Some(selection) = selection {
-        commit(ui, watch, selection);
+    if let Some((id, selection)) = selection {
+        commit(ui, watch, id, selection);
     } else {
         let current_session = crate::playback::player::main_session(ui);
         if watch.replay.with_untracked(|replay| {
-            replay.as_ref().is_some_and(|(session, game)| {
-                game.option.channel != channel || current_session != Some(*session)
+            replay.as_ref().is_some_and(|replay| {
+                replay.game.option.channel != channel || current_session != Some(replay.session)
             })
         }) {
             watch.replay.set(None);
@@ -406,9 +457,24 @@ pub(crate) fn admitted(ui: Owner, option: &WatchOption, id: TuneId) {
     }
 }
 
-fn commit(ui: Owner, watch: Watch, selection: Selection) {
+/// Protect the archive when its exact choice binds to the main player.
+/// Failure or a canceled replacement can leave it on screen before Ready.
+/// Only a successful choice commits navigation and prompts.
+pub(crate) fn bind_replay(ui: Owner, id: TuneId) {
+    let Some(watch) = state(ui) else { return };
+    let game = watch.pending.with_untracked(|slot| {
+        let pending = slot.as_ref()?;
+        (pending.id == id && pending.selection.replay).then(|| pending.selection.game.clone())
+    });
+    if let Some(mut game) = game {
+        game.from_hub = false;
+        watch.bind_replay(ui, id, game);
+    }
+}
+
+fn commit(ui: Owner, watch: Watch, id: TuneId, selection: Selection) {
     let Selection {
-        mut game,
+        game,
         ask,
         overlap,
         fullscreen,
@@ -418,10 +484,7 @@ fn commit(ui: Owner, watch: Watch, selection: Selection) {
     let replay_banner = replay && game.fixture_replay.is_some();
     let allow_question = !replay || game.option.status == WatchStatus::Possible;
     if replay {
-        if let Some(start) = crate::playback::player::main_session(ui) {
-            game.fixture_replay = game.fixture_replay.map(|replay| replay.applied(ui));
-            watch.replay.set(Some((start, game)));
-        }
+        watch.bind_replay(ui, id, game);
     } else {
         watch.replay.set(None);
         remember(ui, watch, game);
@@ -534,8 +597,16 @@ fn cancel_admission(ui: Owner, published: PublishedChoice) {
     }
 }
 
-/// Score-free Sports channel label for playback and notifications.
+/// Sports channel label for playback, tiles, and notifications.
 pub(crate) fn channel_name(ui: Owner, option: &WatchOption) -> String {
+    if score_privacy(ui).hides_history() {
+        safe_channel_name(ui, option)
+    } else {
+        label_with_lock(option, option.name.clone())
+    }
+}
+
+fn safe_channel_name(ui: Owner, option: &WatchOption) -> String {
     let label = crate::kit::sports_words::score_safe_channel(&option.name, || {
         crate::root::sports::store(ui)?
             .choices(&option.event, ChoiceOrder::SNAPSHOT)
@@ -574,7 +645,10 @@ fn checking_game(ui: Owner) -> Option<(String, Game)> {
 }
 
 pub(crate) fn details_event(ui: Owner) -> Option<EventKey> {
-    checking_game(ui).map(|(_, game)| game.event)
+    // A selected replay belongs to this archive during buffering too.
+    checking_game(ui)
+        .map(|(_, game)| game.event)
+        .or_else(|| replay_game(ui).map(|game| game.event))
 }
 
 /// The game on the main player's channel (tracked), while Sports is on.
@@ -669,7 +743,7 @@ fn replay_game(ui: Owner) -> Option<Game> {
     let current = crate::playback::player::main_session(ui)?;
     let channel = crate::root::live_tune::current_channel(ui)?;
     state(ui)?.replay.with(|replay| {
-        let (session, game) = replay.as_ref()?;
+        let Replay { session, game, .. } = replay.as_ref()?;
         (*session == current
             && game.option.channel == channel
             && game.option.airing.start() == window.start
@@ -678,24 +752,41 @@ fn replay_game(ui: Owner) -> Option<Game> {
     })
 }
 
-/// Archive seeks reopen the same replay at a new offset and create a native session.
-pub(crate) fn seek_replay(ui: Owner, seek: impl FnOnce()) {
+/// Seek admission may wait for a guide page, capacity or PIN. Transfer
+/// only this replay, when that exact seek opens its replacement session.
+pub(crate) fn seek_replay(ui: Owner, channel: usize, playback: Playback) {
     batch(|| {
-        let previous = crate::playback::player::main_session(ui);
-        seek();
-        if let Some(watch) = state(ui)
-            && let Some(session) = crate::playback::player::main_session(ui)
-            && previous != Some(session)
-        {
-            watch.replay.update(|replay| {
-                if let Some((owner, _)) = replay
-                    && Some(*owner) == previous
+        let binding = replay_game(ui).and_then(|_| {
+            let watch = state(ui)?;
+            let id = watch
+                .replay
+                .with_untracked(|slot| slot.as_ref().map(|r| r.choice))?;
+            Some((watch, id))
+        });
+        super::live_tune::tune_scoped(
+            ui,
+            channel,
+            playback,
+            move || {
+                ui.is_live() && binding.is_none_or(|(watch, id)| watch.session_for(id).is_some())
+            },
+            move |_| {
+                if let Some((watch, id)) = binding
+                    && let Some(session) = crate::playback::player::main_session(ui)
                 {
-                    *owner = session;
+                    watch.seek_admitted(id, session);
                 }
-            });
-        }
+            },
+        );
     });
+}
+
+/// A retry or reauthorization can transfer only the current session.
+/// replay_game still verifies the channel and exact airing.
+pub(crate) fn rebind_replay(ui: Owner, previous: u64, session: u64) {
+    if let Some(watch) = state(ui) {
+        watch.transfer(previous, session);
+    }
 }
 
 /// Score-free fallbacks for the Sports archive selected on the main player.
@@ -754,8 +845,46 @@ pub(crate) fn playing(ui: Owner) -> bool {
     on_screen_game(ui).is_some()
 }
 
-/// Playback labels stay score-free while a Sports tune loads or plays.
-pub(crate) fn protects_playback_labels(ui: Owner) -> bool {
+/// One score-privacy decision for playback, labels, announcements, and lists.
+///
+/// Shown means shown across live Sports playback, play bar tiles, Live games,
+/// and Recently Watched. A Sports replay or Watch from kickoff keeps scores
+/// hidden for that playback even while the session shows scores.
+pub(crate) fn score_privacy(ui: Owner) -> crate::kit::listing_labels::ScorePrivacy {
+    use crate::kit::listing_labels::ScorePrivacy;
+    if replay_protects_scores(ui) {
+        return ScorePrivacy::HiddenPlayback;
+    }
+    live_score_privacy(ui)
+}
+
+/// An independent live window follows the viewer's choice even while
+/// the main surface plays a protected replay.
+pub(crate) fn live_score_privacy(ui: Owner) -> crate::kit::listing_labels::ScorePrivacy {
+    use crate::kit::listing_labels::ScorePrivacy;
+    let hidden = crate::root::sports::store(ui)
+        .is_none_or(|store| store.scores() == iptv_presentation::sports::Scores::Hidden);
+    if !hidden {
+        return ScorePrivacy::Visible;
+    }
+    if sports_playback_active(ui) {
+        ScorePrivacy::HiddenPlayback
+    } else {
+        ScorePrivacy::HiddenHistory
+    }
+}
+
+pub(super) fn replay_protects_scores(ui: Owner) -> bool {
+    // Secondary windows inherit the hub but own their live playback.
+    if crate::root::player::surface(ui).is_some_and(|surface| surface != 0) {
+        return false;
+    }
+    // Waiting on a PIN, verification or the switch delay leaves the
+    // current live stream on screen. Publication binds the replay.
+    replay_game(ui).is_some()
+}
+
+fn sports_playback_active(ui: Owner) -> bool {
     let Some(watch) = state(ui) else { return false };
     (0..crate::playback::player::SURFACES)
         .any(|surface| crate::playback::player::has_sports_publication(ui, surface))
@@ -770,23 +899,6 @@ pub(crate) fn protects_playback_labels(ui: Owner) -> bool {
                     })
                 })
             }))
-}
-
-/// History can outlive the Sports playback that added a channel to it.
-pub(crate) fn history_scores_hidden(ui: Owner) -> bool {
-    crate::root::sports::store(ui)
-        .is_none_or(|store| store.scores() == iptv_presentation::sports::Scores::Hidden)
-}
-
-pub(crate) fn protects_history_listing(ui: Owner, key: &str) -> bool {
-    protects_playback_labels(ui)
-        || state(ui).is_some_and(|watch| {
-            channel_identity(ui, key).is_some_and(|channel| {
-                watch
-                    .games
-                    .with(|games| games.iter().any(|game| game.option.channel == channel))
-            })
-        })
 }
 
 /// The channel list suppresses the game banner from publication through
@@ -808,7 +920,7 @@ pub(crate) fn returns_to_hub(ui: Owner) -> Option<EventKey> {
     untracked(|| {
         let game = on_screen_game(ui)
             .map(|(_, game)| game)
-            .or_else(|| replay_game(ui))
+            .or_else(|| replay_game(ui).filter(|game| game.from_hub))
             .or_else(|| {
                 state(ui)?.pending.with(|slot| {
                     let key = slot.as_ref()?.prior_live.as_ref()?.valid_key(ui)?;
@@ -862,7 +974,9 @@ fn labels(
             );
         }
     }
-    (channel_name(ui, option), None, None)
+    // Stored before the replay is registered. This fallback must be safe
+    // even if the current channel label can still show scores.
+    (safe_channel_name(ui, option), None, None)
 }
 
 fn matchup_labels(
@@ -1335,6 +1449,7 @@ pub(crate) fn question(ui: Owner) -> Option<Question> {
         listing,
         overlaps,
         reason.is_some(),
+        score_privacy(ui),
     );
     Some(Question {
         league: crate::root::sports::store(ui)
@@ -1370,9 +1485,9 @@ fn question_copy(
     listing: Option<String>,
     overlaps: bool,
     guide_candidate: bool,
+    privacy: crate::kit::listing_labels::ScorePrivacy,
 ) -> (Option<String>, Option<String>) {
-    let listing = listing
-        .filter(|listing| !crate::kit::listing_labels::programme_title_looks_scored(listing));
+    let listing = listing.filter(|listing| privacy.playback_title_visible(listing));
     let repeats_matchup = listing.as_deref().is_some_and(|listing| {
         let listed = iptv_search::tokens(listing);
         listed == iptv_search::tokens(title)
@@ -1600,28 +1715,30 @@ pub(crate) fn answer(ui: Owner, answer: Answer) {
                 };
             confirm(ui, &event, &channel, answer_end);
             let surface = crate::root::player::surface(ui).unwrap_or(0);
-            let channel_name = channel_name(ui, &game.option);
-            let fields = &[
-                ("game", (&game.title).into()),
-                ("channel", (&channel_name).into()),
-            ];
-            let message = if crate::kit::scale::tv() && game.guide_reason.is_some() {
-                trf(
-                    "Saved on this TV: {game} is on {channel}. Hold OK on the channel to forget it.",
-                    fields,
-                )
-            } else if crate::kit::scale::tv() {
-                trf(
-                    "Saved on this TV: {game} is on {channel}. Undo it in Program details.",
-                    fields,
-                )
-            } else {
-                trf(
-                    "Saved on this device: {game} is on {channel}. Undo it in Program details.",
-                    fields,
-                )
+            let message = move || {
+                let channel_name = channel_name(ui, &game.option);
+                let fields = &[
+                    ("game", (&game.title).into()),
+                    ("channel", (&channel_name).into()),
+                ];
+                if crate::kit::scale::tv() && game.guide_reason.is_some() {
+                    trf(
+                        "Saved on this TV: {game} is on {channel}. Hold OK on the channel to forget it.",
+                        fields,
+                    )
+                } else if crate::kit::scale::tv() {
+                    trf(
+                        "Saved on this TV: {game} is on {channel}. Undo it in Program details.",
+                        fields,
+                    )
+                } else {
+                    trf(
+                        "Saved on this device: {game} is on {channel}. Undo it in Program details.",
+                        fields,
+                    )
+                }
             };
-            crate::kit::toast::notify_action_on(surface, &message, tr("Undo"), move || {
+            crate::kit::toast::notify_action_message(surface, message, tr("Undo"), move || {
                 unconfirm(ui, &event, &channel)
             });
         }
@@ -2011,6 +2128,50 @@ mod tests {
                 watch.pending.set(None);
                 assert_eq!(channel_name(ui, &option), "Local B 2:1");
                 fx.dispose();
+            })
+        });
+    }
+
+    #[test]
+    fn delayed_seek_follows_a_reauthorized_replay_but_never_its_replacement() {
+        run_seeded_async(SeedOptions::default(), |env| {
+            Box::pin(async move {
+                let fx = FixtureStores::new(Rc::clone(&env.runtime));
+                let ui = fx.owner;
+                let epoch = ui.run(|| {
+                    let epoch = LiveTuneEpoch::new(0);
+                    epoch.provide();
+                    provide(ui);
+                    epoch
+                });
+                let channel =
+                    iptv_guide::combined::live_identity(&*env.runtime.schedule(), 0).unwrap();
+                let game = sample_game("generated-replay", channel, true);
+                let watch = state(ui).unwrap();
+                let choice = epoch.begin(LiveHistoryTiming::OnFirstReady).unwrap().id;
+                watch.replay.set(Some(Replay {
+                    choice,
+                    session: 10,
+                    game: game.clone(),
+                }));
+                rebind_replay(ui, 10, 11);
+                rebind_replay(ui, 10, 12);
+                assert_eq!(watch.session_for(choice), Some(11));
+                watch.seek_admitted(choice, 13);
+                assert_eq!(watch.session_for(choice), Some(13));
+
+                // A different choice of the same game and airing cannot
+                // receive an older admission or authorization callback.
+                let replacement = epoch.begin(LiveHistoryTiming::OnFirstReady).unwrap().id;
+                watch.replay.set(Some(Replay {
+                    choice: replacement,
+                    session: 14,
+                    game,
+                }));
+                watch.seek_admitted(choice, 15);
+                rebind_replay(ui, 13, 16);
+                assert_eq!(watch.session_for(choice), None);
+                assert_eq!(watch.session_for(replacement), Some(14));
             })
         });
     }

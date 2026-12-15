@@ -26,7 +26,7 @@ pub(crate) type FavoritesReader = Rc<dyn Fn(&mut dyn FnMut(&BTreeSet<usize>))>;
 pub(crate) struct FavoritesEditorHooks {
     pub(crate) current_guide_list: Rc<dyn Fn() -> Rc<ChannelList>>,
     pub(crate) with_favorites: FavoritesReader,
-    pub(crate) history_scores_hidden: Rc<dyn Fn() -> bool>,
+    pub(crate) score_privacy: Rc<dyn Fn() -> crate::kit::listing_labels::ScorePrivacy>,
 }
 
 /// Snapshot of the favorites editor header title inputs.
@@ -133,8 +133,11 @@ impl FavoritesEditorStore {
         (hooks.with_favorites)(&mut |f| starred = f.contains(&channel));
         let mut name = port.channel_name(channel);
         if group == iptv_presentation::lists::RECENT
-            && (hooks.history_scores_hidden)()
-            && let Some(label) = crate::kit::sports_words::history_channel_label(&name, || None)
+            && let Some(label) = crate::kit::listing_labels::history_channel_label(
+                &name,
+                None,
+                (hooks.score_privacy)(),
+            )
         {
             name = label;
         }
@@ -309,7 +312,7 @@ mod tests {
         let hooks = FavoritesEditorHooks {
             current_guide_list: Rc::new(move || Rc::clone(&guide_list)),
             with_favorites: Rc::new(move |f| f(&fav_read.borrow())),
-            history_scores_hidden: Rc::new(|| false),
+            score_privacy: Rc::new(crate::kit::listing_labels::ScorePrivacy::default),
         };
         (FavoritesEditorStore::new(port, hooks), favorites)
     }

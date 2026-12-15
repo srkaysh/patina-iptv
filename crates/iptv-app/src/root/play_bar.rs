@@ -159,12 +159,7 @@ pub(crate) fn build_play_bar_store(owner: Owner, epoch: Instant) -> PlayBarStore
                     crate::root::shared::data_version(owner);
                     crate::channel_name(ch)
                 }),
-                score_privacy: Rc::new(move || {
-                    crate::root::sports_watch::protects_playback_labels(owner)
-                }),
-                history_scores_hidden: Rc::new(move || {
-                    crate::root::sports_watch::history_scores_hidden(owner)
-                }),
+                score_privacy: Rc::new(move || crate::root::sports_watch::score_privacy(owner)),
                 // The shared list version moves as any window plays a
                 // channel or history is cleared (favorites republished).
                 recent_channels: Rc::new(move || {
@@ -452,7 +447,15 @@ impl PlayBarCoord {
             hide(self.0);
             return;
         }
-        let Some((channel, p)) = untracked(|| self.program()) else {
+        // If a replay's Sports panel is unavailable, ordinary programme
+        // details could expose an unmasked provider title or channel.
+        let program = untracked(|| {
+            if crate::root::sports_watch::replay_protects_scores(self.0) {
+                return None;
+            }
+            self.program()
+        });
+        let Some((channel, p)) = program else {
             crate::kit::toast::notify(crate::kit::i18n::tr("No information"));
             return;
         };
