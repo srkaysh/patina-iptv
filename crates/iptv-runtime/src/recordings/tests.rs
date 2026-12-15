@@ -367,13 +367,21 @@ async fn record_now_says_a_full_library_before_it_starts() {
     let owner = owner(&root);
     let media = server();
     let mut request = seed(&owner, &media.url).await;
-    // A sparse file takes the library to its budget without using the disk.
+    // Three reservations leave exactly enough library space for a fourth
+    // capture. One retained packet puts it over budget on every filesystem.
+    streams_at_once(&owner, 4, true);
+    let state = owner.recordings.shared();
+    let reservations = [JobId(-1), JobId(-2), JobId(-3)];
+    {
+        let mut data = state.lock();
+        let lease = data.lease(request.source);
+        for id in reservations {
+            data.active.insert(id, (lease.clone(), CancelToken::new()));
+        }
+    }
     let media = media_directory(&root);
     std::fs::create_dir_all(&media).unwrap();
-    std::fs::File::create(media.join("1.ts"))
-        .unwrap()
-        .set_len(iptv_core::recording::LIBRARY_BYTES - iptv_core::recording::MAX_BYTES + 188)
-        .unwrap();
+    std::fs::write(media.join("1.ts"), [0x47; 188]).unwrap();
     request.start = now();
     request.end = request.start + 20;
     let error = owner.schedule_recording(request.clone()).await.unwrap_err();
@@ -385,10 +393,13 @@ async fn record_now_says_a_full_library_before_it_starts() {
         owner.recording_snapshot().is_empty(),
         "nothing was accepted"
     );
-    // Room again: the same request starts.
+    // Keep the reservations. Removing just the packet lets the same request fit.
     std::fs::remove_file(media.join("1.ts")).unwrap();
     let id = owner.schedule_recording(request).await.unwrap();
     owner.stop_recording(id).await.unwrap();
+    for id in reservations {
+        assert!(state.lock().active.remove(&id).is_some());
+    }
     assert!(owner.drain_services());
 }
 
