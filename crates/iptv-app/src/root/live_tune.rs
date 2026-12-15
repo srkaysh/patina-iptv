@@ -430,9 +430,6 @@ pub(crate) fn watch_focused(ui: nsh_core::prelude::Owner) {
                 channel,
                 program_start: program.start,
             };
-            if selection == crate::guide::ProgramSelection::Upcoming {
-                crate::root::recordings::remember(ui, origin);
-            }
             crate::root::menu::open_description(ui, origin);
         }
     }

@@ -456,13 +456,6 @@ impl PlayBarCoord {
             crate::kit::toast::notify(crate::kit::i18n::tr("No information"));
             return;
         };
-        crate::root::recordings::remember(
-            self.0,
-            Origin {
-                channel,
-                program_start: p.start,
-            },
-        );
         crate::root::menu::open_description(
             self.0,
             Origin {

@@ -181,6 +181,8 @@ pub(crate) fn inline_layout(owner: Owner) -> (f32, f32, f32) {
     )
 }
 
+/// Saves whether the guide was in Groups before a reorder preview closes the
+/// guide columns, so the organization store can restore that pane on return.
 pub(crate) fn hooks(
     ui: nsh_core::prelude::Owner,
 ) -> crate::stores::organization::OrganizationHooks {

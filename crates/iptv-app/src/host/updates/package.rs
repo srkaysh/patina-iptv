@@ -121,20 +121,19 @@ impl PackageAction {
                     owner.retain_windows_setup(asset, setup);
                     return;
                 }
-                if owner.recording_background_needed() {
-                    owner.retain_windows_setup(asset, setup);
-                    return prompts.notify(key("Finish recording before installing the update."));
-                }
-                if !owner.shutdown_recording_host() {
-                    owner.retain_windows_setup(asset, setup);
-                    return prompts.notify(key(
-                        "The recording host is still closing. Try updating again.",
-                    ));
-                }
-                if owner.recording_background_needed() {
-                    owner.start_recordings();
-                    owner.retain_windows_setup(asset, setup);
-                    return prompts.notify(key("Finish recording before installing the update."));
+                match owner.shutdown_recording_host_for_update() {
+                    Some(true) => {}
+                    Some(false) => {
+                        owner.retain_windows_setup(asset, setup);
+                        return prompts.notify(key(
+                            "The recording host is still closing. Try updating again.",
+                        ));
+                    }
+                    None => {
+                        owner.retain_windows_setup(asset, setup);
+                        return prompts
+                            .notify(key("Finish recording before installing the update."));
+                    }
                 }
                 // Setup waits for every Patina process to exit, so a
                 // failure to start is still reported here, not after exit.

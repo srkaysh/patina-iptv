@@ -1081,6 +1081,7 @@ impl MenuStore {
     }
 
     pub(crate) fn open_description(&self, origin: Origin) {
+        (self.hooks().recording_action)(MenuRecordingAction::Remember(origin));
         self.description.set(Some(origin));
     }
 
@@ -2109,7 +2110,10 @@ impl MenuStore {
                                 ));
                             }
                         }
-                        MenuItem::Description => self.description.set(Some(origin)),
+                        MenuItem::Description => {
+                            // The program menu captured this airing in open_program_at.
+                            self.description.set(Some(origin));
+                        }
                         MenuItem::StartFromBeginning => {
                             let schedule = port.schedule();
                             let (now, _, _, _, _) = (hooks.guide_context)();

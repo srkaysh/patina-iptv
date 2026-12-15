@@ -116,6 +116,10 @@ pub mod host {
         pub fn shutdown_recording_host_if_idle(&self) -> Option<bool> {
             Some(true)
         }
+        /// No recorder needs to retire before installation on this platform.
+        pub fn shutdown_recording_host_for_update(&self) -> Option<bool> {
+            Some(true)
+        }
         pub fn recording_background_needed(&self) -> bool {
             false
         }
