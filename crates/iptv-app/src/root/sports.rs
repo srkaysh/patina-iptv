@@ -1495,35 +1495,80 @@ mod search_watch_tests {
             status: EventStatus::Live,
             scores: None,
         };
-        assert_eq!(
-            search_watch(&event, &option, 100, || panic!()),
-            SportsWatch::Upcoming
-        );
+        for (now, expected) in [
+            (100, SportsWatch::Upcoming),
+            (199, SportsWatch::Upcoming),
+            (200, SportsWatch::Upcoming),
+            (201, SportsWatch::Upcoming),
+            (239, SportsWatch::Upcoming),
+            (240, SportsWatch::Live),
+            (241, SportsWatch::Live),
+            (399, SportsWatch::Live),
+        ] {
+            assert_eq!(search_watch(&event, &option, now, || panic!()), expected);
+        }
+        event.interval = None;
         assert_eq!(
             search_watch(&event, &option, 200, || panic!()),
-            SportsWatch::Upcoming
-        );
-        assert_eq!(
-            search_watch(&event, &option, 400, || true),
-            SportsWatch::Replay
-        );
-        assert_eq!(
-            search_watch(&event, &option, 400, || false),
-            SportsWatch::Aired
-        );
-        assert_eq!(
-            search_watch(&event, &option, 240, || panic!()),
             SportsWatch::Live
         );
-        event.status = EventStatus::Final;
+        event.interval = Interval::new(240, 320);
         assert_eq!(
-            search_watch(&event, &option, 320, || panic!()),
-            SportsWatch::Aired
+            search_watch(&event, &option, 399, || panic!()),
+            SportsWatch::Live
         );
-        option.status = WatchStatus::Possible;
+
+        for status in [EventStatus::Live, EventStatus::Final] {
+            event.status = status;
+            for now in [400, 401] {
+                for (available, expected) in
+                    [(true, SportsWatch::Replay), (false, SportsWatch::Aired)]
+                {
+                    let mut called = false;
+                    let watch = search_watch(&event, &option, now, || {
+                        called = true;
+                        available
+                    });
+                    assert!(called);
+                    assert_eq!(watch, expected);
+                }
+            }
+        }
         assert_eq!(
-            search_watch(&event, &option, 300, || panic!()),
+            search_watch(&event, &option, 199, || panic!()),
+            SportsWatch::Upcoming
+        );
+        for now in [200, 320] {
+            assert_eq!(
+                search_watch(&event, &option, now, || panic!()),
+                SportsWatch::Aired
+            );
+        }
+        for status in [
+            WatchStatus::Possible,
+            WatchStatus::Stale,
+            WatchStatus::Restricted,
+        ] {
+            option.status = status;
+            for now in [199, 300, 400] {
+                assert_eq!(
+                    search_watch(&event, &option, now, || panic!()),
+                    SportsWatch::Unverified(status)
+                );
+            }
+        }
+        let labels = [
+            SportsWatch::Live,
+            SportsWatch::Replay,
+            SportsWatch::Upcoming,
+            SportsWatch::Aired,
             SportsWatch::Unverified(WatchStatus::Possible),
-        );
+            SportsWatch::Unverified(WatchStatus::Stale),
+            SportsWatch::Unverified(WatchStatus::Restricted),
+            SportsWatch::Unlisted,
+        ];
+        for pair in labels.windows(2) {
+            assert!(watch_rank(pair[0]) > watch_rank(pair[1]), "{pair:?}");
+        }
     }
 }
