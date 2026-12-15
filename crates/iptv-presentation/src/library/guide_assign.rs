@@ -49,6 +49,29 @@ pub enum Effect {
     Close,
 }
 
+/// Current guide binding summary for the channel being edited.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum CurrentBinding {
+    NoGuide,
+    Bound {
+        name: String,
+        source: String,
+        is_override: bool,
+    },
+    PendingOverride,
+    Unmatched,
+}
+
+/// Whether the channel already has an explicit choice, active binding, or
+/// legacy override that the chooser should stay open to let the viewer clear.
+pub fn has_existing_assignment(current: &Current) -> bool {
+    matches!(
+        current.choice,
+        Some(Choice::Channel { .. } | Choice::NoGuide)
+    ) || current.bound.is_some()
+        || current.has_legacy_override
+}
+
 /// What the chooser is for and what the store has.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Subject {
@@ -198,6 +221,31 @@ impl Picker {
             .iter()
             .find(|(f, _)| *f == feed)
             .map_or("", |(_, n)| n.as_str())
+    }
+
+    /// Classifies the channel's current guide binding for display.
+    pub fn current_binding(&self) -> CurrentBinding {
+        let subject = &self.subject;
+        let bound = subject.current.bound.as_ref().map(|(feed, id, kind)| {
+            let name = subject
+                .channels
+                .iter()
+                .find(|c| c.feed == *feed && c.epg_channel == *id)
+                .and_then(|c| c.name.clone())
+                .unwrap_or_else(|| id.clone());
+            CurrentBinding::Bound {
+                name,
+                source: self.feed_name(*feed).to_owned(),
+                is_override: matches!(kind, iptv_epg::MatchKind::Override),
+            }
+        });
+        match (&subject.current.choice, bound) {
+            (Some(Choice::NoGuide), _) => CurrentBinding::NoGuide,
+            (_, Some(bound)) => bound,
+            (Some(Choice::Channel { .. }), None) => CurrentBinding::PendingOverride,
+            (None, None) if subject.current.has_legacy_override => CurrentBinding::PendingOverride,
+            _ => CurrentBinding::Unmatched,
+        }
     }
 
     fn filter(&mut self) {
@@ -483,5 +531,117 @@ mod tests {
         assert_eq!(p.tap(1), None, "tapping filter toggles it and ends typing");
         assert!(!p.typing());
         assert_eq!(p.key(Key::Back), Some(Effect::Close));
+    }
+
+    #[test]
+    fn has_existing_assignment_covers_overrides_bounds_and_automatic() {
+        assert!(!has_existing_assignment(&Current::default()));
+        assert!(!has_existing_assignment(&Current {
+            choice: Some(Choice::Automatic),
+            bound: None,
+            has_legacy_override: false,
+        }));
+        assert!(has_existing_assignment(&Current {
+            choice: Some(Choice::NoGuide),
+            bound: None,
+            has_legacy_override: false,
+        }));
+        assert!(has_existing_assignment(&Current {
+            choice: Some(Choice::Channel {
+                feed: A,
+                epg_channel: "one.test".into(),
+            }),
+            bound: None,
+            has_legacy_override: false,
+        }));
+        assert!(has_existing_assignment(&Current {
+            choice: None,
+            bound: Some((A, "one.test".into(), MatchKind::TvgId)),
+            has_legacy_override: false,
+        }));
+        assert!(has_existing_assignment(&Current {
+            choice: None,
+            bound: None,
+            has_legacy_override: true,
+        }));
+    }
+
+    #[test]
+    fn current_binding_precedence_and_fallbacks() {
+        // NoGuide beats a stale bound override and legacy override.
+        let mut s = subject(Some(Choice::NoGuide));
+        s.current.bound = Some((A, "one.test".into(), MatchKind::Override));
+        s.current.has_legacy_override = true;
+        assert_eq!(Picker::new(s).current_binding(), CurrentBinding::NoGuide);
+
+        // Automatic bound match resolves display name + feed title with is_override = false.
+        let s = subject(Some(Choice::Automatic));
+        assert_eq!(
+            Picker::new(s).current_binding(),
+            CurrentBinding::Bound {
+                name: "Synthetic One".into(),
+                source: "The provider's guide".into(),
+                is_override: false,
+            }
+        );
+
+        // Bound override with unnamed channel falls back to epg_channel id.
+        let mut s = subject(Some(Choice::Channel {
+            feed: A,
+            epg_channel: "raw.id".into(),
+        }));
+        s.channels = vec![GuideChannel {
+            feed: A,
+            epg_channel: "raw.id".into(),
+            name: None,
+            assigned: true,
+        }];
+        s.current.bound = Some((A, "raw.id".into(), MatchKind::Override));
+        assert_eq!(
+            Picker::new(s).current_binding(),
+            CurrentBinding::Bound {
+                name: "raw.id".into(),
+                source: "The provider's guide".into(),
+                is_override: true,
+            }
+        );
+
+        // Bound match missing from channels and feeds falls back to id and empty source.
+        let mut s = subject(None);
+        s.channels.clear();
+        s.feeds.clear();
+        s.current.bound = Some((Feed(99), "missing.id".into(), MatchKind::Name));
+        assert_eq!(
+            Picker::new(s).current_binding(),
+            CurrentBinding::Bound {
+                name: "missing.id".into(),
+                source: String::new(),
+                is_override: false,
+            }
+        );
+
+        // PendingOverride for manual channel choice or legacy override without bound match.
+        let mut s = subject(Some(Choice::Channel {
+            feed: B,
+            epg_channel: "pending.id".into(),
+        }));
+        s.current.bound = None;
+        assert_eq!(
+            Picker::new(s).current_binding(),
+            CurrentBinding::PendingOverride
+        );
+
+        let mut s = subject(None);
+        s.current.bound = None;
+        s.current.has_legacy_override = true;
+        assert_eq!(
+            Picker::new(s).current_binding(),
+            CurrentBinding::PendingOverride
+        );
+
+        // Unmatched when neither choice nor bound nor legacy override applies.
+        let mut s = subject(Some(Choice::Automatic));
+        s.current.bound = None;
+        assert_eq!(Picker::new(s).current_binding(), CurrentBinding::Unmatched);
     }
 }
