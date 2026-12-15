@@ -665,7 +665,6 @@ root/live_tune.rs	root::player::try_player
 root/live_tune.rs	root::player_windows::awaiting_pin
 root/live_tune.rs	root::player_windows::on_surface_untracked
 root/live_tune.rs	root::player_windows::take_rollback
-root/live_tune.rs	root::recordings::remember
 root/live_tune.rs	root::shared::library_shown_untracked
 root/live_tune.rs	root::sports_tune::provide
 root/live_tune.rs	root::sports_tune::supersede
@@ -898,7 +897,6 @@ root/play_bar.rs	root::player::playing
 root/play_bar.rs	root::player::playing_untracked
 root/play_bar.rs	root::player::try_player
 root/play_bar.rs	root::recordings::recording_active
-root/play_bar.rs	root::recordings::remember
 root/play_bar.rs	root::recordings::toggle_current
 root/play_bar.rs	root::search::open
 root/play_bar.rs	root::shared::data_version

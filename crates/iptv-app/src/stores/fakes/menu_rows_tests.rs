@@ -1939,6 +1939,20 @@ fn ProgramMenuAiringFixture() -> impl IntoElement {
     assert_eq!(description.title, "Late Show");
     assert!(!description.can_record);
     assert_eq!(remember_calls(), expected);
+
+    store.close_description();
+    log.borrow_mut().clear();
+    store.open_description(Origin {
+        channel: 1,
+        program_start: 60,
+    });
+    let direct = store.description_view().expect("direct Details opens");
+    assert_eq!(direct.title, "Live Match");
+    assert!(direct.can_record);
+    assert_eq!(
+        remember_calls(),
+        ["hook::recording_action(Remember(Origin { channel: 1, program_start: 60 }))"]
+    );
     text("Program menu airing verified")
 }
 
