@@ -52,13 +52,72 @@ impl super::Player {
 
 /// Startup may claim an available resume only while the wizard is closed
 /// and nothing else is playing. Recheck after waiting for the saved row.
-pub(crate) fn may_start(ui: Owner, player: super::Player) -> bool {
+fn may_start(ui: Owner, player: super::Player) -> bool {
     player.wants_resume()
         && crate::wiring::settings::flag(iptv_settings::keys::RESUME_LAST_CHANNEL)
         && !crate::root::wizard::is_open_untracked(ui)
         && crate::root::player::playing_untracked(ui).is_none()
         && player.recorded.with_untracked(Option::is_none)
         && player.vod.with_untracked(Option::is_none)
+}
+
+/// Where Back should land if no saved group or favorite matches.
+pub(crate) enum GuideFocus {
+    ShowChannelIfUnmatched,
+    KeepIfUnmatched,
+}
+
+pub(crate) struct Candidate {
+    pub(crate) channel: usize,
+    pub(crate) name: String,
+    pub(crate) group: Option<String>,
+}
+
+/// Resolve the saved row only after the startup checks. A PIN can be
+/// canceled or the channel can move, so use the admitted row and name.
+pub(crate) fn start(ui: Owner, focus: GuideFocus, resolve: impl FnOnce() -> Option<Candidate>) {
+    let Some(player) = crate::root::player::try_player(ui) else {
+        return;
+    };
+    if !may_start(ui, player) {
+        return;
+    }
+    let Some(Candidate {
+        channel,
+        name,
+        group,
+    }) = resolve()
+    else {
+        return;
+    };
+    if !player.request_resume() {
+        return;
+    }
+    crate::root::live_tune::admitted(ui, player, channel, name, move |channel, name| {
+        if !player.resume_pending() {
+            return;
+        }
+        super::play(ui, channel, Playback::Live, TuneGroup::Saved(group.clone()));
+        if crate::root::player::playing_untracked(ui) != Some(channel) {
+            return;
+        }
+        player.set_startup_channel(name);
+        match focus {
+            GuideFocus::ShowChannelIfUnmatched => {
+                crate::guide::lists::show_resumed(ui, channel, group.as_deref())
+            }
+            GuideFocus::KeepIfUnmatched => {
+                crate::guide::lists::resumed(ui, channel, group.as_deref())
+            }
+        }
+        crate::root::chrome::apply(
+            ui,
+            crate::root::chrome::ChromeCommand::ApplyMode(
+                crate::kit::mode::Action::EnterFullscreen,
+            ),
+        );
+        crate::root::panels::show_playing(ui);
+    });
 }
 
 /// Startup, with the store open: starts `stored`'s last channel full
