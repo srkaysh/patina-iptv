@@ -1039,22 +1039,34 @@ fn commit_sports_source(
 
 /// An explicit Play or Pause is idempotent on every host. The play bar uses
 /// toggle_pause; dedicated media keys use this same local/remote dispatch.
-pub(crate) fn set_paused(ui: nsh_core::prelude::Owner, paused: bool) {
+pub(crate) fn set_paused(ui: Owner, paused: bool) {
+    apply_pause(ui, Some(paused));
+}
+
+pub fn toggle_pause(ui: Owner) {
+    apply_pause(ui, None);
+}
+
+fn apply_pause(ui: Owner, requested: Option<bool>) {
     let Some(player) = crate::root::player::try_player(ui) else {
         return;
     };
+    let cast = player.cast();
+    let local_paused = || crate::root::player::paused_untracked(ui);
+    let can_replay = || {
+        crate::playback::on_demand::active(ui)
+            && player.main().finished.get_untracked()
+            && player.main().accepts_native(None)
+    };
+    let paused = requested.unwrap_or_else(|| cast.toggle_target(local_paused(), can_replay));
     crate::playback::interruption::viewer_acted(ui);
-    if crate::root::cast::set_paused(ui, paused) {
+    if cast.set_paused(paused) {
         return;
     }
-    if !paused
-        && crate::playback::on_demand::active(ui)
-        && player.main().finished.get_untracked()
-        && player.main().accepts_native(None)
-    {
+    if !paused && can_replay() {
         crate::root::player::command(ui, crate::root::player::PlayerCommand::SetPaused(false));
         retry_surface(ui, 0, Default::default(), None);
-    } else if crate::root::player::paused_untracked(ui) != paused {
+    } else if local_paused() != paused {
         crate::root::player::command(ui, crate::root::player::PlayerCommand::SetPaused(paused));
         crate::playback::on_demand::flush(
             ui,
@@ -1062,17 +1074,6 @@ pub(crate) fn set_paused(ui: nsh_core::prelude::Owner, paused: bool) {
             crate::playback::on_demand::Flush::Checkpoint,
         );
     }
-}
-
-pub fn toggle_pause(ui: nsh_core::prelude::Owner) {
-    let Some(player) = crate::root::player::try_player(ui) else {
-        return;
-    };
-    let replay = !untracked(|| crate::root::cast::is_remote(ui))
-        && crate::playback::on_demand::active(ui)
-        && player.main().finished.get_untracked()
-        && player.main().accepts_native(None);
-    set_paused(ui, !replay && !crate::root::cast::paused_now(ui));
 }
 
 /// Applies the guide's user-controlled playback block before any PIN check.
@@ -1232,9 +1233,7 @@ fn stop_current(ui: nsh_core::prelude::Owner, handoff: Option<&iptv_core::parent
     if let Some(target) = handoff {
         crate::wiring::runtime_owner::runtime().parental_content_transferred(target);
     } else {
-        if let Some(cast) = crate::root::cast::store(ui) {
-            cast.clear_interruption();
-        }
+        native_player.cast().clear_interruption();
         crate::wiring::runtime_owner::runtime().parental_content_closed();
     }
     native_player.vod.set(None);
@@ -1251,7 +1250,7 @@ pub fn play_recording(
     let Some(native_player) = crate::root::player::try_player(ui) else {
         return;
     };
-    if crate::root::cast::refuse_local_playback(ui) {
+    if native_player.cast().refuse_local_playback() {
         return;
     }
     crate::playback::seek::cancel(ui);
@@ -1298,7 +1297,7 @@ pub fn play_vod(
     let Some(native_player) = crate::root::player::try_player(ui) else {
         return;
     };
-    if crate::root::cast::refuse_local_playback(ui) {
+    if native_player.cast().refuse_local_playback() {
         return;
     }
     crate::playback::interruption::viewer_acted(ui);
