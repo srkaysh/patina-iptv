@@ -853,3 +853,144 @@ fn channel_context_reorders_inline_with_the_pointer() {
         .unwrap();
     assert_eq!(rows[0].name, "Local B");
 }
+
+#[test]
+fn restoring_provider_order_cannot_reorder_a_replacement_playlist() {
+    let Some(home) = isolated!() else { return };
+    restore_provider_order(home, true);
+}
+
+#[test]
+fn restoring_provider_order_applies_to_the_original_playlist() {
+    let Some(home) = isolated!() else { return };
+    restore_provider_order(home, false);
+}
+
+fn restore_provider_order(home: crate::isolated::Home, replace: bool) {
+    use iptv_runtime::boundary_delay::hold_next;
+    use nsh_core::{ImageData, picker::PickedFile};
+    const WAIT: Duration = Duration::from_secs(10);
+
+    let server =
+        crate::support::Server::start(&[("/a", "Generated".into()), ("/b", "Generated".into())]);
+    let a = format!(
+        "#EXTINF:-1 group-title=\"News\",Local A\n{}\n",
+        server.url("/a")
+    );
+    let b = format!(
+        "#EXTINF:-1 group-title=\"News\",Local B\n{}\n",
+        server.url("/b")
+    );
+    let mut settings = Settings::new();
+    settings
+        .set("playlists.max_connections", iptv_settings::Value::Int(3))
+        .unwrap();
+    let playlist = format!("#EXTM3U\n{a}{b}");
+    let mut fixture = launch_playlist(
+        home,
+        settings,
+        &playlist,
+        |path, source| {
+            // A real reset must move A ahead of B on the unchanged playlist.
+            let mut store = crate::isolated::open_database(path).unwrap();
+            let first = &iptv_providers::m3u::parse_m3u(&playlist).channels.items[0].id;
+            store.set_favorite(source, first, false).unwrap();
+            store.set_favorite(source, first, true).unwrap();
+        },
+        |config| {
+            config.environment.idiom = nsh_core::platform::Idiom::Desktop;
+            config.environment.os = nsh_core::platform::Os::Linux;
+        },
+        |_| {},
+    );
+    let app = &mut fixture.app;
+    let source = fixture.source;
+    let db = || crate::isolated::open_database(&fixture.path).unwrap();
+    let uids = || db().source_uids().unwrap();
+    let old = uids();
+    assert_eq!(old[0].0, source);
+    let read = || {
+        db().load_channels(
+            source,
+            &ChannelQuery {
+                favorites_only: true,
+                ..Default::default()
+            },
+        )
+        .unwrap()
+        .into_iter()
+        .map(|c| c.name)
+        .collect::<Vec<_>>()
+    };
+    assert_eq!(read(), ["Local B", "Local A"]);
+    step(app.right_click("id:guide-row >> text:Local B"));
+    step(app.press("id:menu-panel >> text:Open in new window"));
+    step(app.hover("id:auxiliary-player-1 >> label:Video"));
+    step(app.press("id:auxiliary-player-1 >> label:TV guide"));
+    step(app.wait_for("id:auxiliary-player-1 >> id:guide-row >> text:Local A"));
+    step(app.press("id:auxiliary-player-1 >> id:guide-corner-back >> label:Groups"));
+    step(app.press("id:auxiliary-player-1 >> id:guide-groups >> text:Favorites"));
+    step(app.press_key("right"));
+    step(app.right_click("id:auxiliary-player-1 >> id:guide-row >> text:Local A"));
+    step(app.press("id:auxiliary-player-1 >> id:menu-panel >> text:Channel options…"));
+    let reset = "id:auxiliary-player-1 >> id:organization-screen >> text:Restore provider order";
+    step(app.wait_for(reset));
+    let held = hold_next("store_results", "favorite_order_read");
+    step(app.press(reset));
+    step(app.wait_outside("old provider order read", WAIT, || held.is_entered()));
+    if replace {
+        // Leave only delivery parked. The main window can delete and import normally.
+        step(app.press("id:app-ui >> id:guide-corner-back >> label:Groups"));
+        step(app.open_playlist_actions("Synthetic personalization"));
+        step(app.press("id:playlist-actions-list >> text:Delete"));
+        step(app.press("id:playlist-delete-confirmation >> text:Delete"));
+        step(app.wait_outside("old playlist removed", WAIT, || uids().is_empty()));
+        app.answer_picks_myself();
+        step(app.press("id:wizard-welcome-add"));
+        step(app.press("id:wizard-source-type"));
+        step(app.press("text:Playlist file"));
+        step(app.press("text:Choose a file…"));
+        step(app.wait_until("replacement file picker", WAIT, |screen| {
+            !screen.picks().is_empty()
+        }));
+        step(app.answer_pick(vec![PickedFile::new(
+            "Replacement.m3u",
+            "audio/x-mpegurl",
+            ImageData::new(format!("#EXTM3U\n{b}{a}").into_bytes()),
+        )]));
+        step(app.wait_for("text:Replacement.m3u"));
+        step(app.press("text:Add playlist"));
+        step(app.wait_for_import("text:Playlist added"));
+        step(app.press("text:Watch"));
+        step(app.wait_for_gone("text:Playlist added", WAIT));
+        step(app.wait_for("id:app-ui >> id:guide-header-details >> text:Replacement · News"));
+        step(app.wait_for_gone("id:settings-content", WAIT));
+        let replacement = uids();
+        assert_eq!(replacement.len(), 1);
+        assert_eq!(replacement[0].0, source);
+        assert_ne!(replacement[0].1, old[0].1);
+        for name in ["Local B", "Local A"] {
+            step(app.right_click(&format!("id:app-ui >> id:guide-row >> text:{name}")));
+            step(app.press("id:app-ui >> id:menu-panel >> text:Add to favorites"));
+            step(
+                app.wait_outside("replacement favorite committed", WAIT, || {
+                    read().last().is_some_and(|n| n == name)
+                }),
+            );
+        }
+        assert_eq!(read(), ["Local B", "Local A"]);
+    }
+    // Wait for the save decision even if deleting the playlist closed the editor.
+    let done = hold_next("store_results", "favorite_order_resolved");
+    held.release();
+    step(app.wait_outside("reset resolved", WAIT, || done.is_entered()));
+    done.release();
+    assert_eq!(
+        read(),
+        if replace {
+            ["Local B", "Local A"]
+        } else {
+            ["Local A", "Local B"]
+        }
+    );
+}
