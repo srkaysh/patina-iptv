@@ -441,9 +441,8 @@ async fn timeouts_and_connection_failures() {
     assert_eq!(err.kind, FetchErrorKind::Timeout, "{err}");
 
     // A closed port; credentials in the URL never reach the error.
-    let closed = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    let port = closed.local_addr().unwrap().port();
-    drop(closed);
+    let reserved = support::refused_endpoint();
+    let port = reserved.local_addr().unwrap().port();
     let url = format!(
         "http://127.0.0.1:{port}/player_api.php?username=demo-user&password=synthetic-pass"
     );

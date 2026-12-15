@@ -363,9 +363,8 @@ async fn failures_over_the_network_are_typed() {
     };
     let err = run(m3u(server.url("/nothing.m3u"))).await;
     assert_eq!(err.kind(), FailureKind::Server);
-    let closed = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    let port = closed.local_addr().unwrap().port();
-    drop(closed);
+    let reserved = support::refused_endpoint();
+    let port = reserved.local_addr().unwrap().port();
     let err = run(m3u(format!("http://127.0.0.1:{port}/list.m3u"))).await;
     assert_eq!(err.kind(), FailureKind::Network);
     let err = run(SourceConfig::Xtream(XtreamCredentials {
