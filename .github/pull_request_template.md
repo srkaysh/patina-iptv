@@ -2,6 +2,10 @@
 
 <!-- Briefly describe the changes and link any related issues or audit finding IDs. -->
 
+<!-- For workflow changes, name the decision owner, steps callers gain or lose,
+what survives an async wait and the tests that prove it. See
+https://github.com/teng-lin/patina-iptv/blob/master/docs/architecture/workflow-decisions.md -->
+
 ## Release note
 
 <!-- Optional. One plain-language sentence a user would notice, for the release's
