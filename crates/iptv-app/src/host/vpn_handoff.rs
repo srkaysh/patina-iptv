@@ -410,3 +410,235 @@ async fn write_response(
 
 #[cfg(any(target_os = "android", target_os = "linux"))]
 const SETUP_HTML: &str = include_str!("vpn_handoff.html");
+
+#[cfg(all(test, any(target_os = "android", target_os = "linux")))]
+mod tests {
+    use super::*;
+    use futures_util::StreamExt;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::{TcpListener, TcpStream};
+
+    async fn exchange(
+        expected_path: &str,
+        expected_host: &str,
+        request: &[u8],
+        responder: Option<Box<dyn FnOnce(IncomingSubmission) + Send>>,
+    ) -> String {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let (incoming_tx, mut incoming_rx) =
+            futures_channel::mpsc::unbounded::<IncomingSubmission>();
+        let path = expected_path.to_owned();
+        let host = expected_host.to_owned();
+
+        let server = tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            handle_connection(&mut stream, &path, &host, &incoming_tx).await;
+        });
+
+        let responder_task = match responder {
+            Some(f) => Some(tokio::spawn(async move {
+                if let Some(sub) = incoming_rx.next().await {
+                    f(sub);
+                }
+            })),
+            None => {
+                drop(incoming_rx);
+                None
+            }
+        };
+
+        let mut client = TcpStream::connect(addr).await.unwrap();
+        let _ = client.write_all(request).await;
+        let _ = client.shutdown().await;
+        let mut response = Vec::new();
+        let _ = client.read_to_end(&mut response).await;
+        server.await.unwrap();
+        if let Some(task) = responder_task {
+            task.await.unwrap();
+        }
+        String::from_utf8_lossy(&response).into_owned()
+    }
+
+    #[test]
+    fn constant_time_equality_handles_matches_mismatches_and_lengths() {
+        assert!(ct_eq(b"/s/abcd", b"/s/abcd"));
+        assert!(!ct_eq(b"/s/abcd", b"/s/abce"));
+        assert!(!ct_eq(b"/s/abcd", b"/s/abc"));
+        assert!(ct_eq(b"", b""));
+    }
+
+    #[test]
+    fn incoming_submission_respond_and_session_extend() {
+        let (sub, mut rx) = IncomingSubmission::for_test(b"synthetic-config");
+        assert_eq!(sub.payload.as_slice(), b"synthetic-config");
+        sub.respond(Ok(()));
+        assert_eq!(rx.try_recv(), Ok(Some(Ok(()))));
+
+        let (_tx, incoming_rx) = futures_channel::mpsc::unbounded();
+        let (_exp_tx, exp_rx) = futures_channel::oneshot::channel();
+        let session = HandoffSession::for_test(incoming_rx, exp_rx);
+        session.extend();
+        assert!(session.short_url.starts_with("http://"));
+    }
+
+    #[test]
+    fn handle_connection_get_returns_setup_html_and_security_headers() {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        rt.block_on(async {
+            let req = b"GET /s/token123 HTTP/1.1\r\nHost: 192.0.2.1:8080\r\n\r\n";
+            let res = exchange("/s/token123", "192.0.2.1:8080", req, None).await;
+            assert!(res.starts_with("HTTP/1.1 200 OK\r\n"), "{res}");
+            assert!(res.contains("Content-Type: text/html; charset=utf-8\r\n"));
+            assert!(res.contains("Cache-Control: no-store\r\n"));
+            assert!(res.contains("X-Content-Type-Options: nosniff\r\n"));
+            assert!(res.contains("X-Frame-Options: DENY\r\n"));
+            assert!(res.ends_with(SETUP_HTML));
+        });
+    }
+
+    #[test]
+    fn handle_connection_rejects_wrong_host_wrong_path_oversized_headers_and_bad_method() {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        rt.block_on(async {
+            let wrong_host = b"GET /s/token123 HTTP/1.1\r\nHost: 192.0.2.99:8080\r\n\r\n";
+            let res = exchange("/s/token123", "192.0.2.1:8080", wrong_host, None).await;
+            assert!(res.starts_with("HTTP/1.1 404 Not Found\r\n"), "{res}");
+
+            let wrong_path = b"GET /s/other HTTP/1.1\r\nHost: 192.0.2.1:8080\r\n\r\n";
+            let res = exchange("/s/token123", "192.0.2.1:8080", wrong_path, None).await;
+            assert!(res.starts_with("HTTP/1.1 404 Not Found\r\n"), "{res}");
+
+            let big_header = format!(
+                "GET /s/token123 HTTP/1.1\r\nX-Pad: {}\r\n\r\n",
+                "a".repeat(12000)
+            );
+            let res = exchange("/s/token123", "192.0.2.1:8080", big_header.as_bytes(), None).await;
+            assert!(
+                res.starts_with("HTTP/1.1 431 Request Header Fields Too Large\r\n"),
+                "{res}"
+            );
+
+            let bad_method = b"DELETE /s/token123 HTTP/1.1\r\nHost: 192.0.2.1:8080\r\n\r\n";
+            let res = exchange("/s/token123", "192.0.2.1:8080", bad_method, None).await;
+            assert!(
+                res.starts_with("HTTP/1.1 405 Method Not Allowed\r\n"),
+                "{res}"
+            );
+        });
+    }
+
+    #[test]
+    fn handle_connection_post_validates_length_truncation_and_replies() {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        rt.block_on(async {
+            // Zero Content-Length -> 422
+            let empty =
+                b"POST /s/tok HTTP/1.1\r\nHost: 192.0.2.1:8080\r\nContent-Length: 0\r\n\r\n";
+            let res = exchange("/s/tok", "192.0.2.1:8080", empty, None).await;
+            assert!(
+                res.starts_with("HTTP/1.1 422 Unprocessable Entity\r\n"),
+                "{res}"
+            );
+
+            // Truncated upload -> 400
+            let short =
+                b"POST /s/tok HTTP/1.1\r\nHost: 192.0.2.1:8080\r\nContent-Length: 20\r\n\r\nabc";
+            let res = exchange("/s/tok", "192.0.2.1:8080", short, None).await;
+            assert!(res.starts_with("HTTP/1.1 400 Bad Request\r\n"), "{res}");
+
+            // Receiver already closed -> 410 Gone
+            let valid =
+                b"POST /s/tok HTTP/1.1\r\nHost: 192.0.2.1:8080\r\nContent-Length: 5\r\n\r\nhello";
+            let res = exchange("/s/tok", "192.0.2.1:8080", valid, None).await;
+            assert!(res.starts_with("HTTP/1.1 410 Gone\r\n"), "{res}");
+
+            // Receiver accepts -> 200 OK
+            let res = exchange(
+                "/s/tok",
+                "192.0.2.1:8080",
+                valid,
+                Some(Box::new(|sub| {
+                    assert_eq!(sub.payload.as_slice(), b"hello");
+                    sub.respond(Ok(()));
+                })),
+            )
+            .await;
+            assert!(res.starts_with("HTTP/1.1 200 OK\r\n"), "{res}");
+            assert!(res.contains("Sent! Finish setup on your TV."));
+
+            // Receiver rejects -> 422 with message
+            let res = exchange(
+                "/s/tok",
+                "192.0.2.1:8080",
+                valid,
+                Some(Box::new(|sub| sub.respond(Err("Bad link".to_owned())))),
+            )
+            .await;
+            assert!(
+                res.starts_with("HTTP/1.1 422 Unprocessable Entity\r\n"),
+                "{res}"
+            );
+            assert!(res.ends_with("Bad link"));
+
+            // Receiver drops reply channel without responding -> 410 Gone
+            let res = exchange("/s/tok", "192.0.2.1:8080", valid, Some(Box::new(|_sub| {}))).await;
+            assert!(res.starts_with("HTTP/1.1 410 Gone\r\n"), "{res}");
+            assert!(res.contains("Setup was closed on the TV."));
+        });
+    }
+
+    #[test]
+    fn handle_connection_reads_body_across_multiple_chunks() {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        rt.block_on(async {
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let addr = listener.local_addr().unwrap();
+            let (incoming_tx, mut incoming_rx) =
+                futures_channel::mpsc::unbounded::<IncomingSubmission>();
+            let server = tokio::spawn(async move {
+                let (mut stream, _) = listener.accept().await.unwrap();
+                handle_connection(&mut stream, "/s/tok", "192.0.2.1:8080", &incoming_tx).await;
+            });
+            let responder = tokio::spawn(async move {
+                let sub = incoming_rx.next().await.unwrap();
+                assert_eq!(sub.payload.as_slice(), b"chunk1-chunk2");
+                sub.respond(Ok(()));
+            });
+
+            let mut client = TcpStream::connect(addr).await.unwrap();
+            client
+                .write_all(
+                    b"POST /s/tok HTTP/1.1\r\nHost: 192.0.2.1:8080\r\nContent-Length: 13\r\n\r\n",
+                )
+                .await
+                .unwrap();
+            client.flush().await.unwrap();
+            tokio::task::yield_now().await;
+            client.write_all(b"chunk1-").await.unwrap();
+            client.flush().await.unwrap();
+            tokio::task::yield_now().await;
+            client.write_all(b"chunk2").await.unwrap();
+            client.shutdown().await.unwrap();
+
+            let mut response = Vec::new();
+            client.read_to_end(&mut response).await.unwrap();
+            server.await.unwrap();
+            responder.await.unwrap();
+            let text = String::from_utf8_lossy(&response);
+            assert!(text.starts_with("HTTP/1.1 200 OK\r\n"), "{text}");
+        });
+    }
+}

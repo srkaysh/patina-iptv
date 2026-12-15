@@ -936,3 +936,603 @@ impl VpnControls for SettingsStore {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::cell::{Cell, RefCell};
+    use std::sync::Arc;
+    use std::task::{Context, Poll, Waker};
+
+    use iptv_core::sports::mappings::{Entry, Priority, Subject, Target as MappingTarget};
+    use iptv_core::vpn::VpnState;
+    use iptv_library::{Playlist, SourceId};
+    use iptv_presentation::settings::screen::Offer;
+    use iptv_runtime::model::{GuideStatus, SaveError};
+    use iptv_settings::{Settings, Value};
+    use zeroize::Zeroizing;
+
+    use crate::host::vpn::{CachedNode, VpnSummary};
+    use crate::host::vpn_handoff::IncomingSubmission;
+    use crate::stores::fakes::settings::FakeSettingsPort;
+    use crate::stores::ports::{BoxFuture, KeyboardPort, NoticePort, StoreNotice, TaskPort};
+    use crate::stores::settings_screen::SettingsPort;
+
+    #[derive(Clone, Default)]
+    struct TestTasks(Rc<RefCell<Vec<BoxFuture<()>>>>);
+    impl TestTasks {
+        fn run_until_stalled(&self) {
+            let waker = Waker::noop();
+            let mut cx = Context::from_waker(waker);
+            for _ in 0..16 {
+                let mut tasks = std::mem::take(&mut *self.0.borrow_mut());
+                if tasks.is_empty() {
+                    break;
+                }
+                let mut pending = Vec::new();
+                for mut fut in tasks.drain(..) {
+                    if matches!(fut.as_mut().poll(&mut cx), Poll::Pending) {
+                        pending.push(fut);
+                    }
+                }
+                self.0.borrow_mut().extend(pending);
+            }
+        }
+    }
+    impl TaskPort for TestTasks {
+        fn spawn(&self, fut: BoxFuture<()>) {
+            self.0.borrow_mut().push(fut);
+        }
+    }
+
+    struct RecordingKeyboard(Rc<Cell<usize>>);
+    impl KeyboardPort for RecordingKeyboard {
+        fn dismiss_keyboard(&self) {
+            self.0.set(self.0.get() + 1);
+        }
+    }
+
+    struct NoNotices;
+    impl NoticePort for NoNotices {
+        fn notify(&self, _notice: StoreNotice) {}
+    }
+
+    type VpnHandler = Box<dyn Fn(VpnCommand) -> BoxFuture<VpnReply>>;
+
+    struct VpnTestState {
+        inner: FakeSettingsPort,
+        handler: RefCell<VpnHandler>,
+        notices: RefCell<Vec<String>>,
+        commands: RefCell<Vec<String>>,
+        pin_required: Cell<bool>,
+    }
+
+    struct VpnTestPort(Rc<VpnTestState>);
+
+    impl SettingsPort for VpnTestPort {
+        fn vpn_state(&self) -> VpnState {
+            self.0.inner.vpn_state()
+        }
+        fn vpn_command(&self, cmd: VpnCommand) -> BoxFuture<VpnReply> {
+            let tag = match &cmd {
+                VpnCommand::InspectSummary => "InspectSummary".to_owned(),
+                VpnCommand::SetEnabled(on) => format!("SetEnabled({on})"),
+                VpnCommand::ImportText(t) => format!("ImportText({t})"),
+                VpnCommand::ImportRaw(_) => "ImportRaw".to_owned(),
+                VpnCommand::PasteClipboard => "PasteClipboard".to_owned(),
+                VpnCommand::ScanQr => "ScanQr".to_owned(),
+                VpnCommand::ImportFile => "ImportFile".to_owned(),
+                VpnCommand::SavePending {
+                    selected,
+                    turn_on,
+                    replace,
+                    ..
+                } => format!("SavePending({selected},{turn_on},{replace})"),
+                VpnCommand::SelectServer(i) => format!("SelectServer({i})"),
+                VpnCommand::UpdateServers => "UpdateServers".to_owned(),
+                VpnCommand::SetDns(ip) => format!("SetDns({ip})"),
+                VpnCommand::RemoveProfile => "RemoveProfile".to_owned(),
+                VpnCommand::Retry => "Retry".to_owned(),
+                VpnCommand::StartPhoneHandoff => "StartPhoneHandoff".to_owned(),
+            };
+            self.0.commands.borrow_mut().push(tag);
+            (self.0.handler.borrow())(cmd)
+        }
+        fn mapping_catalog(&self) -> BoxFuture<Option<Vec<Entry>>> {
+            self.0.inner.mapping_catalog()
+        }
+        fn set_mapping(
+            &self,
+            subject: Subject,
+            target: MappingTarget,
+            priority: Option<Priority>,
+        ) -> BoxFuture<bool> {
+            self.0.inner.set_mapping(subject, target, priority)
+        }
+        fn settings(&self) -> Arc<Settings> {
+            self.0.inner.settings()
+        }
+        fn set_setting(&self, key: &str, value: Value) -> Result<(), SaveError> {
+            self.0.inner.set_setting(key, value)
+        }
+        fn platform_offer(&self, key: &str) -> Offer {
+            self.0.inner.platform_offer(key)
+        }
+        fn playlists(&self) -> Vec<Playlist> {
+            self.0.inner.playlists()
+        }
+        fn toggle_playlist_enabled(&self, id: SourceId) -> BoxFuture<Result<(), bool>> {
+            self.0.inner.toggle_playlist_enabled(id)
+        }
+        fn parental_has_pin(&self) -> bool {
+            self.0.pin_required.get()
+        }
+        fn parental_settings_allowed(&self) -> bool {
+            !self.0.pin_required.get()
+        }
+        fn parental_content_closed(&self) {
+            self.0.inner.parental_content_closed()
+        }
+        fn restore_is_pending(&self) -> bool {
+            self.0.inner.restore_is_pending()
+        }
+        fn guide_status(&self) -> GuideStatus {
+            self.0.inner.guide_status()
+        }
+        fn shown_source(&self) -> Option<SourceId> {
+            self.0.inner.shown_source()
+        }
+        fn shown_sources(&self) -> Vec<SourceId> {
+            self.0.inner.shown_sources()
+        }
+        fn shown_sources_summary(&self) -> Option<(usize, usize, usize)> {
+            self.0.inner.shown_sources_summary()
+        }
+        fn clear_watch_history(&self) -> BoxFuture<bool> {
+            self.0.inner.clear_watch_history()
+        }
+        fn refresh_watch_order(&self) {
+            self.0.inner.refresh_watch_order()
+        }
+        fn update_guide_now(&self, on_done: Box<dyn FnOnce()>) -> bool {
+            self.0.inner.update_guide_now(on_done)
+        }
+        fn clear_guide_data(&self, on_done: Box<dyn FnOnce(bool)>) -> bool {
+            self.0.inner.clear_guide_data(on_done)
+        }
+        fn switch_all_playlists(&self) {
+            self.0.inner.switch_all_playlists()
+        }
+        fn refresh_all_playlists(&self) {
+            self.0.inner.refresh_all_playlists()
+        }
+        fn open_url(&self, url: &'static str) -> BoxFuture<bool> {
+            self.0.inner.open_url(url)
+        }
+        fn run_diagnostics(&self, create_picker: bool, pacing: Vec<String>) {
+            self.0.inner.run_diagnostics(create_picker, pacing)
+        }
+        fn system_never_matches_frame_rate(&self) -> bool {
+            self.0.inner.system_never_matches_frame_rate()
+        }
+        fn is_linux(&self) -> bool {
+            self.0.inner.is_linux()
+        }
+        fn text_factor(&self) -> f32 {
+            self.0.inner.text_factor()
+        }
+        fn notify_raw(&self, message: &str) {
+            self.0.notices.borrow_mut().push(message.to_owned());
+        }
+    }
+
+    fn feed_pending(count: usize, skipped: usize) -> PendingImport {
+        let nodes = (0..count)
+            .map(|i| CachedNode {
+                label: format!("Server {i}"),
+                protocol: "VLESS",
+                body: Zeroizing::new(format!("vless://node-{i}")),
+            })
+            .collect();
+        PendingImport::Feed {
+            url: None,
+            nodes,
+            skipped,
+            dns: IpAddr::V4(Ipv4Addr::new(1, 1, 1, 1)),
+        }
+    }
+
+    fn with_vpn_store(
+        handler: impl Fn(VpnCommand) -> BoxFuture<VpnReply> + 'static,
+        f: impl FnOnce(SettingsStore, Rc<VpnTestState>, Rc<Cell<usize>>, &TestTasks),
+    ) {
+        let rt = nsh_core::element::Runtime::default();
+        let _entered = rt.enter();
+        let pool = TestTasks::default();
+        let dismissed = Rc::new(Cell::new(0));
+        let (owner, ()) = nsh_core::element::create_root(|| {
+            let values = nsh_core::prelude::signal(Arc::new(Settings::default()));
+            let inner = FakeSettingsPort::new(values);
+            inner.vpn.set(VpnState::Off);
+            let state = Rc::new(VpnTestState {
+                inner,
+                handler: RefCell::new(Box::new(handler)),
+                notices: RefCell::new(Vec::new()),
+                commands: RefCell::new(Vec::new()),
+                pin_required: Cell::new(false),
+            });
+            let store = SettingsStore::new(
+                VpnTestPort(Rc::clone(&state)),
+                pool.clone(),
+                NoNotices,
+                RecordingKeyboard(Rc::clone(&dismissed)),
+                crate::stores::fakes::settings::hooks(),
+            );
+            store.open();
+            f(store, state, dismissed, &pool);
+        });
+        owner.dispose();
+    }
+
+    #[test]
+    fn enter_link_and_custom_dns_flows_cover_validation_submit_and_cancel() {
+        with_vpn_store(
+            |cmd| match cmd {
+                VpnCommand::ImportText(text) if text == "bad" => {
+                    Box::pin(async { VpnReply::Import(ImportResult::Failed("Invalid".to_owned())) })
+                }
+                VpnCommand::ImportText(text) if text == "cancel" => {
+                    Box::pin(async { VpnReply::Import(ImportResult::Canceled) })
+                }
+                VpnCommand::ImportText(_) => {
+                    Box::pin(async { VpnReply::Import(ImportResult::Ready(feed_pending(2, 1))) })
+                }
+                VpnCommand::SetDns(_) => Box::pin(async { VpnReply::Ok(true) }),
+                VpnCommand::InspectSummary => {
+                    Box::pin(async { VpnReply::Summary(VpnSummary::default()) })
+                }
+                _ => Box::pin(async { VpnReply::Done }),
+            },
+            |store, state, dismissed, pool| {
+                // Custom DNS validation error and success
+                store.open_vpn_enter_link(true);
+                assert!(store.vpn_flow_active());
+                assert!(store.vpn_editing_text());
+                store.vpn_action_inner(VpnAction::SetLinkText("not-an-ip".to_owned()));
+                store.vpn_action_inner(VpnAction::SubmitLink);
+                let Some(VpnEditorView::Link { note, .. }) = store.vpn_ui_inner().editor else {
+                    panic!("expected Link editor");
+                };
+                assert!(note.contains("IPv4"), "{note}");
+
+                store.vpn_action_inner(VpnAction::SetLinkText("8.8.8.8".to_owned()));
+                store.vpn_action_inner(VpnAction::SubmitLink);
+                pool.run_until_stalled();
+                assert!(!store.vpn_flow_active());
+                assert!(
+                    state
+                        .commands
+                        .borrow()
+                        .iter()
+                        .any(|c| c == "SetDns(8.8.8.8)")
+                );
+                assert_eq!(dismissed.get(), 1);
+
+                // Link import failure, cancel, and ready -> server picker
+                store.open_vpn_enter_link(false);
+                store.vpn_action_inner(VpnAction::SetLinkText("bad".to_owned()));
+                store.vpn_action_inner(VpnAction::SubmitLink);
+                pool.run_until_stalled();
+                let Some(VpnEditorView::Link { note, .. }) = store.vpn_ui_inner().editor else {
+                    panic!("expected Link editor after failure");
+                };
+                assert_eq!(note, "Invalid");
+
+                store.vpn_action_inner(VpnAction::SetLinkText("cancel".to_owned()));
+                store.vpn_action_inner(VpnAction::SubmitLink);
+                pool.run_until_stalled();
+                assert!(!store.vpn_flow_active());
+
+                store.open_vpn_enter_link(false);
+                store.vpn_action_inner(VpnAction::SetLinkText("vless://ok".to_owned()));
+                store.vpn_action_inner(VpnAction::SubmitLink);
+                pool.run_until_stalled();
+                match store.vpn_ui_inner().editor {
+                    Some(VpnEditorView::ServerPicker {
+                        options,
+                        is_import,
+                        subtitle,
+                        ..
+                    }) => {
+                        assert!(is_import);
+                        assert_eq!(options.len(), 2);
+                        assert!(subtitle.contains("2"));
+                    }
+                    other => panic!("expected ServerPicker, got {other:?}"),
+                }
+
+                // Back key on EnterLink cancels and dismisses keyboard
+                store.open_vpn_enter_link(false);
+                let before = dismissed.get();
+                store.vpn_key(Key::Back);
+                assert!(!store.vpn_flow_active());
+                assert_eq!(dismissed.get(), before + 1);
+            },
+        );
+    }
+
+    #[test]
+    fn server_picker_import_cached_and_dns_picker_dpad_navigation() {
+        with_vpn_store(
+            |cmd| match cmd {
+                VpnCommand::SavePending { .. }
+                | VpnCommand::SelectServer(_)
+                | VpnCommand::SetDns(_) => Box::pin(async { VpnReply::Ok(true) }),
+                VpnCommand::InspectSummary => Box::pin(async {
+                    VpnReply::Summary(VpnSummary {
+                        has_profile: true,
+                        servers: vec![("Alpha".to_owned(), "VLESS"), ("Beta".to_owned(), "SS")],
+                        selected_server: Some(1),
+                        dns: Some(IpAddr::V4(Ipv4Addr::new(8, 8, 8, 8))),
+                        ..VpnSummary::default()
+                    })
+                }),
+                _ => Box::pin(async { VpnReply::Done }),
+            },
+            |store, state, _dismissed, pool| {
+                // Empty cached server picker emits notice
+                store.open_vpn_server_picker_cached();
+                assert!(!store.vpn_flow_active());
+                assert!(!state.notices.borrow().is_empty());
+
+                // Refresh summary, then open cached server picker & pick index 0
+                store.refresh_vpn_summary();
+                pool.run_until_stalled();
+                store.open_vpn_server_picker_cached();
+                assert!(matches!(
+                    store.vpn_ui_inner().editor,
+                    Some(VpnEditorView::ServerPicker {
+                        is_import: false,
+                        selected: 1,
+                        ..
+                    })
+                ));
+                store.vpn_key(Key::Up);
+                store.vpn_key(Key::Ok);
+                pool.run_until_stalled();
+                assert!(
+                    state
+                        .commands
+                        .borrow()
+                        .iter()
+                        .any(|c| c == "SelectServer(0)")
+                );
+
+                // Import picker with 2 servers: navigate down to footer, Left to Save, Ok
+                store.present_pending_import(feed_pending(2, 0));
+                store.vpn_key(Key::Down); // focus server 1
+                store.vpn_key(Key::Ok); // selects server 1, moves footer_focus to Some(2)
+                store.vpn_key(Key::Left); // footer_focus -> Some(1) (Save)
+                store.vpn_key(Key::Left); // footer_focus -> Some(0) (Cancel)
+                store.vpn_key(Key::Right); // footer_focus -> Some(1) (Save)
+                store.vpn_key(Key::Ok); // SaveImport { turn_on: false }
+                pool.run_until_stalled();
+                assert!(
+                    state
+                        .commands
+                        .borrow()
+                        .iter()
+                        .any(|c| c.starts_with("SavePending(1,false,"))
+                );
+
+                // Single-server import: footer starts at Some(2) (Save and turn on)
+                store.present_pending_import(feed_pending(1, 0));
+                store.vpn_key(Key::Up); // leaves footer
+                store.vpn_key(Key::Down); // returns to footer Some(2)
+                store.vpn_key(Key::Ok); // SaveImport { turn_on: true }
+                pool.run_until_stalled();
+                assert!(
+                    state
+                        .commands
+                        .borrow()
+                        .iter()
+                        .any(|c| c.starts_with("SavePending(0,true,"))
+                );
+
+                // DNS picker: select preset 1.1.1.1, then select Custom IP
+                store.open_vpn_dns_picker();
+                assert!(matches!(
+                    store.vpn_ui_inner().editor,
+                    Some(VpnEditorView::ServerPicker { selected: 1, .. })
+                ));
+                store.vpn_action_inner(VpnAction::PickServer(0));
+                pool.run_until_stalled();
+                assert!(
+                    state
+                        .commands
+                        .borrow()
+                        .iter()
+                        .any(|c| c == "SetDns(1.1.1.1)")
+                );
+
+                store.open_vpn_dns_picker();
+                store.vpn_action_inner(VpnAction::PickServer(DNS_PRESETS.len()));
+                assert!(matches!(
+                    store.vpn_ui_inner().editor,
+                    Some(VpnEditorView::Link { .. })
+                ));
+            },
+        );
+    }
+
+    #[test]
+    fn phone_setup_handles_start_failure_extend_fallback_incoming_and_expiry() {
+        let sessions: Rc<RefCell<Vec<Option<HandoffSession>>>> = Rc::new(RefCell::new(Vec::new()));
+        let sessions_for_handler = Rc::clone(&sessions);
+        with_vpn_store(
+            move |cmd| match cmd {
+                VpnCommand::StartPhoneHandoff => {
+                    let next = sessions_for_handler.borrow_mut().remove(0);
+                    Box::pin(async move { VpnReply::Handoff(next) })
+                }
+                VpnCommand::ImportRaw(bytes) => {
+                    let res = match bytes.as_slice() {
+                        b"bad" => ImportResult::Failed("Bad payload".to_owned()),
+                        b"cancel" => ImportResult::Canceled,
+                        _ => ImportResult::Ready(feed_pending(1, 0)),
+                    };
+                    Box::pin(async move { VpnReply::Import(res) })
+                }
+                _ => Box::pin(async { VpnReply::Done }),
+            },
+            |store, state, _dismissed, pool| {
+                // Failed start emits notice
+                sessions.borrow_mut().push(None);
+                store.open_vpn_phone_setup();
+                pool.run_until_stalled();
+                assert!(!store.vpn_flow_active());
+                assert!(!state.notices.borrow().is_empty());
+
+                // Live session: extend, failed submission, canceled submission, ready submission
+                let (inc_tx, inc_rx) = futures_channel::mpsc::unbounded();
+                let (_exp_tx, exp_rx) = futures_channel::oneshot::channel();
+                sessions
+                    .borrow_mut()
+                    .push(Some(HandoffSession::for_test(inc_rx, exp_rx)));
+                store.open_vpn_phone_setup();
+                pool.run_until_stalled();
+                assert!(matches!(
+                    store.vpn_ui_inner().editor,
+                    Some(VpnEditorView::PhoneSetup { expired: false, .. })
+                ));
+
+                // D-pad Right/Left/Ok on PhoneSetup (Extend)
+                store.vpn_key(Key::Right);
+                store.vpn_key(Key::Left);
+                store.vpn_key(Key::Ok); // ExtendPhoneSetup
+                assert!(state.notices.borrow().iter().any(|n| n.contains("5")));
+
+                let (bad_sub, mut bad_reply) = IncomingSubmission::for_test(b"bad");
+                inc_tx.unbounded_send(bad_sub).unwrap();
+                pool.run_until_stalled();
+                assert_eq!(
+                    bad_reply.try_recv(),
+                    Ok(Some(Err("Bad payload".to_owned())))
+                );
+
+                let (cancel_sub, mut cancel_reply) = IncomingSubmission::for_test(b"cancel");
+                inc_tx.unbounded_send(cancel_sub).unwrap();
+                pool.run_until_stalled();
+                assert!(matches!(cancel_reply.try_recv(), Ok(Some(Err(_)))));
+
+                let (ok_sub, mut ok_reply) = IncomingSubmission::for_test(b"good");
+                inc_tx.unbounded_send(ok_sub).unwrap();
+                pool.run_until_stalled();
+                assert_eq!(ok_reply.try_recv(), Ok(Some(Ok(()))));
+                assert!(matches!(
+                    store.vpn_ui_inner().editor,
+                    Some(VpnEditorView::ServerPicker {
+                        is_import: true,
+                        ..
+                    })
+                ));
+
+                // Expiration path + RestartPhoneSetup + FallbackEnterLink
+                let (_inc_tx2, inc_rx2) = futures_channel::mpsc::unbounded();
+                let (exp_tx2, exp_rx2) = futures_channel::oneshot::channel();
+                let (_inc_tx3, inc_rx3) = futures_channel::mpsc::unbounded();
+                let (_exp_tx3, exp_rx3) = futures_channel::oneshot::channel();
+                sessions
+                    .borrow_mut()
+                    .push(Some(HandoffSession::for_test(inc_rx2, exp_rx2)));
+                sessions
+                    .borrow_mut()
+                    .push(Some(HandoffSession::for_test(inc_rx3, exp_rx3)));
+                store.open_vpn_phone_setup();
+                pool.run_until_stalled();
+                exp_tx2.send(()).unwrap();
+                pool.run_until_stalled();
+                assert!(matches!(
+                    store.vpn_ui_inner().editor,
+                    Some(VpnEditorView::PhoneSetup { expired: true, .. })
+                ));
+                // Ok on expired focus 0 triggers RestartPhoneSetup
+                store.vpn_key(Key::Ok);
+                pool.run_until_stalled();
+                assert!(matches!(
+                    store.vpn_ui_inner().editor,
+                    Some(VpnEditorView::PhoneSetup { expired: false, .. })
+                ));
+                // Focus 1 -> FallbackEnterLink
+                store.vpn_key(Key::Right);
+                store.vpn_key(Key::Ok);
+                assert!(matches!(
+                    store.vpn_ui_inner().editor,
+                    Some(VpnEditorView::Link { .. })
+                ));
+            },
+        );
+    }
+
+    #[test]
+    fn blocked_banner_keys_dispatch_switch_retry_turn_off_and_open_settings() {
+        with_vpn_store(
+            |cmd| match cmd {
+                VpnCommand::InspectSummary => Box::pin(async {
+                    VpnReply::Summary(VpnSummary {
+                        has_profile: true,
+                        servers: vec![("Alpha".to_owned(), "VLESS")],
+                        selected_server: Some(0),
+                        ..VpnSummary::default()
+                    })
+                }),
+                VpnCommand::Retry => Box::pin(async { VpnReply::Done }),
+                VpnCommand::SetEnabled(_) => Box::pin(async { VpnReply::State(VpnState::Off) }),
+                _ => Box::pin(async { VpnReply::Done }),
+            },
+            |store, state, _dismissed, pool| {
+                // Not blocked -> returns false
+                assert!(!store.vpn_banner_key(Key::Ok));
+
+                state.inner.vpn.set(VpnState::Blocked);
+                assert_eq!(store.vpn_ui_inner().blocked, Some(0));
+
+                // Focus 0 -> OpenBlockedSwitchServer
+                assert!(store.vpn_banner_key(Key::Ok));
+                pool.run_until_stalled();
+                assert!(matches!(
+                    store.vpn_ui_inner().editor,
+                    Some(VpnEditorView::ServerPicker {
+                        is_import: false,
+                        ..
+                    })
+                ));
+                store.clear_vpn_flow();
+
+                // Focus 1 -> RetryNow
+                assert!(store.vpn_banner_key(Key::Right));
+                assert!(store.vpn_banner_key(Key::Ok));
+                pool.run_until_stalled();
+                assert!(state.commands.borrow().iter().any(|c| c == "Retry"));
+
+                // Focus 2 -> TurnOffVpn
+                assert!(store.vpn_banner_key(Key::Right));
+                assert!(store.vpn_banner_key(Key::Ok));
+                pool.run_until_stalled();
+                assert!(
+                    state
+                        .commands
+                        .borrow()
+                        .iter()
+                        .any(|c| c == "SetEnabled(false)")
+                );
+
+                // Focus 3 -> OpenVpnSettings, Left moves back
+                assert!(store.vpn_banner_key(Key::Right));
+                assert!(store.vpn_banner_key(Key::Ok));
+                assert!(store.vpn_banner_key(Key::Left));
+                assert!(!store.vpn_banner_key(Key::Up));
+            },
+        );
+    }
+}

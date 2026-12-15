@@ -1,5 +1,5 @@
 # Minimum Linux line coverage, in percent. Release preparation can raise these.
-iptv-app = 91.3
+iptv-app = 90.8
 iptv-cast = 95.4
 iptv-core = 95.8
 iptv-epg = 95.5

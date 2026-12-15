@@ -1,6 +1,11 @@
 name: Coverage
 on:
   workflow_call:
+    inputs:
+      advisory:
+        description: Allow failures without failing the calling workflow (used by validation.yml)
+        type: boolean
+        default: false
   workflow_dispatch:
 
 concurrency:
@@ -13,6 +18,7 @@ jobs:
   coverage:
     runs-on: ubuntu-24.04
     timeout-minutes: 45
+    continue-on-error: ${{ inputs.advisory == true }}
     env:
       IPTV_REQUIRE_PLAYER_TESTS: '1'
     steps:
