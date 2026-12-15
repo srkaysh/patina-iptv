@@ -23,7 +23,9 @@ fn live_port_enables_only_the_protection_for_the_content_kind() {
     use iptv_settings::Value;
     use iptv_settings::keys::{PARENTAL_LIVE_ENABLED, PARENTAL_VOD_ENABLED};
 
+    // Injected store-result delays use the current Tokio timer.
     let executor = tokio::runtime::Builder::new_current_thread()
+        .enable_time()
         .build()
         .unwrap();
     executor.block_on(async {
