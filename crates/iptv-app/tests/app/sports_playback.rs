@@ -1517,6 +1517,88 @@ fn kickoff_watch_keeps_the_matchup_without_opening_sports_after_relaunch() {
 }
 
 #[test]
+fn a_saved_sports_notification_opens_details_without_a_delivery_receipt() {
+    use nsh_core::{
+        Command, EventKind, EventPayload, PayloadValue, ROOT_ID,
+        notifications::{NotificationCommand, NotificationEvent},
+        time::Clock,
+    };
+
+    fn here() {}
+    let Some(home) = kickoff_test_home(std::any::type_name_of_val(&here)) else {
+        return;
+    };
+    let server = streams();
+    let now = crate::support::now().div_euclid(60) * 60;
+    // The generated game's airing begins at now + 3,600, fifteen minutes
+    // after this wall clock. Its ten-minute advance notice is not due.
+    let clock = Clock::manual(std::time::UNIX_EPOCH + Duration::from_secs((now + 2_700) as u64));
+    let mut fixture = launch_with_guide(
+        home,
+        &server,
+        false,
+        iptv_app::generated_sports_guide(now),
+        |config| {
+            config.clock = clock;
+            config.environment.notifications = true;
+        },
+    );
+    let app = &mut fixture.app;
+    step(app.set_viewport(Size::new(px(390.0), px(740.0))));
+    let commands = crate::recorded::Recorded::<Vec<NotificationCommand>>::default();
+    let observer = commands.clone();
+    app.observe(move |_, batch| {
+        for item in &batch.items {
+            if let MountItem::Command {
+                command: Command::Notification(command),
+                ..
+            } = item
+            {
+                observer.record(|commands| commands.push(command.clone()));
+            }
+        }
+    });
+    open_rail_item(app, "Sports hub");
+    step(app.press("id:sports-agenda-groups >> role:tab[NBA]"));
+    step(app.press("id:sports-agenda-events >> role:button[Northport – Summit]"));
+    wait_text(app, "menu-title", OTHER_GAME);
+    step(app.press("id:menu-panel >> role:menuitem[Remind me 10 minutes before the airing]"));
+    step(app.wait_for("id:menu-panel >> role:menuitem[Cancel reminder]"));
+    let saved = open_database(&fixture.path)
+        .unwrap()
+        .sports_reminders()
+        .unwrap();
+    let [saved] = saved.as_slice() else {
+        panic!("expected exactly one saved reminder");
+    };
+    assert_eq!(saved.lead_seconds, 600);
+    let id = format!("patina-sports-{}", saved.key.0);
+    let opens = iptv_app::player_opens(0);
+    step(app.press_key("escape"));
+    step(app.wait_for_gone("id:menu-title", WAIT));
+    app.engine().control().dispatch_event(
+        ROOT_ID,
+        EventKind::Notification,
+        EventPayload::Map(vec![(
+            NotificationEvent::PRESSED,
+            PayloadValue::Str(id.clone()),
+        )]),
+    );
+    wait_text(app, "menu-title", OTHER_GAME);
+    assert_eq!(iptv_app::player_opens(0), opens);
+    commands.never(
+        "the future reminder was not delivered during the test",
+        |items| {
+            items.iter().any(|command| {
+                matches!(
+                    command, NotificationCommand::Show { notification, .. } if notification.id == id
+                )
+            })
+        },
+    );
+}
+
+#[test]
 fn kickoff_watch_is_reachable_by_remote_in_the_hub() {
     use crate::headless::AppHeadlessExt as _;
     use nsh_tv::RemoteKey;
