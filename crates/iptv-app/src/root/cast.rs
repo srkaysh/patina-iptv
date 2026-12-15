@@ -4,7 +4,6 @@ use std::rc::Rc;
 
 use iptv_core::cast::Command;
 use iptv_nav::Action;
-use iptv_presentation::cast::LocalPlaybackRestriction;
 use nsh_core::prelude::*;
 
 use crate::stores::cast::{CastChooserAction, CastHooks, CastStore, PairingAction};
@@ -63,35 +62,36 @@ pub(crate) fn destination_selected(owner: Owner, value: &str) -> bool {
     store(owner).is_some_and(|s| s.destination_selected(value))
 }
 
-fn restriction(store: CastStore) -> Option<LocalPlaybackRestriction> {
-    // Subscribe to both flags even when the active receiver masks a busy change.
-    iptv_presentation::cast::local_playback_restriction(store.is_remote(), store.is_busy())
+// Keep the original window and eligibility probes on the production binding.
+#[cfg(test)]
+pub(crate) fn stop(owner: Owner) {
+    crate::playback::player::cast_playback(owner).stop_if_casting();
 }
 
-/// Silent query for views and callers that supply their own response.
-pub(crate) fn local_playback_restriction(owner: Owner) -> Option<LocalPlaybackRestriction> {
-    store(owner).and_then(restriction)
+#[cfg(test)]
+pub(crate) fn set_paused(owner: Owner, paused: bool) -> bool {
+    crate::playback::player::cast_playback(owner)
+        .route_pause(Some(paused), || false, || false)
+        .is_none()
+}
+
+#[cfg(test)]
+pub(crate) fn local_playback_restriction(
+    owner: Owner,
+) -> Option<iptv_presentation::cast::LocalPlaybackRestriction> {
+    crate::playback::player::cast_playback(owner).restriction()
 }
 
 /// Reject a blocked action with the standard notice, without subscribing to the store.
 pub(crate) fn refuse_local_playback(owner: Owner) -> bool {
-    let Some(store) = store(owner) else {
-        return false;
-    };
-    if untracked(|| restriction(store)).is_none() {
-        return false;
-    }
-    store.notify_local_blocked();
-    true
+    crate::playback::player::cast_playback(owner).refuse_local_playback()
 }
 
 pub(crate) fn paused(owner: Owner) -> bool {
-    store(owner).is_some_and(|cast| cast.interrupted())
-        || paused_intent(owner).unwrap_or_else(|| crate::root::player::paused(owner))
-}
-
-pub(crate) fn paused_now(owner: Owner) -> bool {
-    untracked(|| paused(owner))
+    store(owner)
+        .as_ref()
+        .and_then(crate::wiring::cast_playback::pause_override)
+        .unwrap_or_else(|| crate::root::player::paused(owner))
 }
 
 pub(crate) fn open(owner: Owner) {
@@ -114,22 +114,6 @@ pub(crate) fn bump_airplay_menu(owner: Owner) {
 
 pub(crate) fn change(owner: Owner, channel: usize) -> bool {
     store(owner).is_some_and(|s| s.change(channel))
-}
-
-pub(crate) fn set_paused(owner: Owner, paused: bool) -> bool {
-    store(owner).is_some_and(|s| s.set_paused(paused))
-}
-
-pub(crate) fn stop(owner: Owner) {
-    if let Some(s) = store(owner) {
-        s.stop();
-    }
-}
-
-pub(crate) fn clear_interruption(owner: Owner) {
-    if let Some(s) = store(owner) {
-        s.clear_interruption();
-    }
 }
 
 pub(crate) fn volume(owner: Owner, command: Command) -> bool {

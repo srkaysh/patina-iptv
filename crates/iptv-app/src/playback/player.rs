@@ -42,6 +42,7 @@ use crate::playback::seek;
 use crate::root::live_tune::{
     TuneId, TuneKind, TuneRequest, admit_tile, admitted as live_admitted, live_target,
 };
+use crate::wiring::cast_playback::CastPlayback;
 use crate::wiring::runtime_owner::runtime;
 use crate::{Playback, ViewMode};
 use iptv_core::guide::Schedule;
@@ -412,6 +413,7 @@ impl Stream {
 /// Playback state beside [`Ui`]'s `playing`/`playback` (signals are `Copy`).
 #[derive(Clone, Copy)]
 pub struct Player {
+    cast: Stored<CastPlayback>,
     pub vod: Signal<Option<(iptv_core::vod::Playing, PlaySource)>>,
     pub recorded: Signal<Option<(iptv_core::recording::Job, PlaySource)>>,
     /// By surface; 0 is the full-screen player.
@@ -437,7 +439,24 @@ enum Resume {
     Finished,
 }
 
+/// Playback entry points with only a window handle capture the player's
+/// binding once, including across external handoff checks.
+pub(crate) fn cast_playback(ui: Owner) -> CastPlayback {
+    ui.run(use_context::<Player>)
+        .map(Player::cast)
+        .unwrap_or_default()
+}
+
 impl Player {
+    /// The cast store depends on the player's signals, so bind after both exist.
+    pub(crate) fn bind_cast(self, cast: CastPlayback) {
+        self.cast.replace(cast);
+    }
+
+    pub(super) fn cast(self) -> CastPlayback {
+        self.cast.try_with(|cast| *cast).unwrap_or_default()
+    }
+
     pub(super) fn clear_ended(self) {
         let stream = self.main();
         if stream.finished.get_untracked() {
@@ -461,6 +480,7 @@ impl Player {
             recorded: signal(None),
             vod: signal(None),
             streams,
+            cast: stored(CastPlayback::default()),
             history: signal(ChannelHistory::default()),
             selection: stored(Selection::default()),
             watching: stored(None),
@@ -481,6 +501,7 @@ impl Player {
             vod: signal(None),
             recorded: signal(None),
             streams,
+            cast: stored(CastPlayback::default()),
             history: signal(ChannelHistory::default()),
             selection: stored(Selection::default()),
             watching: stored(None),
@@ -1018,22 +1039,33 @@ fn commit_sports_source(
 
 /// An explicit Play or Pause is idempotent on every host. The play bar uses
 /// toggle_pause; dedicated media keys use this same local/remote dispatch.
-pub(crate) fn set_paused(ui: nsh_core::prelude::Owner, paused: bool) {
+pub(crate) fn set_paused(ui: Owner, paused: bool) {
+    apply_pause(ui, Some(paused));
+}
+
+pub fn toggle_pause(ui: Owner) {
+    apply_pause(ui, None);
+}
+
+fn apply_pause(ui: Owner, requested: Option<bool>) {
     let Some(player) = crate::root::player::try_player(ui) else {
         return;
     };
+    let cast = player.cast();
+    let local_paused = || crate::root::player::paused_untracked(ui);
+    let can_replay = || {
+        crate::playback::on_demand::active(ui)
+            && player.main().finished.get_untracked()
+            && player.main().accepts_native(None)
+    };
     crate::playback::interruption::viewer_acted(ui);
-    if crate::root::cast::set_paused(ui, paused) {
+    let Some(paused) = cast.route_pause(requested, local_paused, can_replay) else {
         return;
-    }
-    if !paused
-        && crate::playback::on_demand::active(ui)
-        && player.main().finished.get_untracked()
-        && player.main().accepts_native(None)
-    {
+    };
+    if !paused && can_replay() {
         crate::root::player::command(ui, crate::root::player::PlayerCommand::SetPaused(false));
         retry_surface(ui, 0, Default::default(), None);
-    } else if crate::root::player::paused_untracked(ui) != paused {
+    } else if local_paused() != paused {
         crate::root::player::command(ui, crate::root::player::PlayerCommand::SetPaused(paused));
         crate::playback::on_demand::flush(
             ui,
@@ -1041,17 +1073,6 @@ pub(crate) fn set_paused(ui: nsh_core::prelude::Owner, paused: bool) {
             crate::playback::on_demand::Flush::Checkpoint,
         );
     }
-}
-
-pub fn toggle_pause(ui: nsh_core::prelude::Owner) {
-    let Some(player) = crate::root::player::try_player(ui) else {
-        return;
-    };
-    let replay = !untracked(|| crate::root::cast::is_remote(ui))
-        && crate::playback::on_demand::active(ui)
-        && player.main().finished.get_untracked()
-        && player.main().accepts_native(None);
-    set_paused(ui, !replay && !crate::root::cast::paused_now(ui));
 }
 
 /// Applies the guide's user-controlled playback block before any PIN check.
@@ -1209,9 +1230,7 @@ fn stop_current(ui: nsh_core::prelude::Owner, handoff: Option<&iptv_core::parent
     if let Some(target) = handoff {
         crate::wiring::runtime_owner::runtime().parental_content_transferred(target);
     } else {
-        if let Some(cast) = crate::root::cast::store(ui) {
-            cast.clear_interruption();
-        }
+        native_player.cast().clear_interruption();
         crate::wiring::runtime_owner::runtime().parental_content_closed();
     }
     native_player.vod.set(None);
@@ -1228,7 +1247,7 @@ pub fn play_recording(
     let Some(native_player) = crate::root::player::try_player(ui) else {
         return;
     };
-    if crate::root::cast::refuse_local_playback(ui) {
+    if native_player.cast().refuse_local_playback() {
         return;
     }
     crate::playback::seek::cancel(ui);
@@ -1275,7 +1294,7 @@ pub fn play_vod(
     let Some(native_player) = crate::root::player::try_player(ui) else {
         return;
     };
-    if crate::root::cast::refuse_local_playback(ui) {
+    if native_player.cast().refuse_local_playback() {
         return;
     }
     crate::playback::interruption::viewer_acted(ui);

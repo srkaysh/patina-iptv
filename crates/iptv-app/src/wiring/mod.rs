@@ -2,6 +2,7 @@
 
 pub(crate) mod capabilities;
 pub(crate) mod capture_limits;
+pub(crate) mod cast_playback;
 pub(crate) mod data;
 pub(crate) mod device;
 pub(crate) mod device_wiring;

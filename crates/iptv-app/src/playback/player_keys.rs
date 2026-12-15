@@ -209,8 +209,7 @@ pub(crate) fn stop_playback(ui: nsh_core::prelude::Owner) {
     owner.next_cast_intent();
     owner.cancel_stream_resolution(iptv_runtime::model::StreamPurpose::Cast);
     owner.cancel_pending_native_cast();
-    if nsh_core::prelude::untracked(|| crate::root::cast::is_remote(ui)) {
-        crate::root::cast::stop(ui);
+    if super::player::cast_playback(ui).stop_if_casting() {
         return;
     }
     crate::playback::external_player::stop(ui);

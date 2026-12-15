@@ -3470,6 +3470,322 @@ fn a_new_window_plays_after_airplay_returns() {
     a_new_window_plays_after_a_cast_returns(home, Via::AirPlay);
 }
 
+#[test]
+fn stop_cancels_busy_airplay_without_stopping_a_receiver() {
+    let Some(home) = isolated!() else { return };
+    take_cast_publications();
+    let fake = FakeCast::default();
+    let (release, held) = tokio::sync::oneshot::channel();
+    *fake.held_load.lock().unwrap() = Some(held);
+    let mut fixture = start_with_apple_view(home, &fake, false);
+    let app = &mut fixture.app;
+    pick_in_apples_menu(app);
+    step(app.wait_outside(
+        "AirPlay loading before admission",
+        Duration::from_secs(10),
+        || count(&fake, "load") == 1 && iptv_app::cast_busy() && iptv_app::player_has_source(0),
+    ));
+    assert!(!take_cast_publications().iter().any(|state| state.remote));
+    let opens = iptv_app::player_opens(0);
+    let cancels = count(&fake, "cancel native picker");
+    step(app.play_bar_option("Channel list"));
+    step(app.wait_for("id:channel-list >> text:/Local B/"));
+    step(app.press_remote(nsh_tv::RemoteKey::Stop));
+    step(app.wait_outside(
+        "Stop clears local source and cancels AirPlay",
+        Duration::from_secs(10),
+        || !iptv_app::player_has_source(0) && count(&fake, "cancel native picker") == cancels + 1,
+    ));
+    // The runtime may already have dropped the held load on cancellation.
+    let _ = release.send(());
+    step(app.wait_outside(
+        "the canceled handoff flushes",
+        Duration::from_secs(10),
+        || count(&fake, "native flush") == 1 && !iptv_app::cast_busy(),
+    ));
+    step(app.wait_for("id:guide-ui >> id:guide-row >> text:Local A"));
+    assert_eq!(count(&fake, "native admission"), 0);
+    assert_eq!(count(&fake, "disconnected at stop"), 0);
+    assert_eq!(iptv_app::player_opens(0), opens);
+    assert!(!take_cast_publications().iter().any(|state| state.remote));
+}
+
+#[test]
+fn auxiliary_stop_does_not_cancel_the_main_cast() {
+    let Some(home) = isolated!() else { return };
+    let fake = FakeCast::default();
+    let mut fixture = start_with_apple_view_held(home, &fake, false, false, None, 2);
+    let app = &mut fixture.app;
+    choose_airplay_in_apples_menu(app, &fake);
+    play_in_a_new_window(app, "/Local B$/");
+    step(
+        app.wait_outside("the auxiliary is playing", Duration::from_secs(10), || {
+            iptv_app::player_has_source(1)
+        }),
+    );
+    step(app.press("id:auxiliary-player-1 >> id:guide-row >> text:Local B"));
+    step(app.wait_for("id:auxiliary-player-1 >> label:Video"));
+    let cancels = count(&fake, "cancel native picker");
+    let main_opens = iptv_app::player_opens(0);
+    let auxiliary = "auxiliary-player-1";
+    step(app.press_remote_in(nsh_tv::RemoteKey::Stop, Some(auxiliary)));
+    step(app.wait_for("id:auxiliary-player-1 >> id:guide-row >> text:Local B"));
+    step(app.wait_outside(
+        "the auxiliary stream stops",
+        Duration::from_secs(10),
+        || !iptv_app::player_has_source(1),
+    ));
+    assert_eq!(count(&fake, "cancel native picker"), cancels);
+    assert_eq!(count(&fake, "disconnected at stop"), 0);
+    assert_eq!(count(&fake, "native retire"), 0);
+    assert_eq!(iptv_app::player_opens(0), main_opens);
+
+    // A main Stop still reaches the same receiver.
+    step(app.press_remote_in(nsh_tv::RemoteKey::Stop, Some("app-ui")));
+    step(
+        app.wait_outside("the main receiver stops", Duration::from_secs(10), || {
+            count(&fake, "disconnected at stop") == 1
+                && count(&fake, "native retire") == 1
+                && !iptv_app::cast_busy()
+        }),
+    );
+    assert_eq!(count(&fake, "native admission"), 1);
+    assert_eq!(iptv_app::player_opens(0), main_opens);
+    assert!(!iptv_app::player_has_source(0));
+}
+
+#[derive(Clone, Debug, Default)]
+struct AirPlayHostProps {
+    retired: bool,
+    detect_routes: Option<bool>,
+    finished_choice: Option<u64>,
+}
+
+fn airplay_host_in_main(screen: &nsh_testing::Screen, host: nsh_core::NodeId) -> bool {
+    let nodes = screen.layout_nodes();
+    let host = nodes
+        .iter()
+        .find(|node| node.id == host && node.test_id.as_deref() == Some("airplay-host"));
+    // The zero-sized inaccessible native host is omitted from selector queries.
+    std::iter::successors(host, |node| {
+        nodes.iter().find(|parent| parent.id == node.parent)
+    })
+    .any(|node| node.test_id.as_deref() == Some("app-ui"))
+}
+
+#[test]
+fn airplay_host_stays_main_owned_across_auxiliary_window_transitions() {
+    use nsh_core::{
+        MountItem, NodeId,
+        platform::{Idiom, Os},
+    };
+
+    let Some(home) = isolated!() else { return };
+    let fake = FakeCast::default();
+    iptv_app::install_test_cast_port(Arc::new(fake.clone()));
+    iptv_app::install_test_native_cast_port(Arc::new(FakeNative {
+        cast: fake.clone(),
+        cancel: Arc::default(),
+        wait_for_approval: false,
+        prepare_gate: None,
+        view: Some(7),
+    }));
+    let mut settings = Settings::new();
+    settings
+        .set("guide.after_choosing", Value::choice("stay"))
+        .unwrap();
+    settings.set("guide.switch_delay", Value::ms(0)).unwrap();
+    settings
+        .set("playlists.max_connections", Value::Int(2))
+        .unwrap();
+    let props = Recorded::<std::collections::BTreeMap<NodeId, AirPlayHostProps>>::default();
+    let recorded = props.clone();
+    let mut fixture = personalization::launch(
+        home,
+        settings,
+        |config| {
+            config.environment.os = Os::MacOs;
+            config.environment.idiom = Idiom::Desktop;
+        },
+        move |app| {
+            app.observe(move |_, batch| {
+                recorded.record(|hosts| {
+                    for item in &batch.items {
+                        match item {
+                            MountItem::ComponentProps { id, props } => {
+                                for (name, value) in props {
+                                    match name.as_ref() {
+                                        "detectRoutes" => {
+                                            hosts.entry(*id).or_default().detect_routes =
+                                                value.as_ref().and_then(serde_json::Value::as_bool)
+                                        }
+                                        "finishedChoice" => {
+                                            hosts.entry(*id).or_default().finished_choice =
+                                                value.as_ref().and_then(serde_json::Value::as_u64)
+                                        }
+                                        _ => {}
+                                    }
+                                }
+                            }
+                            MountItem::Delete { id } => {
+                                // Retain transient detectors so a later check sees the full history.
+                                if let Some(host) = hosts.get_mut(id) {
+                                    host.retired = true;
+                                }
+                            }
+                            _ => {}
+                        }
+                    }
+                });
+            });
+        },
+    );
+    let app = &mut fixture.app;
+    step(app.open_guide_groups());
+    step(app.press_key("right"));
+    choose_fullscreen(app);
+    show_controls(app);
+    let initial = props.wait(
+        app,
+        "one active route detector",
+        Duration::from_secs(5),
+        |hosts| hosts.values().any(|host| host.detect_routes == Some(true)),
+    );
+    assert_eq!(initial.len(), 1);
+    let host = *initial.keys().next().unwrap();
+    assert!(airplay_host_in_main(app.screen(), host));
+    airplay_event(app, "routes-detected", serde_json::json!(true));
+    step(app.wait_for("id:play-bar-airplay"));
+
+    step(app.press("id:video"));
+    step(app.wait_for_gone("id:play-bar-back", Duration::from_secs(5)));
+    props.wait(
+        app,
+        "same detector sleeps with the bar hidden",
+        Duration::from_secs(5),
+        |hosts| {
+            hosts
+                .get(&host)
+                .is_some_and(|host| host.detect_routes == Some(false))
+        },
+    );
+    show_controls(app);
+    props.wait(
+        app,
+        "same detector resumes with the bar visible",
+        Duration::from_secs(5),
+        |hosts| {
+            hosts
+                .get(&host)
+                .is_some_and(|host| host.detect_routes == Some(true))
+        },
+    );
+    play_in_a_new_window(app, "/Local B$/");
+    step(app.wait_outside(
+        "auxiliary source opens beside AirPlay host",
+        Duration::from_secs(10),
+        || iptv_app::player_has_source(1),
+    ));
+    step(app.press("id:auxiliary-player-1 >> id:guide-row >> text:Local B"));
+    step(app.wait_for("id:auxiliary-player-1 >> label:Video"));
+    assert!(airplay_host_in_main(app.screen(), host));
+    props.never("auxiliary added another detector", |hosts| {
+        hosts.len() != 1 || hosts.get(&host).is_none_or(|props| props.retired)
+    });
+    step(app.hover("id:auxiliary-player-1 >> label:Video"));
+    let pip = "id:auxiliary-player-1 >> label:Picture in picture";
+    if !app.screen().matches(pip).unwrap() {
+        step(app.press("id:auxiliary-player-1 >> label:Video"));
+    }
+    step(app.press(pip));
+    step(app.wait_for("id:auxiliary-player-1 >> id:pip-video"));
+    props.never("auxiliary PiP replaced the main detector", |hosts| {
+        hosts.len() != 1 || hosts.get(&host).is_none_or(|props| props.retired)
+    });
+    step(app.hover("id:auxiliary-player-1 >> id:pip-video"));
+    step(app.press("id:auxiliary-player-1 >> id:pip-back"));
+    step(app.wait_for_gone(
+        "id:auxiliary-player-1 >> id:pip-video",
+        Duration::from_secs(5),
+    ));
+    props.never(
+        "restoring the auxiliary mounted another detector",
+        |hosts| hosts.len() != 1 || hosts.get(&host).is_none_or(|props| props.retired),
+    );
+    step(app.press_window_close("player-window-1"));
+    step(app.wait_for_gone("id:auxiliary-player-1", Duration::from_secs(5)));
+    step(app.wait_outside(
+        "closing the auxiliary releases its source",
+        Duration::from_secs(5),
+        || !iptv_app::player_has_source(1),
+    ));
+    props.never("closing the auxiliary retired the main detector", |hosts| {
+        hosts.len() != 1 || hosts.get(&host).is_none_or(|props| props.retired)
+    });
+
+    // A pending menu choice belongs to the channel that opened the menu.
+    show_controls(app);
+    airplay_event(app, "routes-open", serde_json::json!({}));
+    let opens = iptv_app::player_opens(0);
+    step(app.play_bar_option("Channel list"));
+    step(app.press("id:channel-list >> text:/Local C/"));
+    step(app.wait_outside(
+        "the new main channel plays",
+        Duration::from_secs(10),
+        || iptv_app::player_has_source(0) && iptv_app::player_opens(0) > opens,
+    ));
+    step(app.wait_for("id:channel-list >> text:/Local C.*▶/"));
+    airplay_event(app, "route-selected", serde_json::json!(40));
+    airplay_event(app, "routes-closed", serde_json::json!({}));
+    props.wait(
+        app,
+        "stale choice 40 is acknowledged",
+        Duration::from_secs(5),
+        |hosts| {
+            hosts
+                .get(&host)
+                .is_some_and(|host| host.finished_choice == Some(40))
+        },
+    );
+    assert_eq!(count(&fake, "load"), 0);
+    assert!(!iptv_app::cast_busy());
+
+    step(app.press_at(
+        "id:channel-list-beside",
+        nsh_core::prelude::point(nsh_core::prelude::px(10.0), nsh_core::prelude::px(10.0)),
+    ));
+    // A choice is acknowledged only after the accepted handoff clears busy.
+    let (release, held) = tokio::sync::oneshot::channel();
+    *fake.held_load.lock().unwrap() = Some(held);
+    show_controls(app);
+    airplay_event(app, "routes-open", serde_json::json!({}));
+    airplay_event(app, "route-selected", serde_json::json!(41));
+    airplay_event(app, "routes-closed", serde_json::json!({}));
+    step(app.wait_outside(
+        "AirPlay choice holds receiver load",
+        Duration::from_secs(10),
+        || count(&fake, "load") == 1 && iptv_app::cast_busy(),
+    ));
+    props.never("choice acknowledged while the handoff is busy", |hosts| {
+        hosts
+            .get(&host)
+            .is_none_or(|host| host.finished_choice == Some(41))
+    });
+    release.send(()).unwrap();
+    props.wait(
+        app,
+        "accepted choice 41 is acknowledged",
+        Duration::from_secs(10),
+        |hosts| {
+            hosts
+                .get(&host)
+                .is_some_and(|host| host.finished_choice == Some(41))
+        },
+    );
+    assert_eq!(count(&fake, "native admission"), 1);
+    assert!(!iptv_app::player_has_source(0));
+}
+
 /// Streams at once left Automatic (#482): an M3U playlist, which reports no
 /// allowance, gets two, so a New window plays its own channel beside the
 /// main window's.

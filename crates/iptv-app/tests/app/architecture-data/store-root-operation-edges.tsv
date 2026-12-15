@@ -154,9 +154,6 @@ playback/browse_playback.rs	root::shared::library_shown
 playback/browse_playback.rs	root::shared::library_shown_untracked
 playback/browse_playback.rs	root::shared::now_ms
 playback/browse_playback.rs	root::sports::visible
-playback/external_player.rs	root::cast::clear_interruption
-playback/external_player.rs	root::cast::local_playback_restriction
-playback/external_player.rs	root::cast::refuse_local_playback
 playback/external_player.rs	root::chrome::ChromeCommand
 playback/external_player.rs	root::chrome::apply
 playback/external_player.rs	root::chrome::mode_untracked
@@ -192,8 +189,6 @@ playback/interruption.rs	root::player::command
 playback/interruption.rs	root::player::paused
 playback/interruption.rs	root::player::player
 playback/interruption.rs	root::player::report_interruption
-playback/multiview.rs	root::cast::is_remote
-playback/multiview.rs	root::cast::local_playback_restriction
 playback/multiview.rs	root::chrome::ChromeCommand
 playback/multiview.rs	root::chrome::apply
 playback/multiview.rs	root::chrome::keys_shown
@@ -292,7 +287,6 @@ playback/picker.rs	stores::player::PicturePickerPort
 playback/picker.rs	stores::player::PlaybackFacts
 playback/picker.rs	stores::shared::SharedCommand
 playback/picker.rs	stores::shared::SharedStore
-playback/pip.rs	root::cast::local_playback_restriction
 playback/pip.rs	root::channels_list::close
 playback/pip.rs	root::channels_list::is_open_untracked
 playback/pip.rs	root::chrome::ChromeCommand
@@ -326,11 +320,6 @@ playback/play_bar/progress.rs	stores::play_bar::PlayBarCommand
 playback/play_bar/progress.rs	stores::play_bar::PlayBarStore
 playback/play_bar/strip.rs	stores::play_bar::PlayBarCommand
 playback/play_bar/strip.rs	stores::play_bar::PlayBarStore
-playback/player.rs	root::cast::is_remote
-playback/player.rs	root::cast::paused_now
-playback/player.rs	root::cast::refuse_local_playback
-playback/player.rs	root::cast::set_paused
-playback/player.rs	root::cast::store
 playback/player.rs	root::chrome::ChromeCommand
 playback/player.rs	root::chrome::apply
 playback/player.rs	root::chrome::mode_untracked
@@ -409,8 +398,6 @@ playback/player/watch_time.rs	root::player::playing
 playback/player/watch_time.rs	root::player::surface
 playback/player/watch_time.rs	root::player::try_player
 playback/player/watch_time.rs	root::shared::now_ms
-playback/player_keys.rs	root::cast::is_remote
-playback/player_keys.rs	root::cast::stop
 playback/player_keys.rs	root::channels_list::open
 playback/player_keys.rs	root::chrome::ChromeCommand
 playback/player_keys.rs	root::chrome::apply
@@ -440,7 +427,6 @@ playback/player_panels/card.rs	stores::panels::PanelGame
 playback/player_panels/card.rs	stores::panels::PanelsStore
 playback/player_panels/status.rs	stores::panels::MainHealthFact
 playback/player_panels/status.rs	stores::panels::PanelsStore
-playback/player_windows.rs	root::cast::airplay_picker
 playback/player_windows.rs	root::chooser::close_silent
 playback/player_windows.rs	root::chrome::touched
 playback/player_windows.rs	root::guide::GuideCommand
@@ -1768,6 +1754,7 @@ stores/wizard.rs	stores::ports::NoticePort
 stores/wizard.rs	stores::ports::StoreNotice
 stores/wizard.rs	stores::ports::TaskPort
 wiring/capabilities.rs	root::recordings::library_offered
+wiring/cast_playback.rs	stores::cast::CastStore
 wiring/data/pages.rs	root::guide::focus
 wiring/data/pages.rs	root::player::playback
 wiring/data/pages.rs	root::player::playing

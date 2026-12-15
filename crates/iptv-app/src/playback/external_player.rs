@@ -276,11 +276,12 @@ fn open_from(
     let Some((list, group_index)) = group(ui) else {
         return Outcome::Internal;
     };
+    let cast = super::player::cast_playback(ui);
     if archive.is_some() || choice.is_some() {
-        if crate::root::cast::refuse_local_playback(ui) {
+        if cast.refuse_local_playback() {
             return Outcome::Handled;
         }
-    } else if untracked(|| crate::root::cast::local_playback_restriction(ui)).is_some() {
+    } else if untracked(|| cast.restriction()).is_some() {
         return Outcome::Internal;
     }
     let schedule = crate::wiring::runtime_owner::schedule();
@@ -405,7 +406,7 @@ fn open_from(
     crate::playback::browse_playback::hold(ui);
     let current = move || {
         crate::root::external_player::request_untracked(ui) == ticket
-            && untracked(|| crate::root::cast::local_playback_restriction(ui)).is_none()
+            && untracked(|| cast.restriction()).is_none()
             && group(ui).is_some_and(|(now, _)| now == list)
             && guarded
                 .as_ref()
@@ -440,7 +441,7 @@ fn open_from(
                 return;
             }
             connect_handoff(
-                ui, owner, ticket, target, expected, group_id, source, current, resolve,
+                ui, owner, ticket, target, expected, group_id, source, cast, current, resolve,
             )
             .await;
         });
@@ -463,6 +464,7 @@ async fn connect_handoff(
     expected: ResolutionAuthority,
     group_id: String,
     mut source: iptv_core::playback::PlaySource,
+    cast: crate::wiring::cast_playback::CastPlayback,
     current: impl Fn() -> bool,
     resolve: impl Fn() -> Option<(
         iptv_guide::playback::Resolution,
@@ -555,7 +557,7 @@ async fn connect_handoff(
             transport.session.close();
             return;
         }
-        crate::root::cast::clear_interruption(ui);
+        cast.clear_interruption();
         crate::wiring::tasks::spawn_in_app(async move {
             transport.session.wait_retired().await;
             clear_retired(ui, &handoff);
