@@ -2140,6 +2140,37 @@ fn an_unstarted_recorder_answers_the_background_query_immediately() {
     );
 }
 
+#[test]
+fn recorder_status_probe_leaves_a_starting_generation_running() {
+    use crate::model::RecordingBackground::{NotNeeded, Unknown};
+
+    let directory = tempfile::tempdir().unwrap();
+    let owner = owner(directory.path());
+    let state = owner.recordings.shared();
+    {
+        let mut execution = state.execution();
+        execution.started = true;
+        execution.generation = 1;
+    }
+
+    assert_eq!(owner.recording_background(), Unknown);
+    assert!(!owner.recording_background_needed());
+    assert!(!state.execution().shutdown.is_canceled());
+
+    state.lock().ready = true;
+    assert_eq!(owner.recording_background(), NotNeeded);
+    assert!(!owner.recording_background_needed());
+    assert!(!state.execution().shutdown.is_canceled());
+
+    assert!(owner.request_recording_host_shutdown_if_idle());
+    assert!(state.execution().shutdown.is_canceled());
+
+    // This synthetic generation has no worker to acknowledge cancellation.
+    let mut data = state.lock();
+    data.completed_run = 1;
+    data.stopped = true;
+}
+
 #[tokio::test]
 async fn idle_shutdown_rechecks_recording_intent_published_after_the_close_decision() {
     use crate::model::RecordingBackground::NotNeeded;

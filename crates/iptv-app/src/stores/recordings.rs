@@ -1038,6 +1038,8 @@ mod tests {
 
     #[derive(Default)]
     struct FakeState {
+        workers_unavailable: Cell<bool>,
+        channel_unavailable: Cell<bool>,
         jobs: RefCell<Vec<Job>>,
         deleted: RefCell<Vec<JobId>>,
         notices: RefCell<Vec<StoreNotice>>,
@@ -1069,7 +1071,7 @@ mod tests {
 
     impl RecordingsPort for FakePort {
         fn has_workers(&self) -> bool {
-            true
+            !self.0.workers_unavailable.get()
         }
         fn is_android(&self) -> bool {
             false
@@ -1150,7 +1152,7 @@ mod tests {
         fn notify_start_notice(&self) {}
         fn notify_reason(&self, _reason: &str) {}
         fn channel_owner(&self, _channel: usize) -> Option<(SourceId, String)> {
-            Some((SourceId(1), "ch-1".into()))
+            (!self.0.channel_unavailable.get()).then(|| (SourceId(1), "ch-1".into()))
         }
         fn program_window(&self, start: i32, end: i32) -> (i64, i64) {
             (start as i64 * 60, end as i64 * 60)
@@ -1241,6 +1243,46 @@ mod tests {
                 close_description: Rc::new(|| {}),
             },
         )
+    }
+
+    #[test]
+    fn worker_availability_and_channel_ownership_gate_distinct_recording_offers() {
+        let rt = nsh_core::element::Runtime::default();
+        let _entered = rt.enter();
+        let (_root, ()) = nsh_core::element::create_root(|| {
+            let state = Rc::new(FakeState::default());
+            let store = fake_store(&state);
+
+            assert!(store.library_offered());
+            assert!(store.available(0));
+
+            state.channel_unavailable.set(true);
+            assert!(store.library_offered());
+            assert!(!store.available(0));
+
+            state.channel_unavailable.set(false);
+            state.workers_unavailable.set(true);
+            assert!(!store.library_offered());
+            assert!(!store.available(0));
+            store.open();
+            assert!(!store.is_open());
+            let current_checked = Rc::new(Cell::new(false));
+            let checked = Rc::clone(&current_checked);
+            let original = sample_recording(1).request;
+            store.record_airing(
+                AiringTarget {
+                    listing: iptv_core::recording::AiringListing::Title(original.title.clone()),
+                    original,
+                    incarnation: "generated-incarnation".into(),
+                },
+                Rc::new(move || {
+                    checked.set(true);
+                    true
+                }),
+            );
+            assert!(!current_checked.get());
+            assert!(state.tasks.borrow().is_empty());
+        });
     }
 
     #[test]
