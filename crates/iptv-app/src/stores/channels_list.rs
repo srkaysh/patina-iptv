@@ -3,6 +3,7 @@
 use std::rc::Rc;
 use std::time::Duration;
 
+use iptv_core::live::ChannelTarget;
 use iptv_nav::Action;
 use iptv_presentation::channel_list::{ChannelList, ListMode, ListPane, Outcome};
 use iptv_presentation::lists::{ChannelList as Rows, VisibleEntries};
@@ -47,6 +48,7 @@ pub(crate) trait ChannelsListPort {
     fn empty_text(&self) -> String;
     fn current_entry(&self) -> usize;
     fn current_list_untracked(&self) -> Rc<Rows>;
+    fn channel_target(&self, row: usize) -> Option<ChannelTarget>;
     fn channel_row(&self, row: usize) -> Option<ChannelRowFact>;
     fn channel_logo(&self, row: usize) -> String;
     fn preview_info(&self, row: usize) -> Option<PreviewInfoFact>;
@@ -154,6 +156,10 @@ impl ChannelsListStore {
 
     pub(crate) fn show_channel_logos(self) -> bool {
         self.port().show_channel_logos()
+    }
+
+    pub(crate) fn channel_target(self, row: usize) -> Option<ChannelTarget> {
+        self.port().channel_target(row)
     }
 
     pub(crate) fn channel_row(self, row: usize) -> Option<ChannelRowFact> {
@@ -500,6 +506,23 @@ mod tests {
         }
         fn current_list_untracked(&self) -> Rc<Rows> {
             Rc::new(self.list.borrow().clone())
+        }
+        fn channel_target(&self, row: usize) -> Option<ChannelTarget> {
+            let change = self.refresh?.get();
+            let ch = self.list.borrow().channel(row)?;
+            Some(ChannelTarget {
+                key: format!("station:{ch}"),
+                identity: Some(iptv_core::live::Identity {
+                    source: 1,
+                    incarnation: if change == Change::ReplaceSource {
+                        "new"
+                    } else {
+                        "original"
+                    }
+                    .into(),
+                    channel: ch.to_string(),
+                }),
+            })
         }
         fn channel_row(&self, row: usize) -> Option<ChannelRowFact> {
             let rev = self.refresh?.get();

@@ -57,6 +57,7 @@ cast	viewing_cast_format
 channels_list	browse_mode_is_preview
 channels_list	channel_logo
 channels_list	channel_row
+channels_list	channel_target
 channels_list	current_entry
 channels_list	current_list_untracked
 channels_list	empty_text
