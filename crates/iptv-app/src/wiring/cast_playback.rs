@@ -2,7 +2,7 @@
 //! A secondary window has local transport even if its parent is casting.
 
 use crate::stores::cast::CastStore;
-use iptv_presentation::cast::{LocalPlaybackRestriction, local_playback_restriction};
+use iptv_presentation::cast::LocalPlaybackRestriction;
 use nsh_core::prelude::{Owner, untracked};
 
 /// The play bar and transport toggle must agree during interruption.
@@ -31,20 +31,16 @@ impl CastPlayback {
             .map(|(_, store)| store)
     }
 
-    /// Read both signals even while the active receiver masks a busy change.
+    /// Delegate restriction inputs and presentation policy to `CastStore`.
     pub(crate) fn restriction(&self) -> Option<LocalPlaybackRestriction> {
         self.live()
-            .and_then(|store| local_playback_restriction(store.is_remote(), store.is_busy()))
+            .and_then(|store| store.local_playback_restriction(false))
     }
 
     pub(crate) fn refuse_local_playback(&self) -> bool {
-        if let Some(store) = self.live()
-            && untracked(|| self.restriction()).is_some()
-        {
-            store.notify_local_blocked();
-            return true;
-        }
-        false
+        self.live()
+            .and_then(|store| store.local_playback_restriction(true))
+            .is_some()
     }
 
     /// A pending request blocks admission but leaves the grid offer visible.

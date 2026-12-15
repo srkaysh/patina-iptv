@@ -9,7 +9,9 @@ use iptv_core::live::ChannelTarget;
 use iptv_core::playback::PlaySource;
 use iptv_guide::playback::{PlaybackContext, Resolution, ResolutionAuthority};
 use iptv_nav::Action;
-use iptv_presentation::cast::{Discovery, Effect, FirewallHelp, Prompt, State};
+use iptv_presentation::cast::{
+    Discovery, Effect, FirewallHelp, LocalPlaybackRestriction, Prompt, State,
+};
 use iptv_runtime::cast::{
     CastObservation, Destination, ExternalPlaybackAuthorization, PairingPrompt, PairingRequest,
     Prepared, Source, pairing_prompt,
@@ -471,8 +473,26 @@ impl CastStore {
                 || self.airplay_in_use())
     }
 
-    pub(crate) fn notify_local_blocked(&self) {
-        self.notices().notify(StoreNotice::CastLocalBlocked);
+    /// Read both signals even while the active receiver masks a busy change.
+    fn restriction_now(&self) -> Option<LocalPlaybackRestriction> {
+        iptv_presentation::cast::local_playback_restriction(self.remote.get(), self.busy.get())
+    }
+
+    /// Query local-playback restriction (reactive when `notify` is false) or
+    /// refuse untracked with the standard notice when `notify` is true.
+    pub(crate) fn local_playback_restriction(
+        &self,
+        notify: bool,
+    ) -> Option<LocalPlaybackRestriction> {
+        if notify {
+            let restriction = untracked(|| self.restriction_now());
+            if restriction.is_some() {
+                self.notices().notify(StoreNotice::CastLocalBlocked);
+            }
+            restriction
+        } else {
+            self.restriction_now()
+        }
     }
 
     pub(crate) fn supports(&self, command: Command) -> bool {
