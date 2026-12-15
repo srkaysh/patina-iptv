@@ -1058,11 +1058,10 @@ fn apply_pause(ui: Owner, requested: Option<bool>) {
             && player.main().finished.get_untracked()
             && player.main().accepts_native(None)
     };
-    let paused = requested.unwrap_or_else(|| cast.toggle_target(local_paused(), can_replay));
     crate::playback::interruption::viewer_acted(ui);
-    if cast.set_paused(paused) {
+    let Some(paused) = cast.route_pause(requested, local_paused, can_replay) else {
         return;
-    }
+    };
     if !paused && can_replay() {
         crate::root::player::command(ui, crate::root::player::PlayerCommand::SetPaused(false));
         retry_surface(ui, 0, Default::default(), None);

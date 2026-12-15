@@ -683,7 +683,7 @@ fn assert_missing_main_only_features(window: Owner) {
         window,
         "synthetic destination"
     ));
-    assert!(!cast.set_paused(true));
+    assert_eq!(cast.route_pause(Some(true), || false, || false), Some(true));
     assert!(!root::cast::change(window, 0));
     assert!(!root::cast::volume(window, Command::Volume(45)));
     assert!(root::cast::supports(window, Command::Pause));
