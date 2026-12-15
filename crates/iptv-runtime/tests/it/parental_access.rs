@@ -461,3 +461,102 @@ fn settings_only_relock_rejects_queued_blocked_custom_group_edits_at_writer() {
     support::block_on(commands::delete_custom_group(&owner, blocked_group)).unwrap();
     assert!(owner.drain_services());
 }
+
+#[test]
+fn custom_group_prompts_follow_explicit_source_blocks_and_settings_grants() {
+    use iptv_library::CustomGroupId;
+    use iptv_runtime::model::DatabaseKey;
+
+    let directory = tempfile::tempdir().unwrap();
+    let key = DatabaseKey::from_bytes([0x36; 32]);
+    let mut store =
+        iptv_store_sqlite::Store::open_encrypted(directory.path().join("iptv.sqlite"), &key)
+            .unwrap();
+    let mut add = |name| store.add_source(&common::m3u_source(name)).unwrap();
+    let source = add("generated");
+    let other = add("other");
+    let legacy = add("legacy");
+    let group = store
+        .create_custom_group(source, "Generated collection")
+        .unwrap();
+    let exact = format!("custom:{}", group.0);
+    for (source, kind, id) in [
+        (source, ContentKind::Group, exact.clone()),
+        (other, ContentKind::Group, "Generated provider".into()),
+        (other, ContentKind::Live, exact),
+        (legacy, ContentKind::Group, format!("custom:0{}", group.0)),
+    ] {
+        store
+            .set_parental_blocked(
+                &Target {
+                    source: source.0,
+                    kind,
+                    id,
+                },
+                true,
+            )
+            .unwrap();
+    }
+    drop(store);
+    let owner = Rc::new(Runtime::new(Ports::new(directory.path().into(), |_| {
+        Ok(DatabaseKey::from_bytes([0x36; 32]))
+    })));
+    owner.start_services();
+    let check = |required| {
+        assert_eq!(owner.custom_groups_open_requires_pin(source), required);
+        assert_eq!(
+            owner.custom_group_edit_requires_pin(source, group),
+            required
+        );
+        assert!(!owner.custom_group_edit_requires_pin(source, CustomGroupId(group.0 + 1)));
+        assert!(!owner.custom_groups_open_requires_pin(other));
+        assert!(!owner.custom_group_edit_requires_pin(other, group));
+        // Prefix discovery is broader than an exact edit target.
+        assert_eq!(owner.custom_groups_open_requires_pin(legacy), required);
+        assert!(!owner.custom_group_edit_requires_pin(legacy, group));
+    };
+    support::block_on(async {
+        check(false);
+        owner.parental_refresh().await.unwrap();
+        assert!(!owner.parental_has_pin());
+        assert!(owner.parental_settings_allowed());
+        let denied = commands::delete_custom_group(&owner, group)
+            .await
+            .unwrap_err();
+        assert!(denied.settings_locked());
+        check(true);
+        owner
+            .parental_change_pin(None, Pin::parse("2468").unwrap())
+            .await
+            .unwrap();
+        for scope in ["blocked_content", "blocked_content_and_settings"] {
+            owner
+                .set_setting("parental.require_pin_for", Value::choice(scope))
+                .unwrap();
+            assert_eq!(
+                owner.parental_pin_scope()
+                    == iptv_runtime::parental::SettingsPinScope::BlockedContentAndSettings,
+                scope == "blocked_content_and_settings"
+            );
+            owner.parental_lock();
+            check(true);
+            owner
+                .parental_authorize(Target::settings(), Pin::parse("2468").unwrap())
+                .await
+                .unwrap();
+            check(false);
+        }
+        owner.parental_lock_settings();
+        check(true);
+        // Unlocking the content does not authorize editing its membership.
+        owner
+            .parental_authorize(
+                Target::custom_group(source.0, group.0),
+                Pin::parse("2468").unwrap(),
+            )
+            .await
+            .unwrap();
+        check(true);
+    });
+    assert!(owner.drain_services());
+}

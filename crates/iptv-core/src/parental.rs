@@ -20,6 +20,23 @@ pub struct Target {
     pub id: String,
 }
 impl Target {
+    const CUSTOM_GROUP_PREFIX: &str = "custom:";
+
+    /// The exact parental target for a custom group within a playlist.
+    pub fn custom_group(source: i64, group: i64) -> Self {
+        Self {
+            source,
+            kind: ContentKind::Group,
+            id: format!("{}{group}", Self::CUSTOM_GROUP_PREFIX),
+        }
+    }
+
+    /// Recognizes the custom group namespace, including noncanonical IDs.
+    /// Editing a specific group still requires an exact target match.
+    pub fn is_custom_group(&self) -> bool {
+        self.kind == ContentKind::Group && self.id.starts_with(Self::CUSTOM_GROUP_PREFIX)
+    }
+
     pub fn settings() -> Self {
         Self {
             source: 0,

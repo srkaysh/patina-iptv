@@ -6,7 +6,7 @@ use crate::Runtime;
 pub use gate::{CommittedCredential, Error, VerifiedGrant, ViewingAdmission};
 pub(crate) use gate::{Snapshot, TransferredGroups, now_ms, policy_settings};
 use iptv_core::parental::{Access, ContentKind, Pin, Policy, Target, UnlockWindow};
-use iptv_library::SourceId;
+use iptv_library::{CustomGroupId, SourceId};
 use std::{
     collections::BTreeSet,
     sync::{
@@ -685,6 +685,31 @@ impl Runtime {
     pub fn parental_explicitly_blocked(&self, target: &Target) -> bool {
         self.parental.borrow().blocked.contains(target)
     }
+
+    // A synced block can predate local PIN setup. Ordinary settings access
+    // without a PIN does not grant authority over that group.
+    fn custom_group_grant_missing(&self) -> bool {
+        !self.parental_has_pin() || !self.parental_settings_allowed()
+    }
+
+    /// Whether opening this playlist's custom groups needs a settings PIN.
+    pub fn custom_groups_open_requires_pin(&self, source: SourceId) -> bool {
+        self.custom_group_grant_missing()
+            && self
+                .parental
+                .borrow()
+                .blocked
+                .iter()
+                .any(|target| target.source == source.0 && target.is_custom_group())
+    }
+
+    /// Whether removing members or deleting this group needs a settings PIN.
+    /// The writer independently checks the stored block and grant at commit.
+    pub fn custom_group_edit_requires_pin(&self, source: SourceId, group: CustomGroupId) -> bool {
+        self.parental_explicitly_blocked(&Target::custom_group(source.0, group.0))
+            && self.custom_group_grant_missing()
+    }
+
     pub fn parental_is_blocked(&self, target: &Target) -> bool {
         let state = self.parental.borrow();
         state.blocked.contains(target)

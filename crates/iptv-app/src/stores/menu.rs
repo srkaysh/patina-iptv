@@ -374,7 +374,7 @@ fn group_target(scope: Option<&(SourceId, Kind)>) -> Option<ParentalTarget> {
     let (source, kind) = scope?;
     let id = match kind {
         Kind::GroupChannels(id) => id.as_str().to_owned(),
-        Kind::CustomChannels(id) => format!("custom:{}", id.0),
+        Kind::CustomChannels(id) => return Some(ParentalTarget::custom_group(source.0, id.0)),
         _ => return None,
     };
     Some(ParentalTarget {
