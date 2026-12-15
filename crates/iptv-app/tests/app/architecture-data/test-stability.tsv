@@ -41,4 +41,3 @@ store_latency.rs::root_shutdown_drains_a_favorite_write_that_is_waiting_for_sqli
 support.rs::count sleep	1
 tablet_journey.rs::observe_native_workers sleep	1
 tablet_journey.rs::touch_alone_plays_a_movie_and_an_episode_through_rotation_split_screen_and_large_text sleep	1
-touch_zap.rs::quiet sleep	1
