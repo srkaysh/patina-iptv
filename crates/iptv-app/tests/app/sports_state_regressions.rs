@@ -1061,7 +1061,9 @@ fn the_strip_and_live_panel_hide_relocked_channels_in_the_cached_snapshot() {
             .unwrap(),
         "the cached verified feed is protected again"
     );
-    drop(release);
+    release
+        .send(())
+        .expect("analysis hold expired during cached Sports checks");
 }
 
 #[test]

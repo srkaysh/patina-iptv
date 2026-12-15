@@ -361,7 +361,9 @@ fn the_finished_panel_hides_a_relocked_replay_in_the_cached_snapshot() {
         "the relocked replay and its expiry must both be hidden"
     );
     step(app.wait_for("id:menu-panel >> text:No replay kept"));
-    drop(release);
+    release
+        .send(())
+        .expect("analysis hold expired during cached Sports checks");
 }
 
 #[test]
