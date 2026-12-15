@@ -49,8 +49,12 @@ fn unix_now() -> i64 {
 /// Hour-long programs from a day back to two days ahead for `channels`,
 /// "<prefix> Now" on air now.
 pub(super) fn guide(prefix: &str, channels: &[&str]) -> String {
-    let now = unix_now();
-    let hour = now - now.rem_euclid(3600);
+    guide_at(prefix, channels, unix_now())
+}
+
+fn guide_at(prefix: &str, channels: &[&str], now: i64) -> String {
+    // Center the live program on fixture creation so an hour change during import cannot retire it.
+    let current_start = now - now.rem_euclid(60) - 30 * 60;
     let mut xml = String::from("<?xml version=\"1.0\"?><tv>");
     for c in channels {
         xml.push_str(&format!(
@@ -58,9 +62,9 @@ pub(super) fn guide(prefix: &str, channels: &[&str]) -> String {
         ));
     }
     for c in channels {
-        let mut t = hour - 86_400;
-        while t < hour + 2 * 86_400 {
-            let title = if t == hour { "Now" } else { "Other" };
+        let mut t = current_start - 86_400;
+        while t < current_start + 2 * 86_400 {
+            let title = if t == current_start { "Now" } else { "Other" };
             xml.push_str(&format!(
                 "<programme channel=\"{c}\" start=\"{}\" stop=\"{}\"><title>{prefix} {title}</title><desc>A synthetic program.</desc></programme>",
                 format_xmltv_time(t),
@@ -70,6 +74,32 @@ pub(super) fn guide(prefix: &str, channels: &[&str]) -> String {
         }
     }
     xml + "</tv>"
+}
+
+#[test]
+fn guide_import_across_the_hour_keeps_the_current_program_until_its_stop() {
+    // XML written at 21:59:59 UTC, displayed as the hour changes.
+    let hour = 1_797_372_000;
+    let xml = guide_at("Alpha", &["a1", "a2"], hour - 1);
+    let parsed = iptv_epg::parse_xmltv(xml.as_bytes(), Default::default()).unwrap();
+    let mut source = iptv_epg::SourceBuilder::new(iptv_epg::FeedId(1), 0, Default::default(), hour);
+    for program in parsed.programs {
+        source.push_program(program);
+    }
+    let source = source.finish();
+    for id in ["a1", "a2"] {
+        let schedule = source.schedule(id).unwrap();
+        let current = schedule.at(hour - 1).unwrap();
+        let stop = current.stop();
+        for at in [hour - 1, hour, hour + 1, stop - 1] {
+            assert_eq!(
+                schedule.at(at).unwrap().title(),
+                "Alpha Now",
+                "{id} at {at}"
+            );
+        }
+        assert_eq!(schedule.at(stop).unwrap().title(), "Alpha Other");
+    }
 }
 
 /// A local server answering every request with `body` (404 while it is
