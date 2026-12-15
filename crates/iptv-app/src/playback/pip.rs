@@ -60,9 +60,13 @@ use crate::ViewMode;
 
 /// A local channel plays full screen: what the window would show.
 pub(crate) fn playing(ui: nsh_core::prelude::Owner) -> bool {
+    playing_locally(ui, super::player::cast_playback(ui))
+}
+
+fn playing_locally(ui: Owner, cast: crate::wiring::cast_playback::CastPlayback) -> bool {
     crate::root::chrome::mode(ui) == ViewMode::Fullscreen
         && crate::root::player::playing(ui).is_some()
-        && crate::root::cast::local_playback_restriction(ui).is_none()
+        && cast.restriction().is_none()
 }
 
 /// Whether the player shows in the desktops' window of its own now
@@ -133,13 +137,14 @@ pub fn bind(ui: nsh_core::prelude::Owner) {
 /// The control strip's button: asks the host to open the window (on the
 /// desktops, opens the app's own).
 pub fn enter(ui: nsh_core::prelude::Owner) {
-    if untracked(|| crate::root::cast::local_playback_restriction(ui)).is_some() {
+    let cast = super::player::cast_playback(ui);
+    if untracked(|| cast.restriction()).is_some() {
         crate::kit::toast::notify(crate::kit::i18n::tr(
             "Stop casting to open picture in picture.",
         ));
         return;
     }
-    let playing = untracked(|| playing(ui));
+    let playing = untracked(|| playing_locally(ui, cast));
     let asked = crate::root::pip::request(ui, playing);
     if crate::host::IPAD {
         // The device console shows standard output, not the log.
