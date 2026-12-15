@@ -276,9 +276,11 @@ Before review, identify which of these contracts the change affects:
 - Focus restoration, accessibility labels, translations and enlarged text.
 - Persistent player lifetime and provider connection accounting.
 
-Use the existing [runtime boundary tests](../crates/iptv-runtime/tests/it/architecture.rs)
-and [shell boundary tests](../crates/iptv-app/tests/app/architecture.rs) to guard
-concrete ownership decisions. Change an allowlist only with an explanation of
+Run `python3 tools/ci/check-plan.py architecture` to check
+[shell boundaries](../crates/iptv-runtime/tests/it/shell_boundary.rs),
+[app architecture](../crates/iptv-app/tests/app/architecture.rs) and the catalog.
+Use the [runtime architecture tests](../crates/iptv-runtime/tests/it/architecture.rs)
+for internal runtime ownership. Change an allowlist only with an explanation of
 why that dependency belongs there. Extract coordination incrementally when a
 feature needs it; this map does not prescribe a wholesale rewrite.
 

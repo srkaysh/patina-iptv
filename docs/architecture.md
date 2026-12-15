@@ -45,17 +45,20 @@ remote shortcut while each keeps its own selection and recovery behavior.
 
 ## Verification before review
 
-After editing app source or scenarios, including test support, run both commands
-from the repository root. The runtime suite scans references in the shell even
-when they are behind a feature flag. App checks alone missed this in #1041.
+After editing app source or scenarios, including test support, run this command
+from the repository root.
 
 ```sh
-cargo test --locked -p iptv-runtime --features test-support --test it -- --format=pretty shell_boundary::
-cargo test --locked -p iptv-app --features test-support --test app -- --format=pretty architecture:: catalog_lint::
+python3 tools/ci/check-plan.py architecture
 ```
 
-Confirm a named test passed in each of the three groups. An empty selection
-can exit successfully. Keep the dependency limits intact when correcting
+The command runs the runtime `shell_boundary::` suite first, then the app
+`architecture::` and `catalog_lint::` suites. The runtime suite scans shell
+references even behind a feature flag. App checks alone missed this in #1041.
+Use the owning port or runtime operation when adding instrumentation.
+
+Cargo can exit successfully on an empty selection. The command requires
+a named passing test in each suite. Keep the dependency limits intact when correcting
 a violation. See the [campaign assessment](plans/2026-12-15-phase-12-campaign-assessment.md)
 for measured changes and remaining verification gaps.
 
@@ -673,7 +676,7 @@ Run from the repository root on a checkout containing the relevant checks.
 ```sh
 python3 tools/ci/test-layers.py
 python3 tools/ci/coupling-report.py --base HEAD^ --head HEAD
-cargo test --locked -p iptv-app --features test-support --test app -- architecture::decisions::
+python3 tools/ci/check-plan.py architecture
 ```
 
 Source checks recognize names and call shapes. Add a limit only after

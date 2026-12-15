@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Validate command selection, execution and target budgets without compiling Rust."""
-from contextlib import redirect_stderr, redirect_stdout
+from contextlib import nullcontext, redirect_stderr, redirect_stdout
 import importlib.util
 import io
 import json
@@ -198,6 +198,46 @@ class Parts(unittest.TestCase):
             self.assertEqual(checks.run([app_tests], runner=runner, harness_output=Path("harnesses.json")), 0)
         record.assert_called_once()
         runner.assert_not_called()
+
+
+class Architecture(unittest.TestCase):
+    def preflight(self, *outputs):
+        children = [nullcontext(Mock(stdout=io.StringIO(output), wait=Mock(return_value=status)))
+                    for status, output in outputs]
+        with patch.object(checks.subprocess, "Popen", side_effect=children) as popen, \
+                redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()) as errors:
+            status = checks.main(["architecture"])
+        return status, [call.args[0] for call in popen.call_args_list], errors.getvalue()
+
+    def test_architecture_runs_runtime_boundary_before_app_scans(self):
+        status, commands, _ = self.preflight(
+            (0, "test shell_boundary::names ... ok\n"),
+            (0, "test architecture::nested::scope ... ok\ntest catalog_lint::labels ... ok\n"),
+        )
+        self.assertEqual(status, 0)
+        self.assertEqual(commands, [
+            ["cargo", "test", "--locked", "-p", "iptv-runtime", "--features", "test-support",
+             "--test", "it", "--", "--format=pretty", "--color=never", "shell_boundary::"],
+            ["cargo", "test", "--locked", "-p", "iptv-app", "--features", "test-support",
+             "--test", "app", "--", "--format=pretty", "--color=never", "architecture::", "catalog_lint::"],
+        ])
+
+    def test_architecture_stops_on_shell_boundary_failure(self):
+        status, commands, _ = self.preflight((101, "test shell_boundary::names ... FAILED\n"))
+        self.assertEqual(status, 101)
+        self.assertEqual(len(commands), 1)
+
+    def test_architecture_rejects_missing_or_ignored_suites(self):
+        runtime = (0, "test shell_boundary::names ... ok\n")
+        for suite, outputs in [
+            ("shell_boundary::", [(0, "running 0 tests\n")]),
+            ("architecture::", [runtime, (0, "test catalog_lint::labels ... ok\n")]),
+            ("catalog_lint::", [runtime, (0, "test architecture::scope ... ok\ntest catalog_lint::labels ... ignored\n")]),
+        ]:
+            with self.subTest(suite=suite):
+                status, _, errors = self.preflight(*outputs)
+                self.assertNotEqual(status, 0)
+                self.assertIn(suite, errors)
 
 
 class Plan(unittest.TestCase):

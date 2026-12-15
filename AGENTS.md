@@ -73,7 +73,7 @@ jobs. Verify executed checks and full Ready CI.
 
 | Changed scope | Additional checks |
 |---|---|
-| `crates/iptv-app/src/` or `crates/iptv-app/tests/app/` | Run the [runtime shell boundary, app architecture and catalog checks](docs/architecture.md#verification-before-review), including for test-support changes. |
+| `crates/iptv-app/src/` or `crates/iptv-app/tests/app/` | Run `python3 tools/ci/check-plan.py architecture` for the [runtime shell boundary, app architecture and catalog checks](docs/architecture.md#verification-before-review), including for test-support changes. |
 | Visible UI | [Capture and inspect before and after](docs/development.md#see-a-view-change) on Linux with Sway. Name states or steps in the PR. Add a state for each new or reshaped page. |
 | `tools/` or `.github/` | Run `bash tools/ci/lint.sh` and matching `python3 tools/ci/test-*.py`. |
 | `hosts/tizen-nsh/` or dependencies | Run `cargo clippy --locked --manifest-path hosts/tizen-nsh/Cargo.toml --target wasm32-unknown-unknown -- -D warnings`. |

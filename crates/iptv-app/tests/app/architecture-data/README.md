@@ -7,7 +7,7 @@ so the harness reads the updated files.
 
 ```sh
 IPTV_ARCHITECTURE_BLESS=1 cargo test --locked -p iptv-app --features test-support --test app -- architecture::
-cargo test --locked -p iptv-app --features test-support --test app -- architecture:: catalog_lint::
+python3 tools/ci/check-plan.py architecture
 ```
 
 The refreshable inventories are `root-functions.tsv`, `runtime-ports.tsv`,
