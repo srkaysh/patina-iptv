@@ -8,7 +8,10 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use iptv_nav::Action;
-use iptv_presentation::library::guide_assign::{Effect, Key, Picker, Row, Subject};
+pub(crate) use iptv_presentation::library::guide_assign::CurrentBinding as NowFact;
+use iptv_presentation::library::guide_assign::{
+    Effect, Key, Picker, Row, Subject, has_existing_assignment,
+};
 use iptv_presentation::request_state::Epoch;
 use iptv_runtime::data::assign::{Applied, Choice, Current};
 use iptv_runtime::model::{GuideChannel, SourceId};
@@ -29,19 +32,6 @@ pub(crate) struct LoadedGuideData {
     pub(crate) channels: Vec<GuideChannel>,
     pub(crate) feeds: Vec<(iptv_epg::FeedId, String)>,
     pub(crate) current: Current,
-}
-
-/// Read-only fact describing the channel's current guide binding.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) enum NowFact {
-    NoGuide,
-    Bound {
-        name: String,
-        source: String,
-        is_override: bool,
-    },
-    PendingOverride,
-    Unmatched,
 }
 
 /// Read-only fact describing a single row in the guide chooser list.
@@ -294,7 +284,7 @@ impl GuideAssignStore {
     }
 
     pub(crate) fn now_fact(self) -> Option<NowFact> {
-        self.read(project_now_fact)
+        self.read(Picker::current_binding)
     }
 
     pub(crate) fn is_busy(self) -> bool {
@@ -429,38 +419,6 @@ impl GuideAssignStore {
                 );
             }
         }
-    }
-}
-
-fn has_existing_assignment(current: &Current) -> bool {
-    matches!(
-        current.choice,
-        Some(Choice::Channel { .. } | Choice::NoGuide)
-    ) || current.bound.is_some()
-        || current.has_legacy_override
-}
-
-fn project_now_fact(picker: &Picker) -> NowFact {
-    let subject = picker.subject();
-    let bound = subject.current.bound.as_ref().map(|(feed, id, kind)| {
-        let name = subject
-            .channels
-            .iter()
-            .find(|c| c.feed == *feed && c.epg_channel == *id)
-            .and_then(|c| c.name.clone())
-            .unwrap_or_else(|| id.clone());
-        NowFact::Bound {
-            name,
-            source: picker.feed_name(*feed).to_owned(),
-            is_override: matches!(kind, iptv_epg::MatchKind::Override),
-        }
-    });
-    match (&subject.current.choice, bound) {
-        (Some(Choice::NoGuide), _) => NowFact::NoGuide,
-        (_, Some(bound)) => bound,
-        (Some(Choice::Channel { .. }), None) => NowFact::PendingOverride,
-        (None, None) if subject.current.has_legacy_override => NowFact::PendingOverride,
-        _ => NowFact::Unmatched,
     }
 }
 
