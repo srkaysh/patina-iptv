@@ -1243,6 +1243,7 @@ pub fn play_recording(
     ui: nsh_core::prelude::Owner,
     job: iptv_core::recording::Job,
     source: PlaySource,
+    resume_ms: u64,
 ) {
     let Some(native_player) = crate::root::player::try_player(ui) else {
         return;
@@ -1271,8 +1272,8 @@ pub fn play_recording(
     crate::root::player::command(ui, crate::root::player::PlayerCommand::SetPaused(false));
     release_viewing(0);
     let mut session = 0;
-    native_player
-        .main()
+    let stream = native_player.main();
+    stream
         .health
         .update(|h| session = h.start(false, crate::root::shared::now_ms(ui)));
     load(ui, 0, session, source);
@@ -1280,6 +1281,10 @@ pub fn play_recording(
         ui,
         crate::root::chrome::ChromeCommand::ApplyMode(crate::kit::mode::Action::EnterFullscreen),
     );
+    // load() resets resume for the new session before preparing its source.
+    if stream.is_current(session) {
+        stream.resume_ms.set(Some(resume_ms));
+    }
 }
 
 /// Plays a movie or an episode on surface 0: full screen, or (`full_screen`

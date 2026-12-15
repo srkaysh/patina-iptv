@@ -113,7 +113,7 @@ fn on_demand_active_seekable_and_title_track_reactive_signals() {
 
             // Publishing a recording via player::play_recording sets active + title + native publication.
             let (job, src) = sample_job("Recorded Show");
-            player::play_recording(ui, job, src);
+            player::play_recording(ui, job, src, 0);
             wait_native_published(ui, main).await;
             assert_eq!(*active_only.borrow(), vec![false, true]);
             assert_eq!(
@@ -141,7 +141,7 @@ fn emby_eof_before_the_first_sample_completes_the_title() {
         Box::pin(async move {
             let fx = FixtureStores::new(rt);
             let (job, recorded) = sample_job("Generated recording");
-            player::play_recording(fx.owner, job, recorded);
+            player::play_recording(fx.owner, job, recorded, 0);
             let main = fx.player.main();
             wait_native_published(fx.owner, main).await;
             fx.player.recorded.set(None);
@@ -178,7 +178,7 @@ fn an_emby_scrub_reopens_at_the_release_position_and_keeps_it_for_retry() {
             let ui = fx.owner;
             let stream = fx.player.main();
             let (job, recording) = sample_job("Generated recording");
-            player::play_recording(ui, job, recording);
+            player::play_recording(ui, job, recording, 0);
             wait_native_published(ui, stream).await;
             fx.player.recorded.set(None);
             let (mut movie, mut source) = sample_vod("Generated movie");
@@ -240,7 +240,7 @@ fn on_demand_seek_to_clears_finished_and_vod_ended_before_setting_seek() {
 
             // Publish a recording so stream.accepts_native(None) is true, plus a VOD entry with ended=true.
             let (job, src) = sample_job("Recorded Seek");
-            player::play_recording(ui, job, src);
+            player::play_recording(ui, job, src, 0);
             wait_native_published(ui, main).await;
             let (mut vod, vod_src) = sample_vod("Movie B");
             vod.ended = true;
@@ -295,10 +295,11 @@ fn on_demand_observe_applies_resume_ms_once_and_flush_handles_disposed_owner() {
             let main = fx.player.main();
 
             let (job, src) = sample_job("Recorded Resume");
-            player::play_recording(ui, job, src);
+            (crate::root::recordings::hooks(ui, fx.player).play_recording)(job, src, 25_000);
+            assert_eq!(main.resume_ms.get_untracked(), Some(25_000));
+            assert_eq!(main.seek.get_untracked(), None);
             wait_native_published(ui, main).await;
             let token = main.token.get_untracked();
-            main.resume_ms.set(Some(25_000));
 
             // Non-zero surface or wrong token is ignored without touching resume_ms.
             on_demand::observe(ui, 1, token, 0, 1_000, Some(100_000), true);
@@ -317,6 +318,11 @@ fn on_demand_observe_applies_resume_ms_once_and_flush_handles_disposed_owner() {
 
             on_demand::observe(ui, 0, token, 0, 1_000, Some(100_000), true);
             assert_eq!(*trace.borrow(), vec![(None, None), (None, Some(25_000))]);
+            let resume_seek = main.seek.get_untracked().unwrap();
+            on_demand::observe(ui, 0, token, resume_seek.id, 26_000, Some(100_000), true);
+            assert_eq!(main.seek.get_untracked(), Some(resume_seek));
+            assert_eq!(main.timeline.get_untracked().position_ms, 26_000);
+            assert_eq!(main.resume_ms.get_untracked(), None);
 
             // flush(ended=true) clears pending resume_ms even before first tick.
             main.resume_ms.set(Some(12_000));
