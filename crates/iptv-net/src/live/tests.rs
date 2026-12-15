@@ -1210,7 +1210,7 @@ async fn live_hls_viewing_starts_behind_the_newest_segment_and_reloads_by_the_rf
 
 #[tokio::test]
 async fn a_failed_hls_request_is_retried_at_the_segment_it_needed() {
-    crate::test_log::install();
+    let history = crate::test_log::window();
     let listener = tokio::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
         .await
         .unwrap();
@@ -1285,13 +1285,13 @@ async fn a_failed_hls_request_is_retried_at_the_segment_it_needed() {
         .filter(|p| *p != "/live.m3u8")
         .collect();
     assert_eq!(segments, ["/s2.ts", "/s3.ts", "/s3.ts", "/s4.ts"]);
-    assert!(
-        crate::test_log::find(
-            log::Level::Info,
-            "iptv stream: a provider request got HTTP "
-        )
-        .is_some()
-    );
+    let port = reqwest::Url::parse(input.url()).unwrap().port().unwrap();
+    let ingest = input.0.shared.lock().ingest_task.unwrap();
+    assert!(history.saw_in_order(
+        ingest,
+        "iptv stream: a provider request got HTTP 500",
+        &format!("iptv live input {port}: a provider request failed; retrying"),
+    ));
     server.abort();
     input.shutdown().await;
 }

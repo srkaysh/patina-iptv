@@ -1,7 +1,13 @@
 //! Captures what this test binary logs, to check the diagnostic log's lines.
 use std::sync::{Mutex, Once};
 
-static LINES: Mutex<Vec<(log::Level, String)>> = Mutex::new(Vec::new());
+struct Line {
+    level: log::Level,
+    message: String,
+    task: Option<tokio::task::Id>,
+}
+
+static LINES: Mutex<Vec<Line>> = Mutex::new(Vec::new());
 
 struct Capture;
 impl log::Log for Capture {
@@ -11,7 +17,11 @@ impl log::Log for Capture {
     fn log(&self, record: &log::Record<'_>) {
         if self.enabled(record.metadata()) {
             let mut lines = LINES.lock().unwrap_or_else(|e| e.into_inner());
-            lines.push((record.level(), record.args().to_string()));
+            lines.push(Line {
+                level: record.level(),
+                message: record.args().to_string(),
+                task: tokio::task::try_id(),
+            });
         }
     }
     fn flush(&self) {}
@@ -33,8 +43,8 @@ pub(crate) fn find(level: log::Level, prefix: &str) -> Option<String> {
         .lock()
         .unwrap_or_else(|e| e.into_inner())
         .iter()
-        .find(|(at, line)| *at == level && line.starts_with(prefix))
-        .map(|(_, line)| line.clone())
+        .find(|line| line.level == level && line.message.starts_with(prefix))
+        .map(|line| line.message.clone())
 }
 
 /// All lines logged at `level` that start with `prefix`.
@@ -43,7 +53,26 @@ pub(crate) fn all(level: log::Level, prefix: &str) -> Vec<String> {
         .lock()
         .unwrap_or_else(|e| e.into_inner())
         .iter()
-        .filter(|(at, line)| *at == level && line.starts_with(prefix))
-        .map(|(_, line)| line.clone())
+        .filter(|line| line.level == level && line.message.starts_with(prefix))
+        .map(|line| line.message.clone())
         .collect()
+}
+
+pub(crate) struct Window(usize);
+
+/// Start before the operation so a reused port cannot match old history.
+pub(crate) fn window() -> Window {
+    install();
+    Window(LINES.lock().unwrap_or_else(|e| e.into_inner()).len())
+}
+
+impl Window {
+    /// Require both messages from the same live task, in order.
+    pub(crate) fn saw_in_order(&self, task: tokio::task::Id, first: &str, second: &str) -> bool {
+        let lines = LINES.lock().unwrap_or_else(|e| e.into_inner());
+        let mut messages = lines[self.0..]
+            .iter()
+            .filter(|line| line.task == Some(task) && line.level == log::Level::Info);
+        messages.any(|line| line.message == first) && messages.any(|line| line.message == second)
+    }
 }
