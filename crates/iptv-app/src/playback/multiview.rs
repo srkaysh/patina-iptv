@@ -110,7 +110,7 @@ fn streams_for(channel: usize) -> Option<u32> {
 /// A session already open is not refused for a reason that disables it
 /// (the account's limit): its streams were admitted.
 pub fn availability(ui: nsh_core::prelude::Owner) -> Availability {
-    if crate::root::cast::is_remote(ui) {
+    if super::player::cast_playback(ui).blocks_multiview_offer() {
         return Availability::Unavailable(iptv_presentation::capabilities::Reason::Casting);
     }
     let mut offer = offer(ui);
@@ -269,13 +269,13 @@ fn sports_state(ui: Owner) -> Option<State> {
     if !ui.is_live()
         || crate::root::player::surface(ui) != Some(0)
         || crate::root::player::playback(ui) != Playback::Live
-        || crate::root::cast::local_playback_restriction(ui).is_some()
     {
         return None;
     }
     let player = crate::root::player::try_player(ui)?;
     let main = player.main();
-    if player.vod.with(Option::is_some)
+    if player.cast().restriction().is_some()
+        || player.vod.with(Option::is_some)
         || player.recorded.with(Option::is_some)
         || !main.native_published()
         || !main.health.with(|health| {
