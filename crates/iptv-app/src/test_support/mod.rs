@@ -10,6 +10,8 @@ pub(crate) mod pages;
 pub(crate) mod playback;
 #[cfg(feature = "test-support")]
 pub(crate) mod record_delivery;
+#[cfg(test)]
+pub(crate) mod row_press;
 #[cfg(feature = "test-support")]
 pub(crate) mod sports_fixture;
 #[cfg(feature = "test-support")]
