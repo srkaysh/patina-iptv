@@ -251,6 +251,36 @@ fn fullscreen_resume_enters_fullscreen_before_showing_the_playback_banner() {
 }
 
 #[test]
+fn resume_channel_waits_while_the_add_playlist_wizard_is_open() {
+    crate::stores::fakes::playback_controllers_tests::with_fixture(|fx| {
+        let ui = fx.owner;
+        ui.run(|| crate::root::live_tune::LiveTuneEpoch::new(0).provide());
+        let resume = || RuntimeEvent::ResumeChannel {
+            channel: 1,
+            group: None,
+            name: "Generated Channel 1".into(),
+        };
+        let mode = fx.chrome.mode_untracked();
+        fx.wizard.open_add();
+        assert!(fx.wizard.is_open_untracked());
+
+        // The saved source finishes signing in after Add Playlist opened.
+        apply(ui, resume());
+        assert_eq!(crate::root::player::playing_untracked(ui), None);
+        assert_eq!(fx.chrome.mode_untracked(), mode);
+        assert!(fx.wizard.is_open_untracked());
+        assert!(fx.player.wants_resume());
+
+        // The same event is eligible when the wizard is closed.
+        fx.wizard.close_after_external_import();
+        apply(ui, resume());
+        assert_eq!(crate::root::player::playing_untracked(ui), Some(1));
+        assert_eq!(fx.chrome.mode_untracked(), ViewMode::Fullscreen);
+        fx.dispose();
+    });
+}
+
+#[test]
 fn resume_channel_changes_guide_focus_only_after_playback_starts() {
     with_application(|runtime| {
         runtime.toggle_favorite(1);
