@@ -612,25 +612,23 @@ mod tests {
                 let (mut stream, _) = listener.accept().await.unwrap();
                 handle_connection(&mut stream, "/s/tok", "192.0.2.1:8080", &incoming_tx).await;
             });
+            // More than two 2048-byte buffers force multiple body reads even
+            // if the first read already includes part of the body.
+            let body: Vec<u8> = (0..4097).map(|i| (i % 251) as u8).collect();
+            let mut request = format!(
+                "POST /s/tok HTTP/1.1\r\nHost: 192.0.2.1:8080\r\nContent-Length: {}\r\n\r\n",
+                body.len()
+            )
+            .into_bytes();
+            request.extend_from_slice(&body);
             let responder = tokio::spawn(async move {
                 let sub = incoming_rx.next().await.unwrap();
-                assert_eq!(sub.payload.as_slice(), b"chunk1-chunk2");
+                assert_eq!(sub.payload.as_slice(), body.as_slice());
                 sub.respond(Ok(()));
             });
 
             let mut client = TcpStream::connect(addr).await.unwrap();
-            client
-                .write_all(
-                    b"POST /s/tok HTTP/1.1\r\nHost: 192.0.2.1:8080\r\nContent-Length: 13\r\n\r\n",
-                )
-                .await
-                .unwrap();
-            client.flush().await.unwrap();
-            tokio::task::yield_now().await;
-            client.write_all(b"chunk1-").await.unwrap();
-            client.flush().await.unwrap();
-            tokio::task::yield_now().await;
-            client.write_all(b"chunk2").await.unwrap();
+            client.write_all(&request).await.unwrap();
             client.shutdown().await.unwrap();
 
             let mut response = Vec::new();
