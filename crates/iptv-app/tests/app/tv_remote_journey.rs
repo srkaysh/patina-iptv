@@ -2099,6 +2099,79 @@ fn a_zap_or_menu_during_a_hold_does_not_cut_it_short_or_restart_it() {
     persistent(app, &lifetime, player);
 }
 
+#[test]
+fn a_cancelled_play_bar_release_neither_activates_nor_steals_another_hold() {
+    const PLAY: &str = "id:play-bar-play-pause";
+    let Some(home) = tv_isolated!() else { return };
+    let (mut fixture, lifetime, player) = tv(home, |_| {});
+    let app = &mut fixture.app;
+    first_channel_fullscreen(app, &lifetime);
+    step(app.remote_tap(RemoteKey::Menu));
+    step(app.wait_for(PLAY));
+    assert!(selected(app, "play-bar-play-pause"));
+
+    let pauses = logged("play bar: Play or pause");
+    step(app.remote_phase_timed(RemoteKey::Ok, KeyPhase::Down, 1_000));
+    step(app.remote_phase_timed(RemoteKey::Ok, KeyPhase::Cancel, 1_050));
+    assert_eq!(
+        logged("play bar: Play or pause"),
+        pauses,
+        "a platform-cancelled release must not activate the focused control"
+    );
+    step(app.run_for(Duration::from_millis(1_100)));
+    assert_eq!(logged("iptv long press by timer:"), 0);
+
+    // A cancelled release of the displaced Right press leaves OK's hold
+    // on the bar intact. A long OK moves focus back to Play/pause.
+    step(app.remote_phase_timed(RemoteKey::Right, KeyPhase::Down, 2_000));
+    assert!(!selected(app, "play-bar-play-pause"));
+    step(app.remote_phase_timed(RemoteKey::Ok, KeyPhase::Down, 2_010));
+    step(app.remote_phase_timed(RemoteKey::Right, KeyPhase::Cancel, 2_020));
+    step(app.run_for(Duration::from_millis(450)));
+    step(app.remote_phase_timed(RemoteKey::Ok, KeyPhase::Repeat, 2_460));
+    assert!(selected(app, "play-bar-play-pause"));
+    step(app.remote_phase_timed(RemoteKey::Ok, KeyPhase::Up, 2_470));
+    assert_eq!(logged("play bar: Play or pause"), pauses);
+
+    step(app.remote_tap(RemoteKey::Ok));
+    assert_eq!(logged("play bar: Play or pause"), pauses + 1);
+    persistent(app, &lifetime, player);
+}
+
+#[test]
+fn a_cancelled_info_card_release_restores_the_card_timeout() {
+    let Some(home) = tv_isolated!() else { return };
+    let (mut fixture, lifetime, player) = tv(home, |settings| {
+        bind_ok_to_info_card(settings);
+        settings
+            .set("player.controls_panel_timeout", Value::secs(1))
+            .unwrap();
+        settings.set("remote.long_press", Value::ms(2_000)).unwrap();
+    });
+    let app = &mut fixture.app;
+    first_channel_fullscreen(app, &lifetime);
+    step(app.remote_tap(RemoteKey::Ok));
+    step(app.wait_for("id:player-actions >> text:TV guide"));
+    step(app.remote_tap(RemoteKey::Right));
+
+    let select = "key=ok phase=Up ctx=Controls action=Some(Select)";
+    let selects = logged(select);
+    step(app.remote_phase_timed(RemoteKey::Ok, KeyPhase::Down, 1_000));
+    step(app.run_for(Duration::from_millis(1_500)));
+    assert!(shows(app, "id:player-card"), "OK holds the info card open");
+    step(app.remote_phase_timed(RemoteKey::Ok, KeyPhase::Cancel, 2_500));
+    assert_eq!(
+        logged(select),
+        selects,
+        "a platform-cancelled release must not activate TV guide"
+    );
+    step(app.run_for(Duration::from_millis(100)));
+    step(app.wait_for_gone("id:player-card", Duration::from_secs(2)));
+    step(app.run_for(Duration::from_millis(1_100)));
+    assert_eq!(logged("iptv long press by timer:"), 0);
+    persistent(app, &lifetime, player);
+}
+
 /// A desktop keyboard's Enter held on a PIN prompt: the keystroke that
 /// closed the prompt does not fire again on its auto-repeats, and a fresh
 /// press does. (The headless keyboard sends no repeats: what is checked is
