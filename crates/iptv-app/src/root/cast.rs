@@ -62,6 +62,19 @@ pub(crate) fn destination_selected(owner: Owner, value: &str) -> bool {
     store(owner).is_some_and(|s| s.destination_selected(value))
 }
 
+// Keep the original window and eligibility probes on the production binding.
+#[cfg(test)]
+pub(crate) fn stop(owner: Owner) {
+    crate::playback::player::cast_playback(owner).stop_if_casting();
+}
+
+#[cfg(test)]
+pub(crate) fn set_paused(owner: Owner, paused: bool) -> bool {
+    crate::playback::player::cast_playback(owner)
+        .route_pause(Some(paused), || false, || false)
+        .is_none()
+}
+
 #[cfg(test)]
 pub(crate) fn local_playback_restriction(
     owner: Owner,

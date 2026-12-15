@@ -664,8 +664,7 @@ fn assert_missing_main_only_features(window: Owner) {
     root::cast::select_airplay(window);
     root::cast::bump_airplay_menu(window);
 
-    let cast = crate::playback::player::cast_playback(window);
-    assert!(!cast.stop_if_casting());
+    root::cast::stop(window);
     root::cast::pairing_key(window, Action::Select);
     root::cast::close_pairing(window);
     root::cast::show_airplay_setup(window);
@@ -683,7 +682,7 @@ fn assert_missing_main_only_features(window: Owner) {
         window,
         "synthetic destination"
     ));
-    assert_eq!(cast.route_pause(Some(true), || false, || false), Some(true));
+    assert!(!root::cast::set_paused(window, true));
     assert!(!root::cast::change(window, 0));
     assert!(!root::cast::volume(window, Command::Volume(45)));
     assert!(root::cast::supports(window, Command::Pause));
