@@ -61,10 +61,7 @@ impl OrganizationPort for LiveOrganizationPort {
     }
 
     fn playlists_by_hand(&self) -> bool {
-        self.runtime.settings().choice(
-            iptv_settings::keys::PLAYLIST_SORT,
-            &iptv_settings::Target::Global,
-        ) == "manual"
+        self.runtime.playlists_by_hand()
     }
 
     fn check_playlist_sort_write(&self) -> Result<(), OrgSaveError> {

@@ -50,10 +50,7 @@ impl MenuPort for LiveMenuPort {
     }
 
     fn playlists_by_hand(&self) -> bool {
-        self.runtime
-            .settings()
-            .choice(keys::PLAYLIST_SORT, &Target::Global)
-            == "manual"
+        self.runtime.playlists_by_hand()
     }
 
     fn playlist_sort_choice(&self) -> &'static str {
