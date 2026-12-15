@@ -393,11 +393,16 @@ pub fn roster_team_key(league: &LeagueKey, participant: &Team) -> Option<TeamKey
     Some(team_value(scope, participant_entry(scope.key, participant)?).key)
 }
 
+/// Resolve a schedule participant to a roster key, preserving unknown identities.
+pub fn schedule_team_key(league: &LeagueKey, team: &Team) -> TeamKey {
+    roster_team_key(league, team).unwrap_or_else(|| team.key.clone())
+}
+
 pub(super) fn matchup_teams(event: &iptv_core::sports::Event) -> Vec<TeamKey> {
     let mut teams: Vec<_> = event
         .participants
         .iter()
-        .map(|team| roster_team_key(&event.league, team).unwrap_or_else(|| team.key.clone()))
+        .map(|team| schedule_team_key(&event.league, team))
         .collect();
     teams.sort_unstable();
     teams.dedup();
