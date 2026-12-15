@@ -614,3 +614,112 @@ fn a_queued_restore_blocks_incoming_device_sync_import() {
         "incoming device sync mutated library while a native restore was pending"
     );
 }
+
+#[test]
+fn guide_choices_round_trip_all_eight_combinations_without_transferring_other_settings() {
+    use iptv_settings::{Value, keys};
+    use iptv_sync::GuideChoices;
+
+    let tasks = Rc::new(LocalTasks::default());
+    let phone = tempfile::tempdir().unwrap();
+    let tv = tempfile::tempdir().unwrap();
+    let sender = device(phone.path(), None, None, &tasks);
+    let receiver = device(tv.path(), None, None, &tasks);
+
+    // Distinct non-portable settings on sender vs receiver must stay untouched.
+    sender
+        .set_setting(keys::CLOCK.as_str(), Value::choice("h24"))
+        .unwrap();
+    sender
+        .set_setting(
+            keys::GUIDE_SHOW_CHANNEL_NUMBERS.as_str(),
+            Value::Bool(false),
+        )
+        .unwrap();
+    sender
+        .set_setting(keys::PLAYLIST_SORT.as_str(), Value::choice("name"))
+        .unwrap();
+    sender
+        .set_setting(keys::FONT_SIZE.as_str(), Value::choice("large"))
+        .unwrap();
+
+    receiver
+        .set_setting(keys::CLOCK.as_str(), Value::choice("h12"))
+        .unwrap();
+    receiver
+        .set_setting(keys::GUIDE_SHOW_CHANNEL_NUMBERS.as_str(), Value::Bool(true))
+        .unwrap();
+    receiver
+        .set_setting(keys::PLAYLIST_SORT.as_str(), Value::choice("added"))
+        .unwrap();
+    receiver
+        .set_setting(keys::FONT_SIZE.as_str(), Value::choice("small"))
+        .unwrap();
+
+    for bits in 0u8..8 {
+        let favorites = (bits & 1) != 0;
+        let recent = (bits & 2) != 0;
+        let all_channels = (bits & 4) != 0;
+
+        sender
+            .set_setting(keys::SHOW_FAVORITES.as_str(), Value::Bool(favorites))
+            .unwrap();
+        sender
+            .set_setting(keys::SHOW_RECENT.as_str(), Value::Bool(recent))
+            .unwrap();
+        sender
+            .set_setting(keys::SHOW_ALL_CHANNELS.as_str(), Value::Bool(all_channels))
+            .unwrap();
+
+        receiver
+            .set_setting(keys::SHOW_FAVORITES.as_str(), Value::Bool(!favorites))
+            .unwrap();
+        receiver
+            .set_setting(keys::SHOW_RECENT.as_str(), Value::Bool(!recent))
+            .unwrap();
+        receiver
+            .set_setting(keys::SHOW_ALL_CHANNELS.as_str(), Value::Bool(!all_channels))
+            .unwrap();
+
+        let choices = sender.guide_choices();
+        assert_eq!(
+            (choices.favorites, choices.recent, choices.all_channels),
+            (favorites, recent, all_channels)
+        );
+
+        let apply = |choices: GuideChoices, generation: u64| {
+            let outcome = Rc::new(std::cell::Cell::new(None));
+            let done = Rc::clone(&outcome);
+            let target = Rc::clone(&receiver);
+            tasks.push(Box::pin(async move {
+                done.set(Some(target.apply_guide_choices(choices, generation).await));
+            }));
+            tasks.run_until(WAIT, || outcome.get().is_some());
+            outcome.get().unwrap()
+        };
+
+        // Stale sync generation refuses the write without mutating receiver settings.
+        let generation = receiver.sync_generation();
+        assert!(!apply(choices, generation.wrapping_add(1)));
+        assert_eq!(receiver.setting_flag(keys::SHOW_FAVORITES), !favorites);
+        assert_eq!(receiver.setting_flag(keys::SHOW_RECENT), !recent);
+        assert_eq!(
+            receiver.setting_flag(keys::SHOW_ALL_CHANNELS),
+            !all_channels
+        );
+
+        // Current generation applies all three portable guide choices and nothing else.
+        assert!(apply(choices, generation));
+        assert_eq!(receiver.setting_flag(keys::SHOW_FAVORITES), favorites);
+        assert_eq!(receiver.setting_flag(keys::SHOW_RECENT), recent);
+        assert_eq!(receiver.setting_flag(keys::SHOW_ALL_CHANNELS), all_channels);
+
+        assert_eq!(receiver.setting_choice(keys::CLOCK), "h12");
+        assert!(receiver.setting_flag(keys::GUIDE_SHOW_CHANNEL_NUMBERS));
+        assert_eq!(receiver.setting_choice(keys::PLAYLIST_SORT), "added");
+        assert_eq!(receiver.setting_choice(keys::FONT_SIZE), "small");
+    }
+
+    assert!(sender.drain_services());
+    assert!(receiver.drain_services());
+}
