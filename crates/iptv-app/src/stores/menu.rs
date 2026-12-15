@@ -2399,6 +2399,29 @@ mod tests {
     use super::*;
 
     #[test]
+    fn group_targets_preserve_provider_ids_and_encode_custom_groups_by_source() {
+        let source = SourceId(9);
+        for (scope, expected) in [
+            (Kind::group_channels("generated"), "generated"),
+            (
+                Kind::CustomChannels(iptv_library::CustomGroupId(7)),
+                "custom:7",
+            ),
+        ] {
+            assert_eq!(
+                group_target(Some(&(source, scope))),
+                Some(ParentalTarget {
+                    source: source.0,
+                    kind: iptv_core::parental::ContentKind::Group,
+                    id: expected.into(),
+                })
+            );
+        }
+        assert_eq!(group_target(Some(&(source, Kind::Favorites))), None);
+        assert_eq!(group_target(None), None);
+    }
+
+    #[test]
     fn sports_dismissal_notifies_once_but_silent_closure_does_not() {
         use nsh_core::element::Root;
 

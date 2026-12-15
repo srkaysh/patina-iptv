@@ -115,3 +115,106 @@ impl CustomGroupsPort for LiveCustomGroupsPort {
         self.runtime.parental_explicitly_blocked(&target) && self.settings_grant_missing()
     }
 }
+
+#[cfg(test)]
+#[test]
+fn custom_group_prompts_follow_explicit_source_blocks_and_settings_grants() {
+    use iptv_core::parental::Pin;
+    use iptv_providers::model::{M3uSourceConfig, Source, SourceConfig};
+    use iptv_runtime::model::DatabaseKey;
+
+    let directory = tempfile::tempdir().unwrap();
+    let key = DatabaseKey::from_bytes([0x36; 32]);
+    let mut store =
+        iptv_store_sqlite::Store::open_encrypted(directory.path().join("iptv.sqlite"), &key)
+            .unwrap();
+    let mut add = |name: &str| {
+        store
+            .add_source(&Source {
+                name: name.into(),
+                config: SourceConfig::M3u(M3uSourceConfig {
+                    location: iptv_providers::SecretUrl::new(format!(
+                        "https://example.test/{name}.m3u"
+                    )),
+                    user_agent: None,
+                    referrer: None,
+                    origin: None,
+                }),
+            })
+            .unwrap()
+    };
+    let source = add("generated");
+    let other = add("other");
+    let legacy = add("legacy");
+    let group = store
+        .create_custom_group(source, "Generated collection")
+        .unwrap();
+    let exact = format!("custom:{}", group.0);
+    for (source, kind, id) in [
+        (source, ContentKind::Group, exact.clone()),
+        (other, ContentKind::Group, "Generated provider".into()),
+        (other, ContentKind::Live, exact),
+        (legacy, ContentKind::Group, format!("custom:0{}", group.0)),
+    ] {
+        store
+            .set_parental_blocked(
+                &Target {
+                    source: source.0,
+                    kind,
+                    id,
+                },
+                true,
+            )
+            .unwrap();
+    }
+    drop(store);
+    let owner = Rc::new(Runtime::new(iptv_runtime::Ports::new(
+        directory.path().into(),
+        |_| Ok(DatabaseKey::from_bytes([0x36; 32])),
+    )));
+    owner.start_services();
+    let port = LiveCustomGroupsPort::new(owner.clone());
+    let check = |required| {
+        assert_eq!(port.needs_parental_for_source(source), required);
+        assert_eq!(port.needs_parental_for_group(source, group), required);
+        assert!(!port.needs_parental_for_group(source, CustomGroupId(group.0 + 1)));
+        assert!(!port.needs_parental_for_source(other));
+        assert!(!port.needs_parental_for_group(other, group));
+        // Prefix discovery is broader than an exact edit target.
+        assert_eq!(port.needs_parental_for_source(legacy), required);
+        assert!(!port.needs_parental_for_group(legacy, group));
+    };
+    let executor = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    executor.block_on(async {
+        check(false);
+        owner.parental_refresh().await.unwrap();
+        assert!(!owner.parental_has_pin());
+        assert!(owner.parental_settings_allowed());
+        check(true);
+        owner
+            .parental_change_pin(None, Pin::parse("2468").unwrap())
+            .await
+            .unwrap();
+        for scope in ["blocked_content", "blocked_content_and_settings"] {
+            owner
+                .set_setting(
+                    "parental.require_pin_for",
+                    iptv_settings::Value::choice(scope),
+                )
+                .unwrap();
+            owner.parental_lock();
+            check(true);
+            owner
+                .parental_authorize(Target::settings(), Pin::parse("2468").unwrap())
+                .await
+                .unwrap();
+            check(false);
+        }
+        owner.parental_lock_settings();
+        check(true);
+    });
+    assert!(owner.drain_services());
+}
