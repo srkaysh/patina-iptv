@@ -1051,10 +1051,26 @@ impl ParentalStore {
                             .map(Reply::Committed),
                         _ => return,
                     };
+                    #[cfg(feature = "test-support")]
+                    if matches!(result, Ok(Reply::Verified(_))) {
+                        iptv_runtime::boundary_delay::wait_for_hold(
+                            "store_results",
+                            "parental_verified",
+                        )
+                        .await;
+                    }
                     if !self.is_live() {
                         if let Ok(Reply::Committed(committed)) = result {
                             let (code, _grant) = committed.into_parts();
                             self.deliver_held_notice_to_fallback(code);
+                        }
+                        #[cfg(feature = "test-support")]
+                        if verifying {
+                            iptv_runtime::boundary_delay::wait_for_hold(
+                                "store_results",
+                                "parental_verify_discarded",
+                            )
+                            .await;
                         }
                         return;
                     }
@@ -1068,6 +1084,14 @@ impl ParentalStore {
                                 o.state.acknowledge_retired(token);
                             }
                         });
+                        #[cfg(feature = "test-support")]
+                        if verifying {
+                            iptv_runtime::boundary_delay::wait_for_hold(
+                                "store_results",
+                                "parental_verify_discarded",
+                            )
+                            .await;
+                        }
                         return;
                     }
                     let locked = self
