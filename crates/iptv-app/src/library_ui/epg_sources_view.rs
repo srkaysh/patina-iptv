@@ -14,7 +14,7 @@ use state::{Act, Item, Layer};
 
 use crate::kit::facts::{Kit, TouchHook};
 use crate::kit::i18n::{tr, trf};
-use crate::kit::list_rows::{self, Mark};
+use crate::kit::list_rows::{self, Mark, ROW_TWO};
 use crate::kit::scale::Scale;
 use crate::kit::ui_kit::entry;
 use crate::kit::ui_kit::{self, ERROR, ROW_THREE, TOUCH};
@@ -95,6 +95,7 @@ fn hint(store: EpgSourcesStore, kit: Kit) -> &'static str {
         (true, Layer::List) => {
             tr("▲▼ choose   OK actions   Back close   The first source with a channel wins")
         }
+        (true, Layer::Reuse { .. }) => tr("▲▼ choose   OK add   Back cancel"),
         (true, Layer::Actions { .. }) => {
             tr("▲▼ choose   OK do it   ◀▶ shift times   Back close the sheet")
         }
@@ -178,6 +179,7 @@ fn row(
     let title = move || match item_and_line() {
         Some((_, Some(l))) => format!("{}.  {}", index + 1, words::title(&l.source)),
         Some((Item::Add, None)) => tr("+ Add a guide source").to_owned(),
+        Some((Item::Reuse, None)) => tr("+ Use an existing guide source").to_owned(),
         Some((Item::Update, None)) => {
             if store
                 .view()
@@ -195,6 +197,9 @@ fn row(
     let summary = move || match item_and_line() {
         Some((_, Some(l))) => words::origin(&l.source),
         Some((Item::Add, None)) => tr("An XMLTV link (.xml or .xml.gz)").to_owned(),
+        Some((Item::Reuse, None)) => {
+            tr("Pick a guide source already added to another playlist").to_owned()
+        }
         Some((Item::Update, None)) => tr("Downloads every source switched on").to_owned(),
         Some((Item::Inspect, None)) => tr("Compare guide channels and program samples").to_owned(),
         Some((Item::Clear, None)) => {
@@ -289,6 +294,7 @@ fn row(
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Sheet2 {
+    Reuse,
     Actions,
     Confirm,
     Clear,
@@ -296,6 +302,7 @@ enum Sheet2 {
 
 fn sheet(store: EpgSourcesStore, kit: Kit, touch: TouchHook, size: Scale) -> impl IntoElement {
     let open = computed(move || match store.view().map(|v| v.layer) {
+        Some(Layer::Reuse { .. }) => Some((Sheet2::Reuse, FeedId(0))),
         Some(Layer::Actions { feed, .. }) => Some((Sheet2::Actions, feed)),
         Some(Layer::Confirm { feed, .. }) => Some((Sheet2::Confirm, feed)),
         Some(Layer::Clear { .. }) => Some((Sheet2::Clear, FeedId(0))),
@@ -304,6 +311,11 @@ fn sheet(store: EpgSourcesStore, kit: Kit, touch: TouchHook, size: Scale) -> imp
     dynamic(move || {
         let shown = open.get();
         untracked(move || match shown {
+            Some((Sheet2::Reuse, _)) => backdrop(
+                store,
+                touch,
+                reuse_card(store, kit, touch, size).into_element(),
+            ),
             Some((Sheet2::Actions, feed)) => backdrop(
                 store,
                 touch,
@@ -372,6 +384,57 @@ fn step(
             store.shift(feed, dir);
         })
         .child(ui_kit::label(size, label))
+}
+
+fn reuse_card(store: EpgSourcesStore, kit: Kit, touch: TouchHook, size: Scale) -> impl IntoElement {
+    let choices = computed(move || store.reusable_sources());
+    let scrolling = ui_kit::FocusScroll::new();
+    let choice_row = move |(index, source): (usize, iptv_library::ReusableGuideSource)| {
+        let focused = move || {
+            store
+                .view()
+                .is_some_and(|v| v.layer == Layer::Reuse { focus: index })
+        };
+        let mark = move || mark(kit, focused());
+        let title = words::reusable_title(&source);
+        let subtitle = words::reusable_origin(&source);
+        let spoken = format!("{title}, {subtitle}");
+        let row = list_rows::row(size, ROW_TWO, mark)
+            .role(AccessibilityRole::Button)
+            .accessible(true)
+            .label(spoken)
+            .on_press(move || {
+                touch.notify();
+                store.pick_reusable(index);
+            })
+            .child(ui_kit::label(size, title).text_color(move || mark().text()))
+            .child(
+                ui_kit::detail(size, subtitle)
+                    .number_of_lines(1)
+                    .text_color(move || mark().secondary()),
+            );
+        scrolling.control(row, focused)
+    };
+    card(kit, size)
+        .test_id("guide-source-reuse")
+        .max_h(percentage(0.95))
+        .child(ui_kit::title(size, tr("Use an existing guide source")))
+        .child(ui_kit::body(
+            size,
+            tr("Choose a guide source from another playlist to use here."),
+        ))
+        .child(view().h(move || size.px(6.0)))
+        .child(
+            scrolling
+                .view()
+                .test_id("guide-source-reuse-scroll")
+                .max_h(move || {
+                    px((crate::kit::viewport::size().height.0 * 0.67).min(size.text_scaled(440.0)))
+                })
+                .child(dynamic(move || {
+                    view().children(choices.get().into_iter().enumerate().map(choice_row))
+                })),
+        )
 }
 
 fn actions_card(

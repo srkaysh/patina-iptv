@@ -20,10 +20,13 @@ pub const SHIFT_STEP: i32 = 30;
 pub enum Item {
     Source(Feed),
     Add,
+    Reuse,
     Update,
     Inspect,
     Clear,
 }
+
+pub use iptv_library::ReusableGuideSource as ReusableSource;
 
 /// What can be done to one source.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -46,6 +49,10 @@ pub enum Act {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Layer {
     List,
+    /// Pick an existing guide source from another playlist.
+    Reuse {
+        focus: usize,
+    },
     /// Clear this playlist’s stored programs, keeping its sources.
     Clear {
         confirm: bool,
@@ -113,11 +120,15 @@ pub enum Effect {
 pub struct Screen {
     playlist: SourceId,
     lines: Vec<SourceLine>,
+    reusable: Vec<ReusableSource>,
     focus: Item,
     layer: Layer,
     // Freeze the rows while the sheet is open so an async result cannot
     // move a different action under a pointer press.
     action_rows: Vec<Act>,
+    // Freeze reusable choices while Layer::Reuse is open so an async reload
+    // cannot shift a different guide source under a tap or OK press.
+    reuse_rows: Vec<ReusableSource>,
     editing: Option<Editing>,
     /// A link that was refused, offered again at the next try.
     retry: Option<Editing>,
@@ -136,14 +147,29 @@ impl Screen {
         Self {
             playlist,
             lines,
+            reusable: Vec::new(),
             focus,
             layer: Layer::List,
             action_rows: Vec::new(),
+            reuse_rows: Vec::new(),
             editing: None,
             retry: None,
             notice: None,
             downloads: true,
         }
+    }
+
+    /// Guide sources already configured on other playlists, offered for reuse.
+    pub fn with_reusable(mut self, reusable: Vec<ReusableSource>) -> Self {
+        self.reusable = reusable;
+        self
+    }
+
+    pub fn reusable(&self) -> &[ReusableSource] {
+        if matches!(self.layer, Layer::Reuse { .. }) {
+            return &self.reuse_rows;
+        }
+        &self.reusable
     }
 
     /// Without guide downloads: no Add and no Update row.
@@ -196,7 +222,11 @@ impl Screen {
             .map(|l| Item::Source(l.source.feed))
             .collect();
         if self.downloads {
-            items.extend([Item::Add, Item::Update]);
+            items.push(Item::Add);
+            if !self.reusable.is_empty() {
+                items.push(Item::Reuse);
+            }
+            items.push(Item::Update);
         }
         items.push(Item::Inspect);
         if self.downloads {
@@ -251,6 +281,64 @@ impl Screen {
         }
     }
 
+    /// Updates the guide sources from other playlists offered for reuse.
+    pub fn set_reusable(&mut self, reusable: Vec<ReusableSource>) {
+        let focused_url = match self.layer {
+            Layer::Reuse { focus } => self
+                .reuse_rows
+                .get(focus)
+                .map(|s| s.url.expose().trim().to_owned()),
+            _ => None,
+        };
+        self.reusable = reusable;
+        if let Layer::Reuse { .. } = self.layer {
+            if self.reusable.is_empty() {
+                self.layer = Layer::List;
+                self.reuse_rows.clear();
+            } else {
+                // Keep frozen rows for pointer stability, but preserve identity
+                // when the sheet is refreshed or navigated by keyboard.
+                let next_focus = focused_url
+                    .as_deref()
+                    .and_then(|url| {
+                        self.reusable
+                            .iter()
+                            .position(|s| s.url.expose().trim() == url)
+                    })
+                    .unwrap_or(0);
+                self.reuse_rows = self.reusable.clone();
+                self.layer = Layer::Reuse { focus: next_focus };
+            }
+        }
+        if !self.items().contains(&self.focus) {
+            self.focus = self.first_action();
+        }
+    }
+
+    /// Picks one of the reusable guide sources from another playlist.
+    pub fn pick_reusable(&mut self, index: usize) -> Option<Effect> {
+        if !self.downloads {
+            return None;
+        }
+        let picked = self.reusable().get(index)?.clone();
+        self.notice = None;
+        self.layer = Layer::List;
+        self.reuse_rows.clear();
+        let picked_url = picked.url.expose().trim();
+        if self
+            .lines
+            .iter()
+            .any(|l| l.source.url.expose().trim() == picked_url)
+        {
+            self.notice = Some(Notice::Duplicate);
+            return None;
+        }
+        Some(Effect::Edit(Edit::Add {
+            url: picked.url,
+            name: picked.name,
+        }))
+    }
+
     /// Opens on entering a new source's link ("Add a guide source").
     pub fn start_add(&mut self) {
         if !self.downloads {
@@ -280,6 +368,7 @@ impl Screen {
         }
         match self.layer {
             Layer::List => self.list_key(key),
+            Layer::Reuse { focus } => self.reuse_key(focus, key),
             Layer::Clear { confirm } => match key {
                 Key::Up | Key::Down => {
                     self.layer = Layer::Clear { confirm: !confirm };
@@ -312,6 +401,10 @@ impl Screen {
             (Key::Up, _) => self.focus = items[at.saturating_sub(1)],
             (Key::Down, _) => self.focus = items[(at + 1).min(items.len() - 1)],
             (Key::Ok, Item::Add) => self.start_add(),
+            (Key::Ok, Item::Reuse) if !self.reusable.is_empty() => {
+                self.reuse_rows = self.reusable.clone();
+                self.layer = Layer::Reuse { focus: 0 };
+            }
             (Key::Ok, Item::Update) => return Some(Effect::Update),
             (Key::Ok, Item::Inspect) => return Some(Effect::Inspect),
             (Key::Ok, Item::Clear) => self.layer = Layer::Clear { confirm: false },
@@ -328,6 +421,41 @@ impl Screen {
         if let Some(&focus) = rows.first() {
             self.layer = Layer::Actions { feed, focus };
             self.action_rows = rows;
+        }
+    }
+
+    fn reuse_key(&mut self, focus: usize, key: Key) -> Option<Effect> {
+        let count = self.reuse_rows.len();
+        if count == 0 {
+            self.layer = Layer::List;
+            self.reuse_rows.clear();
+            if self.focus == Item::Reuse {
+                self.focus = self.first_action();
+            }
+            return None;
+        }
+        let at = focus.min(count - 1);
+        match key {
+            Key::Up => {
+                self.layer = Layer::Reuse {
+                    focus: at.saturating_sub(1),
+                };
+                None
+            }
+            Key::Down => {
+                self.layer = Layer::Reuse {
+                    focus: (at + 1).min(count - 1),
+                };
+                None
+            }
+            Key::Ok => self.pick_reusable(at),
+            Key::Back | Key::Menu => {
+                self.layer = Layer::List;
+                self.reuse_rows.clear();
+                self.focus = Item::Reuse;
+                None
+            }
+            Key::Left | Key::Right => None,
         }
     }
 

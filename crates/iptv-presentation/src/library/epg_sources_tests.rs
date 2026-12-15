@@ -356,3 +356,101 @@ fn a_failure_does_not_move_actions_in_an_open_source_sheet() {
     screen.tap(Item::Source(USER));
     assert_eq!(screen.acts(USER).first(), Some(&Act::Retry));
 }
+
+#[test]
+fn reusing_an_existing_guide_source_opens_picker_and_adds_without_typing() {
+    let other_a = ReusableSource {
+        url: url("shared-a"),
+        name: Some("Sports Guide".into()),
+        playlists: vec!["Playlist A".into()],
+    };
+    let other_b = ReusableSource {
+        url: url("shared-b"),
+        name: None,
+        playlists: vec!["Playlist A".into(), "Playlist B".into()],
+    };
+    let mut s = screen().with_reusable(vec![other_a.clone(), other_b.clone()]);
+    assert_eq!(
+        s.items(),
+        [
+            Item::Source(USER),
+            Item::Source(PROVIDER),
+            Item::Add,
+            Item::Reuse,
+            Item::Update,
+            Item::Inspect,
+            Item::Clear
+        ]
+    );
+    // Navigate down to Item::Reuse and open the sheet.
+    s.key(Key::Down); // PROVIDER
+    s.key(Key::Down); // Add
+    s.key(Key::Down); // Reuse
+    assert_eq!(s.focus(), Item::Reuse);
+    assert_eq!(s.key(Key::Ok), None);
+    assert_eq!(s.layer(), Layer::Reuse { focus: 0 });
+    // Move down to second item; an async reload removing the first item preserves
+    // focus on the second item by URL identity.
+    s.key(Key::Down);
+    assert_eq!(s.layer(), Layer::Reuse { focus: 1 });
+    s.set_reusable(vec![other_b.clone()]);
+    assert_eq!(s.layer(), Layer::Reuse { focus: 0 });
+    assert_eq!(s.reusable()[0].url, other_b.url);
+    // Emptying reusable while Layer::Reuse is open closes the sheet cleanly.
+    s.set_reusable(vec![]);
+    assert_eq!(s.layer(), Layer::List);
+    assert_eq!(s.focus(), Item::Add);
+    // Re-populate and test picking + back.
+    s.set_reusable(vec![other_a.clone(), other_b.clone()]);
+    s.tap(Item::Reuse);
+    assert_eq!(s.layer(), Layer::Reuse { focus: 0 });
+    s.key(Key::Down);
+    assert_eq!(s.layer(), Layer::Reuse { focus: 1 });
+    s.key(Key::Down);
+    assert_eq!(s.layer(), Layer::Reuse { focus: 1 }, "no wrap");
+    s.key(Key::Up);
+    assert_eq!(s.layer(), Layer::Reuse { focus: 0 });
+    assert_eq!(
+        s.key(Key::Ok),
+        Some(Effect::Edit(Edit::Add {
+            url: other_a.url.clone(),
+            name: Some("Sports Guide".into()),
+        }))
+    );
+    assert_eq!(s.layer(), Layer::List);
+    // Back closes the sheet without emitting an effect.
+    s.tap(Item::Reuse);
+    assert_eq!(s.layer(), Layer::Reuse { focus: 0 });
+    assert_eq!(s.key(Key::Back), None);
+    assert_eq!(s.layer(), Layer::List);
+    assert_eq!(s.focus(), Item::Reuse);
+    // Picking a URL already on the playlist reports Duplicate.
+    let dup = ReusableSource {
+        url: url("mine"),
+        name: None,
+        playlists: vec!["Other".into()],
+    };
+    s.set_reusable(vec![dup]);
+    assert_eq!(s.pick_reusable(0), None);
+    assert_eq!(s.notice(), Some(Notice::Duplicate));
+    // Emptying reusable while focused on Reuse falls back to Add and hides Reuse.
+    s.set_reusable(vec![]);
+    assert!(!s.items().contains(&Item::Reuse));
+    assert_eq!(s.focus(), Item::Add);
+    // Without downloads, Reuse is never offered and pick_reusable is a no-op.
+    let mut no_dl = Screen::new(P, vec![])
+        .with_reusable(vec![other_b])
+        .without_downloads();
+    assert!(!no_dl.items().contains(&Item::Reuse));
+    assert_eq!(no_dl.pick_reusable(0), None);
+}
+
+#[test]
+fn reusable_source_debug_redacts_url() {
+    let source = ReusableSource {
+        url: SecretUrl::new("http://epg.example.test/guide.xml?token=synthetic-secret-951"),
+        name: Some("Shared".into()),
+        playlists: vec!["Alpha".into()],
+    };
+    assert!(!format!("{source:?}").contains("synthetic-secret-951"));
+}

@@ -2,7 +2,7 @@
 
 use crate::kit::i18n::{tr, trf};
 
-use iptv_library::{GuideSource, ImportErrorKind, SourceLine};
+use iptv_library::{GuideSource, ImportErrorKind, ReusableGuideSource, SourceLine};
 use iptv_presentation::wizard::FieldError;
 
 use super::state::{Act, EditKind, Notice};
@@ -11,6 +11,28 @@ use crate::kit::guide_source::masked_link;
 /// A source's title: its name, else where it comes from.
 pub fn title(s: &GuideSource) -> String {
     crate::kit::guide_source::title(s)
+}
+
+/// Title of a reusable guide source from another playlist.
+pub fn reusable_title(s: &ReusableGuideSource) -> String {
+    if let Some(name) = s.name.as_deref().filter(|n| !n.trim().is_empty()) {
+        return name.to_owned();
+    }
+    masked_link(s.url.expose())
+}
+
+/// Subtitle of a reusable guide source: which playlist(s) use it, plus masked link
+/// when the title is a user-given name.
+pub fn reusable_origin(s: &ReusableGuideSource) -> String {
+    let used_by = trf(
+        "Used by {playlists}",
+        &[("playlists", (&s.playlists.join(", ")).into())],
+    );
+    if s.name.as_deref().is_some_and(|n| !n.trim().is_empty()) {
+        format!("{used_by} · {}", masked_link(s.url.expose()))
+    } else {
+        used_by
+    }
 }
 
 /// Second line: who added it and its address (accounts hidden).
@@ -178,6 +200,26 @@ mod tests {
             title(&l.source),
             "http://guide.example.test/e.xml?token=•••"
         );
+        let named_reuse = ReusableGuideSource {
+            url: SecretUrl::new("http://guide.example.test/e.xml?token=secret"),
+            name: Some("Sports EPG".into()),
+            playlists: vec!["Alpha".into(), "Beta".into()],
+        };
+        assert_eq!(reusable_title(&named_reuse), "Sports EPG");
+        assert_eq!(
+            reusable_origin(&named_reuse),
+            "Used by Alpha, Beta · http://guide.example.test/e.xml?token=•••"
+        );
+        let unnamed_reuse = ReusableGuideSource {
+            url: SecretUrl::new("http://guide.example.test/e.xml?token=secret"),
+            name: None,
+            playlists: vec!["Alpha".into()],
+        };
+        assert_eq!(
+            reusable_title(&unnamed_reuse),
+            "http://guide.example.test/e.xml?token=•••"
+        );
+        assert_eq!(reusable_origin(&unnamed_reuse), "Used by Alpha");
         assert_eq!(
             origin(&l.source),
             "Added by you · http://guide.example.test/e.xml?token=•••"

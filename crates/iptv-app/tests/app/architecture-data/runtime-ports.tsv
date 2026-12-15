@@ -113,6 +113,7 @@ epg_sources	parental_content_closed
 epg_sources	playlist_incarnation
 epg_sources	playlist_name
 epg_sources	refresh_guide_status
+epg_sources	reusable_sources
 epg_sources	source_lines
 epg_sources	update_source
 epg_sources	wall_unix

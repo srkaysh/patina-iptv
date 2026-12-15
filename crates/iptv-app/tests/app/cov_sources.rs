@@ -654,3 +654,197 @@ fn deleting(t: &mut T) {
     t.wait("id:wizard-welcome", 10);
     assert!(!t.shows("text:Tap a playlist for what you can do with it"));
 }
+
+#[test]
+fn reusing_existing_guide_source_across_playlists_shares_download() {
+    use iptv_library::guides::{FIRST_USER_FEED, user_source};
+    use iptv_providers::{
+        SecretUrl,
+        model::{M3uSourceConfig, Source, SourceConfig},
+    };
+    use std::sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    };
+
+    let Some(home) = isolated!() else { return };
+    let now = support::now();
+    let shared_hits = Arc::new(AtomicUsize::new(0));
+    let hits_for_srv = Arc::clone(&shared_hits);
+    let srv = Server::start_with(
+        &[
+            (
+                "/shared.xml",
+                support::guide(
+                    now,
+                    &[
+                        ("alpha-1", "Alpha One", "Alpha Morning"),
+                        ("beta-1", "Beta One", "Beta Evening"),
+                    ],
+                ),
+            ),
+            (
+                "/alpha.m3u",
+                "#EXTM3U\n#EXTINF:-1 tvg-id=\"alpha-1\" group-title=\"News\",Alpha Channel\nhttp://stream.example.test/a1.m3u8\n"
+                    .to_owned(),
+            ),
+            (
+                "/beta.m3u",
+                "#EXTM3U\n#EXTINF:-1 tvg-id=\"beta-1\" group-title=\"News\",Beta Channel\nhttp://stream.example.test/b1.m3u8\n"
+                    .to_owned(),
+            ),
+        ],
+        move |target| {
+            if target == "/shared.xml" {
+                hits_for_srv.fetch_add(1, Ordering::SeqCst);
+            }
+        },
+    );
+
+    let dir = home.data_dir();
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("iptv.sqlite");
+    let mut store = crate::isolated::open_database(&path).unwrap();
+
+    let alpha_id = store
+        .add_source(&Source {
+            name: "Playlist Alpha".into(),
+            config: SourceConfig::M3u(M3uSourceConfig {
+                location: SecretUrl::new(srv.url("/alpha.m3u")),
+                user_agent: None,
+                referrer: None,
+                origin: None,
+            }),
+        })
+        .unwrap();
+    let alpha_m3u = iptv_providers::m3u::parse_m3u(
+        "#EXTM3U\n#EXTINF:-1 tvg-id=\"alpha-1\" group-title=\"News\",Alpha Channel\nhttp://stream.example.test/a1.m3u8\n",
+    );
+    store
+        .replace_catalog(
+            alpha_id,
+            &alpha_m3u.groups,
+            &alpha_m3u.channels.items,
+            &[],
+            &[],
+        )
+        .unwrap();
+    store
+        .set_guide_sources(
+            alpha_id,
+            &[user_source(
+                FIRST_USER_FEED,
+                SecretUrl::new(srv.url("/shared.xml")),
+                Some("Shared Guide".into()),
+            )],
+        )
+        .unwrap();
+
+    let beta_id = store
+        .add_source(&Source {
+            name: "Playlist Beta".into(),
+            config: SourceConfig::M3u(M3uSourceConfig {
+                location: SecretUrl::new(srv.url("/beta.m3u")),
+                user_agent: None,
+                referrer: None,
+                origin: None,
+            }),
+        })
+        .unwrap();
+    let beta_m3u = iptv_providers::m3u::parse_m3u(
+        "#EXTM3U\n#EXTINF:-1 tvg-id=\"beta-1\" group-title=\"News\",Beta Channel\nhttp://stream.example.test/b1.m3u8\n",
+    );
+    store
+        .replace_catalog(
+            beta_id,
+            &beta_m3u.groups,
+            &beta_m3u.channels.items,
+            &[],
+            &[],
+        )
+        .unwrap();
+    store
+        .set_source_policy(
+            beta_id,
+            iptv_library::SourcePolicy {
+                enabled: true,
+                refresh_seconds: 0,
+                refresh_on_start: false,
+            },
+        )
+        .unwrap();
+    drop(store);
+
+    let config = EngineConfig {
+        viewport: Size::new(px(1920.0), px(1080.0)),
+        ..EngineConfig::new(Root::of::<iptv_app::App>())
+    };
+    let mut t = T::new_controlled(config);
+
+    // Wait for Playlist Alpha's startup guide import to finish (1 HTTP hit).
+    let alpha_ready = t.app.wait_for_import("text:Alpha Morning");
+    t.ok("wait Alpha Morning", alpha_ready);
+    assert_eq!(shared_hits.load(Ordering::SeqCst), 1);
+
+    // Open Settings → Playlists → Playlist Beta → Guide data.
+    open_playlists(&mut t);
+    actions(&mut t, "Playlist Beta");
+    t.press("text:Guide data");
+    t.wait("id:guide-sources-screen", 5);
+
+    // Reuse Playlist Alpha's guide source without typing its URL.
+    t.wait(
+        "id:guide-data-list >> text:+ Use an existing guide source",
+        5,
+    );
+    t.press("id:guide-data-list >> text:+ Use an existing guide source");
+    t.wait("id:guide-source-reuse", 5);
+    t.wait("id:guide-source-reuse >> text:Shared Guide", 5);
+    assert!(
+        t.shows(&format!(
+            "id:guide-source-reuse >> text:Used by Playlist Alpha · {}",
+            srv.url("/shared.xml")
+        )),
+        "reuse sheet should show owning playlist and masked URL"
+    );
+    t.press("id:guide-source-reuse >> text:Shared Guide");
+    t.gone("id:guide-source-reuse", 5);
+    t.wait("id:guide-data-list >> text:1.  Shared Guide", 5);
+    t.gone(
+        "id:guide-data-list >> text:+ Use an existing guide source",
+        5,
+    );
+
+    // Updating Playlist Beta's guide reuses Playlist Alpha's cached download (still 1 HTTP hit).
+    t.press("id:guide-data-list >> text:Update the guide now");
+    let updated = t
+        .app
+        .wait_for_import("id:guide-data-list >> text:/1 channel used · .*updated /");
+    t.ok("wait Playlist Beta guide updated", updated);
+    assert_eq!(
+        shared_hits.load(Ordering::SeqCst),
+        1,
+        "reusing a recently downloaded guide source must not download it twice"
+    );
+
+    // Removing the source from Playlist Beta leaves Playlist Alpha untouched.
+    t.press("id:guide-data-list >> text:1.  Shared Guide");
+    t.wait("text:Remove", 5);
+    t.press("text:Remove");
+    t.wait("text:Remove “Shared Guide”?", 5);
+    t.press("text:Remove");
+    t.gone("id:guide-data-list >> text:1.  Shared Guide", 5);
+    t.wait(
+        "id:guide-data-list >> text:+ Use an existing guide source",
+        5,
+    );
+
+    // Verify Playlist Alpha still has Shared Guide intact.
+    t.key("backspace");
+    t.gone("id:guide-sources-screen", 5);
+    t.key("backspace");
+    t.gone("id:playlist-menu-panel", 5);
+    actions(&mut t, "Playlist Alpha");
+    t.press("text:Guide data");
+    t.wait("id:guide-data-list >> text:1.  Shared Guide", 5);
+}

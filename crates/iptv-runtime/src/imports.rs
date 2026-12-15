@@ -408,9 +408,17 @@ pub(crate) async fn guide_pipeline(
             log::info!("iptv data: downloading the guide ({reason:?})");
             match NetClient::new(services) {
                 Ok(net) => {
-                    let result =
-                        download_guide(&net, &guides, matching, now, &mut NoProgress, cancel, None)
-                            .await;
+                    let result = download_guide(
+                        &net,
+                        Some(source),
+                        &guides,
+                        matching,
+                        now,
+                        &mut NoProgress,
+                        cancel,
+                        None,
+                    )
+                    .await;
                     match result {
                         Ok(import) => {
                             if cancel.is_canceled() {
@@ -658,6 +666,7 @@ impl CatalogPipeline<'_> {
                 Ok(net) => {
                     match download_guide(
                         &net,
+                        Some(id),
                         &guides,
                         matching,
                         now,
@@ -922,6 +931,7 @@ impl CatalogPipeline<'_> {
             let mut progress = Forward(tx);
             match download_guide(
                 net,
+                job.stored,
                 &stored::configs_for(&sources, &job.source.config),
                 matching,
                 now,
@@ -1118,7 +1128,17 @@ impl CatalogPipeline<'_> {
                 let downloaded = if revoked.is_canceled() {
                     Err(ImportError::Canceled)
                 } else {
-                    download_guide(net, guides, matching, now, &mut NoProgress, cancel, None).await
+                    download_guide(
+                        net,
+                        Some(saved.id),
+                        guides,
+                        matching,
+                        now,
+                        &mut NoProgress,
+                        cancel,
+                        None,
+                    )
+                    .await
                 };
                 match downloaded {
                     Ok(import) => {
@@ -1279,8 +1299,10 @@ pub(crate) async fn keep_guide(
 /// choices, streaming the programs to a stage file (memory stays small
 /// whatever the guide's size). The guide `must_load` (the one the user
 /// just typed), when given, must load.
+#[allow(clippy::too_many_arguments)]
 pub(crate) async fn download_guide<P: ProgressSink>(
     net: &NetClient,
+    source: Option<SourceId>,
     guides: &[EpgSourceConfig],
     matching: stored::Matching<'_>,
     now: i64,
@@ -1295,8 +1317,9 @@ pub(crate) async fn download_guide<P: ProgressSink>(
         .call(move |store| EpgStage::create_in_store(store, directory))
         .await
         .map_err(|e| ImportError::Storage(e.to_string()))?;
-    let epg = import_epg(
-        net,
+    let cached = services.guide_cache().wrap(net, source);
+    let result = import_epg(
+        &cached,
         guides,
         matching.channels,
         matching.overrides,
@@ -1305,7 +1328,9 @@ pub(crate) async fn download_guide<P: ProgressSink>(
         progress,
         cancel,
     )
-    .await?;
+    .await;
+    cached.invalidate_failed(guides, &result);
+    let epg = result?;
     if let Some(Err(e)) = must_load
         .and_then(|id| epg.sources.iter().find(|o| o.id == id))
         .map(|o| &o.result)

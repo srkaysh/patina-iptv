@@ -6,7 +6,7 @@ use std::task::{Context, Waker};
 
 use iptv_epg::FeedId;
 use iptv_library::guides::Edit as GuideEdit;
-use iptv_library::{SourceId, SourceLine};
+use iptv_library::{ReusableGuideSource, SourceId, SourceLine};
 use iptv_nav::Action;
 use nsh_core::element::{Runtime, create_root};
 
@@ -18,6 +18,7 @@ use crate::stores::ports::{BoxFuture, KeyboardPort, NoticePort, StoreNotice, Tas
 pub(crate) struct FakeEpgSourcesState {
     pub(crate) imports_enabled: Cell<bool>,
     pub(crate) lines: RefCell<Vec<SourceLine>>,
+    pub(crate) reusable: RefCell<Vec<ReusableGuideSource>>,
     pub(crate) playlist_name: RefCell<Option<String>>,
     pub(crate) playlist_incarnation: RefCell<Option<String>>,
     pub(crate) needs_parental: Cell<bool>,
@@ -38,6 +39,7 @@ impl Default for FakeEpgSourcesState {
         Self {
             imports_enabled: Cell::new(true),
             lines: RefCell::new(Vec::new()),
+            reusable: RefCell::new(Vec::new()),
             playlist_name: RefCell::new(Some("Main Playlist".to_owned())),
             playlist_incarnation: RefCell::new(Some("inc-1".to_owned())),
             needs_parental: Cell::new(false),
@@ -66,6 +68,9 @@ impl EpgSourcesPort for FakeEpgSourcesPort {
     }
     fn source_lines(&self, _playlist: SourceId) -> Vec<SourceLine> {
         self.state.lines.borrow().clone()
+    }
+    fn reusable_sources(&self, _playlist: SourceId) -> Vec<ReusableGuideSource> {
+        self.state.reusable.borrow().clone()
     }
     fn playlist_name(&self, _playlist: SourceId) -> Option<String> {
         self.state.playlist_name.borrow().clone()
@@ -333,5 +338,93 @@ fn epg_sources_drops_edit_and_clear_when_playlist_is_replaced_during_pin() {
     assert!(state.notices.borrow().is_empty());
     assert!(!store.is_open());
 
+    owner.dispose();
+}
+
+#[test]
+fn epg_sources_pick_reusable_adds_existing_guide_source() {
+    let rt = Runtime::default();
+    let _entered = rt.enter();
+    let state = Rc::new(FakeEpgSourcesState::default());
+    let shared_url = iptv_providers::SecretUrl::new("http://shared.example.test/guide.xml");
+    state.reusable.borrow_mut().push(ReusableGuideSource {
+        url: shared_url.clone(),
+        name: Some("Shared Sports".into()),
+        playlists: vec!["Alpha".into()],
+    });
+    let (owner, store) = create_root(|| {
+        EpgSourcesStore::new(
+            FakeEpgSourcesPort {
+                state: Rc::clone(&state),
+            },
+            ReadyTasks,
+            QuietUi(Rc::clone(&state)),
+            QuietUi(Rc::clone(&state)),
+            EpgSourcesHooks::default(),
+        )
+    });
+
+    store.open(SourceId(2));
+    assert_eq!(store.reusable_sources().len(), 1);
+    store.pick_reusable(0);
+    assert_eq!(
+        *state.edits.borrow(),
+        vec![GuideEdit::Add {
+            url: shared_url,
+            name: Some("Shared Sports".into()),
+        }]
+    );
+    owner.dispose();
+}
+
+#[test]
+fn epg_sources_pick_reusable_respects_parental_pin_and_incarnation() {
+    let rt = Runtime::default();
+    let _entered = rt.enter();
+    let state = Rc::new(FakeEpgSourcesState::default());
+    state.needs_parental.set(true);
+    let shared_url = iptv_providers::SecretUrl::new("http://shared.example.test/guide.xml");
+    state.reusable.borrow_mut().push(ReusableGuideSource {
+        url: shared_url,
+        name: Some("Shared Sports".into()),
+        playlists: vec!["Alpha".into()],
+    });
+    type PendingPinGate = (Box<dyn Fn() -> bool>, Box<dyn FnOnce()>);
+    let pending_pin: Rc<RefCell<Option<PendingPinGate>>> = Rc::new(RefCell::new(None));
+    let pin_slot = Rc::clone(&pending_pin);
+    let hooks = EpgSourcesHooks {
+        protected_settings_if: Rc::new(move |current, done| {
+            *pin_slot.borrow_mut() = Some((current, done));
+        }),
+        ..Default::default()
+    };
+    let (owner, store) = create_root(|| {
+        EpgSourcesStore::new(
+            FakeEpgSourcesPort {
+                state: Rc::clone(&state),
+            },
+            ReadyTasks,
+            QuietUi(Rc::clone(&state)),
+            QuietUi(Rc::clone(&state)),
+            hooks,
+        )
+    });
+
+    store.open(SourceId(2));
+    store.pick_reusable(0);
+    assert!(
+        state.edits.borrow().is_empty(),
+        "reuse edit must wait behind parental PIN"
+    );
+    *state.playlist_incarnation.borrow_mut() = Some("inc-replaced".to_owned());
+    let (current, done) = pending_pin.borrow_mut().take().expect("PIN gate queued");
+    assert!(
+        !current(),
+        "PIN guard must reject a replaced playlist incarnation"
+    );
+    state.needs_parental.set(false);
+    done();
+    assert!(state.edits.borrow().is_empty());
+    assert!(!store.is_open());
     owner.dispose();
 }

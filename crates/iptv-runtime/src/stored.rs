@@ -628,6 +628,7 @@ pub(crate) async fn download_now(
         Ok(net) => {
             let result = super::imports::download_guide(
                 &net,
+                Some(source),
                 &guides,
                 matching,
                 now,
@@ -820,6 +821,141 @@ pub fn source_lines(owner: &super::Runtime, source: SourceId) -> Vec<SourceLine>
             .cloned()
             .unwrap_or_default()
     })
+}
+
+/// Guide sources already configured on other playlists whose HTTP(S) URL is not
+/// yet on `source`, deduplicated by URL in playlist order.
+pub fn reusable_guide_sources(
+    owner: &super::Runtime,
+    source: SourceId,
+) -> Vec<iptv_library::ReusableGuideSource> {
+    let playlists: Vec<(SourceId, String)> = super::library::playlists(owner)
+        .unwrap_or_default()
+        .into_iter()
+        .map(|p| (p.id, p.name))
+        .collect();
+    owner.imports.status.with(|status| {
+        let status = status.borrow();
+        collect_reusable_guide_sources(source, &playlists, &status.lines)
+    })
+}
+
+fn collect_reusable_guide_sources(
+    source: SourceId,
+    playlists: &[(SourceId, String)],
+    lines_by_source: &std::collections::BTreeMap<SourceId, Vec<SourceLine>>,
+) -> Vec<iptv_library::ReusableGuideSource> {
+    let existing: std::collections::HashSet<&str> = lines_by_source
+        .get(&source)
+        .into_iter()
+        .flatten()
+        .map(|line| line.source.url.expose().trim())
+        .collect();
+    let mut by_url: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
+    let mut out: Vec<iptv_library::ReusableGuideSource> = Vec::new();
+    for (playlist_id, playlist_name) in playlists {
+        if *playlist_id == source {
+            continue;
+        }
+        let Some(lines) = lines_by_source.get(playlist_id) else {
+            continue;
+        };
+        for line in lines {
+            let raw = line.source.url.expose().trim();
+            let is_http = raw.len() >= 7
+                && (raw[..7].eq_ignore_ascii_case("http://")
+                    || (raw.len() >= 8 && raw[..8].eq_ignore_ascii_case("https://")));
+            if !is_http || existing.contains(raw) {
+                continue;
+            }
+            let non_empty_name = line
+                .source
+                .name
+                .as_deref()
+                .map(str::trim)
+                .filter(|n| !n.is_empty())
+                .map(str::to_owned);
+            if let Some(&idx) = by_url.get(raw) {
+                let entry = &mut out[idx];
+                if entry.name.is_none() && non_empty_name.is_some() {
+                    entry.name = non_empty_name;
+                }
+                if !entry.playlists.contains(playlist_name) {
+                    entry.playlists.push(playlist_name.clone());
+                }
+            } else {
+                by_url.insert(raw.to_owned(), out.len());
+                out.push(iptv_library::ReusableGuideSource {
+                    url: SecretUrl::new(raw),
+                    name: non_empty_name,
+                    playlists: vec![playlist_name.clone()],
+                });
+            }
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod reusable_tests {
+    use super::*;
+    use iptv_epg::FeedId;
+    use std::collections::BTreeMap;
+
+    fn line(feed: u32, url: &str, name: Option<&str>) -> SourceLine {
+        SourceLine {
+            source: GuideSource {
+                feed: FeedId(feed),
+                provider_index: None,
+                url: SecretUrl::new(url),
+                name: name.map(str::to_owned),
+                enabled: true,
+                shift_minutes: 0,
+            },
+            result: None,
+        }
+    }
+
+    #[test]
+    fn deduplicates_http_sources_skips_local_or_existing_and_backfills_name() {
+        let playlists = vec![
+            (SourceId(1), "Alpha".to_owned()),
+            (SourceId(2), "Beta".to_owned()),
+            (SourceId(3), "Gamma".to_owned()),
+        ];
+        let mut lines = BTreeMap::new();
+        lines.insert(
+            SourceId(1),
+            vec![
+                line(1, "  http://shared.example.test/g.xml  ", Some("   ")),
+                line(2, "file:///synthetic/local.xml", Some("Local")),
+                line(3, "   ", None),
+                line(
+                    4,
+                    "https://already.example.test/on-gamma.xml",
+                    Some("Owned"),
+                ),
+            ],
+        );
+        lines.insert(
+            SourceId(2),
+            vec![line(
+                1,
+                "http://shared.example.test/g.xml",
+                Some("Shared Guide"),
+            )],
+        );
+        lines.insert(
+            SourceId(3),
+            vec![line(1, "https://already.example.test/on-gamma.xml", None)],
+        );
+
+        let reusable = collect_reusable_guide_sources(SourceId(3), &playlists, &lines);
+        assert_eq!(reusable.len(), 1);
+        assert_eq!(reusable[0].url.expose(), "http://shared.example.test/g.xml");
+        assert_eq!(reusable[0].name.as_deref(), Some("Shared Guide"));
+        assert_eq!(reusable[0].playlists, vec!["Alpha", "Beta"]);
+    }
 }
 
 pub fn status_of(stored: Option<&iptv_library::GuideSnapshot>) -> GuideStatus {

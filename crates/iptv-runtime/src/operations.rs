@@ -680,6 +680,13 @@ impl Runtime {
         crate::stored::source_lines(self, source)
     }
 
+    pub fn reusable_guide_sources(
+        &self,
+        source: SourceId,
+    ) -> Vec<iptv_library::ReusableGuideSource> {
+        crate::stored::reusable_guide_sources(self, source)
+    }
+
     pub fn cached_guide_state(&self, source: SourceId) -> Option<iptv_library::GuideSnapshot> {
         crate::stored::cached_guide_state(self, source)
     }

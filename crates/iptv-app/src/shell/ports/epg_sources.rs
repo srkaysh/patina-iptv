@@ -6,7 +6,7 @@
 use std::rc::Rc;
 
 use iptv_library::guides::Edit as GuideEdit;
-use iptv_library::{SourceId, SourceLine};
+use iptv_library::{ReusableGuideSource, SourceId, SourceLine};
 use iptv_runtime::Runtime;
 use iptv_runtime::model::GuideStatus;
 
@@ -30,6 +30,10 @@ impl EpgSourcesPort for LiveEpgSourcesPort {
 
     fn source_lines(&self, playlist: SourceId) -> Vec<SourceLine> {
         self.runtime.source_lines(playlist)
+    }
+
+    fn reusable_sources(&self, playlist: SourceId) -> Vec<ReusableGuideSource> {
+        self.runtime.reusable_guide_sources(playlist)
     }
 
     fn playlist_name(&self, playlist: SourceId) -> Option<String> {

@@ -60,6 +60,16 @@ impl GuideSource {
     }
 }
 
+/// A guide source already configured on another playlist, offered for reuse
+/// without re-entering its link.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ReusableGuideSource {
+    pub url: SecretUrl,
+    pub name: Option<String>,
+    /// Names of the other playlist(s) currently using this guide source.
+    pub playlists: Vec<String>,
+}
+
 /// The last download of one feed.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FeedResult {

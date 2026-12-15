@@ -9,7 +9,7 @@ use std::rc::Rc;
 
 use iptv_epg::FeedId;
 use iptv_library::guides::Edit as GuideEdit;
-use iptv_library::{SourceId, SourceLine};
+use iptv_library::{ReusableGuideSource, SourceId, SourceLine};
 use iptv_nav::Action;
 use iptv_presentation::library::epg_sources::{
     Act, EditKind, Effect, Item, Key, Layer, Notice, Screen,
@@ -31,6 +31,7 @@ pub(crate) enum GuideStatusFact {
 pub(crate) trait EpgSourcesPort {
     fn imports_enabled(&self) -> bool;
     fn source_lines(&self, playlist: SourceId) -> Vec<SourceLine>;
+    fn reusable_sources(&self, playlist: SourceId) -> Vec<ReusableGuideSource>;
     fn playlist_name(&self, playlist: SourceId) -> Option<String>;
     fn playlist_incarnation(&self, playlist: SourceId) -> Option<String>;
     fn refresh_guide_status(&self);
@@ -145,7 +146,8 @@ impl EpgSourcesStore {
         let incarnation = deps.port.playlist_incarnation(playlist);
         self.incarnation
             .with(|slot| *slot.borrow_mut() = incarnation);
-        let mut screen = Screen::new(playlist, deps.port.source_lines(playlist));
+        let mut screen = Screen::new(playlist, deps.port.source_lines(playlist))
+            .with_reusable(deps.port.reusable_sources(playlist));
         if !deps.port.imports_enabled() {
             screen = screen.without_downloads();
         }
@@ -186,9 +188,11 @@ impl EpgSourcesStore {
                 return;
             }
             let lines = self.deps().port.source_lines(playlist);
+            let reusable = self.deps().port.reusable_sources(playlist);
             self.screen.update(|s| {
                 if let Some(s) = s {
                     s.set_lines(lines);
+                    s.set_reusable(reusable);
                 }
             });
         }
@@ -268,6 +272,23 @@ impl EpgSourcesStore {
             return;
         }
         self.apply(|s| s.confirm_clear(confirm));
+    }
+
+    pub(crate) fn pick_reusable(self, index: usize) {
+        if !self.owner.is_live() {
+            return;
+        }
+        self.apply(|s| s.pick_reusable(index));
+    }
+
+    pub(crate) fn reusable_sources(self) -> Vec<ReusableGuideSource> {
+        if !self.owner.is_live() {
+            return Vec::new();
+        }
+        self.screen.with(|open| {
+            open.as_ref()
+                .map_or_else(Vec::new, |s| s.reusable().to_vec())
+        })
     }
 
     pub(crate) fn set_text(self, value: &str) {
@@ -552,6 +573,9 @@ mod tests {
             true
         }
         fn source_lines(&self, _playlist: SourceId) -> Vec<SourceLine> {
+            Vec::new()
+        }
+        fn reusable_sources(&self, _playlist: SourceId) -> Vec<ReusableGuideSource> {
             Vec::new()
         }
         fn playlist_name(&self, _playlist: SourceId) -> Option<String> {
