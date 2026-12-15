@@ -131,7 +131,9 @@ fake-store	stores/vod.rs	tests::resuming_the_ended_episode_cancels_autoplay_duri
 fake-store	stores/vod.rs	tests::retry_retires_a_source_changed_after_a_successful_preflight
 fake-store	stores/vod.rs	tests::retrying_a_shelf_page_preserves_the_loaded_titles_and_focused_key
 fake-store	stores/vod.rs	tests::returning_from_details_refreshes_the_list_after_queued_progress_commits
+fake-store	stores/vod.rs	tests::stale_pin_for_select_and_retry_play_is_rejected_after_close_reopen_or_dispose
 fake-store	stores/vod.rs	tests::trailer_opens_and_notices_belong_to_the_current_details
+fake-store	stores/vod.rs	tests::trailer_reply_after_close_and_reopen_same_details_does_not_surface_stale_notice
 fake-store	stores/wizard.rs	tests::delayed_form_actions_cannot_change_a_new_draft
 fake-store	stores/wizard.rs	tests::editing_clipboard_and_import_lifecycle_work_end_to_end
 fake-store	stores/wizard.rs	tests::failed_import_exposes_failure_state
