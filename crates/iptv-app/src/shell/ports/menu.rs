@@ -167,3 +167,27 @@ impl MenuPort for LiveMenuPort {
         crate::kit::toast::notify(message);
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn playlists_by_hand_tracks_manual_name_and_added_choices_and_keeps_choice_distinct() {
+        let dir = tempfile::tempdir().unwrap();
+        let runtime = Rc::new(Runtime::new(iptv_runtime::Ports::new(
+            dir.path().to_owned(),
+            |_| Ok(iptv_runtime::model::DatabaseKey::from_bytes([0x41; 32])),
+        )));
+        let port = LiveMenuPort::new(Rc::clone(&runtime));
+
+        assert!(port.playlists_by_hand());
+        assert_eq!(port.playlist_sort_choice(), "manual");
+
+        for (choice, expected_manual) in [("name", false), ("added", false), ("manual", true)] {
+            port.save_playlist_sort(choice).unwrap();
+            assert_eq!(port.playlists_by_hand(), expected_manual);
+            assert_eq!(port.playlist_sort_choice(), choice);
+        }
+    }
+}

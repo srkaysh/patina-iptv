@@ -1454,6 +1454,9 @@ mod tests {
         tasks: RefCell<Vec<BoxFuture<()>>>,
         prepared_playlist_reorder: Cell<usize>,
         change_sort: Cell<bool>,
+        flip_sort_on_reorder: Cell<bool>,
+        sort_check_error: Cell<Option<OrgSaveError>>,
+        sort_write_checks: Cell<usize>,
         sort_error: Cell<Option<OrgSaveError>>,
         sort_writes: Cell<usize>,
         save_errors: RefCell<Vec<(OrgSaveError, bool)>>,
@@ -1497,7 +1500,10 @@ mod tests {
             !self.0.change_sort.get()
         }
         fn check_playlist_sort_write(&self) -> Result<(), OrgSaveError> {
-            Ok(())
+            self.0
+                .sort_write_checks
+                .set(self.0.sort_write_checks.get() + 1);
+            self.0.sort_check_error.take().map_or(Ok(()), Err)
         }
         fn set_playlist_sort_manual(&self) -> BoxFuture<Result<(), OrgSaveError>> {
             self.0.sort_writes.set(self.0.sort_writes.get() + 1);
@@ -1505,8 +1511,14 @@ mod tests {
             Box::pin(async move { error.map_or(Ok(()), Err) })
         }
         fn reorder_playlists(&self, ids: Vec<SourceId>) -> BoxFuture<Result<(), OrgSaveError>> {
-            self.0.reordered_playlists.borrow_mut().push(ids);
-            Box::pin(async { Ok(()) })
+            let state = Rc::clone(&self.0);
+            Box::pin(async move {
+                state.reordered_playlists.borrow_mut().push(ids);
+                if state.flip_sort_on_reorder.take() {
+                    state.change_sort.set(!state.change_sort.get());
+                }
+                Ok(())
+            })
         }
         fn save_favorite_order(
             &self,
@@ -2049,6 +2061,90 @@ mod tests {
 
             assert!(state.renamed.borrow().is_empty());
             assert_eq!(*state.notices.borrow(), [StoreNotice::ChangeSaveFailed]);
+        });
+        root.dispose();
+    }
+
+    #[test]
+    fn playlist_sort_changed_while_editor_is_open_rechecks_at_open_save_and_persistence() {
+        let runtime = nsh_core::element::Runtime::default();
+        let _entered = runtime.enter();
+        let (root, ()) = create_root(|| {
+            let state = Rc::new(FakeState::default());
+            state.playlists.replace(vec![
+                sample_playlist(1, "Generated One"),
+                sample_playlist(2, "Generated Two"),
+            ]);
+            let store = editor(&state);
+
+            // Recheck at open: non-manual order refuses settings-initiated reorder (preferred = None).
+            state.change_sort.set(true);
+            store.open_playlist_reorder(None);
+            assert!(!store.is_open());
+
+            // Switching to manual allows opening.
+            state.change_sort.set(false);
+            store.open_playlist_reorder(None);
+            assert!(store.is_open());
+
+            let (grabbed, _) = store.drag_start(0).expect("first playlist can be grabbed");
+            store.drag_move(&grabbed, 1);
+            store.drag_finish(&grabbed, 0, false);
+
+            // Settings flip away from manual while the editor is open: save rechecks write authorization.
+            state.change_sort.set(true);
+            state.sort_check_error.set(Some(OrgSaveError::Storage));
+            store.save_order();
+            state.drain();
+            assert!(store.is_open());
+            assert_eq!(state.sort_write_checks.get(), 1);
+            assert_eq!(state.sort_writes.get(), 0);
+            assert!(state.reordered_playlists.borrow().is_empty());
+            assert_eq!(
+                *state.save_errors.borrow(),
+                [(OrgSaveError::Storage, false)]
+            );
+
+            // Once write authorization succeeds, persistence rechecks and switches sort back to manual.
+            store.save_order();
+            state.drain();
+            assert!(!store.is_open());
+            assert_eq!(state.sort_write_checks.get(), 2);
+            assert_eq!(state.sort_writes.get(), 1);
+            assert_eq!(
+                *state.reordered_playlists.borrow(),
+                [vec![SourceId(2), SourceId(1)]]
+            );
+
+            // Flip the sort inside the order write. Preflight sees the earlier choice,
+            // while the decision to persist manual order must see the new one.
+            for manual_before_save in [true, false] {
+                state.reordered_playlists.borrow_mut().clear();
+                state.sort_write_checks.set(0);
+                state.sort_writes.set(0);
+                state.change_sort.set(true);
+                store.open_playlist_reorder(Some(SourceId(1)));
+                assert!(store.is_open());
+                let (grabbed, _) = store.drag_start(0).expect("first playlist can be grabbed");
+                store.drag_move(&grabbed, 1);
+                store.drag_finish(&grabbed, 0, false);
+
+                state.change_sort.set(!manual_before_save);
+                state.flip_sort_on_reorder.set(true);
+                store.save_order();
+                assert_eq!(
+                    state.sort_write_checks.get(),
+                    usize::from(!manual_before_save)
+                );
+                assert!(state.reordered_playlists.borrow().is_empty());
+                state.drain();
+                assert!(!store.is_open());
+                assert_eq!(state.sort_writes.get(), usize::from(manual_before_save));
+                assert_eq!(
+                    *state.reordered_playlists.borrow(),
+                    [vec![SourceId(2), SourceId(1)]]
+                );
+            }
         });
         root.dispose();
     }
