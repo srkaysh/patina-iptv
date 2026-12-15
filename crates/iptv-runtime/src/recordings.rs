@@ -412,6 +412,8 @@ pub(crate) struct State {
     playback_completion: Mutex<Option<PlaybackCompletion>>,
     #[cfg(test)]
     shutdown_requeue: Mutex<Option<RequeueCheckpoint>>,
+    #[cfg(test)]
+    startup_recovery: Mutex<Option<tokio::sync::mpsc::UnboundedSender<bool>>>,
     playback: Mutex<Option<(JobId, iptv_net::recording_file::RecordingFile)>>,
 }
 /// Retained media ready for the player to adopt. Dropping it closes the
@@ -1662,6 +1664,9 @@ async fn recover(services: &Services) -> Result<(), crate::model::StoreError> {
 }
 async fn run(services: Services, state: Arc<State>, shutdown: CancelToken) {
     state.lock().finalization_errors.clear();
+    // Take the observer once so a replacement host cannot complete this run's trace.
+    #[cfg(test)]
+    let recovery = state.startup_recovery.lock().unwrap().take();
     let mut retry = Duration::from_millis(250);
     loop {
         if !services.is_current() || shutdown.is_canceled() {
@@ -1673,6 +1678,10 @@ async fn run(services: Services, state: Arc<State>, shutdown: CancelToken) {
             _ = shutdown.canceled() => return,
             result = recover(&services) => result.is_ok(),
         };
+        #[cfg(test)]
+        if let Some(observer) = &recovery {
+            let _ = observer.send(recovered);
+        }
         if recovered {
             state.set_shutdown_phase(ShutdownPhase::StartupRefreshAccounts);
             tokio::select! {

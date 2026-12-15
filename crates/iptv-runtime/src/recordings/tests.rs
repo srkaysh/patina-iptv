@@ -1037,13 +1037,36 @@ async fn startup_retries_a_transient_catalog_failure_without_restarting_the_app(
         .unwrap();
     conn.execute_batch("ALTER TABLE recording_jobs RENAME TO generated_unavailable_jobs")
         .unwrap();
+    let state = owner.recordings.shared();
+    let (tx, mut results) = tokio::sync::mpsc::unbounded_channel();
+    *state.startup_recovery.lock().unwrap() = Some(tx);
     owner.start_recordings();
-    tokio::time::sleep(Duration::from_millis(300)).await;
-    assert!(!owner.recordings.shared().lock().ready);
+    let generation = state.execution().generation;
+    // A retry wait alone can also mean that refreshing accounts failed.
+    let first = tokio::time::timeout(Duration::from_secs(5), results.recv()).await;
+    let ready = state.lock().ready;
     conn.execute_batch("ALTER TABLE generated_unavailable_jobs RENAME TO recording_jobs")
         .unwrap();
     drop(conn);
+    if !matches!(first, Ok(Some(false))) || ready {
+        assert!(owner.drain_services());
+        panic!("expected failed recovery before restoration, got {first:?}, ready={ready}");
+    }
+    let retried = tokio::time::timeout(Duration::from_secs(5), async {
+        while let Some(recovered) = results.recv().await {
+            if recovered {
+                return true;
+            }
+        }
+        false
+    })
+    .await;
+    if !matches!(retried, Ok(true)) {
+        assert!(owner.drain_services());
+        panic!("expected successful recovery in the original run, got {retried:?}");
+    }
     let id = owner.schedule_recording(request).await.unwrap();
+    assert_eq!(state.execution().generation, generation);
     assert!(owner.recordings.shared().lock().ready);
     owner.stop_recording(id).await.unwrap();
     assert!(owner.drain_services());
