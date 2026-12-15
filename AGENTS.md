@@ -1,98 +1,80 @@
 # Agent rules for Patina IPTV
 
-See [docs/README.md](docs/README.md) for the full documentation map.
+[Architecture](docs/architecture.md) · [Documentation map](docs/README.md) · [Contributing](CONTRIBUTING.md)
 
 ## Core Rules
 
-- **Synthetic data only.** Fixtures, tests, docs, screenshots, and commit text
-  must use generated playlists/EPG and local mock servers. Never commit real
-  provider URLs, names, channel lists, or credentials. Real-provider testing
-  reads credentials at runtime from outside the repo and leaves no trace in
-  logs, screenshots, or files.
-- **Original design only.** Never copy files, code, artwork, icons, fonts,
-  layouts, or wording from third-party APKs. `crates/iptv-app/src/theme.rs`
-  holds Patina's original palette; preserve its independent design.
-- **Changelog is written at release time.** Never edit `CHANGELOG.md`
-  outside a release-prep PR (a `release/v<version>` branch; CI fails any
-  other PR that does). Put the user-facing sentence in the PR's **Release
-  note** section, or `none` for refactors, tests, CI, tooling and docs.
-  Preparing a release follows [Release notes](docs/release.md#release-notes).
+- Use generated playlists, EPG and local mocks in tests, fixtures, docs,
+  screenshots and commits. Never commit real provider names, URLs, channel
+  lists or credentials. Load real-provider credentials from outside the repo
+  at runtime. Leave no trace in logs, screenshots or files.
+- Preserve Patina’s original design and palette in `crates/iptv-app/src/theme.rs`.
+  Never copy files, code, assets, fonts, layouts or wording from third-party APKs.
+- Edit `CHANGELOG.md` only in a [release-prep PR](docs/release.md#release-notes)
+  on `release/v<version>`. Put the user-facing sentence in the PR’s **Release
+  note** section. Use `none` for refactors, tests, CI, tooling and docs.
 
 ## Architecture & Platform Invariants
 
-- **Portable domain and presentation.** `iptv-core`, `iptv-presentation`, and
-  other portable crates must not depend on NSH or platform APIs, must not
-  block, and must build for `wasm32-unknown-unknown`.
-- **State ownership.** The runtime owns content and operations. Feature
-  holders in `iptv-presentation` track focus by content identity. Views render
-  state and send actions.
-- **NSH pin.** Use upstream NSH (`longbridge/nsh`) at `../nsh-patina` and the
-  exact revision in `nsh.rev`. Patina consumes TV input through `vendor/nsh-tv`
-  and NSH's public keyboard API.
-- **Video layer.** Keep one persistent player surface under the UI; modes
-  change layout only. Never hide, detach, or re-parent the player view (on
-  Android that destroys its video surface). Multiview adds one `tv.player` per
-  extra tile while open (`crates/iptv-app/src/playback/video.rs`). Every
-  `tv.player` is mounted in the main window; desktop player windows display
-  their surface through `tv.pip` (`crates/iptv-player-mpv/src/mpv/pip.rs`)
-  without a second player or stream. Desktop PiP makes the window compact and
-  moves no video view.
-- **Desktop libmpv runtime (Linux).** Never launch `iptv-app` on Linux against
-  system `/usr/lib/libmpv.so.2` (it lacks `patina-relay-guard-v1` and refuses
-  streams). Fetch the pinned runtime first:
-  `python3 tools/mpv-runtime-unix/runtime.py fetch --platform linux --destination target/mpv-runtime-linux`
-  and run with `LD_LIBRARY_PATH="$PWD/target/mpv-runtime-linux/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"`.
+- Runtime owns content and operations. Presentation tracks focus by content
+  identity. Views render state and send actions. [Review workflow changes](docs/architecture/workflow-decisions.md)
+  for shared decisions, caller obligations and identity across waits.
+- Keep `iptv-core`, `iptv-presentation` and other portable crates nonblocking,
+  free of NSH and platform APIs, and buildable for `wasm32-unknown-unknown`.
+- Use `longbridge/nsh` at `../nsh-patina` pinned to `nsh.rev`. Route TV input
+  through `vendor/nsh-tv` and NSH’s public keyboard API.
+- Keep one persistent player surface under the UI. Change layout only.
+  Never hide, detach or reparent the player view. Mount all `tv.player` views
+  in the main window, adding one per extra tile while multiview is open.
+  Desktop player windows reuse surfaces via `tv.pip` without another player
+  or stream. Desktop PiP resizes the window without moving video views.
+- On Linux, never run `iptv-app` with system `/usr/lib/libmpv.so.2`. Fetch
+  the pinned runtime and set the library path before launching.
+
+  ```sh
+  python3 tools/mpv-runtime-unix/runtime.py fetch --platform linux --destination target/mpv-runtime-linux
+  export LD_LIBRARY_PATH="$PWD/target/mpv-runtime-linux/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+  ```
 
 ## Testing & Stability
 
-- **Read [docs/test-stability.md](docs/test-stability.md) whenever writing,
-  modifying, or debugging tests.** Key non-negotiables:
-  - Wait on non-UI state (fakes, store, native host) with `Headless::wait_outside`,
-    not `wait_until(..., |_| ...)`.
-  - Start new tests with `Headless::start_controlled(config)` so app time moves
-    only when the test asks (`run_for`, `run_until`, `fast_forward`). Waits
-    (`wait_for`, `wait_until`, `wait_outside`) hold a controlled clock still and
-    wait in real time; never advance a manual clock while waiting on async
-    workers.
-  - Wait on the exact post-transition control/state (never an already-mounted
-    control, container, or fixed `.idle(300ms)`).
-  - Verify `IPTV_TEST_BOUNDARY_DELAY_MS`-reproducible flake fixes fail-before
-    and pass-after. Never mask races with retries, `#[ignore]`, or blind
-    timeout bumps (`#496`).
-- **Name the flake category.** A PR that fixes a flaky test states its
-  category from [docs/test-stability.md](docs/test-stability.md) in the PR
-  body, or adds the category to that doc in the same PR, with its
-  fail-before/pass-after evidence.
-- **Minimize test executables.** Add integration scenarios as modules in an
-  existing harness (`tests/it/` or `tests/app/`) rather than new top-level
-  `tests/*.rs` targets (budget enforced by `tools/ci/test-check-plan.py`). Use
-  child processes of the same executable for fresh process state.
+1. **Review every PR against all [recurring flake categories](docs/test-stability.md#recurring-flake-categories)
+   (currently 11).** Read the [stability guide](docs/test-stability.md) before
+   writing, changing or debugging tests. Check related existing tests,
+   fixtures and shared helpers beyond the diff for the same failure patterns.
+2. **Control time and wait for evidence.** Start new headless tests with
+   `Headless::start_controlled(config)`. Seed relevant time boundaries. Wait
+   for the exact post-transition control or state. Use `Headless::wait_outside` for
+   workers, stores, fakes and hosts. Never advance app time to wait for them.
+3. **Prove flake fixes.** Reproduce the failure before and verify the fix
+   after under matching conditions. For [boundary delays](docs/test-stability.md#boundary-delay-testing),
+   match `IPTV_TEST_BOUNDARY_DELAY_MS`, operation and seed when used. Confirm
+   nonzero hits and run a normal control. Never mask races with sleeps,
+   retries, `#[ignore]` or blind timeout increases.
+4. **Report the review in the PR and handoff.** List applicable category IDs,
+   files checked, evidence and gaps. Group inapplicable categories by reason.
+   Separate suspected risks from reproduced failures. For each flake fix,
+   name the category and include before/after evidence in the PR body.
+   Add any new category to the guide in the same PR.
+
+Add scenarios as modules in existing `tests/it/` or `tests/app/` harnesses.
+Avoid new top-level `tests/*.rs` executables.
+Use child processes of the same executable for fresh process state.
 
 ## Pull Requests & Verification
 
-- **Draft pull requests.** Open PRs as drafts (`gh pr create --draft`) while
-  iterating, and mark ready (`gh pr ready`) once complete. Ready runs reuse
-  lanes that passed on the same commit in draft (`helpers` always reruns), so
-  mark ready either with the final push or at an unchanged commit. Draft runs
-  show an expected deferral in the aggregate gate.
-- **Pre-PR checks.** Run the [quick checks in CONTRIBUTING.md](CONTRIBUTING.md#check-before-you-send-a-change)
-  from the repository root before opening a PR or marking it ready. Rerun the
-  architecture and catalog checks after edits to `crates/iptv-app/src/` or
-  `crates/iptv-app/tests/app/`.
-- **Look at view changes.** When a change alters how a screen looks, take
-  its picture before and after (on Linux; the tool needs `sway`) and look at
-  both before calling it done:
-  `tools/ui-shot.py render STATE` for a page with a page state,
-  `tools/ui-shot.py app NAME STEP...` for the guide, the player and the play
-  bar. Name the states or steps in the PR description. A PR that adds or
-  reshapes a page adds its state. See
-  [See a view change](docs/development.md#see-a-view-change).
-- **Scoped extra checks:**
-  - `tools/` or `.github/` changes: `bash tools/ci/lint.sh` and matching
-    `python3 tools/ci/test-*.py`.
-  - `hosts/tizen-nsh` or dependency changes:
-    `cargo clippy --locked --manifest-path hosts/tizen-nsh/Cargo.toml --target wasm32-unknown-unknown -- -D warnings`.
-  - `nsh.rev` or `hosts/android/` changes:
-    `./gradlew :app:testDebugUnitTest :app:lintDebug` in `hosts/android/`, plus
-    an Android emulator/device check per [docs/testing.md](docs/testing.md).
-  - `tools/check.sh` runs the complete local plan.
+Open drafts with `gh pr create --draft`. Run the [quick checks](CONTRIBUTING.md#check-before-you-send-a-change)
+from the repo root before opening and before marking Ready. Use `gh pr ready`
+at the final push or on the unchanged head. Draft validation defers some
+jobs. Verify executed checks and full Ready CI.
+
+| Changed scope | Additional checks |
+|---|---|
+| `crates/iptv-app/src/` or `crates/iptv-app/tests/app/` | Rerun architecture and catalog checks. |
+| Visible UI | [Capture and inspect before and after](docs/development.md#see-a-view-change) on Linux with Sway. Name states or steps in the PR. Add a state for each new or reshaped page. |
+| `tools/` or `.github/` | Run `bash tools/ci/lint.sh` and matching `python3 tools/ci/test-*.py`. |
+| `hosts/tizen-nsh/` or dependencies | Run `cargo clippy --locked --manifest-path hosts/tizen-nsh/Cargo.toml --target wasm32-unknown-unknown -- -D warnings`. |
+| `nsh.rev` or `hosts/android/` | Run `./gradlew :app:testDebugUnitTest :app:lintDebug` in `hosts/android/` and [check an Android emulator or device](docs/testing.md). |
+
+Use `tools/ui-shot.py render STATE` for pages and `tools/ui-shot.py app NAME STEP...`
+for Guide, player and play bar. Run `tools/check.sh` for the complete local plan.
