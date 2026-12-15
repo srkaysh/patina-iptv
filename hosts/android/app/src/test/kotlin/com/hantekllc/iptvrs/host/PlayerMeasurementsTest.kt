@@ -118,16 +118,25 @@ class PlayerMeasurementsTest {
         fun video(
             width: Int,
             height: Int,
+            rotation: Int = 0,
         ) = Format
             .Builder()
             .setWidth(width)
             .setHeight(height)
+            .setRotationDegrees(rotation)
             .build()
 
         active.format(video(320, 180), null)
         active.format(video(640, 360), null)
         active.replay(38L, sent::add)
         assertEquals(listOf(PlayerEvent.Size(640, 360, 38L)), sent)
+        for (rotation in listOf(90, 270, 180)) {
+            sent.clear()
+            active.format(video(640, 360, rotation), null)
+            active.replay(38L, sent::add)
+            val expected = if (rotation == 180) PlayerEvent.Size(640, 360, 38L) else PlayerEvent.Size(360, 640, 38L)
+            assertEquals(listOf(expected), sent)
+        }
         sent.clear()
         active.size(VideoSize(1280, 720))
         active.replay(38L, sent::add)

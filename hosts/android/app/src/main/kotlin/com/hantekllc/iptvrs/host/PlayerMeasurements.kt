@@ -42,6 +42,7 @@ internal class PlayerMeasurements(
         return PlayerEvent.Size(value.width, value.height, token).also { size = it }
     }
 
+    @OptIn(UnstableApi::class)
     fun format(
         video: Format?,
         audio: Format?,
@@ -50,7 +51,13 @@ internal class PlayerMeasurements(
         // case use this open's decoder input until the renderer reports size.
         if (video != null) {
             decoderSize =
-                if (video.width > 0 && video.height > 0) PlayerEvent.Size(video.width, video.height, token) else null
+                when {
+                    video.width <= 0 || video.height <= 0 -> null
+                    // Match the dimensions Media3 reports after decoder rotation.
+                    video.rotationDegrees == 90 || video.rotationDegrees == 270 ->
+                        PlayerEvent.Size(video.height, video.width, token)
+                    else -> PlayerEvent.Size(video.width, video.height, token)
+                }
         }
         val update = PlayerTracks.format(video, audio, token)
         format =
