@@ -442,11 +442,6 @@ playback/player_panels/status.rs	stores::panels::MainHealthFact
 playback/player_panels/status.rs	stores::panels::PanelsStore
 playback/player_windows.rs	root::cast::airplay_picker
 playback/player_windows.rs	root::chooser::close_silent
-playback/player_windows.rs	root::chrome::ChromeCommand
-playback/player_windows.rs	root::chrome::apply
-playback/player_windows.rs	root::chrome::kit
-playback/player_windows.rs	root::chrome::mode
-playback/player_windows.rs	root::chrome::pointer_down
 playback/player_windows.rs	root::chrome::touched
 playback/player_windows.rs	root::guide::GuideCommand
 playback/player_windows.rs	root::guide::command
@@ -1234,7 +1229,6 @@ shell/app.rs	root::chrome::keys_shown
 shell/app.rs	root::chrome::kit
 shell/app.rs	root::chrome::mode
 shell/app.rs	root::chrome::mode_untracked
-shell/app.rs	root::chrome::pointer_down
 shell/app.rs	root::chrome::touched
 shell/app.rs	root::external_player::build_external_player_store
 shell/app.rs	root::favorites_editor::build_favorites_editor_store
@@ -1830,6 +1824,8 @@ wiring/performance_probe.rs	root::guide::visible_rows_untracked
 wiring/performance_probe.rs	root::player::playing_untracked
 wiring/performance_probe.rs	root::player::try_player
 wiring/performance_probe.rs	root::shared::library_shown_untracked
+wiring/playback_chrome.rs	stores::chrome::ChromeCommand
+wiring/playback_chrome.rs	stores::chrome::ChromeStore
 wiring/runtime_events.rs	root::chrome::ChromeCommand
 wiring/runtime_events.rs	root::chrome::apply
 wiring/runtime_events.rs	root::favorites_editor::close

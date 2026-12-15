@@ -75,8 +75,7 @@ root/chrome.rs	is_alive	entry-point	-
 root/chrome.rs	keys_shown	fact	-
 root/chrome.rs	kit	builder-or-workflow	-
 root/chrome.rs	mode	entry-point	-
-root/chrome.rs	mode_untracked	entry-point	-
-root/chrome.rs	pointer_down	command	-
+root/chrome.rs	mode_untracked	fact	-
 root/chrome.rs	quit_confirm	entry-point	The top-overlay scan asks QuitConfirm for both windows. Its key route is also Owner-based.
 root/chrome.rs	quit_confirm_untracked	entry-point	The top-overlay scan asks QuitConfirm for both windows. Its key route is also Owner-based.
 root/chrome.rs	stats	entry-point	Both windows install guide hooks; guide and layout evaluation use the originating Owner.

@@ -173,11 +173,6 @@ impl Mode {
         self.view.get()
     }
 
-    /// The layout without a reactive subscription.
-    pub fn get_untracked(self) -> ViewMode {
-        self.view.get_untracked()
-    }
-
     pub(crate) fn apply(self, action: Action) {
         let state = self.navigation.get_untracked();
         self.navigation

@@ -187,7 +187,9 @@ struct ObservePanelClock {
 
 impl PanelsPort for ObservePanelClock {
     fn now_ms(&self) -> u64 {
-        self.modes.borrow_mut().push(self.chrome.mode_untracked());
+        self.modes
+            .borrow_mut()
+            .push(untracked(|| self.chrome.mode()));
         0
     }
 

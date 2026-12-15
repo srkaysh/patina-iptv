@@ -548,24 +548,11 @@ fn player_content(
     } = *install_stores(local, parent, surface);
     let local_kit =
         crate::kit::facts::Kit::new(local_shared.theme_facts(), local_chrome.input_facts());
-    // A window opened on a channel plays it full screen; New window's opens
-    // on its guide.
+    let controls = crate::wiring::playback_chrome::PlaybackChrome::new(local_chrome);
     if initial.playing {
-        crate::root::chrome::apply(
-            local,
-            crate::root::chrome::ChromeCommand::ApplyMode(
-                crate::kit::mode::Action::EnterFullscreen,
-            ),
-        );
+        controls.apply_mode(crate::kit::mode::Action::EnterFullscreen);
     }
-    crate::root::chrome::apply(
-        local,
-        crate::root::chrome::ChromeCommand::SetInput(crate::Input::Pointer),
-    );
-    crate::root::chrome::apply(
-        local,
-        crate::root::chrome::ChromeCommand::SetLastPress(crate::Input::Pointer),
-    );
+    controls.start_pointer_input();
     crate::root::player::command(
         local,
         crate::root::player::PlayerCommand::SetPaused(initial.paused),
@@ -667,12 +654,7 @@ fn player_content(
                         local,
                         crate::root::player::PlayerCommand::SetPaused(false),
                     );
-                    crate::root::chrome::apply(
-                        local,
-                        crate::root::chrome::ChromeCommand::ApplyMode(
-                            crate::kit::mode::Action::ReturnToBrowse,
-                        ),
-                    );
+                    controls.apply_mode(crate::kit::mode::Action::ReturnToBrowse);
                 });
             });
         }
@@ -719,7 +701,7 @@ fn player_content(
     // Leaving full screen for its guide closes the panels, as in the main
     // window.
     effect(move || {
-        if crate::root::chrome::mode(local) != crate::ViewMode::Fullscreen {
+        if !controls.fullscreen_controls() {
             crate::root::panels::command(local, crate::root::panels::PanelCommand::Hide);
         }
     });
@@ -767,7 +749,7 @@ fn player_content(
             if e.phase == nsh_core::TouchPhase::Start {
                 crate::kit::toast::set_active(surface);
             }
-            crate::root::chrome::pointer_down(local, e)
+            controls.pointer_down(e)
         })
         .on_mouse_enter(move |e: &MouseEvent| {
             let at = e.page_position;
@@ -780,7 +762,7 @@ fn player_content(
                     )
                 })
             {
-                crate::root::chrome::touched(local);
+                local_touch.notify();
                 crate::root::play_bar::pointer_moved(local);
             }
         })
@@ -825,8 +807,7 @@ fn player_content(
                         40.0
                     }
                 };
-                let fullscreen =
-                    move || crate::root::chrome::mode(local) == crate::ViewMode::Fullscreen;
+                let fullscreen = move || controls.fullscreen_controls();
                 view()
                     .absolute()
                     .inset_0()
@@ -847,7 +828,7 @@ fn player_content(
                             .inset_0()
                             .label(move || tr("Video"))
                             .on_press(move |event: &PressEvent| {
-                                crate::root::chrome::touched(local);
+                                local_touch.notify();
                                 crate::wiring::navigation::toggle_panels(local);
                                 if event.clicks == 2 {
                                     let full = window.state().is_some_and(|s| {
@@ -863,24 +844,24 @@ fn player_content(
                     }))
                     .child(crate::playback::player_panels::status(
                         local_panels,
-                        crate::root::chrome::kit(local),
+                        local_kit,
                         local_touch,
                         || false,
                         || 0.0,
                     ))
                     .child(crate::playback::player_panels::layer(
                         local_panels,
-                        crate::root::chrome::kit(local),
+                        local_kit,
                         local_touch,
                     ))
                     .child(crate::screens::channels_view::layer(
                         local_channels_list,
-                        crate::root::chrome::kit(local),
+                        local_kit,
                         local_touch,
                     ))
                     .child(crate::screens::search_view::layer(
                         local_search,
-                        crate::root::chrome::kit(local),
+                        local_kit,
                         local_touch,
                         move || Overlay::Search.accessibility_covered(local),
                     ))
@@ -895,7 +876,7 @@ fn player_content(
                     ))
                     .child(crate::wiring::navigation::chooser_layer(
                         local_chooser,
-                        crate::root::chrome::kit(local),
+                        local_kit,
                         local_touch,
                         false,
                         move || {
@@ -919,7 +900,7 @@ fn player_content(
                     ))
                     .child(crate::library_ui::organization_view::layer(
                         local_organization,
-                        crate::root::chrome::kit(local),
+                        local_kit,
                         local_touch,
                         move || Overlay::Organization.accessibility_covered(local),
                         move || crate::root::organization::inline_layout(local),
@@ -927,12 +908,12 @@ fn player_content(
                     // A protected channel's PIN, asked where it was picked.
                     .child(crate::screens::parental_view::layer(
                         local_parental,
-                        crate::root::chrome::kit(local),
+                        local_kit,
                         local_touch,
                     ))
                     .child(crate::playback::play_bar::layer(
                         local_play_bar,
-                        crate::root::chrome::kit(local),
+                        local_kit,
                         local_touch,
                         move || back_action(local),
                     ))
