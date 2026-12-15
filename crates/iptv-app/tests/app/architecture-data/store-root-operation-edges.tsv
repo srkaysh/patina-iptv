@@ -358,7 +358,6 @@ playback/player.rs	root::shared::library_shown_untracked
 playback/player.rs	root::shared::now_ms
 playback/player.rs	root::sports_tune::defer_main_reauthorization
 playback/player.rs	root::sports_tune::retry
-playback/player.rs	root::wizard::is_open_untracked
 playback/player/airing.rs	root::player::playback
 playback/player/airing.rs	root::player::try_player
 playback/player/airing.rs	root::sports_tune::now

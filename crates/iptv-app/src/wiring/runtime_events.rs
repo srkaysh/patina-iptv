@@ -23,7 +23,7 @@ pub(crate) fn apply(ui: nsh_core::prelude::Owner, event: RuntimeEvent) -> bool {
             name,
         } => {
             if let Some(player) = crate::root::player::try_player(ui)
-                && crate::root::player::playing_untracked(ui).is_none()
+                && crate::playback::player::resume::may_start(ui, player)
                 && player.request_resume()
             {
                 crate::root::live_tune::admitted(
