@@ -5,6 +5,64 @@ All notable changes to Patina IPTV are recorded here. The format follows
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html). While the version
 is below 1.0, a minor release may change behavior.
 
+## [0.2.5-beta.2] - 2026-12-14
+
+The macOS and Windows downloads are preview builds.
+
+### Changed
+
+- Moved app-only VPN into its own **Settings → VPN** page (off by default) with
+  in-app link entry, clipboard paste, QR code scanning, cached server
+  switching, and QR-based phone-to-TV setup. <!-- #955 -->
+
+### Fixed
+
+- The All playlists menu now appears in secondary desktop player windows so you
+  can see which playlists you are turning on or off. <!-- #940 -->
+- You can now choose a VPN profile after scanning a TV code or entering a
+  pairing number. <!-- #941 -->
+- When reordering favorite channels, Back now closes the editor even if the
+  guide refreshes while the list is loading. <!-- #942 -->
+- Sports Hub now selects your followed team's next game when you reopen it
+  after a replay expires, even if the schedule is still loading. <!-- #945 -->
+- Recordings now appear even when loading takes longer than a refresh interval,
+  and starting a recording keeps Stop available during refresh. <!-- #947 -->
+- Changing AirPlay casting now updates the TV picker even if a previous scan is
+  still running. <!-- #948 -->
+- Cleared searches stay cleared when another Search window closes, and searches
+  made during startup retain earlier history. <!-- #949 -->
+- Recording approval stays tied to the playlist, program, or Sports game you
+  selected, refusing to save if the selection disappears or changes while you
+  enter your PIN. <!-- #953 #960 -->
+- Stop keeps a recording saved when the recording service shuts down, and
+  on-demand playback keeps progress and episode advance tied to the right
+  session. <!-- #954 -->
+- Multiview PIN entry survives channel reordering, canceling a PIN for a main
+  multiview tile leaves existing tiles in place, and desktop playback ignores
+  errors from a previous stream. <!-- #956 #963 -->
+- Prevent casting, external playback, and automatic Picture in Picture from
+  conflicting during handoffs, and avoid resuming a replaced playlist when
+  returning from casting. <!-- #957 -->
+- Prevent stale guide edits, refresh failure statuses, overlapping startup
+  retries, background refreshes, and incoming device-sync imports from mutating
+  or contacting a disabled or replaced playlist or a pending backup restore. <!-- #958 #965 -->
+- Prevent delayed PIN approvals or parental relocks from applying stale
+  Settings, guide repair, custom group, or channel changes, and prompt to set a
+  local parental PIN before editing a synced blocked custom group. <!-- #959 #962 #964 #969 #972 -->
+- On-demand Details Retry stays with the selected playlist and remains
+  available after a temporary read failure when that playlist is still
+  identifiable. <!-- #966 -->
+- Keep audio and subtitle choices and displayed resolution, frame rate, and
+  audio layout tied to the current stream when changing channels across
+  desktop, Android, iOS, and iPadOS. <!-- #967 #970 #971 -->
+- Cancel and finish active playlist and guide imports cleanly during app
+  shutdown before closing local storage. <!-- #968 -->
+
+<!-- skipped:
+#952 docs: audit README and update feature list
+#961 internal: fence playlist switch and combined startup across async awaits
+-->
+
 ## [0.2.5-beta.1] - 2026-12-13
 
 The macOS and Windows downloads are preview builds.
@@ -1564,6 +1622,7 @@ First public release, for Android TV and tablets, Linux and macOS.
 - Packages: a signed Android APK, Linux `.deb`, `.rpm`, pacman package and
   AppImage, and an ad hoc signed macOS disk image.
 
+[0.2.5-beta.2]: https://github.com/teng-lin/patina-iptv/compare/v0.2.5-beta.1...v0.2.5-beta.2
 [0.2.5-beta.1]: https://github.com/teng-lin/patina-iptv/compare/v0.2.4...v0.2.5-beta.1
 [0.2.4]: https://github.com/teng-lin/patina-iptv/compare/v0.2.3...v0.2.4
 [0.2.4-beta.4]: https://github.com/teng-lin/patina-iptv/compare/v0.2.4-beta.3...v0.2.4-beta.4

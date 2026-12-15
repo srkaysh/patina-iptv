@@ -1,25 +1,25 @@
 # Minimum Linux line coverage, in percent. Release preparation can raise these.
 iptv-app = 91.3
-iptv-cast = 95.3
+iptv-cast = 95.4
 iptv-core = 95.8
-iptv-epg = 95.4
+iptv-epg = 95.5
 iptv-guide = 97.3
 iptv-import = 92.3
 iptv-library = 99.5
 iptv-nav = 99.2
-iptv-net = 92.3
+iptv-net = 92.6
 iptv-player-mpv = 96.0
 iptv-presentation = 96.8
 iptv-providers = 94.3
 iptv-runtime = 92.7
-iptv-search = 96.7
+iptv-search = 96.8
 iptv-settings = 96.9
 iptv-sqlcipher-init = 91.1
 iptv-store-sqlite = 93.5
-iptv-sync = 92.5
+iptv-sync = 92.6
 iptv-tui = 84.1
 # The synthetic peer and private library run separately from unit coverage.
-iptv-tunnel = 59.4
+iptv-tunnel = 90.6
 # The wasm-only host bindings (exports and imports) run on the TV only.
 iptv-web = 91.5
 nsh-tv = 93.2
