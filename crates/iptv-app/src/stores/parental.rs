@@ -26,6 +26,10 @@ pub(crate) trait ParentalPort {
     fn refresh(&self) -> BoxFuture<Result<(), Error>>;
     fn check(&self, target: Target) -> BoxFuture<Result<(), Error>>;
     fn verify_pin(&self, target: Target, pin: Pin) -> BoxFuture<Result<VerifiedGrant, Error>>;
+    #[cfg(feature = "test-support")]
+    fn verification_discarded(&self) -> BoxFuture<()> {
+        Box::pin(std::future::ready(()))
+    }
     fn commit_change_pin(
         &self,
         old: Option<Pin>,
@@ -1051,14 +1055,6 @@ impl ParentalStore {
                             .map(Reply::Committed),
                         _ => return,
                     };
-                    #[cfg(feature = "test-support")]
-                    if matches!(result, Ok(Reply::Verified(_))) {
-                        iptv_runtime::boundary_delay::wait_for_hold(
-                            "store_results",
-                            "parental_verified",
-                        )
-                        .await;
-                    }
                     if !self.is_live() {
                         if let Ok(Reply::Committed(committed)) = result {
                             let (code, _grant) = committed.into_parts();
@@ -1066,11 +1062,7 @@ impl ParentalStore {
                         }
                         #[cfg(feature = "test-support")]
                         if verifying {
-                            iptv_runtime::boundary_delay::wait_for_hold(
-                                "store_results",
-                                "parental_verify_discarded",
-                            )
-                            .await;
+                            deps.port.verification_discarded().await;
                         }
                         return;
                     }
@@ -1086,11 +1078,7 @@ impl ParentalStore {
                         });
                         #[cfg(feature = "test-support")]
                         if verifying {
-                            iptv_runtime::boundary_delay::wait_for_hold(
-                                "store_results",
-                                "parental_verify_discarded",
-                            )
-                            .await;
+                            deps.port.verification_discarded().await;
                         }
                         return;
                     }

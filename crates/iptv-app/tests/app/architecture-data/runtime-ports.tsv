@@ -209,6 +209,7 @@ parental	lock_settings
 parental	refresh
 parental	set_blocked
 parental	target_name
+parental	verification_discarded
 parental	verify_pin
 play_bar	now_ms
 play_bar	schedule_timeout
