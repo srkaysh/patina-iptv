@@ -341,13 +341,21 @@ impl InputScope {
                 if phase == Phase::Up && event.cancelled {
                     // The host ended this press without activating its key.
                     // A different key may still own the controls' deadline.
+                    let back = key == RemoteKey::Back;
                     let mut nav = self.nav.borrow_mut();
                     let cancelled = nav.presses.cancel_key(key, source.map(|time| time.down_ms));
                     nav.unconsume(key);
-                    if key == RemoteKey::Back {
+                    if back {
                         nav.back_in = None;
                     }
                     drop(nav);
+                    if back {
+                        // Android never calls platform Back for a canceled release.
+                        crate::root::chrome::apply(
+                            self.ui,
+                            crate::root::chrome::ChromeCommand::BackGuardPressed,
+                        );
+                    }
                     if cancelled {
                         release_controls(self.ui);
                     }
