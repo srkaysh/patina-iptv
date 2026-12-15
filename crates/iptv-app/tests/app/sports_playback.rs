@@ -1845,7 +1845,40 @@ fn full_screen_details_refuse_recording_when_the_guide_is_removed_after_approval
     );
 }
 
+#[test]
+fn sports_recording_drops_an_approval_for_a_replaced_fullscreen_session() {
+    fn here() {}
+    record_verified_game(
+        std::any::type_name_of_val(&here),
+        true,
+        GuideAtWrite::SessionChanged,
+    );
+}
+
+#[test]
+fn sports_recording_reports_a_missing_guide_during_verification() {
+    fn here() {}
+    record_verified_game(
+        std::any::type_name_of_val(&here),
+        false,
+        GuideAtWrite::MissingAtVerification,
+    );
+}
+
+#[test]
+fn sports_recording_discards_a_late_parental_result_after_leaving_the_hub() {
+    fn here() {}
+    record_verified_game(
+        std::any::type_name_of_val(&here),
+        false,
+        GuideAtWrite::HubClosed,
+    );
+}
+
 enum GuideAtWrite {
+    HubClosed,
+    SessionChanged,
+    MissingAtVerification,
     Current,
     Removed,
 }
@@ -1895,7 +1928,64 @@ fn record_verified_game(test: &str, fullscreen: bool, guide_at_write: GuideAtWri
     let opens = iptv_app::player_opens(0);
     let hold = matches!(guide_at_write, GuideAtWrite::Removed)
         .then(|| iptv_runtime::boundary_delay::hold_next("recording", "before_schedule_write"));
-    step(app.press("id:menu-panel >> role:menuitem[Record now]"));
+    let action = "id:menu-panel >> role:menuitem[Record now]";
+    step(app.wait_for(action));
+    if matches!(guide_at_write, GuideAtWrite::MissingAtVerification) {
+        let mut store = open_database(&fixture.path).unwrap();
+        assert!(store.delete_epg(fixture.source).unwrap());
+        step(app.press(action));
+        step(app.wait_for_within("id:app-notice >> text:Channel unavailable", WAIT));
+        assert!(store.recording_jobs().unwrap().is_empty());
+        return;
+    }
+    if matches!(guide_at_write, GuideAtWrite::HubClosed) {
+        let reply = iptv_runtime::boundary_delay::hold_next("store_results", "parental_check");
+        step(app.press(action));
+        step(app.wait_outside("parental result pending", WAIT, || reply.is_entered()));
+        step(app.wait_for_gone(action, WAIT));
+        step(app.press("id:sports-corner-back"));
+        step(app.wait_for_gone("id:sports-screen", WAIT));
+        let discarded =
+            iptv_runtime::boundary_delay::hold_next("store_results", "parental_check_discarded");
+        reply.release();
+        step(
+            app.wait_outside("late parental result discarded", WAIT, || {
+                discarded.is_entered()
+            }),
+        );
+        discarded.release();
+        assert!(
+            open_database(&fixture.path)
+                .unwrap()
+                .recording_jobs()
+                .unwrap()
+                .is_empty()
+        );
+        return;
+    }
+    if matches!(guide_at_write, GuideAtWrite::SessionChanged) {
+        let verify = iptv_runtime::boundary_delay::hold_next("sports_verification", "revalidate");
+        let declined =
+            iptv_runtime::boundary_delay::hold_next("sports_recording", "origin_declined");
+        step(app.press(action));
+        step(app.wait_outside("Sports verification pending", WAIT, || verify.is_entered()));
+        step(app.wait_for_gone(action, WAIT));
+        step(app.press_key("down"));
+        step(app.run_for(DELAY));
+        wait_open(app, opens);
+        verify.release();
+        step(app.wait_outside("old session refused", WAIT, || declined.is_entered()));
+        declined.release();
+        assert!(
+            open_database(&fixture.path)
+                .unwrap()
+                .recording_jobs()
+                .unwrap()
+                .is_empty()
+        );
+        return;
+    }
+    step(app.press(action));
 
     if let Some(hold) = hold {
         // Remove the guide through another connection after approval, leaving

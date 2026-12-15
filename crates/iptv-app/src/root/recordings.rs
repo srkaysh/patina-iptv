@@ -105,6 +105,8 @@ pub(crate) fn record_sports(ui: Owner, choice: SportsOption) {
             }
             return;
         };
+        #[cfg(feature = "test-support")]
+        let test_owner = Rc::clone(&owner);
         let valid_origin = move || {
             if !ui.is_live() {
                 return None;
@@ -134,31 +136,26 @@ pub(crate) fn record_sports(ui: Owner, choice: SportsOption) {
             ui.run(|| {
                 store.record_airing(target, Rc::new(move || valid_origin() == Some(origin)));
             });
+        } else {
+            // Let a retune test observe the refusal before checking the job store.
+            #[cfg(feature = "test-support")]
+            test_owner
+                .wait_boundary_hold("sports_recording", "origin_declined")
+                .await;
         }
     });
 }
 
 fn sports_origin(owner: &Runtime, choice: &SportsOption, now: i64) -> Option<(Origin, i32)> {
-    let option = &choice.option;
-    if !option.confirms_live(&option.event, now) {
-        return None;
-    }
-    let channel = owner.sports_option_current_row(choice)?;
-    let schedule = owner.schedule();
-    let minute = crate::kit::clock::minute_at(&*schedule, now);
-    let program = schedule.program_at(channel, minute);
-    // Guide cells round down to the minute. The recording target and
-    // Sports admission independently retain the exact airing in seconds.
-    let start = iptv_core::guide::unix_of(&*schedule, program.start);
-    (start..start + 60)
-        .contains(&option.airing.start())
-        .then_some((
-            Origin {
-                channel,
-                program_start: program.start,
-            },
-            minute,
-        ))
+    let occurrence =
+        owner.sports_recording_occurrence(choice, now, crate::kit::clock::shown_secs)?;
+    Some((
+        Origin {
+            channel: occurrence.row,
+            program_start: occurrence.program_start,
+        },
+        occurrence.now_minute,
+    ))
 }
 
 pub(crate) fn record_origin(owner: Owner, origin: Origin) {
