@@ -101,13 +101,10 @@ pub(crate) fn apply(ui: nsh_core::prelude::Owner, event: RuntimeEvent) -> bool {
         } => schedule_changed(ui, previous, current, cause),
         RuntimeEvent::SourceReady(resume) => crate::playback::player::source_ready(ui, resume),
         RuntimeEvent::SourceChanged => crate::playback::player::source_changed(ui),
-        RuntimeEvent::AccountStreams(limit) => {
-            crate::playback::multiview::set_account_streams(limit);
-            crate::root::shared::apply(
-                ui,
-                crate::root::shared::SharedCommand::SetAccountStreams(limit),
-            );
-        }
+        RuntimeEvent::AccountStreams(limit) => crate::root::shared::apply(
+            ui,
+            crate::root::shared::SharedCommand::SetAccountStreams(limit),
+        ),
         RuntimeEvent::ForgetSource(source) => crate::playback::player::forget_source(ui, source),
         RuntimeEvent::OpenPlaylists => crate::root::playlists::open(ui),
         RuntimeEvent::ClosePlaylists => crate::root::playlists::close(ui),
