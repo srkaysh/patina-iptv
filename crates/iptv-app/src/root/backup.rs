@@ -2,7 +2,7 @@
 
 use nsh_core::prelude::Owner;
 
-use crate::stores::backup::{BackupStore, Pickers};
+use crate::stores::backup::{BackupStore, Pickers, settings_offer};
 use crate::stores::window::{WindowLookup, WindowSet};
 
 fn initial_host_pickers() -> Pickers {
@@ -31,11 +31,9 @@ pub(crate) fn offered(key: &str) -> bool {
             if !crate::host::HAS_WORKERS {
                 return false;
             }
-            let pickers = initial_host_pickers();
-            match key {
-                "general.backup" => pickers.create,
-                _ => pickers.open || crate::wiring::runtime_owner::runtime().restore_is_pending(),
-            }
+            settings_offer(key, initial_host_pickers(), || {
+                crate::wiring::runtime_owner::runtime().restore_is_pending()
+            })
         },
         |store| store.offered(key),
     )

@@ -485,6 +485,7 @@ playback/touch_zap.rs	stores::panels::PanelsStore
 playback/video.rs	stores::player::PlayerStore
 root/backup.rs	stores::backup::BackupStore
 root/backup.rs	stores::backup::Pickers
+root/backup.rs	stores::backup::settings_offer
 root/backup.rs	stores::backup::test_pickers_override
 root/backup.rs	stores::window::WindowLookup
 root/backup.rs	stores::window::WindowSet
