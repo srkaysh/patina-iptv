@@ -20,7 +20,7 @@ root/cast.rs	is_remote	forwarder	-
 root/cast.rs	open	entry-point	Both windows build and bind the play bar, and closed windows can deliver late events.
 root/cast.rs	pairing_key	entry-point	-
 root/cast.rs	pairing_open	entry-point	-
-root/cast.rs	paused	builder-or-workflow	-
+root/cast.rs	paused	forwarder	-
 root/cast.rs	paused_intent	entry-point	Both windows build and bind the play bar, and closed windows can deliver late events.
 root/cast.rs	picker_open	entry-point	Both windows build and bind the play bar, and closed windows can deliver late events.
 root/cast.rs	refuse_local_playback	forwarder	-
