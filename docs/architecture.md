@@ -1,19 +1,25 @@
 # Architecture
 
-This is a map of the code for someone about to change it, and the rules that
-decide where a change goes. Read [The system in one picture](#the-system-in-one-picture)
-and [Layers](#layers) first. Most changes land in the app shell, so read
-[Inside the shell](#inside-the-shell) next. [Terms](#terms) defines the
-words the rest uses.
+Start with the decision a viewer expects Patina to preserve. For example,
+a viewer chooses **Record** on a game and enters a PIN. By the time the
+write runs, focus may have moved, the listing may have changed or access
+may have expired. The operation must still target the approved airing or
+decline it. Each layer owns part of that guarantee.
 
-[AGENTS.md](../AGENTS.md) has the short form of the rules. The
-[contributor map](development.md) links tasks to owners and targeted checks.
+| If you are changing… | Start here |
+| --- | --- |
+| A rule shared by several screens | [Choose its owner](#where-a-piece-of-code-belongs) and [compare the two designs](architecture/workflow-decisions.md#refactoring-scorecard) |
+| A prompt, gesture, delayed reply or write | [Preserve the choice across a delay](#keeping-a-choice-across-a-delay) |
+| A view, store, controller or window | [Inside the shell](#inside-the-shell) and [feature recipes](recipes.md) |
+| An import, recording or other long-running operation | [The runtime](#the-runtime-in-brief) and [ports](#sans-io-ports) |
+| A platform capability | [The host facade](#the-host-facade) and [the NSH boundary](#the-nsh-boundary) |
+| A dependency or architectural limit | [Dependency rules](#dependency-rules), [existing exceptions](#where-the-code-departs-from-the-rules) and [checks](#how-the-boundaries-are-checked) |
 
-The layers are the rule for every change. The code does not follow all of
-them yet: [Where the code departs from the rules](#where-the-code-departs-from-the-rules)
-lists each difference and where the piece goes.
+[Agent rules](../AGENTS.md) summarize the checks for every change.
+The [contributor map](development.md) links tasks to code and tests.
+See [Terms](#terms) for the vocabulary used below.
 
-Subsystems with a document of their own:
+### Subsystem guides
 
 | Topic | Document |
 | --- | --- |
@@ -244,28 +250,46 @@ Rules that follow:
 
 ## Where a piece of code belongs
 
-Ask in order. The first yes decides.
+Identify the inputs, the effect and the lifetime of each decision. A
+workflow can cross several layers. Give each question one owner.
 
-1. Does it do I/O with one technology or one platform service: a socket, a
-   file, a database, a decoder, a window manager? **An adapter**, or the
-   shell's `host` for a platform fact.
-2. Does it lay out or draw: the toolkit, points, a font, a color, an
-   animation, or state lost on a rebuild? **View.**
-3. Is it which features are open, in what order, or where Back returns
-   between them? **The front end's navigation.**
-4. Must it hold for every entry point: a remote, a touch, the bridge, a
-   background refresh, a scheduled recording? A fact, a rule, or a pipeline
-   that only describes its I/O through a port is **Domain**. Work that owns
-   a thread, a connection, a store or a result is **Application**.
-5. Otherwise it exists only while a person operates a feature. What a key
-   or a gesture means is **`iptv-nav`**. The rest is the feature's module in
-   **`iptv-presentation`**, including what is shared between features, such
-   as which kind of input was used last.
+| Question | Owner | Example |
+| --- | --- | --- |
+| What does the platform support or report? | Host facade or technology adapter | A picker is available, a native player reported a position, or an OS alarm fired. |
+| What is true of the content? | Domain | The schedule determines whether a channel or group is blocked. |
+| Can this operation run now, and who owns its result? | Application runtime | Resolve a Sports recording against the current schedule and check admission. |
+| Can this change still commit? | Runtime and the accepting writer | Validate the current grant and source incarnation against the selected target at the write boundary. |
+| What does an input mean and what should the viewer see? | `iptv-nav` and `iptv-presentation` | Interpret a key, preserve focus by identity or derive an offer from explicit inputs. |
+| Is the viewer still asking for this action in this window? | Shell store or coordinator | Drop a superseded reply, coordinate stores and decide where Back returns. |
+| What should this control look like? | View | Choose layout, icons, animation and transient toolkit state. |
 
-Three questions settle a doubtful case: who owns the decision, what must
-stay true across every entry point, and when the state expires.
+### Sharing an operation
 
-One press through the layers, OK on a program that ended an hour ago:
+1. **Follow the entry points.** Trace the ordinary action, retry,
+   cancellation and disposal. A view may render a raw value. If several
+   callers combine the same facts to make a decision, ask the owner to
+   answer it. The owner should collect the inputs too.
+2. **Name the whole action.** A manual playback refusal needs one notice.
+   Use the [Cast command](../crates/iptv-app/src/wiring/cast_playback.rs)
+   for that outcome. Silent callers can query eligibility without an
+   effect. Keep a reactive read subscribed and recheck current state when
+   acting.
+3. **Preserve real differences.** Guide and Sports can share recording
+   admission while keeping their selection behavior. Canceling a pending
+   job, stopping a running capture and closing the app have different
+   effects. A common verb alone does not justify sharing a workflow.
+4. **Wire required dependencies at construction.** A caller must never
+   need a later optional bind to make a required action work. Retain a
+   working window lookup if replacing it introduces that obligation.
+   Avoid copying state or injecting a callback per flag.
+
+Prefer a small change to an existing owner. Before introducing a new
+layer or crate, identify the consumer that needs it, the dependency it
+removes and how callers will obtain the new operation.
+
+### Example: selecting a replay
+
+A viewer presses OK on a program that ended an hour ago.
 
 | Layer | The question | Answered by |
 | --- | --- | --- |
@@ -462,28 +486,27 @@ saved the same way, by its content key.
 
 ### Keeping a choice across a delay
 
-For new commands and when changing a feature, separate three decisions.
+Separate **capability**, **eligibility**, **authorization** and **intent**.
+A supported device can still have an expired airing. A valid PIN can
+outlive a screen. A row can show a different program after a refresh.
 
-1. The feature that owns selection captures the content key and the named
-   action at dispatch. A menu index can position a highlight. When Record
-   is pressed, Guide sends the source incarnation, channel key and original
-   airing window. Recordings never reads Guide focus to recover that choice.
-2. The portable presentation model supplies the actions, labels and busy
-   state. A view can pick icons and layout. It sends the chosen command
-   with its target. A destructive confirmation belongs to one opening of a
-   prompt, even if the same item is selected again.
-3. The runtime checks authorization and current facts at the accepting
-   write. Cancel applies only to a scheduled recording. Stop can signal a
-   running worker. The front end returns the result with the request ticket
-   so a late reply cannot clear another request.
+| Boundary | What to preserve or recheck |
+| --- | --- |
+| Selection or gesture start | Capture the named action and stable target. For a recording, preserve the source incarnation, channel, original airing and deadline. A row index only describes layout. |
+| Prompt or worker completion | Check that the request still owns the continuation. A confirmation belongs to one opening of a prompt, even if the same item is selected again. Keep the original deadline when advancing the recording start. |
+| Acceptance | Check the current grant and stored identity at the writer. If the target was replaced, decline the old request. Never reconstruct it from current focus. |
+| Publication | Deliver the result to the matching request, window or playback session. A stale callback cannot clear a newer operation. |
 
-Exercise the presentation rules without a toolkit. In an integration test,
-hold delivery while focus or the catalog changes. Verify the original
-target or an explicit refusal. See the [recording scenarios](../crates/iptv-app/tests/app/recordings.rs)
-and [dependency checks](../crates/iptv-app/tests/app/architecture/stores.rs).
+Use separate identities when expiration events differ. A catalog revision,
+a window lifetime and a playback generation can change independently.
+Keep the portable action, label and busy state in presentation. The view
+renders them and submits the selected command.
 
-[Inside the shell](#inside-the-shell) shows where each step lives in
-`iptv-app`.
+Exercise the pure rule without the toolkit. In an integration test, hold
+delivery, replace the target or revoke the grant, then release it. Assert
+that the replacement was untouched. Pair it with an unchanged-target case
+that succeeds exactly once. See the [recording scenarios](../crates/iptv-app/tests/app/recordings.rs)
+and [workflow examples](architecture/workflow-decisions.md).
 
 ## Inside the shell
 
@@ -565,7 +588,10 @@ Search is a typical feature. It is five files:
 
 ### Stores
 
-A store owns one feature's state and is the only writer of it.
+A store owns the reactive state of one feature in its window. It is the
+only writer of that state. Keep subscriptions, window liveness and effect
+delivery here. Put portable transitions in the presentation holder and
+shared content operations in the runtime.
 
 - **Commands and facts.** A store exposes typed commands and read-only
   facts. Its signals are private to its module.
@@ -737,6 +763,12 @@ instead of using `cfg`. The platform checks under
 `iptv-tui` runs the same shell in a terminal on nsh-platform-tui. CI builds
 the terminal host for local use.
 
+Expose platform facts through the facade. For example, the host can report
+whether a file picker is available. The feature decides whether an action
+requires a new file or can continue with an existing selection. Keep the
+picker interaction and its resource lifetime on the host. Test the choice
+with supplied facts before considering a new adapter.
+
 ### More than one app root
 
 Two app roots in one process can share a profile while each owns its runtime
@@ -760,9 +792,9 @@ and [two-root tests](../crates/iptv-app/tests/app/two_roots.rs).
 | --- | --- |
 | Change what a screen draws | Its view file. |
 | Add a feature | The store in `stores/`, its field in `MainStores` (and in `shared_stores!` if a secondary window needs it), its construction in `shell/app.rs`, and its entry points in `root/`. |
-| Change a feature's state or its rules | Its store in `stores/`. If the rule has no toolkit in it and the bridge needs it too, the holder in `iptv-presentation`. |
+| Change a feature’s state or rules | Keep reactive state in `stores/`. Use the [owner table](#where-a-piece-of-code-belongs) for portable decisions and shared operations. |
 | Call the runtime or the host from a feature | Add a method to the store's port trait. Implement it in `shell/ports/` and in `stores/fakes/`. |
-| Let one feature read or trigger another | Add a hook to the consuming store. Fill it where the window is assembled: `shell/app.rs`, or a `hooks(owner)` function in `root/`. |
+| Let one feature read or trigger another | Use a named decision or command from the owning feature. Supply the hook at window assembly in `shell/app.rs` or via `hooks(owner)` in `root/`. |
 | Add a workflow across several stores | A coordinator in `root/`. |
 | Let a controller or key handler reach a store | An entry point in `root/` that takes the `Owner`. |
 | React to something the runtime reports | `wiring/runtime_events.rs`. |
@@ -956,6 +988,16 @@ that it is pure. Native application orchestration belongs in the runtime;
 adapters own platform I/O.
 
 ## How the boundaries are checked
+
+For a refactor, compare [caller responsibilities](architecture/workflow-decisions.md#refactoring-scorecard)
+before and after. Inspect the changed paths behind the numbers. A shared
+decision can gain an extra call while removing a repeated predicate.
+Conversely, fewer calls can conceal an ordering requirement.
+
+For every PR, follow the [test stability review](../AGENTS.md#testing--stability).
+Include adjacent fixtures and helpers. A passing architecture check cannot
+tell whether a recycled cell receives the wrong gesture or whether a
+background write finished.
 
 | Rule | Check |
 | --- | --- |
