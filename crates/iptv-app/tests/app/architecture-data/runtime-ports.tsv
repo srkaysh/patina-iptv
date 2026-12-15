@@ -310,8 +310,7 @@ settings	notify_raw
 settings	offer_with_vpn
 settings	open_url
 settings	parental_content_closed
-settings	parental_has_pin
-settings	parental_settings_allowed
+settings	parental_settings_guard
 settings	platform_offer
 settings	playlists
 settings	refresh_all_playlists

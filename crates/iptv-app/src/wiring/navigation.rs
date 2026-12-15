@@ -9,9 +9,8 @@ pub(crate) use crate::root::parental::{request, request_if};
 
 /// Runs `then` now, or after the PIN while the settings are protected and locked.
 pub(crate) fn settings_guarded(owner: Owner, then: impl FnOnce() + 'static) {
-    if crate::wiring::settings::choice(iptv_settings::keys::PARENTAL_REQUIRE_PIN_FOR)
-        == "blocked_content_and_settings"
-        && !crate::wiring::runtime_owner::runtime().parental_settings_allowed()
+    if crate::wiring::runtime_owner::runtime()
+        .parental_settings_guard(iptv_runtime::parental::SettingsGuard::SettingsArea)
     {
         protected_settings(owner, then);
     } else {
@@ -30,8 +29,8 @@ pub(crate) fn guide_sources(ui: nsh_core::prelude::Owner, playlist: Option<Sourc
 }
 
 pub(crate) fn add_playlist(ui: nsh_core::prelude::Owner) {
-    if crate::wiring::runtime_owner::runtime().parental_has_pin()
-        && !crate::wiring::runtime_owner::runtime().parental_settings_allowed()
+    if crate::wiring::runtime_owner::runtime()
+        .parental_settings_guard(iptv_runtime::parental::SettingsGuard::ConfiguredPin)
     {
         request(ui, Target::settings(), move || {
             crate::root::wizard::open_add(ui)

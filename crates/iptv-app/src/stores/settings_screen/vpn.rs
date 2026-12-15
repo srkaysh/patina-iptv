@@ -1064,11 +1064,16 @@ mod tests {
         fn toggle_playlist_enabled(&self, id: SourceId) -> BoxFuture<Result<(), bool>> {
             self.0.inner.toggle_playlist_enabled(id)
         }
-        fn parental_has_pin(&self) -> bool {
-            self.0.pin_required.get()
-        }
-        fn parental_settings_allowed(&self) -> bool {
-            !self.0.pin_required.get()
+        fn parental_settings_guard(
+            &self,
+            guard: iptv_runtime::parental::SettingsGuard<'_>,
+        ) -> bool {
+            let pin_required = self.0.pin_required.get();
+            guard.requires_pin(
+                iptv_runtime::parental::SettingsPinScope::from_settings(&self.settings()),
+                pin_required,
+                !pin_required,
+            )
         }
         fn parental_content_closed(&self) {
             self.0.inner.parental_content_closed()

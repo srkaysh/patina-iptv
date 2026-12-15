@@ -54,11 +54,8 @@ impl EpgSourcesPort for LiveEpgSourcesPort {
     }
 
     fn needs_parental_for_edit(&self) -> bool {
-        self.runtime.settings().choice(
-            iptv_settings::keys::PARENTAL_REQUIRE_PIN_FOR,
-            &iptv_settings::Target::Global,
-        ) == "blocked_content_and_settings"
-            && !self.runtime.parental_settings_allowed()
+        self.runtime
+            .parental_settings_guard(iptv_runtime::parental::SettingsGuard::SettingsArea)
     }
 
     fn edit_guides(

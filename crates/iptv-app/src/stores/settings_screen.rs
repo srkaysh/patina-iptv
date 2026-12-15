@@ -18,8 +18,9 @@ use iptv_nav::Action;
 use iptv_presentation::settings as presentation_settings;
 use iptv_runtime::data::Playlist;
 use iptv_runtime::model::{GuideStatus, SaveError, SourceId};
+use iptv_runtime::parental::SettingsGuard;
 use iptv_settings::schema::ValueType;
-use iptv_settings::{Section, Settings, Target, Value, keys};
+use iptv_settings::{Section, Settings, Value, keys};
 use nsh_core::prelude::*;
 pub(crate) use presentation_settings::screen::PlaylistControl;
 use presentation_settings::screen::{
@@ -294,8 +295,7 @@ pub(crate) trait SettingsPort {
     }
     fn playlists(&self) -> Vec<Playlist>;
     fn toggle_playlist_enabled(&self, id: SourceId) -> BoxFuture<Result<(), bool>>;
-    fn parental_has_pin(&self) -> bool;
-    fn parental_settings_allowed(&self) -> bool;
+    fn parental_settings_guard(&self, guard: SettingsGuard<'_>) -> bool;
     fn parental_content_closed(&self);
     fn restore_is_pending(&self) -> bool;
     fn guide_status(&self) -> GuideStatus;
@@ -543,13 +543,7 @@ impl SettingsStore {
         match effect {
             Effect::None => {}
             Effect::Set { key, value } => {
-                if (key.starts_with("parental.")
-                    || port
-                        .settings()
-                        .choice(keys::PARENTAL_REQUIRE_PIN_FOR, &Target::Global)
-                        == "blocked_content_and_settings")
-                    && (!port.parental_has_pin() || !port.parental_settings_allowed())
-                {
+                if port.parental_settings_guard(SettingsGuard::SettingEdit(key)) {
                     let epoch = self.session_epoch();
                     (hooks.protected_settings_if)(
                         Box::new(move || store.is_session_current(epoch)),
@@ -665,12 +659,7 @@ impl SettingsStore {
 
     pub(crate) fn open(&self) {
         let port = self.port();
-        if port
-            .settings()
-            .choice(keys::PARENTAL_REQUIRE_PIN_FOR, &Target::Global)
-            == "blocked_content_and_settings"
-            && !port.parental_settings_allowed()
-        {
+        if port.parental_settings_guard(SettingsGuard::SettingsArea) {
             let store = *self;
             (self.hooks().request_parental_settings_if)(
                 Box::new(|| true),
@@ -1442,11 +1431,8 @@ impl SettingsStore {
     }
 
     fn needs_settings_pin(&self) -> bool {
-        let port = self.port();
-        port.settings()
-            .choice(keys::PARENTAL_REQUIRE_PIN_FOR, &Target::Global)
-            == "blocked_content_and_settings"
-            && !port.parental_settings_allowed()
+        self.port()
+            .parental_settings_guard(SettingsGuard::SettingsArea)
     }
 
     fn guard_session_action(&self, epoch: u64, then: Box<dyn FnOnce()>) {
@@ -1742,7 +1728,7 @@ impl SettingsStore {
                 // Guard in-session before wiring::navigation::add_playlist's content-only PIN gate
                 // so close/reopen retires the prompt; a verified settings PIN sets
                 // parental_settings_allowed, so the user is not prompted twice.
-                if port.parental_has_pin() && !port.parental_settings_allowed() {
+                if port.parental_settings_guard(SettingsGuard::ConfiguredPin) {
                     let playlist_action = Rc::clone(&hooks.playlist_action);
                     (hooks.request_parental_settings_if)(
                         Box::new(move || store.is_session_current(epoch)),
@@ -2074,11 +2060,12 @@ mod tests {
             self.0.toggled_playlists.borrow_mut().push(id);
             Box::pin(async { Ok(()) })
         }
-        fn parental_has_pin(&self) -> bool {
-            self.0.parental_has_pin.get()
-        }
-        fn parental_settings_allowed(&self) -> bool {
-            self.0.parental_allowed.get()
+        fn parental_settings_guard(&self, guard: SettingsGuard<'_>) -> bool {
+            guard.requires_pin(
+                iptv_runtime::parental::SettingsPinScope::from_settings(&self.0.settings.borrow()),
+                self.0.parental_has_pin.get(),
+                self.0.parental_allowed.get(),
+            )
         }
         fn parental_content_closed(&self) {}
         fn restore_is_pending(&self) -> bool {
@@ -3040,6 +3027,176 @@ mod tests {
                 0,
                 "epg.update_now started with no playlist must never update a newly appearing playlist"
             );
+        });
+        owner.dispose();
+    }
+
+    #[test]
+    fn characterize_settings_open_edits_and_actions_across_scope_pin_and_grant_matrix() {
+        let rt = nsh_core::element::Runtime::default();
+        let _entered = rt.enter();
+        let mut settings = Settings::new();
+        settings
+            .set(
+                keys::PARENTAL_REQUIRE_PIN_FOR.as_str(),
+                Value::choice("blocked_content"),
+            )
+            .unwrap();
+        let state = Rc::new(DeferredState {
+            settings: RefCell::new(settings),
+            parental_has_pin: Cell::new(false),
+            parental_allowed: Cell::new(true),
+            vpn_state: Cell::new(VpnState::Off),
+            playlists: RefCell::new(vec![synthetic_playlist(1, "inc-1")]),
+            shown_sources: RefCell::new(vec![SourceId(1)]),
+            ..Default::default()
+        });
+        let parked_protected: ParkedGuard = Rc::default();
+        let parked_protected_hook = Rc::clone(&parked_protected);
+        let parked_request: ParkedGuard = Rc::default();
+        let parked_request_hook = Rc::clone(&parked_request);
+        let actions = Rc::new(RefCell::new(Vec::new()));
+        let actions_hook = Rc::clone(&actions);
+        let mut hooks = crate::stores::fakes::settings::hooks();
+        hooks.protected_settings_if = Rc::new(move |current, done| {
+            *parked_protected_hook.borrow_mut() = Some((current, done));
+        });
+        hooks.request_parental_settings_if = Rc::new(move |current, done| {
+            *parked_request_hook.borrow_mut() = Some((current, done));
+        });
+        hooks.playlist_action = Rc::new(move |action| {
+            actions_hook.borrow_mut().push(action);
+        });
+
+        let (owner, ()) = nsh_core::element::create_root(|| {
+            let store = SettingsStore::new(
+                DeferredPort(Rc::clone(&state)),
+                ReadyTasks,
+                NoNotices,
+                NoKeyboard,
+                hooks,
+            );
+
+            // 1. blocked_content + missing PIN: open succeeds, ordinary edit saves,
+            //    stricter parental.* edit parks for PIN setup.
+            store.open();
+            assert!(store.is_open());
+            assert!(parked_request.borrow().is_none());
+            store.apply_effect(Effect::Set {
+                key: "guide.autoplay",
+                value: Value::Bool(false),
+            });
+            assert!(parked_protected.borrow().is_none());
+            assert_eq!(state.saved_settings.borrow().len(), 1);
+
+            store.apply_effect(Effect::Set {
+                key: "parental.live_enabled",
+                value: Value::Bool(false),
+            });
+            assert!(
+                parked_protected.borrow().is_some(),
+                "stricter parental.* edit must park even under blocked_content with missing PIN"
+            );
+            assert_eq!(state.saved_settings.borrow().len(), 1);
+            // Delayed callback after close/reopen must not save stale parental edit.
+            store.close();
+            store.open();
+            let (current, done) = parked_protected.borrow_mut().take().unwrap();
+            assert!(!current());
+            done();
+            assert_eq!(state.saved_settings.borrow().len(), 1);
+
+            // 2. blocked_content + configured locked PIN: open succeeds, ordinary edit
+            //    saves, vpn.toggle runs directly, playlists.add parks behind request guard.
+            state.parental_has_pin.set(true);
+            state.parental_allowed.set(false);
+            store.close();
+            store.open();
+            assert!(store.is_open());
+            assert!(parked_request.borrow().is_none());
+            store.apply_effect(Effect::Set {
+                key: "guide.autoplay",
+                value: Value::Bool(true),
+            });
+            assert!(parked_protected.borrow().is_none());
+            assert_eq!(state.saved_settings.borrow().len(), 2);
+            store.run("general.vpn");
+            assert!(parked_protected.borrow().is_none());
+            assert_eq!(*state.vpn_toggles.borrow(), vec![true]);
+
+            store.run("playlists.add");
+            assert!(
+                parked_request.borrow().is_some(),
+                "playlists.add must park when PIN is configured and locked under blocked_content"
+            );
+            assert!(actions.borrow().is_empty());
+            parked_request.borrow_mut().take();
+
+            // With an open grant, playlists.add runs immediately.
+            state.parental_allowed.set(true);
+            store.run("playlists.add");
+            assert!(parked_request.borrow().is_none());
+            assert_eq!(*actions.borrow(), vec![SettingsPlaylistAction::Add]);
+
+            // 3. blocked_content_and_settings + configured locked PIN: open parks,
+            //    ordinary edit parks, vpn.toggle parks and preserves captured intent.
+            state
+                .settings
+                .borrow_mut()
+                .set(
+                    keys::PARENTAL_REQUIRE_PIN_FOR.as_str(),
+                    Value::choice("blocked_content_and_settings"),
+                )
+                .unwrap();
+            state.parental_allowed.set(false);
+            store.close();
+            store.open();
+            assert!(!store.is_open());
+            assert!(
+                parked_request.borrow().is_some(),
+                "SettingsStore::open must park under blocked_content_and_settings when locked"
+            );
+            state.parental_allowed.set(true);
+            let (_, open_done) = parked_request.borrow_mut().take().unwrap();
+            open_done();
+            assert!(store.is_open());
+
+            // Relock while open: vpn.toggle captures intended enable=true while Off,
+            // even if vpn_state changes to Connected before callback executes.
+            state.parental_allowed.set(false);
+            state.vpn_state.set(VpnState::Off);
+            state.vpn_toggles.borrow_mut().clear();
+            store.run("general.vpn");
+            assert!(parked_protected.borrow().is_some());
+            state.vpn_state.set(VpnState::Connected);
+            state.parental_allowed.set(true);
+            let (current, done) = parked_protected.borrow_mut().take().unwrap();
+            assert!(current());
+            done();
+            assert_eq!(
+                *state.vpn_toggles.borrow(),
+                vec![true],
+                "vpn.toggle must preserve captured enable=true intent across PIN wait"
+            );
+
+            // 4. blocked_content_and_settings + missing PIN: open succeeds,
+            //    ordinary edit still parks (missing PIN setup semantics).
+            state.parental_has_pin.set(false);
+            state.parental_allowed.set(true);
+            store.close();
+            store.open();
+            assert!(store.is_open());
+            assert!(parked_request.borrow().is_none());
+            let before_saves = state.saved_settings.borrow().len();
+            store.apply_effect(Effect::Set {
+                key: "guide.autoplay",
+                value: Value::Bool(false),
+            });
+            assert!(
+                parked_protected.borrow().is_some(),
+                "ordinary edit under blocked_content_and_settings with missing PIN must park"
+            );
+            assert_eq!(state.saved_settings.borrow().len(), before_saves);
         });
         owner.dispose();
     }
