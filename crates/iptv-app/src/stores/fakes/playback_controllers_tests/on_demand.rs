@@ -295,10 +295,11 @@ fn on_demand_observe_applies_resume_ms_once_and_flush_handles_disposed_owner() {
             let main = fx.player.main();
 
             let (job, src) = sample_job("Recorded Resume");
-            player::play_recording(ui, job, src);
+            (crate::root::recordings::hooks(ui, fx.player).play_recording)(job, src, 25_000);
+            assert_eq!(main.resume_ms.get_untracked(), Some(25_000));
+            assert_eq!(main.seek.get_untracked(), None);
             wait_native_published(ui, main).await;
             let token = main.token.get_untracked();
-            main.resume_ms.set(Some(25_000));
 
             // Non-zero surface or wrong token is ignored without touching resume_ms.
             on_demand::observe(ui, 1, token, 0, 1_000, Some(100_000), true);
@@ -317,6 +318,11 @@ fn on_demand_observe_applies_resume_ms_once_and_flush_handles_disposed_owner() {
 
             on_demand::observe(ui, 0, token, 0, 1_000, Some(100_000), true);
             assert_eq!(*trace.borrow(), vec![(None, None), (None, Some(25_000))]);
+            let resume_seek = main.seek.get_untracked().unwrap();
+            on_demand::observe(ui, 0, token, resume_seek.id, 26_000, Some(100_000), true);
+            assert_eq!(main.seek.get_untracked(), Some(resume_seek));
+            assert_eq!(main.timeline.get_untracked().position_ms, 26_000);
+            assert_eq!(main.resume_ms.get_untracked(), None);
 
             // flush(ended=true) clears pending resume_ms even before first tick.
             main.resume_ms.set(Some(12_000));

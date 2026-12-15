@@ -2553,6 +2553,63 @@ mod eligibility_tests {
     }
 
     #[test]
+    fn cast_refusal_preserves_the_incumbent_recording_resume() {
+        use iptv_core::recording::{Job, JobId, Request, Status};
+
+        crate::stores::fakes::playback_controllers_tests::with_fixture(|fx| {
+            let incumbent = Job {
+                id: JobId(1),
+                source_current: true,
+                series_start: None,
+                request: Request {
+                    source: 1,
+                    channel: "generated-channel".into(),
+                    channel_name: "Generated channel".into(),
+                    title: "Generated recording".into(),
+                    start: 100,
+                    end: 200,
+                },
+                status: Status::Completed,
+                bytes: 1024,
+                message: String::new(),
+            };
+            let mut incoming = incumbent.clone();
+            incoming.id = JobId(2);
+            fx.player.recorded.set(Some((
+                incumbent,
+                PlaySource::new("https://example.test/incumbent.ts"),
+            )));
+            let main = fx.player.main();
+            main.resume_ms.set(Some(12_000));
+            let play = crate::root::recordings::hooks(fx.owner, fx.player).play_recording;
+
+            for (busy, remote, restriction) in [(true, false, Busy), (false, true, Casting)] {
+                fx.cast.state.update(|state| {
+                    state.busy = busy;
+                    state.remote = remote;
+                });
+                assert_eq!(
+                    cast::local_playback_restriction(fx.owner),
+                    Some(restriction)
+                );
+                play(
+                    incoming.clone(),
+                    PlaySource::new("https://example.test/incoming.ts"),
+                    30_000,
+                );
+                assert_eq!(
+                    fx.player
+                        .recorded
+                        .with_untracked(|current| current.as_ref().map(|(job, _)| job.id)),
+                    Some(JobId(1))
+                );
+                assert_eq!(main.resume_ms.get_untracked(), Some(12_000));
+            }
+            fx.dispose();
+        });
+    }
+
+    #[test]
     fn multiview_offer_distinguishes_remote_from_busy() {
         crate::stores::fakes::playback_controllers_tests::with_fixture(|fx| {
             for (remote, busy) in [(false, false), (false, true), (true, false), (true, true)] {
