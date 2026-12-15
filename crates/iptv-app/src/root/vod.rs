@@ -1,7 +1,7 @@
 //! Cross-feature VOD coordinator: connects [`VodStore`] with on-demand
 //! playback progress, full-screen return-to-details, and library import state.
 
-use iptv_core::vod::{Key, Kind, Progress, Shelf};
+use iptv_core::vod::{Key, Kind, Shelf};
 use iptv_presentation::vod::{ImportProblem, SourceVod};
 use iptv_runtime::model::ImportErrorKind;
 use nsh_core::prelude::Owner;
@@ -88,84 +88,21 @@ pub(crate) fn observe(
     ended: bool,
     closing: bool,
 ) {
-    let mut write = None;
     let mut finished = None;
-    let mut series_complete = None;
-    let mut session = None;
+    let mut apply = None;
     native.vod.update(|value| {
-        let Some((p, source)) = value else { return };
-        let sample = sample.map(|progress| {
-            Progress::observed(
-                progress.position_ms,
-                progress.duration_ms.or(p.progress.duration_ms),
-                ended,
-            )
-        });
-        if iptv_providers::emby::is_authenticated_stream(source) {
-            session = Some((source.clone(), sample.unwrap_or(p.progress)));
-        }
-        let Some(progress) = sample else { return };
-        if ended
-            || progress.completed != p.progress.completed
-            || p.last_saved_ms
-                .is_none_or(|ms| progress.position_ms.abs_diff(ms) >= 5_000)
-        {
-            write = Some((
-                p.key.clone(),
-                p.parent.clone(),
-                progress,
-                p.details.incarnation.clone(),
-            ));
-            p.last_saved_ms = Some(progress.position_ms);
-        }
-        let just_ended = ended && !p.ended;
-        let became_completed = progress.completed && !p.progress.completed;
-        p.ended |= ended;
-        p.progress = progress;
-        if let Some(ep) = p.details.episodes.iter_mut().find(|e| e.key == p.key) {
-            ep.progress = progress;
-        }
-        if p.key.kind == Kind::Movie {
-            p.details.item.progress = progress;
-        }
-        if (became_completed || ended)
-            && p.parent.is_some()
-            && (p.details.episodes.iter().all(|e| e.progress.completed)
-                || p.details.next_episode(&p.key).is_none())
-        {
-            series_complete = p
-                .parent
-                .clone()
-                .map(|key| (key, p.details.incarnation.clone()));
-        }
+        let Some((playing, source)) = value else {
+            return;
+        };
+        let (just_ended, continuation) =
+            iptv_runtime::Runtime::prepare_vod_observation(playing, source, sample, ended, closing);
+        apply = continuation;
         if just_ended {
-            finished = Some(p.clone());
+            finished = Some(playing.clone());
         }
     });
-    if session.is_some() || write.is_some() || series_complete.is_some() {
-        let runtime = crate::wiring::runtime_owner::runtime();
-        if let Some((source, position)) = session {
-            if sample.is_some() {
-                runtime.observe_vod_session(&source, position);
-            }
-            if closing || ended {
-                runtime.stop_vod_session(&source, position, ended);
-            }
-        }
-        if let Some((key, parent, progress, incarnation)) = write {
-            runtime.queue_vod_progress(key, parent, progress, incarnation);
-        }
-        if let Some((parent, incarnation)) = series_complete {
-            runtime.queue_vod_progress(
-                parent,
-                None,
-                Progress {
-                    completed: true,
-                    ..Default::default()
-                },
-                incarnation,
-            );
-        }
+    if let Some(apply) = apply {
+        apply(&crate::wiring::runtime_owner::runtime());
     }
     if let Some(p) = finished
         && let Some((next_key, next_season)) = p
