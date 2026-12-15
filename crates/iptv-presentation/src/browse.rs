@@ -79,7 +79,7 @@ pub fn live_only(playlists: impl IntoIterator<Item = (SourceKind, bool)>) -> boo
     let mut stored = false;
     for (kind, enabled) in playlists {
         stored = true;
-        if enabled && kind != SourceKind::M3u {
+        if enabled && kind.supports_vod() {
             return false;
         }
     }

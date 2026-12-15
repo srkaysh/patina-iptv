@@ -210,6 +210,18 @@ impl From<&iptv_providers::ProviderError> for ImportErrorKind {
 use iptv_epg::MatchKind;
 use iptv_providers::model::SourceKind;
 
+/// Import facts for one kind of title on one playlist. Retained titles
+/// and the last failure can coexist during a new refresh.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct VodCatalog {
+    pub source: SourceId,
+    pub eligible: bool,
+    pub imports_enabled: bool,
+    pub has_titles: bool,
+    pub importing: bool,
+    pub failed: Option<ImportErrorKind>,
+}
+
 /// A stored playlist, as listed. Carries no secrets but the guide
 /// addresses, which redact themselves.
 #[derive(Clone, Debug, PartialEq, Eq)]

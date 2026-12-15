@@ -9,8 +9,10 @@ fn violations(file: &str, source: &str) -> Vec<String> {
     }
     let browse = file == "playback/browse_playback.rs";
     let remote_map = file == "shell/keymap.rs";
+    let vod = file == "root/vod.rs";
     if !browse
         && !remote_map
+        && !vod
         && !source.contains("channel_block")
         && !source.contains("local_playback_restriction")
     {
@@ -24,6 +26,14 @@ fn violations(file: &str, source: &str) -> Vec<String> {
     for (i, &name) in tokens.iter().enumerate() {
         let previous = i.checked_sub(1).and_then(|j| tokens.get(j)).copied();
         let advice = match (name, previous) {
+            ("movies_failed" | "series_failed" | "has_movies" | "has_series", Some(".")) if vod => {
+                "read the catalog from runtime"
+            }
+            ("SourceKind" | "ImportErrorKind" | "ImportProblem" | "Activity", _)
+                if vod && tokens.get(i + 1) == Some(&"::") =>
+            {
+                "leave VOD catalog and failure decisions to runtime and presentation"
+            }
             ("AUTOPLAY" | "SWITCH_DELAY" | "FULLSCREEN_TIMEOUT" | "GUIDE_AFTER_CHOOSING", _)
             | ("autoplay_supported", Some("fn"))
                 if browse =>
@@ -105,6 +115,22 @@ fn playback_decisions_stay_with_their_owners() {
 
 #[test]
 fn decision_checks_distinguish_delegation_from_raw_reads() {
+    let vod = "root/vod.rs";
+    assert!(
+        violations(
+            vod,
+            "fn source() { Runtime::vod_source_import(p, k, enabled, activity).into() }"
+        )
+        .is_empty()
+    );
+    assert_eq!(
+        violations(vod, "fn source() { p.movies_failed.or(p.series_failed) }").len(),
+        2
+    );
+    assert_eq!(
+        violations(vod, "fn source() { p.kind != SourceKind::M3u }").len(),
+        1
+    );
     let browse = "playback/browse_playback.rs";
     assert!(
         violations(

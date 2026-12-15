@@ -2,8 +2,7 @@
 //! playback progress, full-screen return-to-details, and library import state.
 
 use iptv_core::vod::{Key, Kind, Shelf};
-use iptv_presentation::vod::{ImportProblem, SourceVod};
-use iptv_runtime::model::ImportErrorKind;
+use iptv_presentation::vod::SourceVod;
 use nsh_core::prelude::Owner;
 
 use crate::kit::overlay::Overlay;
@@ -115,19 +114,6 @@ pub(crate) fn observe(
     }
 }
 
-fn problem(kind: ImportErrorKind) -> ImportProblem {
-    match kind {
-        ImportErrorKind::Network | ImportErrorKind::Timeout => ImportProblem::Network,
-        ImportErrorKind::HttpStatus => ImportProblem::Refused,
-        ImportErrorKind::AccountRejected
-        | ImportErrorKind::AuthFailed
-        | ImportErrorKind::Blocked => ImportProblem::Access,
-        ImportErrorKind::InvalidBody => ImportProblem::Format,
-        ImportErrorKind::Canceled => ImportProblem::Stopped,
-        _ => ImportProblem::Other,
-    }
-}
-
 /// Every enabled playlist as the VOD empty-state model reads them for `kind`.
 pub(crate) fn source_vods(
     owner: Owner,
@@ -157,39 +143,16 @@ fn source_vod(
     imports: bool,
     activity: Option<&Activity>,
 ) -> SourceVod {
-    use iptv_providers::model::SourceKind;
-    let (has_titles, list_failed) = if kind == Kind::Series {
-        let embedded = (p.kind == SourceKind::Stalker)
-            .then_some(p.movies_failed)
-            .flatten();
-        (p.has_series, p.series_failed.or(embedded))
-    } else {
-        (p.has_movies, p.movies_failed)
-    };
-    let stored = p.failed.map(|(kind, _)| kind).or(list_failed);
-    let session = match activity {
-        Some(Activity::Done(Err(f))) => Some(ImportProblem::from(f.kind)),
-        _ => None,
-    };
-    SourceVod {
-        source: p.id.0,
-        eligible: p.kind != SourceKind::M3u,
-        imports_enabled: imports || p.kind == SourceKind::Emby,
-        importing: matches!(activity, Some(Activity::Running(_) | Activity::Checking(_))),
-        failed: match (stored, session) {
-            (Some(ImportErrorKind::Other) | None, Some(now)) => Some(now),
-            (stored, _) => stored.map(problem),
-        },
-        has_titles,
-    }
+    iptv_runtime::Runtime::vod_source_import(p, kind, imports, activity).into()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use iptv_presentation::vod::ImportProblem;
     use iptv_presentation::wizard::{FailureKind, ImportFailure};
     use iptv_providers::model::SourceKind;
-    use iptv_runtime::model::SourceId;
+    use iptv_runtime::model::{ImportErrorKind, SourceId};
 
     fn playlist(kind: SourceKind) -> crate::wiring::data::Playlist {
         crate::wiring::data::Playlist {

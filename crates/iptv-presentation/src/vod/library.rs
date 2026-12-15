@@ -1,19 +1,18 @@
 //! Why a Movies or Shows catalog is empty, and the one thing to do next.
 //!
-//! The shell describes each enabled playlist, the ones the catalog reads
-//! ([`SourceVod`]: its type, whether its movie and series import is on, a
-//! refresh running now, how its last import went and whether it has titles); [`VodState::of`] reduces
-//! them to one state with at most one action ([`VodState::action`]). Nothing
-//! here switches an import on or invents titles: M3U playlists never carry
-//! movies or series, so they only ever lead to adding another playlist.
+//! Each enabled playlist supplies catalog facts and a possible session
+//! failure. [`SourceVod`] chooses the failure to display. [`VodState::of`]
+//! combines the sources into one state with at most one action
+//! ([`VodState::action`]). An M3U-only library offers adding a playlist.
 
 use crate::wizard::FailureKind;
+use iptv_library::{ImportErrorKind, VodCatalog};
 
 /// What one enabled playlist says about its movies (or shows).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct SourceVod {
     pub source: i64,
-    /// Its type can carry movies and series (Xtream Codes, Stalker); an
+    /// Its type can carry movies and series (Xtream Codes, Stalker or Emby); an
     /// M3U playlist cannot.
     pub eligible: bool,
     /// Its movie and series import is switched on.
@@ -25,6 +24,38 @@ pub struct SourceVod {
     pub failed: Option<ImportProblem>,
     /// Its catalog has titles of the kind shown.
     pub has_titles: bool,
+}
+
+impl From<(VodCatalog, Option<FailureKind>)> for SourceVod {
+    fn from((catalog, session): (VodCatalog, Option<FailureKind>)) -> Self {
+        // Only a missing or generic stored error yields to the session.
+        // Some precise errors also display as Other, so compare before mapping.
+        let failed = match (catalog.failed, session) {
+            (Some(ImportErrorKind::Other) | None, Some(now)) => Some(now.into()),
+            (stored, _) => stored.map(problem),
+        };
+        Self {
+            source: catalog.source.0,
+            eligible: catalog.eligible,
+            imports_enabled: catalog.imports_enabled,
+            importing: catalog.importing,
+            has_titles: catalog.has_titles,
+            failed,
+        }
+    }
+}
+
+fn problem(kind: ImportErrorKind) -> ImportProblem {
+    match kind {
+        ImportErrorKind::Network | ImportErrorKind::Timeout => ImportProblem::Network,
+        ImportErrorKind::HttpStatus => ImportProblem::Refused,
+        ImportErrorKind::AccountRejected
+        | ImportErrorKind::AuthFailed
+        | ImportErrorKind::Blocked => ImportProblem::Access,
+        ImportErrorKind::InvalidBody => ImportProblem::Format,
+        ImportErrorKind::Canceled => ImportProblem::Stopped,
+        _ => ImportProblem::Other,
+    }
 }
 
 /// Why an import failed, as far as the empty screen tells it.
@@ -148,6 +179,38 @@ impl EmptyAction {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_missing_or_generic_stored_error_yields_to_the_session() {
+        use ImportErrorKind as E;
+        use ImportProblem as P;
+        for (failed, problem) in [
+            (None, P::Busy),
+            (Some(E::Other), P::Busy),
+            (Some(E::InvalidConfig), P::Other),
+            (Some(E::FileUnavailable), P::Other),
+            (Some(E::HttpStatus), P::Refused),
+        ] {
+            let catalog = VodCatalog {
+                source: iptv_library::SourceId(17),
+                eligible: true,
+                imports_enabled: true,
+                importing: false,
+                has_titles: false,
+                failed,
+            };
+            let source = SourceVod::from((catalog, Some(FailureKind::Busy)));
+            let state = VodState::of(&[source]);
+            assert_eq!(
+                state,
+                VodState::Failed {
+                    source: 17,
+                    problem
+                }
+            );
+            assert_eq!(state.action(), Some(EmptyAction::Retry(17)));
+        }
+    }
 
     fn xtream(source: i64) -> SourceVod {
         SourceVod {

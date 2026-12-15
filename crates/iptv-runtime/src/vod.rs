@@ -2,6 +2,7 @@
 mod emby;
 #[cfg(all(test, feature = "native"))]
 mod recovery_tests;
+mod source;
 use crate::model::{VodListPage as ListPage, VodListQuery as ListQuery};
 use crate::{Error, Runtime};
 use iptv_core::{

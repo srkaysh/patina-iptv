@@ -18,6 +18,11 @@ pub enum SourceKind {
 }
 
 impl SourceKind {
+    /// Whether this protocol can supply movies or series, even when import is off.
+    pub fn supports_vod(self) -> bool {
+        self != Self::M3u
+    }
+
     /// Prefix used in ids (`m3u`, `xt`, `st`). Part of the persisted id format.
     pub fn id_prefix(self) -> &'static str {
         match self {
