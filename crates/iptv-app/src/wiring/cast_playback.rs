@@ -56,10 +56,9 @@ impl CastPlayback {
                 return false;
             }
             untracked(|| {
-                !store.is_some_and(CastStore::interrupted)
-                    && !store
-                        .and_then(CastStore::paused_intent)
-                        .unwrap_or_else(local_paused)
+                !store
+                    .and_then(CastStore::pause_override)
+                    .unwrap_or_else(local_paused)
             })
         });
         (!store.is_some_and(|s| s.set_paused(paused))).then_some(paused)

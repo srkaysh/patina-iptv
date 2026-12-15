@@ -88,8 +88,9 @@ pub(crate) fn refuse_local_playback(owner: Owner) -> bool {
 }
 
 pub(crate) fn paused(owner: Owner) -> bool {
-    store(owner).is_some_and(|cast| cast.interrupted())
-        || paused_intent(owner).unwrap_or_else(|| crate::root::player::paused(owner))
+    store(owner)
+        .and_then(|cast| cast.pause_override())
+        .unwrap_or_else(|| crate::root::player::paused(owner))
 }
 
 pub(crate) fn open(owner: Owner) {

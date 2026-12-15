@@ -382,6 +382,16 @@ impl CastStore {
         self.paused_intent.get()
     }
 
+    /// The play bar and transport toggle must agree during interruption.
+    /// Without a cast override the local player owns the pause state.
+    pub(crate) fn pause_override(&self) -> Option<bool> {
+        if self.interrupted() {
+            Some(true)
+        } else {
+            self.paused_intent()
+        }
+    }
+
     pub(crate) fn picker_open(&self) -> bool {
         self.picker_open.get()
     }
