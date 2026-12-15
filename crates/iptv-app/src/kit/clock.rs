@@ -122,6 +122,36 @@ pub(crate) fn local_days_after(unix: i64, days: u16) -> Option<i64> {
     unix_at_local(local, offset, offset_minutes)
 }
 
+/// First instant of a local date, including days with no midnight or two midnights.
+fn local_day_start(midnight: i64, offset_minutes: &impl Fn(i64) -> i32) -> Option<i64> {
+    let offset = |at| i64::from(offset_minutes(at)) * 60;
+    // Start with the offset before this date so a repeated midnight resolves
+    // to its first occurrence, regardless of when the viewer opens Sports.
+    let before = offset(midnight.checked_sub(DAY)?);
+    let first = midnight.checked_sub(before)?;
+    let observed = offset(first);
+    if observed == before {
+        return Some(first);
+    }
+    let adjusted = midnight.checked_sub(observed)?;
+    if offset(adjusted) == observed {
+        return Some(adjusted);
+    }
+
+    // Neither offset maps back to midnight. The forward jump lies between
+    // the two candidates and may skip across midnight by a fraction of an hour.
+    let (mut low, mut high) = (adjusted, first);
+    while high - low > 1 {
+        let mid = low + (high - low) / 2;
+        if mid.checked_add(offset(mid))? < midnight {
+            low = mid;
+        } else {
+            high = mid;
+        }
+    }
+    Some(high)
+}
+
 /// Local-day windows for Sports browsing and reminder revalidation.
 pub(crate) fn sports_windows(
     now: i64,
@@ -139,7 +169,7 @@ fn sports_windows_with_offset(
 
     let offset = i64::from(offset_minutes(now)) * 60;
     let local_midnight = now.checked_add(offset)?.div_euclid(DAY).checked_mul(DAY)?;
-    let midnight = |local| unix_at_local(local, offset, &offset_minutes);
+    let midnight = |local| local_day_start(local, &offset_minutes);
     let start = midnight(local_midnight)?;
     let today = Interval::new(start, midnight(local_midnight.checked_add(DAY)?)?)?;
     // Include yesterday. Bound the request even when the UTC offset changes.
