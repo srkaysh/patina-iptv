@@ -109,6 +109,7 @@ fn custom_groups_filter_select_copy_move_rename_delete_and_restore_focus() {
     // Remote navigation reaches selection, clearing and individual rows.
     step(app.press_key("down"));
     step(app.press_key("enter"));
+    step(app.wait_for("text:1 selected · 1 matching · 3 total"));
     step(app.press_key("down"));
     step(app.press_key("enter"));
     step(app.wait_for("text:0 selected · 1 matching · 3 total"));
