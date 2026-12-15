@@ -2,8 +2,7 @@
 //! playback progress, full-screen return-to-details, and library import state.
 
 use iptv_core::vod::{Key, Kind, Shelf};
-use iptv_presentation::vod::{ImportProblem, SourceVod};
-use iptv_runtime::model::ImportErrorKind;
+use iptv_presentation::vod::SourceVod;
 use nsh_core::prelude::Owner;
 
 use crate::kit::overlay::Overlay;
@@ -115,19 +114,6 @@ pub(crate) fn observe(
     }
 }
 
-fn problem(kind: ImportErrorKind) -> ImportProblem {
-    match kind {
-        ImportErrorKind::Network | ImportErrorKind::Timeout => ImportProblem::Network,
-        ImportErrorKind::HttpStatus => ImportProblem::Refused,
-        ImportErrorKind::AccountRejected
-        | ImportErrorKind::AuthFailed
-        | ImportErrorKind::Blocked => ImportProblem::Access,
-        ImportErrorKind::InvalidBody => ImportProblem::Format,
-        ImportErrorKind::Canceled => ImportProblem::Stopped,
-        _ => ImportProblem::Other,
-    }
-}
-
 /// Every enabled playlist as the VOD empty-state model reads them for `kind`.
 pub(crate) fn source_vods(
     owner: Owner,
@@ -157,39 +143,16 @@ fn source_vod(
     imports: bool,
     activity: Option<&Activity>,
 ) -> SourceVod {
-    use iptv_providers::model::SourceKind;
-    let (has_titles, list_failed) = if kind == Kind::Series {
-        let embedded = (p.kind == SourceKind::Stalker)
-            .then_some(p.movies_failed)
-            .flatten();
-        (p.has_series, p.series_failed.or(embedded))
-    } else {
-        (p.has_movies, p.movies_failed)
-    };
-    let stored = p.failed.map(|(kind, _)| kind).or(list_failed);
-    let session = match activity {
-        Some(Activity::Done(Err(f))) => Some(ImportProblem::from(f.kind)),
-        _ => None,
-    };
-    SourceVod {
-        source: p.id.0,
-        eligible: p.kind != SourceKind::M3u,
-        imports_enabled: imports || p.kind == SourceKind::Emby,
-        importing: matches!(activity, Some(Activity::Running(_) | Activity::Checking(_))),
-        failed: match (stored, session) {
-            (Some(ImportErrorKind::Other) | None, Some(now)) => Some(now),
-            (stored, _) => stored.map(problem),
-        },
-        has_titles,
-    }
+    iptv_runtime::Runtime::vod_source_import(p, kind, imports, activity).into()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use iptv_presentation::vod::ImportProblem;
     use iptv_presentation::wizard::{FailureKind, ImportFailure};
     use iptv_providers::model::SourceKind;
-    use iptv_runtime::model::SourceId;
+    use iptv_runtime::model::{ImportErrorKind, SourceId};
 
     fn playlist(kind: SourceKind) -> crate::wiring::data::Playlist {
         crate::wiring::data::Playlist {
@@ -252,5 +215,119 @@ mod tests {
             Some(ImportProblem::Busy)
         );
         assert!(source_vod(&p, Kind::Movie, true, Some(&Activity::Running(None))).importing);
+    }
+
+    #[test]
+    fn provider_eligibility_agrees_with_the_rail_even_with_imports_off() {
+        use iptv_presentation::{
+            browse::live_only,
+            vod::{EmptyAction, VodState},
+        };
+        for (provider, eligible, forced) in [
+            (SourceKind::M3u, false, false),
+            (SourceKind::Stalker, true, false),
+            (SourceKind::Xtream, true, false),
+            (SourceKind::Emby, true, true),
+        ] {
+            assert_eq!(live_only([(provider, true)]), !eligible);
+            assert!(live_only([(provider, false)]));
+            for kind in [Kind::Movie, Kind::Series, Kind::Episode] {
+                for enabled in [false, true] {
+                    let mut p = playlist(provider);
+                    p.id = SourceId(17);
+                    let source = source_vod(&p, kind, enabled, None);
+                    assert_eq!(source.eligible, eligible);
+                    assert_eq!(source.imports_enabled, enabled || forced);
+                    let action = if !eligible {
+                        EmptyAction::AddPlaylist
+                    } else if enabled || forced {
+                        EmptyAction::Refresh(17)
+                    } else {
+                        EmptyAction::PlaylistSettings(17)
+                    };
+                    assert_eq!(VodState::of(&[source]).action(), Some(action));
+                    p.has_movies = kind != Kind::Series;
+                    p.has_series = !p.has_movies;
+                    let retained = source_vod(&p, kind, enabled, Some(&Activity::Checking(None)));
+                    assert!(retained.has_titles && retained.importing);
+                    assert_eq!(VodState::of(&[retained]) == VodState::Available, eligible);
+                }
+            }
+        }
+        assert!(!live_only([]));
+    }
+
+    #[test]
+    fn stored_failures_and_session_results_keep_their_precedence() {
+        use ImportErrorKind as E;
+        use ImportProblem as P;
+        let mut p = playlist(SourceKind::Stalker);
+        p.movies_failed = Some(E::Network);
+        p.series_failed = Some(E::InvalidBody);
+        let busy = failed(FailureKind::Busy);
+        assert_eq!(
+            source_vod(&p, Kind::Series, true, Some(&busy)).failed,
+            Some(P::Format)
+        );
+        assert_eq!(
+            source_vod(&p, Kind::Episode, true, Some(&busy)).failed,
+            Some(P::Network)
+        );
+        for (stored, expected) in [
+            (E::Other, P::Busy),
+            (E::InvalidConfig, P::Other),
+            (E::FileUnavailable, P::Other),
+            (E::Timeout, P::Network),
+            (E::Network, P::Network),
+            (E::AccountRejected, P::Access),
+            (E::AuthFailed, P::Access),
+            (E::Blocked, P::Access),
+            (E::HttpStatus, P::Refused),
+            (E::InvalidBody, P::Format),
+            (E::Canceled, P::Stopped),
+        ] {
+            for when in [None, Some(0), Some(86_399), Some(86_400), Some(i64::MAX)] {
+                p.failed = Some((stored, when));
+                assert_eq!(
+                    source_vod(&p, Kind::Series, true, Some(&busy)).failed,
+                    Some(expected)
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn only_a_failed_refresh_supplies_a_session_error_and_order_selects_retry() {
+        use iptv_presentation::vod::{EmptyAction, VodState};
+        let mut p = playlist(SourceKind::Xtream);
+        for activity in [
+            Activity::Rejected(ImportFailure::new(FailureKind::Network)),
+            Activity::Done(Ok(Default::default())),
+        ] {
+            let source = source_vod(&p, Kind::Movie, true, Some(&activity));
+            assert!(!source.importing);
+            assert_eq!(source.failed, None);
+        }
+        let busy = source_vod(&p, Kind::Movie, true, Some(&failed(FailureKind::Busy)));
+        p.id = SourceId(42);
+        let stopped = source_vod(&p, Kind::Movie, true, Some(&failed(FailureKind::Canceled)));
+        assert_eq!(stopped.failed, Some(ImportProblem::Stopped));
+        assert_eq!(
+            VodState::of(&[busy, stopped]).action(),
+            Some(EmptyAction::Retry(1))
+        );
+        assert_eq!(
+            VodState::of(&[stopped, busy]).action(),
+            Some(EmptyAction::Retry(42))
+        );
+        assert_eq!(
+            VodState::of(&[
+                busy,
+                source_vod(&p, Kind::Movie, true, Some(&Activity::Running(None)))
+            ]),
+            VodState::Importing
+        );
+        p.incarnation = "replacement".into();
+        assert_eq!(source_vod(&p, Kind::Movie, true, None).source, 42);
     }
 }

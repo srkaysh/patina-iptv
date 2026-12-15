@@ -456,7 +456,7 @@ async fn emby_import_play_resume_watch_and_reauthenticate() {
         assert_eq!(recovered.preferred_episode().unwrap().progress.resume_ms(), 61_000);
         server.check_in("Sessions/Playing/Stopped", 610_000_000).await;
         let (playing, replacement) = owner.vod_reopen(
-            details.clone(), episode.clone(), 10_000, iptv_providers::emby::StreamPreference::Transcode,
+            details.clone(), episode.clone(), 10_000, Runtime::vod_seek_reopen_preference(hls.timeline_offset_ms),
         ).await.unwrap();
         assert_eq!(replacement.timeline_offset_ms, 10_000);
         assert_eq!(playing.progress.position_ms, 10_000);

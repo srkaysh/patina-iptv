@@ -2,6 +2,7 @@
 mod emby;
 #[cfg(all(test, feature = "native"))]
 mod recovery_tests;
+mod source;
 use crate::model::{VodListPage as ListPage, VodListQuery as ListQuery};
 use crate::{Error, Runtime};
 use iptv_core::{
@@ -1044,6 +1045,16 @@ url,
         restart: bool,
     ) -> Result<(Playing, PlaySource), Error> {
         self.prepare_vod(details, key, restart, None).await
+    }
+
+    /// A committed server reopen of an offset stream keeps the transcode.
+    /// With no server-side offset, negotiate direct playback as usual.
+    pub fn vod_seek_reopen_preference(timeline_offset_ms: u64) -> StreamPreference {
+        if timeline_offset_ms > 0 {
+            StreamPreference::Transcode
+        } else {
+            StreamPreference::PreferDirect
+        }
     }
 
     /// Resolve a replacement stream at the native title position.

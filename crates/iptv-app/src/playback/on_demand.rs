@@ -34,11 +34,7 @@ pub fn seek_to(ui: nsh_core::prelude::Owner, ms: u64, commit: bool) -> bool {
             return false;
         }
         crate::playback::interruption::viewer_acted(ui);
-        let preference = if offset > 0 {
-            iptv_providers::emby::StreamPreference::Transcode
-        } else {
-            Default::default()
-        };
+        let preference = iptv_runtime::Runtime::vod_seek_reopen_preference(offset);
         let position = timeline.duration_ms.map_or(ms, |duration| ms.min(duration));
         crate::playback::player::retry_surface(ui, 0, preference, Some(position));
         return true;
