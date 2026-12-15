@@ -1046,6 +1046,16 @@ url,
         self.prepare_vod(details, key, restart, None).await
     }
 
+    /// A committed server reopen of an offset stream keeps the transcode.
+    /// With no server-side offset, negotiate direct playback as usual.
+    pub fn vod_seek_reopen_preference(timeline_offset_ms: u64) -> StreamPreference {
+        if timeline_offset_ms > 0 {
+            StreamPreference::Transcode
+        } else {
+            StreamPreference::PreferDirect
+        }
+    }
+
     /// Resolve a replacement stream at the native title position.
     pub async fn vod_reopen(
         &self,
