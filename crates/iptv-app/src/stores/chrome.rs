@@ -145,8 +145,9 @@ impl ChromeStore {
         self.mode.get()
     }
 
-    pub(crate) fn mode_untracked(&self) -> ViewMode {
-        self.mode.get_untracked()
+    /// Exclusive player controls, independent of the size of the video canvas.
+    pub(crate) fn fullscreen_controls(&self) -> bool {
+        self.mode() == ViewMode::Fullscreen
     }
 
     pub(crate) fn stats(&self) -> Stats {

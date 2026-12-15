@@ -62,7 +62,7 @@ pub(crate) fn mode(owner: Owner) -> ViewMode {
 }
 
 pub(crate) fn mode_untracked(owner: Owner) -> ViewMode {
-    store(owner).map_or(ViewMode::Guide, |s| s.mode_untracked())
+    untracked(|| mode(owner))
 }
 
 pub(crate) fn stats(owner: Owner) -> Stats {
@@ -136,21 +136,6 @@ pub(crate) fn exit_deadline_untracked(owner: Owner) -> Option<u64> {
 pub(crate) fn apply(owner: Owner, cmd: ChromeCommand) {
     if let Some(store) = store(owner) {
         store.apply(cmd);
-    }
-}
-
-/// Records a pointer press at the root before the pressed control hears it.
-pub(crate) fn pointer_down(owner: Owner, e: &nsh_core::TouchEvent) {
-    if e.phase != nsh_core::TouchPhase::Start {
-        return;
-    }
-    if let Some(p) = e.points.iter().find(|p| p.changed) {
-        apply(
-            owner,
-            ChromeCommand::PointerDown {
-                finger: p.pointer_type == PointerType::Touch,
-            },
-        );
     }
 }
 

@@ -784,6 +784,7 @@ fn ready_app(
     LiveTuneEpoch::new(0).provide();
     crate::root::sports::install(ui, Rc::clone(&rt));
     effect(move || wizard.refresh_sports_availability());
+    let controls = crate::wiring::playback_chrome::PlaybackChrome::new(chrome);
     let touch = TouchHook::new(move || crate::root::chrome::touched(ui));
     let playback_diagnostics = settings_wiring::bind(ui);
     browse_playback::bind(ui);
@@ -795,7 +796,7 @@ fn ready_app(
     desktop::menus(ui);
     // Leaving full screen closes the panels and any fullscreen-only search.
     effect(move || {
-        if crate::root::chrome::mode(ui) != ViewMode::Fullscreen {
+        if !controls.fullscreen_controls() {
             log::info!("iptv panels hidden: left full screen");
             crate::root::panels::command(ui, crate::root::panels::PanelCommand::Hide);
             search.on_left_fullscreen();
@@ -871,7 +872,7 @@ fn ready_app(
             if e.phase == nsh_core::TouchPhase::Start {
                 toast::set_active(0);
             }
-            crate::root::chrome::pointer_down(ui, e)
+            controls.pointer_down(e)
         })
         // Layers, bottom to top: opaque backdrop, video (multiview's other
         // surfaces while their tiles play), UI, full-screen tap catcher.
@@ -1042,7 +1043,7 @@ fn install_secondary_window_stores(
     crate::root::panels::bind_offered(local);
     LiveTuneEpoch::new(surface).provide();
     effect(move || {
-        if crate::root::chrome::mode(local) != ViewMode::Fullscreen {
+        if !local_chrome.fullscreen_controls() {
             local_search.on_left_fullscreen();
         }
     });
