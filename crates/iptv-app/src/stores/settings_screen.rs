@@ -162,11 +162,17 @@ pub(crate) enum EditorKind {
 }
 
 /// Row kind for accessibility and layout in `screens/settings_view/view.rs`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum SettingsRowKind {
     Heading,
-    Playlist { id: i64, enabled: bool },
-    Switch { on: bool },
+    Playlist {
+        id: i64,
+        enabled: bool,
+        incarnation: Option<String>,
+    },
+    Switch {
+        on: bool,
+    },
     Button,
 }
 
@@ -790,6 +796,41 @@ impl SettingsStore {
         });
     }
 
+    // The source may have changed before the settings observer runs.
+    // The existing settings guard checks again after any PIN prompt.
+    fn current_row_id(&self, row: &SettingsRowView) -> Option<RowId> {
+        let id = row.id?;
+        if let RowId::Playlist(source) = id {
+            let SettingsRowKind::Playlist {
+                incarnation: Some(incarnation),
+                ..
+            } = &row.kind
+            else {
+                return None;
+            };
+            if !self
+                .port()
+                .playlists()
+                .iter()
+                .any(|pl| pl.id.0 == source && pl.incarnation == *incarnation)
+            {
+                return None;
+            }
+        }
+        Some(id)
+    }
+
+    pub(crate) fn press_row(&self, row: &SettingsRowView, control: Option<PlaylistControl>) {
+        let Some(id) = self.current_row_id(row) else {
+            return;
+        };
+        match (id, control) {
+            (RowId::Playlist(source), Some(control)) => self.tap_playlist_control(source, control),
+            (_, None) => self.tap_row(id),
+            _ => {}
+        }
+    }
+
     pub(crate) fn tap_row(&self, id: RowId) {
         if let RowId::Mapping(row) = id {
             self.mapping_key(Key::Ok, Some(row));
@@ -815,7 +856,10 @@ impl SettingsStore {
         self.apply_effect(effect);
     }
 
-    pub(crate) fn hold_row(&self, id: RowId) {
+    pub(crate) fn hold_row(&self, row: &SettingsRowView) {
+        let Some(id) = self.current_row_id(row) else {
+            return;
+        };
         let mut effect = Effect::None;
         let port = self.port();
         let settings = port.settings();
@@ -832,7 +876,7 @@ impl SettingsStore {
         self.apply_effect(effect);
     }
 
-    pub(crate) fn tap_playlist_control(&self, id: i64, control: PlaylistControl) {
+    fn tap_playlist_control(&self, id: i64, control: PlaylistControl) {
         let mut effect = Effect::None;
         let port = self.port();
         let settings = port.settings();
@@ -974,6 +1018,7 @@ impl SettingsStore {
                             kind: SettingsRowKind::Playlist {
                                 id: p.id,
                                 enabled: p.enabled,
+                                incarnation: pl.map(|pl| pl.incarnation.clone()),
                             },
                             title: pl.map(|pl| pl.name.clone()).unwrap_or_default(),
                             note: pl
@@ -3199,5 +3244,191 @@ mod tests {
             assert_eq!(state.saved_settings.borrow().len(), before_saves);
         });
         owner.dispose();
+    }
+
+    use crate::test_support::row_press::{
+        self,
+        Gesture::{self, Drag, Hold, Tap},
+    };
+
+    #[derive(Clone, PartialEq, Props)]
+    struct RowProbeProps {
+        case: String,
+    }
+
+    #[component]
+    fn RowProbe(props: RowProbeProps) -> impl IntoElement {
+        use crate::kit::facts::{InputFacts, Kit, ThemeFacts, TouchHook};
+        let input = signal(crate::Input::Pointer);
+        let kit = Kit::new(
+            ThemeFacts::new(signal(crate::theme::Theme::default())),
+            InputFacts::new(input),
+        );
+        let published = signal(false);
+        let result = signal("Not sampled".to_owned());
+
+        let state = protected_settings_state();
+        state.parental_has_pin.set(false);
+        *state.playlists.borrow_mut() = (1..41)
+            .map(|id| synthetic_playlist(id, &format!("source-{id}")))
+            .collect();
+        let option = signal(None);
+        let mut hooks = crate::stores::fakes::settings::hooks();
+        hooks.playlist_action = Rc::new(move |action| {
+            assert!(option.get_untracked().is_none());
+            option.set(Some(action));
+        });
+        let store = SettingsStore::new(
+            DeferredPort(state.clone()),
+            ReadyTasks,
+            NoNotices,
+            NoKeyboard,
+            hooks,
+        );
+        store.open();
+        let page = store
+            .pages_view()
+            .0
+            .iter()
+            .position(|p| p.key == "playlists")
+            .unwrap();
+        store.tap_page(page);
+        let data = state.clone();
+        drop(set_timeout(row_press::PUBLISH_AT, move || {
+            if props.case == "scroll" {
+                input.set(crate::Input::Keys);
+                store.key(Action::MoveRight);
+                for _ in 0..31 {
+                    store.key(Action::MoveDown);
+                }
+            } else {
+                match props.case.as_str() {
+                    "swap" => data.playlists.borrow_mut().swap(1, 2),
+                    "remove" => {
+                        data.playlists.borrow_mut().remove(1);
+                    }
+                    "replace" | "pending" => {
+                        data.playlists.borrow_mut()[1] = synthetic_playlist(2, "replacement")
+                    }
+                    "metadata" => data.playlists.borrow_mut()[1].name.push_str(" renamed"),
+                    "stable" => {}
+                    _ => unreachable!(),
+                }
+                // The runtime can expose a replacement before the settings
+                // observer has delivered the new rows to the screen.
+                if props.case != "pending" {
+                    store.playlists_changed();
+                }
+            }
+            published.set(true);
+        }));
+        let inspect = move || {
+            let toggles = state.toggled_playlists.borrow();
+            if let Some(action) = option.get_untracked() {
+                assert!(toggles.is_empty());
+                match action {
+                    SettingsPlaylistAction::Options(SourceId(id)) => format!("Options {id}"),
+                    SettingsPlaylistAction::Delete(SourceId(id)) => format!("Delete {id}"),
+                    other => panic!("unexpected action {other:?}"),
+                }
+            } else if let Some(id) = toggles.first() {
+                assert_eq!(toggles.len(), 1);
+                format!("Toggle {}", id.0)
+            } else {
+                "Canceled".into()
+            }
+        };
+
+        view()
+            .w(px(1280.))
+            .h(px(720.))
+            .child(text(move || {
+                if published.get() {
+                    "Published"
+                } else {
+                    "Initial"
+                }
+            }))
+            .child(text(move || result.get()))
+            .child(text("Sample").on_press(move || result.set(inspect())))
+            .child(crate::screens::settings_view::layer(
+                store,
+                kit,
+                TouchHook::new(|| {}),
+                || false,
+            ))
+    }
+
+    fn check_press(case: &'static str, selector: &str, gesture: Gesture, expected: &str) {
+        let root =
+            nsh_core::element::Root::new::<RowProbe>(move || RowProbeProps { case: case.into() });
+        row_press::check(
+            nsh_engine::EngineConfig::new(root),
+            selector,
+            gesture,
+            expected,
+            (case == "scroll")
+                .then_some("id:settings-content >> role:checkbox[/^Synthetic 32( · |$)/]"),
+            (case == "swap").then_some((
+                "id:settings-content >> role:checkbox[/^Synthetic 3( · |$)/]",
+                "Toggle 3",
+            )),
+        );
+    }
+    const ROW: &str = "id:settings-content >> role:checkbox[/^Synthetic 2( · |$)/]";
+    const MORE: &str = "label:More options for Synthetic 2";
+    #[test]
+    fn list_reuse_controls() {
+        check_press("stable", ROW, Tap, "Toggle 2");
+        check_press("stable", ROW, Hold, "Options 2");
+        check_press("stable", ROW, Drag, "Canceled");
+        check_press("metadata", ROW, Tap, "Toggle 2");
+        check_press("stable", MORE, Tap, "Options 2");
+    }
+    #[test]
+    fn list_reuse_swap_tap() {
+        check_press("swap", ROW, Tap, "Canceled");
+    }
+    #[test]
+    fn list_reuse_swap_hold() {
+        check_press("swap", ROW, Hold, "Canceled");
+    }
+    #[test]
+    fn list_reuse_remove_tap() {
+        check_press("remove", ROW, Tap, "Canceled");
+    }
+    #[test]
+    fn list_reuse_remove_hold() {
+        check_press("remove", ROW, Hold, "Canceled");
+    }
+    #[test]
+    fn list_reuse_scroll_tap() {
+        check_press("scroll", ROW, Tap, "Canceled");
+    }
+    #[test]
+    fn list_reuse_scroll_hold() {
+        check_press("scroll", ROW, Hold, "Canceled");
+    }
+    #[test]
+    fn list_reuse_replace_tap() {
+        check_press("replace", ROW, Tap, "Canceled");
+    }
+    #[test]
+    fn list_reuse_replace_hold() {
+        check_press("replace", ROW, Hold, "Canceled");
+    }
+    #[test]
+    fn list_reuse_more_after_swap() {
+        check_press("swap", MORE, Tap, "Canceled");
+    }
+    #[test]
+    fn list_reuse_delete_after_swap() {
+        let delete = "label:Delete “Synthetic 2”";
+        check_press("stable", delete, Tap, "Delete 2");
+        check_press("swap", delete, Tap, "Canceled");
+    }
+    #[test]
+    fn list_reuse_pending_replacement() {
+        check_press("pending", ROW, Tap, "Canceled");
     }
 }

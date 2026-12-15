@@ -294,15 +294,39 @@ fn rows_list(
     nsh_core::element::list(
         move || rows.with(Vec::len),
         move |at| {
-            row_view(
-                store,
-                kit,
-                touch,
-                rows,
-                at,
-                focused_index,
-                focused_control,
-                size,
+            // Keep a press through metadata updates, but retire the whole
+            // interactive row if the slot starts showing a different playlist.
+            each(
+                move || {
+                    rows.with(|rows| {
+                        rows.get(at.index())
+                            .cloned()
+                            .into_iter()
+                            .collect::<Vec<_>>()
+                    })
+                },
+                playlist_key,
+                move |rendered, _| {
+                    let current = move || {
+                        let row = rendered.try_get()?;
+                        rows.with(|rows| {
+                            let now = rows.get(at.index())?;
+                            (now.id == row.id && playlist_key(now) == playlist_key(&row))
+                                .then_some(row)
+                        })
+                    };
+                    row_view(
+                        store,
+                        kit,
+                        touch,
+                        rendered,
+                        current,
+                        at,
+                        focused_index,
+                        focused_control,
+                        size,
+                    )
+                },
             )
         },
     )
@@ -311,23 +335,33 @@ fn rows_list(
     .flex_1()
 }
 
+fn playlist_key(row: &SettingsRowView) -> Option<(i64, String)> {
+    match &row.kind {
+        SettingsRowKind::Playlist {
+            id, incarnation, ..
+        } => Some((*id, incarnation.clone()?)),
+        _ => None,
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn row_view(
     store: SettingsStore,
     kit: Kit,
     touch: TouchHook,
-    rows: Memo<Vec<SettingsRowView>>,
+    rendered: ReadSignal<SettingsRowView>,
+    current: impl Fn() -> Option<SettingsRowView> + Copy + 'static,
     at: Position,
     focused_index: Memo<Option<usize>>,
     focused_control: Memo<Option<PlaylistControl>>,
     size: Scale,
 ) -> impl IntoElement {
-    let row = move || rows.with(|rows| rows.get(at.index()).cloned());
+    let row = move || rendered.try_get();
     let heading = move || row().is_some_and(|r| r.kind == SettingsRowKind::Heading);
     let lit = move || row().is_some_and(|r| r.lit);
     let focused = move || kit.keys_shown() && focused_index.get() == Some(at.index());
     let playlist = move || match row().map(|r| r.kind) {
-        Some(SettingsRowKind::Playlist { id, enabled }) => Some((id, enabled)),
+        Some(SettingsRowKind::Playlist { id, enabled, .. }) => Some((id, enabled)),
         _ => None,
     };
     let mark = move || {
@@ -342,8 +376,8 @@ fn row_view(
     };
     let open_actions = move || {
         touch.notify();
-        if let Some(id) = row().and_then(|r| r.id) {
-            store.hold_row(id);
+        if let Some(row) = current() {
+            store.hold_row(&row);
         }
     };
     let title = move || row().map_or_else(String::new, |r| r.title);
@@ -400,8 +434,8 @@ fn row_view(
         .gap(move || size.px(12.0))
         .on_press(move || {
             touch.notify();
-            if let Some(id) = row().and_then(|r| r.id) {
-                store.tap_row(id);
+            if let Some(row) = current() {
+                store.press_row(&row, None);
             }
         })
         .on_long_press(open_actions)
@@ -493,8 +527,8 @@ fn row_view(
                     move || label(&title()),
                     move || {
                         touch.notify();
-                        if let Some((id, _)) = playlist() {
-                            store.tap_playlist_control(id, control);
+                        if let Some(row) = current() {
+                            store.press_row(&row, Some(control));
                         }
                     },
                 )
