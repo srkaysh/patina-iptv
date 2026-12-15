@@ -568,6 +568,75 @@ fn numeric_channel_entry_commits_corrected_identity_and_invalid_input_does_not_z
 }
 
 #[test]
+fn a_closed_menu_or_back_cancels_the_pending_channel_number() {
+    let Some(home) = isolated!() else { return };
+    let (mut fixture, lifetime) = preview_fixture_with(home, |settings| {
+        settings.set("guide.autoplay", Value::Bool(false)).unwrap();
+    });
+    let app = &mut fixture.app;
+    step(app.set_environment("desktop keyboard and pointer", |env| {
+        env.idiom = Idiom::Desktop;
+        env.os = nsh_core::platform::Os::Linux;
+    }));
+    step(app.wait_for("id:guide-ui >> label:Local B"));
+    let before = iptv_app::main_tune_requests();
+
+    step(app.press_key("3"));
+    step(app.wait_for("id:app-notice >> text:3"));
+    // Open and dismiss the menu through pointer input. Either another
+    // key or platform Back could independently cancel digits.
+    step(app.right_click("id:guide-ui >> label:Local B"));
+    let menu = "id:menu-panel >> text:/^(Add to favorites|Remove from favorites)$/";
+    step(app.wait_for(menu));
+    let layer = app.screen().id("id:menu-layer").unwrap();
+    let backdrop = app
+        .screen()
+        .layout_nodes()
+        .into_iter()
+        .find(|node| {
+            node.parent == layer
+                && node.test_id.is_none()
+                && node.bounds.origin.x.0 == 0.0
+                && node.bounds.size.width.0 > 0.0
+        })
+        .expect("the pressable backdrop beside the menu panel");
+    step(app.press(&format!("view:{}", backdrop.id)));
+    step(app.wait_for_gone(menu, Duration::from_secs(2)));
+    step(app.run_for(Duration::from_millis(1_500)));
+    assert_eq!(
+        iptv_app::main_tune_requests(),
+        before,
+        "closing the menu must not revive the number"
+    );
+
+    step(app.press_key("1"));
+    step(app.wait_for("id:app-notice >> text:1"));
+    step(app.back());
+    step(app.run_for(Duration::from_millis(1_500)));
+    assert_eq!(
+        iptv_app::main_tune_requests(),
+        before,
+        "Back must cancel the number"
+    );
+
+    step(app.press_key("2"));
+    step(app.wait_for("id:app-notice >> text:2"));
+    step(app.run_for(Duration::from_millis(1_500)));
+    let played = lifetime.wait(
+        app,
+        "an uninterrupted digit tunes the identified Local B source",
+        Duration::from_secs(10),
+        |l| {
+            l.sources
+                .last()
+                .is_some_and(|url| url == "http://example.test/b")
+        },
+    );
+    assert_eq!(played.sources, ["http://example.test/b"]);
+    assert_eq!(iptv_app::main_tune_requests(), before + 1);
+}
+
+#[test]
 fn live_play_bar_expires_and_back_dismisses_without_stopping() {
     let Some(home) = isolated!() else { return };
     let _ = env_logger::Builder::new()
