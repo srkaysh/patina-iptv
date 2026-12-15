@@ -8,7 +8,9 @@ fn violations(file: &str, source: &str) -> Vec<String> {
         return Vec::new();
     }
     let browse = file == "playback/browse_playback.rs";
+    let remote_map = file == "shell/keymap.rs";
     if !browse
+        && !remote_map
         && !source.contains("channel_block")
         && !source.contains("local_playback_restriction")
     {
@@ -27,6 +29,11 @@ fn violations(file: &str, source: &str) -> Vec<String> {
                 if browse =>
             {
                 "leave the base Guide policy to presentation"
+            }
+            ("ShowRecent" | "Record" | "PlayPause", Some("::"))
+                if remote_map && tokens[..i].ends_with(&["Action", "::"]) =>
+            {
+                "delegate binding eligibility to iptv-nav"
             }
             ("channel_block", Some("." | "::")) => "use Schedule::playback_eligibility",
             // The presentation function takes receiver flags. A one-argument
@@ -118,6 +125,18 @@ fn decision_checks_distinguish_delegation_from_raw_reads() {
         violations(browse, "fn autoplay_supported(host: Host) -> bool { true }").len(),
         1
     );
+    let remote_map = "shell/keymap.rs";
+    assert!(
+        violations(
+            remote_map,
+            "fn action() { remap::has_play_pause_override(bindings, context, key, press) }"
+        )
+        .is_empty()
+    );
+    let raw_remote_rule =
+        "fn effective() { bindings.filter(|b| strip || b.action != Action::ShowRecent) }";
+    assert_eq!(violations(remote_map, raw_remote_rule).len(), 1);
+    assert!(violations("stores/remote_editor.rs", raw_remote_rule).is_empty());
     let menu = "stores/menu.rs";
     let cast = "stores/cast.rs";
     let consumer = "playback/example.rs";

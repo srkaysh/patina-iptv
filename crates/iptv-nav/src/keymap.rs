@@ -224,6 +224,28 @@ impl Keymap {
         Self::with_player_ok(Action::ShowPanels)
     }
 
+    /// A host profile with validated user bindings and the host's available actions.
+    /// Record availability removes defaults only. Typed overrides keep their precedence.
+    pub fn with_user_bindings(
+        profile: Profile,
+        strip_offered: bool,
+        record_offered: bool,
+        bindings: impl IntoIterator<Item = Binding>,
+    ) -> Self {
+        let mut map = if strip_offered {
+            Self::tv()
+        } else {
+            Self::for_profile(profile)
+        };
+        for binding in crate::remap::offered_overrides(bindings, strip_offered) {
+            map.set_override(binding);
+        }
+        if !record_offered {
+            map.unbind_defaults(Action::Record);
+        }
+        map
+    }
+
     fn with_player_ok(player_ok: Action) -> Self {
         use Action as A;
         use Context::{Controls, Groups, Guide, Menu, Multiview, Player};
@@ -375,6 +397,107 @@ impl Keymap {
 mod tests {
     use super::*;
     use Context::{ChannelList, Controls, Groups, Guide, Menu, Player};
+
+    #[test]
+    fn capability_eligible_overrides_supply_the_map_and_context_check() {
+        use Action as A;
+        use Press::{Long, Short};
+        use RemoteKey as K;
+
+        let recent = b(Some(Controls), K::ChannelUp, Short, A::ShowRecent);
+        let replaced = b(Some(Player), K::Red, Long, A::Stop);
+        let ignore = b(Some(Player), K::Red, Long, A::Ignore);
+        let record = b(Some(Player), K::Green, Long, A::Record);
+        let bindings = [replaced, recent, ignore, record];
+
+        for profile in [Profile::Remote, Profile::Keyboard] {
+            for strip_offered in [false, true] {
+                for record_offered in [false, true] {
+                    let map = Keymap::with_user_bindings(
+                        profile,
+                        strip_offered,
+                        record_offered,
+                        bindings,
+                    );
+                    let resolve = |context, key, press| map.resolve(context, key, press);
+                    let overridden = |context, key| {
+                        crate::remap::has_context_override(bindings, strip_offered, context, key)
+                    };
+                    assert_eq!(
+                        (
+                            resolve(Controls, K::ChannelUp, Short),
+                            overridden(Controls, K::ChannelUp),
+                        ),
+                        if strip_offered {
+                            (Some(A::ShowRecent), true)
+                        } else {
+                            (Some(A::ChannelUp), false)
+                        },
+                    );
+                    assert!(!overridden(Player, K::ChannelUp));
+                    assert_eq!(
+                        resolve(Player, K::Ok, Short),
+                        Some(if strip_offered {
+                            A::ShowControls
+                        } else {
+                            A::ShowPanels
+                        }),
+                    );
+                    assert_eq!(
+                        resolve(Player, K::Ok, Long),
+                        Some(if strip_offered {
+                            A::ShowRecent
+                        } else {
+                            A::ShowControls
+                        }),
+                    );
+                    assert!(overridden(Player, K::Red));
+                    assert_eq!(resolve(Player, K::Red, Long), None);
+                    assert_eq!(
+                        resolve(Player, K::Record, Short),
+                        record_offered.then_some(A::Record),
+                    );
+                    assert_eq!(resolve(Player, K::Green, Long), Some(A::Record),);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn live_toggle_checks_the_current_list_before_duplicate_resolution() {
+        use Action as A;
+        use Press::{Long, Short};
+        use RemoteKey as K;
+
+        let toggle = b(Some(Player), K::Pause, Long, A::PlayPause);
+        let stop = b(Some(Player), K::Pause, Long, A::Stop);
+        let bindings = [toggle, stop];
+        let captured = Keymap::with_user_bindings(Profile::Remote, true, false, bindings);
+        let toggles = crate::remap::has_play_pause_override;
+        assert_eq!(captured.resolve(Player, K::Pause, Long), Some(A::Stop));
+        assert!(toggles(bindings, Player, K::Pause, Long));
+        assert!(!toggles(bindings, Player, K::Pause, Short));
+        assert!(!toggles(bindings, Player, K::Play, Long));
+        assert!(!toggles(bindings, Controls, K::Pause, Long));
+        let global = Binding {
+            context: None,
+            ..toggle
+        };
+        assert!(toggles([global, stop], Controls, K::Pause, Long));
+
+        assert!(!toggles([stop, stop], Player, K::Pause, Long));
+        let latest = [stop, toggle];
+        assert!(toggles(latest, Player, K::Pause, Long));
+        assert_eq!(
+            Keymap::with_user_bindings(Profile::Remote, true, false, latest).resolve(
+                Player,
+                K::Pause,
+                Long
+            ),
+            Some(A::PlayPause)
+        );
+        assert_eq!(captured.resolve(Player, K::Pause, Long), Some(A::Stop));
+    }
 
     #[test]
     fn bridge_overrides_do_not_change_the_nsh_remote() {
