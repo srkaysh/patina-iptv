@@ -280,7 +280,6 @@ remote_editor	save_bindings
 remote_editor	saved_bindings
 remote_editor	strip_offered
 search	begin_program_index
-search	begin_search
 search	build_program_index
 search	channel_info
 search	channel_name
@@ -301,7 +300,6 @@ search	resolve_result_channel
 search	search_channels
 search	search_history
 search	search_history_epoch
-search	search_is_current
 search	search_programs
 settings	clear_guide_data
 settings	clear_watch_history
