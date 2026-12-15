@@ -1453,7 +1453,7 @@ fn rejected_same_channel_game_leaves_the_original_game_on_screen() {
     step(app.back());
     step(app.wait_for("id:sports-screen"));
     step(app.back());
-    step(app.wait_for("id:guide-preview"));
+    step(app.wait_for_gone("id:sports-screen", WAIT));
 
     // A guide update replaces the current listing on the same channel. The
     // existing playback still carries the original game's association.
@@ -1481,24 +1481,16 @@ fn rejected_same_channel_game_leaves_the_original_game_on_screen() {
             .unwrap()
     );
     step(app.press("id:menu-panel >> role:menuitem[/^Local B/]"));
-    let replacement = "id:menu-title >> text:Red Valley – Summit";
-    step(
-        app.wait_until("Sports rejects the corrected listing", WAIT, |screen| {
-            screen.texts().into_iter().any(|text| {
-                text == "This airing changed or is unavailable"
-                    || text == "Sports guide coverage is unavailable"
-            })
-        }),
-    );
-    if app.screen().matches(replacement).unwrap() {
-        step(app.back());
-        step(app.wait_for_gone(replacement, WAIT));
-    }
-    if app.screen().matches("id:sports-screen").unwrap() {
-        step(app.back());
-        step(app.wait_for_gone("id:sports-screen", WAIT));
-        step(app.press("id:guide-preview"));
-    }
+    // Rejection can briefly reopen the game panel. The reload after deleting
+    // the guide removes that game and closes the panel before Back can exit Sports.
+    step(app.wait_for_within(
+        "id:sports-empty >> text:Sports guide coverage is unavailable",
+        WAIT,
+    ));
+    step(app.wait_for_gone("id:menu-title", WAIT));
+    step(app.back());
+    step(app.wait_for_gone("id:sports-screen", WAIT));
+    step(app.press("id:guide-preview"));
     step(app.press_key("i"));
     step(app.wait_for("id:player-card >> text:Northport – Lake City"));
     wait_text(app, "player-card-game", "Live · On your channels");
