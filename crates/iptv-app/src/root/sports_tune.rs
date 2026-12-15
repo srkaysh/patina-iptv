@@ -1250,4 +1250,125 @@ mod tests {
             })
         });
     }
+
+    #[test]
+    fn parked_resume_transitions_across_stage_release_park_and_restore() {
+        use crate::root::live_tune::LiveTuneEpoch;
+        use crate::stores::fakes::playback_controllers_tests::{
+            FixtureStores,
+            seeded::{SeedOptions, run_seeded_async},
+        };
+        use crate::stores::shared::SharedCommand;
+
+        run_seeded_async(SeedOptions::default(), |env| {
+            Box::pin(async move {
+                let fx = FixtureStores::new(Rc::clone(&env.runtime));
+                let ui = fx.owner;
+                crate::root::shared::apply(ui, SharedCommand::SetLibraryShown(Some(env.source_id)));
+                let epoch = ui.run(|| {
+                    let epoch = LiveTuneEpoch::new(0);
+                    epoch.provide();
+                    provide(ui);
+                    epoch
+                });
+
+                // Establish a main session on surface 0 so `has_deferred_reauthorization` matches.
+                let mut prior_session = 0;
+                fx.player
+                    .main()
+                    .health
+                    .update(|h| prior_session = h.start(true, 1_000));
+                assert_eq!(player::main_session(ui), Some(prior_session));
+
+                // 1. Pre-reservation: deferring parks prior_session; once a stage is installed,
+                // the stage owns restoration and clears the parked slot.
+                let tune_1 = epoch
+                    .begin(iptv_presentation::playback::LiveHistoryTiming::OnFirstReady)
+                    .expect("main tune 1");
+                let pending_slot = Pending::on(ui, 0).expect("main pending slot");
+                pending_slot.try_with(|slot| {
+                    *slot = Some(PendingWork {
+                        tune: tune_1,
+                        control: InspectionControl::default(),
+                        stage: None,
+                    });
+                });
+                assert!(defer_main_reauthorization(ui, prior_session));
+                assert!(epoch.has_deferred_reauthorization());
+                assert!(staged_on_main(ui));
+
+                assert!(env.runtime.reserve_viewing(0, env.source_id));
+                let rev_1 = env
+                    .runtime
+                    .viewing_reservation_revision(0)
+                    .expect("reserve stage 1");
+                let stage_1 = Stage {
+                    surface: 0,
+                    revision: rev_1,
+                    prior_session,
+                };
+                pending_slot.try_with(|slot| {
+                    if let Some(work) = slot.as_mut() {
+                        epoch.set_deferred_reauthorization(None);
+                        work.stage = Some(stage_1);
+                    }
+                });
+                assert!(!epoch.has_deferred_reauthorization());
+                assert!(staged_on_main(ui));
+                assert!(stage_1.active(&env.runtime));
+
+                // 2. Retiring with restore=false releases the runtime viewing reservation and
+                // parks prior_session in deferred_reauthorization (without restoring yet).
+                assert!(retire(ui, |_| true, false).is_some());
+                assert!(!stage_1.active(&env.runtime));
+                assert!(epoch.has_deferred_reauthorization());
+
+                // 3. Releasing a stage with restore=true releases the reservation and clears
+                // deferred_reauthorization via resume_deferred.
+                let tune_2 = epoch
+                    .begin(iptv_presentation::playback::LiveHistoryTiming::OnFirstReady)
+                    .expect("main tune 2");
+                assert!(env.runtime.reserve_viewing(0, env.source_id));
+                let rev_2 = env
+                    .runtime
+                    .viewing_reservation_revision(0)
+                    .expect("reserve stage 2");
+                let stage_2 = Stage {
+                    surface: 0,
+                    revision: rev_2,
+                    prior_session,
+                };
+                pending_slot.try_with(|slot| {
+                    *slot = Some(PendingWork {
+                        tune: tune_2,
+                        control: InspectionControl::default(),
+                        stage: Some(stage_2),
+                    });
+                });
+                assert!(retire(ui, |_| true, true).is_some());
+                assert!(!stage_2.active(&env.runtime));
+                assert!(!epoch.has_deferred_reauthorization());
+
+                // 4. Retiring an unstaged Reopen::Reauthorize parks main_session.
+                let tune_3 = TuneRequest {
+                    id: epoch
+                        .begin(iptv_presentation::playback::LiveHistoryTiming::OnFirstReady)
+                        .expect("main tune 3")
+                        .id,
+                    kind: TuneKind::Reopen(Reopen::Reauthorize),
+                };
+                pending_slot.try_with(|slot| {
+                    *slot = Some(PendingWork {
+                        tune: tune_3,
+                        control: InspectionControl::default(),
+                        stage: None,
+                    });
+                });
+                assert!(retire(ui, |_| true, false).is_some());
+                assert!(epoch.has_deferred_reauthorization());
+
+                fx.dispose();
+            })
+        });
+    }
 }

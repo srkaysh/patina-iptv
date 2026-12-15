@@ -1892,3 +1892,212 @@ pub(crate) fn open_hub(ui: Owner) {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use std::rc::Rc;
+
+    use super::*;
+    use crate::root::live_tune::LiveTuneEpoch;
+    use crate::stores::fakes::playback_controllers_tests::{
+        FixtureStores,
+        seeded::{SeedOptions, run_seeded_async},
+    };
+    use crate::stores::player::PlayerCommand;
+    use crate::stores::shared::SharedCommand;
+
+    fn sample_game(event_id: &str, channel: Identity, from_hub: bool) -> Game {
+        let t = now();
+        let event = EventKey(event_id.into());
+        let option = WatchOption {
+            event: event.clone(),
+            channel,
+            name: "Channel".into(),
+            status: iptv_core::sports::WatchStatus::Confirmed,
+            airing: iptv_core::sports::Interval::new(t - 600, t + 3_600).expect("valid interval"),
+            revision: "rev-1".into(),
+        };
+        Game {
+            event,
+            title: "Team A vs Team B".into(),
+            speech: None,
+            matchup: None,
+            option,
+            guide_reason: None,
+            fixture_replay: None,
+            candidates: Vec::new(),
+            from_hub,
+        }
+    }
+
+    #[test]
+    fn prior_live_rejects_stale_identity_after_playlist_replacement_in_returns_to_hub_and_cancel() {
+        run_seeded_async(SeedOptions::default(), |env| {
+            Box::pin(async move {
+                let fx = FixtureStores::new(Rc::clone(&env.runtime));
+                let ui = fx.owner;
+                crate::root::shared::apply(ui, SharedCommand::SetLibraryShown(Some(env.source_id)));
+                let epoch = ui.run(|| {
+                    let epoch = LiveTuneEpoch::new(0);
+                    epoch.provide();
+                    provide(ui);
+                    epoch
+                });
+
+                let schedule = env.runtime.schedule();
+                let ch0_key = schedule.channel_key(0).expect("seeded channel 0 key");
+                let ch0_id = iptv_guide::combined::live_identity(&*schedule, 0)
+                    .expect("seeded channel 0 identity");
+                drop(schedule);
+
+                let watch = state(ui).expect("sports watch state");
+                let hub_game = sample_game("game-hub", ch0_id.clone(), true);
+                remember(ui, watch, hub_game.clone());
+
+                // Pending switch capturing ch0 as prior_live.
+                let req = epoch
+                    .begin(iptv_presentation::playback::LiveHistoryTiming::OnFirstReady)
+                    .expect("tune request");
+                let selection = Selection {
+                    game: sample_game("game-next", ch0_id.clone(), true),
+                    ask: true,
+                    overlap: false,
+                    fullscreen: Some(Fullscreen::Direct),
+                    replay: false,
+                };
+                watch.pending.set(Some(Pending {
+                    id: req.id,
+                    selection: selection.clone(),
+                    prior_live: Some((ch0_key.clone(), ch0_id.clone())),
+                }));
+
+                // Valid identity: returns_to_hub resolves the remembered hub game.
+                assert_eq!(returns_to_hub(ui), Some(hub_game.event.clone()));
+
+                // Simulate playlist replacement: same key now maps to a different Identity.
+                let stale_id = Identity {
+                    source: ch0_id.source + 999,
+                    incarnation: ch0_id.incarnation,
+                    channel: ch0_id.channel.clone(),
+                };
+                watch.pending.set(Some(Pending {
+                    id: req.id,
+                    selection,
+                    prior_live: Some((ch0_key.clone(), stale_id.clone())),
+                }));
+                assert_eq!(
+                    returns_to_hub(ui),
+                    None,
+                    "stale prior_live identity must not steer returns_to_hub"
+                );
+
+                // Start a real selection on surface 0 (channel 1, before Ready) so `displaced`
+                // is true when `live_tune::cancel` runs, then cancel with stale prior_live:
+                // must NOT tune back to ch0; instead stops surface 0.
+                let started_id = std::cell::Cell::new(None);
+                crate::root::live_tune::tune_registered(
+                    ui,
+                    1,
+                    Playback::Live,
+                    iptv_presentation::playback::LiveHistoryTiming::OnFirstReady,
+                    |id| started_id.set(Some(id)),
+                );
+                let id_1 = started_id.get().expect("registered tune id for channel 1");
+                assert_eq!(fx.player.starting_selection(), Some(id_1));
+                crate::root::live_tune::cancel(ui, id_1, Some((ch0_key, stale_id)));
+                assert_ne!(
+                    crate::root::player::playing_untracked(ui),
+                    Some(0),
+                    "stale prior_live identity must not restore replaced channel 0 on cancel"
+                );
+
+                fx.dispose();
+            })
+        });
+    }
+
+    #[test]
+    fn row45_watch_channel_now_before_ready_checks_prior_live_on_returns_to_hub() {
+        run_seeded_async(SeedOptions::default(), |env| {
+            Box::pin(async move {
+                let fx = FixtureStores::new(Rc::clone(&env.runtime));
+                let ui = fx.owner;
+                crate::root::shared::apply(ui, SharedCommand::SetLibraryShown(Some(env.source_id)));
+                let epoch = ui.run(|| {
+                    let epoch = LiveTuneEpoch::new(0);
+                    epoch.provide();
+                    crate::root::sports_tune::provide(ui);
+                    provide(ui);
+                    epoch
+                });
+
+                let schedule = env.runtime.schedule();
+                let ch0_key = schedule.channel_key(0).expect("seeded channel 0 key");
+                let ch0_id = iptv_guide::combined::live_identity(&*schedule, 0)
+                    .expect("seeded channel 0 identity");
+                let ch1_key = schedule.channel_key(1).expect("seeded channel 1 key");
+                let ch1_id = iptv_guide::combined::live_identity(&*schedule, 1)
+                    .expect("seeded channel 1 identity");
+                drop(schedule);
+
+                let watch = state(ui).expect("sports watch state");
+                let hub_game = sample_game("game-hub-a", ch0_id.clone(), true);
+                remember(ui, watch, hub_game.clone());
+
+                // 1. Channel 0 is playing live (Ready / played) from the hub, then viewer starts
+                // an unverified game B on channel 1 from the hub (before Ready on channel 1).
+                fx.player_store.command(PlayerCommand::SetPlaying(Some(0)));
+                fx.player_store
+                    .command(PlayerCommand::SetPlayback(Playback::Live));
+                fx.player.main().key.set(Some(ch0_key.clone()));
+                fx.player.main().health.update(|h| {
+                    h.start(true, 1_000);
+                    h.resolved(1_001);
+                    h.on_state(iptv_core::playback::PlayerState::Ready, 1_002);
+                });
+
+                // Register unverified game B before Ready (capturing ch0 as prior_live).
+                let req_b = epoch
+                    .begin(iptv_presentation::playback::LiveHistoryTiming::OnFirstReady)
+                    .expect("unverified game B request");
+                let sel_b = Selection {
+                    game: sample_game("game-unverified-b", ch1_id, true),
+                    ask: true,
+                    overlap: false,
+                    fullscreen: Some(Fullscreen::Direct),
+                    replay: false,
+                };
+                registration(ui, sel_b)(req_b.id);
+                assert_eq!(
+                    watch
+                        .pending
+                        .with_untracked(|slot| slot.as_ref().and_then(|p| p.prior_live.clone())),
+                    Some((ch0_key, ch0_id)),
+                    "precondition: unverified game B must capture ch0 as prior_live"
+                );
+
+                // Channel 1 is published as the active tuning channel on surface 0, NOT yet Ready.
+                fx.player_store.command(PlayerCommand::SetPlaying(Some(1)));
+                fx.player.main().key.set(Some(ch1_key));
+                fx.player.main().health.update(|h| {
+                    h.start(true, 2_000);
+                });
+
+                // 2. Before Ready, viewer chooses "watch this channel now" (root/sports.rs:1402-1403):
+                // `cancel_playback(ui)` (which calls `sports_tune::cancel(ui)`) + `play_recent(ui, 1)`.
+                crate::root::sports_tune::cancel(ui);
+                crate::root::live_tune::play_recent(ui, 1);
+
+                // 3. Observe whether leftover `prior_live` on `watch.pending` still steers
+                // `returns_to_hub` when `play_recent(ui, 1)` short-circuits on the already-live row.
+                assert_eq!(
+                    returns_to_hub(ui),
+                    Some(hub_game.event),
+                    "proves row 45 on base: sports_tune::cancel alone leaves watch.pending.prior_live steering returns_to_hub when watch-channel-now runs before Ready"
+                );
+
+                fx.dispose();
+            })
+        });
+    }
+}
