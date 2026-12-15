@@ -1316,6 +1316,62 @@ url,
         self.vod_update_session(playing_source);
         Ok((playing, source))
     }
+    /// Apply a sample to the existing playing title and capture its pending
+    /// effects. Run the returned continuation after releasing the player state.
+    /// The caller still owns admission of native samples and episode-end UI.
+    pub fn prepare_vod_observation(
+        playing: &mut iptv_core::vod::Playing,
+        source: &PlaySource,
+        sample: Option<iptv_core::on_demand::Progress>,
+        ended: bool,
+        closing: bool,
+    ) -> (bool, Option<impl FnOnce(&Runtime) + use<>>) {
+        let change = sample.map(|sample| playing.observe_progress(sample, ended));
+        let just_ended = change.is_some_and(|change| change.just_ended);
+        let write = change.filter(|change| change.checkpoint).map(|change| {
+            (
+                playing.key.clone(),
+                playing.parent.clone(),
+                playing.progress,
+                playing.details.incarnation.clone(),
+                change.series_completed,
+            )
+        });
+        let observed = sample.is_some();
+        let report = ((observed || closing || ended)
+            && iptv_providers::emby::is_authenticated_stream(source))
+        .then(|| (source.clone(), playing.progress));
+        let apply = (report.is_some() || write.is_some()).then_some(move |runtime: &Runtime| {
+            if let Some((source, position)) = report {
+                if observed {
+                    runtime.observe_vod_session(&source, position);
+                }
+                if closing || ended {
+                    runtime.stop_vod_session(&source, position, ended);
+                }
+            }
+            if let Some((key, parent, progress, incarnation, series_completed)) = write {
+                let completed_parent = parent
+                    .as_ref()
+                    .filter(|_| series_completed)
+                    .map(|parent| (parent.clone(), incarnation.clone()));
+                runtime.queue_vod_progress(key, parent, progress, incarnation);
+                if let Some((parent, incarnation)) = completed_parent {
+                    runtime.queue_vod_progress(
+                        parent,
+                        None,
+                        Progress {
+                            completed: true,
+                            ..Default::default()
+                        },
+                        incarnation,
+                    );
+                }
+            }
+        });
+        (just_ended, apply)
+    }
+
     /// Submit a native VOD checkpoint to its server session, when present.
     pub fn observe_vod_session(&self, source: &PlaySource, progress: Progress) {
         self.vod

@@ -398,21 +398,27 @@ async fn emby_import_play_resume_watch_and_reauthenticate() {
         assert_eq!(movie.rating_x10, Some(78));
         let details = owner.vod_details(movie.key.clone()).await.unwrap();
         assert!(details.backdrop.as_deref().unwrap().ends_with("generated-backdrop"));
-        let (playing, stream) = owner.vod_play(details, movie.key.clone(), false).await.unwrap();
+        let (mut playing, stream) = owner.vod_play(details, movie.key.clone(), false).await.unwrap();
         assert_eq!(playing.progress.resume_ms(), 42_000);
         assert!(stream.url.contains("/stream.mp4?Static=true"));
         assert!(!stream.url.contains("generated-token"));
-        owner.observe_vod_session(&stream, iptv_core::vod::Progress { position_ms: 45_000, ..Default::default() });
+        let mut observe = |position_ms, closing| {
+            let sample = iptv_core::on_demand::Progress::observed(position_ms, None, false);
+            let (ended, apply) = Runtime::prepare_vod_observation(
+                &mut playing, &stream, Some(sample), false, closing,
+            );
+            assert!(!ended);
+            apply.expect("the authenticated session receives the sample")(&owner);
+        };
+        observe(45_000, false);
         server.check_in("Sessions/Playing", 450_000_000).await;
-        owner.observe_vod_session(&stream, iptv_core::vod::Progress { position_ms: 50_000, ..Default::default() });
+        observe(50_000, false);
         server.check_in("Sessions/Playing/Progress", 500_000_000).await;
-        owner.observe_vod_session(&stream, iptv_core::vod::Progress {
-            position_ms: 52_000, ..Default::default()
-        });
+        observe(52_000, false);
         // The remote response still has 50 seconds (no new check-in was due).
         let while_playing = owner.vod_details(movie.key.clone()).await.unwrap();
         assert_eq!(while_playing.item.progress.resume_ms(), 52_000);
-        owner.stop_vod_session(&stream, iptv_core::vod::Progress { position_ms: 53_000, ..Default::default() }, false);
+        observe(53_000, true);
         server.expect_event("failed stop", 530_000_000).await;
         server.check_in("Sessions/Playing/Stopped", 530_000_000).await;
         let details = owner.vod_details(movie.key.clone()).await.unwrap();
