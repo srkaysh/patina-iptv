@@ -254,26 +254,46 @@ pub(super) fn due(ui: Owner, alarm: Alarm) {
         else {
             return;
         };
-        if !foreground(ui) {
-            return;
-        }
-        let title = crate::kit::reminder_words::matchup(&notice.event, &notice.roles);
-        let kickoff = crate::kit::reminder_words::start(notice.time, &notice.event.league, now);
-        if ReminderPolicy::for_league(&notice.event.league.0).advance_notice
-            == ReminderNotice::PassiveToast
-        {
-            ui.run(|| crate::kit::toast::notify(&format!("{title} · {kickoff}")));
-            return;
-        }
-        let id = notification_id(&alarm.key);
-        let notification = Notification::new(&id, &title, &kickoff);
-        let shown = show_notification(notification).await;
-        if !crate::host::sports_enabled(&owner.settings()) {
-            close_notification(id);
-        } else if !shown && ui.is_live() {
-            ui.run(|| crate::kit::toast::notify_on(0, &format!("{title} · {kickoff}")));
-        }
+        #[cfg(feature = "test-support")]
+        owner
+            .wait_boundary_hold("sports_reminder", "resolved")
+            .await;
+        deliver_advance(ui, &owner, &alarm.key, notice).await;
+        #[cfg(feature = "test-support")]
+        owner
+            .wait_boundary_hold("sports_reminder", "finished")
+            .await;
     });
+}
+
+async fn deliver_advance(
+    ui: Owner,
+    owner: &iptv_runtime::Runtime,
+    key: &ReminderKey,
+    notice: iptv_runtime::sports::ReminderNotice,
+) {
+    // Resolution and the host reply can each outlast the verified interval.
+    let end = notice.time.interval().end();
+    let now = crate::kit::clock::wall_unix();
+    if !foreground(ui) || now >= end {
+        return;
+    }
+    let title = crate::kit::reminder_words::matchup(&notice.event, &notice.roles);
+    let kickoff = crate::kit::reminder_words::start(notice.time, &notice.event.league, now);
+    if ReminderPolicy::for_league(&notice.event.league.0).advance_notice
+        == ReminderNotice::PassiveToast
+    {
+        ui.run(|| crate::kit::toast::notify(&format!("{title} · {kickoff}")));
+        return;
+    }
+    let id = notification_id(key);
+    let notification = Notification::new(&id, &title, &kickoff);
+    let shown = show_notification(notification).await;
+    if !crate::host::sports_enabled(&owner.settings()) {
+        close_notification(id);
+    } else if !shown && ui.is_live() && crate::kit::clock::wall_unix() < end {
+        ui.run(|| crate::kit::toast::notify_on(0, &format!("{title} · {kickoff}")));
+    }
 }
 
 async fn open_saved(ui: Owner, key: ReminderKey) {
