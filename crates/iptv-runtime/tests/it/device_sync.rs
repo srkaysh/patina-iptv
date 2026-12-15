@@ -681,11 +681,7 @@ fn guide_choices_round_trip_all_eight_combinations_without_transferring_other_se
             .set_setting(keys::SHOW_ALL_CHANNELS.as_str(), Value::Bool(!all_channels))
             .unwrap();
 
-        let choices = GuideChoices {
-            favorites: sender.setting_flag(keys::SHOW_FAVORITES),
-            recent: sender.setting_flag(keys::SHOW_RECENT),
-            all_channels: sender.setting_flag(keys::SHOW_ALL_CHANNELS),
-        };
+        let choices = sender.guide_choices();
         assert_eq!(
             (choices.favorites, choices.recent, choices.all_channels),
             (favorites, recent, all_channels)

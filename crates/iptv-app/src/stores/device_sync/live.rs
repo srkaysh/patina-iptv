@@ -3,8 +3,7 @@
 use std::rc::Rc;
 
 use iptv_runtime::Runtime;
-use iptv_settings::keys;
-use iptv_sync::{DeviceSetup, GuideChoices, SyncCounts, SyncTicket, TicketPurpose};
+use iptv_sync::{DeviceSetup, SyncCounts, SyncTicket, TicketPurpose};
 use zeroize::Zeroizing;
 
 use super::{
@@ -54,11 +53,7 @@ fn send(runtime: Rc<Runtime>, target: SetupTarget, extras: Extras) -> BoxFuture<
             }
         };
         let mut setup = DeviceSetup {
-            guide: extras.guide.then(|| GuideChoices {
-                favorites: runtime.setting_flag(keys::SHOW_FAVORITES),
-                recent: runtime.setting_flag(keys::SHOW_RECENT),
-                all_channels: runtime.setting_flag(keys::SHOW_ALL_CHANNELS),
-            }),
+            guide: extras.guide.then(|| runtime.guide_choices()),
             profile: None,
         };
         if extras.profile {
