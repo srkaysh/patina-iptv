@@ -237,6 +237,40 @@ fn three_tiles(app: &mut Headless, seen: &Observed) {
     );
 }
 
+#[test]
+fn returning_to_multiview_cancels_the_digit_from_the_full_screen_tile() {
+    let Some(home) = isolated!() else { return };
+    let mut fixture = start(home, |_| {});
+    let app = &mut fixture.app;
+    let seen = fixture.seen.clone();
+    three_tiles(app, &seen);
+
+    menu(app, 3, "Full screen");
+    step(app.wait_for_gone(&tile(3), Duration::from_secs(2)));
+    let before = iptv_app::main_tune_requests();
+    step(app.press_key("4"));
+    step(app.wait_for("id:app-notice >> text:4"));
+
+    // The play bar returns to the grid without opening a picker or
+    // consuming the digit through Back.
+    let return_to_grid = "id:play-bar-layer >> label:Back to multiview";
+    show_controls(app, return_to_grid);
+    step(app.press(return_to_grid));
+    step(app.wait_for(&tile(3)));
+    assert!(!app.screen().matches(PICKER).unwrap());
+
+    // Only the grid's internal menu is used for the second detour.
+    // By the time the digit timer expires, no grid or picker is open.
+    menu(app, 3, "Full screen");
+    step(app.wait_for_gone(&tile(3), Duration::from_secs(2)));
+    step(app.run_for(Duration::from_millis(1_500)));
+    assert_eq!(
+        iptv_app::main_tune_requests(),
+        before,
+        "leaving the grid must not revive the number"
+    );
+}
+
 /// Tile `n`'s pointer chrome button `what` ("Enlarge screen", …), reached
 /// by hovering, which focuses nothing.
 fn chrome(app: &mut Headless, n: usize, what: &str) {

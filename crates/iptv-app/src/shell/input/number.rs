@@ -4,13 +4,15 @@ use iptv_nav::Action;
 use nsh_core::prelude::*;
 use std::time::Duration;
 
+fn entry_interrupted(ui: Owner) -> bool {
+    crate::wiring::navigation::top_overlay(ui).is_some() || crate::playback::multiview::is_open(ui)
+}
+
 pub(super) fn bind(ui: nsh_core::prelude::Owner) {
     effect(move || {
         // A modal may open and close before the digit timer fires. Cancel on
         // opening so its keys can never resume an abandoned channel number.
-        if crate::wiring::navigation::top_overlay(ui).is_some()
-            || crate::playback::multiview::is_open(ui)
-        {
+        if entry_interrupted(ui) {
             crate::root::panels::take_channel_number(ui);
         }
     });
@@ -73,9 +75,7 @@ fn arm(ui: nsh_core::prelude::Owner) {
         crate::kit::toast::notify_on(surface, &digits);
     }
     let _task = set_timeout(Duration::from_millis(timeout()), move || {
-        if crate::wiring::navigation::top_overlay(ui).is_some()
-            || crate::playback::multiview::is_open(ui)
-        {
+        if entry_interrupted(ui) {
             crate::root::panels::take_channel_number(ui);
             return;
         }
