@@ -286,8 +286,24 @@ impl InputScope {
             (key, source)
         };
         if let Some(key) = key {
-            self.owner
-                .run(|| key_event(self.ui, &self.nav, key, phase, source));
+            self.owner.run(|| {
+                if phase == Phase::Up && event.cancelled {
+                    // The host ended this press without activating its key.
+                    // A different key may still own the controls' deadline.
+                    let mut nav = self.nav.borrow_mut();
+                    let cancelled = nav.presses.cancel_key(key, source.map(|time| time.down_ms));
+                    nav.unconsume(key);
+                    if key == RemoteKey::Back {
+                        nav.back_in = None;
+                    }
+                    drop(nav);
+                    if cancelled {
+                        release_controls(self.ui);
+                    }
+                } else {
+                    key_event(self.ui, &self.nav, key, phase, source);
+                }
+            });
         }
     }
 
