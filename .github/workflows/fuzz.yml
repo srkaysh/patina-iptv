@@ -12,6 +12,10 @@ on:
       save-corpus:
         type: boolean
         default: false
+      advisory:
+        description: Allow failures without failing the calling workflow (used by validation.yml)
+        type: boolean
+        default: false
   workflow_dispatch:
     inputs:
       targets:
@@ -29,6 +33,7 @@ jobs:
   fuzz:
     runs-on: ubuntu-24.04
     timeout-minutes: 75
+    continue-on-error: ${{ inputs.advisory == true }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:

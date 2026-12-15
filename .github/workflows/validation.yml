@@ -318,6 +318,8 @@ jobs:
     needs: plan
     if: needs.plan.outputs.coverage == 'true'
     uses: ./.github/workflows/coverage.yml
+    with:
+      advisory: true
   fuzz:
     needs: plan
     if: needs.plan.outputs.fuzz != '[]'
@@ -326,6 +328,7 @@ jobs:
       targets: ${{ needs.plan.outputs.fuzz }}
       seconds: ${{ needs.plan.outputs.tier == 'full' && 300 || 30 }}
       save-corpus: ${{ github.ref == 'refs/heads/master' && needs.plan.outputs.tier == 'full' }}
+      advisory: true
   smoke:
     needs: [plan, tools]
     if: ${{ !cancelled() && needs.plan.outputs.smoke == 'true' }}
@@ -336,6 +339,8 @@ jobs:
     needs: plan
     if: needs.plan.outputs.stress == 'true'
     uses: ./.github/workflows/import-stress.yml
+    with:
+      advisory: true
   validation:
     needs: [plan, tools, helpers, host, windows, android, packages, windows-package, coverage, fuzz, smoke, stress, ios, credentials, candidate]
     if: always()
