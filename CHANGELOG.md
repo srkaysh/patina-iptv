@@ -61,6 +61,9 @@ The macOS and Windows downloads are preview builds.
 <!-- skipped:
 #952 docs: audit README and update feature list
 #961 internal: fence playlist switch and combined startup across async awaits
+#974 refactor: centralize cast eligibility for local playback
+#975 tooling: classify structural coupling in architecture reports
+#977 CI and tests: keep advisory lanes non-blocking and add iptv-app VPN unit tests
 -->
 
 ## [0.2.5-beta.1] - 2026-12-13
