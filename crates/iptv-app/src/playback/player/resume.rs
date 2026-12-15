@@ -193,7 +193,7 @@ pub fn adopt(ui: nsh_core::prelude::Owner) -> bool {
         );
         return true;
     };
-    if schedule.channel_block(channel) != iptv_core::organization::Block::None {
+    if !schedule.playback_eligibility(channel).is_allowed() {
         super::stop(ui);
         crate::root::chrome::apply(
             ui,

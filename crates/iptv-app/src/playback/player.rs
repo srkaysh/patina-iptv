@@ -1056,14 +1056,14 @@ pub fn toggle_pause(ui: nsh_core::prelude::Owner) {
 
 /// Applies the guide's user-controlled playback block before any PIN check.
 pub fn allow_guide_channel(channel: usize) -> bool {
-    use iptv_core::organization::Block;
-    match crate::wiring::runtime_owner::schedule().channel_block(channel) {
-        Block::None => true,
-        Block::Channel => {
+    use iptv_core::guide::{PlaybackBlockReason, PlaybackEligibility};
+    match crate::wiring::runtime_owner::schedule().playback_eligibility(channel) {
+        PlaybackEligibility::Allowed => true,
+        PlaybackEligibility::Blocked(PlaybackBlockReason::Channel) => {
             crate::kit::toast::notify(crate::kit::i18n::tr("Unblock this channel to play it."));
             false
         }
-        Block::Group => {
+        PlaybackEligibility::Blocked(PlaybackBlockReason::Group) => {
             crate::kit::toast::notify(crate::kit::i18n::tr(
                 "Unblock the group to play this channel.",
             ));
@@ -1090,9 +1090,7 @@ pub(crate) fn enforce_guide_blocks(ui: nsh_core::prelude::Owner, schedule: &dyn 
             .key
             .get_untracked()
             .and_then(|key| schedule.find_channel(&key));
-        if channel.is_some_and(|channel| {
-            schedule.channel_block(channel) != iptv_core::organization::Block::None
-        }) {
+        if channel.is_some_and(|channel| !schedule.playback_eligibility(channel).is_allowed()) {
             stop_surface(ui, surface);
             stopped = true;
         }
@@ -1118,9 +1116,9 @@ fn early_guide_blocked(early: &resume::Early) -> bool {
     } else {
         return false;
     };
-    schedule.find_channel(&key).is_some_and(|channel| {
-        schedule.channel_block(channel) != iptv_core::organization::Block::None
-    })
+    schedule
+        .find_channel(&key)
+        .is_some_and(|channel| !schedule.playback_eligibility(channel).is_allowed())
 }
 
 /// Surface `surface` (not 0) plays `channel` live, with a fresh health
@@ -1962,8 +1960,9 @@ fn source_allowed(ui: Owner, player: Player, surface: usize) -> bool {
             job.request.channel,
         ))
     } else if let Some((channel, _)) = target(ui, surface) {
-        crate::wiring::runtime_owner::schedule().channel_block(channel)
-            == iptv_core::organization::Block::None
+        crate::wiring::runtime_owner::schedule()
+            .playback_eligibility(channel)
+            .is_allowed()
             && live_target(ui, channel).is_none_or(|t| owner.parental_allowed(&t))
     } else if let Some(early) = resume::source(ui) {
         !early_guide_blocked(&early)
@@ -2609,7 +2608,7 @@ pub fn source_ready(ui: nsh_core::prelude::Owner, refresh: bool) {
     let Some(channel) = schedule.find_channel(&last.channel) else {
         return;
     };
-    if schedule.channel_block(channel) != iptv_core::organization::Block::None {
+    if !schedule.playback_eligibility(channel).is_allowed() {
         return;
     }
     log::info!("iptv player: resuming the last channel");
@@ -3348,5 +3347,96 @@ mod native_pacing_tests {
             gate_skips: 0,
             forced: 0,
         })
+    }
+
+    #[test]
+    fn enforce_guide_blocks_stops_channel_and_group_blocks_but_keeps_hidden_unblocked() {
+        use iptv_core::guide::{GroupName, Listing, Program, Schedule, SyntheticSchedule};
+        use iptv_core::organization::Block;
+        use iptv_core::playback::PlaySource;
+
+        struct BlockTestSchedule;
+        impl Schedule for BlockTestSchedule {
+            fn channel_count(&self) -> usize {
+                SyntheticSchedule.channel_count()
+            }
+            fn group_count(&self) -> usize {
+                SyntheticSchedule.group_count()
+            }
+            fn group_start(&self, group: usize) -> usize {
+                SyntheticSchedule.group_start(group)
+            }
+            fn program_at(&self, channel: usize, minute: i32) -> Program {
+                SyntheticSchedule.program_at(channel, minute)
+            }
+            fn programs_between(&self, channel: usize, from: i32, minutes: i32) -> Vec<Program> {
+                SyntheticSchedule.programs_between(channel, from, minutes)
+            }
+            fn catchup_days(&self, channel: usize) -> u8 {
+                SyntheticSchedule.catchup_days(channel)
+            }
+            fn channel_name(&self, channel: usize) -> String {
+                SyntheticSchedule.channel_name(channel)
+            }
+            fn group_label(&self, group: usize) -> GroupName {
+                SyntheticSchedule.group_label(group)
+            }
+            fn listing(&self, channel: usize, program: Program) -> Option<Listing> {
+                SyntheticSchedule.listing(channel, program)
+            }
+            fn channel_key(&self, channel: usize) -> Option<String> {
+                SyntheticSchedule.channel_key(channel)
+            }
+            fn channel_hidden(&self, channel: usize) -> bool {
+                channel == 2
+            }
+            fn channel_block(&self, channel: usize) -> Block {
+                match channel {
+                    0 => Block::Channel,
+                    1 => Block::Group,
+                    _ => Block::None,
+                }
+            }
+        }
+
+        let directory = tempfile::tempdir().unwrap();
+        let rt_owner = Rc::new(crate::wiring::runtime_owner::new_runtime(
+            directory.path().to_owned(),
+        ));
+        let runtime = Runtime::default();
+        let _entered = runtime.enter();
+        let (owner, player) = create_root(|| {
+            let (store, player) = build_player_store();
+            FixtureStores::default().with(store).provide();
+            for surface in 0..3 {
+                let key = BlockTestSchedule.channel_key(surface).unwrap();
+                player.stream(surface).key.set(Some(key));
+                player
+                    .stream(surface)
+                    .source
+                    .set(Some(PlaySource::new(format!(
+                        "https://example.test/ch-{surface}.ts"
+                    ))));
+            }
+            player
+        });
+
+        crate::wiring::runtime_owner::with_runtime(rt_owner, || {
+            super::enforce_guide_blocks(owner, &BlockTestSchedule);
+        });
+
+        assert!(
+            player.stream(0).source.with_untracked(Option::is_none),
+            "channel-blocked surface 0 must be stopped"
+        );
+        assert!(
+            player.stream(1).source.with_untracked(Option::is_none),
+            "group-blocked surface 1 must be stopped"
+        );
+        assert!(
+            player.stream(2).source.with_untracked(Option::is_some),
+            "hidden-but-unblocked surface 2 must remain playing"
+        );
+        owner.dispose();
     }
 }

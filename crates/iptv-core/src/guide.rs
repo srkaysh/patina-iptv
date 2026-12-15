@@ -86,6 +86,38 @@ pub enum GroupName {
     AllPlaylists,
 }
 
+/// Whether guide organization blocks permit playing a channel.
+///
+/// Distinct from visibility (`Schedule::channel_hidden`) and parental
+/// authorization.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PlaybackEligibility {
+    Allowed,
+    Blocked(PlaybackBlockReason),
+}
+
+/// Why guide organization blocks prohibit playing a channel.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PlaybackBlockReason {
+    Channel,
+    Group,
+}
+
+impl PlaybackEligibility {
+    /// Whether guide organization blocks allow playback.
+    pub const fn is_allowed(self) -> bool {
+        matches!(self, Self::Allowed)
+    }
+
+    /// The channel or group block reason when playback is prohibited.
+    pub const fn block_reason(self) -> Option<PlaybackBlockReason> {
+        match self {
+            Self::Allowed => None,
+            Self::Blocked(reason) => Some(reason),
+        }
+    }
+}
+
 /// Guide data the focus model and the UI read: channels, groups and
 /// programs by guide minute (minute 0 is [`Schedule::epoch_unix`]). Implemented by
 /// [`SyntheticSchedule`] (tests, demos) and by the store + EPG backed
@@ -155,6 +187,20 @@ pub trait Schedule {
     /// The channel's direct or inherited playback block.
     fn channel_block(&self, _channel: usize) -> crate::organization::Block {
         crate::organization::Block::None
+    }
+    /// Whether guide organization blocks permit playing `channel`.
+    ///
+    /// Distinct from visibility (`channel_hidden`) and parental authorization.
+    fn playback_eligibility(&self, channel: usize) -> PlaybackEligibility {
+        match self.channel_block(channel) {
+            crate::organization::Block::None => PlaybackEligibility::Allowed,
+            crate::organization::Block::Channel => {
+                PlaybackEligibility::Blocked(PlaybackBlockReason::Channel)
+            }
+            crate::organization::Block::Group => {
+                PlaybackEligibility::Blocked(PlaybackBlockReason::Group)
+            }
+        }
     }
     /// Whether this group has a direct guide block.
     fn group_blocked(&self, _group: usize) -> bool {
@@ -492,5 +538,88 @@ mod tests {
         assert!((p.progress(45) - 0.25).abs() < 1e-6);
         assert_eq!(p.airing(90), Airing::Ended);
         assert_eq!(p.progress(90), 0.0);
+    }
+
+    #[test]
+    fn default_schedule_block_and_hidden_are_independent() {
+        assert_eq!(
+            SyntheticSchedule.channel_block(0),
+            crate::organization::Block::None
+        );
+        assert!(!SyntheticSchedule.channel_hidden(0));
+    }
+
+    #[test]
+    fn playback_eligibility_maps_all_block_reasons_independently_of_hidden() {
+        struct BlockMatrixSchedule;
+        impl Schedule for BlockMatrixSchedule {
+            fn channel_count(&self) -> usize {
+                SyntheticSchedule.channel_count()
+            }
+            fn group_count(&self) -> usize {
+                SyntheticSchedule.group_count()
+            }
+            fn group_start(&self, group: usize) -> usize {
+                SyntheticSchedule.group_start(group)
+            }
+            fn program_at(&self, channel: usize, minute: i32) -> Program {
+                SyntheticSchedule.program_at(channel, minute)
+            }
+            fn programs_between(&self, channel: usize, from: i32, minutes: i32) -> Vec<Program> {
+                SyntheticSchedule.programs_between(channel, from, minutes)
+            }
+            fn catchup_days(&self, channel: usize) -> u8 {
+                SyntheticSchedule.catchup_days(channel)
+            }
+            fn channel_name(&self, channel: usize) -> String {
+                SyntheticSchedule.channel_name(channel)
+            }
+            fn group_label(&self, group: usize) -> GroupName {
+                SyntheticSchedule.group_label(group)
+            }
+            fn listing(&self, channel: usize, program: Program) -> Option<Listing> {
+                SyntheticSchedule.listing(channel, program)
+            }
+            fn channel_hidden(&self, channel: usize) -> bool {
+                channel == 1
+            }
+            fn channel_block(&self, channel: usize) -> crate::organization::Block {
+                match channel {
+                    2 => crate::organization::Block::Channel,
+                    3 => crate::organization::Block::Group,
+                    _ => crate::organization::Block::None,
+                }
+            }
+        }
+
+        let s = BlockMatrixSchedule;
+        assert_eq!(s.playback_eligibility(0), PlaybackEligibility::Allowed);
+        assert!(s.playback_eligibility(0).is_allowed());
+        assert_eq!(s.playback_eligibility(0).block_reason(), None);
+
+        // Hidden alone does not block playback eligibility.
+        assert!(s.channel_hidden(1));
+        assert_eq!(s.playback_eligibility(1), PlaybackEligibility::Allowed);
+        assert!(s.playback_eligibility(1).is_allowed());
+
+        assert_eq!(
+            s.playback_eligibility(2),
+            PlaybackEligibility::Blocked(PlaybackBlockReason::Channel)
+        );
+        assert!(!s.playback_eligibility(2).is_allowed());
+        assert_eq!(
+            s.playback_eligibility(2).block_reason(),
+            Some(PlaybackBlockReason::Channel)
+        );
+
+        assert_eq!(
+            s.playback_eligibility(3),
+            PlaybackEligibility::Blocked(PlaybackBlockReason::Group)
+        );
+        assert!(!s.playback_eligibility(3).is_allowed());
+        assert_eq!(
+            s.playback_eligibility(3).block_reason(),
+            Some(PlaybackBlockReason::Group)
+        );
     }
 }
