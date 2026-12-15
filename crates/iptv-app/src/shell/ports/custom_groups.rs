@@ -6,7 +6,6 @@
 use std::rc::Rc;
 
 use iptv_core::membership::Member;
-use iptv_core::parental::{ContentKind, Target};
 use iptv_library::{ChannelScope, CustomGroup, CustomGroupId, SourceId};
 use iptv_providers::ContentId;
 use iptv_runtime::Runtime;
@@ -21,10 +20,6 @@ pub(crate) struct LiveCustomGroupsPort {
 impl LiveCustomGroupsPort {
     pub(crate) fn new(runtime: Rc<Runtime>) -> Self {
         Self { runtime }
-    }
-
-    fn settings_grant_missing(&self) -> bool {
-        !self.runtime.parental_has_pin() || !self.runtime.parental_settings_allowed()
     }
 }
 
@@ -100,18 +95,10 @@ impl CustomGroupsPort for LiveCustomGroupsPort {
     }
 
     fn needs_parental_for_source(&self, source: SourceId) -> bool {
-        self.settings_grant_missing()
-            && self.runtime.parental_blocked_targets().iter().any(|t| {
-                t.source == source.0 && t.kind == ContentKind::Group && t.id.starts_with("custom:")
-            })
+        self.runtime.custom_groups_open_requires_pin(source)
     }
 
     fn needs_parental_for_group(&self, source: SourceId, group: CustomGroupId) -> bool {
-        let target = Target {
-            source: source.0,
-            kind: ContentKind::Group,
-            id: format!("custom:{}", group.0),
-        };
-        self.runtime.parental_explicitly_blocked(&target) && self.settings_grant_missing()
+        self.runtime.custom_group_edit_requires_pin(source, group)
     }
 }
