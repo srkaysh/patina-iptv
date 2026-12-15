@@ -206,11 +206,12 @@ fn w_typed_main_stores_are_hidden_during_secondary_construction() {
 
 fn a_secondary_cannot_resolve_the_main_store_set() {
     let directory = tempfile::tempdir().unwrap();
-    let runtime = Rc::new(iptv_runtime::Runtime::new(iptv_runtime::Ports::new(
-        directory.path().to_owned(),
-        |_| Ok(iptv_runtime::model::DatabaseKey::from_bytes([0x44; 32])),
-    )));
-    crate::wiring::runtime_owner::with_runtime(runtime, || {
+    let mut ports = iptv_runtime::Ports::new(directory.path().to_owned(), |_| {
+        Ok(iptv_runtime::model::DatabaseKey::from_bytes([0x44; 32]))
+    });
+    ports.sports_default = || true;
+    let runtime = Rc::new(iptv_runtime::Runtime::new(ports));
+    crate::wiring::runtime_owner::with_runtime(runtime.clone(), || {
         let (main, ()) = create_root(|| {
             let main = Owner::current();
             crate::shell::app::install_main_for_window_test();
@@ -258,6 +259,18 @@ fn a_secondary_cannot_resolve_the_main_store_set() {
                 );
                 assert_installed_pickers(main, secondary);
                 assert_missing_main_only_features(secondary);
+                let before = crate::root::shared::settings_version(secondary);
+                runtime.bind(move |event| {
+                    crate::wiring::runtime_events::apply(main, event);
+                });
+                let key = iptv_settings::keys::SPORTS_ENABLED;
+                assert!(runtime.setting_flag(key));
+                runtime
+                    .set_setting(key.as_str(), iptv_settings::Value::Bool(false))
+                    .unwrap();
+                assert_eq!(crate::root::shared::settings_version(main), before + 1);
+                assert_eq!(crate::root::shared::settings_version(secondary), before + 1);
+                runtime.unbind();
             });
             secondary.dispose();
             assert!(WindowSet::of(secondary).is_none());

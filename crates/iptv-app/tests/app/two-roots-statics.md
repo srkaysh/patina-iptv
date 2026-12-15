@@ -139,7 +139,7 @@ engine may intentionally share that engine's slot.
 | `recordings/tests.rs` `PUBLISHED` | Fake schedule callback | No app access | Recorder unit test |
 | `recordings/tests.rs` `STANDBY_NOTICES` | Fake standby callback | No app access | Recorder unit test |
 | `storage.rs` `REPLACEMENT` | Replacement lock lookup per path | Share the lock for its directory | Runtime restore and replacement tests |
-| `store_service/mod.rs` `BY_ROOT` | Owner registration and restore coordination | Share directory replacement state and drain only its own lanes at ordinary shutdown | Desktop surviving write and runtime service tests |
+| `store_service/mod.rs` `BY_ROOT` | Owner registration and restore coordination | Share directory replacement state and the live Sports preference within a profile. Drain only the owner’s lanes at ordinary shutdown | Desktop surviving write, two-root Sports and runtime service tests |
 | `time.rs` `CLOCK` | Browser host clock installation | Use the installed wall and monotonic clocks | Browser runtime |
 | `time.rs` `ORIGIN` | Stub monotonic clock in non-native unit tests | No app access | Non-native runtime unit tests |
 

@@ -328,3 +328,182 @@ fn the_shared_recorder_keeps_its_inhibitor_until_capture_stops() {
         })
         .unwrap();
 }
+
+#[test]
+fn inherited_sports_turns_off_in_both_open_windows_and_stays_off() {
+    fn here() {}
+    sports_setting(std::any::type_name_of_val(&here), None, SportsWrite::Save);
+}
+
+#[test]
+fn saved_sports_off_overrides_the_default_until_enabled_in_another_window() {
+    fn here() {}
+    sports_setting(
+        std::any::type_name_of_val(&here),
+        Some(false),
+        SportsWrite::Save,
+    );
+}
+
+#[test]
+fn a_late_sports_save_cannot_undo_a_newer_choice_in_another_window() {
+    fn here() {}
+    sports_setting(
+        std::any::type_name_of_val(&here),
+        None,
+        SportsWrite::Reverse,
+    );
+}
+
+#[test]
+fn an_unpublished_sports_choice_rolls_back_in_both_windows() {
+    fn here() {}
+    sports_setting(std::any::type_name_of_val(&here), None, SportsWrite::Fail);
+}
+
+enum SportsWrite {
+    Save,
+    Reverse,
+    Fail,
+}
+
+fn sports_setting(test: &str, stored: Option<bool>, write: SportsWrite) {
+    let Some(home) = crate::isolated::run_with_env(test, &[("PATINA_SPORTS_HUB", "1")]) else {
+        return;
+    };
+    sports_windows(home, stored, true, write);
+}
+
+fn sports_windows(home: Home, stored: Option<bool>, default: bool, write: SportsWrite) {
+    use crate::{browse_fixture::open_rail_item, personalization::step};
+    use iptv_settings::{Target, keys::SPORTS_ENABLED};
+    const TAB: &str = "id:navigation-rail >> role:tab[Sports hub]";
+    const SWITCH: &str = "id:settings-content >> role:switch[/^Sports Hub/]";
+    let path = home.data_dir().join("settings.json");
+    install_profile(&home);
+    let mut settings = Settings::default();
+    let key = SPORTS_ENABLED.as_str();
+    if let Some(value) = stored {
+        settings.set(key, Value::Bool(value)).unwrap();
+    }
+    settings
+        .set("general.resume_last_channel", Value::Bool(false))
+        .unwrap();
+    settings.set("guide.autoplay", Value::Bool(false)).unwrap();
+    let Fixture {
+        mut app,
+        home: _home,
+        ..
+    } = personalization::start_with_playlist(home, settings, &playlist());
+    let checked = |on| {
+        if on {
+            nsh_core::Checked::True
+        } else {
+            nsh_core::Checked::False
+        }
+    };
+    let open = |app: &mut Headless, enabled| {
+        step(app.open_guide_groups());
+        step(app.wait_for("id:navigation-rail >> role:tab[Settings]"));
+        assert_eq!(app.screen().matches(TAB).unwrap(), enabled);
+        open_rail_item(app, "Settings");
+        step(app.press("id:settings-content >> role:tab[Sports]"));
+        step(app.wait_for(SWITCH));
+        assert_eq!(
+            app.screen().accessibility_state(SWITCH).unwrap().checked,
+            Some(checked(enabled))
+        );
+    };
+    let initial = stored.unwrap_or(default);
+    open(&mut app, initial);
+    let writer = iptv_app::registered_host_for_test().unwrap();
+    let (mut peer, _) = second();
+    open(&mut peer, initial);
+    let gate = writer.hold_file_write().unwrap();
+    step(app.press(SWITCH));
+    step(app.wait_outside("settings write is pending", WAIT, || {
+        gate.wait_entered(Duration::ZERO)
+    }));
+    let expect = |window: &mut Headless, on| {
+        step(
+            window.wait_until("Sports switch follows the latest choice", WAIT, |screen| {
+                screen
+                    .accessibility_state(SWITCH)
+                    .is_ok_and(|state| state.checked == Some(checked(on)))
+            }),
+        );
+    };
+    let saved = |on| {
+        fs::read_to_string(&path)
+            .ok()
+            .and_then(|json| Settings::from_json(&json).ok())
+            .is_some_and(|(settings, _)| {
+                settings.stored(key, &Target::Global) == Some(&Value::Bool(on))
+            })
+    };
+    expect(&mut app, !initial);
+    expect(&mut peer, !initial);
+    let expected = match write {
+        SportsWrite::Save => !initial,
+        SportsWrite::Reverse => {
+            step(peer.press(SWITCH));
+            expect(&mut peer, initial);
+            expect(&mut app, initial);
+            step(peer.wait_outside("newer preference saved", WAIT, || saved(initial)));
+            initial
+        }
+        SportsWrite::Fail => {
+            // Block the atomic rename on this synthetic profile.
+            fs::remove_file(&path).unwrap();
+            fs::create_dir(&path).unwrap();
+            gate.release();
+            expect(&mut app, initial);
+            expect(&mut peer, initial);
+            return;
+        }
+    };
+    for window in [&mut app, &mut peer] {
+        step(window.press("id:settings-content >> role:button[Close]"));
+        step(window.wait_for_gone("id:settings-screen", WAIT));
+        step(window.open_guide_groups());
+        step(window.wait_for("id:navigation-rail >> role:tab[Settings]"));
+        assert_eq!(window.screen().matches(TAB).unwrap(), expected);
+    }
+    gate.release();
+    step(app.wait_outside("both writers settled", WAIT, || {
+        iptv_app::host_stop_flush(Duration::ZERO)
+    }));
+    assert!(
+        saved(expected),
+        "a late write must preserve the last choice"
+    );
+    drop(peer);
+    drop(app);
+    let (mut reopened, _) = second();
+    open(&mut reopened, expected);
+}
+
+#[test]
+fn unsupported_sports_is_hidden_even_with_an_explicit_opt_in() {
+    let Some(home) = isolated!() else { return };
+    use crate::{browse_fixture::open_rail_item, personalization::step};
+    iptv_app::set_tui_mode(true);
+    let mut settings = Settings::new();
+    settings.set("sports.enabled", Value::Bool(true)).unwrap();
+    let mut fixture = personalization::start_with_playlist(home, settings, &playlist());
+    let app = &mut fixture.app;
+    step(app.open_guide_groups());
+    step(app.wait_for("id:navigation-rail >> role:tab[Settings]"));
+    assert!(
+        !app.screen()
+            .matches("id:navigation-rail >> role:tab[Sports hub]")
+            .unwrap()
+    );
+    open_rail_item(app, "Settings");
+    step(app.wait_for("id:settings-content >> role:tab[Playlists]"));
+    assert!(
+        !app.screen()
+            .matches("id:settings-content >> role:tab[Sports]")
+            .unwrap()
+    );
+}

@@ -47,9 +47,28 @@ pub struct Change {
     pub target: Target,
 }
 
-/// The settings store. Cheap to clone; holds only explicit values.
+// Compare the default it supplies, never the address of a host function.
+#[derive(Clone, Debug, Default)]
+struct SportsDefault(Option<fn() -> bool>);
+
+impl SportsDefault {
+    fn enabled(&self) -> bool {
+        self.0.is_some_and(|read| read())
+    }
+}
+
+impl PartialEq for SportsDefault {
+    fn eq(&self, other: &Self) -> bool {
+        self.enabled() == other.enabled()
+    }
+}
+
+/// The settings store. Only explicit values are persisted.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Settings {
+    // A profile inherits the host's Sports default until the viewer chooses.
+    // Like the catalog defaults, this is never serialized.
+    sports_default: SportsDefault,
     pub(crate) layers: BTreeMap<Target, Layer>,
     /// Unknown top-level members of a loaded backup, written back as-is.
     pub(crate) extra: BTreeMap<String, serde_json::Value>,
@@ -63,6 +82,16 @@ impl Settings {
     /// Every setting at its default.
     pub fn new() -> Settings {
         Settings::default()
+    }
+
+    /// Supply the host default without creating an explicit preference.
+    pub fn set_sports_default(&mut self, read: fn() -> bool) {
+        self.sports_default = SportsDefault(Some(read));
+    }
+
+    /// Unsupported hosts cannot enable Sports, even with a restored opt-in.
+    pub fn sports_enabled(&self, supported: bool) -> bool {
+        supported && self.bool(crate::keys::SPORTS_ENABLED, &Target::Global)
     }
 
     /// The global value of `key`.
@@ -99,9 +128,13 @@ impl Settings {
     }
 
     pub(crate) fn resolve(&self, s: &Setting, at: &Target) -> Value {
-        self.find(s, at)
-            .map(|(_, v)| v.clone())
-            .unwrap_or_else(|| s.default_value())
+        self.find(s, at).map(|(_, v)| v.clone()).unwrap_or_else(|| {
+            if s.key == crate::keys::SPORTS_ENABLED.as_str() {
+                Value::Bool(self.sports_default.enabled())
+            } else {
+                s.default_value()
+            }
+        })
     }
 
     /// Sets the global value.

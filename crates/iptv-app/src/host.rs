@@ -46,16 +46,7 @@ pub(crate) fn sports_supported() -> bool {
 }
 
 pub(crate) fn sports_enabled(settings: &iptv_settings::Settings) -> bool {
-    use iptv_settings::{Target, Value, keys::SPORTS_ENABLED};
-
-    sports_supported()
-        && match settings.stored(SPORTS_ENABLED.as_str(), &Target::Global) {
-            Some(Value::Bool(enabled)) => *enabled,
-            _ => {
-                cfg!(feature = "sports-hub")
-                    || std::env::var_os("PATINA_SPORTS_HUB").is_some_and(|enabled| enabled == "1")
-            }
-        }
+    settings.sports_enabled(sports_supported())
 }
 
 /// The firewall CLI detected on Linux desktops for AirPlay setup hints.
