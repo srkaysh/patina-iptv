@@ -42,6 +42,7 @@ use crate::playback::seek;
 use crate::root::live_tune::{
     TuneId, TuneKind, TuneRequest, admit_tile, admitted as live_admitted, live_target,
 };
+use crate::wiring::cast_playback::CastPlayback;
 use crate::wiring::runtime_owner::runtime;
 use crate::{Playback, ViewMode};
 use iptv_core::guide::Schedule;
@@ -412,6 +413,7 @@ impl Stream {
 /// Playback state beside [`Ui`]'s `playing`/`playback` (signals are `Copy`).
 #[derive(Clone, Copy)]
 pub struct Player {
+    cast: Stored<CastPlayback>,
     pub vod: Signal<Option<(iptv_core::vod::Playing, PlaySource)>>,
     pub recorded: Signal<Option<(iptv_core::recording::Job, PlaySource)>>,
     /// By surface; 0 is the full-screen player.
@@ -437,7 +439,24 @@ enum Resume {
     Finished,
 }
 
+/// Playback entry points with only a window handle capture the player's
+/// binding once, including across external handoff checks.
+pub(crate) fn cast_playback(ui: Owner) -> CastPlayback {
+    ui.run(use_context::<Player>)
+        .map(Player::cast)
+        .unwrap_or_default()
+}
+
 impl Player {
+    /// The cast store depends on the player's signals, so bind after both exist.
+    pub(crate) fn bind_cast(self, cast: CastPlayback) {
+        self.cast.replace(cast);
+    }
+
+    pub(super) fn cast(self) -> CastPlayback {
+        self.cast.try_with(|cast| *cast).unwrap_or_default()
+    }
+
     pub(super) fn clear_ended(self) {
         let stream = self.main();
         if stream.finished.get_untracked() {
@@ -461,6 +480,7 @@ impl Player {
             recorded: signal(None),
             vod: signal(None),
             streams,
+            cast: stored(CastPlayback::default()),
             history: signal(ChannelHistory::default()),
             selection: stored(Selection::default()),
             watching: stored(None),
@@ -481,6 +501,7 @@ impl Player {
             vod: signal(None),
             recorded: signal(None),
             streams,
+            cast: stored(CastPlayback::default()),
             history: signal(ChannelHistory::default()),
             selection: stored(Selection::default()),
             watching: stored(None),

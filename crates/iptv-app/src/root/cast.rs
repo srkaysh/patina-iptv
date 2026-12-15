@@ -63,26 +63,14 @@ pub(crate) fn destination_selected(owner: Owner, value: &str) -> bool {
     store(owner).is_some_and(|s| s.destination_selected(value))
 }
 
-fn restriction(store: CastStore) -> Option<LocalPlaybackRestriction> {
-    // Subscribe to both flags even when the active receiver masks a busy change.
-    iptv_presentation::cast::local_playback_restriction(store.is_remote(), store.is_busy())
-}
-
 /// Silent query for views and callers that supply their own response.
 pub(crate) fn local_playback_restriction(owner: Owner) -> Option<LocalPlaybackRestriction> {
-    store(owner).and_then(restriction)
+    crate::playback::player::cast_playback(owner).restriction()
 }
 
 /// Reject a blocked action with the standard notice, without subscribing to the store.
 pub(crate) fn refuse_local_playback(owner: Owner) -> bool {
-    let Some(store) = store(owner) else {
-        return false;
-    };
-    if untracked(|| restriction(store)).is_none() {
-        return false;
-    }
-    store.notify_local_blocked();
-    true
+    crate::playback::player::cast_playback(owner).refuse_local_playback()
 }
 
 pub(crate) fn paused(owner: Owner) -> bool {
