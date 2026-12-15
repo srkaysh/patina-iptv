@@ -2592,14 +2592,7 @@ pub(crate) fn row_dropped(ui: nsh_core::prelude::Owner, schedule: &dyn Schedule)
 /// something already plays.
 pub fn source_ready(ui: nsh_core::prelude::Owner, refresh: bool) {
     let player = crate::root::player::player(ui);
-    if !refresh
-        || !crate::wiring::settings::flag(iptv_settings::keys::RESUME_LAST_CHANNEL)
-        || !player.wants_resume()
-        || player.recorded.with_untracked(Option::is_some)
-        || player.vod.with_untracked(Option::is_some)
-        || crate::root::player::playing_untracked(ui).is_some()
-        || crate::root::wizard::is_open_untracked(ui)
-    {
+    if !refresh || !resume::may_start(ui, player) {
         return;
     }
     let Some(last) = load_last_channel(crate::root::shared::library_shown_untracked(ui)) else {

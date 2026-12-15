@@ -50,6 +50,17 @@ impl super::Player {
     }
 }
 
+/// Startup may claim an available resume only while the wizard is closed
+/// and nothing else is playing. Recheck after waiting for the saved row.
+pub(crate) fn may_start(ui: Owner, player: super::Player) -> bool {
+    player.wants_resume()
+        && crate::wiring::settings::flag(iptv_settings::keys::RESUME_LAST_CHANNEL)
+        && !crate::root::wizard::is_open_untracked(ui)
+        && crate::root::player::playing_untracked(ui).is_none()
+        && player.recorded.with_untracked(Option::is_none)
+        && player.vod.with_untracked(Option::is_none)
+}
+
 /// Startup, with the store open: starts `stored`'s last channel full
 /// screen when it may resume and resolves from the store alone. False
 /// when it does not start (the guide's arrival resumes it, if anything).
@@ -59,13 +70,7 @@ pub async fn early(ui: Owner, stored: &StoredSource, combined: Option<LastWatche
     let Some(player) = crate::root::player::try_player(ui) else {
         return false;
     };
-    if !crate::wiring::settings::flag(iptv_settings::keys::RESUME_LAST_CHANNEL)
-        || crate::root::wizard::is_open_untracked(ui)
-        || crate::root::player::playing_untracked(ui).is_some()
-        || player.recorded.with_untracked(Option::is_some)
-        || player.vod.with_untracked(Option::is_some)
-        || !player.wants_resume()
-    {
+    if !may_start(ui, player) {
         return false;
     }
     let Some(context) = iptv_runtime::Runtime::stored_playback_context(&stored.source.config)
@@ -98,14 +103,7 @@ pub async fn early(ui: Owner, stored: &StoredSource, combined: Option<LastWatche
             return false;
         }
     };
-    if !ui.is_live()
-        || runtime.browser_generation() != generation
-        || crate::root::wizard::is_open_untracked(ui)
-        || crate::root::player::playing_untracked(ui).is_some()
-        || player.recorded.with_untracked(Option::is_some)
-        || player.vod.with_untracked(Option::is_some)
-        || !player.wants_resume()
-    {
+    if !ui.is_live() || runtime.browser_generation() != generation || !may_start(ui, player) {
         return false;
     }
     let source = match resolve(Some(&context), &row.channel, None, super::clock(None)) {
