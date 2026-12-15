@@ -322,8 +322,9 @@ fn run(ui: Owner, selected: Option<usize>) {
         Some(Effect::Fullscreen) => {
             if let Some(channel) = current(ui).and_then(|t| resolve(&t))
                 && playing_live(ui, channel)
-                && crate::wiring::runtime_owner::schedule().channel_block(channel)
-                    == iptv_core::organization::Block::None
+                && crate::wiring::runtime_owner::schedule()
+                    .playback_eligibility(channel)
+                    .is_allowed()
             {
                 full(ui);
             }

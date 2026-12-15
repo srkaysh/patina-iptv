@@ -25,7 +25,10 @@ pub fn follow(ui: nsh_core::prelude::Owner) -> bool {
             .key
             .get_untracked()?;
         let row = schedule.find_channel(&key)?;
-        (schedule.channel_block(row) == iptv_core::organization::Block::None).then_some(row)
+        schedule
+            .playback_eligibility(row)
+            .is_allowed()
+            .then_some(row)
     });
     let Some(retained) = crate::root::multiview::retain_surfaces(ui, resolved) else {
         return false;

@@ -1056,14 +1056,14 @@ pub fn toggle_pause(ui: nsh_core::prelude::Owner) {
 
 /// Applies the guide's user-controlled playback block before any PIN check.
 pub fn allow_guide_channel(channel: usize) -> bool {
-    use iptv_core::organization::Block;
-    match crate::wiring::runtime_owner::schedule().channel_block(channel) {
-        Block::None => true,
-        Block::Channel => {
+    use iptv_core::guide::{PlaybackBlockReason, PlaybackEligibility};
+    match crate::wiring::runtime_owner::schedule().playback_eligibility(channel) {
+        PlaybackEligibility::Allowed => true,
+        PlaybackEligibility::Blocked(PlaybackBlockReason::Channel) => {
             crate::kit::toast::notify(crate::kit::i18n::tr("Unblock this channel to play it."));
             false
         }
-        Block::Group => {
+        PlaybackEligibility::Blocked(PlaybackBlockReason::Group) => {
             crate::kit::toast::notify(crate::kit::i18n::tr(
                 "Unblock the group to play this channel.",
             ));
@@ -1090,9 +1090,7 @@ pub(crate) fn enforce_guide_blocks(ui: nsh_core::prelude::Owner, schedule: &dyn 
             .key
             .get_untracked()
             .and_then(|key| schedule.find_channel(&key));
-        if channel.is_some_and(|channel| {
-            schedule.channel_block(channel) != iptv_core::organization::Block::None
-        }) {
+        if channel.is_some_and(|channel| !schedule.playback_eligibility(channel).is_allowed()) {
             stop_surface(ui, surface);
             stopped = true;
         }
@@ -1118,9 +1116,9 @@ fn early_guide_blocked(early: &resume::Early) -> bool {
     } else {
         return false;
     };
-    schedule.find_channel(&key).is_some_and(|channel| {
-        schedule.channel_block(channel) != iptv_core::organization::Block::None
-    })
+    schedule
+        .find_channel(&key)
+        .is_some_and(|channel| !schedule.playback_eligibility(channel).is_allowed())
 }
 
 /// Surface `surface` (not 0) plays `channel` live, with a fresh health
@@ -1962,8 +1960,9 @@ fn source_allowed(ui: Owner, player: Player, surface: usize) -> bool {
             job.request.channel,
         ))
     } else if let Some((channel, _)) = target(ui, surface) {
-        crate::wiring::runtime_owner::schedule().channel_block(channel)
-            == iptv_core::organization::Block::None
+        crate::wiring::runtime_owner::schedule()
+            .playback_eligibility(channel)
+            .is_allowed()
             && live_target(ui, channel).is_none_or(|t| owner.parental_allowed(&t))
     } else if let Some(early) = resume::source(ui) {
         !early_guide_blocked(&early)
@@ -2609,7 +2608,7 @@ pub fn source_ready(ui: nsh_core::prelude::Owner, refresh: bool) {
     let Some(channel) = schedule.find_channel(&last.channel) else {
         return;
     };
-    if schedule.channel_block(channel) != iptv_core::organization::Block::None {
+    if !schedule.playback_eligibility(channel).is_allowed() {
         return;
     }
     log::info!("iptv player: resuming the last channel");

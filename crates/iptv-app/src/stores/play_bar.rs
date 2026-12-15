@@ -5,7 +5,6 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use iptv_core::guide::Schedule;
-use iptv_core::organization::Block;
 use iptv_presentation::capabilities::Reason;
 use iptv_presentation::play_bar::Control;
 use iptv_presentation::play_bar::PlayBar;
@@ -211,7 +210,7 @@ impl PlayBarStore {
         let watched: Vec<usize> = history
             .iter()
             .copied()
-            .filter(|&channel| catalog.channel_block(channel) == Block::None)
+            .filter(|&channel| catalog.playback_eligibility(channel).is_allowed())
             .collect();
         let entries = strip::channels(&watched, Some(playing))
             .into_iter()

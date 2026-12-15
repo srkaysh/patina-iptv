@@ -280,7 +280,7 @@ pub(crate) fn zap_target(ui: nsh_core::prelude::Owner, step: isize) -> Option<us
     );
     let catalog = crate::wiring::runtime_owner::schedule();
     zap_from_list(&*catalog, &list, from, step, |channel| {
-        catalog.channel_block(channel) == iptv_core::organization::Block::None
+        catalog.playback_eligibility(channel).is_allowed()
     })
 }
 
