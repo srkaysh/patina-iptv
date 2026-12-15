@@ -6,17 +6,15 @@ link to it instead of repeating it.
 
 | Need | Source of truth |
 |---|---|
-| Layers, dependency rules, crates and the app shell | [Architecture](architecture.md) |
-| Reviewing shared decisions, caller obligations and identity across waits | [Sharing decisions across workflows](architecture/workflow-decisions.md) |
+| Decision ownership, refactoring scorecard, dependency rules, shell, runtime contract and playback | [Architecture](architecture.md) |
 | Assessing existing features for migration | [Evidence and review order](plans/2026-12-12-feature-migration.md) |
 | Shared operations across Live TV, Sports, recording and multiview | [Operation audit and experiments](plans/2026-12-14-operation-audit.md) |
-| The runtime, its service contract, shared live inputs, recording, casting | [runtime](architecture/runtime.md), [service contract](architecture/service-contract.md), [live inputs](architecture/live-inputs.md), [recording, parental and on-demand](architecture/recording-parental-vod.md), [casting](architecture/casting.md) |
 | Subsystem owners, checks and the NSH pin | [Development](development.md), [contribution policy](../CONTRIBUTING.md) |
 | Worked examples for settings, menus, play-bar buttons, pages and source types | [Feature recipes](recipes.md) |
 | Choosing, watching and returning on every input | [Interaction contract](interaction.md) |
 | Platform capabilities, limits and casting | [Platform support](platform-support.md) |
 | Android, iOS, accessibility and performance verification | [Testing](testing.md) |
-| Writing flake-free tests, wait patterns and boundary delays | [Test stability](test-stability.md) |
+| Writing flake-free tests, wait patterns and boundary delays | [Test stability](test-stability.md) · [Audit and evidence](test-stability-audit.md) |
 | Sports matching fixtures, grammar labels and collision regeneration | [Sports matching corpus](sports-matching-corpus.md) |
 | CI selection and required checks | [Validation tiers](ci.md) |
 | Publishing, signing, updates, store submission and privacy disclosures | [Release runbook](release.md) |

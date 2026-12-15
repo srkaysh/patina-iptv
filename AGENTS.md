@@ -17,7 +17,7 @@
 ## Architecture & Platform Invariants
 
 - Runtime owns content and operations. Presentation tracks focus by content
-  identity. Views render state and send actions. [Review workflow changes](docs/architecture/workflow-decisions.md)
+  identity. Views render state and send actions. [Review workflow changes](docs/architecture.md#five-principles)
   for shared decisions, caller obligations and identity across waits.
 - Keep `iptv-core`, `iptv-presentation` and other portable crates nonblocking,
   free of NSH and platform APIs, and buildable for `wasm32-unknown-unknown`.

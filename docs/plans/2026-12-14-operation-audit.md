@@ -8,7 +8,7 @@ between Guide and Sports. Sports carries the original title, subtitle, window
 and source incarnation to the writer. Both guide-removal regressions failed
 on the audited implementation and passed with the fix. The parental store
 now shares the prompt decision while keeping the two completion modes.
-See [current recording behavior](../architecture/recording-parental-vod.md).
+See [current recording behavior](../architecture.md#recording-parental-access-and-vod).
 
 **Start with the identity of what the viewer asked to record.** The app already
 shares recording submission, PIN presentation, stream resolution, capacity

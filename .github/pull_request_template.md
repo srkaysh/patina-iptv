@@ -4,7 +4,7 @@
 
 <!-- For workflow changes, name the decision owner, steps callers gain or lose,
 what survives an async wait and the tests that prove it. See
-https://github.com/teng-lin/patina-iptv/blob/master/docs/architecture/workflow-decisions.md -->
+https://github.com/teng-lin/patina-iptv/blob/master/docs/architecture.md#five-principles -->
 
 ## Release note
 

@@ -4,8 +4,8 @@
 //! Application-owned state and events. This module has no UI toolkit imports.
 //!
 //! The supported query/inspection/repair facade is specified in
-//! `docs/architecture/service-contract.md`; other public helpers remain
-//! experimental.
+//! `docs/architecture.md#internal-service-contract-v1`. Other public helpers
+//! remain experimental.
 //!
 //! A [`Runtime`] is one application owner. Everything it owns (its store
 //! connections, file writer, network executor, refresh pool, settings and
