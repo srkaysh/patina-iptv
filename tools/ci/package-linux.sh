@@ -44,7 +44,13 @@ cp "$runtime/lib/libmpv.so.2" "$stage/opt/patina/lib/"
 patchelf --set-rpath "\$ORIGIN/lib" "$stage/opt/patina/$exe"
 python3 tools/mpv-runtime-unix/runtime.py notices --runtime "$runtime" \
   --output "$stage/opt/patina/notices/mpv-runtime"
-printf '#!/bin/sh\nset -e\ncd /opt/patina\nexec "./%s" "$@"\n' "$exe" > "$stage/usr/bin/patina"
+cat > "$stage/usr/bin/patina" <<'LAUNCHER'
+#!/bin/sh
+set -e
+export MALLOC_ARENA_MAX="${MALLOC_ARENA_MAX:-2}"
+cd /opt/patina
+LAUNCHER
+printf 'exec "./%s" "$@"\n' "$exe" >> "$stage/usr/bin/patina"
 chmod +x "$stage/usr/bin/patina"
 cp "$native/$id.png" "$icon_dir/"
 sed 's/^Exec=.*/Exec=patina/' "$native/$id.desktop" > "$stage/usr/share/applications/$id.desktop"
@@ -77,6 +83,7 @@ deploy_appdir() {
 set -e
 export APPDIR="$(dirname "$(readlink -f "$0")")"
 export LD_LIBRARY_PATH="$APPDIR/usr/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+export MALLOC_ARENA_MAX="${MALLOC_ARENA_MAX:-2}"
 for hook in "$APPDIR"/apprun-hooks/*.sh; do
   [ ! -f "$hook" ] || source "$hook"
 done

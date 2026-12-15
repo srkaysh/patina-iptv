@@ -1,14 +1,21 @@
 //! The process clock and profiling hooks of the native hosts.
 use std::time::Duration;
 
+/// Whether `configure_allocator` should cap glibc malloc arenas given the
+/// process's `MALLOC_ARENA_MAX` value.
+#[cfg(any(all(target_os = "linux", target_env = "gnu"), test))]
+fn should_cap_malloc_arenas(env_val: Option<&std::ffi::OsStr>) -> bool {
+    env_val.is_none_or(|v| v.is_empty())
+}
+
 /// On Linux glibc, cap the number of malloc arenas to 2 before worker threads
 /// start (unless the user explicitly set `MALLOC_ARENA_MAX`), preventing glibc
 /// from creating dozens of 64 MiB per-thread arenas that retain freed pages.
 pub fn configure_allocator() {
     #[cfg(all(target_os = "linux", target_env = "gnu"))]
-    if std::env::var_os("MALLOC_ARENA_MAX").is_none() {
+    if should_cap_malloc_arenas(std::env::var_os("MALLOC_ARENA_MAX").as_deref()) {
         // SAFETY: `mallopt` with `M_ARENA_MAX` and a positive count is safe
-        // and only bounds future glibc arena creation.
+        // before worker threads start and only bounds future glibc arena creation.
         unsafe {
             let _ = libc::mallopt(libc::M_ARENA_MAX, 2);
         }
@@ -17,13 +24,39 @@ pub fn configure_allocator() {
 
 /// Ask the platform allocator to return free heap pages to the OS after large
 /// transient bursts such as playlist or EPG imports.
+///
+/// Runs on a background thread so glibc arena locking and
+/// `madvise(MADV_DONTNEED)` syscalls never stall UI frames. Concurrent calls
+/// while a trim is already in flight are coalesced.
 pub(crate) fn trim_unused_heap() {
     #[cfg(all(target_os = "linux", target_env = "gnu"))]
     {
-        // SAFETY: `malloc_trim(0)` has no preconditions and releases free pages
-        // from glibc arenas back to the kernel.
-        unsafe {
-            let _ = libc::malloc_trim(0);
+        use std::sync::atomic::{AtomicBool, Ordering};
+        static TRIM_IN_FLIGHT: AtomicBool = AtomicBool::new(false);
+        if TRIM_IN_FLIGHT
+            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+            .is_err()
+        {
+            return;
+        }
+        let spawned = std::thread::Builder::new()
+            .name("iptv-heap-trim".into())
+            .spawn(|| {
+                struct Reset;
+                impl Drop for Reset {
+                    fn drop(&mut self) {
+                        TRIM_IN_FLIGHT.store(false, Ordering::Release);
+                    }
+                }
+                let _reset = Reset;
+                // SAFETY: `malloc_trim(0)` has no preconditions and releases
+                // free pages from glibc arenas back to the kernel.
+                unsafe {
+                    let _ = libc::malloc_trim(0);
+                }
+            });
+        if spawned.is_err() {
+            TRIM_IN_FLIGHT.store(false, Ordering::Release);
         }
     }
 }
@@ -108,8 +141,46 @@ mod tests {
     }
 
     #[test]
+    fn malloc_arena_cap_respects_explicit_env_override() {
+        use std::ffi::OsStr;
+        assert!(should_cap_malloc_arenas(None));
+        assert!(should_cap_malloc_arenas(Some(OsStr::new(""))));
+        assert!(!should_cap_malloc_arenas(Some(OsStr::new("4"))));
+    }
+
+    #[test]
     fn allocator_helpers_are_safe_to_call() {
-        configure_allocator();
-        trim_unused_heap();
+        const CHILD: &str = "IPTV_ALLOCATOR_CHILD";
+        if std::env::var_os(CHILD).is_some() {
+            configure_allocator();
+            trim_unused_heap();
+            return;
+        }
+        // Run `configure_allocator` in an isolated single-threaded child
+        // process so `mallopt` is not invoked while libtest worker threads
+        // are active and cannot mutate the parent test runner's arena cap.
+        for env_val in [None, Some("4")] {
+            let mut cmd = std::process::Command::new(std::env::current_exe().unwrap());
+            cmd.args([
+                "--exact",
+                "host::native::process::tests::allocator_helpers_are_safe_to_call",
+                "--test-threads=1",
+            ])
+            .env(CHILD, "1");
+            match env_val {
+                Some(val) => {
+                    cmd.env("MALLOC_ARENA_MAX", val);
+                }
+                None => {
+                    cmd.env_remove("MALLOC_ARENA_MAX");
+                }
+            }
+            let output = cmd.output().expect("spawn allocator helper child");
+            assert!(
+                output.status.success(),
+                "child failed for MALLOC_ARENA_MAX={env_val:?}: {}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+        }
     }
 }

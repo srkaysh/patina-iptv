@@ -445,3 +445,49 @@ fn library_changes_publish_the_tick_before_enforcing_external_player_state() {
         owner.dispose();
     });
 }
+
+#[test]
+fn refresh_progress_updates_activity_and_identifies_terminal_trim_states() {
+    use iptv_core::add_playlist::{FailureKind, ImportCounts, ImportFailure};
+    use iptv_runtime::model::{Activity, SourceId};
+
+    let done = Activity::Done(Ok(ImportCounts::default()));
+    let rejected = Activity::Rejected(ImportFailure::new(FailureKind::Network));
+    assert!(!should_trim_heap_after_refresh(Some(&Activity::Running(
+        None
+    ))));
+    assert!(!should_trim_heap_after_refresh(Some(&Activity::Checking(
+        None
+    ))));
+    assert!(should_trim_heap_after_refresh(Some(&done)));
+    assert!(should_trim_heap_after_refresh(Some(&rejected)));
+    assert!(should_trim_heap_after_refresh(None));
+
+    with_application(|_| {
+        let (owner, shared) = create_root(|| {
+            let shared = SharedStore::new();
+            FixtureStores::default().with(shared).provide();
+            shared
+        });
+        let source = SourceId(1);
+
+        apply(
+            owner,
+            RuntimeEvent::RefreshProgress(source, Some(Activity::Running(None))),
+        );
+        assert!(matches!(
+            shared.library_activity().get(&source),
+            Some(Activity::Running(None))
+        ));
+
+        apply(owner, RuntimeEvent::RefreshProgress(source, Some(done)));
+        assert!(matches!(
+            shared.library_activity().get(&source),
+            Some(Activity::Done(_))
+        ));
+
+        apply(owner, RuntimeEvent::RefreshProgress(source, None));
+        assert!(!shared.library_activity().contains_key(&source));
+        owner.dispose();
+    });
+}

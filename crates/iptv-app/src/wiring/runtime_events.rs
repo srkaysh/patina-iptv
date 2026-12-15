@@ -106,12 +106,12 @@ pub(crate) fn apply(ui: nsh_core::prelude::Owner, event: RuntimeEvent) -> bool {
             crate::root::shared::apply(ui, crate::root::shared::SharedCommand::BumpListVersion);
         }
         RuntimeEvent::RefreshProgress(source, activity) => {
-            let finished = activity.is_none();
+            let trim_heap = should_trim_heap_after_refresh(activity.as_ref());
             crate::root::shared::apply(
                 ui,
                 crate::root::shared::SharedCommand::SetLibraryActivity(source, activity),
             );
-            if finished {
+            if trim_heap {
                 crate::host::trim_unused_heap();
             }
         }
@@ -244,6 +244,16 @@ pub(crate) fn focused_channel(owner: nsh_core::prelude::Owner) -> Option<usize> 
 #[cfg(feature = "test-support")]
 pub(crate) fn account_streams_reported(limit: Option<u32>) {
     crate::wiring::runtime_owner::runtime().emit(RuntimeEvent::AccountStreams(limit));
+}
+
+/// Trim unused heap pages once an import/refresh reaches a terminal state
+/// (`Done` or `Rejected`) or a source's activity is cleared on deletion.
+fn should_trim_heap_after_refresh(activity: Option<&iptv_runtime::model::Activity>) -> bool {
+    matches!(
+        activity,
+        Some(iptv_runtime::model::Activity::Done(_) | iptv_runtime::model::Activity::Rejected(_))
+            | None
+    )
 }
 
 #[cfg(test)]

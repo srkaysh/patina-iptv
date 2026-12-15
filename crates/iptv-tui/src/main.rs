@@ -299,6 +299,7 @@ impl Drop for TerminalGuard {
 }
 
 fn main() -> io::Result<()> {
+    iptv_app::configure_allocator();
     env_logger::init();
     let (video_mode, headless, demo) = parse_args(std::env::args().skip(1));
     let demo_dir = demo.then(seed_demo_profile).transpose()?;
