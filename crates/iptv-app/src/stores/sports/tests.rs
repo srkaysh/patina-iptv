@@ -2748,7 +2748,7 @@ fn a_cup_listing_keeps_partial_coverage_uncertainty_and_certified_words() {
                 incarnation: "generated-lineup".into(),
                 channel: "generated-cup".into(),
             },
-            channel_name: "Generated Cup".into(),
+            channel_name: "Generated Cup 2:1".into(),
             airing: interval(-300, 3_600),
         };
         let mut snapshot = Snapshot {
@@ -2785,6 +2785,12 @@ fn a_cup_listing_keeps_partial_coverage_uncertainty_and_certified_words() {
             let absence = store.absences(&GroupKey::Today).remove(0);
             let row = store.absence_text(&absence);
             assert_eq!(row.title, words, "certified={certified}, cup={listing}");
+            if let Some((name, _)) = &row.cup {
+                assert!(!name.contains("2:1"));
+                store.control(SportsControl::Scores);
+                assert!(store.absence_text(&absence).cup.unwrap().0.contains("2:1"));
+                store.control(SportsControl::Scores);
+            }
             assert_eq!(row.cup.is_some_and(|(_, playable)| playable), listing);
             let panel = panel_lines(store, &Panel::Absence(absence));
             assert!(
@@ -3196,7 +3202,7 @@ fn team_feeds_bulk_save_individual_override_and_reset_keep_trust_first() {
             live.participants[0].key = team.clone();
             let mut other = choice(&live, "Generated Network");
             other.plays = 9;
-            let primary = choice(&live, "Generated Team");
+            let primary = choice(&live, "Generated Team 2:1");
             let mut possible = choice(&live, "Generated Candidate");
             possible.option.status = WatchStatus::Possible;
             let feeds = [&primary, &other, &possible]
@@ -3240,7 +3246,14 @@ fn team_feeds_bulk_save_individual_override_and_reset_keep_trust_first() {
             ) else {
                 panic!("expected picker")
             };
-            assert!(actions(store, &panel).contains(&"Selected · Generated Team".to_owned()));
+            assert!(
+                !actions(store, &panel)
+                    .iter()
+                    .any(|line| line.contains("2:1"))
+            );
+            store.control(SportsControl::Scores);
+            assert!(actions(store, &panel).contains(&"Selected · Generated Team 2:1".to_owned()));
+            store.control(SportsControl::Scores);
             choose(store, &panel, "Generated Network");
             assert_eq!(poll(&mut tasks.take_one()), Poll::Ready(()));
             assert_eq!(preferred(), other.option.channel);

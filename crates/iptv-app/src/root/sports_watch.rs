@@ -1972,6 +1972,50 @@ mod tests {
     }
 
     #[test]
+    fn pending_replay_does_not_hide_the_live_channel_before_admission() {
+        use crate::stores::sports::{Hooks, SportsControl, SportsStore};
+        run_seeded_async(SeedOptions::default(), |env| {
+            Box::pin(async move {
+                let fx = FixtureStores::new(Rc::clone(&env.runtime));
+                let ui = fx.owner;
+                let channel =
+                    iptv_guide::combined::live_identity(&*env.runtime.schedule(), 0).unwrap();
+                let mut game = sample_game("generated-replay", channel, true);
+                game.option.name = "Local B 2:1".into();
+                let option = game.option.clone();
+                let epoch = ui.run(|| {
+                    let epoch = LiveTuneEpoch::new(0);
+                    epoch.provide();
+                    provide(ui);
+                    let t = option.airing;
+                    let store = SportsStore::new(Hooks::default(), now(), t, t);
+                    crate::root::sports::provide_test_hub(store);
+                    store.control(SportsControl::Scores);
+                    epoch
+                });
+                fx.player_store.command(PlayerCommand::SetPlaying(Some(0)));
+                let watch = state(ui).unwrap();
+                assert_eq!(channel_name(ui, &option), "Local B 2:1");
+                watch.pending.set(Some(Pending {
+                    id: epoch.begin(LiveHistoryTiming::OnFirstReady).unwrap().id,
+                    selection: Selection {
+                        game,
+                        ask: false,
+                        overlap: false,
+                        fullscreen: Some(Fullscreen::Direct),
+                        replay: true,
+                    },
+                    prior_live: None,
+                }));
+                assert_eq!(channel_name(ui, &option), "Local B 2:1");
+                watch.pending.set(None);
+                assert_eq!(channel_name(ui, &option), "Local B 2:1");
+                fx.dispose();
+            })
+        });
+    }
+
+    #[test]
     fn prior_live_rejects_stale_identity_after_playlist_replacement_in_returns_to_hub_and_cancel() {
         run_seeded_async(SeedOptions::default(), |env| {
             Box::pin(async move {
@@ -2493,5 +2537,53 @@ mod tests {
                 fx.dispose();
             })
         });
+    }
+}
+
+#[cfg(test)]
+mod replay_title_tests {
+    use super::*;
+    use crate::kit::listing_labels::ReplayLabels;
+    use crate::stores::sports::{Hooks, SportsControl, SportsStore};
+    use iptv_core::{guide::Listing, sports::Interval};
+
+    #[test]
+    fn missing_matchup_uses_a_safe_title_before_replay_registration() {
+        let runtime = nsh_core::element::Runtime::default();
+        let _entered = runtime.enter();
+        let (owner, ()) = nsh_core::element::create_root(|| {
+            crate::kit::i18n::in_language("en", || {
+                let ui = Owner::current();
+                crate::stores::window::FixtureStores::default().provide();
+                let interval = Interval::new(100, 400).unwrap();
+                let store = SportsStore::new(Hooks::default(), 200, interval, interval);
+                crate::root::sports::provide_test_hub(store);
+                store.control(SportsControl::Scores);
+                let option = WatchOption {
+                    event: EventKey("generated".into()),
+                    channel: Identity {
+                        source: 1,
+                        incarnation: "local".into(),
+                        channel: "b".into(),
+                    },
+                    airing: interval,
+                    revision: String::new(),
+                    name: "Local B 2:1".into(),
+                    status: WatchStatus::Confirmed,
+                };
+                assert_eq!(channel_name(ui, &option), "Local B 2:1");
+                let (title, _, _) = labels(ui, &option, None);
+                let replay = ReplayLabels {
+                    title,
+                    channel: "Channel".into(),
+                    league: None,
+                    fixture_replay: None,
+                    verification_hint: None,
+                };
+                let scored = Listing::Title("Northport 2-1 Lake City (FT)".to_owned());
+                assert_eq!(replay.listing(Some(scored)), "Channel");
+            });
+        });
+        owner.dispose();
     }
 }

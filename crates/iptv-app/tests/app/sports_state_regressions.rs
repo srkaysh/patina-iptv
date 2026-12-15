@@ -240,6 +240,252 @@ fn desktop_recent_history_masks_channel_scores_after_relaunch() {
     relaunch_with_watched_channels(home, nsh_core::platform::Idiom::Desktop);
 }
 
+type WindowTitles = crate::recorded::Recorded<std::collections::HashMap<String, Vec<String>>>;
+type Tokens = crate::recorded::Recorded<Vec<u64>>;
+
+/// A headless engine has one observer. Record both the secondary title and
+/// the main replay's exact publication in that observer.
+fn record_window_titles(app: &mut Headless) -> (WindowTitles, Tokens) {
+    use nsh_core::{Command, MountItem, NodeId, desktop::DesktopCommand};
+    use std::collections::HashMap;
+
+    let main = crate::vod_library::player(app);
+    let tokens = Tokens::default();
+    let observed = tokens.clone();
+    let titles = WindowTitles::default();
+    let seen = titles.clone();
+    let windows = crate::recorded::Recorded::<HashMap<NodeId, String>>::default();
+    app.observe(move |_, batch| {
+        for item in &batch.items {
+            if let MountItem::ComponentProps { id, props } = item
+                && *id == main
+            {
+                for (name, source) in props {
+                    if name.as_ref() == "source"
+                        && let Some(token) =
+                            source.as_ref().and_then(|source| source["token"].as_u64())
+                    {
+                        observed.record(|tokens| tokens.push(token));
+                    }
+                }
+            }
+            if let MountItem::Command {
+                id,
+                command: Command::Desktop(command),
+            } = item
+            {
+                let mut resolved = None;
+                let title = match &**command {
+                    DesktopCommand::OpenWindow(open) => {
+                        let name = open.options.id.clone();
+                        windows.record(|map| {
+                            map.insert(*id, name.clone());
+                        });
+                        resolved = Some(name);
+                        open.options.attributes.title.clone()
+                    }
+                    DesktopCommand::SetAttributes(attributes) => {
+                        windows.record(|map| {
+                            resolved = map.get(id).cloned();
+                        });
+                        attributes.title.clone()
+                    }
+                    _ => None,
+                };
+                if let (Some(title), Some(window)) = (title, resolved) {
+                    seen.record(|map| {
+                        map.entry(window).or_default().push(title);
+                    });
+                }
+            }
+        }
+    });
+    (titles, tokens)
+}
+
+fn relaunch_with_watched_channels_then_show_scores(
+    home: crate::isolated::Home,
+    idiom: nsh_core::platform::Idiom,
+) {
+    use iptv_providers::model::ContentKind;
+    use nsh_core::element::Root;
+
+    let completed_imports = crate::sports_playback::observe_refreshes();
+    let server = streams();
+    let playlist = home.path().join("synthetic.m3u");
+    let mut sports_channel = None;
+    let now = crate::support::now().div_euclid(60) * 60;
+    let mut guide = iptv_app::generated_sports_guide(now);
+    let start = iptv_epg::format_xmltv_time(now - 1_800);
+    let stop = iptv_epg::format_xmltv_time(now + 3_600);
+    guide.insert_str(
+        guide.len() - "</tv>".len(),
+        &format!(
+            "<programme channel=\"c\" start=\"{start}\" stop=\"{stop}\">\
+             <title>Northport 2-1 Lake City (FT)</title></programme>"
+        ),
+    );
+    let Fixture {
+        mut app,
+        path,
+        source,
+        home: _home,
+    } = launch_prepared(
+        home,
+        &server,
+        false,
+        guide,
+        |path, source| {
+            let parsed =
+                iptv_providers::m3u::parse_m3u(&std::fs::read_to_string(&playlist).unwrap());
+            let channel = &parsed.channels.items[1].id;
+            crate::isolated::open_database(path)
+                .unwrap()
+                .rename_channel(source, channel, Some(SCORED_HISTORY_FEED))
+                .unwrap();
+            sports_channel = Some(channel.clone());
+        },
+        |config| config.environment.idiom = idiom,
+    );
+    let opens = iptv_app::player_opens(0);
+    step(app.press("id:guide-row >> label:Local C"));
+    step(app.run_for(DELAY));
+    wait_open(&mut app, opens);
+    let before = iptv_app::player_opens(0);
+    open_rail_item(&mut app, "Sports hub");
+    wait_text(&mut app, "sports-focused-event", CURRENT_GAME);
+    step(app.press("role:button[Show scores]"));
+    step(app.wait_for("role:button[Hide scores]"));
+    select(&mut app);
+    wait_open(&mut app, before);
+    step(app.press("id:sports-preview"));
+    step(app.wait_for_gone("id:sports-screen", WAIT));
+    let sports_channel = sports_channel.expect("the renamed sports channel");
+    step(
+        app.wait_outside("both plays were committed to SQLite", WAIT, || {
+            crate::isolated::open_database(&path)
+                .and_then(|store| store.recent(Some(source), Some(ContentKind::Live), 2))
+                .is_ok_and(|rows| rows.len() == 2 && rows[0].item_id == sports_channel)
+        }),
+    );
+    drop(app);
+
+    let completed = completed_imports();
+    let mut config = nsh_engine::EngineConfig::new(Root::of::<iptv_app::App>());
+    config.environment.idiom = idiom;
+    if idiom == nsh_core::platform::Idiom::Desktop {
+        config.environment.os = nsh_core::platform::Os::Linux;
+    }
+    config.viewport =
+        nsh_core::Size::new(nsh_core::prelude::px(1920.0), nsh_core::prelude::px(1080.0));
+    let mut app = Headless::start_controlled(config).unwrap();
+
+    // Cached rows can precede a second publication that retires Details.
+    step(
+        app.wait_outside("the relaunched source finished publishing", WAIT, || {
+            completed_imports() > completed
+        }),
+    );
+    step(app.wait_for("id:guide-row >> label:Local A"));
+    step(app.wait_for("id:guide-row >> text:/Northport 2-1 Lake City/"));
+
+    let (window_titles, _) = record_window_titles(&mut app);
+    // Fresh launch defaults to Hidden: open Sports hub and toggle Show scores for this session.
+    open_rail_item(&mut app, "Sports hub");
+    wait_text(&mut app, "sports-focused-event", CURRENT_GAME);
+    step(app.wait_for("role:button[Show scores]"));
+    step(app.press("role:button[Show scores]"));
+    step(app.wait_for("role:button[Hide scores]"));
+    step(app.back());
+    step(app.wait_for_gone("id:sports-screen", WAIT));
+    step(app.wait_for("id:guide-ui"));
+
+    // Guide Recently watched shows both the scored channel name and scored programme title.
+    step(app.wait_for("id:guide-row >> label:Local A"));
+    step(app.open_guide_groups());
+    step(app.press("id:guide-groups >> role:tab[Recently watched]"));
+    step(app.wait_for_gone("id:guide-row >> label:Local A", WAIT));
+    step(app.wait_for(&format!("id:guide-row >> label:{SCORED_HISTORY_FEED}")));
+    step(app.wait_for("id:guide-row >> text:/Northport 2-1 Lake City/"));
+    step(app.long_press(&format!("id:guide-row >> label:{SCORED_HISTORY_FEED}")));
+    step(app.wait_for(&format!(
+        "id:menu-panel >> role:header[{SCORED_HISTORY_FEED}]"
+    )));
+    step(app.press("id:menu-panel >> text:More options"));
+    step(app.press("id:menu-panel >> text:Details"));
+    step(app.wait_for(&format!(
+        "id:description-layer >> text:/^{SCORED_HISTORY_FEED} · /"
+    )));
+    step(app.back());
+    step(app.wait_for_gone("id:description-layer >> text:/ · /", WAIT));
+
+    if idiom == nsh_core::platform::Idiom::Desktop {
+        // Secondary player window shows the scored channel title when Show scores is on.
+        open_scored_window(&mut app, &window_titles);
+        step(app.press_window_close("player-window-1"));
+        step(app.wait_outside("player-window-1 closed", WAIT, || {
+            !iptv_app::player_has_source(1)
+        }));
+    }
+
+    step(app.open_guide_groups());
+    step(app.press("id:guide-groups >> role:tab[All channels]"));
+    step(app.wait_for("id:guide-row >> label:Local A"));
+    watch_from_guide(&mut app, "Local A");
+
+    if idiom == nsh_core::platform::Idiom::Tv {
+        open_recent_strip(&mut app);
+        step(app.wait_for("id:recent-strip-channel >> text:/Thornwick United 2-1/"));
+        step(app.back());
+        step(app.wait_for_gone("id:recent-strip", WAIT));
+
+        step(app.remote_tap(RemoteKey::Left));
+        step(app.wait_for("id:channel-list >> role:row >> text:/Local A.*▶/"));
+        step(app.remote_tap(RemoteKey::Left));
+        step(app.press("id:channel-list-groups >> role:tab[Recently watched]"));
+        step(app.wait_for("id:channel-list >> role:row >> text:/Thornwick United 2-1/"));
+        step(app.wait_for("id:channel-list >> text:/Northport 2-1 Lake City/"));
+        step(app.remote_tap(RemoteKey::Left));
+        let recent = "id:channel-list-groups >> role:tab[Recently watched]";
+        step(app.wait_for(recent));
+        assert!(app.screen().accessibility_state(recent).unwrap().selected);
+        step(app.back());
+        step(app.back());
+
+        step(app.remote_tap(RemoteKey::Guide));
+        step(app.long_press("id:guide-row >> label:Local C"));
+        step(app.press("id:menu-panel >> text:More options"));
+        step(app.press("id:menu-panel >> text:Manage favorites…"));
+        step(app.wait_for("id:favorites-editor >> text:/Favorites · Recently watched/"));
+        step(app.wait_for("id:favorites-editor >> text:/Thornwick United 2-1/"));
+    } else {
+        step(app.press_key("shift+right"));
+        step(app.wait_for("id:chooser-items >> text:/Thornwick United 2-1/"));
+        step(app.wait_for("id:chooser-items >> text:/Northport 2-1 Lake City/"));
+        step(app.press_key("escape"));
+        step(app.wait_for_gone("id:chooser-items >> text:/Thornwick United 2-1/", WAIT));
+
+        crate::desktop_workflows::show_controls(&mut app, "id:play-bar-multiview");
+        step(app.press("id:play-bar-multiview"));
+        step(app.press("id:multiview-picker >> role:tab[Recently watched]"));
+        step(app.wait_for("id:multiview-picker >> text:/Recently watched · /"));
+        step(app.wait_for("id:multiview-picker-channels >> text:/Thornwick United 2-1/"));
+        step(app.wait_for("id:multiview-picker-channels >> text:/Northport 2-1 Lake City/"));
+    }
+}
+
+#[test]
+fn tv_recent_history_shows_scores_after_relaunch_when_shown() {
+    let Some(home) = sports_home!() else { return };
+    relaunch_with_watched_channels_then_show_scores(home, nsh_core::platform::Idiom::Tv);
+}
+
+#[test]
+fn desktop_recent_history_and_secondary_window_show_scores_after_relaunch() {
+    let Some(home) = sports_home!() else { return };
+    relaunch_with_watched_channels_then_show_scores(home, nsh_core::platform::Idiom::Desktop);
+}
+
 const GUIDE_BANNER_HINT: &str = "id:player-banner-hint";
 
 fn watch_from_guide(app: &mut Headless, channel: &str) {
@@ -374,24 +620,348 @@ fn touch_only_live_tv_banner_has_no_hint_on_a_verified_airing() {
     wait_guide_banner_hint(app);
 }
 
-fn record_tokens(app: &mut Headless) -> crate::recorded::Recorded<Vec<u64>> {
-    let tokens = crate::recorded::Recorded::<Vec<u64>>::default();
-    let observed = tokens.clone();
-    app.observe(move |_, batch| {
-        for item in &batch.items {
-            if let nsh_core::MountItem::ComponentProps { props, .. } = item {
-                for (name, source) in props {
-                    if name.as_ref() == "source"
-                        && let Some(token) =
-                            source.as_ref().and_then(|source| source["token"].as_u64())
-                    {
-                        observed.record(|tokens| tokens.push(token));
-                    }
-                }
-            }
-        }
+fn record_tokens(app: &mut Headless) -> Tokens {
+    record_window_titles(app).1
+}
+
+fn open_scored_window(app: &mut Headless, window_titles: &WindowTitles) {
+    step(app.right_click(&format!("id:guide-row >> label:{SCORED_HISTORY_FEED}")));
+    let open = "id:menu-panel >> role:menuitem[Open in new window]";
+    step(app.wait_for(open));
+    step(app.run_until("Open in new window enabled", WAIT, |screen| {
+        screen
+            .accessibility_state(open)
+            .is_ok_and(|state| !state.disabled)
+    }));
+    step(app.press(open));
+    step(app.wait_outside("secondary source published", WAIT, || {
+        iptv_app::player_has_source(1)
+    }));
+    window_titles.wait(
+        app,
+        "secondary player window shows scored channel title",
+        WAIT,
+        |titles| {
+            titles
+                .get("player-window-1")
+                .and_then(|titles| titles.last())
+                .is_some_and(|title| title.contains("Thornwick United 2-1"))
+        },
+    );
+}
+
+#[test]
+fn replay_privacy_leaves_other_live_windows_shown() {
+    let Some(home) = sports_home!() else { return };
+    check_replay_window(home, true);
+}
+
+#[test]
+fn replay_privacy_keeps_hidden_live_window_labels_during_seek() {
+    let Some(home) = sports_home!() else { return };
+    check_replay_window(home, false);
+}
+
+fn check_replay_window(home: crate::isolated::Home, shown: bool) {
+    let server = streams();
+    let guide = iptv_app::generated_sports_guide(crate::support::now());
+    let playlist = home.path().join("synthetic.m3u");
+    let mut fixture = launch_prepared(
+        home,
+        &server,
+        true,
+        guide,
+        |path, source| {
+            let parsed =
+                iptv_providers::m3u::parse_m3u(&std::fs::read_to_string(playlist).unwrap());
+            crate::isolated::open_database(path)
+                .unwrap()
+                .rename_channel(
+                    source,
+                    &parsed.channels.items[2].id,
+                    Some(SCORED_HISTORY_FEED),
+                )
+                .unwrap();
+        },
+        |config| {
+            config.environment.idiom = nsh_core::platform::Idiom::Desktop;
+            config.environment.os = nsh_core::platform::Os::Linux;
+        },
+    );
+    let app = &mut fixture.app;
+    let main = crate::vod_library::player(app);
+    let (titles, tokens) = record_window_titles(app);
+    open_rail_item(app, "Sports hub");
+    wait_text(app, "sports-focused-event", CURRENT_GAME);
+    step(app.press("role:button[Show scores]"));
+    step(app.wait_for("role:button[Hide scores]"));
+    step(app.back());
+    step(app.wait_for_gone("id:sports-screen", WAIT));
+    open_scored_window(app, &titles);
+    open_rail_item(app, "Sports hub");
+    wait_text(app, "sports-focused-event", CURRENT_GAME);
+    if !shown {
+        step(app.press("role:button[Hide scores]"));
+        step(app.wait_for("role:button[Show scores]"));
+    }
+    tokens.record(Vec::clear);
+    titles.record(|titles| {
+        let changes = titles.get_mut("player-window-1").unwrap();
+        let current = changes.pop().unwrap();
+        changes.clear();
+        changes.push(current);
     });
-    tokens
+    step(app.press_key("m"));
+    wait_panel_title(app, CURRENT_GAME);
+    step(app.press("id:menu-panel >> role:menuitem[/^Start from beginning/]"));
+    let observed = tokens.wait(
+        app,
+        "replay published on the main surface",
+        WAIT,
+        |tokens| !tokens.is_empty(),
+    );
+    app.engine().control().dispatch_event(
+        main,
+        nsh_core::EventKind::NativeEvent,
+        nsh_core::EventPayload::Native {
+            name: "state".into(),
+            data: json!({"state":"ready","token":observed.last().unwrap()}),
+        },
+    );
+    app.settle();
+    step(app.wait_for_gone("id:sports-screen", WAIT));
+    if !shown {
+        titles.wait(
+            app,
+            "secondary title protected during replay",
+            WAIT,
+            |titles| {
+                titles["player-window-1"]
+                    .last()
+                    .is_some_and(|name| name.starts_with("Channel"))
+            },
+        );
+        titles.record(|titles| titles.get_mut("player-window-1").unwrap().clear());
+        let before = iptv_app::player_opens(0);
+        step(app.press_key("i"));
+        step(app.wait_for("id:player-card"));
+        step(app.press_key("right"));
+        step(app.wait_for("id:player-time-line >> text:/^⇢/"));
+        step(app.press_key("enter"));
+        step(app.wait_outside("seek published", WAIT, || {
+            iptv_app::player_opens(0) > before
+        }));
+        app.settle();
+        titles.never("seek exposed a result in the secondary title", |titles| {
+            titles["player-window-1"]
+                .iter()
+                .any(|title| title.contains("Thornwick United 2-1"))
+        });
+        return;
+    }
+    titles.never(
+        "main replay changed independent live window privacy",
+        |titles| {
+            titles["player-window-1"]
+                .iter()
+                .any(|title| !title.contains("Thornwick United 2-1"))
+        },
+    );
+}
+
+enum ReplayRecovery {
+    CancelPin,
+    SeekBeforeReady,
+    RetryBeforeReady,
+    Retry,
+    Reauthorize,
+    Seeking,
+}
+
+#[test]
+fn replay_privacy_on_cancelled_replacement_before_ready() {
+    let Some(home) = sports_home!() else { return };
+    check_replay_recovery(home, ReplayRecovery::CancelPin);
+}
+
+#[test]
+fn replay_privacy_on_seek_before_ready() {
+    let Some(home) = sports_home!() else { return };
+    check_replay_recovery(home, ReplayRecovery::SeekBeforeReady);
+}
+
+#[test]
+fn replay_privacy_on_initial_failure() {
+    let Some(home) = sports_home!() else { return };
+    check_replay_recovery(home, ReplayRecovery::RetryBeforeReady);
+}
+
+#[test]
+fn replay_privacy_on_retry() {
+    let Some(home) = sports_home!() else { return };
+    check_replay_recovery(home, ReplayRecovery::Retry);
+}
+
+#[test]
+fn replay_privacy_on_reauthorization() {
+    let Some(home) = sports_home!() else { return };
+    check_replay_recovery(home, ReplayRecovery::Reauthorize);
+}
+
+#[test]
+fn replay_privacy_in_details_while_seeking() {
+    let Some(home) = sports_home!() else { return };
+    check_replay_recovery(home, ReplayRecovery::Seeking);
+}
+
+fn check_replay_recovery(home: crate::isolated::Home, scenario: ReplayRecovery) {
+    let server = streams();
+    let guide = iptv_app::generated_sports_guide(crate::support::now());
+    let mut fixture =
+        crate::sports_playback::scored_replay_fixture(home, &server, guide, |path, source| {
+            if matches!(scenario, ReplayRecovery::CancelPin) {
+                lock(&server, path, source, &["Local C".to_owned()]);
+            }
+        });
+    let app = &mut fixture.app;
+
+    open_rail_item(app, "Sports hub");
+    wait_text(app, "sports-focused-event", CURRENT_GAME);
+    step(app.press("role:button[Show scores]"));
+    step(app.wait_for("role:button[Hide scores]"));
+    let before_ready = matches!(
+        scenario,
+        ReplayRecovery::CancelPin
+            | ReplayRecovery::RetryBeforeReady
+            | ReplayRecovery::SeekBeforeReady
+    );
+    if before_ready {
+        let before = iptv_app::player_opens(0);
+        select(app);
+        wait_open(app, before);
+        step(app.press("id:sports-preview"));
+        step(app.wait_for_gone("id:sports-screen", WAIT));
+        step(app.press_key("enter"));
+        step(app.wait_for("id:play-bar-details"));
+        step(app.press("id:play-bar-details"));
+    } else {
+        step(app.press_key("m"));
+    }
+    let tokens = record_tokens(app);
+    let before = iptv_app::player_opens(0);
+    wait_panel_title(app, CURRENT_GAME);
+    step(app.press("id:menu-panel >> role:menuitem[/^Start from beginning/]"));
+    if before_ready {
+        step(app.wait_outside("initial replay published", WAIT, || {
+            iptv_app::player_opens(0) > before
+        }));
+    } else {
+        wait_open(app, before);
+        step(app.wait_for_gone("id:sports-screen", WAIT));
+    }
+    let original = tokens.wait(app, "replay published", WAIT, |t| !t.is_empty());
+    let token = *original.last().unwrap();
+    let before = iptv_app::player_opens(0);
+    match scenario {
+        ReplayRecovery::CancelPin => {
+            step(app.press_key("up"));
+            step(app.run_for(DELAY));
+            step(app.wait_for(PIN_PROMPT));
+            step(app.press("id:parental-cancel"));
+            step(app.wait_for_gone(PIN_PROMPT, WAIT));
+            send(app, "state", json!({"state":"ready","token":token}));
+            assert_eq!(iptv_app::player_opens(0), before);
+            assert!(!app.screen().matches("id:game-check").unwrap());
+            step(app.press_key("i"));
+            step(app.wait_for("id:player-card"));
+            assert!(
+                !app.screen()
+                    .matches("id:player-card >> text:/Local B 2:1/")
+                    .unwrap(),
+                "cancelled replacement leaked replay score"
+            );
+            step(app.wait_for("id:player-card >> text:/Channel [0-9]+/"));
+            return;
+        }
+        ReplayRecovery::RetryBeforeReady | ReplayRecovery::Retry => {
+            send(
+                app,
+                "error",
+                json!({"code":"ERROR_CODE_PARSING_MANIFEST_MALFORMED","token":token}),
+            );
+            step(app.wait_for("id:player-retry"));
+            step(app.press("id:player-retry"));
+            wait_open(app, before);
+            step(app.wait_for_gone("id:player-retry", WAIT));
+        }
+        ReplayRecovery::Reauthorize => {
+            send(app, "reauthorize", json!({"token": token, "allowed": true}));
+            step(app.run_for(DELAY));
+            wait_open(app, before);
+        }
+        ReplayRecovery::Seeking | ReplayRecovery::SeekBeforeReady => {
+            step(app.press_key("i"));
+            step(app.wait_for("id:player-card >> text:/Channel [0-9]+/"));
+            step(app.press_key("right"));
+            step(app.wait_for("id:player-time-line >> text:/^⇢/"));
+            step(app.press_key("enter"));
+            // Hold native Ready until after inspecting Details.
+            step(app.wait_outside("seek published", WAIT, || {
+                iptv_app::player_opens(0) > before
+            }));
+        }
+    }
+    let current = tokens.wait(app, "replacement replay published", WAIT, |values| {
+        values.last().is_some_and(|current| *current != token)
+    });
+    // A delayed refusal for the previous transport cannot stop its replacement.
+    send(app, "reauthorize", json!({"token":token,"allowed":false}));
+    assert!(iptv_app::player_has_source(0));
+    if app
+        .screen()
+        .matches("id:player-card >> text:/Channel [0-9]+|Local B/")
+        .unwrap()
+    {
+        step(app.back());
+        step(app.wait_for_gone("id:player-card", WAIT));
+    }
+    step(app.press_key("enter"));
+    step(app.wait_for("id:play-bar-details"));
+    assert!(
+        !app.screen()
+            .matches("id:play-bar-layer >> text:/Local B 2:1/")
+            .unwrap(),
+        "score leaked after recovery"
+    );
+    step(app.wait_for("id:play-bar-layer >> text:/Channel [0-9]+/"));
+    step(app.press("id:play-bar-details"));
+    assert!(
+        !app.screen()
+            .matches("id:description-layer >> text:/Local B 2:1/")
+            .unwrap(),
+        "unmasked ordinary details"
+    );
+    wait_panel_title(app, CURRENT_GAME);
+    assert!(
+        !app.screen()
+            .matches("id:menu-panel >> role:menuitem[/Local B 2:1/]")
+            .unwrap()
+    );
+    if matches!(
+        scenario,
+        ReplayRecovery::Seeking | ReplayRecovery::SeekBeforeReady
+    ) {
+        send(
+            app,
+            "state",
+            json!({"state":"ready","token":current.last().unwrap()}),
+        );
+    }
+    step(app.back());
+    step(app.wait_for_gone("id:menu-title", WAIT));
+    step(app.back());
+    wait_text(app, "sports-focused-event", CURRENT_GAME);
+    step(app.wait_for("role:button[Hide scores]"));
 }
 
 #[test]

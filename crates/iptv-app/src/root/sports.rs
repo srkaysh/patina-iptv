@@ -1424,3 +1424,12 @@ fn now_unix() -> i64 {
         iptv_core::guide::unix_of(&*schedule, crate::kit::clock::now_minute_in(&*schedule))
     }
 }
+
+#[cfg(test)]
+pub(super) fn provide_test_hub(store: SportsStore) {
+    provide_context(SportsPreference {
+        enabled: signal(true),
+        watch_enabled: true,
+    });
+    provide_context(store);
+}

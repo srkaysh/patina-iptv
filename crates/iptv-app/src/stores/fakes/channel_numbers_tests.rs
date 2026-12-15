@@ -47,6 +47,33 @@ fn an_open_history_drops_its_numbers_when_they_are_turned_off() {
     owner.dispose();
 }
 
+#[test]
+fn an_evicted_history_row_does_not_reuse_a_previously_shown_score() {
+    let runtime = Runtime::default();
+    let _entered = runtime.enter();
+    let (owner, (store, cleared)) = create_root(|| {
+        let mut port = history_of_local_e();
+        port.history[0].name = "Local E 2:1".into();
+        let cleared = Rc::clone(&port.cleared);
+        let mut hooks = chooser::hooks();
+        hooks.channel_number = Rc::new(|index| Some(index as u32 + 1));
+        hooks.play_recent = Rc::new(|_| panic!("cannot play a cleared entry"));
+        let store = ChooserStore::new(port, NoTasks, hooks);
+        store.open(Kind::History);
+        (store, cleared)
+    });
+    assert!(store.row(0).unwrap().label.contains("Local E 2:1"));
+    // The owner no longer returns a row for this key. Its cached label
+    // came from an earlier privacy decision and can contain results.
+    cleared.set(true);
+    assert!(!store.row(0).unwrap().label.contains("2:1"));
+    store.pick(0);
+    let row = store.row(0).expect("cleared placeholder");
+    assert!(row.disabled);
+    assert!(!row.label.contains('5'));
+    owner.dispose();
+}
+
 /// A History of Local E, channel 4 of the catalog by its key.
 fn history_of_local_e() -> chooser::FakeChooserPort {
     let port = chooser::FakeChooserPort {
@@ -123,4 +150,33 @@ fn a_channel_search_result_drops_its_number_when_numbers_are_turned_off() {
     shown.set(false);
     assert_eq!(line(), "Local E");
     owner.dispose();
+}
+
+#[test]
+fn mounted_history_updates_when_another_window_clears_recent_channels() {
+    use super::playback_controllers_tests::{
+        FixtureStores,
+        seeded::{SeedOptions, run_seeded_async},
+    };
+    use crate::stores::shared::SharedCommand;
+    run_seeded_async(SeedOptions::default(), |env| {
+        Box::pin(async move {
+            let fx = FixtureStores::new(Rc::clone(&env.runtime));
+            let ui = fx.owner;
+            let key = env.runtime.schedule().channel_key(0).unwrap();
+            env.runtime.record_played(&key);
+            let label = ui.run(|| {
+                let chooser =
+                    crate::root::chooser::build_chooser_store(ui, Rc::clone(&env.runtime));
+                chooser.open(Kind::History);
+                computed(move || chooser.row(0).unwrap().label)
+            });
+            let shown = label.get();
+            assert!(env.runtime.clear_recent_channels().await);
+            assert!(env.runtime.recent_channels().is_empty());
+            crate::root::shared::apply(ui, SharedCommand::BumpListVersion);
+            assert_ne!(label.get(), shown);
+            fx.dispose();
+        })
+    });
 }

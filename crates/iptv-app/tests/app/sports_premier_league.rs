@@ -919,6 +919,82 @@ fn premier_league_failure_card_tries_another_verified_channel() {
     step(app.wait_for("id:player-banner >> text:/Crown Sports Main Event/"));
 }
 
+// The screen's description is a separate field from an accessibility hint.
+// Capture the latter by node so a different search result cannot satisfy it.
+fn search_hints(
+    app: &mut Headless,
+) -> crate::recorded::Recorded<std::collections::HashMap<nsh_core::NodeId, String>> {
+    let hints = crate::recorded::Recorded::<std::collections::HashMap<_, _>>::default();
+    let seen = hints.clone();
+    app.observe(move |_, batch| {
+        for item in &batch.items {
+            if let nsh_core::MountItem::ViewProps { id, props } = item
+                && props.test_id.as_deref() == Some("search-result")
+            {
+                seen.record(|hints| {
+                    hints.insert(
+                        *id,
+                        props
+                            .accessibility
+                            .hint
+                            .as_deref()
+                            .unwrap_or_default()
+                            .to_owned(),
+                    );
+                });
+            }
+        }
+    });
+    hints
+}
+
+#[test]
+fn premier_league_search_follows_show_scores() {
+    fn here() {}
+    let scenario = PremierLeagueScenario::Playing;
+    let Some(home) = isolated(std::any::type_name_of_val(&here), scenario) else {
+        return;
+    };
+    let (mut fixture, _, _server) = launch_matchday(home, scenario, "THU");
+    let app = &mut fixture.app;
+    open_hub(app, MAIN);
+    step(app.press("role:button[Show scores]"));
+    step(app.wait_for("role:button[Hide scores]"));
+    // Back leaves this replay running in preview. A different game in
+    // Search still follows the session preference.
+    league_agenda(app);
+    open_panel(app, MAIN);
+    let before = iptv_app::player_opens(0);
+    step(app.press("id:menu-panel >> role:menuitem[/^Watch from kick-off/]"));
+    wait_open(app, before);
+    step(app.wait_for("id:player-banner >> text:/Watching from kick-off.*scores hidden/"));
+    step(app.back());
+    if !app.screen().matches("id:sports-agenda-events").unwrap() {
+        step(app.back());
+    }
+    step(app.wait_for("id:sports-screen"));
+    step(app.wait_for("role:button[Hide scores]"));
+    let hints = search_hints(app);
+    step(app.press("id:sports-screen >> role:button[Search]"));
+    step(app.type_text("id:search-field", "Abbotsleigh"));
+    let result = "id:search-screen >> role:button[Abbotsleigh – Kestrel Park Rangers]";
+    // Advance only the input debounce. Wait for results with app time held.
+    step(app.run_for(Duration::from_millis(200)));
+    step(app.wait_for(&format!("{result} >> text:/^Premier League · Full time ·/")));
+    assert!(
+        app.screen()
+            .matches(&format!("{result} >> text:/1–1/"))
+            .unwrap()
+    );
+    let id = app.screen().id(result).unwrap();
+    let seen = hints.wait(app, "finished fixture accessibility hint", WAIT, |hints| {
+        hints
+            .get(&id)
+            .is_some_and(|hint| hint.contains("Full time"))
+    });
+    assert!(seen[&id].contains("1–1"));
+}
+
 #[test]
 fn premier_league_search_reads_full_time_on_a_finished_match() {
     fn here() {}
@@ -941,11 +1017,24 @@ fn premier_league_search_reads_full_time_on_a_finished_match() {
     });
     let app = &mut fixture.app;
     open_hub(app, MAIN);
+    let hints = search_hints(app);
     step(app.press("id:sports-screen >> role:button[Search]"));
     step(app.type_text("id:search-field", "Abbotsleigh"));
     step(app.run_for(Duration::from_millis(200)));
     let result = "id:search-screen >> role:button[Abbotsleigh – Kestrel Park Rangers]";
     step(app.wait_for(&format!("{result} >> text:/^Premier League · Full time ·/")));
+    assert!(
+        !app.screen()
+            .matches(&format!("{result} >> text:/1–1/"))
+            .unwrap()
+    );
+    let id = app.screen().id(result).unwrap();
+    let seen = hints.wait(app, "finished fixture accessibility hint", WAIT, |hints| {
+        hints
+            .get(&id)
+            .is_some_and(|hint| hint.contains("Full time"))
+    });
+    assert!(!seen[&id].contains("1–1"));
     step(app.wait_for(
         "id:search-screen >> text:Open a fixture for match details and local watch options",
     ));

@@ -313,6 +313,144 @@ fn a_sports_replay_keeps_channel_scores_out_of_playback_labels() {
 }
 
 #[test]
+fn a_sports_replay_keeps_scores_hidden_even_when_hub_shows_scores() {
+    fn here() {}
+    let Some(home) = crate::isolated::run_with_env(
+        std::any::type_name_of_val(&here),
+        &[("PATINA_SPORTS_HUB", "1")],
+    ) else {
+        return;
+    };
+    let guide = iptv_app::generated_sports_guide(crate::support::now());
+    check_replay_privacy(home, guide, CURRENT_GAME, "Start from beginning");
+}
+
+#[test]
+fn watch_from_kickoff_keeps_scores_hidden_even_when_hub_shows_scores() {
+    fn here() {}
+    let Some(home) = crate::isolated::run_with_env(
+        std::any::type_name_of_val(&here),
+        &[("PATINA_SPORTS_HUB", "1")],
+    ) else {
+        return;
+    };
+    let guide = iptv_app::generated_sports_guide(crate::support::now())
+        .replace(
+            "Northport vs Lake City",
+            "Premier League: Thornwick United v Calderby Rovers",
+        )
+        .replace(
+            "<category>NBA</category>",
+            "<category>Premier League</category>",
+        );
+    check_replay_privacy(
+        home,
+        guide,
+        "Thornwick United – Calderby Rovers",
+        "Watch from kick-off",
+    );
+}
+
+pub(super) fn scored_replay_fixture(
+    home: Home,
+    server: &Server,
+    guide: String,
+    prepare: impl FnOnce(&std::path::Path, iptv_store_sqlite::SourceId),
+) -> Fixture {
+    let playlist = home.path().join("synthetic.m3u");
+    launch_prepared(
+        home,
+        server,
+        true,
+        guide,
+        |path, source| {
+            prepare(path, source);
+            let channels =
+                iptv_providers::m3u::parse_m3u(&std::fs::read_to_string(playlist).unwrap());
+            open_database(path)
+                .unwrap()
+                .rename_channel(source, &channels.channels.items[1].id, Some("Local B 2:1"))
+                .unwrap();
+        },
+        |_| {},
+    )
+}
+
+fn check_replay_privacy(home: Home, guide: String, game: &str, replay: &str) {
+    let server = streams();
+    let mut fixture = scored_replay_fixture(home, &server, guide, |_, _| {});
+    let app = &mut fixture.app;
+    open_rail_item(app, "Sports hub");
+    wait_text(app, "sports-focused-event", game);
+    step(app.press("role:button[Show scores]"));
+    step(app.wait_for("role:button[Hide scores]"));
+
+    let before = iptv_app::player_opens(0);
+    step(app.press_key("m"));
+    wait_panel_title(app, game);
+    step(app.press(&format!("id:menu-panel >> role:menuitem[/^{replay}/]")));
+    wait_open(app, before);
+    step(app.wait_for_gone("id:sports-screen", WAIT));
+
+    // Replay keeps scores hidden for this playback even though Show scores is on.
+    step(app.press_key("i"));
+    step(app.wait_for("id:player-card >> text:/Channel [0-9]+/"));
+    assert!(
+        !app.screen()
+            .matches("id:player-card >> text:/Local B 2:1/")
+            .unwrap()
+    );
+    let before_seek = iptv_app::player_opens(0);
+    step(app.press_key("right"));
+    step(app.wait_for("id:player-time-line >> text:/^⇢/"));
+    step(app.press_key("enter"));
+    wait_open(app, before_seek);
+    step(app.wait_for("id:player-card >> text:/Channel [0-9]+/"));
+    assert!(
+        !app.screen()
+            .matches("id:player-card >> text:/Local B 2:1/")
+            .unwrap()
+    );
+    step(app.back());
+    step(app.wait_for_gone("id:player-card", WAIT));
+    step(app.press_key("enter"));
+    step(app.wait_for("id:play-bar-layer >> text:/Channel [0-9]+/"));
+    assert!(
+        !app.screen()
+            .matches("id:play-bar-layer >> text:/Local B 2:1/")
+            .unwrap()
+    );
+
+    step(app.press("id:play-bar-details"));
+    wait_panel_title(app, game);
+    assert!(
+        !app.screen()
+            .matches("id:menu-panel >> role:menuitem[/Local B 2:1/]")
+            .unwrap()
+    );
+    step(app.back());
+    step(app.wait_for_gone("id:menu-title", WAIT));
+
+    // Leaving the replay back to Sports preserves Show scores, and live playback shows it.
+    step(app.back());
+    step(app.wait_for("id:sports-screen"));
+    step(app.wait_for("role:button[Hide scores]"));
+    let live_opens = iptv_app::player_opens(0);
+    step(app.press_key("enter"));
+    step(app.run_for(DELAY));
+    wait_open(app, live_opens);
+    step(app.press("id:sports-preview"));
+    step(app.wait_for_gone("id:sports-screen", WAIT));
+    step(app.wait_for("id:player-banner >> text:/Local B 2:1/"));
+    step(app.press_key("i"));
+    step(app.wait_for("id:player-card >> text:/Local B 2:1/"));
+    step(app.back());
+    step(app.wait_for_gone("id:player-card", WAIT));
+    step(app.press_key("enter"));
+    step(app.wait_for("id:play-bar-layer >> text:/Local B 2:1/"));
+}
+
+#[test]
 fn an_ordinary_guide_replay_returns_to_the_guide_after_the_same_sports_replay() {
     fn here() {}
     let Some(home) = crate::isolated::run_with_env(
@@ -1770,13 +1908,10 @@ fn kickoff_test_home(name: &str) -> Option<Home> {
     )
 }
 
-fn relaunch_at_kickoff(home: Home, server: &Server, hub: bool) -> Fixture {
-    use nsh_core::{Command, element::Root, notifications::NotificationCommand, time::Clock};
-    use std::{
-        sync::atomic::{AtomicUsize, Ordering},
-        time::UNIX_EPOCH,
-    };
-
+/// Count completed imports after the last guide publication. These
+/// relaunch tests each run in a fresh child with a single synthetic source.
+pub(super) fn observe_refreshes() -> impl Fn() -> usize {
+    use std::sync::atomic::{AtomicUsize, Ordering};
     struct Refreshes(AtomicUsize);
     impl log::Log for Refreshes {
         fn enabled(&self, meta: &log::Metadata<'_>) -> bool {
@@ -1800,6 +1935,14 @@ fn relaunch_at_kickoff(home: Home, server: &Server, hub: bool) -> Fixture {
     log::set_logger(&REFRESHES).expect("this process's only logger");
     log::set_max_level(log::LevelFilter::Info);
 
+    || REFRESHES.0.load(Ordering::Relaxed)
+}
+
+fn relaunch_at_kickoff(home: Home, server: &Server, hub: bool) -> Fixture {
+    use nsh_core::{Command, element::Root, notifications::NotificationCommand, time::Clock};
+    use std::time::UNIX_EPOCH;
+
+    let completed_imports = observe_refreshes();
     let now = crate::support::now().div_euclid(60) * 60;
     let kickoff = now + 3_600;
     let clock = |seconds_before| {
@@ -1829,7 +1972,7 @@ fn relaunch_at_kickoff(home: Home, server: &Server, hub: bool) -> Fixture {
     step(app.wait_for("id:menu-panel >> role:menuitem[Cancel reminder]"));
     drop(app);
 
-    let completed = REFRESHES.0.load(Ordering::Relaxed);
+    let completed = completed_imports();
     let mut config = nsh_engine::EngineConfig::new(Root::of::<iptv_app::App>());
     config.clock = clock(60);
     config.viewport = Size::new(px(390.0), px(740.0));
@@ -1858,7 +2001,7 @@ fn relaunch_at_kickoff(home: Home, server: &Server, hub: bool) -> Fixture {
     // that supersedes Watch's admission. This report follows the final swap.
     step(
         app.wait_outside("the relaunched source finished publishing", WAIT, || {
-            REFRESHES.0.load(Ordering::Relaxed) > completed
+            completed_imports() > completed
         }),
     );
     if hub {

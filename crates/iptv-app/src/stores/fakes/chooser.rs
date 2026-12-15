@@ -13,6 +13,7 @@ use crate::stores::{
 #[derive(Default)]
 pub(crate) struct FakeChooserPort {
     pub(crate) history: Vec<HistoryItem>,
+    pub(crate) cleared: Rc<std::cell::Cell<bool>>,
     /// The catalog's channels by key.
     pub(crate) channels: Rc<std::cell::RefCell<std::collections::HashMap<String, usize>>>,
 }
@@ -27,6 +28,9 @@ impl ChooserPort for FakeChooserPort {
         playing: Option<usize>,
         _now_minute: i32,
     ) -> (Vec<HistoryItem>, Option<usize>) {
+        if self.cleared.get() {
+            return (Vec::new(), None);
+        }
         let current = self
             .history
             .iter()
