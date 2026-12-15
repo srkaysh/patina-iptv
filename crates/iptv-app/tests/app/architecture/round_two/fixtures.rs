@@ -1419,6 +1419,8 @@ fn role_evidence_distinguishes_a_silent_predicate_and_a_notification() {
             pub fn entry_blocked() -> bool { store().entry_blocked() }
             pub fn exit_blocked() -> bool { store().exit_blocked() }
             pub use actions::start as go;
+            // Outside the role inventory. Do not inherit the local actions::start role.
+            pub use crate::actions::start as external;
             pub use crate::root::example::actions::start as via_crate;
             pub use super::example::actions::start as via_parent;
             pub use self::actions::start as via_self;

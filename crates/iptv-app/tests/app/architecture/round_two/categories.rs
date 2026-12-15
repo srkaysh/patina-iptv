@@ -172,12 +172,12 @@ pub(super) fn roles(sources: &[Source]) -> Vec<String> {
             matches!(item, Item::Use(entry) if !matches!(entry.vis, syn::Visibility::Inherited))
         }));
         for (alias, path) in exports.into_paths() {
-            let path = Imports::absolute(path, &module);
-            let target = path.join("::");
-            let target = if matches!(path.first().map(String::as_str), Some("root" | "stores")) {
-                target
-            } else {
-                format!("{module}::{target}")
+            // Preserve the anchor before absolute() removes a leading crate.
+            let target = match path.first().map(String::as_str) {
+                Some("crate" | "self" | "super" | "root" | "stores") => {
+                    Imports::absolute(path, &module).join("::")
+                }
+                _ => format!("{module}::{}", path.join("::")),
             };
             aliases.push((format!("{module}::{alias}"), target));
         }
