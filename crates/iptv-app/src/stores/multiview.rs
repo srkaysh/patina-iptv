@@ -747,49 +747,149 @@ impl MultiviewStore {
 mod tests {
     use super::*;
 
+    use crate::kit::facts::{InputFacts, Kit, ThemeFacts, TouchHook};
+    use crate::test_support::headless::Headless;
+    fn hooks() -> MultiviewHooks {
+        MultiviewHooks {
+            data_version: Rc::new(|| 0),
+            guide_data: Rc::new(|| 0),
+            any_overlay_open: Rc::new(|| false),
+            other_window_audible: Rc::new(|| false),
+            is_local_muted: Rc::new(|| false),
+            channel_number: Rc::new(|ch| Some(ch as u32)),
+            channel_name: Rc::new(|ch| format!("Ch {ch}")),
+            score_privacy: Rc::new(|| false),
+            history_scores_hidden: Rc::new(|| false),
+            surface_status: Rc::new(|_| SurfaceStatusFact::Playing),
+            retry_surface: Rc::new(|_| {}),
+            play_bar_hover: Rc::new(|_| {}),
+            chrome_shows: Rc::new(|| false),
+            keys_shown: Rc::new(|| false),
+            tile_rect: Rc::new(|_| None),
+            tap: Rc::new(|_| {}),
+            long_press: Rc::new(|_| {}),
+            choose: Rc::new(|_| {}),
+            add: Rc::new(|| {}),
+            exit: Rc::new(|| {}),
+            listen: Rc::new(|_| {}),
+            toggle_enlarge: Rc::new(|_| {}),
+            remove: Rc::new(|_| {}),
+            picker_visible_entries: Rc::new(|_| VisibleEntries::all(0)),
+            picker_type_query: Rc::new(|_| {}),
+            picker_group: Rc::new(|_, _| {}),
+            picker_choose: Rc::new(|_| {}),
+            picker_empty_favorites_text: Rc::new(|| None),
+            focus_now: Rc::new(|| 0),
+            default_schedule: Rc::new(|| {
+                Rc::new(iptv_guide::EpgSchedule::new(
+                    vec![],
+                    iptv_epg::GuideStore::default(),
+                    0,
+                ))
+            }),
+        }
+    }
+
+    #[component]
+    fn HeldTileGrid() -> impl IntoElement {
+        let pressed = signal(None::<usize>);
+        let store = MultiviewStore::new(MultiviewHooks {
+            tile_rect: Rc::new(|i| Some((i as f32 * 350., 0., 340., 300.))),
+            long_press: Rc::new(move |index| pressed.set(Some(index))),
+            ..hooks()
+        });
+        let mut state = State::open(
+            10,
+            Limits {
+                decoders: 4,
+                connections: Some(4),
+            },
+        );
+        state.add_verified(20).unwrap();
+        state.add_verified(30).unwrap();
+        store.command(MultiviewCommand::CommitSports(state));
+        let kit = Kit::new(
+            ThemeFacts::new(signal(crate::theme::Theme::default())),
+            InputFacts::new(signal(crate::Input::Pointer)),
+        );
+        let refreshed = signal(false);
+        view()
+            .size_full()
+            .child(crate::playback::multiview_view::layer(
+                store,
+                kit,
+                TouchHook::new(|| {}),
+            ))
+            .children(
+                ["earlier", "held", "replace"]
+                    .into_iter()
+                    .enumerate()
+                    .map(move |(i, id)| {
+                        view()
+                            .absolute()
+                            .top(px(400.))
+                            .left(px(80. * i as f32))
+                            .test_id(id)
+                            .size(px(60.))
+                            .on_press(move || {
+                                // Refresh between pointer down and the 800 ms long press.
+                                drop(set_timeout(
+                                    std::time::Duration::from_millis(300),
+                                    move || {
+                                        let mut assignments = store.state().unwrap().assignments();
+                                        match id {
+                                            "earlier" => assignments[0] = None,
+                                            "held" => assignments[1] = None,
+                                            _ => assignments[1] = Some(40),
+                                        }
+                                        store.retain_surfaces(assignments);
+                                        refreshed.set(true);
+                                    },
+                                ));
+                            })
+                    }),
+            )
+            .child(text(move || {
+                format!("refreshed={} pressed={:?}", refreshed.get(), pressed.get())
+            }))
+    }
+
+    #[test]
+    fn held_tile_does_not_send_a_long_press_to_its_successor() {
+        for change in [None, Some("earlier"), Some("held"), Some("replace")] {
+            let mut config =
+                nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<HeldTileGrid>());
+            config.environment.idiom = nsh_core::platform::Idiom::Desktop;
+            config.environment.os = nsh_core::platform::Os::Linux;
+            config.environment.window = Size::new(px(1280.), px(720.));
+            config.clock = crate::host::manual_test_clock();
+            let mut app = Headless::start_controlled(config).unwrap();
+            app.wait_for("label:/Ch 20/").unwrap();
+            if let Some(id) = change {
+                app.press(&format!("id:{id}")).unwrap();
+            }
+            app.long_press("label:/Ch 20/").unwrap();
+            if change.is_some() {
+                app.wait_for("text:/refreshed=true/").unwrap();
+                assert!(
+                    app.screen()
+                        .matches("text:refreshed=true pressed=None")
+                        .unwrap(),
+                    "{change:?}"
+                );
+            } else {
+                app.wait_for("text:refreshed=false pressed=Some(1)")
+                    .unwrap();
+            }
+        }
+    }
+
     #[test]
     fn open_step_pick_and_close_preserve_session_invariants() {
         let rt = nsh_core::element::Runtime::default();
         let _entered = rt.enter();
         let (owner, ()) = nsh_core::element::create_root(|| {
-            let store = MultiviewStore::new(MultiviewHooks {
-                data_version: Rc::new(|| 0),
-                guide_data: Rc::new(|| 0),
-                any_overlay_open: Rc::new(|| false),
-                other_window_audible: Rc::new(|| false),
-                is_local_muted: Rc::new(|| false),
-                channel_number: Rc::new(|ch| Some(ch as u32)),
-                channel_name: Rc::new(|ch| format!("Ch {ch}")),
-                score_privacy: Rc::new(|| false),
-                history_scores_hidden: Rc::new(|| false),
-                surface_status: Rc::new(|_| SurfaceStatusFact::Playing),
-                retry_surface: Rc::new(|_| {}),
-                play_bar_hover: Rc::new(|_| {}),
-                chrome_shows: Rc::new(|| false),
-                keys_shown: Rc::new(|| false),
-                tile_rect: Rc::new(|_| None),
-                tap: Rc::new(|_| {}),
-                long_press: Rc::new(|_| {}),
-                choose: Rc::new(|_| {}),
-                add: Rc::new(|| {}),
-                exit: Rc::new(|| {}),
-                listen: Rc::new(|_| {}),
-                toggle_enlarge: Rc::new(|_| {}),
-                remove: Rc::new(|_| {}),
-                picker_visible_entries: Rc::new(|_| VisibleEntries::all(0)),
-                picker_type_query: Rc::new(|_| {}),
-                picker_group: Rc::new(|_, _| {}),
-                picker_choose: Rc::new(|_| {}),
-                picker_empty_favorites_text: Rc::new(|| None),
-                focus_now: Rc::new(|| 0),
-                default_schedule: Rc::new(|| {
-                    Rc::new(iptv_guide::EpgSchedule::new(
-                        vec![],
-                        iptv_epg::GuideStore::default(),
-                        0,
-                    ))
-                }),
-            });
+            let store = MultiviewStore::new(hooks());
             assert!(!store.session());
             assert!(!store.is_open());
 

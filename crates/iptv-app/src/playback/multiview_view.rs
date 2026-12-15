@@ -16,7 +16,6 @@ use crate::kit::i18n::{tr, trf};
 mod chrome;
 mod menu;
 
-use iptv_core::multiview::MAX_SURFACES;
 use iptv_presentation::multiview::{Dialog, WARNING_CHOICES, WarningChoice};
 
 use nsh_core::prelude::*;
@@ -100,7 +99,18 @@ fn dialog_is(store: MultiviewStore, f: impl Fn(&Dialog) -> bool) -> bool {
 
 pub fn layer(store: MultiviewStore, kit: Kit, touch: TouchHook) -> impl IntoElement {
     let open = move || store.is_open();
-    let tiles = move || with_state(store, |m| m.tiles().len()).unwrap_or(0);
+    // Tile handlers capture a slot. Retire the overlay and its pending gestures
+    // if the tile moves, its slot is reused, or its channel changes in place.
+    let tiles = move || {
+        with_state(store, |m| {
+            m.tiles()
+                .iter()
+                .enumerate()
+                .map(|(index, tile)| (index, tile.id(), tile.channel))
+                .collect::<Vec<_>>()
+        })
+        .unwrap_or_default()
+    };
     view()
         .test_id("multiview-ui")
         .accessibility_elements_hidden(move || !open() || (store.hooks().any_overlay_open)())
@@ -118,11 +128,11 @@ pub fn layer(store: MultiviewStore, kit: Kit, touch: TouchHook) -> impl IntoElem
                 .absolute()
                 .inset_0()
                 .pointer_events(PointerEvents::BoxNone)
-                .children(
-                    (0..MAX_SURFACES).map(move |i| {
-                        when(move || i < tiles(), move || tile(store, kit, touch, i))
-                    }),
-                )
+                .child(each(
+                    tiles,
+                    |key| *key,
+                    move |key, _| tile(store, kit, touch, key.get().0),
+                ))
                 .child(chrome::toolbar(store, kit))
                 .child(chrome::hint(store, kit))
                 .child(when(
