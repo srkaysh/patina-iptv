@@ -137,7 +137,19 @@ fn an_old_history_file_moves_into_the_store() {
     drop(app);
 
     for name in ["iptv.sqlite", "iptv.sqlite-wal"] {
-        let bytes = std::fs::read(data.join(name)).unwrap_or_default();
+        // The WAL can disappear after a checkpoint. The main database must exist.
+        let bytes = match std::fs::read(data.join(name)) {
+            Ok(bytes) => bytes,
+            Err(error)
+                if name == "iptv.sqlite-wal" && error.kind() == std::io::ErrorKind::NotFound =>
+            {
+                continue;
+            }
+            Err(error) => panic!("could not inspect {name}: {error}"),
+        };
+        if name == "iptv.sqlite" {
+            assert!(!bytes.is_empty(), "the migrated database is empty");
+        }
         assert!(
             !bytes
                 .windows(b"synthetic legacy query".len())
