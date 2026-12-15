@@ -477,37 +477,22 @@ fn registration(ui: Owner, selection: Selection) -> impl FnOnce(TuneId) {
 
 /// Disabling Sports may already have hidden its store. The window still
 /// owns the pending choice, and only that exact choice may be abandoned.
-fn cancel_pending(ui: Owner) {
-    let Some(watch) = state(ui) else { return };
-    let pending = watch.pending.with_untracked(|slot| {
-        let pending = slot.as_ref()?;
-        Some((pending.id, pending.prior_live.clone()))
-    });
-    if let Some((id, prior)) = pending {
+pub(crate) fn abandon(ui: Owner) {
+    if let Some(watch) = state(ui)
+        && let Some((id, prior)) = watch.pending.with_untracked(|slot| {
+            let pending = slot.as_ref()?;
+            Some((pending.id, pending.prior_live.clone()))
+        })
+    {
         crate::root::live_tune::cancel(ui, id, prior);
     }
-}
-
-/// Abandons both any pending unverified Sports choice (clearing its captured
-/// `prior_live` before Ready) and any pending verified `sports_tune` choice.
-pub(crate) fn abandon(ui: Owner) {
-    cancel_pending(ui);
     crate::root::sports_tune::cancel(ui);
 }
 
 /// Abandons unpublished Sports admission work without cancelling an already
 /// published preview that the viewer is promoting to fullscreen.
 pub(crate) fn abandon_unstarted(ui: Owner) {
-    let starting = state(ui).is_some_and(|watch| {
-        watch.pending.with_untracked(|slot| {
-            slot.as_ref()
-                .is_some_and(|p| crate::root::live_tune::starting(ui, p.id))
-        })
-    });
-    if !starting {
-        cancel_pending(ui);
-    }
-    crate::root::sports_tune::cancel(ui);
+    cancel_admission(ui, PublishedChoice::Keep);
 }
 
 /// Retires any pending Sports choice before handing off directly to a normal
@@ -515,18 +500,37 @@ pub(crate) fn abandon_unstarted(ui: Owner) {
 /// published preview of that channel, or retiring an in-flight foreground
 /// reauthorization.
 pub(crate) fn hand_off_to_channel(ui: Owner) {
-    if let Some(watch) = state(ui)
-        && let Some(id) = watch
+    cancel_admission(ui, PublishedChoice::HandOff);
+}
+
+#[derive(Clone, Copy)]
+enum PublishedChoice {
+    Keep,
+    HandOff,
+}
+
+fn cancel_admission(ui: Owner, published: PublishedChoice) {
+    let pending = state(ui).and_then(|watch| {
+        watch
             .pending
             .with_untracked(|slot| slot.as_ref().map(|p| p.id))
-    {
-        if crate::root::live_tune::starting(ui, id) {
-            watch.pending.set(None);
-        } else {
-            crate::root::live_tune::cancel(ui, id, None);
-        }
-    }
+    });
+    // Retire the staged Select first so it can resume a connecting predecessor.
+    // This can publish a new choice. Only clear the one captured above.
     crate::root::sports_tune::cancel(ui);
+    let Some(id) = pending else { return };
+    if crate::root::live_tune::starting(ui, id) {
+        if matches!(published, PublishedChoice::Keep) {
+            return;
+        }
+    } else {
+        // An ordinary waiting choice can inherit a parked session. Its
+        // cancellation releases that session without applying Back's rollback.
+        crate::root::live_tune::retire(ui, id);
+    }
+    if let Some(watch) = state(ui) {
+        watch.take(id);
+    }
 }
 
 /// Score-free Sports channel label for playback and notifications.
@@ -2133,6 +2137,66 @@ mod tests {
                     h.on_state(iptv_core::playback::PlayerState::Ready, 1_002);
                 });
 
+                // hand_off_to_channel must preserve an in-flight Reopen::Reauthorize.
+                assert!(env.runtime.reserve_viewing(0, env.source_id));
+                let reopen_rev = env
+                    .runtime
+                    .viewing_reservation_revision(0)
+                    .expect("reopen reservation");
+                assert!(crate::root::sports_tune::install_test_pending_reopen(
+                    ui,
+                    &epoch,
+                    reopen_rev,
+                    crate::playback::player::main_session(ui).expect("ready hub session"),
+                ));
+                hand_off_to_channel(ui);
+                assert_eq!(
+                    env.runtime.viewing_reservation_revision(0),
+                    Some(reopen_rev),
+                    "hand_off_to_channel must preserve an in-flight foreground Reopen::Reauthorize"
+                );
+                assert!(env.runtime.release_viewing_revision(0, reopen_rev));
+
+                // A staged reservation has displaced the ready stream. An ordinary
+                // unverified choice inherits the parked session, then gets cancelled
+                // while still waiting for admission.
+                let ready = crate::playback::player::main_session(ui).expect("ready");
+                assert!(env.runtime.reserve_viewing(0, env.source_id));
+                let revision = env.runtime.viewing_reservation_revision(0).unwrap();
+                crate::root::sports_tune::install_test_pending_select(ui, &epoch, revision, ready)
+                    .expect("staged select");
+                crate::root::sports_tune::supersede(ui);
+                let ordinary = epoch
+                    .begin(iptv_presentation::playback::LiveHistoryTiming::OnFirstReady)
+                    .expect("unpublished ordinary selection");
+                registration(
+                    ui,
+                    Selection {
+                        game: sample_game("waiting", ch1_id.clone(), true),
+                        ask: true,
+                        overlap: false,
+                        fullscreen: None,
+                        replay: false,
+                    },
+                )(ordinary.id);
+                assert!(epoch.has_deferred_reauthorization());
+                abandon(ui);
+                assert!(
+                    !epoch.has_deferred_reauthorization(),
+                    "ordinary cancellation must resume the parked stream"
+                );
+                let restored = crate::playback::player::main_session(ui);
+                assert_ne!(restored, Some(ready));
+                assert!(watch.pending.with_untracked(|slot| slot.is_none()));
+                assert!(!epoch.continues(ordinary.id));
+                abandon(ui);
+                assert_eq!(crate::playback::player::main_session(ui), restored);
+                assert_eq!(crate::root::player::playing_untracked(ui), Some(0));
+                fx.player.main().health.update(|h| {
+                    h.resolved(1_010);
+                    h.on_state(iptv_core::playback::PlayerState::Ready, 1_011);
+                });
+
                 // Register unverified game B through tune_registered so channel 1 is genuinely
                 // published on surface 0 with starting_selection() == Some(id) before Ready.
                 let sel_b = Selection {
@@ -2174,8 +2238,7 @@ mod tests {
 
                 // 3. Before Ready, viewer chooses "watch this channel now" (root/sports.rs):
                 // `sports_watch::hand_off_to_channel(ui)` + `play_recent(ui, 1)`.
-                // Must clear `watch.pending` without restoring channel 0 or restarting channel 1,
-                // and must leave an in-flight Reopen::Reauthorize intact.
+                // Must clear `watch.pending` without restoring channel 0 or restarting channel 1.
                 let session_before = crate::playback::player::main_session(ui);
                 hand_off_to_channel(ui);
                 crate::root::live_tune::play_recent(ui, 1);
@@ -2199,44 +2262,232 @@ mod tests {
                     "row 45 fix: sports_watch::hand_off_to_channel clears watch.pending.prior_live before play_recent"
                 );
 
-                // 5. hand_off_to_channel must preserve an in-flight Reopen::Reauthorize.
-                assert!(env.runtime.reserve_viewing(0, env.source_id));
-                let reopen_rev = env
-                    .runtime
-                    .viewing_reservation_revision(0)
-                    .expect("reopen reservation");
-                assert!(crate::root::sports_tune::install_test_pending_reopen(
-                    ui,
-                    &epoch,
-                    reopen_rev,
-                    session_before.unwrap_or(1),
-                ));
-                hand_off_to_channel(ui);
-                assert_eq!(
-                    env.runtime.viewing_reservation_revision(0),
-                    Some(reopen_rev),
-                    "hand_off_to_channel must preserve an in-flight foreground Reopen::Reauthorize"
-                );
-                assert!(env.runtime.release_viewing_revision(0, reopen_rev));
-
-                // 6. With watch.pending == None, sports_watch::abandon must still retire a
+                assert_eq!(fx.player.starting_selection(), Some(id_b));
+                // 5. With watch.pending == None, sports_watch::abandon must still retire a
                 // pending verified sports_tune Select choice (clearing its viewing reservation).
                 assert!(env.runtime.reserve_viewing(0, env.source_id));
                 let rev = env
                     .runtime
                     .viewing_reservation_revision(0)
                     .expect("verified reservation");
-                assert!(crate::root::sports_tune::install_test_pending_select(
-                    ui,
-                    &epoch,
-                    rev,
-                    crate::playback::player::main_session(ui).unwrap_or(1),
-                ));
+                assert!(
+                    crate::root::sports_tune::install_test_pending_select(
+                        ui,
+                        &epoch,
+                        rev,
+                        crate::playback::player::main_session(ui).unwrap_or(1),
+                    )
+                    .is_some()
+                );
                 abandon(ui);
                 assert_eq!(
                     env.runtime.viewing_reservation_revision(0),
                     None,
                     "sports_watch::abandon must retire pending verified sports_tune work when watch.pending is None"
+                );
+
+                fx.dispose();
+            })
+        });
+    }
+
+    #[test]
+    fn row45_abandon_unstarted_resumes_parked_session_for_unpublished_verified_choice() {
+        run_seeded_async(SeedOptions::default(), |env| {
+            Box::pin(async move {
+                let fx = FixtureStores::new(Rc::clone(&env.runtime));
+                let ui = fx.owner;
+                crate::root::shared::apply(ui, SharedCommand::SetLibraryShown(Some(env.source_id)));
+                let epoch = ui.run(|| {
+                    let epoch = LiveTuneEpoch::new(0);
+                    epoch.provide();
+                    crate::root::sports_tune::provide(ui);
+                    provide(ui);
+                    epoch
+                });
+
+                let schedule = env.runtime.schedule();
+                let ch0_key = schedule.channel_key(0).expect("seeded channel 0 key");
+                let ch0_id = iptv_guide::combined::live_identity(&*schedule, 0)
+                    .expect("seeded channel 0 identity");
+                let ch1_id = iptv_guide::combined::live_identity(&*schedule, 1)
+                    .expect("seeded channel 1 identity");
+                drop(schedule);
+
+                let watch = state(ui).expect("sports watch state");
+                let hub_game = sample_game("game-hub-abandon", ch0_id.clone(), true);
+                let choice_game = sample_game("game-verified-choice", ch1_id, true);
+
+                // 1. Connecting on-screen session on channel 0 that has NOT reached Ready yet
+                // (`PriorLive::capture(ui)` is None).
+                tune_registered(
+                    ui,
+                    0,
+                    Playback::Live,
+                    iptv_presentation::playback::LiveHistoryTiming::OnFirstReady,
+                    |_| {},
+                );
+                let connecting_session =
+                    crate::playback::player::main_session(ui).expect("connecting session");
+                assert!(
+                    PriorLive::capture(ui).is_none(),
+                    "unready connecting session must not produce PriorLive"
+                );
+
+                // A superseding ordinary choice inherits the staged reservation's
+                // parked predecessor even if that predecessor never reached Ready.
+                assert!(env.runtime.reserve_viewing(0, env.source_id));
+                let revision = env.runtime.viewing_reservation_revision(0).unwrap();
+                crate::root::sports_tune::install_test_pending_select(
+                    ui,
+                    &epoch,
+                    revision,
+                    connecting_session,
+                )
+                .expect("staged selection");
+                crate::root::sports_tune::supersede(ui);
+                let ordinary = epoch
+                    .begin(iptv_presentation::playback::LiveHistoryTiming::OnFirstReady)
+                    .expect("waiting ordinary selection");
+                registration(
+                    ui,
+                    Selection {
+                        game: choice_game.clone(),
+                        ask: true,
+                        overlap: false,
+                        fullscreen: None,
+                        replay: false,
+                    },
+                )(ordinary.id);
+                assert!(epoch.has_deferred_reauthorization());
+                assert!(fx.player.abandoned(connecting_session));
+                abandon_unstarted(ui);
+                assert_eq!(
+                    crate::root::player::playing_untracked(ui),
+                    Some(0),
+                    "ordinary cancellation lost the connecting predecessor"
+                );
+                let resumed =
+                    crate::playback::player::main_session(ui).expect("resumed predecessor");
+                assert_ne!(resumed, connecting_session);
+                assert!(!epoch.has_deferred_reauthorization());
+                assert!(watch.pending.with_untracked(|slot| slot.is_none()));
+                assert!(untracked(|| crate::root::player::can_return(ui)));
+
+                tune_registered(
+                    ui,
+                    0,
+                    Playback::Live,
+                    iptv_presentation::playback::LiveHistoryTiming::OnFirstReady,
+                    |_| {},
+                );
+                let connecting_session =
+                    crate::playback::player::main_session(ui).expect("new connecting session");
+
+                // 2. Verified Sports choice staged in `sports_tune` shares its TuneId with
+                // `watch.pending`; `epoch.begin` marks `connecting_session` as Superseded.
+                assert!(env.runtime.reserve_viewing(0, env.source_id));
+                let rev = env
+                    .runtime
+                    .viewing_reservation_revision(0)
+                    .expect("staged reservation");
+                let verified_id = crate::root::sports_tune::install_test_pending_select(
+                    ui,
+                    &epoch,
+                    rev,
+                    connecting_session,
+                )
+                .expect("pending verified select");
+                assert!(
+                    fx.player.abandoned(connecting_session),
+                    "request_selection marks connecting session Superseded"
+                );
+                watch.pending.set(Some(Pending {
+                    id: verified_id,
+                    selection: Selection {
+                        game: choice_game.clone(),
+                        ask: false,
+                        overlap: false,
+                        fullscreen: None,
+                        replay: false,
+                    },
+                    prior_live: None,
+                }));
+
+                // 3. `abandon_unstarted` (used by `cancel_play` and `fullscreen`) must retire
+                // the verified Select with restore=true, resume the parked connecting session
+                // without stopping surface 0, and clear `watch.pending`.
+                abandon_unstarted(ui);
+                assert_eq!(
+                    env.runtime.viewing_reservation_revision(0),
+                    None,
+                    "abandon_unstarted must release the staged viewing reservation"
+                );
+                assert!(
+                    !epoch.has_deferred_reauthorization(),
+                    "abandon_unstarted must resume the parked session instead of leaving it deferred"
+                );
+                let restored_session = crate::playback::player::main_session(ui)
+                    .expect("abandon_unstarted must restore the connecting session instead of calling stop_surface(0)");
+                assert_ne!(
+                    restored_session, connecting_session,
+                    "restore_after_sports_stage should reauthorize the parked connecting session"
+                );
+                assert_eq!(
+                    crate::root::player::playing_untracked(ui),
+                    Some(0),
+                    "abandon_unstarted must keep channel 0 on the main surface"
+                );
+                assert!(
+                    untracked(|| crate::root::player::can_return(ui)),
+                    "Return to player must remain available after abandon_unstarted"
+                );
+                assert!(
+                    watch.pending.with_untracked(|slot| slot.is_none()),
+                    "abandon_unstarted must clear watch.pending after retiring verified Select"
+                );
+
+                // 4. Even when `watch.pending` carried a `prior_live` from an earlier Ready hub
+                // game, retiring an unpublished verified Select clears `watch.pending` so
+                // leftover `prior_live` cannot steer `returns_to_hub`.
+                remember(ui, watch, hub_game);
+                assert!(env.runtime.reserve_viewing(0, env.source_id));
+                let rev2 = env
+                    .runtime
+                    .viewing_reservation_revision(0)
+                    .expect("second staged reservation");
+                let verified_id2 = crate::root::sports_tune::install_test_pending_select(
+                    ui,
+                    &epoch,
+                    rev2,
+                    restored_session,
+                )
+                .expect("second pending verified select");
+                watch.pending.set(Some(Pending {
+                    id: verified_id2,
+                    selection: Selection {
+                        game: choice_game,
+                        ask: false,
+                        overlap: false,
+                        fullscreen: None,
+                        replay: false,
+                    },
+                    prior_live: Some(PriorLive::from_parts(ch0_key, ch0_id)),
+                }));
+                hand_off_to_channel(ui);
+                assert_eq!(
+                    crate::root::player::playing_untracked(ui),
+                    Some(0),
+                    "handoff must resume the staged predecessor"
+                );
+                let handoff = crate::playback::player::main_session(ui);
+                crate::root::live_tune::play_recent(ui, 0);
+                assert_eq!(crate::playback::player::main_session(ui), handoff);
+                assert!(watch.pending.with_untracked(|slot| slot.is_none()));
+                assert_eq!(
+                    returns_to_hub(ui),
+                    None,
+                    "leftover prior_live must not steer returns_to_hub after handoff"
                 );
 
                 fx.dispose();
