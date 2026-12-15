@@ -92,9 +92,6 @@ impl Runtime {
     pub fn account_limit(&self) -> Option<u32> {
         self.catalog.account_streams()
     }
-    pub fn update_account_limit(&self, limit: Option<u32>) {
-        self.catalog.set_account_streams(limit);
-    }
     pub fn set_foreground(&self, foreground: bool) {
         self.set_foreground_for_external(foreground, None);
     }

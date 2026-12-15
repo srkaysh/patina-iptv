@@ -162,11 +162,6 @@ pub fn account_limit() -> Option<u32> {
     crate::wiring::runtime_owner::runtime().account_limit()
 }
 
-/// The source on screen changed its account's allowance (`data.rs`).
-pub fn set_account_streams(allowed: Option<u32>) {
-    crate::wiring::runtime_owner::runtime().update_account_limit(allowed);
-}
-
 /// A multiview session exists (its grid shows, or it waits for a detour).
 pub fn session(owner: Owner) -> bool {
     crate::root::multiview::session(owner)

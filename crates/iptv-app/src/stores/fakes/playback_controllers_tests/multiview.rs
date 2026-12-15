@@ -238,11 +238,11 @@ fn multiview_availability_and_offer_track_reactive_signals() {
 
         assert_eq!(multiview::tiles(ui), 4);
 
-        // account_limit / set_account_streams round-trip through runtime.
-        multiview::set_account_streams(Some(3));
-        assert_eq!(multiview::account_limit(), Some(3));
-        multiview::set_account_streams(None);
-        assert_eq!(multiview::account_limit(), None);
+        // Failure cards read the runtime limit, including a cleared report.
+        for limit in [Some(3), None] {
+            crate::wiring::runtime_events::account_streams_reported(limit);
+            assert_eq!(multiview::account_limit(), limit);
+        }
 
         fx.dispose();
     });
