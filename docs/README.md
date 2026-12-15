@@ -7,8 +7,8 @@ link to it instead of repeating it.
 | Need | Source of truth |
 |---|---|
 | Decision ownership, refactoring scorecard, dependency rules, shell, runtime contract and playback | [Architecture](architecture.md) |
-| Assessing existing features for migration | [Evidence and review order](plans/2026-12-12-feature-migration.md) |
-| Shared operations across Live TV, Sports, recording and multiview | [Operation audit and experiments](plans/2026-12-14-operation-audit.md) |
+| Architectural outcomes, tradeoffs and measurements | [Phase 12 assessment](plans/2026-12-15-phase-12-campaign-assessment.md) |
+| Workflow decisions, experiments and historical queue | [Detailed plan](plans/2026-12-14-workflow-coupling-detailed-plan.md) |
 | Subsystem owners, checks and the NSH pin | [Development](development.md), [contribution policy](../CONTRIBUTING.md) |
 | Worked examples for settings, menus, play-bar buttons, pages and source types | [Feature recipes](recipes.md) |
 | Choosing, watching and returning on every input | [Interaction contract](interaction.md) |

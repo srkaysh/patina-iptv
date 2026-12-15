@@ -2,10 +2,10 @@
 
 ## Phase 12 baseline, 15 December 2026
 
-**In progress.** All 11 owners acknowledged their assignments. The initial
-inventory contains **6,722 candidate cases** at
-`2a03c4c46832953c16a3e5b6a12579ce44f5ddc6`. This count describes discovery.
-Individual verdicts and execution coverage are still pending.
+**Source review complete.** The initial inventory contained **6,722
+candidate cases** at `2a03c4c46832953c16a3e5b6a12579ce44f5ddc6`.
+After reconciliation, reviewers tracked 6,813 distinct source cases.
+These include platform variants and entries outside runnable test suites.
 
 The source scan identified 6,712 declarations across Rust, Python and Kotlin.
 Two Rust macros in `crates/iptv-app/tests/app/sports_final_cutoffs.rs`
@@ -29,6 +29,21 @@ duplicates, exclusions and the reason for each adjustment.
 | p1F | CI, packaging, headless harness and architecture checks | 1,351 |
 | **Total** | | **6,722** |
 
+### What the review found
+
+The first pass flagged 315 inspection risks and left 324 cases unassessed.
+Reviewing those 324 found 295 with no issue in the inspected scope and
+29 more risks. The **344 follow-up cases** are candidates for investigation.
+The first pass also recorded six observed failures and three reproduced
+flakes in separate verdicts. Keep those separate when calculating outcomes.
+
+Two patterns stood out. Multiple Sports PIN scenarios depended on the same
+reply ordering, so one synchronization repair covered several tests. Other
+tests could stay green when an event arrived late or a required read failed.
+Use [contrasting controls](test-stability.md#prove-the-assertion-can-fail)
+to check both reliability and defect detection. A count of affected callers
+cannot establish how often CI fails or how many independent repairs are needed.
+
 ## Classify each test
 
 Follow [Assessing existing tests](test-stability.md#assessing-existing-tests).
@@ -40,6 +55,7 @@ current verdict.
 | Verdict | Evidence required |
 | --- | --- |
 | `reproduced-flake` | A controlled change in timing or ordering exposes a test assumption while the product still satisfies its contract. Record the failing and passing conditions. |
+| `false-pass` | The check accepts a demonstrated violation of its contract. Record where the violation was observed and whether the full scenario ran. |
 | `observed-failure` | A log or local run shows a failure whose cause remains unresolved. |
 | `inspection-risk` | Source review identifies a plausible failing sequence. Document the specific gap and the probe needed to reproduce it. |
 | `product-defect` | Evidence shows the application violates the expected behavior. Keep the assertion and route the defect to the operation owner. |
@@ -53,6 +69,29 @@ the pending count and submitting the request reproduced the failure on the
 base. Waiting for the worker's submission acknowledgement passed under
 the same forced ordering. Track the repair revision and platform results
 separately so a pending fix cannot erase the baseline finding.
+
+## Follow-up evidence
+
+Keep the original verdict. Track investigation progress and repair status
+separately. In particular, distinguish these states in every summary.
+
+| Follow-up state | Meaning | Next step |
+| --- | --- | --- |
+| Pending reconciliation | The owner has yet to record or reconcile a result. Probes may already have run. | Collect the evidence and match it to the exact case and revision. |
+| Unresolved after investigation | A specific question remains open after review or a probe. | Record what was tried, what is still unknown, the next decisive check and its owner. |
+| Cleared for the stated scope | Evidence rules out the suspected sequence under stated conditions. | Name the invariant or control that rules it out and any untested platforms. |
+
+For example, a delayed window opening might escape an immediate absence
+check. If the probe cannot show whether that window accepted the request,
+the case remains unresolved. Observe admission on that specific window,
+then release the delayed result and check ownership. A passing rerun, a
+filter selecting zero tests or a delay with zero hits cannot settle it.
+
+Label evidence as a **direct scenario**, **helper or assertion probe**, or
+**inference from a shared path**. An isolated predicate accepting stale data
+establishes a weakness in that predicate. To claim a scenario false pass,
+show that the scenario can reach it and still finish successfully. Track
+local repairs, merged revisions and platform verification separately.
 
 ## Record and reconcile evidence
 
@@ -75,6 +114,10 @@ path	line	test	categories	verdict	evidence	trigger	recommendation	related_pr
 - Report discovered, individually reviewed, executed and unassessed counts
   separately. Count each test once in verdict totals. Category totals can
   overlap. Report unique shared causes alongside the number of affected tests.
+- For each cohort, report reproduced flakes and false passes separately,
+  split by evidence scope. Track how many deliberately broken controls the
+  strengthened tests rejected out of those actually exercised. List pending
+  and inconclusive cases separately so neither inflates the cleared count.
 - Prioritize reproduced failures and shared helpers affecting multiple workflows.
   Route corrections to the existing owner, preserve matched evidence and
   group related fixes that share verification and rollback. Keep open risks

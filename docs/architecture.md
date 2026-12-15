@@ -43,12 +43,30 @@ remote shortcut while each keeps its own selection and recovery behavior.
    path, refusal, cancellation, replacement and disposal. Include new
    callbacks, ordering, state and lifetime obligations in the comparison.
 
+## Verification before review
+
+After editing app source or scenarios, including test support, run both commands
+from the repository root. The runtime suite scans references in the shell even
+when they are behind a feature flag. App checks alone missed this in #1041.
+
+```sh
+cargo test --locked -p iptv-runtime --features test-support --test it -- --format=pretty shell_boundary::
+cargo test --locked -p iptv-app --features test-support --test app -- --format=pretty architecture:: catalog_lint::
+```
+
+Confirm a named test passed in each of the three groups. An empty selection
+can exit successfully. Keep the dependency limits intact when correcting
+a violation. See the [campaign assessment](plans/2026-12-15-phase-12-campaign-assessment.md)
+for measured changes and remaining verification gaps.
+
 ## Keeping a choice across a delay
 
 [Sports recording in #953](https://github.com/teng-lin/patina-iptv/pull/953)
 illustrates why sharing the final start and stop times is insufficient.
-The [operation audit](plans/2026-12-14-operation-audit.md) compares the
-entry points. Follow one request from selection to publication.
+The [workflow inventory](plans/2026-12-14-workflow-coupling-detailed-plan.md#61-group-findings-by-underlying-business-rule) compares the
+entry points. The [original operation audit](https://github.com/teng-lin/patina-iptv/blob/b9350c94c4857e203e2cccf555c6309624e77876/docs/plans/2026-12-14-operation-audit.md)
+preserves the reproduction steps and patches. Follow one request from
+selection to publication.
 
 | Boundary | Responsibility | If the world changes |
 | --- | --- | --- |

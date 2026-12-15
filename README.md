@@ -748,6 +748,8 @@ for SurfaceFlinger presentation timing.
   [feature availability](docs/platform-support.md),
   [accessibility](docs/testing.md#accessibility-journeys), [security](docs/security.md) and
   [releases](docs/release.md).
+- [Architecture campaign results](docs/plans/2026-12-15-phase-12-campaign-assessment.md) and
+  [test stability guidance](docs/test-stability.md) for contributors.
 - [CHANGELOG.md](CHANGELOG.md): changes per release.
 - [SECURITY.md](SECURITY.md): how to report a vulnerability.
 
