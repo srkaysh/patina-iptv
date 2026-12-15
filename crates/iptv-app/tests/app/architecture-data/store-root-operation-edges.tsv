@@ -1190,10 +1190,14 @@ screens/search_view.rs	stores::search::SearchStore
 screens/settings_view/editors.rs	stores::settings_screen::EditorAction
 screens/settings_view/editors.rs	stores::settings_screen::EditorKind
 screens/settings_view/editors.rs	stores::settings_screen::SettingsStore
+screens/settings_view/editors.rs	stores::settings_screen::VpnAction
+screens/settings_view/editors.rs	stores::settings_screen::VpnEditorView
+screens/settings_view/view.rs	stores::settings_screen::EditorAction
 screens/settings_view/view.rs	stores::settings_screen::PlaylistControl
 screens/settings_view/view.rs	stores::settings_screen::SettingsRowKind
 screens/settings_view/view.rs	stores::settings_screen::SettingsRowView
 screens/settings_view/view.rs	stores::settings_screen::SettingsStore
+screens/settings_view/view.rs	stores::settings_screen::VpnAction
 screens/sports_view.rs	stores::sports::ChannelNotice
 screens/sports_view.rs	stores::sports::FixtureCoverage
 screens/sports_view.rs	stores::sports::GuideCoverage

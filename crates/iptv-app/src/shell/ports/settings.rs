@@ -1,10 +1,12 @@
 //! Live shell port for `SettingsStore`.
 
-mod vpn;
+pub(crate) mod vpn;
 
 use iptv_core::sports::mappings::{Entry, Priority, Subject, Target as MappingTarget};
 use std::rc::Rc;
 use std::sync::Arc;
+
+use crate::host::vpn::{VpnCommand, VpnReply};
 
 use iptv_core::vpn::VpnState;
 use iptv_presentation::settings as presentation_settings;
@@ -30,11 +32,6 @@ impl LiveSettingsPort {
 }
 
 impl SettingsPort for LiveSettingsPort {
-    fn manage_vpn_profile(&self) -> BoxFuture<()> {
-        let runtime = Rc::clone(&self.runtime);
-        Box::pin(async move { vpn::manage(&runtime).await })
-    }
-
     fn vpn_state(&self) -> VpnState {
         self.runtime
             .network()
@@ -42,21 +39,49 @@ impl SettingsPort for LiveSettingsPort {
             .map_or_else(VpnState::default, |vpn| vpn.state())
     }
 
-    fn set_vpn_enabled(&self, enabled: bool) -> BoxFuture<VpnState> {
+    fn vpn_command(&self, cmd: VpnCommand) -> BoxFuture<VpnReply> {
         let runtime = Rc::clone(&self.runtime);
         Box::pin(async move {
-            // Provider URLs already handed to another device cannot be
-            // rerouted locally. Retire pending handoffs before switching.
-            if enabled && runtime.active_cast_ticket().is_some() {
-                crate::kit::toast::notify(crate::kit::i18n::tr(
-                    "Stop casting before turning on the VPN.",
-                ));
-                return runtime
-                    .network()
-                    .vpn()
-                    .map_or_else(VpnState::default, |vpn| vpn.state());
+            match cmd {
+                VpnCommand::InspectSummary => {
+                    VpnReply::Summary(vpn::inspect_summary(&runtime).await)
+                }
+                VpnCommand::SetEnabled(enabled) => {
+                    VpnReply::State(vpn::set_enabled_with_cast_prompt(&runtime, enabled).await)
+                }
+                VpnCommand::ImportText(text) => {
+                    VpnReply::Import(vpn::import_text(&runtime, text).await)
+                }
+                VpnCommand::ImportRaw(raw) => {
+                    VpnReply::Import(vpn::import_raw(&runtime, raw, None).await)
+                }
+                VpnCommand::PasteClipboard => {
+                    VpnReply::Import(vpn::paste_clipboard(&runtime).await)
+                }
+                VpnCommand::ScanQr => VpnReply::Import(vpn::scan_qr(&runtime).await),
+                VpnCommand::ImportFile => VpnReply::Import(vpn::import_file(&runtime).await),
+                VpnCommand::SavePending {
+                    pending,
+                    selected,
+                    turn_on,
+                    replace,
+                } => VpnReply::Ok(
+                    vpn::save_pending(&runtime, pending, selected, turn_on, replace).await,
+                ),
+                VpnCommand::SelectServer(index) => {
+                    VpnReply::Ok(vpn::select_server(&runtime, index).await)
+                }
+                VpnCommand::UpdateServers => VpnReply::Ok(vpn::update_servers(&runtime).await),
+                VpnCommand::SetDns(dns) => VpnReply::Ok(vpn::set_dns(&runtime, dns).await),
+                VpnCommand::RemoveProfile => VpnReply::Ok(vpn::remove_profile(&runtime).await),
+                VpnCommand::Retry => {
+                    vpn::retry(&runtime).await;
+                    VpnReply::Done
+                }
+                VpnCommand::StartPhoneHandoff => {
+                    VpnReply::Handoff(crate::host::vpn_handoff::start(&runtime).await)
+                }
             }
-            crate::host::vpn::set_enabled(&runtime, enabled).await
         })
     }
 

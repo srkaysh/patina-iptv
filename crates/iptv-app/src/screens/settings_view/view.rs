@@ -13,9 +13,11 @@ use crate::kit::scale::Scale;
 use crate::kit::settings_words as words;
 use crate::kit::ui_kit::{self, HEADING_ROW};
 use crate::stores::settings_screen::{
-    PlaylistControl, SettingsRowKind, SettingsRowView, SettingsStore,
+    EditorAction, PlaylistControl, SettingsRowKind, SettingsRowView, SettingsStore, VpnAction,
 };
-use crate::theme::{LIST_TEXT, TEXT_DISABLED_ALPHA};
+use crate::theme::{
+    ERROR, ERROR_FOCUSED, LIST_TEXT, TEXT_DISABLED_ALPHA, VPN_CONNECTED, VPN_CONNECTED_FOCUSED,
+};
 use crate::tint;
 
 const PANEL_W: f32 = 860.0;
@@ -45,11 +47,100 @@ pub(crate) fn layer(
             move || store.is_open(),
             move || screen(store, kit, touch, size),
         ))
+        .child(when(
+            move || !store.is_open() && store.vpn_overlay().1.is_some(),
+            move || vpn_blocked_banner(store, kit, touch, size),
+        ))
+}
+
+fn vpn_blocked_banner(
+    store: SettingsStore,
+    kit: Kit,
+    touch: TouchHook,
+    size: Scale,
+) -> impl IntoElement {
+    let focused = move |idx: u8| kit.keys_shown() && store.vpn_overlay().1 == Some(idx);
+    view()
+        .test_id("vpn-blocked-banner")
+        .absolute()
+        .left(move || size.px(20.0))
+        .right(move || size.px(20.0))
+        .bottom(move || size.px(24.0))
+        .items_center()
+        .pointer_events(PointerEvents::BoxNone)
+        .child(
+            ui_kit::card_kit(kit, size, 860.0)
+                .flex_row()
+                .flex_wrap()
+                .items_center()
+                .gap(move || size.px(12.0))
+                .border(px(1.5))
+                .border_color(rgb(ERROR))
+                .bg(move || rgb(kit.with_theme(|t| t.background.alt)))
+                .child(
+                    view()
+                        .flex_1()
+                        .min_w(move || size.px(220.0))
+                        .gap(move || size.px(4.0))
+                        .child(
+                            ui_kit::body(size, move || tr("✕ Playback paused — VPN disconnected"))
+                                .text_color(rgb(ERROR)),
+                        )
+                        .child(ui_kit::caption(size, move || {
+                            tr("Traffic is paused to prevent leaks.")
+                        })),
+                )
+                .child(
+                    view()
+                        .flex_row()
+                        .flex_wrap()
+                        .items_center()
+                        .gap(move || size.px(10.0))
+                        .child(ui_kit::button_kit(
+                            kit,
+                            touch,
+                            size,
+                            move || tr("Switch server"),
+                            move || focused(0),
+                            move || {
+                                store.editor_action(EditorAction::Vpn(
+                                    VpnAction::OpenBlockedSwitchServer,
+                                ))
+                            },
+                        ))
+                        .child(ui_kit::button_kit(
+                            kit,
+                            touch,
+                            size,
+                            move || tr("Retry"),
+                            move || focused(1),
+                            move || store.editor_action(EditorAction::Vpn(VpnAction::RetryNow)),
+                        ))
+                        .child(ui_kit::button_kit(
+                            kit,
+                            touch,
+                            size,
+                            move || tr("Turn off VPN"),
+                            move || focused(2),
+                            move || store.editor_action(EditorAction::Vpn(VpnAction::TurnOffVpn)),
+                        ))
+                        .child(ui_kit::button_kit(
+                            kit,
+                            touch,
+                            size,
+                            move || tr("VPN settings"),
+                            move || focused(3),
+                            move || {
+                                store.editor_action(EditorAction::Vpn(VpnAction::OpenVpnSettings))
+                            },
+                        )),
+                ),
+        )
 }
 
 fn screen(store: SettingsStore, kit: Kit, touch: TouchHook, size: Scale) -> impl IntoElement {
     let rows = computed(move || store.rows_view());
-    let editing = computed(move || store.editor_kind().is_some());
+    let editing = computed(move || store.vpn_overlay().0.is_some());
     let shown = computed(move || store.shown_pages());
     effect(move || {
         shown.with(|_| ());
@@ -354,14 +445,27 @@ fn row_view(
                 .bg(move || swatch().map_or(tint(WHITE, 0), rgb))
                 .opacity(move || if swatch().is_some() { 1.0_f32 } else { 0.0 }),
         )
-        .child(
-            list_rows::second(size, value, SANS).text_color(move || match (mark(), lit()) {
+        .child(list_rows::second(size, value, SANS).text_color(move || {
+            let v = value();
+            if v.starts_with('✓') {
+                return match mark() {
+                    Mark::Focused => rgb(VPN_CONNECTED_FOCUSED),
+                    _ => rgb(VPN_CONNECTED),
+                };
+            }
+            if v.starts_with('✕') {
+                return match mark() {
+                    Mark::Focused => rgb(ERROR_FOCUSED),
+                    _ => rgb(ERROR),
+                };
+            }
+            match (mark(), lit()) {
                 (Mark::Focused, true) => Mark::Focused.text(),
                 (_, true) => rgb(kit.with_theme(|t| t.accent.light)),
                 (Mark::Focused, false) => Mark::Focused.disabled(),
                 (_, false) => tint(WHITE, TEXT_DISABLED_ALPHA),
-            }),
-        );
+            }
+        }));
     view().flex_row().items_center().child(content).child(when(
         move || playlist().is_some(),
         move || {

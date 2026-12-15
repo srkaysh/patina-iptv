@@ -1,0 +1,75 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Send VPN to Patina</title>
+<style>
+  :root { color-scheme: dark; }
+  body { font-family: system-ui, -apple-system, sans-serif; background: #141C21; color: #EEF3F5; margin: 0; padding: 24px 18px; max-width: 540px; }
+  h1 { font-size: 1.35rem; font-weight: 600; margin: 0 0 8px; }
+  p { color: #B9C5CA; line-height: 1.45; margin: 0 0 16px; }
+  label { display: block; font-weight: 500; margin-bottom: 8px; }
+  textarea { width: 100%; box-sizing: border-box; min-height: 112px; font-size: 16px; line-height: 1.4; padding: 12px; border-radius: 8px; border: 2px solid #323D44; background: #0F1418; color: #EEF3F5; }
+  textarea:focus { outline: none; border-color: #9CCBEB; }
+  .row { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 14px; }
+  button, .file-btn { font-size: 16px; font-weight: 500; padding: 12px 18px; border-radius: 8px; border: none; cursor: pointer; }
+  .primary { background: #285575; color: #FFFFFF; }
+  .secondary { background: #262E33; color: #EEF3F5; }
+  input[type=file] { display: none; }
+  .status { margin-top: 16px; padding: 12px; border-radius: 8px; display: none; line-height: 1.4; }
+  .status.ok { display: block; background: #1F3524; color: #ACD7AE; }
+  .status.err { display: block; background: #3D201D; color: #F0B5AC; }
+  .note { font-size: 0.88rem; color: #9AA8AF; margin-top: 18px; }
+</style>
+</head>
+<body>
+  <h1>Send VPN to Patina</h1>
+  <p>Paste a subscription link, server link, or WireGuard config, or choose a file.</p>
+  <label for="vpn-input">VPN link or config</label>
+  <textarea id="vpn-input" autocapitalize="none" autocomplete="off" autocorrect="off" spellcheck="false" placeholder="https://… or vless:// / ss:// / WireGuard config"></textarea>
+  <div class="row">
+    <button id="send" class="primary" type="button">Send to TV</button>
+    <label class="file-btn secondary" for="vpn-file">Choose file</label>
+    <input id="vpn-file" type="file" accept=".conf,.yaml,.yml,.json,.txt,*/*">
+  </div>
+  <div id="status" class="status" role="status" aria-live="polite"></div>
+  <p class="note">Local Wi-Fi only · Use only on trusted home Wi-Fi · Never uploaded to any server.</p>
+<script>
+const input = document.getElementById('vpn-input');
+const file = document.getElementById('vpn-file');
+const sendBtn = document.getElementById('send');
+const statusEl = document.getElementById('status');
+function show(kind, text) { statusEl.className = 'status ' + kind; statusEl.textContent = text; }
+async function submitPayload(body) {
+  sendBtn.disabled = true;
+  show('ok', 'Sending to Patina…');
+  try {
+    const res = await fetch(location.pathname, { method: 'POST', body });
+    const text = await res.text();
+    if (res.ok) {
+      input.value = '';
+      file.value = '';
+      show('ok', text || 'Sent! Finish setup on your TV. You can close this tab.');
+    } else {
+      show('err', text || 'Could not use that link or file. Try another.');
+    }
+  } catch (_) {
+    show('err', 'Could not reach the TV. Check that your phone is on the same Wi-Fi.');
+  } finally {
+    sendBtn.disabled = false;
+  }
+}
+sendBtn.addEventListener('click', () => {
+  const val = input.value.trim();
+  if (!val) { show('err', 'Paste a VPN link or choose a config file first.'); return; }
+  submitPayload(val);
+});
+file.addEventListener('change', async () => {
+  const f = file.files && file.files[0];
+  if (!f) return;
+  submitPayload(await f.arrayBuffer());
+});
+</script>
+</body>
+</html>

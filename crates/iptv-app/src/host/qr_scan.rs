@@ -105,7 +105,20 @@ pub(crate) async fn photo_available() -> bool {
 pub(crate) async fn take_photo() -> PhotoScan {
     #[cfg(not(target_family = "wasm"))]
     {
-        capture_and_decode().await
+        capture_and_decode(iptv_sync::qr::decode_ticket_from_jpeg).await
+    }
+    #[cfg(target_family = "wasm")]
+    {
+        PhotoScan::Failed
+    }
+}
+
+/// Opens the system's camera screen and reads any UTF-8 QR code off the photo
+/// (for VPN subscription URLs, server URIs, or WireGuard configs).
+pub(crate) async fn take_text_photo() -> PhotoScan {
+    #[cfg(not(target_family = "wasm"))]
+    {
+        capture_and_decode(iptv_sync::qr::decode_text_from_jpeg).await
     }
     #[cfg(target_family = "wasm")]
     {
@@ -114,7 +127,9 @@ pub(crate) async fn take_photo() -> PhotoScan {
 }
 
 #[cfg(not(target_family = "wasm"))]
-async fn capture_and_decode() -> PhotoScan {
+async fn capture_and_decode(
+    decoder: fn(&[u8]) -> Result<String, iptv_sync::SyncError>,
+) -> PhotoScan {
     use nsh_core::geometry::{DevicePixels, Percentage};
     use nsh_extra::camera::{DENIED, PhotoRequest, take_photo};
 
@@ -128,7 +143,7 @@ async fn capture_and_decode() -> PhotoScan {
             let bytes = photo.data;
             let (tx, rx) = futures_channel::oneshot::channel();
             let spawned = crate::host::background("iptv-qr-decode", move || {
-                let _ = tx.send(iptv_sync::qr::decode_ticket_from_jpeg(&bytes));
+                let _ = tx.send(decoder(&bytes));
             });
             match (spawned, rx.await) {
                 (Ok(()), Ok(Ok(code))) => PhotoScan::Code(code),

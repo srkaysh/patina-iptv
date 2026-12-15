@@ -1,19 +1,122 @@
 //! Platform-neutral entry point for the profile dialog.
 use iptv_runtime::Runtime;
+use std::net::IpAddr;
 use zeroize::Zeroizing;
 
 pub(crate) const PROFILE_SHARING: bool = cfg!(any(target_os = "android", target_os = "linux"));
+pub(crate) const DEFAULT_DNS: IpAddr = IpAddr::V4(std::net::Ipv4Addr::new(1, 1, 1, 1));
+
+/// Non-secret metadata for rendering `Settings → VPN` and server selection.
+#[derive(Clone, Debug, PartialEq, Eq, Default)]
+pub(crate) struct VpnSummary {
+    pub has_profile: bool,
+    pub unreadable: bool,
+    pub keyring_unavailable: bool,
+    pub protocol: Option<&'static str>,
+    pub server_label: Option<String>,
+    pub dns: Option<IpAddr>,
+    pub dns_from_config: bool,
+    pub has_subscription: bool,
+    pub servers: Vec<(String, &'static str)>,
+    pub selected_server: Option<usize>,
+}
+
+pub(crate) struct CachedNode {
+    pub label: String,
+    pub protocol: &'static str,
+    #[cfg_attr(
+        not(any(target_os = "android", target_os = "linux")),
+        expect(dead_code)
+    )]
+    pub body: Zeroizing<String>,
+}
+
+/// A validated VPN import waiting for server selection and save confirmation.
+pub(crate) enum PendingImport {
+    Direct {
+        raw: Zeroizing<Vec<u8>>,
+        protocol: &'static str,
+    },
+    Feed {
+        url: Option<SecretUrl>,
+        nodes: Vec<CachedNode>,
+        skipped: usize,
+        dns: IpAddr,
+    },
+}
+
+impl PendingImport {
+    pub(crate) fn servers(&self) -> Vec<(String, &'static str)> {
+        match self {
+            Self::Direct { protocol, .. } => vec![((*protocol).to_owned(), *protocol)],
+            Self::Feed { nodes, .. } => nodes
+                .iter()
+                .map(|n| (n.label.clone(), n.protocol))
+                .collect(),
+        }
+    }
+
+    pub(crate) fn skipped(&self) -> usize {
+        match self {
+            Self::Direct { .. } => 0,
+            Self::Feed { skipped, .. } => *skipped,
+        }
+    }
+}
+
+pub(crate) enum ImportResult {
+    Ready(PendingImport),
+    Canceled,
+    Failed(String),
+}
+
+pub(crate) enum VpnCommand {
+    InspectSummary,
+    SetEnabled(bool),
+    ImportText(String),
+    ImportRaw(Zeroizing<Vec<u8>>),
+    PasteClipboard,
+    ScanQr,
+    ImportFile,
+    SavePending {
+        pending: PendingImport,
+        selected: usize,
+        turn_on: bool,
+        replace: bool,
+    },
+    SelectServer(usize),
+    UpdateServers,
+    SetDns(IpAddr),
+    RemoveProfile,
+    Retry,
+    StartPhoneHandoff,
+}
+
+pub(crate) enum VpnReply {
+    Summary(VpnSummary),
+    State(VpnState),
+    Import(ImportResult),
+    Ok(bool),
+    Handoff(Option<crate::host::vpn_handoff::HandoffSession>),
+    Done,
+}
 
 pub(crate) enum Operation {
     Inspect,
     Import(Zeroizing<Vec<u8>>),
+    ImportReplace(Zeroizing<Vec<u8>>),
     #[cfg(any(target_os = "android", target_os = "linux"))]
     Reserved(super::credential_key::vpn::Reservation),
-    Subscribe {
-        url: SecretUrl,
-        raw: Zeroizing<Vec<u8>>,
+    SaveCached {
+        url: Option<SecretUrl>,
+        nodes: Vec<CachedNode>,
+        selected: usize,
+        dns: IpAddr,
         replace: bool,
     },
+    SelectServer(usize),
+    SetDns(IpAddr),
+    Reconnect,
     Delete,
 }
 
@@ -38,7 +141,7 @@ pub(crate) async fn reserve_import(
 ) -> Option<Operation> {
     #[cfg(any(target_os = "android", target_os = "linux"))]
     {
-        if !allowed(runtime, false) {
+        if !allowed(runtime, false, false) {
             return None;
         }
         profile_task(runtime, move |dir| {
@@ -74,23 +177,51 @@ async fn profile_task<T: Send + 'static>(
         .flatten()
 }
 
-fn allowed(runtime: &Runtime, recovery: bool) -> bool {
+fn allowed(runtime: &Runtime, recovery: bool, allow_while_enabled: bool) -> bool {
     let writable = match runtime.check_setting_write("general.vpn_profile") {
         Ok(()) => true,
         Err(iptv_runtime::model::SaveError::Storage(_)) => recovery,
         Err(_) => false,
     };
     writable
-        && !runtime
-            .network()
-            .vpn()
-            .is_some_and(|vpn| vpn.state().enabled())
+        && (allow_while_enabled
+            || !runtime
+                .network()
+                .vpn()
+                .is_some_and(|vpn| vpn.state().enabled()))
+}
+
+pub(crate) async fn inspect_summary(runtime: &Runtime) -> VpnSummary {
+    #[cfg(any(target_os = "android", target_os = "linux"))]
+    {
+        profile_task(runtime, super::credential_key::vpn::summary)
+            .await
+            .unwrap_or_else(|| VpnSummary {
+                keyring_unavailable: true,
+                ..Default::default()
+            })
+    }
+    #[cfg(not(any(target_os = "android", target_os = "linux")))]
+    {
+        let _ = runtime;
+        VpnSummary::default()
+    }
 }
 
 pub(crate) async fn operation(runtime: &Runtime, op: Operation) -> Option<Status> {
+    let allow_while_enabled = matches!(
+        op,
+        Operation::Inspect
+            | Operation::SelectServer(_)
+            | Operation::SetDns(_)
+            | Operation::Reconnect
+            | Operation::SaveCached { replace: true, .. }
+            | Operation::ImportReplace(_)
+    );
     if !allowed(
         runtime,
         matches!(op, Operation::Delete | Operation::Inspect),
+        allow_while_enabled,
     ) {
         return None;
     }
@@ -101,9 +232,21 @@ pub(crate) async fn operation(runtime: &Runtime, op: Operation) -> Option<Status
     #[cfg(not(any(target_os = "android", target_os = "linux")))]
     {
         match op {
-            Operation::Import(raw) => drop(raw),
-            Operation::Subscribe { url, raw, replace } => drop((url, raw, replace)),
-            Operation::Delete | Operation::Inspect => {}
+            Operation::Import(raw) | Operation::ImportReplace(raw) => drop(raw),
+            Operation::SaveCached {
+                url,
+                nodes,
+                selected,
+                dns,
+                replace,
+            } => drop((url, nodes, selected, dns, replace)),
+            Operation::SelectServer(index) => {
+                let _ = index;
+            }
+            Operation::SetDns(dns) => {
+                let _ = dns;
+            }
+            Operation::Reconnect | Operation::Delete | Operation::Inspect => {}
         }
         None
     }
@@ -252,17 +395,37 @@ impl Server {
             None
         }
     }
+
+    pub fn into_cached(self) -> Option<CachedNode> {
+        #[cfg(any(target_os = "android", target_os = "linux"))]
+        {
+            Some(CachedNode {
+                label: self.label,
+                protocol: self.protocol,
+                body: Zeroizing::new(self.node.cached_body().to_owned()),
+            })
+        }
+        #[cfg(not(any(target_os = "android", target_os = "linux")))]
+        {
+            None
+        }
+    }
 }
 
-pub(crate) async fn servers(runtime: &Runtime, raw: Zeroizing<Vec<u8>>) -> Option<Servers> {
+pub(crate) async fn servers_with_stats(
+    runtime: &Runtime,
+    raw: Zeroizing<Vec<u8>>,
+) -> Option<Servers> {
     #[cfg(any(target_os = "android", target_os = "linux"))]
     {
         let feed = runtime
             .spawn_network(async move {
-                tokio::task::spawn_blocking(move || iptv_net::subscription::Feed::parse(&raw))
-                    .await
-                    .ok()
-                    .flatten()
+                tokio::task::spawn_blocking(move || {
+                    iptv_net::subscription::Feed::parse_with_stats(&raw)
+                })
+                .await
+                .ok()
+                .flatten()
             })
             .await
             .ok()
@@ -285,6 +448,12 @@ pub(crate) async fn servers(runtime: &Runtime, raw: Zeroizing<Vec<u8>>) -> Optio
         let _ = (runtime, raw);
         None
     }
+}
+
+pub(crate) async fn servers(runtime: &Runtime, raw: Zeroizing<Vec<u8>>) -> Option<Servers> {
+    servers_with_stats(runtime, raw)
+        .await
+        .filter(|s| !s.nodes.is_empty())
 }
 
 pub(crate) async fn pick() -> Option<Zeroizing<Vec<u8>>> {

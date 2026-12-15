@@ -39,6 +39,7 @@ impl Drop for Activation {
 
 struct Request {
     enabled: Option<bool>,
+    reconnect: bool,
     reply: mpsc::Sender<VpnState>,
 }
 
@@ -62,7 +63,12 @@ impl Network for Native {
 pub(crate) fn attach(dir: &Path, ports: &mut iptv_runtime::Ports) {
     // A package without the engine must honor a policy saved by an earlier
     // package. Never silently downgrade an enabled device to direct access.
-    if !cfg!(feature = "vpn") && option_env!("PATINA_VPN") != Some("1") && !requested(dir) {
+    let test_vpn = cfg!(feature = "test-support") && std::env::var_os("PATINA_TEST_VPN").is_some();
+    if !cfg!(feature = "vpn")
+        && !test_vpn
+        && option_env!("PATINA_VPN") != Some("1")
+        && !requested(dir)
+    {
         return;
     }
     CONTROL.get_or_init(|| Control::start(dir.to_owned()));
@@ -87,6 +93,7 @@ impl VpnControl for Control {
             .requests
             .send(Request {
                 enabled: Some(enabled),
+                reconnect: false,
                 reply,
             })
             .is_err()
@@ -103,8 +110,29 @@ pub(super) fn refresh() {
         if !control.state().enabled() {
             let _ = control.requests.send(Request {
                 enabled: None,
+                reconnect: false,
                 reply,
             });
+        }
+    }
+}
+
+/// Restart the tunnel engine on the updated profile without ever admitting
+/// direct traffic. No-op when VPN is currently off.
+pub(super) fn reconnect() {
+    if let Some(control) = CONTROL.get() {
+        let (reply, rx) = mpsc::channel();
+        if control.state().enabled()
+            && control
+                .requests
+                .send(Request {
+                    enabled: None,
+                    reconnect: true,
+                    reply,
+                })
+                .is_ok()
+        {
+            let _ = rx.recv();
         }
     }
 }
@@ -203,13 +231,17 @@ async fn worker(
     let mut reply = Some(ready);
     let mut enabled = requested(&dir);
     let mut pending = false;
+    let mut reconnecting = false;
     loop {
         let _sync_guard = if enabled {
-            status.send_replace(VpnState::Blocked);
+            if !reconnecting || pending {
+                status.send_replace(VpnState::Blocked);
+            }
             Some(iptv_sync::transport::suspend_direct().await)
         } else {
             None
         };
+        reconnecting = false;
         let Ok(route) = Route::bind().await else {
             return;
         };
@@ -228,6 +260,14 @@ async fn worker(
         let mut change = None;
         let commands = async {
             while let Some(request) = rx.recv().await {
+                if request.reconnect && enabled {
+                    if !pending {
+                        status.send_replace(VpnState::Connecting);
+                    }
+                    gateway::install(None);
+                    change = Some(request);
+                    break;
+                }
                 if request.enabled == Some(!enabled) && (enabled || offline(&dir) == VpnState::Off)
                 {
                     if !enabled {
@@ -252,6 +292,11 @@ async fn worker(
             return;
         }
         let Some(request) = change else { return };
+        if request.reconnect {
+            reconnecting = true;
+            reply = Some(request.reply);
+            continue;
+        }
         // Once direct streams have been retired, only an explicit and
         // durable disable may admit direct traffic again.
         pending = persist(&dir, !enabled).is_err();

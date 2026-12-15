@@ -151,10 +151,8 @@ pub(crate) fn back(owner: Owner) -> bool {
     store(owner).is_some_and(|s| s.back())
 }
 
-pub(crate) fn key(owner: Owner, action: iptv_nav::Action) {
-    if let Some(s) = store(owner) {
-        s.key(action);
-    }
+pub(crate) fn key(owner: Owner, action: iptv_nav::Action) -> bool {
+    store(owner).is_some_and(|s| s.key(action))
 }
 
 pub(crate) fn focused_playlist(owner: Owner) -> Option<(i64, PlaylistControl)> {

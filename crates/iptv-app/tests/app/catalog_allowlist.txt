@@ -609,3 +609,12 @@ iptv-runtime/src/sports/coverage.rs	cannot read the existing profile catalog
 iptv-runtime/src/sports/coverage.rs	cannot score the cached guide
 iptv-runtime/src/sports/coverage.rs	source\tleague\tguide\twatch_input\tschedule\tscheduled\texplained\tconfirmed\tpossible_only\tnone\tunresolved\n
 iptv-runtime/src/sports/coverage.rs	use league keys from: {}
+iptv-app/src/host/vpn_handoff.rs	200 OK
+iptv-app/src/host/vpn_handoff.rs	400 Bad Request
+iptv-app/src/host/vpn_handoff.rs	404 Not Found
+iptv-app/src/host/vpn_handoff.rs	405 Method Not Allowed
+iptv-app/src/host/vpn_handoff.rs	410 Gone
+iptv-app/src/host/vpn_handoff.rs	422 Unprocessable Entity
+iptv-app/src/host/vpn_handoff.rs	431 Request Header Fields Too Large
+iptv-app/src/host/vpn_handoff.rs	text/html; charset=utf-8
+iptv-app/src/host/vpn_handoff.rs	text/plain; charset=utf-8

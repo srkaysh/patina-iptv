@@ -48,6 +48,7 @@ pub fn section(section: Section) -> &'static [Setting] {
         Section::Remote => library::REMOTE,
         Section::Vod => library::VOD,
         Section::Sports => library::SPORTS,
+        Section::Vpn => &[],
         Section::About => &[],
     }
 }

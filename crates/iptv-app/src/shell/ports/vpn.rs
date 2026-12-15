@@ -1,7 +1,8 @@
-//! Select a local profile or a single compatible server from a subscription.
-use crate::host::vpn::{self, SecretUrl, protocol};
+//! Select a local profile or a single compatible server for device-to-device sharing.
+use crate::host::vpn::{self, DEFAULT_DNS, SecretUrl, protocol};
 use iptv_runtime::Runtime;
 use zeroize::Zeroizing;
+
 async fn choose(
     runtime: &Runtime,
     raw: Zeroizing<Vec<u8>>,
@@ -51,20 +52,7 @@ async fn choose(
             }
         }
     };
-    let reply = nsh_base::alert_dialog()
-        .title(tr("VPN profile"))
-        .description(tr("Enter a DNS server IP reachable through this proxy."))
-        .input(nsh_base::AlertDialogInput::new().required(true))
-        .cancel("cancel", tr("Cancel"))
-        .action("accept", tr("Continue"))
-        .show()
-        .await
-        .map_err(|_| ())?;
-    if reply.action.as_deref() != Some("accept") {
-        return Ok(None);
-    }
-    let dns = reply.value.ok_or(())?.trim().parse().map_err(|_| ())?;
-    let profile = node.profile(dns).ok_or(())?;
+    let profile = node.profile(DEFAULT_DNS).ok_or(())?;
     let name = protocol(&profile).ok_or(())?;
     Ok(Some((profile, name)))
 }
@@ -72,63 +60,22 @@ async fn choose(
 pub(crate) struct Selection {
     pub raw: Zeroizing<Vec<u8>>,
     pub protocol: &'static str,
-    pub url: Option<SecretUrl>,
 }
 
 pub(crate) async fn select(runtime: &Runtime, saved: Option<SecretUrl>) -> Option<Selection> {
     use crate::kit::{i18n::tr, toast::notify};
-    let from_url = if saved.is_some() {
-        true
-    } else {
-        let answer = nsh_base::alert_dialog()
-                .title(tr("VPN profile"))
-                .description(tr("Choose a WireGuard, Shadowsocks, SOCKS5, HTTP CONNECT, VMess, VLESS or Hysteria 2 .conf file."))
-                .cancel("cancel", tr("Cancel"))
-                .action("subscribe", tr("VPN subscription"))
-                .action("file", tr("Choose file…"))
-                .show().await;
-        match answer.ok().and_then(|a| a.action).as_deref() {
-            Some("file") => false,
-            Some("subscribe") => true,
-            _ => return None,
-        }
-    };
-    let (result, url) = if from_url {
-        let url = match saved {
-            Some(url) => url,
-            None => {
-                let Ok(reply) = nsh_base::alert_dialog()
-                    .title(tr("VPN subscription"))
-                    .description(tr(
-                        "Enter an HTTPS link to a profile or subscription. Refresh is manual.",
-                    ))
-                    .input(nsh_base::AlertDialogInput::new().required(true))
-                    .cancel("cancel", tr("Cancel"))
-                    .action("fetch", tr("Continue"))
-                    .show()
-                    .await
-                else {
-                    return None;
-                };
-                if reply.action.as_deref() != Some("fetch") {
-                    return None;
-                }
-                let value = reply.value?;
-                SecretUrl(zeroize::Zeroizing::new(value.trim().to_owned()))
-            }
-        };
+    let result = if let Some(url) = saved {
         notify(tr("Refreshing…"));
         let Some(raw) = vpn::download(runtime, &url).await else {
             notify(tr("Could not download a valid VPN profile."));
             return None;
         };
-
-        (choose(runtime, raw).await, Some(url))
+        choose(runtime, raw).await
     } else {
-        (choose(runtime, vpn::pick().await?).await, None)
+        choose(runtime, vpn::pick().await?).await
     };
     match result {
-        Ok(Some((raw, protocol))) => Some(Selection { raw, protocol, url }),
+        Ok(Some((raw, protocol))) => Some(Selection { raw, protocol }),
         Ok(None) => None,
         Err(()) => {
             notify(tr("Invalid or unsupported VPN profile."));

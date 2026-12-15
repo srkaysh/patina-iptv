@@ -305,10 +305,9 @@ settings	clear_guide_data
 settings	clear_watch_history
 settings	guide_status
 settings	is_linux
-settings	manage_vpn_profile
 settings	mapping_catalog
 settings	notify_raw
-settings	offer
+settings	offer_with_vpn
 settings	open_url
 settings	parental_content_closed
 settings	parental_has_pin
@@ -321,7 +320,6 @@ settings	restore_is_pending
 settings	run_diagnostics
 settings	set_mapping
 settings	set_setting
-settings	set_vpn_enabled
 settings	settings
 settings	shown_source
 settings	shown_sources
@@ -331,6 +329,7 @@ settings	system_never_matches_frame_rate
 settings	text_factor
 settings	toggle_playlist_enabled
 settings	update_guide_now
+settings	vpn_command
 settings	vpn_state
 updates	acknowledge
 updates	automatic_install_supported

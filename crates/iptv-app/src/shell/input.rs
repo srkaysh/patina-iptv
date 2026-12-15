@@ -1135,7 +1135,11 @@ fn apply(ui: nsh_core::prelude::Owner, key: RemoteKey, press: Press, action: Act
         crate::playback::multiview::key(ui, action);
         return;
     }
-    if modal_actions::apply(ui, action) {
+    if modal_actions::apply(
+        ui,
+        action,
+        crate::root::chrome::mode(ui) == ViewMode::Fullscreen,
+    ) {
         return;
     }
     if crate::playback::multiview::is_open(ui) {

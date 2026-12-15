@@ -1227,6 +1227,8 @@ fn vpn_profile_import_cancel_save_and_delete() {
     use base64::{Engine, engine::general_purpose::STANDARD};
     use nsh_core::{ImageData, picker::PickedFile};
     let Some(home) = isolated!() else { return };
+    // SAFETY: isolated child process before spawning app threads.
+    unsafe { std::env::set_var("PATINA_TEST_VPN", "1") };
     let mut fixture = crate::personalization::start(home, Settings::default());
     let dir = fixture.path.parent().unwrap();
     let path = dir.join("wireguard.v1");
@@ -1243,24 +1245,12 @@ fn vpn_profile_import_cancel_save_and_delete() {
             ImageData::new(raw.clone().into_bytes()),
         )]
     });
-    app.answer_dialogs_myself();
     open_settings(app);
-    let profile = |app: &mut Headless| {
-        step(app.press("text:VPN profile"));
-        step(app.wait_for_dialog("VPN profile", Duration::from_secs(5)));
-    };
-    let press = |app: &mut Headless, label: &str| {
-        step(app.answer_dialog(DialogAnswer::Press(label.to_owned())));
-    };
+    step(app.press("role:tab[VPN]"));
     for action in ["Cancel", "Save"] {
-        profile(app);
-        press(app, "Choose file…");
-        step(app.wait_for_dialog("VPN profile", Duration::from_secs(5)));
-        assert_eq!(
-            app.pending_dialog().unwrap().message.as_deref(),
-            Some("Save this WireGuard profile on this device? The VPN will stay off.")
-        );
-        press(app, action);
+        step(app.press("text:Import file"));
+        step(app.wait_for("id:vpn-server-picker"));
+        step(app.press(&format!("id:vpn-server-picker >> text:{action}")));
         if action == "Cancel" {
             assert!(!path.exists());
         }
@@ -1274,16 +1264,15 @@ fn vpn_profile_import_cancel_save_and_delete() {
     );
     let settings = std::fs::read_to_string(dir.join("settings.json")).unwrap();
     assert!(!settings.contains(&private) && !settings.contains("general.vpn"));
-    profile(app);
-    assert_eq!(
-        app.pending_dialog().unwrap().message.as_deref(),
-        Some("A VPN profile is saved on this device. Delete it?")
-    );
-    press(app, "Cancel");
+    step(app.wait_for("text:Remove profile"));
+    step(app.press("text:Remove profile"));
+    step(app.wait_for("id:settings-editor >> text:Cancel"));
+    step(app.press("id:settings-editor >> text:Cancel"));
     assert_eq!(std::fs::read(&path).unwrap(), sealed);
-    profile(app);
-    press(app, "Delete");
-    step(app.wait_for("text:VPN profile deleted."));
+    step(app.press("text:Remove profile"));
+    step(app.wait_for("id:settings-editor >> text:Remove profile"));
+    step(app.press("id:settings-editor >> text:Remove profile"));
+    step(app.wait_for("text:VPN profile removed."));
     assert!(!path.exists());
 }
 
@@ -1311,14 +1300,18 @@ fn vpn_locked_startup_can_be_disabled_by_tv_remote() {
     // remote interaction. Opening Settings itself re-reads the route state.
     step(app.wait_for("id:app-notice >> text:VPN disconnected. Traffic blocked."));
     open_settings(app);
-    step(app.press_key("right"));
-    const HELP: &str = "text:Route Patina traffic through a VPN on this device.";
-    for _ in 0..10 {
-        if app.screen().matches(HELP).unwrap() {
+    const HELP: &str = "text:Route only Patina traffic through your VPN on this device.";
+    for _ in 0..16 {
+        if app
+            .screen()
+            .accessibility_state("role:tab[VPN]")
+            .is_ok_and(|s| s.selected)
+        {
             break;
         }
         step(app.press_key("down"));
     }
+    step(app.press_key("right"));
     step(app.wait_for(HELP));
     let check = |app: &mut Headless, label: &str, value| {
         let target = format!("role:switch[{label}]");
@@ -1329,7 +1322,7 @@ fn vpn_locked_startup_can_be_disabled_by_tv_remote() {
     };
     check(
         app,
-        "Use VPN · On · VPN disconnected. Traffic blocked.",
+        "Use VPN · ✕ Blocked · VPN disconnected. Traffic is paused to prevent leaks.",
         Checked::True,
     );
     step(app.press_key("enter"));
@@ -1344,6 +1337,8 @@ fn vpn_locked_startup_can_be_disabled_by_tv_remote() {
 fn vpn_subscription_selects_only_the_reviewed_server() {
     use nsh_core::{ImageData, picker::PickedFile};
     let Some(home) = isolated!() else { return };
+    // SAFETY: isolated child process before spawning app threads.
+    unsafe { std::env::set_var("PATINA_TEST_VPN", "1") };
     let mut fixture = crate::personalization::start(home, Settings::default());
     let path = fixture.path.parent().unwrap().join("wireguard.v1");
     let app = &mut fixture.app;
@@ -1351,35 +1346,13 @@ fn vpn_subscription_selects_only_the_reviewed_server() {
         let feed=br#"{"outbounds":[{"type":"direct"},{"type":"shadowsocks","tag":"North","server":"192.0.2.1","server_port":443,"method":"aes-256-gcm","password":"generated-secret"}]}"#;
         vec![PickedFile::new("synthetic.json","application/json",ImageData::new(feed.to_vec()))]
     });
-    app.answer_dialogs_myself();
     open_settings(app);
-    step(app.press("text:VPN profile"));
-    let wait = |app: &mut Headless, title: &str| {
-        step(app.wait_for_dialog(title, Duration::from_secs(5)));
-    };
-    let press = |app: &mut Headless, label: &str| {
-        step(app.answer_dialog(DialogAnswer::Press(label.to_owned())));
-    };
-    wait(app, "VPN profile");
-    press(app, "Choose file…");
-    wait(app, "Servers · 1\nUnsupported · 1");
-    press(app, "1 · Shadowsocks North");
-    wait(app, "VPN profile");
-    assert_eq!(
-        app.pending_dialog().unwrap().message.as_deref(),
-        Some("Enter a DNS server IP reachable through this proxy.")
-    );
-    step(app.answer_dialog(DialogAnswer::TypeAndPress {
-        text: "192.0.2.53".into(),
-        button: "Continue".into(),
-    }));
-    wait(app, "VPN profile");
-    assert_eq!(
-        app.pending_dialog().unwrap().message.as_deref(),
-        Some("Save this Shadowsocks profile on this device? The VPN will stay off.")
-    );
+    step(app.press("role:tab[VPN]"));
+    step(app.press("text:Import file"));
+    step(app.wait_for("id:vpn-server-picker"));
+    step(app.wait_for("text:1 servers ready (1 unsupported skipped)"));
     assert!(!path.exists());
-    press(app, "Save");
+    step(app.press("id:vpn-server-picker >> text:Save"));
     step(app.wait_for("text:Profile saved. VPN is off."));
     let sealed = std::fs::read(path).unwrap();
     assert!(

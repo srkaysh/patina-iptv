@@ -3,11 +3,15 @@
 pub(crate) mod control;
 mod engine;
 
-use iptv_net::vpn_profile::{MAX_BYTES, Profile};
+use iptv_net::{
+    subscription::{MAX_FEED, Node},
+    vpn_profile::{MAX_BYTES, Profile},
+};
 use ring::{aead, hkdf};
 use std::{
     fs::{self, File, OpenOptions},
     io::{Read, Write},
+    net::IpAddr,
     os::unix::fs::OpenOptionsExt,
     path::Path,
 };
@@ -16,7 +20,8 @@ use zeroize::Zeroizing;
 const CONTEXT: &[u8] = b"patina/device/wireguard/v1";
 use iptv_runtime::storage::{VPN_PROFILE as FILE, with_directory_replacement};
 const SALT: usize = 32;
-const LIMIT: usize = MAX_BYTES + 4096 + 2 + SALT + aead::NONCE_LEN + 16;
+// Allow cached subscription server lists up to worst-case JSON expansion of MAX_FEED.
+const LIMIT: usize = MAX_FEED * 2 + MAX_BYTES + 8192 + 2 + SALT + aead::NONCE_LEN + 16;
 
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) struct Unavailable;
@@ -58,12 +63,125 @@ fn key(root: &[u8], salt: &[u8]) -> Result<aead::LessSafeKey> {
     Ok(aead::LessSafeKey::new(output.into()))
 }
 
+struct CachedRecord {
+    url: Option<Zeroizing<String>>,
+    dns: Option<IpAddr>,
+    selected: usize,
+    nodes: Vec<(String, Zeroizing<String>)>,
+    raw: Zeroizing<Vec<u8>>,
+}
+
+fn encode_v2(rec: &CachedRecord) -> Result<Zeroizing<Vec<u8>>> {
+    let mut json = Zeroizing::new(Vec::with_capacity(rec.raw.len() + 256));
+    json.push(b'{');
+    if let Some(url) = &rec.url {
+        json.extend_from_slice(b"\"url\":");
+        serde_json::to_writer(&mut *json, url.as_str()).map_err(|_| Unavailable)?;
+        json.push(b',');
+    }
+    if let Some(dns) = rec.dns {
+        json.extend_from_slice(b"\"dns\":");
+        serde_json::to_writer(&mut *json, &dns.to_string()).map_err(|_| Unavailable)?;
+        json.push(b',');
+    }
+    json.extend_from_slice(format!("\"selected\":{},\"nodes\":[", rec.selected).as_bytes());
+    for (i, (label, body)) in rec.nodes.iter().enumerate() {
+        if i > 0 {
+            json.push(b',');
+        }
+        json.extend_from_slice(b"{\"label\":");
+        serde_json::to_writer(&mut *json, label.as_str()).map_err(|_| Unavailable)?;
+        json.extend_from_slice(b",\"body\":");
+        serde_json::to_writer(&mut *json, body.as_str()).map_err(|_| Unavailable)?;
+        json.push(b'}');
+    }
+    json.extend_from_slice(b"],\"raw\":");
+    let raw_str = std::str::from_utf8(&rec.raw).map_err(|_| Unavailable)?;
+    serde_json::to_writer(&mut *json, raw_str).map_err(|_| Unavailable)?;
+    json.push(b'}');
+    let mut out = Zeroizing::new(Vec::with_capacity(json.len() + 2));
+    out.push(0);
+    out.push(2);
+    out.extend_from_slice(&json);
+    Ok(out)
+}
+
+fn decode_v2(rest: &[u8]) -> Result<CachedRecord> {
+    let value: serde_json::Value = serde_json::from_slice(rest).map_err(|_| Unavailable)?;
+    let url = match value.get("url").and_then(|v| v.as_str()) {
+        Some(u) => {
+            if !iptv_net::vpn_profile::subscription_url(u) {
+                return Err(Unavailable);
+            }
+            Some(Zeroizing::new(u.to_owned()))
+        }
+        None => None,
+    };
+    let dns = match value.get("dns").and_then(|v| v.as_str()) {
+        Some(s) => Some(s.parse::<IpAddr>().map_err(|_| Unavailable)?),
+        None => None,
+    };
+    let selected = value.get("selected").and_then(|v| v.as_u64()).unwrap_or(0) as usize;
+    let raw_str = value
+        .get("raw")
+        .and_then(|v| v.as_str())
+        .ok_or(Unavailable)?;
+    let raw = Zeroizing::new(raw_str.as_bytes().to_vec());
+    Profile::parse(&raw).map_err(|_| Unavailable)?;
+    let mut nodes = Vec::new();
+    if let Some(arr) = value.get("nodes").and_then(|v| v.as_array()) {
+        for item in arr {
+            let label = item
+                .get("label")
+                .and_then(|v| v.as_str())
+                .ok_or(Unavailable)?
+                .to_owned();
+            let body = Zeroizing::new(
+                item.get("body")
+                    .and_then(|v| v.as_str())
+                    .ok_or(Unavailable)?
+                    .to_owned(),
+            );
+            nodes.push((label, body));
+        }
+    }
+    Ok(CachedRecord {
+        url,
+        dns,
+        selected,
+        nodes,
+        raw,
+    })
+}
+
+fn parse_record(record: &[u8]) -> Result<CachedRecord> {
+    if let Some(rest) = record.strip_prefix(&[0, 2]) {
+        return decode_v2(rest);
+    }
+    let (url, raw) = split_record(record)?;
+    Profile::parse(raw).map_err(|_| Unavailable)?;
+    Ok(CachedRecord {
+        url: url.map(|u| Zeroizing::new(u.to_owned())),
+        dns: None,
+        selected: 0,
+        nodes: Vec::new(),
+        raw: Zeroizing::new(raw.to_vec()),
+    })
+}
+
 fn seal(root: &[u8], raw: &[u8]) -> Result<Zeroizing<Vec<u8>>> {
-    Profile::parse(split_record(raw)?.1).map_err(|_| Unavailable)?;
+    parse_record(raw)?;
+    let total = raw
+        .len()
+        .checked_add(SALT + aead::NONCE_LEN + 16)
+        .ok_or(Unavailable)?;
+    if total > LIMIT {
+        return Err(Unavailable);
+    }
     let mut header = [0; SALT + aead::NONCE_LEN];
     getrandom::fill(&mut header).map_err(|_| Unavailable)?;
     let (salt, iv) = header.split_at(SALT);
-    let mut sealed = Zeroizing::new(Vec::with_capacity(LIMIT));
+    let mut sealed = Zeroizing::new(Vec::with_capacity(total));
     sealed.extend_from_slice(&header);
     sealed.extend_from_slice(raw);
     let tag = key(root, salt)?
@@ -97,7 +215,7 @@ fn split_record(record: &[u8]) -> Result<(Option<&str>, &[u8])> {
 
 fn raw_profile(dir: &Path, root: &[u8]) -> Result<Zeroizing<Vec<u8>>> {
     let record = read_record(dir, root)?;
-    Ok(Zeroizing::new(split_record(&record)?.1.to_vec()))
+    Ok(parse_record(&record)?.raw)
 }
 
 fn read_record(dir: &Path, root: &[u8]) -> Result<Zeroizing<Vec<u8>>> {
@@ -154,7 +272,7 @@ fn sync(dir: &Path) -> Result<()> {
         .map_err(|_| Unavailable)
 }
 
-use crate::host::vpn::{Operation, Status};
+use crate::host::vpn::{CachedNode, Operation, Status, VpnSummary};
 fn profile_lock(dir: &Path) -> Result<File> {
     let lock = OpenOptions::new()
         .read(true)
@@ -171,16 +289,137 @@ fn profile_lock(dir: &Path) -> Result<File> {
 
 fn inspect(dir: &Path, root: &[u8]) -> Result<Status> {
     let data = read_record(dir, root)?;
-    let (url, raw) = split_record(&data)?;
-    Profile::parse(raw).map_err(|_| Unavailable)?;
-    Ok(match url {
-        Some(url) => {
-            Status::Subscribed(crate::host::vpn::SecretUrl(Zeroizing::new(url.to_owned())))
-        }
+    let rec = parse_record(&data)?;
+    Ok(match rec.url {
+        Some(url) => Status::Subscribed(crate::host::vpn::SecretUrl(url)),
         None => Status::Saved,
     })
 }
 
+pub(crate) fn summary(dir: &Path) -> Result<VpnSummary> {
+    let root = match root_secret() {
+        Ok(root) => root,
+        Err(_) => {
+            return Ok(VpnSummary {
+                has_profile: dir.join(FILE).try_exists().unwrap_or(false),
+                keyring_unavailable: true,
+                ..Default::default()
+            });
+        }
+    };
+    with_directory_replacement(dir, || {
+        let path = dir.join(FILE);
+        let _lock = profile_lock(dir)?;
+        if !path.try_exists().map_err(|_| Unavailable)? {
+            return Ok(VpnSummary::default());
+        }
+        let Ok(data) = read_record(dir, &root) else {
+            return Ok(VpnSummary {
+                has_profile: true,
+                unreadable: true,
+                ..Default::default()
+            });
+        };
+        let Ok(rec) = parse_record(&data) else {
+            return Ok(VpnSummary {
+                has_profile: true,
+                unreadable: true,
+                ..Default::default()
+            });
+        };
+        let Ok(parsed) = Profile::parse(&rec.raw) else {
+            return Ok(VpnSummary {
+                has_profile: true,
+                unreadable: true,
+                ..Default::default()
+            });
+        };
+        let servers: Vec<(String, &'static str)> = rec
+            .nodes
+            .iter()
+            .filter_map(|(label, body)| {
+                Node::from_cached(label.clone(), body.clone()).map(|n| (n.label, n.protocol))
+            })
+            .collect();
+        let selected_server = (!servers.is_empty()).then(|| rec.selected.min(servers.len() - 1));
+        let server_label = selected_server.and_then(|i| servers.get(i).map(|(l, _)| l.clone()));
+        let dns = rec.dns.or_else(|| Some(parsed.dns()));
+        let dns_from_config = rec.nodes.is_empty() && rec.dns.is_none();
+        Ok(VpnSummary {
+            has_profile: true,
+            unreadable: false,
+            keyring_unavailable: false,
+            protocol: Some(parsed.protocol()),
+            server_label,
+            dns,
+            dns_from_config,
+            has_subscription: rec.url.is_some(),
+            servers,
+            selected_server,
+        })
+    })
+}
+
+fn save_cached(
+    dir: &Path,
+    root: &[u8],
+    url: Option<&str>,
+    nodes: Vec<CachedNode>,
+    selected: usize,
+    dns: IpAddr,
+    replace: bool,
+) -> Result<()> {
+    if let Some(u) = url
+        && !iptv_net::vpn_profile::subscription_url(u)
+    {
+        return Err(Unavailable);
+    }
+    let node = nodes.get(selected).ok_or(Unavailable)?;
+    let parsed_node =
+        Node::from_cached(node.label.clone(), node.body.clone()).ok_or(Unavailable)?;
+    let raw = parsed_node.profile(dns).ok_or(Unavailable)?;
+    let rec = CachedRecord {
+        url: url.map(|u| Zeroizing::new(u.to_owned())),
+        dns: Some(dns),
+        selected,
+        nodes: nodes.into_iter().map(|n| (n.label, n.body)).collect(),
+        raw,
+    };
+    let encoded = encode_v2(&rec)?;
+    publish(dir, root, &encoded, replace)
+}
+
+fn select_server(dir: &Path, root: &[u8], index: usize) -> Result<()> {
+    let data = read_record(dir, root)?;
+    let mut rec = parse_record(&data)?;
+    let (label, body) = rec.nodes.get(index).ok_or(Unavailable)?;
+    let dns = rec
+        .dns
+        .or_else(|| Profile::parse(&rec.raw).ok().map(|p| p.dns()))
+        .unwrap_or(crate::host::vpn::DEFAULT_DNS);
+    let node = Node::from_cached(label.clone(), body.clone()).ok_or(Unavailable)?;
+    rec.raw = node.profile(dns).ok_or(Unavailable)?;
+    rec.selected = index;
+    rec.dns = Some(dns);
+    let encoded = encode_v2(&rec)?;
+    publish(dir, root, &encoded, true)
+}
+
+fn update_dns(dir: &Path, root: &[u8], dns: IpAddr) -> Result<()> {
+    let data = read_record(dir, root)?;
+    let mut rec = parse_record(&data)?;
+    if let Some((label, body)) = rec.nodes.get(rec.selected) {
+        let node = Node::from_cached(label.clone(), body.clone()).ok_or(Unavailable)?;
+        rec.raw = node.profile(dns).ok_or(Unavailable)?;
+    } else {
+        rec.raw = Profile::with_dns(&rec.raw, dns).ok_or(Unavailable)?;
+    }
+    rec.dns = Some(dns);
+    let encoded = encode_v2(&rec)?;
+    publish(dir, root, &encoded, true)
+}
+
+#[cfg(test)]
 fn subscribe(dir: &Path, root: &[u8], url: &str, raw: &[u8], replace: bool) -> Result<()> {
     Profile::parse(raw).map_err(|_| Unavailable)?;
     if !iptv_net::vpn_profile::subscription_url(url) {
@@ -248,10 +487,19 @@ fn commit(dir: &Path, reserved: Reservation) -> Result<Status> {
     Ok(Status::Saved)
 }
 
+// Same as `with_slot`, but permits atomic in-place profile replacement while
+// VPN is enabled (immediately followed by `control::reconnect()`).
+fn with_live_slot<T>(dir: &Path, action: impl FnOnce(File) -> Result<T>) -> Result<T> {
+    with_directory_replacement(dir, || {
+        let lock = profile_lock(dir)?;
+        action(lock)
+    })
+}
+
 pub(crate) fn run(dir: &Path, op: Operation) -> Result<Status> {
     let path = dir.join(FILE);
     match op {
-        Operation::Inspect => {
+        Operation::Inspect => with_directory_replacement(dir, || {
             let _lock = profile_lock(dir)?;
             if !path.try_exists().map_err(|_| Unavailable)? {
                 return Ok(Status::Empty);
@@ -259,17 +507,74 @@ pub(crate) fn run(dir: &Path, op: Operation) -> Result<Status> {
             Ok(root_secret()
                 .and_then(|root| inspect(dir, &root))
                 .unwrap_or(Status::Unreadable))
-        }
-        Operation::Subscribe { url, raw, replace } => {
+        }),
+        Operation::SaveCached {
+            url,
+            nodes,
+            selected,
+            dns,
+            replace,
+        } => {
             let root = root_secret()?;
-            with_slot(dir, |_lock| subscribe(dir, &root, &url.0, &raw, replace))?;
+            if replace {
+                with_live_slot(dir, |_lock| {
+                    save_cached(
+                        dir,
+                        &root,
+                        url.as_ref().map(|u| u.0.as_str()),
+                        nodes,
+                        selected,
+                        dns,
+                        true,
+                    )
+                })?;
+                control::reconnect();
+            } else {
+                with_slot(dir, |_lock| {
+                    save_cached(
+                        dir,
+                        &root,
+                        url.as_ref().map(|u| u.0.as_str()),
+                        nodes,
+                        selected,
+                        dns,
+                        false,
+                    )
+                })?;
+            }
             control::refresh();
+            Ok(Status::Saved)
+        }
+        Operation::SelectServer(index) => {
+            let root = root_secret()?;
+            with_live_slot(dir, |_lock| select_server(dir, &root, index))?;
+            control::reconnect();
+            Ok(Status::Saved)
+        }
+        Operation::SetDns(dns) => {
+            let root = root_secret()?;
+            with_live_slot(dir, |_lock| update_dns(dir, &root, dns))?;
+            control::reconnect();
+            Ok(Status::Saved)
+        }
+        Operation::Reconnect => {
+            control::reconnect();
             Ok(Status::Saved)
         }
         Operation::Reserved(reserved) => commit(dir, reserved),
         Operation::Import(raw) => {
             let root = root_secret()?;
             with_slot(dir, |_lock| save(dir, &root, &raw))?;
+            control::refresh();
+            Ok(Status::Saved)
+        }
+        Operation::ImportReplace(raw) => {
+            let root = root_secret()?;
+            with_live_slot(dir, |_lock| {
+                Profile::parse(&raw).map_err(|_| Unavailable)?;
+                publish(dir, &root, &raw, true)
+            })?;
+            control::reconnect();
             control::refresh();
             Ok(Status::Saved)
         }
@@ -376,5 +681,67 @@ mod tests {
         assert!(load(dir.path(), &root).is_err());
         assert_eq!(run(dir.path(), Operation::Delete), Ok(Status::Empty));
         assert!(!path.exists());
+    }
+
+    #[test]
+    fn v2_cached_servers_dns_update_and_direct_summary_never_panic() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = [11u8; 32];
+        let dns1: IpAddr = "1.1.1.1".parse().unwrap();
+        let dns2: IpAddr = "8.8.8.8".parse().unwrap();
+        let nodes = vec![
+            CachedNode {
+                label: "North".into(),
+                protocol: "Shadowsocks",
+                body: Zeroizing::new(
+                    "[Shadowsocks]\nEndpoint=192.0.2.10:8388\nMethod=aes-256-gcm\nPassword=gen-a\n"
+                        .into(),
+                ),
+            },
+            CachedNode {
+                label: "South".into(),
+                protocol: "Shadowsocks",
+                body: Zeroizing::new(
+                    "[Shadowsocks]\nEndpoint=192.0.2.11:8388\nMethod=aes-256-gcm\nPassword=gen-b\n"
+                        .into(),
+                ),
+            },
+        ];
+        save_cached(
+            dir.path(),
+            &root,
+            Some("https://feed.test/sub"),
+            nodes,
+            0,
+            dns1,
+            false,
+        )
+        .unwrap();
+        let p0 = load(dir.path(), &root).unwrap();
+        assert_eq!(p0.protocol(), "Shadowsocks");
+        assert_eq!(p0.dns(), dns1);
+
+        select_server(dir.path(), &root, 1).unwrap();
+        let p1 = load(dir.path(), &root).unwrap();
+        assert_eq!(p1.dns(), dns1);
+
+        update_dns(dir.path(), &root, dns2).unwrap();
+        let p2 = load(dir.path(), &root).unwrap();
+        assert_eq!(p2.dns(), dns2);
+
+        // Direct WireGuard profile has 0 cached servers — must never underflow.
+        let wg_dir = tempfile::tempdir().unwrap();
+        let wg = format!(
+            "[Interface]\nAddress=10.0.0.2/32\nPrivateKey={}\nDNS=10.0.0.1\n[Peer]\nEndpoint=192.0.2.1:51820\nPublicKey={}\nAllowedIPs=0.0.0.0/0",
+            STANDARD.encode([3; 32]),
+            STANDARD.encode([4; 32])
+        );
+        save(wg_dir.path(), &root, wg.as_bytes()).unwrap();
+        let rec = parse_record(&read_record(wg_dir.path(), &root).unwrap()).unwrap();
+        assert!(rec.nodes.is_empty());
+        assert_eq!(
+            Profile::parse(&rec.raw).unwrap().dns(),
+            "10.0.0.1".parse::<IpAddr>().unwrap()
+        );
     }
 }

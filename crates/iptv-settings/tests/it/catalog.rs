@@ -519,8 +519,17 @@ const CONDITIONS: &[(&str, &str)] = &[
 /// confirmation, `r` requires a restart.
 const COMMANDS: &[(&str, &str, &[&str])] = &[
     ("sports.mappings", "", &[]),
-    ("general.vpn_profile", "", &[]),
     ("general.vpn", "", &[]),
+    ("vpn.server", "", &[]),
+    ("vpn.update_servers", "", &[]),
+    ("vpn.dns", "", &[]),
+    ("vpn.setup_phone", "", &[]),
+    ("vpn.scan_qr", "", &[]),
+    ("vpn.paste", "", &[]),
+    ("vpn.enter_link", "", &[]),
+    ("vpn.import_file", "", &[]),
+    ("vpn.device_transfer", "", &[]),
+    ("vpn.remove", "c", &[]),
     ("general.backup", "", &[]),
     ("general.restore", "cr", &[]),
     ("general.reset_watch_time", "c", &[]),
