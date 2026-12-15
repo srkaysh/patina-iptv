@@ -474,6 +474,249 @@ pub(crate) mod tests {
     };
     use iptv_settings::Value;
 
+    use crate::root::guide::{GuideCommand, GuideHooks, GuideStore};
+    use crate::root::shared::{SharedCommand, SharedStore};
+    use crate::wiring::{device, runtime_owner, settings_offer};
+    use iptv_presentation::lists::{ALL, ChannelList, ListView};
+    use iptv_presentation::settings::screen::Offer;
+    use std::rc::Rc;
+
+    fn with_browse(
+        enabled: bool,
+        delay: i64,
+        check: impl FnOnce(Owner, GuideStore, SharedStore, &dyn Fn(FormFactor, bool, bool)),
+    ) {
+        let mut settings = Settings::new();
+        settings
+            .set("guide.autoplay", Value::Bool(enabled))
+            .unwrap();
+        settings
+            .set("guide.switch_delay", Value::ms(delay))
+            .unwrap();
+        settings
+            .set("guide.fullscreen_timeout", Value::secs(5))
+            .unwrap();
+        settings
+            .set("guide.after_choosing", Value::choice("stay"))
+            .unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("settings.json"), settings.to_json_string()).unwrap();
+        let runtime = Rc::new(runtime_owner::new_runtime(dir.path().to_owned()));
+        runtime.load_settings();
+        let ns = nsh_core::element::Runtime::default();
+        let _entered = ns.enter();
+        let clock = crate::host::manual_test_clock();
+        let _clock = clock.enter();
+        runtime_owner::with_runtime(runtime, || {
+            let (ui, (guide, shared, report)) = nsh_core::element::create_root(|| {
+                let guide = GuideStore::new(
+                    Rc::new(ChannelList::new(ALL, vec![0, 1])),
+                    GuideHooks::default(),
+                );
+                let shared = SharedStore::new();
+                crate::stores::window::FixtureStores::default()
+                    .with(guide)
+                    .with(shared)
+                    .provide();
+                (guide, shared, device::test_reporter())
+            });
+            check(ui, guide, shared, &report);
+            ui.dispose();
+        });
+    }
+
+    #[test]
+    fn connected_input_updates_offers_and_cancels_or_arms_the_same_preview() {
+        with_browse(true, 750, |ui, guide, shared, report| {
+            shared.apply(SharedCommand::SetLibraryCatalogShown(true));
+            let target = capture(&catalog(7, "first", false), 0, Some(7), Surface::Guide).unwrap();
+            let focused = target.clone();
+            report(FormFactor::Phone, false, false);
+            // Finish the owner update before observing the two effects.
+            let offers = ui.run(|| {
+                effect(move || sync(ui, Some(focused.clone())));
+                let offers = signal(None);
+                effect(move || {
+                    let device = iptv_presentation::capabilities::Device {
+                        host: device::host(),
+                        window: iptv_presentation::layout::Class::Compact,
+                    };
+                    offers.set(Some(
+                        ["guide.autoplay", "guide.switch_delay"]
+                            .map(|key| settings_offer::offer(device, key)),
+                    ));
+                });
+                offers
+            });
+            for form in [FormFactor::Phone, FormFactor::Tablet] {
+                for (keyboard, dpad, eligible) in [
+                    (false, false, false),
+                    (true, false, true),
+                    (false, false, false),
+                    (false, true, true),
+                    (true, true, true),
+                    (false, false, false),
+                ] {
+                    report(form, keyboard, dpad);
+                    let row = if eligible {
+                        Offer::Active
+                    } else {
+                        Offer::Hidden
+                    };
+                    assert_eq!(switch_delay_ms(ui), 750);
+                    let mut state = guide.browse_playback_untracked();
+                    assert_eq!(state.tick(749), None);
+                    assert_eq!(
+                        (offers.get(), state.tick(750)),
+                        (
+                            Some([row; 2]),
+                            eligible.then(|| Effect::Tune {
+                                target: target.clone(),
+                                fullscreen: false,
+                                chosen: false,
+                            })
+                        ),
+                        "{form:?} {keyboard} {dpad}"
+                    );
+                }
+            }
+        });
+    }
+
+    #[test]
+    fn surfaces_keep_device_timeouts_and_share_the_sports_delay() {
+        for (enabled, delay) in [(false, 0), (true, 750)] {
+            with_browse(enabled, delay, |ui, _, _, report| {
+                for (form, stays, timeout) in [
+                    (FormFactor::Phone, false, 0),
+                    (FormFactor::Tablet, false, 0),
+                    (FormFactor::Desktop, true, 0),
+                    (FormFactor::Tv, true, 5000),
+                ] {
+                    report(
+                        form,
+                        matches!(form, FormFactor::Phone | FormFactor::Tablet),
+                        false,
+                    );
+                    assert_eq!(switch_delay_ms(ui), delay as u64);
+                    for surface in [
+                        None,
+                        Some(Surface::Guide),
+                        Some(Surface::Overlay),
+                        Some(Surface::List),
+                        Some(Surface::Player),
+                    ] {
+                        let player = surface == Some(Surface::Player);
+                        let p = policy(ui, surface);
+                        assert_eq!(
+                            p,
+                            Policy {
+                                autoplay: enabled && !player,
+                                delay_ms: switch_delay_ms(ui),
+                                fullscreen_ms: if player { 0 } else { timeout },
+                                stay: stays || player || surface == Some(Surface::Guide),
+                            },
+                            "{form:?} {surface:?}"
+                        );
+                    }
+                }
+            });
+        }
+    }
+
+    #[test]
+    fn replacing_a_chosen_source_starts_a_fresh_preview_delay() {
+        with_browse(true, 750, |ui, guide, shared, report| {
+            report(FormFactor::Desktop, false, false);
+            shared.apply(SharedCommand::SetLibraryCatalogShown(true));
+            let target = |incarnation| {
+                capture(&catalog(7, incarnation, false), 0, Some(7), Surface::Guide).unwrap()
+            };
+            let original = target("first");
+            let replacement = target("replacement");
+            assert_eq!(original.channel.key, replacement.channel.key);
+            sync(ui, Some(original));
+            guide.command(GuideCommand::BrowseSelect(0));
+            assert_eq!(guide.browse_deadline_untracked(), Some(750));
+            let clock = nsh_core::time::current();
+            clock.advance_to(clock.now() + Duration::from_millis(749));
+            sync(ui, Some(replacement.clone()));
+            assert_eq!(guide.browse_tick(750), None);
+            assert_eq!(guide.browse_tick(1498), None);
+            assert_eq!(
+                guide.browse_tick(1499),
+                Some(Effect::Tune {
+                    target: replacement,
+                    fullscreen: false,
+                    chosen: false,
+                })
+            );
+            assert_eq!(guide.browse_tick(1500), None);
+        });
+    }
+
+    #[test]
+    fn placeholder_game_and_held_previews_wait_for_an_eligible_channel() {
+        use crate::stores::guide::GameGuide;
+        use iptv_core::sports::{Event, EventKey, EventStatus, LeagueKey};
+        with_browse(true, 0, |ui, guide, shared, report| {
+            report(FormFactor::Tablet, true, false);
+            let schedule = Rc::new(catalog(7, "first", false));
+            let first = capture(&*schedule, 0, Some(7), Surface::Guide).unwrap();
+            let second = capture(&*schedule, 1, Some(7), Surface::Guide).unwrap();
+            let preview = |target| policy_for(ui, target).autoplay;
+            assert!(!preview(Some(&first)), "placeholder");
+            shared.apply(SharedCommand::SetLibraryCatalogShown(true));
+            assert!(preview(Some(&first)));
+            let replace = |game_guide| {
+                let list = Rc::new(ChannelList::new(ALL, vec![0, 1]));
+                guide.command(GuideCommand::ReplaceList {
+                    view: ListView::new(schedule.clone(), list.clone()),
+                    list,
+                    game_guide,
+                    entry: ALL,
+                    owed: false,
+                    keep_scroll: false,
+                    row: Some(0),
+                });
+            };
+            replace(Some(Rc::new(GameGuide {
+                event: Event {
+                    key: EventKey("generated".into()),
+                    league: LeagueKey("fixture".into()),
+                    participants: vec![],
+                    interval: None,
+                    status: EventStatus::Live,
+                    scores: None,
+                },
+                title: "Generated".into(),
+                at: 1_800_000_000,
+                notice: None,
+                options: vec![],
+            })));
+            assert!(!preview(Some(&first)), "game guide");
+            replace(None);
+            assert!(preview(Some(&first)));
+            guide.command(GuideCommand::HoldAutoplay(Some(first.channel.key.clone())));
+            assert!(!preview(Some(&first)));
+            assert!(!preview(None));
+            report(FormFactor::Tablet, false, false);
+            report(FormFactor::Tablet, true, false);
+            assert!(!preview(Some(&first)), "return to held channel");
+            sync(ui, Some(second.clone()));
+            assert_eq!(guide.autoplay_held(), None);
+            assert_eq!(
+                guide.browse_tick(0),
+                Some(Effect::Tune {
+                    target: second,
+                    fullscreen: false,
+                    chosen: false
+                })
+            );
+            assert!(preview(Some(&first)));
+        });
+    }
+
     pub(crate) fn catalog(id: i64, incarnation: &str, reverse: bool) -> EpgSchedule {
         let parsed = iptv_providers::m3u::parse_m3u(concat!(
             "#EXTM3U\n",
