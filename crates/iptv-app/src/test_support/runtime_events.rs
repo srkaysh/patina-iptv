@@ -262,14 +262,14 @@ fn resume_channel_waits_while_the_add_playlist_wizard_is_open() {
             group: None,
             name: "Generated Channel 1".into(),
         };
-        let mode = fx.chrome.mode_untracked();
+        let mode = untracked(|| fx.chrome.mode());
         fx.wizard.open_add();
         assert!(fx.wizard.is_open_untracked());
 
         // The saved source finishes signing in after Add Playlist opened.
         apply(ui, resume());
         assert_eq!(crate::root::player::playing_untracked(ui), None);
-        assert_eq!(fx.chrome.mode_untracked(), mode);
+        assert_eq!(untracked(|| fx.chrome.mode()), mode);
         assert!(fx.wizard.is_open_untracked());
         assert!(fx.player.wants_resume());
 
@@ -277,7 +277,7 @@ fn resume_channel_waits_while_the_add_playlist_wizard_is_open() {
         fx.wizard.close_after_external_import();
         apply(ui, resume());
         assert_eq!(crate::root::player::playing_untracked(ui), Some(1));
-        assert_eq!(fx.chrome.mode_untracked(), ViewMode::Fullscreen);
+        assert_eq!(untracked(|| fx.chrome.mode()), ViewMode::Fullscreen);
         fx.dispose();
     });
 }
