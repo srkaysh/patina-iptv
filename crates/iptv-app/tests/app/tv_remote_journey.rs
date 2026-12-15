@@ -1578,6 +1578,50 @@ fn long_back_closing_details_guards_release_after_timeout() {
     );
 }
 
+#[test]
+fn a_cancelled_long_back_does_not_swallow_an_independent_back() {
+    const DETAILS: &str = "id:description-scroll >> text:/\\S/";
+    let Some(home) = tv_isolated!() else { return };
+    let (mut fixture, lifetime, player) = tv(home, |settings| {
+        settings
+            .set(
+                keys::KEY_OVERRIDES.as_str(),
+                Value::KeyBindings(vec![KeyBinding::new(
+                    Some("player"),
+                    "back",
+                    PressKind::Long,
+                    "show_details",
+                )]),
+            )
+            .unwrap();
+    });
+    let app = &mut fixture.app;
+    // The stored guide window can replace the program details mounted
+    // from the first-screen schedule. Let it publish before opening them.
+    step(app.wait_outside(
+        "stored guide window adopted",
+        Duration::from_secs(10),
+        || iptv_app::startup::marked("guide window shown"),
+    ));
+    first_channel_fullscreen(app, &lifetime);
+
+    step(app.remote_phase_timed(RemoteKey::Back, KeyPhase::Down, 1_000));
+    step(app.run_for(Duration::from_millis(450)));
+    step(app.remote_phase_timed(RemoteKey::Back, KeyPhase::Repeat, 1_450));
+    step(app.wait_for(DETAILS));
+    let guard = "released after a long back; no step back";
+    let swallowed = logged(guard);
+    step(app.remote_phase_timed(RemoteKey::Back, KeyPhase::Cancel, 1_500));
+    assert!(shows(app, DETAILS), "cancel sends no secondary Back");
+
+    // This is a new platform-only Back without a hardware Down, as is
+    // possible for a touch gesture. It does not belong to the canceled key.
+    step(app.back());
+    assert_eq!(logged(guard), swallowed, "the new gesture is independent");
+    step(app.wait_for_gone(DETAILS, Duration::from_secs(2)));
+    persistent(app, &lifetime, player);
+}
+
 /// Over the info card Info showed, Hold OK opens the play bar, as it does
 /// over the play bar: the strip is for the video alone (#770).
 #[test]
@@ -1989,6 +2033,27 @@ fn touch_around_a_held_key_leaves_it_cut_short_and_back_with_its_prompt() {
     step(app.remote_tap(RemoteKey::Right));
     assert_eq!(logged(on_channels), rights + 1, "still on the channels");
     step(app.remote_tap(RemoteKey::Left));
+
+    // A canceled raw release gets no platform callback. A new PIN's
+    // platform-only Back must work without a fresh physical Down.
+    step(app.press("id:guide-ui >> label:Local C"));
+    step(app.run_for(Duration::from_millis(300)));
+    step(app.wait_for(PIN));
+    step(app.remote_phase_timed(RemoteKey::Back, KeyPhase::Down, 1_000));
+    step(app.press("id:parental-cancel"));
+    step(app.wait_for_gone(PIN, Duration::from_secs(2)));
+    let before = logged(swallowed);
+    step(app.remote_phase_timed(RemoteKey::Back, KeyPhase::Cancel, 1_100));
+    let rights = logged(on_channels);
+    step(app.remote_tap(RemoteKey::Right));
+    assert_eq!(logged(on_channels), rights + 1, "still on channels");
+    step(app.remote_tap(RemoteKey::Left));
+    step(app.press("id:guide-ui >> label:Local C"));
+    step(app.run_for(Duration::from_millis(300)));
+    step(app.wait_for(PIN));
+    step(app.back());
+    step(app.wait_for_gone(PIN, Duration::from_secs(2)));
+    assert_eq!(logged(swallowed), before);
 
     // Back held in the guide, touch opens the prompt, Right is tapped in
     // it, then Back goes up: Right's press does not lose Back's release,
