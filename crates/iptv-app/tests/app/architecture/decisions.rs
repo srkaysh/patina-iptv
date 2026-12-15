@@ -19,8 +19,13 @@ fn violations(file: &str, source: &str) -> Vec<String> {
             // The presentation function takes receiver flags. A one-argument
             // root query or a store method already delegates the decision.
             ("local_playback_restriction", Some("fn" | ".")) => continue,
+            ("local_playback_restriction", _) if tokens[..i].ends_with(&["CastStore", "::"]) => {
+                continue;
+            }
             ("local_playback_restriction", _)
-                if tokens.get(i + 1) == Some(&"(") && call_arguments(&tokens, i + 1).len() >= 2 =>
+                if tokens[..i].ends_with(&["iptv_presentation", "::", "cast", "::"])
+                    || (tokens.get(i + 1) == Some(&"(")
+                        && call_arguments(&tokens, i + 1).len() >= 2) =>
             {
                 "delegate to CastStore or CastPlayback"
             }
@@ -103,9 +108,13 @@ fn decision_checks_distinguish_delegation_from_raw_reads() {
         .len(),
         1
     );
+    let pointer =
+        "fn use_rule() { let rule = iptv_presentation::cast::local_playback_restriction; }";
+    assert_eq!(violations(consumer, pointer).len(), 1);
     let delegated = r#"
         // s.channel_block(row)
         fn allowed() { s.playback_eligibility(row); store.local_playback_restriction(false); }
+        fn via_type() { CastStore::local_playback_restriction(store, false); }
         fn query() { crate::root::cast::local_playback_restriction(ui); }
         const LABEL: &str = "channel_block";
         #[cfg(test)]
