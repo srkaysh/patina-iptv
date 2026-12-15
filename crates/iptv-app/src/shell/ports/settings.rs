@@ -129,12 +129,8 @@ impl SettingsPort for LiveSettingsPort {
         })
     }
 
-    fn parental_has_pin(&self) -> bool {
-        self.runtime.parental_has_pin()
-    }
-
-    fn parental_settings_allowed(&self) -> bool {
-        self.runtime.parental_settings_allowed()
+    fn parental_settings_guard(&self, guard: iptv_runtime::parental::SettingsGuard<'_>) -> bool {
+        self.runtime.parental_settings_guard(guard)
     }
 
     fn parental_content_closed(&self) {

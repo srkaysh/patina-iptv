@@ -18,8 +18,9 @@ use iptv_nav::Action;
 use iptv_presentation::settings as presentation_settings;
 use iptv_runtime::data::Playlist;
 use iptv_runtime::model::{GuideStatus, SaveError, SourceId};
+use iptv_runtime::parental::SettingsGuard;
 use iptv_settings::schema::ValueType;
-use iptv_settings::{Section, Settings, Target, Value, keys};
+use iptv_settings::{Section, Settings, Value, keys};
 use nsh_core::prelude::*;
 pub(crate) use presentation_settings::screen::PlaylistControl;
 use presentation_settings::screen::{
@@ -294,8 +295,7 @@ pub(crate) trait SettingsPort {
     }
     fn playlists(&self) -> Vec<Playlist>;
     fn toggle_playlist_enabled(&self, id: SourceId) -> BoxFuture<Result<(), bool>>;
-    fn parental_has_pin(&self) -> bool;
-    fn parental_settings_allowed(&self) -> bool;
+    fn parental_settings_guard(&self, guard: SettingsGuard<'_>) -> bool;
     fn parental_content_closed(&self);
     fn restore_is_pending(&self) -> bool;
     fn guide_status(&self) -> GuideStatus;
@@ -543,13 +543,7 @@ impl SettingsStore {
         match effect {
             Effect::None => {}
             Effect::Set { key, value } => {
-                if (key.starts_with("parental.")
-                    || port
-                        .settings()
-                        .choice(keys::PARENTAL_REQUIRE_PIN_FOR, &Target::Global)
-                        == "blocked_content_and_settings")
-                    && (!port.parental_has_pin() || !port.parental_settings_allowed())
-                {
+                if port.parental_settings_guard(SettingsGuard::SettingEdit(key)) {
                     let epoch = self.session_epoch();
                     (hooks.protected_settings_if)(
                         Box::new(move || store.is_session_current(epoch)),
@@ -665,12 +659,7 @@ impl SettingsStore {
 
     pub(crate) fn open(&self) {
         let port = self.port();
-        if port
-            .settings()
-            .choice(keys::PARENTAL_REQUIRE_PIN_FOR, &Target::Global)
-            == "blocked_content_and_settings"
-            && !port.parental_settings_allowed()
-        {
+        if port.parental_settings_guard(SettingsGuard::SettingsArea) {
             let store = *self;
             (self.hooks().request_parental_settings_if)(
                 Box::new(|| true),
@@ -1442,11 +1431,8 @@ impl SettingsStore {
     }
 
     fn needs_settings_pin(&self) -> bool {
-        let port = self.port();
-        port.settings()
-            .choice(keys::PARENTAL_REQUIRE_PIN_FOR, &Target::Global)
-            == "blocked_content_and_settings"
-            && !port.parental_settings_allowed()
+        self.port()
+            .parental_settings_guard(SettingsGuard::SettingsArea)
     }
 
     fn guard_session_action(&self, epoch: u64, then: Box<dyn FnOnce()>) {
@@ -1742,7 +1728,7 @@ impl SettingsStore {
                 // Guard in-session before wiring::navigation::add_playlist's content-only PIN gate
                 // so close/reopen retires the prompt; a verified settings PIN sets
                 // parental_settings_allowed, so the user is not prompted twice.
-                if port.parental_has_pin() && !port.parental_settings_allowed() {
+                if port.parental_settings_guard(SettingsGuard::ConfiguredPin) {
                     let playlist_action = Rc::clone(&hooks.playlist_action);
                     (hooks.request_parental_settings_if)(
                         Box::new(move || store.is_session_current(epoch)),
@@ -2074,11 +2060,12 @@ mod tests {
             self.0.toggled_playlists.borrow_mut().push(id);
             Box::pin(async { Ok(()) })
         }
-        fn parental_has_pin(&self) -> bool {
-            self.0.parental_has_pin.get()
-        }
-        fn parental_settings_allowed(&self) -> bool {
-            self.0.parental_allowed.get()
+        fn parental_settings_guard(&self, guard: SettingsGuard<'_>) -> bool {
+            guard.requires_pin(
+                iptv_runtime::parental::SettingsPinScope::from_settings(&self.0.settings.borrow()),
+                self.0.parental_has_pin.get(),
+                self.0.parental_allowed.get(),
+            )
         }
         fn parental_content_closed(&self) {}
         fn restore_is_pending(&self) -> bool {

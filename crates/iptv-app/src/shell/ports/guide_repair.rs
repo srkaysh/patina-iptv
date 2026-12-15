@@ -38,11 +38,8 @@ impl GuideRepairPort for LiveGuideRepairPort {
     }
 
     fn settings_pin_required(&self) -> bool {
-        self.runtime.settings().choice(
-            iptv_settings::keys::PARENTAL_REQUIRE_PIN_FOR,
-            &iptv_settings::Target::Global,
-        ) == "blocked_content_and_settings"
-            && !self.runtime.parental_settings_allowed()
+        self.runtime
+            .parental_settings_guard(iptv_runtime::parental::SettingsGuard::SettingsArea)
     }
 
     fn inspect_channel(

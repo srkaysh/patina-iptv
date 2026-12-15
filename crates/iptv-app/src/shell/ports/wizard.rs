@@ -29,7 +29,8 @@ impl WizardPort for LiveWizardPort {
     }
 
     fn parental_settings_blocked(&self) -> bool {
-        self.runtime.parental_has_pin() && !self.runtime.parental_settings_allowed()
+        self.runtime
+            .parental_settings_guard(iptv_runtime::parental::SettingsGuard::ConfiguredPin)
     }
 
     fn parental_content_closed(&self) {

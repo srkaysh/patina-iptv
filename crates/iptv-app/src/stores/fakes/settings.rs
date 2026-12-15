@@ -189,12 +189,12 @@ impl SettingsPort for FakeSettingsPort {
         Box::pin(async { Err(false) })
     }
 
-    fn parental_has_pin(&self) -> bool {
-        false
-    }
-
-    fn parental_settings_allowed(&self) -> bool {
-        true
+    fn parental_settings_guard(&self, guard: iptv_runtime::parental::SettingsGuard<'_>) -> bool {
+        guard.requires_pin(
+            iptv_runtime::parental::SettingsPinScope::from_settings(&self.settings()),
+            false,
+            true,
+        )
     }
 
     fn parental_content_closed(&self) {}
