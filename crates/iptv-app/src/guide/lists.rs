@@ -1102,6 +1102,56 @@ mod identity_tests {
     }
 
     #[test]
+    fn rail_reads_share_destinations_but_only_the_tracked_read_subscribes() {
+        use crate::stores::fakes::playback_controllers_tests::{record_effect, with_fixture};
+        use crate::stores::shared::SharedCommand;
+        use crate::stores::window::FixtureStores;
+        use nsh_core::element::create_root;
+
+        with_fixture(|fixture| {
+            let owner = fixture.owner;
+            let (missing, ()) = owner.run(|| {
+                create_root(|| {
+                    FixtureStores::default().provide();
+                })
+            });
+            assert!(rail(missing).is_empty());
+            assert!(rail_untracked(missing).is_empty());
+            missing.dispose();
+
+            let (auxiliary, ()) = owner.run(|| {
+                create_root(|| {
+                    let (player, _) = crate::root::player::build_secondary_player_store(owner, 1);
+                    FixtureStores::default().with(player).provide();
+                })
+            });
+            assert_eq!(rail(auxiliary), [RailItem::Search, RailItem::Tv]);
+            assert_eq!(rail_untracked(auxiliary), [RailItem::Search, RailItem::Tv]);
+            auxiliary.dispose();
+
+            let tracked = record_effect(owner, move || rail(owner));
+            let snapshot = record_effect(owner, move || rail_untracked(owner));
+            let initial = tracked.borrow()[0].clone();
+            assert_eq!(snapshot.borrow().as_slice(), std::slice::from_ref(&initial));
+            assert!(!initial.contains(&RailItem::Continue));
+
+            fixture.shared.apply(SharedCommand::BumpLibraryVersion);
+            assert_eq!(tracked.borrow().len(), 2);
+            assert_eq!(tracked.borrow()[1], initial);
+            fixture.shared.apply(SharedCommand::SetVod {
+                has_vod: true,
+                any_vod: true,
+            });
+            let updated = rail_untracked(owner);
+            assert!(updated.contains(&RailItem::Continue));
+            assert!(updated.contains(&RailItem::Recent));
+            assert_eq!(tracked.borrow().last(), Some(&updated));
+            assert_eq!(snapshot.borrow().as_slice(), [initial]);
+            fixture.dispose();
+        });
+    }
+
+    #[test]
     fn popup_list_restores_group_and_channel_identity_after_reorder_and_hide() {
         let before: Rc<dyn Schedule> =
             Rc::new(catalog(&[("News", &["a", "b"]), ("Sport", &["c"])]));

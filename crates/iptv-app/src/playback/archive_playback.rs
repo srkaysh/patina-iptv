@@ -572,6 +572,64 @@ mod tests {
     }
 
     #[test]
+    fn archive_choice_keeps_the_selected_group_across_row_reorder_and_rejects_its_removal() {
+        use crate::root::guide::GuideCommand;
+        use crate::stores::fakes::playback_controllers_tests::with_fixture;
+        use iptv_presentation::guide::Focus;
+        use iptv_presentation::lists::{ALL, FIRST_GROUP, Opening};
+
+        with_fixture(|fixture| {
+            let install = |schedule: Rc<EpgSchedule>, names: &[&str], entry, row| {
+                let key = schedule.channel_key(row).unwrap();
+                schedule.set_organization(iptv_guide::Organization::default());
+                schedule.set_group_lists(
+                    names
+                        .iter()
+                        .map(|&name| (name.into(), name.into(), vec![key.clone()]))
+                        .collect(),
+                );
+                fixture.runtime.set_test_schedule(schedule.clone());
+                fixture.guide.command(GuideCommand::RestoreCatalog {
+                    list: Rc::new(ChannelList::build(entry, &*schedule, &[], &[])),
+                    focus: Focus::at(schedule.minute(NOW)),
+                    default_row: false,
+                    opening: Opening::Settled,
+                });
+            };
+
+            let before = Rc::new(guide(false, NOW, "original", NOW - 1800, false));
+            install(before.clone(), &["Archive", "Other"], FIRST_GROUP, 0);
+            let program = before.program_at(0, before.minute(NOW - 3600));
+            let choice = Choice::capture(
+                &*before,
+                ListId::of(FIRST_GROUP, &*before),
+                0,
+                program,
+                false,
+            )
+            .unwrap();
+            assert_eq!(choice.resolve(fixture.owner), Some((0, program)));
+
+            let reordered = Rc::new(guide(true, NOW, "original", NOW - 1800, false));
+            install(reordered.clone(), &["Other", "Archive"], FIRST_GROUP + 1, 1);
+            assert_eq!(choice.resolve(fixture.owner), Some((1, program)));
+
+            // A different group occupying the same row must not inherit the
+            // pending pick even when it includes the same channel and airtime.
+            install(
+                reordered.clone(),
+                &["Other", "Replacement"],
+                FIRST_GROUP + 1,
+                1,
+            );
+            assert!(choice.resolve(fixture.owner).is_none());
+            install(reordered, &["Other"], ALL, 1);
+            assert!(choice.resolve(fixture.owner).is_none());
+            fixture.dispose();
+        });
+    }
+
+    #[test]
     fn playing_context_keeps_its_target_without_borrowing_the_browse_list() {
         let schedule = guide(false, NOW, "original", NOW - 1800, false);
         let program = schedule.program_at(0, schedule.minute(NOW - 3600));
