@@ -1310,6 +1310,12 @@ mod tests {
         }
     }
 
+    impl LiveTuneEpoch {
+        pub(crate) fn begin_test_selection(self) -> TuneId {
+            self.begin(LiveHistoryTiming::OnStart).unwrap().id
+        }
+    }
+
     /// A tune's admission and its resumption after a PIN or a capacity wait
     /// continue it; only a new tune ends it.
     #[test]

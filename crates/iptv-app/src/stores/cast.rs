@@ -2492,6 +2492,12 @@ mod eligibility_tests {
     use iptv_presentation::cast::LocalPlaybackRestriction::{Busy, Casting};
     use nsh_core::element::{Runtime, create_root};
 
+    impl CastStore {
+        pub(crate) fn set_busy_for_test(&self, busy: bool) {
+            self.state.update(|state| state.busy = busy);
+        }
+    }
+
     const CAST_OFFER_BLOCKED: Availability = Availability::Unavailable(Reason::Casting);
 
     #[test]
