@@ -127,11 +127,12 @@ fn a_touch_only_phone_has_no_keys_page() {
     // The stored autoplay is off while its row is hidden: moving the
     // guide's focus to another channel tunes nothing even past switch_delay.
     step(app.run_for(Duration::from_millis(600)));
-    app.assert_quiet(Duration::from_millis(100));
+    let requests = iptv_app::main_tune_requests();
     let opens = iptv_app::player_opens(0);
     step(app.press_key("down"));
     step(app.run_for(Duration::from_millis(600)));
-    app.assert_quiet(Duration::from_millis(100));
+    // A slow preparation could still be cancelled by the next key before it opens.
+    assert_eq!(iptv_app::main_tune_requests(), requests, "autoplay is off");
     assert_eq!(iptv_app::player_opens(0), opens, "autoplay is off");
     // With a keyboard attached the stored value applies again.
     device_signals::report(app, "phone", true, false);
@@ -142,6 +143,7 @@ fn a_touch_only_phone_has_no_keys_page() {
             iptv_app::player_opens(0) > opens
         }),
     );
+    assert_eq!(iptv_app::main_tune_requests(), requests + 1);
 
     device_signals::report(app, "phone", false, false);
     open_settings(app);
