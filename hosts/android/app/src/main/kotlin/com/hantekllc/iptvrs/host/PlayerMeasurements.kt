@@ -62,6 +62,16 @@ internal class PlayerMeasurements(
         return update.takeUnless { it.isEmpty }
     }
 
+    fun videoDisabled() {
+        size = null
+        decoderSize = null
+        format = format.copy(fps = null)
+    }
+
+    fun audioDisabled() {
+        format = format.copy(channels = null)
+    }
+
     fun replay(
         frameToken: Long,
         emit: (PlayerEvent) -> Unit,

@@ -133,4 +133,22 @@ class PlayerMeasurementsTest {
         active.replay(38L, sent::add)
         assertEquals(listOf(PlayerEvent.Size(1280, 720, 38L)), sent)
     }
+
+    @Test
+    fun disabledDecodersContributeNothingToLaterFrames() {
+        val active = PlayerMeasurements(38L)
+        val video = Format.Builder().setFrameRate(25f).build()
+        val audio = Format.Builder().setChannelCount(6).build()
+        active.format(video, audio)
+        active.size(VideoSize(640, 360))
+        val sent = mutableListOf<PlayerEvent>()
+        active.audioDisabled()
+        active.replay(38L, sent::add)
+        assertEquals(listOf(PlayerEvent.Size(640, 360, 38L), PlayerEvent.Format(25f, null, 38L)), sent)
+        sent.clear()
+        active.format(null, audio)
+        active.videoDisabled()
+        active.replay(38L, sent::add)
+        assertEquals(listOf(PlayerEvent.Format(null, 6, 38L)), sent)
+    }
 }

@@ -27,6 +27,7 @@ import androidx.media3.common.util.UnstableApi
 import androidx.media3.common.util.Util
 import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.datasource.HttpDataSource
+import androidx.media3.exoplayer.DecoderCounters
 import androidx.media3.exoplayer.DecoderReuseEvaluation
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.DefaultRenderersFactory
@@ -421,6 +422,20 @@ class PlayerComponent(
                 origin(eventTime)?.format(null, format)?.let(::emit)
             }
 
+            override fun onVideoDisabled(
+                eventTime: AnalyticsListener.EventTime,
+                counters: DecoderCounters,
+            ) {
+                origin(eventTime)?.videoDisabled()
+            }
+
+            override fun onAudioDisabled(
+                eventTime: AnalyticsListener.EventTime,
+                counters: DecoderCounters,
+            ) {
+                origin(eventTime)?.audioDisabled()
+            }
+
             /**
              * `firstRender` with the token of the stream the player had
              * switched to ([opened]) when the frame was rendered. Both happen
@@ -434,10 +449,10 @@ class PlayerComponent(
                 renderTimeMs: Long,
             ) {
                 val stream = opened ?: return
+                // Measurements already have a verified reading item. A current
+                // frame in the same millisecond as the open may resend them.
+                origin(eventTime)?.replay(stream.token, ::emit)
                 if (renderTimeMs > stream.atMs) {
-                    // The app forgets measurements on each new source. Resend even
-                    // unchanged dimensions, but only for this frame's own item.
-                    origin(eventTime)?.replay(stream.token, ::emit)
                     diagnostics.firstFrame(stream.diagnosticEntry)
                     emit(PlayerEvent.FirstRender(stream.token))
                 }
