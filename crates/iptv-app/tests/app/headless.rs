@@ -18,6 +18,8 @@ pub enum KeyPhase {
     Down,
     Repeat,
     Up,
+    /// A platform-cancelled key-up, with no tap or hold action.
+    Cancel,
 }
 
 /// App-aware navigation, settings, play-bar, and TV-remote helpers for
@@ -139,15 +141,15 @@ fn remote_phase_with(
         _ => name.into(),
     };
     event.repeat = phase == KeyPhase::Repeat;
+    event.cancelled = phase == KeyPhase::Cancel;
     if let Some(event_ms) = event_ms {
         event.timestamp = event_ms as f64;
     }
     let root_id = remote_input_root(app)?;
     app.step(format!("remote {key:?} {phase:?}"));
-    let kind = if phase == KeyPhase::Up {
-        EventKind::KeyUp
-    } else {
-        EventKind::KeyDown
+    let kind = match phase {
+        KeyPhase::Up | KeyPhase::Cancel => EventKind::KeyUp,
+        KeyPhase::Down | KeyPhase::Repeat => EventKind::KeyDown,
     };
     app.engine()
         .control()
