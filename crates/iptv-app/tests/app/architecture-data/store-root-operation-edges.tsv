@@ -1104,6 +1104,7 @@ root/sports_watch.rs	root::live_tune::current_channel
 root/sports_watch.rs	root::live_tune::played_live_key
 root/sports_watch.rs	root::live_tune::previous_key
 root/sports_watch.rs	root::live_tune::ready_replay_key
+root/sports_watch.rs	root::live_tune::retire
 root/sports_watch.rs	root::live_tune::reuse_guide
 root/sports_watch.rs	root::live_tune::starting
 root/sports_watch.rs	root::live_tune::tune_registered

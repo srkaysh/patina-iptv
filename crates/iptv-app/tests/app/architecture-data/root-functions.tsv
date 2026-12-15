@@ -166,6 +166,7 @@ root/live_tune.rs	cast_stop_local	builder-or-workflow	-
 root/live_tune.rs	enforce	builder-or-workflow	-
 root/live_tune.rs	live_target	builder-or-workflow	-
 root/live_tune.rs	play_recent	builder-or-workflow	-
+root/live_tune.rs	retire	builder-or-workflow	-
 root/live_tune.rs	try_reserve_viewing	command	-
 root/live_tune.rs	tune	command	-
 root/live_tune.rs	tune_registered	builder-or-workflow	-
@@ -505,7 +506,7 @@ root/sports_tune.rs	supersede	forwarder	-
 root/sports_tune.rs	wake_deferred_tile_prompts	forwarder	-
 root/sports_watch.rs	Question::button	forwarder	-
 root/sports_watch.rs	abandon	builder-or-workflow	-
-root/sports_watch.rs	abandon_unstarted	builder-or-workflow	-
+root/sports_watch.rs	abandon_unstarted	forwarder	-
 root/sports_watch.rs	admitted	builder-or-workflow	-
 root/sports_watch.rs	answer	builder-or-workflow	-
 root/sports_watch.rs	answer_button	fact	-
@@ -514,7 +515,7 @@ root/sports_watch.rs	asking	forwarder	-
 root/sports_watch.rs	channel_name	fact	-
 root/sports_watch.rs	confirm	forwarder	-
 root/sports_watch.rs	details_event	fact	-
-root/sports_watch.rs	hand_off_to_channel	builder-or-workflow	-
+root/sports_watch.rs	hand_off_to_channel	forwarder	-
 root/sports_watch.rs	hide	forwarder	-
 root/sports_watch.rs	history_scores_hidden	forwarder	-
 root/sports_watch.rs	is_confirmed	builder-or-workflow	-

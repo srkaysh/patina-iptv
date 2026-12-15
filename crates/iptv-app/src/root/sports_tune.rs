@@ -98,6 +98,16 @@ struct PendingWork {
     stage: Option<Stage>,
 }
 
+impl PendingWork {
+    fn install_stage(&mut self, epoch: LiveTuneEpoch, stage: Stage) {
+        if stage.surface == 0 {
+            // The reservation now owns restoration of this session.
+            epoch.stage_owns_resume();
+        }
+        self.stage = Some(stage);
+    }
+}
+
 impl Drop for PendingWork {
     fn drop(&mut self) {
         self.control.cancel.cancel();
@@ -394,11 +404,7 @@ impl Request {
     fn staged(&self, stage: Stage) {
         self.pending.try_with(|pending| {
             if let Some(work) = pending.as_mut().filter(|work| work.tune.id == self.tune.id) {
-                if stage.surface == 0 {
-                    // The reservation now owns restoration of this session.
-                    self.epoch.stage_owns_resume();
-                }
-                work.stage = Some(stage);
+                work.install_stage(self.epoch, stage);
             }
         });
     }
@@ -1345,8 +1351,7 @@ mod tests {
                 };
                 pending_slot.try_with(|slot| {
                     if let Some(work) = slot.as_mut() {
-                        epoch.stage_owns_resume();
-                        work.stage = Some(stage_1);
+                        work.install_stage(epoch, stage_1);
                     }
                 });
                 assert!(!epoch.has_deferred_reauthorization());

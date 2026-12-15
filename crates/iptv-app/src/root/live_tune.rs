@@ -747,7 +747,8 @@ impl Tune {
     }
 }
 
-fn retire(ui: Owner, id: TuneId) {
+/// Retires an unpublished admission and resumes its parked predecessor.
+pub(super) fn retire(ui: Owner, id: TuneId) {
     if let Some(epoch) = LiveTuneEpoch::of(ui).filter(|epoch| epoch.continues(id)) {
         epoch.advance();
         epoch.resume_deferred();

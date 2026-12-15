@@ -477,37 +477,22 @@ fn registration(ui: Owner, selection: Selection) -> impl FnOnce(TuneId) {
 
 /// Disabling Sports may already have hidden its store. The window still
 /// owns the pending choice, and only that exact choice may be abandoned.
-fn cancel_pending(ui: Owner) {
-    let Some(watch) = state(ui) else { return };
-    let pending = watch.pending.with_untracked(|slot| {
-        let pending = slot.as_ref()?;
-        Some((pending.id, pending.prior_live.clone()))
-    });
-    if let Some((id, prior)) = pending {
+pub(crate) fn abandon(ui: Owner) {
+    if let Some(watch) = state(ui)
+        && let Some((id, prior)) = watch.pending.with_untracked(|slot| {
+            let pending = slot.as_ref()?;
+            Some((pending.id, pending.prior_live.clone()))
+        })
+    {
         crate::root::live_tune::cancel(ui, id, prior);
     }
-}
-
-/// Abandons both any pending unverified Sports choice (clearing its captured
-/// `prior_live` before Ready) and any pending verified `sports_tune` choice.
-pub(crate) fn abandon(ui: Owner) {
-    cancel_pending(ui);
     crate::root::sports_tune::cancel(ui);
 }
 
 /// Abandons unpublished Sports admission work without cancelling an already
 /// published preview that the viewer is promoting to fullscreen.
 pub(crate) fn abandon_unstarted(ui: Owner) {
-    let starting = state(ui).is_some_and(|watch| {
-        watch.pending.with_untracked(|slot| {
-            slot.as_ref()
-                .is_some_and(|p| crate::root::live_tune::starting(ui, p.id))
-        })
-    });
-    if !starting {
-        cancel_pending(ui);
-    }
-    crate::root::sports_tune::cancel(ui);
+    cancel_admission(ui, PublishedChoice::Keep);
 }
 
 /// Retires any pending Sports choice before handing off directly to a normal
@@ -515,18 +500,37 @@ pub(crate) fn abandon_unstarted(ui: Owner) {
 /// published preview of that channel, or retiring an in-flight foreground
 /// reauthorization.
 pub(crate) fn hand_off_to_channel(ui: Owner) {
-    if let Some(watch) = state(ui)
-        && let Some(id) = watch
+    cancel_admission(ui, PublishedChoice::HandOff);
+}
+
+#[derive(Clone, Copy)]
+enum PublishedChoice {
+    Keep,
+    HandOff,
+}
+
+fn cancel_admission(ui: Owner, published: PublishedChoice) {
+    let pending = state(ui).and_then(|watch| {
+        watch
             .pending
             .with_untracked(|slot| slot.as_ref().map(|p| p.id))
-    {
-        if crate::root::live_tune::starting(ui, id) {
-            watch.pending.set(None);
-        } else {
-            crate::root::live_tune::cancel(ui, id, None);
-        }
-    }
+    });
+    // Retire the staged Select first so it can resume a connecting predecessor.
+    // This can publish a new choice. Only clear the one captured above.
     crate::root::sports_tune::cancel(ui);
+    let Some(id) = pending else { return };
+    if crate::root::live_tune::starting(ui, id) {
+        if matches!(published, PublishedChoice::Keep) {
+            return;
+        }
+    } else {
+        // An ordinary waiting choice can inherit a parked session. Its
+        // cancellation releases that session without applying Back's rollback.
+        crate::root::live_tune::retire(ui, id);
+    }
+    if let Some(watch) = state(ui) {
+        watch.take(id);
+    }
 }
 
 /// Score-free Sports channel label for playback and notifications.
