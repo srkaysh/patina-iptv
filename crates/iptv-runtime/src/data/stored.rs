@@ -100,12 +100,14 @@ pub fn description_lookup(
 
 /// Work canceled by a guide action, until its writer guards unwind.
 pub(crate) struct Superseded {
+    pub edit: u64,
     pub canceled: Option<crate::library::ImportCompletion>,
     pub read: Option<GuideWork>,
 }
 pub(crate) fn supersede(owner: &Rc<crate::Runtime>, source: SourceId) -> Superseded {
-    crate::stored::next_guide_edit(owner, source);
+    let edit = crate::stored::next_guide_edit(owner, source);
     Superseded {
+        edit,
         canceled: crate::library::supersede_import(owner, source),
         read: owner.interrupt_guide_read(source),
     }

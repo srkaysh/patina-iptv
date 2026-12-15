@@ -292,8 +292,14 @@ impl Picker {
     }
 
     fn choose(&mut self, choice: Choice) -> Option<Effect> {
-        // The current choice again: nothing to do.
-        if self.is_current(&Row::of(&choice)) {
+        // The current choice again: nothing to do — unless Automatic is
+        // chosen while a stale manual override binding is still active.
+        let stale_override = choice == Choice::Automatic
+            && matches!(
+                self.subject.current.bound,
+                Some((_, _, iptv_epg::MatchKind::Override))
+            );
+        if self.is_current(&Row::of(&choice)) && !stale_override {
             return Some(Effect::Close);
         }
         self.busy = true;
@@ -306,6 +312,7 @@ impl Picker {
             return None;
         }
         self.focus = self.row(i)?;
+        self.typing = false;
         self.ok()
     }
 }
@@ -336,6 +343,7 @@ mod tests {
             current: Current {
                 choice,
                 bound: Some((A, "one.test".into(), MatchKind::TvgId)),
+                has_legacy_override: false,
             },
             channels: vec![
                 channel(A, "one.test", "Synthetic One", true),
@@ -455,5 +463,25 @@ mod tests {
             Some(unknown),
             "channels from unlisted feeds sort last"
         );
+    }
+
+    #[test]
+    fn automatic_still_applies_when_stale_override_binding_remains() {
+        let mut s = subject(Some(Choice::Automatic));
+        s.current.bound = Some((B, "alt-news".into(), MatchKind::Override));
+        let mut p = Picker::new(s);
+        assert_eq!(p.focus(), &Row::Automatic);
+        assert_eq!(p.key(Key::Ok), Some(Effect::Choose(Choice::Automatic)));
+        assert!(p.busy());
+    }
+
+    #[test]
+    fn tapping_non_search_row_ends_typing_so_back_closes() {
+        let mut p = Picker::new(subject(Some(Choice::Automatic)));
+        p.set_typing(true);
+        assert!(p.typing());
+        assert_eq!(p.tap(1), None, "tapping filter toggles it and ends typing");
+        assert!(!p.typing());
+        assert_eq!(p.key(Key::Back), Some(Effect::Close));
     }
 }

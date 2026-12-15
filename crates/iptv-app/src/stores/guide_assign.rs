@@ -154,7 +154,7 @@ impl GuideAssignStore {
             if !self.is_current(request) {
                 return;
             }
-            if loaded.channels.is_empty() {
+            if loaded.channels.is_empty() && !has_existing_assignment(&loaded.current) {
                 self.close();
                 if let Some(notices) = self.notices_port() {
                     notices.notify(StoreNotice::NoGuideDataStored);
@@ -197,17 +197,49 @@ impl GuideAssignStore {
             Action::Back | Action::ShowMenu => Key::Back,
             _ => return,
         };
+        let was_typing = self.is_typing_untracked();
         self.apply(|picker| picker.key(key));
+        if was_typing
+            && self.is_open()
+            && !self.is_typing_untracked()
+            && let Some(keyboard) = self.keyboard_port()
+        {
+            keyboard.dismiss_keyboard();
+        }
     }
 
     /// The platform's Back: ends typing, then closes.
     pub(crate) fn back(self) -> bool {
+        if !self.is_open() {
+            return false;
+        }
         self.key(Action::Back);
         true
     }
 
     pub(crate) fn tap(self, index: usize) {
+        let was_typing = self.is_typing_untracked();
         self.apply(|picker| picker.tap(index));
+        if was_typing
+            && self.is_open()
+            && !self.is_typing_untracked()
+            && let Some(keyboard) = self.keyboard_port()
+        {
+            keyboard.dismiss_keyboard();
+        }
+    }
+
+    /// The system software keyboard was dismissed (for example, Back on
+    /// Android TV while the IME was open): leave typing mode and return
+    /// remote focus to the app.
+    pub(crate) fn keyboard_hidden(self) {
+        if !self.is_typing_untracked() {
+            return;
+        }
+        self.set_typing(false);
+        if let Some(keyboard) = self.keyboard_port() {
+            keyboard.dismiss_keyboard();
+        }
     }
 
     pub(crate) fn set_query(self, text: &str) {
@@ -336,6 +368,13 @@ impl GuideAssignStore {
         self.epoch.try_with(|_| ()).is_some()
     }
 
+    fn is_typing_untracked(self) -> bool {
+        self.is_alive()
+            && self
+                .picker
+                .with_untracked(|state| state.as_ref().is_some_and(Picker::typing))
+    }
+
     fn read<R>(self, read: impl FnOnce(&Picker) -> R) -> Option<R> {
         if !self.is_alive() {
             return None;
@@ -393,6 +432,14 @@ impl GuideAssignStore {
     }
 }
 
+fn has_existing_assignment(current: &Current) -> bool {
+    matches!(
+        current.choice,
+        Some(Choice::Channel { .. } | Choice::NoGuide)
+    ) || current.bound.is_some()
+        || current.has_legacy_override
+}
+
 fn project_now_fact(picker: &Picker) -> NowFact {
     let subject = picker.subject();
     let bound = subject.current.bound.as_ref().map(|(feed, id, kind)| {
@@ -412,6 +459,7 @@ fn project_now_fact(picker: &Picker) -> NowFact {
         (Some(Choice::NoGuide), _) => NowFact::NoGuide,
         (_, Some(bound)) => bound,
         (Some(Choice::Channel { .. }), None) => NowFact::PendingOverride,
+        (None, None) if subject.current.has_legacy_override => NowFact::PendingOverride,
         _ => NowFact::Unmatched,
     }
 }
@@ -761,6 +809,7 @@ mod tests {
                             "raw.id".into(),
                             iptv_epg::MatchKind::Override,
                         )),
+                        has_legacy_override: false,
                     },
                 })
                 .ok();
@@ -796,6 +845,7 @@ mod tests {
                     current: Current {
                         choice: Some(Choice::NoGuide),
                         bound: None,
+                        has_legacy_override: false,
                     },
                 })
                 .ok();
@@ -815,6 +865,7 @@ mod tests {
                             epg_channel: "pending".into(),
                         }),
                         bound: None,
+                        has_legacy_override: false,
                     },
                 })
                 .ok();
@@ -850,5 +901,119 @@ mod tests {
         port.poll_tasks();
         assert!(!store.is_open());
         assert!(port.notices.borrow().is_empty());
+    }
+
+    #[test]
+    fn open_stays_open_when_channels_empty_if_channel_has_override() {
+        let rt = nsh_core::element::Runtime::default();
+        let _entered = rt.enter();
+        let (owner, ()) = create_root(|| {
+            let port = Rc::new(FakePort::default());
+            port.push_channel(SourceId(1), "ch-1", "Channel One");
+            let load_tx = port.push_load();
+
+            let store = test_store(&port);
+            store.open(0);
+            load_tx
+                .send(LoadedGuideData {
+                    channels: Vec::new(),
+                    feeds: Vec::new(),
+                    current: Current {
+                        choice: Some(Choice::Channel {
+                            feed: iptv_epg::FeedId(9),
+                            epg_channel: "removed.epg".into(),
+                        }),
+                        bound: None,
+                        has_legacy_override: false,
+                    },
+                })
+                .ok();
+            port.poll_tasks();
+
+            assert!(
+                store.is_open(),
+                "chooser must stay open so an existing override can be cleared"
+            );
+            assert!(port.notices.borrow().is_empty());
+            assert_eq!(store.now_fact(), Some(NowFact::PendingOverride));
+            // Automatic (row 2) is selectable and saves Choice::Automatic.
+            store.tap(2);
+            assert!(store.is_busy());
+            assert_eq!(port.chosen.borrow().len(), 1);
+            assert_eq!(port.chosen.borrow()[0].2, Choice::Automatic);
+
+            // Unbound legacy/non-feed override also keeps the chooser open and
+            // allows resetting to Automatic.
+            port.push_channel(SourceId(1), "ch-2", "Channel Two");
+            let legacy_tx = port.push_load();
+            store.close();
+            store.open(1);
+            legacy_tx
+                .send(LoadedGuideData {
+                    channels: Vec::new(),
+                    feeds: Vec::new(),
+                    current: Current {
+                        choice: None,
+                        bound: None,
+                        has_legacy_override: true,
+                    },
+                })
+                .ok();
+            port.poll_tasks();
+            assert!(
+                store.is_open(),
+                "chooser must stay open for an unbound legacy override"
+            );
+            assert_eq!(store.now_fact(), Some(NowFact::PendingOverride));
+            store.tap(2);
+            assert!(store.is_busy());
+            assert_eq!(port.chosen.borrow().len(), 2);
+            assert_eq!(port.chosen.borrow()[1].2, Choice::Automatic);
+        });
+        owner.dispose();
+    }
+
+    #[test]
+    fn leaving_typing_via_back_tap_or_keyboard_hidden_dismisses_keyboard() {
+        let rt = nsh_core::element::Runtime::default();
+        let _entered = rt.enter();
+        let (owner, ()) = create_root(|| {
+            let port = Rc::new(FakePort::default());
+            port.push_channel(SourceId(1), "ch-3", "Channel Three");
+            let load = port.push_load();
+
+            let store = test_store(&port);
+            store.open(2);
+            load.send(sample_loaded()).ok();
+            port.poll_tasks();
+
+            // Back while typing ends typing and dismisses the keyboard.
+            store.set_typing(true);
+            assert!(store.back());
+            assert!(store.is_open());
+            assert!(!store.is_typing());
+            assert_eq!(port.keyboard_dismissals.get(), 1);
+
+            // System IME dismissal ends typing and dismisses/returns focus,
+            // so the very next Back closes the chooser.
+            store.set_typing(true);
+            store.keyboard_hidden();
+            assert!(!store.is_typing());
+            assert_eq!(port.keyboard_dismissals.get(), 2);
+
+            // Tapping Filter while typing ends typing and dismisses keyboard.
+            store.set_typing(true);
+            store.tap(1);
+            assert!(!store.is_typing());
+            assert_eq!(port.keyboard_dismissals.get(), 3);
+
+            // Now a single Back closes the chooser cleanly.
+            assert!(store.back());
+            assert!(!store.is_open());
+            assert_eq!(port.keyboard_dismissals.get(), 4);
+            // Back when already closed returns false.
+            assert!(!store.back());
+        });
+        owner.dispose();
     }
 }

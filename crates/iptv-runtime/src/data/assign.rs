@@ -63,35 +63,39 @@ fn choose_targeted(
             // deleted) then also shows after it. Nothing here waits for the
             // work the choice canceled, which may sit behind busy workers.
             let still_current = || {
-                expected
-                    .as_deref()
-                    .is_none_or(|exp| super::library::incarnation_matches(&owner, source, exp))
+                crate::stored::guide_edit_is_current(&owner, source, superseded.edit)
+                    && expected
+                        .as_deref()
+                        .is_none_or(|exp| super::library::incarnation_matches(&owner, source, exp))
             };
             let applied = match saved.await {
                 Err(error) => {
                     log::warn!("iptv data: could not save a channel's guide: {error}");
                     Applied::Failed
                 }
-                Ok(Some(imported)) => {
-                    if still_current() {
+                Ok(saved) => {
+                    if let Some(imported) = saved.rebuilt
+                        && still_current()
+                    {
                         super::show(&owner, imported, generation, false).await;
                     }
-                    Applied::Now
-                }
-                // The download that applies the choice is an update of its
-                // own, which starts once the canceled work has unwound.
-                Ok(None)
-                    if still_current()
+                    if !saved.needs_refresh {
+                        Applied::Now
+                    } else if still_current()
                         && super::restart_update(
                             &owner,
                             source,
                             superseded.canceled.clone(),
                             |_| {},
-                        ) =>
-                {
-                    Applied::Downloading
+                        )
+                    {
+                        // The download that applies the choice is an update of its
+                        // own, which starts once the canceled work has unwound.
+                        Applied::Downloading
+                    } else {
+                        Applied::Later
+                    }
                 }
-                Ok(None) => Applied::Later,
             };
             // A check the choice stopped comes due again shortly, unless the
             // download answers for it.

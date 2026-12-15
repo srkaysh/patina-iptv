@@ -20,6 +20,11 @@ pub(crate) struct RebuiltSchedule {
     pub resume: bool,
 }
 
+pub(crate) struct SavedChoice {
+    pub rebuilt: Option<Box<RebuiltSchedule>>,
+    pub needs_refresh: bool,
+}
+
 fn held_window(window: iptv_guide::pages::PagedWindow) -> EpgWindow<'static> {
     EpgWindow {
         from: window.loaded_from,
@@ -37,15 +42,17 @@ fn choice_overlay(choice: &Choice) -> Option<EpgOverride> {
     }
 }
 
-fn choice_of(overlay: Option<EpgOverride>) -> Choice {
+fn choice_of(overlay: Option<EpgOverride>) -> Option<Choice> {
     match overlay {
-        None => Choice::Automatic,
-        Some(EpgOverride::Disabled) => Choice::NoGuide,
+        None => Some(Choice::Automatic),
+        Some(EpgOverride::Disabled) => Some(Choice::NoGuide),
         Some(value @ EpgOverride::Xmltv { .. }) => match (value.feed(), value) {
             (Some(feed), EpgOverride::Xmltv { epg_channel, .. }) => {
-                Choice::Channel { feed, epg_channel }
+                Some(Choice::Channel { feed, epg_channel })
             }
-            _ => Choice::Automatic,
+            // A legacy or non-feed override is not "Automatic"; leaving
+            // `choice` as `None` lets selecting "Automatic" clear it.
+            _ => None,
         },
     }
 }
@@ -143,9 +150,12 @@ impl EpgRepo {
             let overlay = store
                 .channel(source, &ContentId::from_stored(&key))?
                 .and_then(|row| row.epg_override);
+            let has_overlay = overlay.is_some();
+            let choice = choice_of(overlay);
             let bound = store.epg_binding(source, &ChannelKey::new(&key))?;
             Ok(Current {
-                choice: Some(choice_of(overlay)),
+                has_legacy_override: has_overlay && choice.is_none(),
+                choice,
                 bound,
             })
         })
@@ -166,7 +176,7 @@ impl EpgRepo {
         key: String,
         choice: Choice,
         keep_past_days: u32,
-    ) -> impl Future<Output = Result<Option<Box<RebuiltSchedule>>, StoreError>> + use<> {
+    ) -> impl Future<Output = Result<SavedChoice, StoreError>> + use<> {
         self.services.call(move |store| {
             save_and_rebind(
                 store,
@@ -272,6 +282,26 @@ impl EpgRepo {
     }
 }
 
+fn rebuild_schedule(
+    store: &Store,
+    source: SourceId,
+    groups: Vec<Group>,
+    channels: Vec<Channel>,
+    keep_past_days: u32,
+) -> Result<Box<RebuiltSchedule>, StoreError> {
+    let now = crate::time::now_unix();
+    let window = crate::paging::window(now, keep_past_days);
+    let epg_window = held_window(window);
+    Ok(Box::new(RebuiltSchedule {
+        guide: store.load_epg(source, &epg_window)?,
+        groups,
+        channels,
+        now,
+        source,
+        resume: false,
+    }))
+}
+
 fn save_and_rebind(
     store: &mut Store,
     source: SourceId,
@@ -279,7 +309,7 @@ fn save_and_rebind(
     key: &str,
     choice: &Choice,
     keep_past_days: u32,
-) -> Result<Option<Box<RebuiltSchedule>>, StoreError> {
+) -> Result<SavedChoice, StoreError> {
     let content = ContentId::from_stored(key);
     let overlay = choice_overlay(choice);
     match expected {
@@ -288,9 +318,33 @@ fn save_and_rebind(
         }
         None => store.set_epg_override(source, &content, overlay.as_ref())?,
     }
-    let rebound = (|| -> Result<Option<Box<RebuiltSchedule>>, StoreError> {
+    let rebound = (|| -> Result<SavedChoice, StoreError> {
         let to = match choice {
-            Choice::Automatic => return Ok(None),
+            Choice::Automatic => {
+                let key = ChannelKey::new(key);
+                let cleared = match expected {
+                    Some(expected) => {
+                        store.clear_override_epg_binding_if_current(source, expected, &key)?
+                    }
+                    None => store.clear_override_epg_binding(source, &key)?,
+                };
+                let rebuilt = if cleared {
+                    let (groups, channels) = catalog_in(store, source)?;
+                    Some(rebuild_schedule(
+                        store,
+                        source,
+                        groups,
+                        channels,
+                        keep_past_days,
+                    )?)
+                } else {
+                    None
+                };
+                return Ok(SavedChoice {
+                    rebuilt,
+                    needs_refresh: true,
+                });
+            }
             Choice::NoGuide => None,
             Choice::Channel { feed, epg_channel } => Some((*feed, epg_channel.clone())),
         };
@@ -322,26 +376,31 @@ fn save_and_rebind(
             )?,
         };
         if !rebound {
-            return Ok(None);
+            return Ok(SavedChoice {
+                rebuilt: None,
+                needs_refresh: true,
+            });
         }
-        let now = crate::time::now_unix();
-        let window = crate::paging::window(now, keep_past_days);
-        let epg_window = held_window(window);
-        Ok(Some(Box::new(RebuiltSchedule {
-            guide: store.load_epg(source, &epg_window)?,
-            groups,
-            channels,
-            now,
-            source,
-            resume: false,
-        })))
+        Ok(SavedChoice {
+            rebuilt: Some(rebuild_schedule(
+                store,
+                source,
+                groups,
+                channels,
+                keep_past_days,
+            )?),
+            needs_refresh: false,
+        })
     })();
     match rebound {
-        Ok(rebuilt) => Ok(rebuilt),
+        Ok(saved) => Ok(saved),
         Err(error @ StoreError::SourceNotFound(_)) if expected.is_some() => Err(error),
         Err(error) => {
             log::warn!("iptv data: guide choice saved; cached guide could not be updated: {error}");
-            Ok(None)
+            Ok(SavedChoice {
+                rebuilt: None,
+                needs_refresh: true,
+            })
         }
     }
 }
@@ -463,18 +522,17 @@ mod tests {
         // The preference can commit even when the cached guide is unreadable.
         let connection = rusqlite::Connection::open(&path).unwrap();
         connection.execute_batch("DROP TABLE epg_bindings").unwrap();
-        assert!(
-            save_and_rebind(
-                &mut store,
-                source,
-                None,
-                "synthetic-channel",
-                &Choice::NoGuide,
-                7
-            )
-            .unwrap()
-            .is_none()
-        );
+        let saved = save_and_rebind(
+            &mut store,
+            source,
+            None,
+            "synthetic-channel",
+            &Choice::NoGuide,
+            7,
+        )
+        .unwrap();
+        assert!(saved.rebuilt.is_none());
+        assert!(saved.needs_refresh);
         assert!(
             store
                 .epg_overrides(source)
@@ -496,14 +554,112 @@ mod tests {
                 epg_channel: "news.test".into(),
             },
         ] {
-            assert_eq!(choice_of(choice_overlay(&choice)), choice);
+            assert_eq!(choice_of(choice_overlay(&choice)), Some(choice));
         }
-        // A key that names no feed (not written by this app) reads as
-        // automatic.
+        // A key that names no feed (not written by this app) does not masquerade
+        // as Automatic, so choosing Automatic can still clear the override.
         let other = EpgOverride::Xmltv {
             epg_source: "elsewhere".into(),
             epg_channel: "x".into(),
         };
-        assert_eq!(choice_of(Some(other)), Choice::Automatic);
+        assert_eq!(choice_of(Some(other)), None);
+    }
+
+    #[test]
+    fn switching_back_to_automatic_clears_override_and_stale_override_binding() {
+        use iptv_epg::{EpgRef, FeedId, MatchKind, ProgramData, StoreOptions, XmltvProgram};
+        use iptv_import::{EpgImport, GuideSink};
+        use iptv_providers::{
+            SecretUrl,
+            model::{M3uSourceConfig, Source, SourceConfig},
+        };
+        use iptv_store_sqlite::{EpgFeedMeta, EpgStage};
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("synthetic.sqlite");
+        let mut store = Store::open(&path).unwrap();
+        let source = store
+            .add_source(&Source {
+                name: "Synthetic guide choice".into(),
+                config: SourceConfig::M3u(M3uSourceConfig {
+                    location: SecretUrl::new("https://synthetic.invalid/list.m3u"),
+                    user_agent: None,
+                    referrer: None,
+                    origin: None,
+                }),
+            })
+            .unwrap();
+        let feed = FeedId(1001);
+        let now = 1_800_000_000;
+        let mut stage = EpgStage::create_in(dir.path()).unwrap();
+        stage
+            .begin_feed(feed, 1, StoreOptions::default(), now)
+            .unwrap();
+        let program = XmltvProgram {
+            channel: "alt.epg".into(),
+            start: now,
+            stop: Some(now + 3600),
+            title: "Synthetic Show".into(),
+            ..XmltvProgram::default()
+        };
+        stage
+            .program("alt.epg", &ProgramData::from_xmltv(&program))
+            .unwrap();
+        stage.finish_feed().unwrap();
+        let mut import = EpgImport::default();
+        import.bindings.push((
+            ChannelKey::new("ch-1"),
+            EpgRef {
+                source: feed,
+                epg_id: "alt.epg".into(),
+                kind: MatchKind::Override,
+            },
+        ));
+        store
+            .replace_epg(
+                source,
+                &mut stage,
+                &import,
+                &[EpgFeedMeta {
+                    config: EpgSourceConfig::new(
+                        feed,
+                        SecretUrl::new("https://synthetic.invalid/g.xml"),
+                    ),
+                    fetched_at: now,
+                    etag: None,
+                    last_modified: None,
+                    bytes: 64,
+                }],
+                42,
+            )
+            .unwrap();
+        store
+            .set_epg_override(
+                source,
+                &ContentId::from_stored("ch-1"),
+                Some(&EpgOverride::for_feed(feed, "alt.epg")),
+            )
+            .unwrap();
+
+        let saved =
+            save_and_rebind(&mut store, source, None, "ch-1", &Choice::Automatic, 7).unwrap();
+        assert!(
+            saved.rebuilt.is_some(),
+            "cleared override binding must rebuild the live schedule immediately"
+        );
+        assert!(
+            saved.needs_refresh,
+            "Automatic still requests a refresh to re-match automatically"
+        );
+        assert!(store.epg_overrides(source).unwrap().is_empty());
+        assert_eq!(
+            store.epg_binding(source, &ChannelKey::new("ch-1")).unwrap(),
+            None
+        );
+        assert_eq!(
+            store.epg_guide(source).unwrap().unwrap().match_fingerprint,
+            Some(42),
+            "fingerprint stays stale so the next refresh still re-matches automatically"
+        );
     }
 }

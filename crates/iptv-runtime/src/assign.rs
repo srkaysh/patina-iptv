@@ -61,13 +61,18 @@ pub fn guide_channels(
     }
 }
 
+pub(crate) struct SavedChoice {
+    pub(crate) rebuilt: Option<Box<Imported>>,
+    pub(crate) needs_refresh: bool,
+}
+
 pub(crate) fn save(
     owner: &crate::Runtime,
     source: SourceId,
     expected: Option<String>,
     key: String,
     choice: Choice,
-) -> impl std::future::Future<Output = Result<Option<Box<Imported>>, crate::Error>> + use<> {
+) -> impl std::future::Future<Output = Result<SavedChoice, crate::Error>> + use<> {
     let keep = stored::stored_past_days();
     let saved = owner
         .services()
@@ -76,7 +81,12 @@ pub(crate) fn save(
     async move {
         saved
             .await
-            .map(|rebuilt| rebuilt.map(|schedule| Box::new(Imported::current(*schedule))))
+            .map(|saved| SavedChoice {
+                rebuilt: saved
+                    .rebuilt
+                    .map(|schedule| Box::new(Imported::current(*schedule))),
+                needs_refresh: saved.needs_refresh,
+            })
             .map_err(crate::Error::from)
     }
 }

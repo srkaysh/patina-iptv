@@ -306,8 +306,19 @@ fn choices(t: &mut T, database: &std::path::Path) {
 }
 
 /// Every source switched off (Settings → TV guide data → Guide sources):
-/// once the edits settle the stored guide goes, and with it the chooser.
+/// once the edits settle the stored guide goes, and with it the chooser
+/// for channels without an override — while a channel with a manual override
+/// can still open the chooser to switch back to Automatic.
 fn every_source_off(t: &mut T) {
+    // Give Channel Three a manual override before switching off every source.
+    open_three(t);
+    t.press("text:No guide data");
+    t.wait("text:Guide data changed", 5);
+    back_to_one(t);
+    let dismissed = t.app.run_for(std::time::Duration::from_millis(2_500));
+    t.ok("advance toast timer", dismissed);
+    t.gone("text:Guide data changed", 5);
+
     open_guide_settings(t);
     t.press("text:Guide sources");
     t.wait("text:Guide data · synthetic", 2);
@@ -329,6 +340,28 @@ fn every_source_off(t: &mut T) {
             !s.matches("text:Quiet Harbour").unwrap()
         });
     t.ok("wait Quiet Harbour gone", cleared);
+    // Channel One has no manual override: the chooser does not open.
+    t.key("m");
+    t.press("text:Choose guide data…");
+    t.wait(
+        "text:No guide data is stored yet: update the guide first",
+        2,
+    );
+    assert!(!t.shows(TITLE));
+
+    // Channel Three still has its manual override: the chooser opens so the
+    // user can reset it back to Automatic.
+    t.key("down");
+    t.key("down");
+    t.key("m");
+    t.press("text:Choose guide data…");
+    t.wait(TITLE, 2);
+    t.wait("text:Now: no guide data (chosen by you)", 5);
+    t.press("text:Automatic");
+    t.gone(TITLE, 5);
+    let dismissed = t.app.run_for(std::time::Duration::from_millis(2_500));
+    t.ok("advance toast timer", dismissed);
+    // Now that the override is cleared, reopening reports no stored guide data.
     t.key("m");
     t.press("text:Choose guide data…");
     t.wait(
@@ -501,6 +534,20 @@ fn guide_assign_handoff_held_key_cover_ime_and_accessibility() {
     assert!(t.shows(TITLE), "first Back must end typing without closing");
     let r = t.app.back();
     t.ok("second back closes", r);
+    back_to_one_remote(&mut t);
+
+    // Tapping a non-search row while typing clears typing so a single Back closes.
+    open_three_remote(&mut t);
+    for _ in 0..4 {
+        tap(&mut t, RemoteKey::Up);
+    }
+    tap(&mut t, RemoteKey::Ok);
+    t.replace("ALT");
+    t.wait("text:2 shown · OK to switch", 2);
+    t.press("text:Showing every guide channel");
+    t.wait("text:Showing only guide channels no channel uses", 2);
+    let r = t.app.back();
+    t.ok("single back closes after tapping non-search row", r);
     back_to_one_remote(&mut t);
 
     // 2. Touch-to-remote-to-touch handoff.

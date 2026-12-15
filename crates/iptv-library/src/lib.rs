@@ -262,6 +262,9 @@ pub enum Choice {
 pub struct Current {
     pub choice: Option<Choice>,
     pub bound: Option<(iptv_epg::FeedId, String, MatchKind)>,
+    /// True when the channel has a saved EPG override whose source does not
+    /// map to a known feed id (for example, a legacy or imported override).
+    pub has_legacy_override: bool,
 }
 
 pub mod guides;

@@ -45,8 +45,10 @@ fake-store	stores/epg_sources.rs	tests::open_refreshes_status_and_close_retires_
 fake-store	stores/epg_sources.rs	tests::the_log_never_names_sources_or_links
 fake-store	stores/favorites_editor.rs	tests::open_toggle_add_all_and_confirm_clear
 fake-store	stores/guide_assign.rs	tests::back_ends_typing_before_closing_and_disposing_owner_ignores_late_callbacks
+fake-store	stores/guide_assign.rs	tests::leaving_typing_via_back_tap_or_keyboard_hidden_dismisses_keyboard
 fake-store	stores/guide_assign.rs	tests::now_fact_variants_and_happy_path_save_completion
 fake-store	stores/guide_assign.rs	tests::open_loads_channels_in_feed_order_and_narrows_with_filter_and_query
+fake-store	stores/guide_assign.rs	tests::open_stays_open_when_channels_empty_if_channel_has_override
 fake-store	stores/guide_assign.rs	tests::open_without_playlist_or_guide_channels_notifies_and_stays_closed
 fake-store	stores/guide_assign.rs	tests::pending_load_resolving_after_owner_disposal_is_ignored
 fake-store	stores/guide_assign.rs	tests::reopening_while_load_is_pending_drops_retired_reply
