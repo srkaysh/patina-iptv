@@ -3556,6 +3556,7 @@ fn auxiliary_stop_does_not_cancel_the_main_cast() {
 
 #[derive(Clone, Debug, Default)]
 struct AirPlayHostProps {
+    retired: bool,
     detect_routes: Option<bool>,
     finished_choice: Option<u64>,
 }
@@ -3627,7 +3628,10 @@ fn airplay_host_stays_main_owned_across_auxiliary_window_transitions() {
                                 }
                             }
                             MountItem::Delete { id } => {
-                                hosts.remove(id);
+                                // Retain transient detectors so a later check sees the full history.
+                                if let Some(host) = hosts.get_mut(id) {
+                                    host.retired = true;
+                                }
                             }
                             _ => {}
                         }
@@ -3686,7 +3690,7 @@ fn airplay_host_stays_main_owned_across_auxiliary_window_transitions() {
     step(app.wait_for("id:auxiliary-player-1 >> label:Video"));
     assert!(airplay_host_in_main(app.screen(), host));
     props.never("auxiliary added another detector", |hosts| {
-        hosts.len() != 1 || !hosts.contains_key(&host)
+        hosts.len() != 1 || hosts.get(&host).is_none_or(|props| props.retired)
     });
     step(app.hover("id:auxiliary-player-1 >> label:Video"));
     let pip = "id:auxiliary-player-1 >> label:Picture in picture";
@@ -3696,7 +3700,7 @@ fn airplay_host_stays_main_owned_across_auxiliary_window_transitions() {
     step(app.press(pip));
     step(app.wait_for("id:auxiliary-player-1 >> id:pip-video"));
     props.never("auxiliary PiP replaced the main detector", |hosts| {
-        hosts.len() != 1 || !hosts.contains_key(&host)
+        hosts.len() != 1 || hosts.get(&host).is_none_or(|props| props.retired)
     });
     step(app.hover("id:auxiliary-player-1 >> id:pip-video"));
     step(app.press("id:auxiliary-player-1 >> id:pip-back"));
@@ -3706,7 +3710,7 @@ fn airplay_host_stays_main_owned_across_auxiliary_window_transitions() {
     ));
     props.never(
         "restoring the auxiliary mounted another detector",
-        |hosts| hosts.len() != 1 || !hosts.contains_key(&host),
+        |hosts| hosts.len() != 1 || hosts.get(&host).is_none_or(|props| props.retired),
     );
     step(app.press_window_close("player-window-1"));
     step(app.wait_for_gone("id:auxiliary-player-1", Duration::from_secs(5)));
@@ -3716,7 +3720,7 @@ fn airplay_host_stays_main_owned_across_auxiliary_window_transitions() {
         || !iptv_app::player_has_source(1),
     ));
     props.never("closing the auxiliary retired the main detector", |hosts| {
-        hosts.len() != 1 || !hosts.contains_key(&host)
+        hosts.len() != 1 || hosts.get(&host).is_none_or(|props| props.retired)
     });
 
     // A pending menu choice belongs to the channel that opened the menu.
@@ -3730,6 +3734,7 @@ fn airplay_host_stays_main_owned_across_auxiliary_window_transitions() {
         Duration::from_secs(10),
         || iptv_app::player_has_source(0) && iptv_app::player_opens(0) > opens,
     ));
+    step(app.wait_for("id:channel-list >> text:/Local C.*▶/"));
     airplay_event(app, "route-selected", serde_json::json!(40));
     airplay_event(app, "routes-closed", serde_json::json!({}));
     props.wait(
