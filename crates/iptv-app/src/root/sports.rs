@@ -27,8 +27,7 @@ use nsh_core::prelude::*;
 
 use crate::kit::i18n::tr;
 use crate::root::sports_tune::{
-    SportsPlaybackAction, can_add_to_multiview, cancel as cancel_playback, playing_action,
-    select_multiview,
+    SportsPlaybackAction, can_add_to_multiview, playing_action, select_multiview,
 };
 use crate::stores::sports::{
     Choice, FixtureRequests, Hooks, OpenEventFrom, PlaybackIntent, REMINDER_LEAD_MINUTES,
@@ -156,8 +155,7 @@ pub(crate) fn restore_preview(ui: Owner) -> bool {
         }
         open_hub(ui, false);
     }
-    crate::root::sports_watch::cancel_pending(ui);
-    cancel_playback(ui);
+    crate::root::sports_watch::abandon(ui);
     restore_preview_mode(ui);
     if let Some(event) = playing {
         store.focus_event(None, &event);
@@ -568,7 +566,7 @@ pub(crate) fn install(ui: Owner, runtime: Rc<iptv_runtime::Runtime>) -> Option<S
                 });
             });
         }),
-        cancel_play: Rc::new(move || cancel_playback(ui)),
+        cancel_play: Rc::new(move || crate::root::sports_watch::abandon_unstarted(ui)),
         open_search: Rc::new(move || crate::root::search::open_sports(ui)),
         return_search: Rc::new(move || {
             if exploring(ui) || crate::root::shared::library_catalog_shown_untracked(ui) {
@@ -737,8 +735,10 @@ pub(crate) fn install(ui: Owner, runtime: Rc<iptv_runtime::Runtime>) -> Option<S
         close_panel: Rc::new(move || crate::root::menu::close_sports(ui)),
         fullscreen: Rc::new(move || {
             if untracked(|| crate::root::player::can_return(ui)) {
-                cancel_playback(ui);
-                crate::root::sports_tune::fullscreen(ui);
+                crate::root::sports_watch::abandon_unstarted(ui);
+                if untracked(|| crate::root::player::can_return(ui)) {
+                    crate::root::sports_tune::fullscreen(ui);
+                }
             }
         }),
         save_organization: Rc::new(move |preferences| {
@@ -779,11 +779,9 @@ pub(crate) fn install(ui: Owner, runtime: Rc<iptv_runtime::Runtime>) -> Option<S
                         preference.enabled.set(enabled);
                         if !enabled {
                             crate::guide::lists::leave_game_guide(ui);
-                            crate::root::sports_watch::cancel_pending(ui);
+                            crate::root::sports_watch::abandon(ui);
                             if store.is_open() {
                                 store.close();
-                            } else {
-                                cancel_playback(ui);
                             }
                         }
                         crate::wiring::runtime_events::sports_reminders::refresh(ui);
@@ -1399,7 +1397,7 @@ fn watch_now(
         // all). The game is not on it yet, so it is not watched as one.
         let runtime = crate::wiring::runtime_owner::runtime();
         if let Some(row) = runtime.sports_option_current_row(&choice) {
-            cancel_playback(ui);
+            crate::root::sports_watch::hand_off_to_channel(ui);
             crate::root::live_tune::play_recent(ui, row);
         }
         return;

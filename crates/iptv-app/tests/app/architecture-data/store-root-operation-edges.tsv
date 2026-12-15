@@ -1039,13 +1039,14 @@ root/sports.rs	root::shared::settings_version
 root/sports.rs	root::shared::with_favorites
 root/sports.rs	root::sports_tune::SportsPlaybackAction
 root/sports.rs	root::sports_tune::can_add_to_multiview
-root/sports.rs	root::sports_tune::cancel
 root/sports.rs	root::sports_tune::fullscreen
 root/sports.rs	root::sports_tune::playing_action
 root/sports.rs	root::sports_tune::select_multiview
 root/sports.rs	root::sports_watch::From
-root/sports.rs	root::sports_watch::cancel_pending
+root/sports.rs	root::sports_watch::abandon
+root/sports.rs	root::sports_watch::abandon_unstarted
 root/sports.rs	root::sports_watch::details_event
+root/sports.rs	root::sports_watch::hand_off_to_channel
 root/sports.rs	root::sports_watch::is_confirmed
 root/sports.rs	root::sports_watch::playing
 root/sports.rs	root::sports_watch::provide
@@ -1074,6 +1075,8 @@ root/sports_tune.rs	root::cast::refuse_local_playback
 root/sports_tune.rs	root::chrome::ChromeCommand
 root/sports_tune.rs	root::chrome::apply
 root/sports_tune.rs	root::live_tune::LiveTuneEpoch
+root/sports_tune.rs	root::live_tune::Stage
+root/sports_tune.rs	root::live_tune::StageRelease
 root/sports_tune.rs	root::live_tune::TuneId
 root/sports_tune.rs	root::live_tune::TuneKind
 root/sports_tune.rs	root::live_tune::TuneRequest
@@ -1093,6 +1096,7 @@ root/sports_watch.rs	root::chrome::ChromeCommand
 root/sports_watch.rs	root::chrome::apply
 root/sports_watch.rs	root::chrome::mode
 root/sports_watch.rs	root::guide::focus_now
+root/sports_watch.rs	root::live_tune::PriorLive
 root/sports_watch.rs	root::live_tune::TuneId
 root/sports_watch.rs	root::live_tune::cancel
 root/sports_watch.rs	root::live_tune::channel_identity
@@ -1124,6 +1128,7 @@ root/sports_watch.rs	root::sports::restore_preview
 root/sports_watch.rs	root::sports::store
 root/sports_watch.rs	root::sports::verified_live_listing
 root/sports_watch.rs	root::sports_tune::SportsPlaybackAction
+root/sports_watch.rs	root::sports_tune::cancel
 root/sports_watch.rs	root::sports_tune::fullscreen
 root/sports_watch.rs	root::sports_tune::now
 root/sports_watch.rs	root::sports_tune::select

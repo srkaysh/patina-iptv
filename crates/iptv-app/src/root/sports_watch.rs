@@ -25,7 +25,9 @@ use nsh_core::prelude::*;
 
 use crate::kit::i18n::{tr, trf};
 use crate::kit::sports_words::{SpokenMatchup, fixture_noun, label_with_lock};
-use crate::root::live_tune::{TuneId, channel_identity, played_live_key, tune_registered};
+use crate::root::live_tune::{
+    PriorLive, TuneId, channel_identity, played_live_key, tune_registered,
+};
 use crate::root::sports_tune::SportsPlaybackAction;
 use crate::stores::sports::ChoiceOrder;
 use crate::{Playback, ViewMode};
@@ -161,7 +163,7 @@ struct Pending {
     id: TuneId,
     selection: Selection,
     /// Last live preview to which Back can return during a switch.
-    prior_live: Option<(String, Identity)>,
+    prior_live: Option<PriorLive>,
 }
 
 #[derive(Clone, Copy)]
@@ -456,13 +458,11 @@ fn commit(ui: Owner, watch: Watch, selection: Selection) {
 fn registration(ui: Owner, selection: Selection) -> impl FnOnce(TuneId) {
     let watch = state(ui);
     let prior_live = untracked(|| {
-        played_live_key(ui)
-            .and_then(|key| channel_identity(ui, &key).map(|channel| (key, channel)))
-            .or_else(|| {
-                watch?
-                    .pending
-                    .with(|slot| slot.as_ref()?.prior_live.clone())
-            })
+        PriorLive::capture(ui).or_else(|| {
+            watch?
+                .pending
+                .with(|slot| slot.as_ref()?.prior_live.clone())
+        })
     });
     move |id| {
         if let Some(watch) = watch {
@@ -477,7 +477,7 @@ fn registration(ui: Owner, selection: Selection) -> impl FnOnce(TuneId) {
 
 /// Disabling Sports may already have hidden its store. The window still
 /// owns the pending choice, and only that exact choice may be abandoned.
-pub(crate) fn cancel_pending(ui: Owner) {
+fn cancel_pending(ui: Owner) {
     let Some(watch) = state(ui) else { return };
     let pending = watch.pending.with_untracked(|slot| {
         let pending = slot.as_ref()?;
@@ -486,6 +486,47 @@ pub(crate) fn cancel_pending(ui: Owner) {
     if let Some((id, prior)) = pending {
         crate::root::live_tune::cancel(ui, id, prior);
     }
+}
+
+/// Abandons both any pending unverified Sports choice (clearing its captured
+/// `prior_live` before Ready) and any pending verified `sports_tune` choice.
+pub(crate) fn abandon(ui: Owner) {
+    cancel_pending(ui);
+    crate::root::sports_tune::cancel(ui);
+}
+
+/// Abandons unpublished Sports admission work without cancelling an already
+/// published preview that the viewer is promoting to fullscreen.
+pub(crate) fn abandon_unstarted(ui: Owner) {
+    let starting = state(ui).is_some_and(|watch| {
+        watch.pending.with_untracked(|slot| {
+            slot.as_ref()
+                .is_some_and(|p| crate::root::live_tune::starting(ui, p.id))
+        })
+    });
+    if !starting {
+        cancel_pending(ui);
+    }
+    crate::root::sports_tune::cancel(ui);
+}
+
+/// Retires any pending Sports choice before handing off directly to a normal
+/// channel tune, without restoring `prior_live`, tearing down an already
+/// published preview of that channel, or retiring an in-flight foreground
+/// reauthorization.
+pub(crate) fn hand_off_to_channel(ui: Owner) {
+    if let Some(watch) = state(ui)
+        && let Some(id) = watch
+            .pending
+            .with_untracked(|slot| slot.as_ref().map(|p| p.id))
+    {
+        if crate::root::live_tune::starting(ui, id) {
+            watch.pending.set(None);
+        } else {
+            crate::root::live_tune::cancel(ui, id, None);
+        }
+    }
+    crate::root::sports_tune::cancel(ui);
 }
 
 /// Score-free Sports channel label for playback and notifications.
@@ -765,11 +806,7 @@ pub(crate) fn returns_to_hub(ui: Owner) -> Option<EventKey> {
             .or_else(|| replay_game(ui))
             .or_else(|| {
                 state(ui)?.pending.with(|slot| {
-                    let pending = slot.as_ref()?;
-                    let (key, channel) = pending.prior_live.as_ref()?;
-                    if channel_identity(ui, key).as_ref() != Some(channel) {
-                        return None;
-                    }
+                    let key = slot.as_ref()?.prior_live.as_ref()?.valid_key(ui)?;
                     game_on(ui, key)
                 })
             });
@@ -1965,10 +2002,49 @@ mod tests {
                     fullscreen: Some(Fullscreen::Direct),
                     replay: false,
                 };
+                // Direct PriorLive::capture negative paths: no channel, unplayed live, replay.
+                assert_eq!(PriorLive::capture(ui), None);
+                fx.player_store.command(PlayerCommand::SetPlaying(Some(0)));
+                fx.player_store
+                    .command(PlayerCommand::SetPlayback(Playback::Live));
+                fx.player.main().key.set(Some(ch0_key.clone()));
+                fx.player.main().health.update(|h| {
+                    h.start(true, 500);
+                });
+                assert_eq!(
+                    PriorLive::capture(ui),
+                    None,
+                    "unplayed live channel must not be captured as PriorLive"
+                );
+                fx.player.main().health.update(|h| {
+                    h.resolved(501);
+                    h.on_state(iptv_core::playback::PlayerState::Ready, 502);
+                });
+                assert_eq!(
+                    PriorLive::capture(ui),
+                    Some(PriorLive::from_parts(ch0_key.clone(), ch0_id.clone()))
+                );
+                fx.player_store
+                    .command(PlayerCommand::SetPlayback(Playback::CatchUp {
+                        start: 0,
+                        offset: 0,
+                        window: None,
+                    }));
+                assert_eq!(
+                    PriorLive::capture(ui),
+                    None,
+                    "replay playback must not be captured as PriorLive"
+                );
+                fx.player_store.command(PlayerCommand::SetPlaying(None));
+                fx.player_store
+                    .command(PlayerCommand::SetPlayback(Playback::Live));
+
+                let valid_prior = PriorLive::from_parts(ch0_key.clone(), ch0_id.clone());
+                assert_eq!(valid_prior.valid_key(ui), Some(ch0_key.as_str()));
                 watch.pending.set(Some(Pending {
                     id: req.id,
                     selection: selection.clone(),
-                    prior_live: Some((ch0_key.clone(), ch0_id.clone())),
+                    prior_live: Some(valid_prior),
                 }));
 
                 // Valid identity: returns_to_hub resolves the remembered hub game.
@@ -1980,10 +2056,12 @@ mod tests {
                     incarnation: ch0_id.incarnation,
                     channel: ch0_id.channel.clone(),
                 };
+                let stale_prior = PriorLive::from_parts(ch0_key, stale_id);
+                assert_eq!(stale_prior.valid_key(ui), None);
                 watch.pending.set(Some(Pending {
                     id: req.id,
                     selection,
-                    prior_live: Some((ch0_key.clone(), stale_id.clone())),
+                    prior_live: Some(stale_prior.clone()),
                 }));
                 assert_eq!(
                     returns_to_hub(ui),
@@ -2004,11 +2082,11 @@ mod tests {
                 );
                 let id_1 = started_id.get().expect("registered tune id for channel 1");
                 assert_eq!(fx.player.starting_selection(), Some(id_1));
-                crate::root::live_tune::cancel(ui, id_1, Some((ch0_key, stale_id)));
-                assert_ne!(
+                crate::root::live_tune::cancel(ui, id_1, Some(stale_prior));
+                assert_eq!(
                     crate::root::player::playing_untracked(ui),
-                    Some(0),
-                    "stale prior_live identity must not restore replaced channel 0 on cancel"
+                    None,
+                    "stale prior_live identity must stop surface 0 instead of restoring replaced channel 0"
                 );
 
                 fx.dispose();
@@ -2035,7 +2113,6 @@ mod tests {
                 let ch0_key = schedule.channel_key(0).expect("seeded channel 0 key");
                 let ch0_id = iptv_guide::combined::live_identity(&*schedule, 0)
                     .expect("seeded channel 0 identity");
-                let ch1_key = schedule.channel_key(1).expect("seeded channel 1 key");
                 let ch1_id = iptv_guide::combined::live_identity(&*schedule, 1)
                     .expect("seeded channel 1 identity");
                 drop(schedule);
@@ -2056,10 +2133,8 @@ mod tests {
                     h.on_state(iptv_core::playback::PlayerState::Ready, 1_002);
                 });
 
-                // Register unverified game B before Ready (capturing ch0 as prior_live).
-                let req_b = epoch
-                    .begin(iptv_presentation::playback::LiveHistoryTiming::OnFirstReady)
-                    .expect("unverified game B request");
+                // Register unverified game B through tune_registered so channel 1 is genuinely
+                // published on surface 0 with starting_selection() == Some(id) before Ready.
                 let sel_b = Selection {
                     game: sample_game("game-unverified-b", ch1_id, true),
                     ask: true,
@@ -2067,33 +2142,101 @@ mod tests {
                     fullscreen: Some(Fullscreen::Direct),
                     replay: false,
                 };
-                registration(ui, sel_b)(req_b.id);
+                let reg_b = registration(ui, sel_b);
+                let mut captured_id = None;
+                tune_registered(
+                    ui,
+                    1,
+                    Playback::Live,
+                    iptv_presentation::playback::LiveHistoryTiming::OnFirstReady,
+                    |id| {
+                        captured_id = Some(id);
+                        reg_b(id);
+                    },
+                );
+                let id_b = captured_id.expect("registered tune id for unverified game B");
+                assert_eq!(fx.player.starting_selection(), Some(id_b));
                 assert_eq!(
                     watch
                         .pending
                         .with_untracked(|slot| slot.as_ref().and_then(|p| p.prior_live.clone())),
-                    Some((ch0_key, ch0_id)),
+                    Some(PriorLive::from_parts(ch0_key, ch0_id)),
                     "precondition: unverified game B must capture ch0 as prior_live"
                 );
+                assert_eq!(crate::root::player::playing_untracked(ui), Some(1));
 
-                // Channel 1 is published as the active tuning channel on surface 0, NOT yet Ready.
-                fx.player_store.command(PlayerCommand::SetPlaying(Some(1)));
-                fx.player.main().key.set(Some(ch1_key));
-                fx.player.main().health.update(|h| {
-                    h.start(true, 2_000);
-                });
+                // 2. Before Ready, viewer opens game details / promotes preview (cancel_play /
+                // fullscreen -> abandon_unstarted), which must preserve the published starting
+                // selection on channel 1.
+                abandon_unstarted(ui);
+                assert_eq!(fx.player.starting_selection(), Some(id_b));
+                assert_eq!(crate::root::player::playing_untracked(ui), Some(1));
 
-                // 2. Before Ready, viewer chooses "watch this channel now" (root/sports.rs:1402-1403):
-                // `cancel_playback(ui)` (which calls `sports_tune::cancel(ui)`) + `play_recent(ui, 1)`.
-                crate::root::sports_tune::cancel(ui);
+                // 3. Before Ready, viewer chooses "watch this channel now" (root/sports.rs):
+                // `sports_watch::hand_off_to_channel(ui)` + `play_recent(ui, 1)`.
+                // Must clear `watch.pending` without restoring channel 0 or restarting channel 1,
+                // and must leave an in-flight Reopen::Reauthorize intact.
+                let session_before = crate::playback::player::main_session(ui);
+                hand_off_to_channel(ui);
                 crate::root::live_tune::play_recent(ui, 1);
 
-                // 3. Observe whether leftover `prior_live` on `watch.pending` still steers
-                // `returns_to_hub` when `play_recent(ui, 1)` short-circuits on the already-live row.
+                // 4. Leftover `prior_live` on `watch.pending` must be cleared so it does not
+                // steer `returns_to_hub`, and channel 1 must keep its existing session without
+                // ever tuning back to channel 0.
+                assert!(
+                    watch.pending.with_untracked(|slot| slot.is_none()),
+                    "sports_watch::hand_off_to_channel must clear watch.pending"
+                );
+                assert_eq!(crate::root::player::playing_untracked(ui), Some(1));
+                assert_eq!(
+                    crate::playback::player::main_session(ui),
+                    session_before,
+                    "hand_off_to_channel must not restore channel 0 or restart channel 1"
+                );
                 assert_eq!(
                     returns_to_hub(ui),
-                    Some(hub_game.event),
-                    "proves row 45 on base: sports_tune::cancel alone leaves watch.pending.prior_live steering returns_to_hub when watch-channel-now runs before Ready"
+                    None,
+                    "row 45 fix: sports_watch::hand_off_to_channel clears watch.pending.prior_live before play_recent"
+                );
+
+                // 5. hand_off_to_channel must preserve an in-flight Reopen::Reauthorize.
+                assert!(env.runtime.reserve_viewing(0, env.source_id));
+                let reopen_rev = env
+                    .runtime
+                    .viewing_reservation_revision(0)
+                    .expect("reopen reservation");
+                assert!(crate::root::sports_tune::install_test_pending_reopen(
+                    ui,
+                    &epoch,
+                    reopen_rev,
+                    session_before.unwrap_or(1),
+                ));
+                hand_off_to_channel(ui);
+                assert_eq!(
+                    env.runtime.viewing_reservation_revision(0),
+                    Some(reopen_rev),
+                    "hand_off_to_channel must preserve an in-flight foreground Reopen::Reauthorize"
+                );
+                assert!(env.runtime.release_viewing_revision(0, reopen_rev));
+
+                // 6. With watch.pending == None, sports_watch::abandon must still retire a
+                // pending verified sports_tune Select choice (clearing its viewing reservation).
+                assert!(env.runtime.reserve_viewing(0, env.source_id));
+                let rev = env
+                    .runtime
+                    .viewing_reservation_revision(0)
+                    .expect("verified reservation");
+                assert!(crate::root::sports_tune::install_test_pending_select(
+                    ui,
+                    &epoch,
+                    rev,
+                    crate::playback::player::main_session(ui).unwrap_or(1),
+                ));
+                abandon(ui);
+                assert_eq!(
+                    env.runtime.viewing_reservation_revision(0),
+                    None,
+                    "sports_watch::abandon must retire pending verified sports_tune work when watch.pending is None"
                 );
 
                 fx.dispose();
