@@ -215,13 +215,76 @@ fn an_emby_scrub_reopens_at_the_release_position_and_keeps_it_for_retry() {
             wait_for_stream(ui, move || stream.health.with(|h| h.failure().is_some())).await;
             assert_eq!(stream.reopen_seek.get_untracked(), target);
 
-            stream
-                .reopen_seek
-                .set(Some((10_000, StreamPreference::PreferDirect)));
-            player::retry_surface(ui, 0, StreamPreference::Transcode, None);
-            assert_eq!(stream.reopen_seek.get_untracked(), target);
+            let direct_target = Some((10_000, StreamPreference::PreferDirect));
+            stream.reopen_seek.set(direct_target);
+            player::on_error(ui, 0, "ERROR_CODE_DECODING_FAILED", None);
+            assert_eq!(
+                stream.reopen_seek.get_untracked(),
+                direct_target,
+                "an already transcoded source cannot trigger another format fallback"
+            );
+
+            let mut direct = PlaySource::new("http://127.0.0.1:8089/movie.mp4?Static=true");
+            direct.set_header("X-Emby-Token", "generated-token");
+            fx.player
+                .vod
+                .update(|active| active.as_mut().unwrap().1 = direct);
+            player::on_error(ui, 0, "ERROR_CODE_DECODING_FAILED", None);
+            assert_eq!(
+                stream.reopen_seek.get_untracked(),
+                target,
+                "format fallback preserves an unobserved committed target"
+            );
             player::stop(ui);
             assert_eq!(stream.reopen_seek.get_untracked(), None);
+            fx.dispose();
+        })
+    });
+}
+
+#[test]
+fn emby_offset_boundary_seeks_natively_and_finished_zero_offset_reopens() {
+    run_headless_async(|rt| {
+        Box::pin(async move {
+            let fx = FixtureStores::new(rt);
+            let ui = fx.owner;
+            let stream = fx.player.main();
+            let (job, recording) = sample_job("Generated recording");
+            player::play_recording(ui, job, recording, 0);
+            wait_native_published(ui, stream).await;
+            fx.player.recorded.set(None);
+            let (movie, mut source) = sample_vod("Generated movie");
+            source.set_header("X-Emby-Token", "generated-token");
+            source.timeline_offset_ms = 60_000;
+            fx.player.vod.set(Some((movie, source)));
+            let token = stream.token.get_untracked();
+            assert_ne!(token, 0);
+            on_demand::observe(ui, 0, token, 0, 5_000, Some(120_000), true);
+
+            assert!(on_demand::seek_to(ui, 60_000, true));
+            let native = stream
+                .seek
+                .get_untracked()
+                .expect("seek on the published stream");
+            assert_eq!((native.token, native.id, native.ms), (token, 1, 0));
+            assert_eq!(stream.reopen_seek.get_untracked(), None);
+            assert!(stream.native_published());
+
+            // An ended direct stream negotiates again even though its media
+            // timeline has no server-side prefix.
+            fx.player.vod.update(|active| {
+                let (movie, source) = active.as_mut().unwrap();
+                source.timeline_offset_ms = 0;
+                movie.ended = true;
+            });
+            stream.finished.set(true);
+            assert!(on_demand::seek_to(ui, 10_000, true));
+            assert_eq!(
+                stream.reopen_seek.get_untracked(),
+                Some((10_000, iptv_providers::emby::StreamPreference::PreferDirect))
+            );
+            assert!(!stream.native_published());
+            player::stop(ui);
             fx.dispose();
         })
     });
