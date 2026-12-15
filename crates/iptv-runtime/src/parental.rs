@@ -9,6 +9,7 @@ use iptv_core::parental::{Access, ContentKind, Pin, Policy, Target, UnlockWindow
 use iptv_library::SourceId;
 use std::{
     collections::BTreeSet,
+    rc::Rc,
     sync::{
         Arc,
         atomic::{AtomicU64, Ordering},
@@ -161,6 +162,28 @@ impl SettingsGuard<'_> {
 }
 
 impl Runtime {
+    /// Enables the protection switch for a content kind using the ordinary
+    /// settings-write grant and persistence. Settings has no content switch.
+    ///
+    /// # Errors
+    /// Returns the settings-write error if the current grant or storage disallows the write.
+    pub fn parental_enable_protection(
+        self: &Rc<Self>,
+        kind: ContentKind,
+    ) -> Result<(), crate::model::SaveError> {
+        use iptv_settings::{Value, keys};
+
+        let key = match kind {
+            ContentKind::Live | ContentKind::Group => keys::PARENTAL_LIVE_ENABLED,
+            ContentKind::Movie
+            | ContentKind::Series
+            | ContentKind::Episode
+            | ContentKind::VodCategory => keys::PARENTAL_VOD_ENABLED,
+            ContentKind::Settings => return Ok(()),
+        };
+        self.set_setting(key.as_str(), Value::Bool(true))
+    }
+
     /// Refresh public policy metadata without returning any credential verifier.
     pub async fn parental_refresh(&self) -> Result<(), Error> {
         let services = self.services();
@@ -776,6 +799,70 @@ mod tests {
     use crate::error::AdapterError as StoreError;
     use crate::store_service::ParentalRepo;
     use iptv_store_sqlite::Store;
+
+    #[test]
+    fn protection_setting_uses_the_current_grant_and_writable_settings() {
+        use crate::model::SaveError;
+        use iptv_settings::{Target as Scope, Value, keys};
+
+        let directory = tempfile::tempdir().unwrap();
+        // A directory where the settings file belongs deterministically
+        // exercises read-only settings without permission or worker races.
+        let settings_path = directory.path().join(crate::settings::FILE);
+        std::fs::create_dir(&settings_path).unwrap();
+        let owner = Rc::new(Runtime::new(crate::Ports::new(
+            directory.path().to_owned(),
+            |_| Ok(iptv_store_sqlite::DatabaseKey::from_bytes([0x31; 32])),
+        )));
+        owner.bind_tasks(drop, |_| Box::pin(std::future::pending()));
+        owner.load_settings();
+        let before = owner.settings();
+        assert!(matches!(
+            owner.parental_enable_protection(ContentKind::Live),
+            Err(SaveError::ParentalLocked)
+        ));
+        {
+            let mut state = owner.parental.borrow_mut();
+            state.ready = true;
+            state.has_pin = true;
+            state.access.unlock(Target::settings(), now_ms());
+        }
+        assert!(matches!(
+            owner.parental_enable_protection(ContentKind::Movie),
+            Err(SaveError::Storage(std::io::ErrorKind::InvalidInput))
+        ));
+        assert!(Arc::ptr_eq(&before, &owner.settings()));
+        std::fs::remove_dir(&settings_path).unwrap();
+        owner.load_settings();
+
+        for (kind, expected) in [
+            (ContentKind::Live, (true, false)),
+            (ContentKind::Group, (true, false)),
+            (ContentKind::Movie, (false, true)),
+            (ContentKind::Series, (false, true)),
+            (ContentKind::Episode, (false, true)),
+            (ContentKind::VodCategory, (false, true)),
+            (ContentKind::Settings, (false, false)),
+        ] {
+            for flag in [keys::PARENTAL_LIVE_ENABLED, keys::PARENTAL_VOD_ENABLED] {
+                owner
+                    .set_setting(flag.as_str(), Value::Bool(false))
+                    .unwrap();
+            }
+            owner.parental_enable_protection(kind).unwrap();
+            let settings = owner.settings();
+            assert_eq!(
+                (
+                    settings.bool(keys::PARENTAL_LIVE_ENABLED, &Scope::Global),
+                    settings.bool(keys::PARENTAL_VOD_ENABLED, &Scope::Global),
+                ),
+                expected,
+                "{kind:?}"
+            );
+            assert!(owner.parental_settings_allowed());
+        }
+        assert!(owner.drain_services());
+    }
 
     fn native_allowed(
         store: &Store,
