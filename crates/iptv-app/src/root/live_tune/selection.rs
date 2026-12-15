@@ -104,10 +104,45 @@ pub(crate) fn reuse_guide(ui: Owner, channel: &Identity, register: impl FnOnce(T
     epoch.reuse_selection(request.id, || {})
 }
 
+/// Snapshot of the live channel playing before a Sports switch began.
+/// Carrying both the playlist key and its resolved [`Identity`] lets Back
+/// and hub-return checks reject stale keys after a playlist refresh.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct PriorLive {
+    key: String,
+    channel: Identity,
+}
+
+impl PriorLive {
+    /// Captures the currently played live channel when its playlist key still
+    /// resolves to a live identity.
+    pub(crate) fn capture(ui: Owner) -> Option<Self> {
+        let key = played_live_key(ui)?;
+        let channel = channel_identity(ui, &key)?;
+        Some(Self { key, channel })
+    }
+
+    #[cfg(test)]
+    pub(crate) fn from_parts(key: String, channel: Identity) -> Self {
+        Self { key, channel }
+    }
+
+    /// Returns the captured playlist key only if it still resolves to the
+    /// exact same channel identity.
+    pub(crate) fn valid_key(&self, ui: Owner) -> Option<&str> {
+        (channel_identity(ui, &self.key).as_ref() == Some(&self.channel))
+            .then_some(self.key.as_str())
+    }
+
+    fn valid_channel(&self, ui: Owner) -> Option<(&str, &Identity)> {
+        self.valid_key(ui).map(|key| (key, &self.channel))
+    }
+}
+
 /// Back and disabling the requesting feature abandon only that choice.
 /// A staged reservation is still owned by admission. After publication
 /// the active session owns restoration instead.
-pub(crate) fn cancel(ui: Owner, id: TuneId, prior: Option<(String, Identity)>) {
+pub(crate) fn cancel(ui: Owner, id: TuneId, prior: Option<PriorLive>) {
     let Some(epoch) = LiveTuneEpoch::of(ui).filter(|epoch| epoch.continues(id)) else {
         return;
     };
@@ -125,11 +160,11 @@ pub(crate) fn cancel(ui: Owner, id: TuneId, prior: Option<(String, Identity)>) {
     if !displaced || session.is_none() || crate::playback::player::main_session(ui) != session {
         return;
     }
-    if let Some((key, channel)) = prior
-        && channel_identity(ui, &key).as_ref() == Some(&channel)
+    if let Some(prior) = prior
+        && let Some((key, channel)) = prior.valid_channel(ui)
         && crate::wiring::runtime_owner::runtime()
             .parental_allowed(&Target::live(channel.source, &channel.channel))
-        && let Some(row) = crate::wiring::runtime_owner::schedule().find_channel(&key)
+        && let Some(row) = crate::wiring::runtime_owner::schedule().find_channel(key)
     {
         super::tune(ui, row, Playback::Live, TuneGroup::Continue);
     }

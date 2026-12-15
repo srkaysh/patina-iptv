@@ -26,8 +26,8 @@ use crate::stores::window::WindowSet;
 
 mod selection;
 pub(super) use selection::{
-    cancel, channel_identity, current_channel, played_live_key, previous_key, ready_replay_key,
-    reuse_guide, starting,
+    PriorLive, cancel, channel_identity, current_channel, played_live_key, previous_key,
+    ready_replay_key, reuse_guide, starting,
 };
 pub(crate) use selection::{notify, previous_channel};
 
@@ -60,6 +60,30 @@ pub(crate) enum TuneKind {
 pub(crate) struct TuneRequest {
     pub(crate) id: TuneId,
     pub(crate) kind: TuneKind,
+}
+
+/// How releasing a staged main-surface reservation handles its prior session.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum StageRelease {
+    /// Keep the prior session parked so a superseding choice can restore it on
+    /// refusal or cancellation.
+    Park,
+    /// Restore the prior session immediately on the main surface.
+    RestoreNow,
+}
+
+/// Staged viewing reservation held while Sports prepares its replacement.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct Stage {
+    pub(super) surface: usize,
+    pub(super) revision: u64,
+    pub(super) prior_session: u64,
+}
+
+impl Stage {
+    pub(super) fn active(self, owner: &Runtime) -> bool {
+        owner.viewing_reservation_revision(self.surface) == Some(self.revision)
+    }
 }
 
 /// Per-window generation counter for live-tune requests.
@@ -146,8 +170,36 @@ impl LiveTuneEpoch {
         ticket
     }
 
-    pub(super) fn set_deferred_reauthorization(self, session: Option<u64>) {
-        self.deferred_reauthorization.replace(session);
+    /// Parks the currently playing main session so a later refusal or cancel
+    /// can restore it once no replacement takes over.
+    pub(super) fn park_resume(self, session: u64) {
+        self.deferred_reauthorization.replace(Some(session));
+    }
+
+    /// Clears the parked resume slot because a staged reservation or a newly
+    /// started main playback now owns restoration of the main surface.
+    pub(super) fn stage_owns_resume(self) {
+        self.deferred_reauthorization.replace(None);
+    }
+
+    /// Releases a staged viewing reservation. When surface 0 owned the
+    /// reservation, either parks its prior session for a superseding choice or
+    /// restores it immediately.
+    pub(super) fn release_stage(self, owner: &Runtime, stage: Stage, action: StageRelease) {
+        if !owner.release_viewing_revision(stage.surface, stage.revision) || stage.surface != 0 {
+            return;
+        }
+        match action {
+            StageRelease::Park => self.park_resume(stage.prior_session),
+            StageRelease::RestoreNow => {
+                if self.owner.is_live() {
+                    crate::playback::player::restore_after_sports_stage(
+                        self.owner,
+                        stage.prior_session,
+                    );
+                }
+            }
+        }
     }
 
     pub(super) fn has_deferred_reauthorization(self) -> bool {
@@ -253,10 +305,10 @@ impl LiveTuneEpoch {
         }
         let player = crate::root::player::try_player(self.owner)?;
         if player.waiting_for_admission() {
-            if kind == Reopen::Reauthorize {
-                self.set_deferred_reauthorization(crate::playback::player::main_session(
-                    self.owner,
-                ));
+            if kind == Reopen::Reauthorize
+                && let Some(session) = crate::playback::player::main_session(self.owner)
+            {
+                self.park_resume(session);
             }
             return None;
         }
@@ -672,7 +724,7 @@ impl Tune {
             crate::playback::player::start_secondary_admitted(ui, channel);
         } else {
             if let Some(epoch) = LiveTuneEpoch::of(ui) {
-                epoch.set_deferred_reauthorization(None);
+                epoch.stage_owns_resume();
             }
             crate::playback::player::start_main_admitted(
                 ui,
