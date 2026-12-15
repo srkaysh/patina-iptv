@@ -4,6 +4,9 @@
 use super::*;
 
 fn violations(file: &str, source: &str) -> Vec<String> {
+    if file.ends_with("/tests.rs") || file.ends_with("_tests.rs") {
+        return Vec::new();
+    }
     if !source.contains("channel_block") && !source.contains("local_playback_restriction") {
         return Vec::new();
     }
@@ -19,7 +22,12 @@ fn violations(file: &str, source: &str) -> Vec<String> {
             // The presentation function takes receiver flags. A one-argument
             // root query or a store method already delegates the decision.
             ("local_playback_restriction", Some("fn" | ".")) => continue,
-            ("local_playback_restriction", _) if tokens[..i].ends_with(&["CastStore", "::"]) => {
+            // Count the call in its owning function, not the plain import.
+            // Renamed imports are checked separately below.
+            ("local_playback_restriction", _)
+                if tokens[..i].ends_with(&["CastStore", "::"])
+                    || tokens[..i].ends_with(&["use", "iptv_presentation", "::", "cast", "::"]) =>
+            {
                 continue;
             }
             ("local_playback_restriction", _)
@@ -85,6 +93,8 @@ fn decision_checks_distinguish_delegation_from_raw_reads() {
     let consumer = "playback/example.rs";
     let read = "fn dispatch() { schedule.channel_block(row); }";
     assert!(violations(menu, read).is_empty());
+    assert!(violations("stores/sports/tests.rs", read).is_empty());
+    assert!(violations("playback/example_tests.rs", read).is_empty());
     assert_eq!(violations(consumer, read).len(), 1);
     let qualified = "fn play() { Schedule::channel_block(schedule, row); }";
     assert_eq!(violations(consumer, qualified).len(), 1);
@@ -99,6 +109,12 @@ fn decision_checks_distinguish_delegation_from_raw_reads() {
     );
     let raw = "fn restriction_now() { iptv_presentation::cast::local_playback_restriction(r, b) }";
     assert!(violations(cast, raw).is_empty());
+    let imported = "use iptv_presentation::cast::local_playback_restriction;
+        fn restriction_now() { local_playback_restriction(r, b) }";
+    assert!(violations(cast, imported).is_empty());
+    assert_eq!(violations(consumer, imported).len(), 1);
+    let alias = "use iptv_presentation::cast::local_playback_restriction as check;";
+    assert_eq!(violations(consumer, alias).len(), 1);
     assert_eq!(violations(consumer, raw).len(), 1);
     assert_eq!(
         violations(
