@@ -529,12 +529,14 @@ root/channels_list.rs	root::player::command
 root/channels_list.rs	root::player::playing
 root/channels_list.rs	root::player::playing_untracked
 root/channels_list.rs	root::shared::data_version
+root/channels_list.rs	root::shared::library_shown
 root/channels_list.rs	root::sports_watch::history_scores_hidden
 root/channels_list.rs	root::sports_watch::protects_playback_labels
 root/channels_list.rs	stores::channels_list::ChannelRowFact
 root/channels_list.rs	stores::channels_list::ChannelsListHooks
 root/channels_list.rs	stores::channels_list::ChannelsListPort
 root/channels_list.rs	stores::channels_list::ChannelsListStore
+root/channels_list.rs	stores::channels_list::EntryTarget
 root/channels_list.rs	stores::channels_list::PreviewInfoFact
 root/channels_list.rs	stores::chrome::ChromeStore
 root/channels_list.rs	stores::window::WindowSet
@@ -1156,6 +1158,7 @@ screens/cast_pairing.rs	stores::cast::PairingAction
 screens/cast_pairing.rs	stores::cast::firewall_commands_for
 screens/cast_pairing.rs	stores::cast::firewall_source
 screens/channels_view.rs	stores::channels_list::ChannelsListStore
+screens/channels_view.rs	stores::channels_list::EntryTarget
 screens/parental_view.rs	stores::parental::ManageRowFact
 screens/parental_view.rs	stores::parental::ParentalStore
 screens/parental_view.rs	stores::parental::PromptHeading
