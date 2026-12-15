@@ -1801,7 +1801,14 @@ fn search_debounce_replaces_local_edits_and_shares_the_index() {
     let (mut app, _props, _server) = open_two_search_windows(&home);
     type_in_window_search(&mut app, SEARCH_AUX, "Loc");
     step(app.run_for(Duration::from_millis(100)));
-    type_in_window_search(&mut app, SEARCH_AUX, "al");
+    // Both status labels are already visible from the first edit.
+    let field = "id:auxiliary-player-1 >> id:search-field";
+    step(app.type_text(field, "al"));
+    step(app.wait_until(
+        "second edit completed Local",
+        Duration::from_secs(5),
+        |screen| screen.input_text(field).ok().flatten() == Some("Local"),
+    ));
     step(app.run_for(Duration::from_millis(100)));
     assert!(
         app.screen()
