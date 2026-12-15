@@ -240,8 +240,7 @@ fn multiview_availability_and_offer_track_reactive_signals() {
 
         // Failure cards read the runtime limit, including a cleared report.
         for limit in [Some(3), None] {
-            fx.runtime
-                .emit(iptv_runtime::RuntimeEvent::AccountStreams(limit));
+            crate::wiring::runtime_events::account_streams_reported(limit);
             assert_eq!(multiview::account_limit(), limit);
         }
 
