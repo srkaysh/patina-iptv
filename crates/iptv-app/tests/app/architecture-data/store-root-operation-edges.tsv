@@ -928,8 +928,6 @@ root/playlists.rs	stores::window::WindowSet
 root/playlists.rs	stores::window::WindowSet.playlists
 root/rate_match.rs	root::chrome::exit_deadline
 root/rate_match.rs	root::chrome::mode
-root/rate_match.rs	root::panels::shown
-root/rate_match.rs	root::play_bar::shows
 root/rate_match.rs	root::player::paused
 root/rate_match.rs	root::player::playback
 root/rate_match.rs	root::player::try_player
@@ -1370,7 +1368,6 @@ shell/back.rs	root::settings_screen::back
 shell/back.rs	root::sports::restore_preview
 shell/back.rs	root::sports::store
 shell/back.rs	root::sports::watch_notice_allowed
-shell/back.rs	root::sports_watch::asking
 shell/back.rs	root::sports_watch::hide
 shell/back.rs	root::updates::back
 shell/back.rs	root::updates::dismiss_notice

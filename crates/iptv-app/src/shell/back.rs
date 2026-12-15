@@ -302,7 +302,7 @@ pub(crate) fn go_back(ui: nsh_core::prelude::Owner) -> bool {
                 true
             }
             // The "Is this…?" card over a game hides; its corner tag stays.
-            _ if top.is_none() && crate::root::sports_watch::asking(ui) => {
+            _ if top.is_none() && input::owner(ui) == input::InputOwner::GameCheck => {
                 crate::root::sports_watch::hide(ui);
                 true
             }
@@ -310,13 +310,8 @@ pub(crate) fn go_back(ui: nsh_core::prelude::Owner) -> bool {
             // switch made moments ago reverted: the video stays.
             _ if top.is_none()
                 && !menu
-                && !crate::root::play_bar::shows(ui)
-                && !matches!(
-                    crate::root::panels::shown(ui),
-                    iptv_presentation::panels::Shown::Card
-                        | iptv_presentation::panels::Shown::Controls
-                )
                 && mode == ViewMode::Fullscreen
+                && !input::InputOwner::defers_rate_match(ui)
                 && crate::root::rate_match::back(ui) =>
             {
                 true

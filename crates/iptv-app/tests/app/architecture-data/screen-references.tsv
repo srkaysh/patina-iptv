@@ -16,7 +16,7 @@ Overlay::CastPairing	shell/overlays.rs	2
 Overlay::ChannelList	playback/player_keys.rs	1
 Overlay::ChannelList	root/channels_list.rs	1
 Overlay::ChannelList	shell/back.rs	1
-Overlay::ChannelList	shell/input.rs	1
+Overlay::ChannelList	shell/input.rs	2
 Overlay::ChannelList	shell/input/modal_actions.rs	3
 Overlay::ChannelList	shell/overlays.rs	2
 Overlay::ChannelPicker	shell/app.rs	1
@@ -61,8 +61,8 @@ Overlay::GuideSources	shell/app.rs	1
 Overlay::GuideSources	shell/back.rs	1
 Overlay::GuideSources	shell/input/modal_actions.rs	3
 Overlay::GuideSources	shell/overlays.rs	2
-Overlay::KeepPictureMode	root/rate_match.rs	1
 Overlay::KeepPictureMode	shell/back.rs	1
+Overlay::KeepPictureMode	shell/input.rs	1
 Overlay::KeepPictureMode	shell/input/modal_actions.rs	3
 Overlay::KeepPictureMode	shell/overlays.rs	2
 Overlay::Leave	shell/app.rs	1
@@ -114,7 +114,7 @@ Overlay::Search	shell/input/modal_actions.rs	3
 Overlay::Search	shell/overlays.rs	2
 Overlay::Settings	shell/app.rs	1
 Overlay::Settings	shell/back.rs	1
-Overlay::Settings	shell/input.rs	1
+Overlay::Settings	shell/input.rs	2
 Overlay::Settings	shell/input/modal_actions.rs	3
 Overlay::Settings	shell/overlays.rs	2
 Overlay::Sports	shell/app.rs	2
