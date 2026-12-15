@@ -1,6 +1,33 @@
 //! The process clock and profiling hooks of the native hosts.
 use std::time::Duration;
 
+/// On Linux glibc, cap the number of malloc arenas to 2 before worker threads
+/// start (unless the user explicitly set `MALLOC_ARENA_MAX`), preventing glibc
+/// from creating dozens of 64 MiB per-thread arenas that retain freed pages.
+pub fn configure_allocator() {
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    if std::env::var_os("MALLOC_ARENA_MAX").is_none() {
+        // SAFETY: `mallopt` with `M_ARENA_MAX` and a positive count is safe
+        // and only bounds future glibc arena creation.
+        unsafe {
+            let _ = libc::mallopt(libc::M_ARENA_MAX, 2);
+        }
+    }
+}
+
+/// Ask the platform allocator to return free heap pages to the OS after large
+/// transient bursts such as playlist or EPG imports.
+pub(crate) fn trim_unused_heap() {
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    {
+        // SAFETY: `malloc_trim(0)` has no preconditions and releases free pages
+        // from glibc arenas back to the kernel.
+        unsafe {
+            let _ = libc::malloc_trim(0);
+        }
+    }
+}
+
 /// With `adb shell setprop debug.iptvrs.profile 1`: logs where the app's
 /// library is loaded, for symbolizing a simpleperf profile of a cold
 /// start (simpleperf can miss the mapping of a library loaded from the
@@ -78,5 +105,11 @@ mod tests {
     fn the_process_is_younger_than_a_day() {
         let age = process_age().expect("this process's age");
         assert!(age < Duration::from_secs(86_400), "{age:?}");
+    }
+
+    #[test]
+    fn allocator_helpers_are_safe_to_call() {
+        configure_allocator();
+        trim_unused_heap();
     }
 }

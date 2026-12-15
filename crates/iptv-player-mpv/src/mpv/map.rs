@@ -123,6 +123,11 @@ pub fn keeps_frame_on_error(live: bool) -> bool {
 /// read past its live edge, so this is a cap, not a wait.
 pub const LIVE_CACHE_SECS: u32 = 20;
 
+const LIVE_DEMUXER_MAX_BYTES: &str = "48MiB";
+const LIVE_DEMUXER_MAX_BACK_BYTES: &str = "8MiB";
+const ARCHIVE_DEMUXER_MAX_BYTES: &str = "64MiB";
+const ARCHIVE_DEMUXER_MAX_BACK_BYTES: &str = "16MiB";
+
 /// mpv's options for one load (set as properties before `loadfile`).
 /// The cache is on for every stream, and playback starts as soon as the
 /// first frame decodes (`cache-pause-initial=no`: zapping waits for
@@ -132,13 +137,24 @@ pub const LIVE_CACHE_SECS: u32 = 20;
 /// reopen of a live stream (`reconnect`) starts three HLS segments back
 /// from the newest, as a first open does, rather than at the live edge;
 /// every load clears the spare's options of the bridge
-/// ([`super::worker`]).
+/// ([`super::worker`]). Both live and archive streams set explicit demuxer
+/// byte caps so mpv does not hold its 150 MiB + 50 MiB default per player.
 pub fn load_options(live: bool, reconnect: bool) -> Vec<(&'static str, String)> {
-    let (cache_secs, pause_wait) = if live {
-        (LIVE_CACHE_SECS.to_string(), "2")
+    let (cache_secs, pause_wait, max_bytes, max_back_bytes) = if live {
+        (
+            LIVE_CACHE_SECS.to_string(),
+            "2",
+            LIVE_DEMUXER_MAX_BYTES,
+            LIVE_DEMUXER_MAX_BACK_BYTES,
+        )
     } else {
-        // mpv's defaults: catch-up reads ahead as far as memory allows.
-        ("1000".to_owned(), "1")
+        // Catch-up and VOD read ahead up to the byte cap for smooth seeking.
+        (
+            "1000".to_owned(),
+            "1",
+            ARCHIVE_DEMUXER_MAX_BYTES,
+            ARCHIVE_DEMUXER_MAX_BACK_BYTES,
+        )
     };
     let lavf = if live && reconnect {
         "live_start_index=-3"
@@ -150,6 +166,8 @@ pub fn load_options(live: bool, reconnect: bool) -> Vec<(&'static str, String)> 
         ("cache-pause-initial", "no".to_owned()),
         ("cache-secs", cache_secs),
         ("cache-pause-wait", pause_wait.to_owned()),
+        ("demuxer-max-bytes", max_bytes.to_owned()),
+        ("demuxer-max-back-bytes", max_back_bytes.to_owned()),
         ("demuxer-lavf-o", lavf.to_owned()),
     ]
 }
@@ -431,6 +449,8 @@ mod tests {
         let live = load_options(true, false);
         assert_eq!(option(&live, "cache-secs"), Some("20"));
         assert_eq!(option(&live, "cache-pause-wait"), Some("2"));
+        assert_eq!(option(&live, "demuxer-max-bytes"), Some("48MiB"));
+        assert_eq!(option(&live, "demuxer-max-back-bytes"), Some("8MiB"));
         assert_eq!(
             option(&live, "demuxer-lavf-o"),
             Some(""),
@@ -445,6 +465,8 @@ mod tests {
         let archive = load_options(false, true);
         assert_eq!(option(&archive, "cache-secs"), Some("1000"));
         assert_eq!(option(&archive, "cache-pause-wait"), Some("1"));
+        assert_eq!(option(&archive, "demuxer-max-bytes"), Some("64MiB"));
+        assert_eq!(option(&archive, "demuxer-max-back-bytes"), Some("16MiB"));
         assert_eq!(option(&archive, "demuxer-lavf-o"), Some(""));
     }
 

@@ -105,10 +105,16 @@ pub(crate) fn apply(ui: nsh_core::prelude::Owner, event: RuntimeEvent) -> bool {
             crate::guide::lists::favorites_changed(ui);
             crate::root::shared::apply(ui, crate::root::shared::SharedCommand::BumpListVersion);
         }
-        RuntimeEvent::RefreshProgress(source, activity) => crate::root::shared::apply(
-            ui,
-            crate::root::shared::SharedCommand::SetLibraryActivity(source, activity),
-        ),
+        RuntimeEvent::RefreshProgress(source, activity) => {
+            let finished = activity.is_none();
+            crate::root::shared::apply(
+                ui,
+                crate::root::shared::SharedCommand::SetLibraryActivity(source, activity),
+            );
+            if finished {
+                crate::host::trim_unused_heap();
+            }
+        }
         RuntimeEvent::BrowsingAll(all) => {
             crate::root::shared::apply(ui, crate::root::shared::SharedCommand::SetLibraryAll(all))
         }
