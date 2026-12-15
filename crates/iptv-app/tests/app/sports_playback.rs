@@ -138,7 +138,9 @@ fn launch_inner(
     ] {
         settings.set(key, value).unwrap();
     }
-    launch_playlist(
+    let completed_imports = observe_refreshes();
+    let before = completed_imports();
+    let mut fixture = launch_playlist(
         home,
         settings,
         &playlist,
@@ -178,7 +180,15 @@ fn launch_inner(
             configure(config);
         },
         |_| {},
-    )
+    );
+    // The cached channels and even a committed guide can precede the
+    // runtime's publication. Each isolated fixture has one source.
+    step(fixture.app.wait_outside(
+        "Sports startup refresh completed",
+        crate::headless::IMPORT,
+        || completed_imports() > before,
+    ));
+    fixture
 }
 
 fn wait_for_guide(mut fixture: Fixture, guide_programme: &str) -> Fixture {
@@ -358,13 +368,11 @@ pub(super) fn scored_replay_fixture(
     prepare: impl FnOnce(&std::path::Path, iptv_store_sqlite::SourceId),
 ) -> Fixture {
     let playlist = home.path().join("synthetic.m3u");
-    let refreshed = observe_refreshes();
-    let mut fixture = launch_inner(
+    launch_prepared(
         home,
         server,
         true,
         guide,
-        false,
         |path, source| {
             prepare(path, source);
             let channels =
@@ -375,14 +383,7 @@ pub(super) fn scored_replay_fixture(
                 .unwrap();
         },
         |_| {},
-    );
-    // The cached channels can appear before the import publishes their programmes.
-    step(fixture.app.wait_outside(
-        "scored replay guide published",
-        crate::headless::IMPORT,
-        || refreshed() > 0,
-    ));
-    wait_for_guide(fixture, CURRENT_GUIDE_PROGRAMME)
+    )
 }
 
 fn check_replay_privacy(home: Home, guide: String, game: &str, replay: &str) {
@@ -1941,8 +1942,12 @@ pub(super) fn observe_refreshes() -> impl Fn() -> usize {
         fn flush(&self) {}
     }
     static REFRESHES: Refreshes = Refreshes(AtomicUsize::new(0));
-    log::set_logger(&REFRESHES).expect("this process's only logger");
-    log::set_max_level(log::LevelFilter::Info);
+    // Relaunch scenarios also observe the next refresh in the same process.
+    static INSTALL: std::sync::Once = std::sync::Once::new();
+    INSTALL.call_once(|| {
+        log::set_logger(&REFRESHES).expect("this process's only logger");
+        log::set_max_level(log::LevelFilter::Info);
+    });
 
     || REFRESHES.0.load(Ordering::Relaxed)
 }
