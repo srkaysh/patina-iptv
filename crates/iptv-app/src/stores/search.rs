@@ -707,12 +707,12 @@ impl SearchStore {
             let (now, days) = port.program_timing(row);
             hit.refresh_timing(now, days);
         }
-        let mut outcome = select_result(&id, hit.as_ref(), channel, ResultPolicy::Guide);
-        if self.surface() != 0
-            && let Outcome::CatchUp { channel, start, .. } = outcome
-        {
-            outcome = Outcome::Details { channel, start };
-        }
+        let policy = if self.surface() == 0 {
+            ResultPolicy::Guide
+        } else {
+            ResultPolicy::GuideWithoutCatchUp
+        };
+        let outcome = select_result(&id, hit.as_ref(), channel, policy);
         let epoch = port.guide_epoch();
         match outcome {
             Outcome::Live(channel) => self.watch(channel, Playback::Live),
