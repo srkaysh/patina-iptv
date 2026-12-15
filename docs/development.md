@@ -33,7 +33,7 @@ application and pinned framework SHAs with validation evidence.
 | Localization/accessibility | [portable messages](../crates/iptv-presentation/src/i18n.rs), [contrast policy](../crates/iptv-app/src/theme.rs) | [message adapter](../crates/iptv-app/src/kit/i18n.rs), [assistive-technology checklist](../CONTRIBUTING.md#screen-readers-and-large-text) | presentation catalog tests, app catalog/interface-language/accessibility scenarios; actual assistive-technology checks for host changes |
 | Release and packaging | [release contract](release.md), [workflow](../.github/workflows/release.yml) | [CI tools](../tools/ci), [Android hosts](../hosts/android) | affected Python/shell/host tests, package smoke and workflow gates from the release contract |
 
-Runtime services have [a declared compatibility boundary](architecture/service-contract.md).
+Runtime services have [a declared compatibility boundary](architecture.md#internal-service-contract-v1).
 Read it before changing public APIs: other public helpers may be experimental.
 Transport, credentials and backups follow the [security contract](security.md).
 Messages and language fallbacks follow the [localization contract](localization.md).

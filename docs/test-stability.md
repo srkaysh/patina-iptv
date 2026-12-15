@@ -46,6 +46,37 @@ sweeps.
 
 ---
 
+## Assessing existing tests
+
+For each PR, review new and modified tests alongside existing tests that
+exercise the same operation, fixture or helper. Use all 11
+[recurring categories](#recurring-flake-categories) as a checklist. Record
+which apply and explain any important coverage gaps. For a suite-wide review,
+use the [audit inventory and reporting format](test-stability-audit.md).
+
+1. **Trace the assertion back to the action.** Identify what must have
+   changed, who publishes it and which observation proves it. Try the wait
+   against the state before the action. If it can already succeed, require
+   the new identity, revision, result or acknowledgement. Check negative
+   assertions after the event had a chance to arrive.
+2. **Control the suspected race.** Seed the starting time and time zone
+   where relevant. Exercise both sides of minute, hour, midnight, program
+   expiry and daylight-saving boundaries, including equality at expiry.
+   For a held gesture, refresh or scroll until the target moves or its cell
+   is reused. Verify the original action is canceled, then verify that a
+   fresh gesture dispatches exactly once. Keep a control where the same
+   identity should survive.
+3. **Record what ran.** Capture the revision, platform, exact test names,
+   fixture, trigger and outcome. Verify the filter selected the intended
+   tests, including nested modules. For [boundary delays](#boundary-delay-testing),
+   record operation, delay, seed if used and actual hits on each revision.
+   Zero hits leave that boundary untested. For a scheduler race, record
+   the order forced by the test gates instead.
+4. **Verify the fix.** Reproduce the failure on the base and the pass on
+   the candidate with the same trigger and controls. Also run the ordinary
+   scenario. Include the category, evidence and remaining platform gaps in
+   the PR. A passing retry alone leaves the cause unresolved.
+
 ## Recurring Flake Categories
 
 ### 1. Container or action mounts before async data / state settles (`iptv-app`)
@@ -174,6 +205,13 @@ sweeps.
 
 ### 8. Wall-clock & OS-scheduler races in runtime/network mocks (`iptv-runtime`, `iptv-net`, `iptv-cast`)
 - **Common hazards:**
+  - **Pending work can precede queue insertion.** In the [import shutdown
+    failure on #1027](https://github.com/teng-lin/patina-iptv/actions/runs/49605324236/job/152775187770),
+    the pending counter could rise before the worker submitted its request.
+    Shutdown could then close admission first. Hold the writer, wait for
+    the worker to acknowledge submission, close admission, release the
+    writer and check the reply and worker exit separately. A queue count
+    alone proves neither submission of this request nor its completion.
   - **Mock `peak == 1` vs loopback FIN delivery:** When a client closes connection 1 and opens connection 2, the OS can deliver SYN on connection 2 in the same epoll batch as FIN on connection 1 before connection 1's server task runs `Drop`.
   - **Edge-triggered `Notify::notify_waiters()`:** Lost wakeups whenever the receiver is suspended inside `write_all().await` or between two `select!` blocks. Use `tokio::sync::watch::channel(false)` (wrapping `wait_for` in `async { let _ = rx.wait_for(...).await; }` inside `tokio::spawn` `select!` so the `!Send` `watch::Ref` is not held across awaits).
   - **Silent poll-loop fallthroughs:** `for _ in 0..100 { if ready { break; } sleep(20ms).await; }` silently proceeds on timeout and causes confusing downstream panics. Always assert the condition against an explicit deadline.
