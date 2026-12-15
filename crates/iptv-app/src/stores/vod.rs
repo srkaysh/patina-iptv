@@ -2895,6 +2895,7 @@ mod tests {
             let first = card("a");
             let state = Rc::new(RefCell::new(FakeVodState {
                 cards: vec![first.clone()],
+                retry_details: Some(details.clone()),
                 ..Default::default()
             }));
             type HeldPin = (Box<dyn Fn() -> bool>, Box<dyn FnOnce()>);
@@ -2960,8 +2961,16 @@ mod tests {
             store.open(Kind::Series);
             queue.pump();
             assert!(!retry_current());
+            let reopened = store.screen.with_untracked(|s| s.generation);
             retry_done();
             queue.pump();
+            assert!(
+                state.borrow().retry_details.is_some(),
+                "stale retry fetched details"
+            );
+            assert_eq!(store.screen.with_untracked(|s| s.generation), reopened);
+            assert_eq!(store.chrome().status, VodStatusFact::Idle);
+            assert_eq!(store.chrome().notice, None);
             assert!(!store.chrome().has_details);
             assert!(state.borrow().plays.is_empty());
 
@@ -3028,8 +3037,13 @@ mod tests {
         assert!(store.chrome().has_details);
         assert_eq!(store.chrome().notice, None);
 
+        let reopened = store.trailer_open.get_untracked();
         release.send(()).expect("old trailer reply waiting");
         queue.pump();
+        assert!(
+            store.trailer_open.get_untracked() == reopened,
+            "stale trailer completion changed the reopened screen"
+        );
         assert_eq!(
             store.chrome().notice,
             None,
