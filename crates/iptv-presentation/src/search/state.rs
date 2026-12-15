@@ -15,7 +15,7 @@
 //! off at first, kept while the screen is open). It replaced the
 //! `search.include_past_without_catchup` setting (#282).
 
-use iptv_core::sports::{Event, EventKey, WatchStatus};
+use iptv_core::sports::{Event, EventKey, EventStatus, WatchOption, WatchStatus};
 use iptv_epg::UnixTime;
 
 use iptv_search::ChannelHit;
@@ -77,6 +77,67 @@ pub enum SportsWatch {
     Replay,
     /// A verified past airing has no available replay.
     Aired,
+}
+
+impl SportsWatch {
+    /// Choose the stronger Search label for another option of this event.
+    /// The caller groups options by event key and samples `now` once per search.
+    /// Probe replay exactly once for each confirmed, ended option, even if
+    /// the current label wins. Ties keep the current label.
+    #[must_use]
+    pub fn consider(
+        self,
+        event: &Event,
+        option: &WatchOption,
+        now: i64,
+        can_replay: impl FnOnce() -> bool,
+    ) -> Self {
+        let candidate = Self::classify(event, option, now, can_replay);
+        if candidate.priority() > self.priority() {
+            candidate
+        } else {
+            self
+        }
+    }
+
+    fn classify(
+        event: &Event,
+        option: &WatchOption,
+        now: i64,
+        can_replay: impl FnOnce() -> bool,
+    ) -> Self {
+        if option.status != WatchStatus::Confirmed {
+            return Self::Unverified(option.status);
+        }
+        if option.airing.contains(now) {
+            if event.status == EventStatus::Final {
+                Self::Aired
+            } else if event.interval.is_some_and(|range| now < range.start()) {
+                Self::Upcoming
+            } else {
+                Self::Live
+            }
+        } else if now < option.airing.start() {
+            Self::Upcoming
+        } else if can_replay() {
+            Self::Replay
+        } else {
+            Self::Aired
+        }
+    }
+
+    fn priority(self) -> u8 {
+        match self {
+            Self::Live => 7,
+            Self::Replay => 6,
+            Self::Upcoming => 5,
+            Self::Aired => 4,
+            Self::Unverified(WatchStatus::Confirmed | WatchStatus::Possible) => 3,
+            Self::Unverified(WatchStatus::Stale) => 2,
+            Self::Unverified(WatchStatus::Restricted) => 1,
+            Self::Unlisted => 0,
+        }
+    }
 }
 
 /// Identity of a result, stable across searches.

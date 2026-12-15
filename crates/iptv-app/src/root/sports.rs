@@ -13,9 +13,7 @@ use std::{
 use futures_util::{StreamExt, stream};
 use iptv_core::sports::leagues::Schedule;
 use iptv_core::sports::reminders::Reminder;
-use iptv_core::sports::{
-    Event, EventKey, EventStatus, Interval, LeagueKey, WatchOption, WatchStatus,
-};
+use iptv_core::sports::{EventKey, Interval, LeagueKey, WatchOption, WatchStatus};
 use iptv_import::CancelToken;
 use iptv_presentation::search::{SportsHit, SportsWatch};
 use iptv_presentation::sports::{GroupKey, Panel, Scores};
@@ -278,12 +276,9 @@ pub(crate) fn search_matches(ui: Owner, query: &str) -> Vec<SportsHit> {
         }
         for choice in &index.options {
             if let Some((event, watch)) = watches.get_mut(&choice.option.event) {
-                let available = search_watch(event, &choice.option, now, || {
+                *watch = watch.consider(event, &choice.option, now, || {
                     runtime.sports_can_start_over(choice, now)
                 });
-                if watch_rank(available) > watch_rank(*watch) {
-                    *watch = available;
-                }
             }
         }
         let mut aliases = BTreeMap::<_, Vec<_>>::new();
@@ -309,45 +304,6 @@ pub(crate) fn search_matches(ui: Owner, query: &str) -> Vec<SportsHit> {
             })
             .collect()
     })
-}
-
-fn search_watch(
-    event: &Event,
-    option: &WatchOption,
-    now: i64,
-    can_replay: impl FnOnce() -> bool,
-) -> SportsWatch {
-    if option.status != WatchStatus::Confirmed {
-        return SportsWatch::Unverified(option.status);
-    }
-    if option.airing.contains(now) {
-        if event.status == EventStatus::Final {
-            SportsWatch::Aired
-        } else if event.interval.is_some_and(|range| now < range.start()) {
-            SportsWatch::Upcoming
-        } else {
-            SportsWatch::Live
-        }
-    } else if now < option.airing.start() {
-        SportsWatch::Upcoming
-    } else if can_replay() {
-        SportsWatch::Replay
-    } else {
-        SportsWatch::Aired
-    }
-}
-
-fn watch_rank(watch: SportsWatch) -> u8 {
-    match watch {
-        SportsWatch::Live => 7,
-        SportsWatch::Replay => 6,
-        SportsWatch::Upcoming => 5,
-        SportsWatch::Aired => 4,
-        SportsWatch::Unverified(WatchStatus::Confirmed | WatchStatus::Possible) => 3,
-        SportsWatch::Unverified(WatchStatus::Stale) => 2,
-        SportsWatch::Unverified(WatchStatus::Restricted) => 1,
-        SportsWatch::Unlisted => 0,
-    }
 }
 
 fn restore_preview_mode(ui: Owner) {
@@ -1466,64 +1422,5 @@ fn now_unix() -> i64 {
         crate::kit::clock::wall_unix()
     } else {
         iptv_core::guide::unix_of(&*schedule, crate::kit::clock::now_minute_in(&*schedule))
-    }
-}
-
-#[cfg(test)]
-mod search_watch_tests {
-    use super::*;
-
-    #[test]
-    fn search_distinguishes_live_replay_and_an_ended_listing() {
-        let mut option = WatchOption {
-            event: EventKey("game".into()),
-            channel: iptv_core::live::Identity {
-                source: 1,
-                incarnation: "generated".into(),
-                channel: "fixture".into(),
-            },
-            airing: Interval::new(200, 400).unwrap(),
-            revision: String::new(),
-            name: "Generated Arena".into(),
-            status: WatchStatus::Confirmed,
-        };
-        let mut event = Event {
-            key: option.event.clone(),
-            league: iptv_core::sports::LeagueKey("nba".into()),
-            participants: Vec::new(),
-            interval: Interval::new(240, 400),
-            status: EventStatus::Live,
-            scores: None,
-        };
-        assert_eq!(
-            search_watch(&event, &option, 100, || panic!()),
-            SportsWatch::Upcoming
-        );
-        assert_eq!(
-            search_watch(&event, &option, 200, || panic!()),
-            SportsWatch::Upcoming
-        );
-        assert_eq!(
-            search_watch(&event, &option, 400, || true),
-            SportsWatch::Replay
-        );
-        assert_eq!(
-            search_watch(&event, &option, 400, || false),
-            SportsWatch::Aired
-        );
-        assert_eq!(
-            search_watch(&event, &option, 240, || panic!()),
-            SportsWatch::Live
-        );
-        event.status = EventStatus::Final;
-        assert_eq!(
-            search_watch(&event, &option, 320, || panic!()),
-            SportsWatch::Aired
-        );
-        option.status = WatchStatus::Possible;
-        assert_eq!(
-            search_watch(&event, &option, 300, || panic!()),
-            SportsWatch::Unverified(WatchStatus::Possible),
-        );
     }
 }
