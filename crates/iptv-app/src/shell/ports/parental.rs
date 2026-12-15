@@ -5,7 +5,7 @@
 
 use std::rc::Rc;
 
-use iptv_core::parental::{ContentKind, Pin, Target};
+use iptv_core::parental::{Pin, Target};
 use iptv_runtime::Runtime;
 use iptv_runtime::parental::{CommittedCredential, Error, VerifiedGrant};
 
@@ -48,13 +48,8 @@ impl ParentalPort for LiveParentalPort {
     }
 
     fn enable_protection(&self, target: &Target) -> Result<(), ()> {
-        let key = if matches!(target.kind, ContentKind::Live | ContentKind::Group) {
-            "parental.live_enabled"
-        } else {
-            "parental.vod_enabled"
-        };
         self.runtime
-            .set_setting(key, iptv_settings::Value::Bool(true))
+            .parental_enable_protection(target.kind)
             .map_err(|_| ())
     }
 
