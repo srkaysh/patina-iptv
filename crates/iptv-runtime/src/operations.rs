@@ -600,6 +600,14 @@ impl Runtime {
         crate::favorites::reorder(self, key, index);
     }
 
+    /// Restore provider order only for the playlist shown when requested.
+    pub fn reset_favorite_order(
+        self: &Rc<Self>,
+        source: SourceId,
+    ) -> impl Future<Output = Result<(), crate::Error>> + use<> {
+        crate::favorites::reset_order(self, source)
+    }
+
     /// Saves the order of a Favorites view (its channel keys): `playlist`'s,
     /// or All playlists' with `None`. Those favorites take, in this order,
     /// the places they hold now, and every other favorite keeps its own.

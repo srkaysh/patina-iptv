@@ -103,26 +103,22 @@ impl OrganizationPort for LiveOrganizationPort {
     ) -> BoxFuture<Result<(), ()>> {
         let rt = Rc::clone(&self.runtime);
         Box::pin(async move {
-            let result = rt.save_favorite_order(playlist, order).await;
-            #[cfg(feature = "test-support")]
-            rt.wait_boundary_hold("store_results", "favorite_order_resolved")
-                .await;
-            result.map_err(|error| {
-                log::warn!("iptv organization: {error}");
-            })
+            rt.save_favorite_order(playlist, order)
+                .await
+                .map_err(|error| {
+                    log::warn!("iptv organization: {error}");
+                })
         })
     }
 
-    fn favorite_provider_order(
-        &self,
-        source: SourceId,
-        keys: Vec<String>,
-    ) -> BoxFuture<Result<Vec<String>, ()>> {
+    fn reset_favorite_order(&self, source: SourceId) -> BoxFuture<Result<(), ()>> {
+        let reset = self.runtime.reset_favorite_order(source);
+        #[cfg(feature = "test-support")]
         let rt = Rc::clone(&self.runtime);
         Box::pin(async move {
-            let result = commands::favorite_provider_order(&rt, source, keys).await;
+            let result = reset.await;
             #[cfg(feature = "test-support")]
-            rt.wait_boundary_hold("store_results", "favorite_order_read")
+            rt.wait_boundary_hold("store_results", "favorite_order_resolved")
                 .await;
             result.map_err(|error| {
                 log::warn!("iptv organization: change refused: {error}");

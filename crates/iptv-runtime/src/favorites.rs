@@ -1885,6 +1885,40 @@ pub fn ordered_keys(owner: &super::Runtime) -> Vec<String> {
     })
 }
 
+/// Capture the playlist before the lookup can yield. Numeric IDs and even
+/// all the channel keys can be reused while its reply is pending.
+pub(crate) fn reset_order(
+    owner: &Rc<super::Runtime>,
+    source: SourceId,
+) -> impl std::future::Future<Output = Result<(), crate::Error>> + use<> {
+    let owner = Rc::clone(owner);
+    let current_uid = move |owner: &super::Runtime| {
+        owner.organization.favorites().with(|s| {
+            let s = s.borrow();
+            if s.source == Some(source) && !s.leaving.contains(&source) {
+                s.uid(source)
+            } else {
+                None
+            }
+        })
+    };
+    let uid = current_uid(&owner);
+    let keys = ordered_keys(&owner);
+    async move {
+        let uid = uid.ok_or(StoreError::Unavailable(ORDER_NOT_SAVED))?;
+        let order = crate::commands::favorite_provider_order(&owner, source, keys).await?;
+        #[cfg(feature = "test-support")]
+        owner
+            .wait_boundary_hold("store_results", "favorite_order_read")
+            .await;
+        // save_order stamps the current UID and issues the edit before its first await.
+        if current_uid(&owner).as_ref() != Some(&uid) {
+            return Err(StoreError::Unavailable(ORDER_NOT_SAVED).into());
+        }
+        Ok(save_order(&owner, FavoritesView::Playlist(source), order).await?)
+    }
+}
+
 /// How many favorites the guide's Favorites list shows: those on screen
 /// less the channels the person hid (what a draft order can hold).
 pub fn visible_count(owner: &super::Runtime) -> usize {
