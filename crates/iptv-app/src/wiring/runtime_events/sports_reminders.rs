@@ -285,38 +285,19 @@ async fn open_saved(ui: Owner, key: ReminderKey) {
     let Some(window) = window(now) else {
         return;
     };
-    let Ok(preferences) = owner.list_sports_reminders().await else {
-        return;
-    };
-    let Some(saved) = preferences.into_iter().find(|item| item.key == key) else {
-        return;
-    };
-    let Ok(snapshot) = owner
-        .query_sports(window, now, InspectionControl::default())
+    let Ok(Some(tap)) = owner
+        .prepare_saved_sports_reminder_tap(key, window, now, InspectionControl::default())
         .await
     else {
         return;
     };
-    // An earlier notification can be opened after its kickoff was corrected.
-    // The non-reused reminder key identifies the saved fixture, not a channel.
-    let current_key = snapshot
-        .links
-        .projected(&saved.event)
-        .unwrap_or(&saved.event);
-    let available = snapshot.reminder_event_keys().contains(current_key)
-        && snapshot.events.iter().any(|event| {
-            &event.key == current_key && event.status != iptv_core::sports::EventStatus::Canceled
-        });
-    if available
-        && ui.is_live()
-        && owner.list_sports_reminders().await.is_ok_and(|current| {
-            current
-                .iter()
-                .any(|item| item.key == key && item.event == saved.event)
-        })
+    if !ui.is_live() {
+        return;
+    }
+    if let Ok(Some((snapshot, event))) = tap.finish().await
         && ui.is_live()
         && crate::host::sports_enabled(&owner.settings())
     {
-        ui.run(|| crate::root::sports::open_reminder(ui, snapshot, &saved.event));
+        ui.run(|| crate::root::sports::open_reminder(ui, snapshot, &event));
     }
 }

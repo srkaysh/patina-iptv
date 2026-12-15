@@ -974,6 +974,80 @@ fn consolidated_matchups_pool_staggered_channels_and_keep_airing_dismissals() {
 }
 
 #[test]
+fn saved_notification_revalidates_the_original_preference_after_projection() {
+    let mut app = App::new();
+    let start = NOW + HOUR;
+    let first = (ARENA[0], start, Some(start + HOUR), FIRST);
+    let later = (ARENA[1], start + 25 * 60, Some(start + 2 * HOUR), FIRST);
+    app.publish_matchups(&[later]);
+    let before = app.query(NOW);
+    let original = &before.events[0];
+    let game = original.interval.unwrap();
+    let saved = block_on(
+        app.owner
+            .upsert_sports_reminder(original.key.clone(), 120, game, NOW),
+    )
+    .unwrap();
+    app.publish_matchups(&[first, later]);
+    let window = Interval::new(NOW, NOW + 3 * HOUR).unwrap();
+    let prepare = || {
+        block_on(app.owner.prepare_saved_sports_reminder_tap(
+            saved.key.clone(),
+            window,
+            NOW,
+            InspectionControl::default(),
+        ))
+        .unwrap()
+        .expect("saved notification can open before delivery")
+    };
+
+    let pending = prepare();
+    let edited = block_on(
+        app.owner
+            .upsert_sports_reminder(original.key.clone(), 180, game, NOW),
+    )
+    .unwrap();
+    assert_eq!(edited.key, saved.key);
+    assert_ne!(edited.revision, saved.revision);
+    let (snapshot, event) = block_on(pending.finish()).unwrap().unwrap();
+    assert_eq!(event, original.key);
+    let projected = snapshot
+        .links
+        .projected(&event)
+        .expect("consolidated event");
+    assert_ne!(projected, &event);
+    assert!(
+        snapshot
+            .events
+            .iter()
+            .any(|candidate| &candidate.key == projected)
+    );
+
+    let pending = prepare();
+    block_on(app.owner.cancel_sports_reminder(saved.key.clone())).unwrap();
+    let recreated =
+        block_on(
+            app.owner
+                .upsert_sports_reminder(original.key.clone(), 180, game, NOW),
+        )
+        .unwrap();
+    assert_ne!(recreated.key, saved.key);
+    assert!(block_on(pending.finish()).unwrap().is_none());
+
+    let control = InspectionControl::default();
+    control.cancel.cancel();
+    assert!(
+        block_on(
+            app.owner
+                .prepare_saved_sports_reminder_tap(saved.key, window, NOW, control)
+        )
+        .unwrap()
+        .is_none(),
+        "a missing preference stops before the cancellable inspection"
+    );
+}
+
+#[test]
 fn premier_league_guide_sources_are_manual_only() {
     use iptv_core::sports::{Event, EventKey, EventStatus, FixtureRef, Team, VenueRole};
     use iptv_runtime::sports::GuideCandidateReason;

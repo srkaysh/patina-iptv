@@ -56,6 +56,31 @@ pub struct ReminderNotice {
     pub time: ReminderTime,
 }
 
+/// A saved notification's qualified snapshot waiting for the final preference read.
+pub struct SavedReminderTap<'a> {
+    owner: &'a Runtime,
+    key: ReminderKey,
+    event: EventKey,
+    snapshot: SportsSnapshot,
+}
+
+impl SavedReminderTap<'_> {
+    /// Confirms that the same reminder still identifies the original event.
+    ///
+    /// Callers can check their own lifetime before starting this ordered read.
+    pub async fn finish(self) -> InspectionResult<Option<(SportsSnapshot, EventKey)>> {
+        let current = self
+            .owner
+            .list_sports_reminders()
+            .await
+            .map_err(|_| InspectionError::Storage)?;
+        Ok(current
+            .iter()
+            .any(|reminder| reminder.key == self.key && reminder.event == self.event)
+            .then_some((self.snapshot, self.event)))
+    }
+}
+
 /// The verified matchup and airing for a saved kickoff reminder.
 pub struct Kickoff {
     /// The preference that owns the notice.
@@ -424,6 +449,42 @@ impl Runtime {
             alarms.sort_unstable_by(|a, b| (a.due_at, &a.key).cmp(&(b.due_at, &b.key)));
             run_alarms(owner, cancel, Stage::Advance, alarms, window, now, started).await;
         });
+    }
+
+    /// Qualifies a saved notification key against the current Sports snapshot.
+    ///
+    /// A saved notification can be opened independently of its delivery time.
+    /// The final preference read must still confirm the captured original event.
+    pub async fn prepare_saved_sports_reminder_tap(
+        &self,
+        key: ReminderKey,
+        window: Interval,
+        now: i64,
+        control: InspectionControl,
+    ) -> InspectionResult<Option<SavedReminderTap<'_>>> {
+        let preferences = self
+            .list_sports_reminders()
+            .await
+            .map_err(|_| InspectionError::Storage)?;
+        let Some(saved) = preferences.into_iter().find(|item| item.key == key) else {
+            return Ok(None);
+        };
+        let snapshot = self.query_sports(window, now, control).await?;
+        let current = snapshot
+            .links
+            .projected(&saved.event)
+            .unwrap_or(&saved.event);
+        let available = snapshot.reminder_event_keys().contains(current)
+            && snapshot
+                .events
+                .iter()
+                .any(|event| &event.key == current && event.status != EventStatus::Canceled);
+        Ok(available.then_some(SavedReminderTap {
+            owner: self,
+            key,
+            event: saved.event,
+            snapshot,
+        }))
     }
 
     /// Resolves a tapped notification to current event details. A tap never tunes.

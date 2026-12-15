@@ -42,7 +42,7 @@ use std::sync::Arc;
 pub use directory::{listed_teams, participant_roster_names, roster_team_key, schedule_team_key};
 pub use evidence::FixtureEvidence;
 pub use local::guide_cups::GuideCupAiring;
-pub use reminders::{Kickoff, ReminderNotice, ReminderTime};
+pub use reminders::{Kickoff, ReminderNotice, ReminderTime, SavedReminderTap};
 
 /// Whether the league participates in the current Sports Hub rollout.
 pub fn league_enabled(key: &str) -> bool {

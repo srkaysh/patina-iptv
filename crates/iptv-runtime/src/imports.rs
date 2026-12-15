@@ -1985,6 +1985,7 @@ mod shutdown_tests {
         let worker = services.clone();
         let (entered_tx, entered_rx) = mpsc::channel();
         let (proceed_tx, proceed_rx) = mpsc::channel();
+        let (submitted_tx, submitted_rx) = mpsc::channel();
         let (result_tx, result_rx) = mpsc::channel();
         let finished = Arc::new(AtomicBool::new(false));
         let finished_worker = Arc::clone(&finished);
@@ -1998,9 +1999,11 @@ mod shutdown_tests {
                 .unwrap();
             entered_tx.send(()).unwrap();
             let _ = proceed_rx.recv();
-            // Exercise a writer-lane call while the writer is held across
-            // shutdown admission close.
-            let sources = worker.blocking(|store| store.sources());
+            // call queues on the writer before returning the reply future.
+            // Keep waiting on this worker while shutdown closes admission.
+            let reply = worker.call(|store| store.sources());
+            submitted_tx.send(()).unwrap();
+            let sources = worker.block_on(reply);
             let _ = result_tx.send(sources.map(|rows| rows.len()));
             drop(_stage);
             finished_worker.store(true, Ordering::SeqCst);
@@ -2013,16 +2016,9 @@ mod shutdown_tests {
         assert!(writer_hold.wait_entered(std::time::Duration::from_secs(5)));
         proceed_tx.send(()).unwrap();
 
-        // Wait causally until the worker's writer request is actually queued
-        // behind `writer_hold` before starting shutdown.
-        let wait_deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
-        while owner.store.queue_stats()[0].pending == 0 {
-            assert!(
-                std::time::Instant::now() < wait_deadline,
-                "worker writer request was not enqueued behind writer_hold"
-            );
-            std::thread::yield_now();
-        }
+        submitted_rx
+            .recv_timeout(std::time::Duration::from_secs(5))
+            .expect("worker did not submit its request behind writer_hold");
 
         let admission_closed = owner.store.hooks.observe_admission_close();
         let releaser = std::thread::spawn(move || {
