@@ -906,7 +906,8 @@ fn player_content(
                             }
                         },
                         move || Overlay::Chooser.accessibility_hidden(local),
-                        move || crate::root::cast::airplay_picker(local, local_touch),
+                        // AirPlay belongs only to the main window.
+                        view,
                     ))
                     .child(crate::wiring::navigation::playlist_layer(
                         local_menu,
