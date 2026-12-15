@@ -105,6 +105,8 @@ pub(crate) fn record_sports(ui: Owner, choice: SportsOption) {
             }
             return;
         };
+        #[cfg(feature = "test-support")]
+        let test_owner = Rc::clone(&owner);
         let valid_origin = move || {
             if !ui.is_live() {
                 return None;
@@ -137,7 +139,8 @@ pub(crate) fn record_sports(ui: Owner, choice: SportsOption) {
         } else {
             // Let a retune test observe the refusal before checking the job store.
             #[cfg(feature = "test-support")]
-            iptv_runtime::boundary_delay::wait_for_hold("sports_recording", "origin_declined")
+            test_owner
+                .wait_boundary_hold("sports_recording", "origin_declined")
                 .await;
         }
     });
