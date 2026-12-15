@@ -14,11 +14,134 @@ ROOT = Path(__file__).resolve().parents[2]
 DATA = "crates/iptv-app/tests/app/architecture-data"
 
 
+# The primary role partitions each inventory. Lateral distance, forwarding and
+# possible protocols are overlapping annotations, never extra edges.
+LABELS = {
+    "fact": "1 · Fact",
+    "guard": "8 · Notifying guard (legacy)",
+    "paired": "2 · Query then notice",
+    "ambient": "4 · Ambient access",
+    "variant": "6 · Variant duplication",
+    "decision": "7 · Decision",
+    "command": "8 · Command",
+    "wiring": "9 · Wiring",
+    "type": "10 · Type import",
+    "unknown": "Unresolved",
+}
+
+
+class Categories(NamedTuple):
+    edges: dict[tuple[str, str], str]
+    call_rows: list[tuple[str, str, str, str, int]]
+    calls: Counter
+    relations: Counter
+    pairs: int
+
+
+def categories(ref, edges, counts):
+    """Classify both archived sides with the same scanner. Never infer a missing scan as zero."""
+    rows = load_rows(ref, "operation-roles", 2, key_columns=1)
+    if rows is None:
+        return None
+    roles = dict(rows)
+    if set(roles.values()) - LABELS.keys():
+        raise ValueError("unknown operation role")
+    protocols = load_rows(ref, "protocol-candidates", 4, required=True)
+    notices = {
+        (file, second) for file, _, first, second in protocols
+        if roles.get(first) == "decision" and second.rsplit("::", 1)[-1].startswith("notify_")
+    }
+    sites = load_rows(ref, "root-call-sites", 4, required=True, key_columns=3)
+    callers = set(edges)
+
+    def operation_role(symbol):
+        name = symbol.rsplit("::", 1)[-1]
+        if name == "store" or name.startswith("WindowSet."):
+            return "ambient"
+        if symbol in roles:
+            return roles[symbol]
+        if name.isupper():
+            return "fact"
+        if name[:1].isupper():
+            return "type"
+        return "unknown"
+
+    # Only distinct edges inherit the file context. Aggregated call counts
+    # cannot distinguish other uses of the same operation in unrelated functions.
+    def edge_role(file, symbol):
+        if (file, symbol) in notices:
+            return "paired"
+        if symbol.endswith("_untracked") and (file, symbol.removesuffix("_untracked")) in callers:
+            return "variant"
+        return operation_role(symbol)
+
+    tagged = {(file, symbol): edge_role(file, symbol) for file, symbol in edges}
+    call_rows = []
+    calls, relations = Counter(), Counter()
+    for file, symbol, relation, count in sites:
+        if relation not in {"outside", "same", "lateral"} or int(count) <= 0:
+            raise ValueError("invalid root-call-sites.tsv relation or count")
+        kind = operation_role(symbol)
+        call_rows.append((file, symbol, kind, relation, int(count)))
+        relations[relation] += int(count)
+        if relation != "same":
+            calls[kind] += int(count)
+    if counts is not None:
+        expected = dict(count_measures(counts))
+        if (relations["outside"] != expected["Root call sites outside root"]
+                or relations["lateral"] != expected["Root-to-root call sites"]):
+            raise ValueError("root-call-sites.tsv does not reconcile with architecture counts")
+    return Categories(tagged, call_rows, calls, relations, len(protocols))
+
+
+def category_tables(out, head, base=None):
+    if head is None:
+        return
+    current = Counter(head.edges.values())
+    out.extend([
+        "", "### Structural coupling by category", "",
+        "Roles are review hints. File-level protocol and variant labels apply to edges only. "
+        "Root calls use the target role.",
+        "Same-feature calls are excluded from historical call totals. Forwarders (5) remain a declaration "
+        "count in Architecture. Lateral calls (3) and possible protocols overlap other categories.", "",
+    ])
+    if base is None:
+        out.extend(table(("Category", "Edges", "Root calls"), [
+            (label, current[key], head.calls[key]) for key, label in LABELS.items()
+        ]))
+    else:
+        # Reclassification of a retained edge changes its category balance but
+        # must not inflate either side of the identity diff.
+        added = Counter(head.edges[key] for key in head.edges.keys() - base.edges.keys())
+        removed = Counter(base.edges[key] for key in base.edges.keys() - head.edges.keys())
+        previous = Counter(base.edges.values())
+        moved = sum(head.edges[key] != base.edges[key] for key in head.edges.keys() & base.edges.keys())
+        out.extend(table(("Category", "Head edges", "Base edges", "Removed", "Added", "Edge Δ", "Root call Δ"), [
+            (label, current[key], previous[key], removed[key], added[key],
+             current[key] - previous[key], head.calls[key] - base.calls[key])
+            for key, label in LABELS.items()
+        ]))
+        out.append(f"\nRetained edges with a changed role: {moved}. Deltas include reclassifications.")
+    rows = []
+    for label, metric in [
+        ("3 · Lateral root calls", lambda c: c.relations["lateral"]),
+        ("Same-feature root calls", lambda c: c.relations["same"]),
+        ("Possible protocol pairs (review only)", lambda c: c.pairs),
+    ]:
+        row = (label, metric(head))
+        if base:
+            row += (metric(base), metric(head) - metric(base))
+        rows.append(row)
+    columns = ("Measure", "Head", "Base", "Delta") if base else ("Measure", "Count")
+    heading(out, "Call context", columns, rows)
+
+
 class RevisionReport(NamedTuple):
     lines: list[str]
     architecture: dict[str, int]
     inventory: dict[tuple[str, str, str], str] | None
     counts: dict[tuple[str, str], int] | None = None
+    categories: Categories | None = None
 
 
 def git(*args):
@@ -270,6 +393,7 @@ def render(ref, label, *, required=False):
     windows = load_rows(ref, "window-stores-outside-shell-and-root", 1, required=True)
     counts = architecture_counts(ref)
     inventory = crossing_inventory(ref)
+    classified = categories(ref, edges, counts)
     consumers = Counter({name: 0 for name, *_ in stores})
     if inventory is None:
         consumers.update(consumer for consumer, _, _ in needs)
@@ -295,6 +419,7 @@ def render(ref, label, *, required=False):
     else:
         architecture.extend(count_measures(counts))
     heading(out, "Architecture", ("Measure", "Count"), architecture)
+    category_tables(out, classified)
     heading(out, "Needs by consumer", ("Consumer", "Needs"), sorted(consumers.items()))
     heading(out, "Needs by owner", ("Owner", "Needs"), sorted(owners.items()))
     directions = {tuple(sorted(pair)) for pair in pairs}
@@ -310,7 +435,7 @@ def render(ref, label, *, required=False):
         heading(out, "Playback operations on chooser", ("Playback files", "Playback root files", "Sum", "Distinct"), [
             playback_chooser,
         ])
-    return RevisionReport(out, dict(architecture), inventory, counts)
+    return RevisionReport(out, dict(architecture), inventory, counts, classified)
 
 
 def scenario_timings(directory):
@@ -323,7 +448,17 @@ def scenario_timings(directory):
     ]
 
 
-def record_details(output, appendix):
+def record_details(output, report):
+    appendix = report.lines
+    if report.categories:
+        (output / "operation-categories.tsv").write_text(
+            "".join(f"{file}\t{symbol}\t{kind}\n" for (file, symbol), kind in report.categories.edges.items()),
+            encoding="utf-8",
+        )
+        (output / "root-call-categories.tsv").write_text(
+            "".join("\t".join(map(str, row)) + "\n" for row in report.categories.call_rows),
+            encoding="utf-8",
+        )
     record_file = output / "crossings.tsv"
     if record_file.is_file():
         appendix.extend([
@@ -352,6 +487,10 @@ def compare(head, base, head_label, base_label):
     crossing_changes(parts, head.inventory, base.inventory)
     architecture_changes(parts, head.architecture, base.architecture)
     count_changes(parts, head.counts, base.counts)
+    if head.categories and base.categories:
+        category_tables(parts, head.categories, base.categories)
+    elif head.categories or base.categories:
+        parts.extend(["", "Category deltas need fresh scans on both revisions."])
     for label, report in ((head_label, head), (base_label, base)):
         parts.extend(["", f"<details><summary>{label} details</summary>", "", *report.lines[2:], "", "</details>"])
     return parts
@@ -400,8 +539,8 @@ def main():
                 base_data = args.base_data or report_data(base, Path(temporary) / "base")
                 base_report = render(base_data, base_label, required=False)
                 if args.scan_output:
-                    record_details(args.head_data, head_report.lines)
-                    record_details(args.base_data, base_report.lines)
+                    record_details(args.head_data, head_report)
+                    record_details(args.base_data, base_report)
                 parts = compare(head_report, base_report, head_label, base_label)
             print("\n".join(parts))
     except (OSError, ValueError, subprocess.CalledProcessError) as error:

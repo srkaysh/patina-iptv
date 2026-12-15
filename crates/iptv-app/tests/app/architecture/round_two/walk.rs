@@ -71,6 +71,7 @@ pub(super) struct Observations {
 pub(super) struct Function {
     pub name: String,
     pub visible: bool,
+    pub role: &'static str,
     pub observations: Observations,
 }
 
@@ -102,6 +103,7 @@ pub(super) fn functions(source: &Source, index: &Index) -> Vec<Function> {
                         functions.push(Function {
                             name: format!("event::{event}"),
                             visible: false,
+                            role: "command",
                             observations: walk.observations,
                         });
                     }
@@ -109,6 +111,7 @@ pub(super) fn functions(source: &Source, index: &Index) -> Vec<Function> {
                     functions.push(Function {
                         name: function.sig.ident.to_string(),
                         visible: !matches!(function.vis, Visibility::Inherited),
+                        role: super::categories::function_role(source, function),
                         observations: observe(
                             source,
                             index,
@@ -129,6 +132,7 @@ pub(super) fn functions(source: &Source, index: &Index) -> Vec<Function> {
                         functions.push(Function {
                             name: format!("{ty}::{}", method.sig.ident),
                             visible: !matches!(method.vis, Visibility::Inherited),
+                            role: super::categories::role(&method.sig),
                             observations: observe(
                                 source,
                                 index,

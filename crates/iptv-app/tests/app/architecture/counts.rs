@@ -265,18 +265,33 @@ pub(super) fn root_module_stem(file: &str) -> Option<&str> {
 }
 
 pub(super) fn root_call_sites_excluding(source: &str, own_root_module: Option<&str>) -> usize {
+    let mut count = 0;
+    visit_root_calls(source, own_root_module, |_, same_feature| {
+        count += usize::from(!same_feature);
+    });
+    count
+}
+
+// Keep the original token counter's scope, including turbofish calls. Same-feature
+// calls are useful for review but do not contribute to the historical totals.
+fn visit_root_calls(
+    source: &str,
+    own_root_module: Option<&str>,
+    mut visit: impl FnMut(&[&str], bool),
+) {
     let tokens: Vec<_> = tokens(source).collect();
-    let mut count = 0usize;
     let mut i = 0usize;
     while i < tokens.len() {
         if tokens[i] == "root" && tokens.get(i + 1) == Some(&"::") {
             let target_module = tokens.get(i + 2).copied();
             let mut j = i + 2;
+            let mut end = j;
             while tokens
                 .get(j)
                 .is_some_and(|t| t.chars().next().is_some_and(is_word))
             {
                 j += 1;
+                end = j;
                 if tokens.get(j) == Some(&"::") {
                     j += 1;
                     if tokens.get(j) == Some(&"<") {
@@ -305,16 +320,36 @@ pub(super) fn root_call_sites_excluding(source: &str, own_root_module: Option<&s
             if tokens.get(j) == Some(&"(") {
                 let same_root_file = own_root_module
                     .is_some_and(|own| target_module == Some(own) || target_module == Some("self"));
-                if !same_root_file {
-                    count += 1;
-                }
+                visit(&tokens[i..end], same_root_file);
                 i = j + 1;
                 continue;
             }
         }
         i += 1;
     }
-    count
+}
+
+pub(super) fn root_call_rows(file: &str, raw: &str) -> Vec<String> {
+    if file.ends_with("/tests.rs") || !raw.contains("root") {
+        return Vec::new();
+    }
+    let source = shipped(&without_line_comments(raw));
+    let mut sites = BTreeMap::new();
+    let own = root_module_stem(file);
+    visit_root_calls(&source, own, |path, same| {
+        let relation = if same {
+            "same"
+        } else if top_level_tree(file) == "root" {
+            "lateral"
+        } else {
+            "outside"
+        };
+        *sites.entry((path.concat(), relation)).or_insert(0usize) += 1;
+    });
+    sites
+        .into_iter()
+        .map(|((symbol, relation), n)| format!("{file}\t{symbol}\t{relation}\t{n}"))
+        .collect()
 }
 
 pub(super) fn ambient_runtime_schedule_settings_calls(source: &str) -> usize {

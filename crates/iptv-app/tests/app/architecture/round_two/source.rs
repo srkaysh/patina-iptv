@@ -93,6 +93,10 @@ impl Imports {
         imports
     }
 
+    pub fn into_paths(self) -> impl Iterator<Item = (String, Vec<String>)> {
+        self.0.into_iter()
+    }
+
     pub fn contains(&self, name: &str) -> bool {
         self.0.contains_key(name)
     }
@@ -107,7 +111,7 @@ impl Imports {
         Self::absolute(parts, module)
     }
 
-    fn absolute(parts: Vec<String>, module: &str) -> Vec<String> {
+    pub(super) fn absolute(parts: Vec<String>, module: &str) -> Vec<String> {
         match parts.first().map(String::as_str) {
             Some("crate") => parts[1..].to_vec(),
             Some("super" | "self") => {

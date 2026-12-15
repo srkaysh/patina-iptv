@@ -417,7 +417,7 @@ impl<'a> Scan<'a> {
             } else if called_by_feature
                 || outside_root.clone().any(|file| file.starts_with("wiring/"))
             {
-                "feature-operation"
+                function.role
             } else if calls.len() == 1 {
                 "forwarder"
             } else {

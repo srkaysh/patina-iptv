@@ -1,5 +1,6 @@
 //! Round two crossing records, source measurements and scanner fixtures.
 
+mod categories;
 #[cfg(test)]
 mod fixtures;
 mod measure;
