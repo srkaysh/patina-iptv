@@ -67,6 +67,12 @@ impl HeldProgram {
     }
 }
 
+enum Hold {
+    Idle,
+    Pressed(Box<HeldProgram>),
+    Canceled,
+}
+
 pub(super) fn cell(
     store: GuideStore,
     (kit, touch): (Kit, TouchHook),
@@ -184,7 +190,7 @@ pub(super) fn cell(
         });
         true
     };
-    let held = stored(None::<Box<HeldProgram>>);
+    let held = stored(Hold::Idle);
     let capture = move || {
         let p = program()?;
         let catalog = (store.hooks().catalog)();
@@ -196,6 +202,12 @@ pub(super) fn cell(
             (store.hooks().open_timeline_context)();
         }
     };
+    let open_current = move || {
+        if let Some(p) = program() {
+            open_actions(p);
+        }
+    };
+    let begin = move || capture().map_or(Hold::Canceled, Hold::Pressed);
     appearance::program_cell(size)
         .test_id("guide-program")
         .accessible(true)
@@ -208,20 +220,32 @@ pub(super) fn cell(
         // Scroll views can delay PressDown. Remember the first touch before
         // that delay, and use PressDown for hosts that only send presses.
         .on_touch(move |event: &TouchEvent| match event.phase {
-            TouchPhase::Start => held.with(|slot| *slot = capture()),
-            TouchPhase::Cancel | TouchPhase::End => held.with(|slot| *slot = None),
+            TouchPhase::Start => held.with(|slot| {
+                // Android keeps the original timer running on another finger.
+                *slot = if event.points.len() == 1 {
+                    begin()
+                } else {
+                    Hold::Canceled
+                };
+            }),
+            // A second finger may lift before the delayed PressDown.
+            TouchPhase::End if event.points.iter().any(|point| !point.changed) => {
+                held.with(|slot| *slot = Hold::Canceled)
+            }
+            TouchPhase::Cancel | TouchPhase::End => held.with(|slot| *slot = Hold::Idle),
             TouchPhase::Move => {}
         })
         .on_press_down(move || {
             held.with(|slot| {
-                if slot.is_none() {
-                    *slot = capture();
+                if matches!(slot, Hold::Idle) {
+                    *slot = begin();
                 }
             })
         })
-        .on_press_up(move || held.with(|slot| *slot = None))
+        .on_press_up(move || held.with(|slot| *slot = Hold::Idle))
         .on_long_press(move || {
-            let Some(pressed) = held.with(Option::take) else {
+            let Hold::Pressed(pressed) = held.with(|slot| std::mem::replace(slot, Hold::Idle))
+            else {
                 return;
             };
             let Some(ch) = channel.get_untracked() else {
@@ -240,9 +264,15 @@ pub(super) fn cell(
             }
             open_actions(p);
         })
-        .on_context_menu(move |_: &nsh_core::ContextMenuEvent| {
-            if let Some(p) = program() {
-                open_actions(p);
+        .on_context_menu(move |_: &nsh_core::ContextMenuEvent| open_current())
+        // Accessibility long clicks have no preceding touch to validate.
+        .accessibility_actions(vec![nsh_core::AccessibilityActionDef {
+            name: "longpress".into(),
+            label: None,
+        }])
+        .on_accessibility_action(move |action: &str| {
+            if action == "longpress" {
+                open_current();
             }
         })
         .absolute()

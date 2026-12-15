@@ -872,6 +872,88 @@ mod tap_tests {
     }
 
     #[test]
+    fn a_second_finger_cannot_redirect_a_hold_after_a_listing_change() {
+        check_second_finger(false);
+        check_second_finger(true);
+    }
+
+    fn check_second_finger(lift_before_press_down: bool) {
+        use nsh_core::{EventKind, EventPayload, TouchEvent, TouchPhase, TouchPoint};
+        let config =
+            nsh_engine::EngineConfig::new(nsh_core::element::Root::of::<CatalogRowFixture>());
+        let mut app = crate::test_support::headless::Headless::start_controlled(config).unwrap();
+        let live = "role:cell[Original listing]";
+        app.wait_for(live).unwrap();
+        let cell = app.screen().id(live).unwrap();
+        let touch = |phase, count| {
+            EventPayload::Touch(Box::new(TouchEvent {
+                phase,
+                timestamp: 0.0,
+                points: (1..=count)
+                    .map(|id| TouchPoint {
+                        id,
+                        target: cell,
+                        path: vec![cell],
+                        page: Default::default(),
+                        location: Default::default(),
+                        changed: id == count,
+                        pointer_type: nsh_core::PointerType::Touch,
+                        pressure: TouchPoint::default_pressure(phase, id == count),
+                        tilt_x: 0.0,
+                        tilt_y: 0.0,
+                        barrel: false,
+                        eraser: false,
+                        coalesced: Vec::new(),
+                    })
+                    .collect(),
+                modifiers: Default::default(),
+                activated: None,
+            }))
+        };
+        app.engine()
+            .control()
+            .dispatch_event(cell, EventKind::Touch, touch(TouchPhase::Start, 1));
+        app.press("text:Revise").unwrap();
+        app.wait_for("role:cell[New listing]").unwrap();
+        assert_eq!(app.screen().id("role:cell[New listing]").unwrap(), cell);
+        app.engine()
+            .control()
+            .dispatch_event(cell, EventKind::Touch, touch(TouchPhase::Start, 2));
+        if lift_before_press_down {
+            app.engine().control().dispatch_event(
+                cell,
+                EventKind::Touch,
+                touch(TouchPhase::End, 2),
+            );
+        }
+        for kind in [EventKind::PressDown, EventKind::LongPress] {
+            app.engine()
+                .control()
+                .dispatch_event(cell, kind, EventPayload::None);
+        }
+        app.settle();
+        assert!(app.screen().shows("Menus 0"));
+    }
+
+    #[test]
+    fn an_accessibility_long_click_opens_the_current_program_without_a_touch() {
+        use nsh_core::{EventKind, EventPayload, PayloadValue};
+        let config =
+            nsh_engine::EngineConfig::new(nsh_core::element::Root::of::<CatalogRowFixture>());
+        let mut app = crate::test_support::headless::Headless::start_controlled(config).unwrap();
+        let live = "role:cell[Original listing]";
+        app.wait_for(live).unwrap();
+        let cell = app.screen().id(live).unwrap();
+        app.engine().control().dispatch_event(
+            cell,
+            EventKind::AccessibilityAction,
+            EventPayload::Map(vec![("actionName", PayloadValue::Str("longpress".into()))]),
+        );
+        app.settle();
+        assert!(app.screen().shows("Menus 1"));
+    }
+
+    #[test]
     fn a_program_hold_cannot_follow_a_replaced_listing_or_a_recycled_slot() {
         use nsh_core::{EventKind, EventPayload};
         let config =
