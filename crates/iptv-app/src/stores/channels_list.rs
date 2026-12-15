@@ -695,7 +695,10 @@ mod tests {
             .w(px(1280.))
             .h(px(720.))
             .child(text(move || action.get()))
-            .child(text(move || format!("Published {:?}", change.get())))
+            .child(text(move || match change.get() {
+                Change::Stable => "Unchanged".to_owned(),
+                published => format!("Published {published:?}"),
+            }))
             .child(crate::screens::channels_view::layer(
                 store,
                 kit,
@@ -713,15 +716,22 @@ mod tests {
         let mut app = Headless::start_controlled(config).unwrap();
         let station = "text:Station 11";
         app.wait_for(station).unwrap();
+        let publication = format!("Published {change:?}");
+        assert!(!app.screen().shows(&publication));
         if long {
             app.long_press(station).unwrap();
         } else {
             app.drag_and_hold(station, Default::default()).unwrap();
             app.run_for(Duration::from_millis(200)).unwrap();
-            assert!(app.screen().shows(&format!("Published {change:?}")));
+        }
+        // Only the update cases publish. Check once, before a short release
+        // could act on the replacement, while the controlled clock is paused.
+        if change != Change::Stable {
+            assert!(app.screen().shows(&publication), "{change:?}");
+        }
+        if !long {
             app.drop_held().unwrap();
         }
-        app.wait_for(&format!("text:Published {change:?}")).unwrap();
         if change == Change::Preview {
             app.wait_for("text:Station 111").unwrap();
         }
