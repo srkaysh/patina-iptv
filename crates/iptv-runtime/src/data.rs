@@ -670,6 +670,16 @@ mod playlist_lifecycle_tests {
         });
     }
 
+    // Startup, Switch and Combined emit the same Running event as a scheduled refresh.
+    // Isolate the imports these tests observe from the foreground scheduler.
+    fn without_scheduled_refresh() -> crate::model::SourcePolicy {
+        crate::model::SourcePolicy {
+            enabled: true,
+            refresh_on_start: false,
+            refresh_seconds: 0,
+        }
+    }
+
     #[cfg(feature = "test-support")]
     #[test]
     fn an_overlapping_retry_startup_fences_combined_startup_across_save_all() {
@@ -679,6 +689,8 @@ mod playlist_lifecycle_tests {
                 .call(|store| {
                     let alpha = store.add_source(&synthetic("Synthetic alpha"))?;
                     let beta = store.add_source(&synthetic("Synthetic beta"))?;
+                    store.set_source_policy(alpha, without_scheduled_refresh())?;
+                    store.set_source_policy(beta, without_scheduled_refresh())?;
                     store.set_all_playlists(true)?;
                     Ok((alpha, beta))
                 })
@@ -931,7 +943,8 @@ mod playlist_lifecycle_tests {
                 .call(|store| {
                     let beta = store.add_source(&synthetic("Synthetic beta"))?;
                     let alpha = store.add_source(&synthetic("Synthetic alpha"))?;
-                    let mut policy = store.source_policy(beta)?;
+                    store.set_source_policy(alpha, without_scheduled_refresh())?;
+                    let mut policy = without_scheduled_refresh();
                     policy.enabled = false;
                     store.set_source_policy(beta, policy)?;
                     store.set_active_source(alpha)?;
@@ -974,7 +987,7 @@ mod playlist_lifecycle_tests {
             switch_to(&owner, beta);
             beta_rx.wait_for(|&seen| seen).await.unwrap();
 
-            // Release `opening::begin`: startup_generation is unchanged, but switch_ticket changed.
+            // Release `opening::begin` after the switch to beta has committed.
             let _ = resume_done.borrow_mut().take().unwrap().send(false);
             startup_probe.done.await.unwrap();
 
@@ -993,6 +1006,7 @@ mod playlist_lifecycle_tests {
                 .services()
                 .call(|store| {
                     let alpha = store.add_source(&synthetic("Synthetic alpha"))?;
+                    store.set_source_policy(alpha, without_scheduled_refresh())?;
                     store.set_active_source(alpha)?;
                     store.set_all_playlists(false)?;
                     Ok(alpha)
@@ -1054,6 +1068,8 @@ mod playlist_lifecycle_tests {
                 .call(|store| {
                     let alpha = store.add_source(&synthetic("Synthetic alpha"))?;
                     let beta = store.add_source(&synthetic("Synthetic beta"))?;
+                    store.set_source_policy(alpha, without_scheduled_refresh())?;
+                    store.set_source_policy(beta, without_scheduled_refresh())?;
                     store.set_all_playlists(true)?;
                     store.set_combined_last_channel(&iptv_guide::combined::qualified_key(
                         alpha.0,
@@ -1116,8 +1132,9 @@ mod playlist_lifecycle_tests {
                 .services()
                 .call(|store| {
                     let alpha = store.add_source(&synthetic("Synthetic alpha"))?;
+                    store.set_source_policy(alpha, without_scheduled_refresh())?;
                     let beta = store.add_source(&synthetic("Synthetic beta"))?;
-                    let mut policy = store.source_policy(beta)?;
+                    let mut policy = without_scheduled_refresh();
                     policy.enabled = false;
                     store.set_source_policy(beta, policy)?;
                     store.set_active_source(alpha)?;
@@ -1250,7 +1267,8 @@ mod playlist_lifecycle_tests {
                 .call(|store| {
                     let beta = store.add_source(&synthetic("Synthetic beta"))?;
                     let alpha = store.add_source(&synthetic("Synthetic alpha"))?;
-                    let mut policy = store.source_policy(beta)?;
+                    store.set_source_policy(alpha, without_scheduled_refresh())?;
+                    let mut policy = without_scheduled_refresh();
                     policy.enabled = false;
                     store.set_source_policy(beta, policy)?;
                     store.set_active_source(alpha)?;
@@ -1448,7 +1466,8 @@ mod playlist_lifecycle_tests {
                 .call(|store| {
                     let beta = store.add_source(&synthetic("Synthetic beta"))?;
                     let alpha = store.add_source(&synthetic("Synthetic alpha"))?;
-                    let mut policy = store.source_policy(beta)?;
+                    store.set_source_policy(alpha, without_scheduled_refresh())?;
+                    let mut policy = without_scheduled_refresh();
                     policy.enabled = false;
                     store.set_source_policy(beta, policy)?;
                     store.set_active_source(alpha)?;
