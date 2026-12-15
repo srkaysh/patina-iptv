@@ -331,7 +331,6 @@ playback/player.rs	root::live_tune::TuneId
 playback/player.rs	root::live_tune::TuneKind
 playback/player.rs	root::live_tune::TuneRequest
 playback/player.rs	root::live_tune::admit_tile
-playback/player.rs	root::live_tune::admitted
 playback/player.rs	root::live_tune::live_target
 playback/player.rs	root::live_tune::notify
 playback/player.rs	root::live_tune::try_reserve_viewing
@@ -380,6 +379,7 @@ playback/player/recover.rs	root::sports_watch::watch
 playback/player/resume.rs	root::chrome::ChromeCommand
 playback/player/resume.rs	root::chrome::apply
 playback/player/resume.rs	root::chrome::mode_untracked
+playback/player/resume.rs	root::live_tune::admitted
 playback/player/resume.rs	root::panels::show_playing
 playback/player/resume.rs	root::player::PlayerCommand
 playback/player/resume.rs	root::player::command
@@ -1815,13 +1815,10 @@ wiring/runtime_events.rs	root::chrome::apply
 wiring/runtime_events.rs	root::favorites_editor::close
 wiring/runtime_events.rs	root::guide::GuideCommand
 wiring/runtime_events.rs	root::guide::command
-wiring/runtime_events.rs	root::live_tune::admitted
 wiring/runtime_events.rs	root::live_tune::enforce
 wiring/runtime_events.rs	root::menu::catalog_changed
 wiring/runtime_events.rs	root::menu::invalidate_shifted_context
-wiring/runtime_events.rs	root::panels::show_playing
 wiring/runtime_events.rs	root::player::playing_untracked
-wiring/runtime_events.rs	root::player::try_player
 wiring/runtime_events.rs	root::playlists::close
 wiring/runtime_events.rs	root::playlists::open
 wiring/runtime_events.rs	root::recordings::invalidate_context

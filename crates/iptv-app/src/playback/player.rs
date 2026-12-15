@@ -39,9 +39,7 @@ use nsh_core::platform::Lifecycle;
 use nsh_core::prelude::*;
 
 use crate::playback::seek;
-use crate::root::live_tune::{
-    TuneId, TuneKind, TuneRequest, admit_tile, admitted as live_admitted, live_target,
-};
+use crate::root::live_tune::{TuneId, TuneKind, TuneRequest, admit_tile, live_target};
 use crate::wiring::cast_playback::CastPlayback;
 use crate::wiring::runtime_owner::runtime;
 use crate::{Playback, ViewMode};
@@ -2614,58 +2612,24 @@ pub(crate) fn row_dropped(ui: nsh_core::prelude::Owner, schedule: &dyn Schedule)
 /// the last channel starts once (`general.resume_last_channel`), unless
 /// something already plays.
 pub fn source_ready(ui: nsh_core::prelude::Owner, refresh: bool) {
-    let player = crate::root::player::player(ui);
-    if !refresh || !resume::may_start(ui, player) {
+    if !refresh {
         return;
     }
-    let Some(last) = load_last_channel(crate::root::shared::library_shown_untracked(ui)) else {
-        return;
-    };
-    let schedule = crate::wiring::runtime_owner::schedule();
-    let Some(channel) = schedule.find_channel(&last.channel) else {
-        return;
-    };
-    if !schedule.playback_eligibility(channel).is_allowed() {
-        return;
-    }
-    log::info!("iptv player: resuming the last channel");
-    crate::kit::startup::mark("last channel resolved");
-    // The guide's list follows only playback the parental lock admitted
-    // (at once, or after its PIN): a canceled PIN leaves the guide as it
-    // was.
-    if !player.request_resume() {
-        return;
-    }
-    live_admitted(
-        ui,
-        player,
-        channel,
-        schedule.channel_name(channel),
-        move |channel, name| {
-            if !player.resume_pending() {
-                return;
-            }
-            let group = last.group.as_deref();
-            crate::playback::player::play(
-                ui,
-                channel,
-                Playback::Live,
-                TuneGroup::Saved(last.group.clone()),
-            );
-            if crate::root::player::playing_untracked(ui) != Some(channel) {
-                return;
-            }
-            player.set_startup_channel(name);
-            crate::guide::lists::show_resumed(ui, channel, group);
-            crate::root::chrome::apply(
-                ui,
-                crate::root::chrome::ChromeCommand::ApplyMode(
-                    crate::kit::mode::Action::EnterFullscreen,
-                ),
-            );
-            crate::root::panels::show_playing(ui);
-        },
-    );
+    resume::start(ui, resume::GuideFocus::ShowChannelIfUnmatched, || {
+        let last = load_last_channel(crate::root::shared::library_shown_untracked(ui))?;
+        let schedule = crate::wiring::runtime_owner::schedule();
+        let channel = schedule.find_channel(&last.channel)?;
+        if !schedule.playback_eligibility(channel).is_allowed() {
+            return None;
+        }
+        log::info!("iptv player: resuming the last channel");
+        crate::kit::startup::mark("last channel resolved");
+        Some(resume::Candidate {
+            channel,
+            name: schedule.channel_name(channel),
+            group: last.group,
+        })
+    });
 }
 
 #[cfg(test)]

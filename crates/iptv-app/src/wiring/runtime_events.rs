@@ -1,7 +1,7 @@
 //! The shell's single application-event entry point.
 
 pub(crate) mod sports_reminders;
-use crate::playback::player::TuneGroup;
+use crate::playback::player::resume;
 use iptv_core::guide::Schedule;
 use iptv_runtime::{RuntimeEvent, ScheduleCause};
 use nsh_core::prelude::batch;
@@ -21,44 +21,16 @@ pub(crate) fn apply(ui: nsh_core::prelude::Owner, event: RuntimeEvent) -> bool {
             channel,
             group,
             name,
-        } => {
-            if let Some(player) = crate::root::player::try_player(ui)
-                && crate::playback::player::resume::may_start(ui, player)
-                && player.request_resume()
-            {
-                crate::root::live_tune::admitted(
-                    ui,
-                    player,
-                    channel,
-                    name,
-                    move |channel, name| {
-                        if !player.resume_pending() {
-                            return;
-                        }
-                        crate::playback::player::play(
-                            ui,
-                            channel,
-                            crate::Playback::Live,
-                            TuneGroup::Saved(group.clone()),
-                        );
-                        if crate::root::player::playing_untracked(ui) == Some(channel) {
-                            player.set_startup_channel(name);
-                            crate::guide::lists::resumed(ui, channel, group.as_deref());
-                            crate::root::chrome::apply(
-                                ui,
-                                crate::root::chrome::ChromeCommand::ApplyMode(
-                                    crate::kit::mode::Action::EnterFullscreen,
-                                ),
-                            );
-                            crate::root::panels::show_playing(ui);
-                        }
-                    },
-                );
-            }
-        }
+        } => resume::start(ui, resume::GuideFocus::KeepIfUnmatched, || {
+            Some(resume::Candidate {
+                channel,
+                group,
+                name,
+            })
+        }),
         RuntimeEvent::SchedulePresented(steps) => {
             crate::kit::startup::shown(&steps);
-            crate::playback::player::resume::adopt(ui);
+            resume::adopt(ui);
         }
         RuntimeEvent::CatalogChanged => {
             crate::root::shared::apply(ui, crate::root::shared::SharedCommand::BumpDataVersion);
@@ -74,7 +46,7 @@ pub(crate) fn apply(ui: nsh_core::prelude::Owner, event: RuntimeEvent) -> bool {
             combined,
             done,
         } => crate::wiring::tasks::spawn_in_app(async move {
-            let started = crate::playback::player::resume::early(ui, &source, combined).await;
+            let started = resume::early(ui, &source, combined).await;
             let _ = done.send(started);
         }),
         RuntimeEvent::Message(message) => crate::kit::toast::notify(&message),
