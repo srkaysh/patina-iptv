@@ -1344,6 +1344,38 @@ fn the_strips_clear_asks_for_the_settings_pin() {
     );
 }
 
+#[test]
+fn a_tv_controls_override_opens_the_recent_strip_without_zapping() {
+    let Some(home) = tv_isolated!() else { return };
+    let (mut fixture, lifetime, player) = tv_with(
+        home,
+        |settings| {
+            settings
+                .set(
+                    keys::KEY_OVERRIDES.as_str(),
+                    Value::KeyBindings(vec![KeyBinding::new(
+                        Some("controls"),
+                        "channel_up",
+                        PressKind::Short,
+                        "show_recent",
+                    )]),
+                )
+                .unwrap();
+        },
+        watched_c_then_b,
+    );
+    let app = &mut fixture.app;
+    first_channel_fullscreen(app, &lifetime);
+    step(app.remote_tap(RemoteKey::Ok));
+    step(app.wait_for("id:play-bar-play-pause"));
+
+    step(app.remote_tap(RemoteKey::ChannelUp));
+    step(app.wait_for("id:recent-strip >> label:/Local B$/"));
+    still_plays(&lifetime, "http://example.test/a");
+    assert_eq!(iptv_app::player_opens(0), 1);
+    persistent(app, &lifetime, player);
+}
+
 /// "Recently watched strip" bound to a key on a device that is not a TV
 /// (a binding made on a TV) does nothing there: the key keeps its own
 /// meaning, Ch+ zaps, and no strip opens (#770).

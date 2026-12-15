@@ -80,6 +80,12 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_persisted_binding_cannot_instate_record() {
+        let binding = KeyBinding::new(Some("player"), "red", PressKind::Short, "record");
+        assert!(validated(&binding).is_none());
+    }
+
+    #[test]
     fn persisted_overrides_cannot_take_editor_input_or_short_back() {
         assert!(validated(&KeyBinding::new(None, "red", PressKind::Short, "stop")).is_none());
         assert!(
