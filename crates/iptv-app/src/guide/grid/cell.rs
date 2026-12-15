@@ -266,10 +266,12 @@ pub(super) fn cell(
         })
         .on_context_menu(move |_: &nsh_core::ContextMenuEvent| open_current())
         // Accessibility long clicks have no preceding touch to validate.
-        .accessibility_actions(vec![nsh_core::AccessibilityActionDef {
-            name: "longpress".into(),
-            label: None,
-        }])
+        .accessibility_actions(move || {
+            vec![nsh_core::AccessibilityActionDef {
+                name: "longpress".into(),
+                label: Some(crate::kit::i18n::tr("More options").into()),
+            }]
+        })
         .on_accessibility_action(move |action: &str| {
             if action == "longpress" {
                 open_current();
