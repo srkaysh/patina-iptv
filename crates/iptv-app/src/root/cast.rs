@@ -89,7 +89,8 @@ pub(crate) fn refuse_local_playback(owner: Owner) -> bool {
 
 pub(crate) fn paused(owner: Owner) -> bool {
     store(owner)
-        .and_then(|cast| cast.pause_override())
+        .as_ref()
+        .and_then(crate::wiring::cast_playback::pause_override)
         .unwrap_or_else(|| crate::root::player::paused(owner))
 }
 

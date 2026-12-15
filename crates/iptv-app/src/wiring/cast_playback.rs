@@ -5,6 +5,16 @@ use crate::stores::cast::CastStore;
 use iptv_presentation::cast::{LocalPlaybackRestriction, local_playback_restriction};
 use nsh_core::prelude::{Owner, untracked};
 
+/// The play bar and transport toggle must agree during interruption.
+/// Without a cast override the local player owns the pause state.
+pub(crate) fn pause_override(store: &CastStore) -> Option<bool> {
+    if store.interrupted() {
+        Some(true)
+    } else {
+        store.paused_intent()
+    }
+}
+
 #[derive(Clone, Copy, Default)]
 pub(crate) struct CastPlayback(Option<(Owner, CastStore)>);
 
@@ -55,11 +65,7 @@ impl CastPlayback {
             if !untracked(|| store.is_some_and(CastStore::is_remote)) && can_replay() {
                 return false;
             }
-            untracked(|| {
-                !store
-                    .and_then(CastStore::pause_override)
-                    .unwrap_or_else(local_paused)
-            })
+            untracked(|| !store.and_then(pause_override).unwrap_or_else(local_paused))
         });
         (!store.is_some_and(|s| s.set_paused(paused))).then_some(paused)
     }
