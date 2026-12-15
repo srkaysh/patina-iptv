@@ -475,7 +475,7 @@ root/sports.rs	open_game_panel	builder-or-workflow	-
 root/sports.rs	open_reminder	builder-or-workflow	-
 root/sports.rs	restore_preview	builder-or-workflow	-
 root/sports.rs	return_from_game_guide	builder-or-workflow	-
-root/sports.rs	search_matches	builder-or-workflow	-
+root/sports.rs	search_matches	forwarder	-
 root/sports.rs	search_offered	builder-or-workflow	-
 root/sports.rs	store	fact	-
 root/sports.rs	verified_live_listing	builder-or-workflow	-
