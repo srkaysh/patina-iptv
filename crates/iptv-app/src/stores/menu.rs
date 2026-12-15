@@ -374,7 +374,7 @@ fn group_target(scope: Option<&(SourceId, Kind)>) -> Option<ParentalTarget> {
     let (source, kind) = scope?;
     let id = match kind {
         Kind::GroupChannels(id) => id.as_str().to_owned(),
-        Kind::CustomChannels(id) => format!("custom:{}", id.0),
+        Kind::CustomChannels(id) => return Some(ParentalTarget::custom_group(source.0, id.0)),
         _ => return None,
     };
     Some(ParentalTarget {
@@ -2397,6 +2397,29 @@ fn notify_save_error(port: &dyn MenuPort, error: iptv_runtime::model::SaveError)
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn group_targets_preserve_provider_ids_and_encode_custom_groups_by_source() {
+        let source = SourceId(9);
+        for (scope, expected) in [
+            (Kind::group_channels("generated"), "generated"),
+            (
+                Kind::CustomChannels(iptv_library::CustomGroupId(7)),
+                "custom:7",
+            ),
+        ] {
+            assert_eq!(
+                group_target(Some(&(source, scope))),
+                Some(ParentalTarget {
+                    source: source.0,
+                    kind: iptv_core::parental::ContentKind::Group,
+                    id: expected.into(),
+                })
+            );
+        }
+        assert_eq!(group_target(Some(&(source, Kind::Favorites))), None);
+        assert_eq!(group_target(None), None);
+    }
 
     #[test]
     fn sports_dismissal_notifies_once_but_silent_closure_does_not() {

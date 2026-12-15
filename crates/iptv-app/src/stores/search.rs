@@ -156,8 +156,6 @@ pub(crate) trait SearchPort {
     fn build_program_index(&self) -> BoxFuture<Result<ProgramIndex, ()>>;
     fn install_program_index(&self, index: ProgramIndex);
     fn release_program_index(&self);
-    fn begin_search(&self) -> u64;
-    fn search_is_current(&self, ticket: u64) -> bool;
     fn search_channels(
         &self,
         query: &str,
@@ -217,6 +215,7 @@ struct SearchDeps {
 pub(crate) struct SearchStore {
     owner: Owner,
     screen: Signal<Option<SearchScreen>>,
+    debounce_generation: Stored<u64>,
     deps: Stored<SearchDeps>,
 }
 
@@ -233,6 +232,7 @@ impl SearchStore {
         let store = Self {
             owner: Owner::current(),
             screen: signal(None),
+            debounce_generation: stored(0),
             deps: stored(SearchDeps {
                 surface,
                 registry: registry.clone(),
@@ -456,13 +456,22 @@ impl SearchStore {
         }
     }
 
+    // Windows share indexes and history, but only this window can supersede
+    // its pending query. Closing also retires it before the screen can reopen.
+    fn invalidate_debounce(&self) -> u64 {
+        self.debounce_generation.with(|generation| {
+            *generation = generation.wrapping_add(1);
+            *generation
+        })
+    }
+
     fn debounce(&self, query: String) {
-        let port = self.port();
-        let ticket = port.begin_search();
+        let ticket = self.invalidate_debounce();
         let store = *self;
         self.tasks().spawn(Box::pin(async move {
             timer(DEBOUNCE).await;
-            if store.owner.is_live() && port.search_is_current(ticket) {
+            if store.owner.is_live() && store.debounce_generation.with(|current| *current == ticket)
+            {
                 store.run_search(&query);
             }
         }));
@@ -549,6 +558,7 @@ impl SearchStore {
         if picking {
             (self.hooks().multiview_list_closed)();
         }
+        self.invalidate_debounce();
         self.save_history();
         self.screen.set(None);
         self.release_unless_open();
@@ -707,12 +717,12 @@ impl SearchStore {
             let (now, days) = port.program_timing(row);
             hit.refresh_timing(now, days);
         }
-        let mut outcome = select_result(&id, hit.as_ref(), channel, ResultPolicy::Guide);
-        if self.surface() != 0
-            && let Outcome::CatchUp { channel, start, .. } = outcome
-        {
-            outcome = Outcome::Details { channel, start };
-        }
+        let policy = if self.surface() == 0 {
+            ResultPolicy::Guide
+        } else {
+            ResultPolicy::GuideWithoutCatchUp
+        };
+        let outcome = select_result(&id, hit.as_ref(), channel, policy);
         let epoch = port.guide_epoch();
         match outcome {
             Outcome::Live(channel) => self.watch(channel, Playback::Live),

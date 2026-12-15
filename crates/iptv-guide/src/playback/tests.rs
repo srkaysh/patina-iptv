@@ -19,10 +19,7 @@ use crate::EpgSchedule;
 
 /// 2027-01-15 08:00:00 UTC.
 const NOW: i64 = 1_800_000_000;
-const CLOCK: Clock = Clock {
-    now: NOW,
-    local_offset_secs: 0,
-};
+const CLOCK: Clock = Clock::fixed(NOW, 0);
 
 fn creds(user_agent: Option<&str>) -> XtreamCredentials {
     XtreamCredentials {
@@ -201,10 +198,7 @@ fn xtream_timeshift_uses_the_panel_clock_and_program_length() {
     let bare = PlaybackContext::xtream(&creds(None), None, StreamFormat::Auto)
         .unwrap()
         .with_catchup_variant(CatchupVariant::RestM3u8);
-    let viewer = Clock {
-        now: NOW,
-        local_offset_secs: -5 * 3600,
-    };
+    let viewer = Clock::fixed(NOW, -5 * 3600);
     assert_eq!(
         play(resolve(Some(&bare), &ch, Some(archive), viewer)).url,
         "http://tv.example.com:8080/timeshift/demo/s3cret/60/2027-01-15:02-30/42.m3u8"

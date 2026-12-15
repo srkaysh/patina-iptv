@@ -54,11 +54,7 @@ pub(crate) trait OrganizationPort {
         playlist: Option<SourceId>,
         order: Vec<String>,
     ) -> BoxFuture<Result<(), ()>>;
-    fn favorite_provider_order(
-        &self,
-        source: SourceId,
-        keys: Vec<String>,
-    ) -> BoxFuture<Result<Vec<String>, ()>>;
+    fn reset_favorite_order(&self, source: SourceId) -> BoxFuture<Result<(), ()>>;
     fn rebased_favorite_order(&self, draft: &[String]) -> Vec<String>;
     #[allow(clippy::too_many_arguments)]
     fn save_organization_order(
@@ -973,13 +969,10 @@ impl OrganizationStore {
         let notices = self.notices();
         let tasks = self.tasks();
         if scope_kind == Kind::Favorites && edit == Edit::ResetOrder {
-            let keys = port.favorites_ordered_keys();
+            let reset = port.reset_favorite_order(source);
             self.update(Open::begin_save);
             self.tasks().spawn(Box::pin(async move {
-                let result = match port.favorite_provider_order(source, keys).await {
-                    Ok(keys) => port.save_favorite_order(Some(source), keys).await,
-                    Err(()) => Err(()),
-                };
+                let result = reset.await;
                 if store.still_open(generation) {
                     store.finish(&s, generation, result, port, notices, tasks);
                 } else if result.is_err() {
@@ -1528,12 +1521,8 @@ mod tests {
             self.0.favorite_writes.borrow_mut().push(order);
             Box::pin(async { Ok(()) })
         }
-        fn favorite_provider_order(
-            &self,
-            _source: SourceId,
-            keys: Vec<String>,
-        ) -> BoxFuture<Result<Vec<String>, ()>> {
-            Box::pin(async move { Ok(keys) })
+        fn reset_favorite_order(&self, source: SourceId) -> BoxFuture<Result<(), ()>> {
+            self.save_favorite_order(Some(source), self.favorites_ordered_keys())
         }
         fn rebased_favorite_order(&self, draft: &[String]) -> Vec<String> {
             self.0.rebase_requests.borrow_mut().push(draft.to_vec());

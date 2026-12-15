@@ -831,6 +831,22 @@ fn recordings_cannot_reconstruct_a_guide_selection() {
 }
 
 #[test]
+fn sports_absence_checks_leave_coverage_and_suppressed_evidence_to_runtime() {
+    let (root, _) = app_sources();
+    for file in ["stores/sports.rs", "stores/sports/options/panel.rs"] {
+        let source = shipped(&code(&root.join(file)));
+        let tokens = rust_tokens(&source);
+        assert!(
+            !tokens.contains(&"absence_evidence")
+                && !tokens
+                    .windows(3)
+                    .any(|part| part == ["complete_fixture_windows", ".", "get"]),
+            "{file} must ask runtime to interpret league coverage and conflicting fixtures"
+        );
+    }
+}
+
+#[test]
 fn sports_recording_leaves_guide_cell_matching_to_runtime() {
     let (root, _) = app_sources();
     let source = shipped(&code(&root.join("root/recordings.rs")));

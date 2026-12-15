@@ -92,6 +92,12 @@ impl ChannelsListPort for LiveChannelsListPort {
         crate::root::guide::list_rc_untracked(self.ui)
     }
 
+    fn channel_target(&self, row: usize) -> Option<iptv_core::live::ChannelTarget> {
+        crate::root::shared::data_version(self.ui);
+        let ch = self.channel_at(row)?;
+        iptv_guide::combined::capture_live(&*crate::wiring::runtime_owner::schedule(), ch)
+    }
+
     fn channel_row(&self, row: usize) -> Option<ChannelRowFact> {
         crate::root::shared::data_version(self.ui);
         let ch = self.channel_at(row)?;

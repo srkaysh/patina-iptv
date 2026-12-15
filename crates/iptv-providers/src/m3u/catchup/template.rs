@@ -4,7 +4,7 @@ use crate::error::CatchupError;
 use crate::time::wall_clock;
 
 /// Values a template can refer to, already corrected and buffered.
-#[derive(Clone, Copy, Debug)]
+#[derive(Debug)]
 pub(super) struct Vars<'a> {
     /// Where the replay starts (Unix seconds).
     pub from: i64,
@@ -15,11 +15,32 @@ pub(super) struct Vars<'a> {
     pub on_air: bool,
     /// Viewer's UTC offset for date-part placeholders.
     pub local_offset_secs: i32,
+    pub template_offset_at: Option<fn(i64) -> i32>,
+    /// Shared by the live URL and archive template. Repeated placeholders
+    /// must not trigger a host time-zone lookup for every occurrence.
+    pub local_times: [std::cell::OnceCell<i64>; 3],
     /// The program's XMLTV `catchup-id`.
     pub catchup_id: Option<&'a str>,
 }
 
 impl Vars<'_> {
+    fn local(&self, t: i64) -> i64 {
+        let slot = if t == self.from {
+            0
+        } else if t == self.to {
+            1
+        } else {
+            debug_assert_eq!(t, self.now);
+            2
+        };
+        *self.local_times[slot].get_or_init(|| {
+            let offset = self
+                .template_offset_at
+                .map_or(self.local_offset_secs, |at| at(t));
+            t.saturating_add(i64::from(offset))
+        })
+    }
+
     /// Replay length in seconds, at least 1.
     pub(super) fn duration(&self) -> i64 {
         self.to.saturating_sub(self.from).max(1)
@@ -116,10 +137,9 @@ fn placeholder(token: &str, vars: &Vars) -> Option<String> {
             .filter(|d| *d > 0)
             .map(|d| (v / d).to_string()),
     };
-    let local = |t: i64| t.saturating_add(i64::from(vars.local_offset_secs));
     let formatted = |t: i64| match arg {
         None => Some(t.to_string()),
-        Some(fmt) => Some(format_time(fmt, local(t))),
+        Some(fmt) => Some(format_time(fmt, vars.local(t))),
     };
     match name {
         "utc" | "start" => formatted(vars.from),
@@ -128,7 +148,7 @@ fn placeholder(token: &str, vars: &Vars) -> Option<String> {
         "duration" => divided(vars.duration()),
         "offset" => divided(vars.offset()),
         "Y" | "m" | "d" | "H" | "M" | "S" if arg.is_none() => {
-            Some(format_time(name, local(vars.from)))
+            Some(format_time(name, vars.local(vars.from)))
         }
         _ => None,
     }

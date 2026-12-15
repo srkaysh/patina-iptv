@@ -91,17 +91,20 @@ enum Capture {
 
 impl Capture {
     fn owns(&self, key: RemoteKey) -> bool {
-        *self != Self::GameCheck
-            || matches!(
-                key,
-                RemoteKey::Left
-                    | RemoteKey::Right
-                    | RemoteKey::Up
-                    | RemoteKey::Down
-                    | RemoteKey::Ok
-                    | RemoteKey::Back
-            )
+        *self != Self::GameCheck || game_check_takes(key)
     }
+}
+
+fn game_check_takes(key: RemoteKey) -> bool {
+    matches!(
+        key,
+        RemoteKey::Left
+            | RemoteKey::Right
+            | RemoteKey::Up
+            | RemoteKey::Down
+            | RemoteKey::Ok
+            | RemoteKey::Back
+    )
 }
 
 /// What takes the keys now, if anything (tracked).
@@ -116,18 +119,19 @@ fn capture(ui: nsh_core::prelude::Owner) -> Option<Capture> {
                 .is_some_and(|store| store.capturing())
                 .then_some(Capture::Editor)
         })
-        .or_else(|| crate::root::sports_watch::asking(ui).then_some(Capture::GameCheck))
+        .or_else(|| InputOwner::game_check(ui).then_some(Capture::GameCheck))
 }
 
 /// What owns input, finer than the keymap's [`Context`]: the info card and
 /// the control strip are both `Controls`, the guide's panes both `Guide`.
 /// A press that waits to tell a tap from a hold belongs to this surface.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum InputOwner {
-    Overlay(crate::shell::overlays::Overlay),
+pub(crate) enum InputOwner {
+    Overlay(Overlay),
     SettingsPlaylist(i64, PlaylistControl),
     ChannelList(iptv_presentation::channel_list::ListPane),
     Multiview,
+    GameCheck,
     PlayBar,
     Card,
     Strip,
@@ -135,38 +139,85 @@ enum InputOwner {
     Pane(Pane),
 }
 
-type Surface = (Context, InputOwner);
+impl InputOwner {
+    fn game_check(ui: Owner) -> bool {
+        crate::root::sports_watch::asking(ui)
+    }
 
-fn surface(ui: &nsh_core::prelude::Owner) -> Surface {
-    let owner = *ui;
-    let owner = if let Some(overlay) = crate::wiring::navigation::top_overlay(owner) {
-        if overlay == crate::shell::overlays::Overlay::ChannelList {
-            crate::root::channels_list::pane(owner)
+    /// Whether the game question or a matching overlay covers the video.
+    /// Consumers that distinguish screens from popups check the whole stack.
+    pub(crate) fn covers_video(ui: Owner, includes: impl Fn(Overlay) -> bool) -> bool {
+        crate::wiring::navigation::overlay_open(ui, includes) || Self::game_check(ui)
+    }
+
+    /// Whether a surface over the video owns focus while a rate switch waits.
+    pub(crate) fn defers_rate_match(ui: Owner) -> bool {
+        crate::wiring::navigation::top_overlay(ui)
+            .is_some_and(|overlay| overlay != Overlay::KeepPictureMode)
+            || Self::game_check(ui)
+            || crate::root::panels::captures_input(ui)
+            || crate::root::play_bar::shows(ui)
+    }
+
+    fn context(self) -> Context {
+        match self {
+            Self::Overlay(overlay) => overlay.key_context(),
+            Self::SettingsPlaylist(..) => Overlay::Settings.key_context(),
+            Self::ChannelList(_) => Overlay::ChannelList.key_context(),
+            Self::Multiview => Context::Multiview,
+            Self::PlayBar | Self::Card | Self::Strip => Context::Controls,
+            Self::GameCheck | Self::Video => Context::Player,
+            Self::Pane(Pane::Groups | Pane::Rail) => Context::Groups,
+            Self::Pane(_) => Context::Guide,
+        }
+    }
+}
+
+/// The uppermost input owner. Game Check yields to registered overlays and
+/// remains outside their stack because its own visibility reads that stack.
+pub(crate) fn owner(ui: Owner) -> InputOwner {
+    owner_for(ui, None)
+}
+
+fn owner_for(ui: Owner, key: Option<RemoteKey>) -> InputOwner {
+    if let Some(overlay) = crate::wiring::navigation::top_overlay(ui) {
+        if overlay == Overlay::ChannelList {
+            crate::root::channels_list::pane(ui)
                 .map(InputOwner::ChannelList)
                 .unwrap_or(InputOwner::Overlay(overlay))
-        } else if overlay == crate::shell::overlays::Overlay::Settings
-            && let Some((id, control)) = crate::root::settings_screen::focused_playlist(owner)
+        } else if overlay == Overlay::Settings
+            && let Some((id, control)) = crate::root::settings_screen::focused_playlist(ui)
         {
             InputOwner::SettingsPlaylist(id, control)
         } else {
             InputOwner::Overlay(overlay)
         }
-    } else if crate::playback::multiview::is_open(owner) {
+    } else if crate::playback::multiview::is_open(ui) {
         InputOwner::Multiview
-    } else if crate::root::chrome::mode(owner) == ViewMode::Fullscreen {
-        if crate::root::play_bar::captures(owner) {
+    } else if key.is_none_or(game_check_takes) && InputOwner::game_check(ui) {
+        InputOwner::GameCheck
+    } else if crate::root::chrome::mode(ui) == ViewMode::Fullscreen {
+        if crate::root::play_bar::captures(ui) {
             InputOwner::PlayBar
         } else {
-            match crate::root::panels::shown(owner) {
+            match crate::root::panels::shown(ui) {
                 iptv_presentation::panels::Shown::Card => InputOwner::Card,
                 iptv_presentation::panels::Shown::Controls => InputOwner::Strip,
                 _ => InputOwner::Video,
             }
         }
     } else {
-        InputOwner::Pane(crate::root::guide::focus_pane(owner))
-    };
-    (context(ui), owner)
+        InputOwner::Pane(crate::root::guide::focus_pane(ui))
+    }
+}
+
+type Surface = (Context, InputOwner);
+
+fn surface(ui: Owner, key: RemoteKey) -> Surface {
+    // A key the card passes through keeps its player owner if the card opens
+    // during the press. The capture path cuts short only the keys it takes.
+    let owner = owner_for(ui, Some(key));
+    (owner.context(), owner)
 }
 
 impl Nav {
@@ -290,13 +341,21 @@ impl InputScope {
                 if phase == Phase::Up && event.cancelled {
                     // The host ended this press without activating its key.
                     // A different key may still own the controls' deadline.
+                    let back = key == RemoteKey::Back;
                     let mut nav = self.nav.borrow_mut();
                     let cancelled = nav.presses.cancel_key(key, source.map(|time| time.down_ms));
                     nav.unconsume(key);
-                    if key == RemoteKey::Back {
+                    if back {
                         nav.back_in = None;
                     }
                     drop(nav);
+                    if back {
+                        // Android never calls platform Back for a canceled release.
+                        crate::root::chrome::apply(
+                            self.ui,
+                            crate::root::chrome::ChromeCommand::BackGuardPressed,
+                        );
+                    }
                     if cancelled {
                         release_controls(self.ui);
                     }
@@ -404,27 +463,7 @@ pub(crate) fn window<V: Interactive>(view: V, input: Stored<Option<InputScope>>)
 
 /// The surface that owns input now.
 pub fn context(ui: &nsh_core::prelude::Owner) -> Context {
-    let owner = *ui;
-    if let Some(overlay) = crate::wiring::navigation::top_overlay(owner) {
-        return overlay.key_context();
-    }
-    if crate::playback::multiview::is_open(owner) {
-        return Context::Multiview; // Up/Down/Left/Right, OK, Long OK, Menu
-    }
-    match (
-        crate::root::chrome::mode(owner),
-        crate::root::guide::focus_pane(owner),
-    ) {
-        (ViewMode::Fullscreen, _)
-            if crate::root::play_bar::captures(owner)
-                || crate::root::panels::captures_input(owner) =>
-        {
-            Context::Controls
-        }
-        (ViewMode::Fullscreen, _) => Context::Player,
-        (_, Pane::Groups | Pane::Rail) => Context::Groups,
-        _ => Context::Guide,
-    }
+    owner(*ui).context()
 }
 
 /// A named keyboard binding fires again on auto-repeat (a held arrow
@@ -781,7 +820,7 @@ fn key_event(
         keep_controls(ui);
     }
     let t = nsh_core::time::Instant::now();
-    let here = surface(&ui);
+    let here = surface(ui, key);
     let ctx = here.0;
     let (decision, deadline) = {
         let mut nav = nav.borrow_mut();
@@ -885,7 +924,7 @@ fn key_event(
                 let decision = nav
                     .borrow_mut()
                     .presses
-                    .poll(surface(&ui), crate::root::shared::now_ms(ui));
+                    .poll(surface(ui, key), crate::root::shared::now_ms(ui));
                 let Some(decision) = decision else {
                     return;
                 };

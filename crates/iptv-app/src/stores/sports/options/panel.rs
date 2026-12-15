@@ -1224,12 +1224,8 @@ impl SportsStore {
                 );
             }
             let certified = self.club_look_ahead(schedule).is_some_and(|horizon| {
-                self.snapshot.with(|snapshot| {
-                    covers(
-                        snapshot.complete_fixture_windows.get(&absence.league),
-                        horizon,
-                    )
-                })
+                self.snapshot
+                    .with(|snapshot| snapshot.evidence().covers(&absence.league, horizon))
             });
             if !certified {
                 return (

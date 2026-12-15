@@ -22,6 +22,7 @@ use crate::playback::play_bar::{
     available, bar_margin, control_label, control_label_tr, desktop_controls, estimated_height,
     measures, panel_padding, pointer_available,
 };
+use crate::shell::input::InputOwner;
 use crate::shell::ports::play_bar::LivePlayBarPort;
 pub(crate) use crate::stores::play_bar::{
     BackDestination, PlayBarCommand, PlayBarHooks, PlayBarStore, StripPick,
@@ -46,14 +47,13 @@ pub(crate) fn build_play_bar_store(owner: Owner, epoch: Instant) -> PlayBarStore
                 back_controls: Rc::new(move || crate::root::chrome::back_controls(owner)),
                 keys_shown: Rc::new(move || crate::root::chrome::keys_shown(owner)),
                 layer_accessibility_hidden: Rc::new(move || {
-                    crate::root::sports_watch::asking(owner)
-                        || crate::wiring::navigation::overlay_open(owner, |overlay| {
-                            !matches!(
-                                overlay,
-                                crate::kit::overlay::Overlay::Chooser
-                                    | crate::kit::overlay::Overlay::Description
-                            )
-                        })
+                    InputOwner::covers_video(owner, |overlay| {
+                        !matches!(
+                            overlay,
+                            crate::kit::overlay::Overlay::Chooser
+                                | crate::kit::overlay::Overlay::Description
+                        )
+                    })
                 }),
                 back_destination: Rc::new(move || {
                     if crate::playback::multiview::detour(owner) {

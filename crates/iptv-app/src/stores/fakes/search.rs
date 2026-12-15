@@ -18,10 +18,10 @@ pub(crate) struct FakeSearchPort {
     /// What every channel result resolves to.
     pub(crate) channel: Option<(usize, u32, String)>,
     program: Option<ProgramHit>,
+    resolve_override: Rc<Cell<Option<Option<usize>>>>,
     timing: Rc<Cell<(UnixTime, u8)>>,
     history: Rc<RefCell<Option<Vec<String>>>>,
     clear: Rc<Cell<u64>>,
-    ticket: Rc<Cell<u64>>,
 }
 
 impl FakeSearchPort {
@@ -91,16 +91,6 @@ impl SearchPort for FakeSearchPort {
 
     fn release_program_index(&self) {}
 
-    fn begin_search(&self) -> u64 {
-        let ticket = self.ticket.get().wrapping_add(1);
-        self.ticket.set(ticket);
-        ticket
-    }
-
-    fn search_is_current(&self, ticket: u64) -> bool {
-        self.ticket.get() == ticket
-    }
-
     fn search_channels(
         &self,
         _query: &str,
@@ -121,6 +111,9 @@ impl SearchPort for FakeSearchPort {
     }
 
     fn resolve_result_channel(&self, id: &ChannelId) -> Option<usize> {
+        if let Some(override_row) = self.resolve_override.get() {
+            return override_row;
+        }
         self.program
             .as_ref()
             .filter(|hit| &hit.identity == id)
@@ -329,5 +322,146 @@ mod tests {
         version.set(2);
         assert_eq!(runs.get(), refreshed + 1);
         owner.dispose();
+    }
+
+    #[test]
+    fn secondary_window_downgrades_catchup_to_details_while_preserving_other_outcomes() {
+        use crate::Playback;
+        use iptv_core::guide::Airing;
+        use iptv_presentation::search::{Focus, ResultId};
+
+        let rt = Runtime::default();
+        let _entered = rt.enter();
+        let start = 1_245;
+        let end = start + 60;
+        let replay = Playback::CatchUp {
+            start: 20,
+            offset: 0,
+            window: Some(iptv_guide::playback::Archive { start, end }),
+        };
+
+        // Main (surface 0) vs secondary (surface 1) across refreshed timing states
+        // and an unavailable channel.
+        let cases = [
+            // Upcoming -> refreshed to Live: both surfaces play live.
+            (
+                "upcoming-refreshed-to-live",
+                Airing::Upcoming,
+                false,
+                start,
+                Some(3),
+                Some(Some(Playback::Live)),
+                Some(Some(Playback::Live)),
+            ),
+            // Live -> refreshed to Ended with archive: main replays, secondary opens Details.
+            (
+                "live-refreshed-to-ended-catchup",
+                Airing::Live,
+                true,
+                end,
+                Some(3),
+                Some(Some(replay)),
+                Some(None),
+            ),
+            // Ended with archive: main replays, secondary opens Details.
+            (
+                "ended-with-catchup",
+                Airing::Ended,
+                true,
+                start + iptv_epg::DAY,
+                Some(3),
+                Some(Some(replay)),
+                Some(None),
+            ),
+            // Ended past archive expiry: both open Details.
+            (
+                "ended-archive-expired",
+                Airing::Ended,
+                true,
+                start + iptv_epg::DAY + 1,
+                Some(3),
+                Some(None),
+                Some(None),
+            ),
+            // Still upcoming: both open Details.
+            (
+                "upcoming-stays-upcoming",
+                Airing::Upcoming,
+                false,
+                start - 10,
+                Some(3),
+                Some(None),
+                Some(None),
+            ),
+            // Channel disappeared after search: neither surface acts.
+            (
+                "channel-unavailable",
+                Airing::Ended,
+                true,
+                start + iptv_epg::DAY,
+                None,
+                None,
+                None,
+            ),
+        ];
+
+        for (label, airing, catchup, now, resolved, expected_main, expected_secondary) in cases {
+            for (surface, expected) in [(0usize, expected_main), (1usize, expected_secondary)] {
+                let identity = ChannelId::new(None, "generated");
+                let port = FakeSearchPort {
+                    program: Some(ProgramHit {
+                        identity: identity.clone(),
+                        channel: 3,
+                        start,
+                        end,
+                        title: "Generated".into(),
+                        airing,
+                        catchup,
+                        score: iptv_search::MatchQuality::Exact,
+                    }),
+                    ..Default::default()
+                };
+                let timing = port.timing.clone();
+                let resolve_override = port.resolve_override.clone();
+                let actions = Rc::new(RefCell::new(Vec::new()));
+                let mut callbacks = hooks();
+                let watches = actions.clone();
+                let descriptions = actions.clone();
+                callbacks.watch = Rc::new(move |c, p| watches.borrow_mut().push((c, Some(p))));
+                callbacks.open_description = Rc::new(move |origin| {
+                    assert_eq!(origin.program_start, 20);
+                    descriptions.borrow_mut().push((origin.channel, None));
+                });
+                let (owner, store) = create_root(|| {
+                    SearchStore::new(
+                        surface,
+                        SearchRegistry::new(),
+                        port,
+                        Quiet,
+                        Quiet,
+                        Quiet,
+                        callbacks,
+                    )
+                });
+                store.open();
+                store.apply(SearchAction::Type("Generated".into()));
+                store.search_again();
+                timing.set((now, 1));
+                resolve_override.set(Some(resolved));
+                let focus = Focus::Result(ResultId::Program {
+                    channel: identity,
+                    start,
+                    end,
+                });
+                store.apply(SearchAction::Pick(focus));
+                let expected_vec: Vec<_> = expected.into_iter().map(|p| (3, p)).collect();
+                assert_eq!(
+                    *actions.borrow(),
+                    expected_vec,
+                    "case={label}, surface={surface}"
+                );
+                owner.dispose();
+            }
+        }
     }
 }

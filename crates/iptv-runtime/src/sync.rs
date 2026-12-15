@@ -982,6 +982,16 @@ fn failure(err: &SyncError) -> SyncFailure {
 }
 
 impl Runtime {
+    /// Captures the three portable guide visibility choices for an outgoing sync.
+    pub fn guide_choices(&self) -> iptv_sync::GuideChoices {
+        use iptv_settings::keys;
+        iptv_sync::GuideChoices {
+            favorites: self.setting_flag(keys::SHOW_FAVORITES),
+            recent: self.setting_flag(keys::SHOW_RECENT),
+            all_channels: self.setting_flag(keys::SHOW_ALL_CHANNELS),
+        }
+    }
+
     /// Only the three guide visibility choices are portable.
     pub async fn apply_guide_choices(
         self: &Rc<Self>,

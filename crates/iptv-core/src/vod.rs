@@ -263,8 +263,7 @@ impl Details {
             Progress {
                 position_ms: 0,
                 duration_ms: None,
-                completed: self.next_episode(played).is_none()
-                    || self.episodes.iter().all(|e| e.progress.completed),
+                completed: self.completed_after(played),
             }
         } else {
             Progress {
@@ -272,6 +271,10 @@ impl Details {
                 ..episode.progress
             }
         })
+    }
+
+    fn completed_after(&self, played: &Key) -> bool {
+        self.next_episode(played).is_none() || self.episodes.iter().all(|e| e.progress.completed)
     }
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -284,6 +287,59 @@ pub struct Playing {
     pub last_saved_ms: Option<u64>,
     pub ended: bool,
 }
+
+/// What the owner should publish for a sample from the current playback.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ProgressChange {
+    /// Save the current title's progress as a durable checkpoint.
+    pub checkpoint: bool,
+    /// Mark the parent series watched after saving its episode.
+    pub series_completed: bool,
+    /// This session has just reported its first end.
+    pub just_ended: bool,
+}
+
+impl Playing {
+    /// Apply an admitted media sample and update the current details projection.
+    pub fn observe_progress(
+        &mut self,
+        sample: crate::on_demand::Progress,
+        ended: bool,
+    ) -> ProgressChange {
+        const DURABLE_DELTA_MS: u64 = 5_000;
+        let progress = Progress::observed(
+            sample.position_ms,
+            sample.duration_ms.or(self.progress.duration_ms),
+            ended,
+        );
+        let completion_changed = progress.completed != self.progress.completed;
+        let checkpoint = ended
+            || completion_changed
+            || self
+                .last_saved_ms
+                .is_none_or(|ms| progress.position_ms.abs_diff(ms) >= DURABLE_DELTA_MS);
+        if checkpoint {
+            self.last_saved_ms = Some(progress.position_ms);
+        }
+        let just_ended = ended && !self.ended;
+        self.ended |= ended;
+        self.progress = progress;
+        if let Some(episode) = self.details.episodes.iter_mut().find(|e| e.key == self.key) {
+            episode.progress = progress;
+        }
+        if self.key.kind == Kind::Movie {
+            self.details.item.progress = progress;
+        }
+        ProgressChange {
+            checkpoint,
+            series_completed: (ended || (completion_changed && progress.completed))
+                && self.parent.is_some()
+                && self.details.completed_after(&self.key),
+            just_ended,
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

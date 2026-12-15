@@ -150,7 +150,28 @@ pub(crate) fn layer(store: ChannelsListStore, kit: Kit, touch: TouchHook) -> imp
         .child(
             list(
                 move || store.list_len(),
-                move |at| channel_row(store, kit, touch, at, row_focus, size),
+                move |at| {
+                    // A recycled position can outlive the press that started on it.
+                    // Replace the interactive subtree only when its channel changes.
+                    each(
+                        move || {
+                            store
+                                .channel_target(at.index())
+                                .into_iter()
+                                .collect::<Vec<_>>()
+                        },
+                        |target| (target.key.clone(), target.identity.clone()),
+                        move |rendered, _| {
+                            let current = move || {
+                                let shown = rendered.try_get()?;
+                                let row = at.index();
+                                (store.is_open_untracked() && store.channel_target(row)? == shown)
+                                    .then_some(row)
+                            };
+                            channel_row(store, kit, touch, at, row_focus, size, current)
+                        },
+                    )
+                },
             )
             .estimated_item_size(list_rows::pitch(size, ROW_TWO))
             .element_ref(&rows)
@@ -313,7 +334,14 @@ fn channel_row(
     at: Position,
     focus: Memo<Option<(usize, bool)>>,
     size: Scale,
+    current: impl Fn() -> Option<usize> + Copy + 'static,
 ) -> impl IntoElement {
+    let open_menu = move || {
+        touch.notify();
+        if let Some(row) = current() {
+            store.open_channel_menu_for_row(row);
+        }
+    };
     let entry = computed(move || store.channel_row(at.index()));
     let focus = move || focus.get().filter(|f| f.0 == at.index());
     let focused = move || kit.keys_shown() && focus().is_some_and(|f| f.1);
@@ -328,16 +356,12 @@ fn channel_row(
         })
         .on_press(move || {
             touch.notify();
-            store.tap_row(at.index());
+            if let Some(row) = current() {
+                store.tap_row(row);
+            }
         })
-        .on_long_press(move || {
-            touch.notify();
-            store.open_channel_menu_for_row(at.index());
-        })
-        .on_context_menu(move |_: &nsh_core::ContextMenuEvent| {
-            touch.notify();
-            store.open_channel_menu_for_row(at.index());
-        })
+        .on_long_press(open_menu)
+        .on_context_menu(move |_: &nsh_core::ContextMenuEvent| open_menu())
         .flex_row()
         .items_center()
         .child(when(
@@ -401,10 +425,7 @@ fn channel_row(
                                     &[("channel", channel.as_str().into())],
                                 )
                             },
-                            move || {
-                                touch.notify();
-                                store.open_channel_menu_for_row(at.index());
-                            },
+                            open_menu,
                         )
                         .test_id("channel-list-more"),
                     )

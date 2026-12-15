@@ -1690,3 +1690,202 @@ fn history_order_startup_before_submit() {
     let Some(home) = isolated!() else { return };
     history_on_startup(&home, HistoryReply::BeforeSubmit);
 }
+
+const SEARCH_MAIN: &str = "app-ui";
+const SEARCH_AUX: &str = "auxiliary-player-1";
+
+fn open_window_search(app: &mut crate::Headless, root: &str) {
+    step(app.press_remote_in(nsh_tv::RemoteKey::Search, Some(root)));
+    step(app.wait_for(&format!("id:{root} >> id:search-field")));
+}
+
+fn close_window_search(app: &mut crate::Headless, root: &str) {
+    step(app.press(&format!("id:{root} >> id:search-screen >> label:Close")));
+    step(app.wait_for_gone(
+        &format!("id:{root} >> id:search-screen"),
+        Duration::from_secs(5),
+    ));
+}
+
+fn type_in_window_search(app: &mut crate::Headless, root: &str, text: &str) {
+    step(app.type_text(&format!("id:{root} >> id:search-field"), text));
+    step(app.wait_for(&format!("id:{root} >> id:search-screen >> text:Searching…")));
+    step(app.wait_for(&format!(
+        "id:{root} >> id:search-screen >> text:Programs · 0"
+    )));
+}
+
+fn open_two_search_windows(
+    home: &crate::isolated::Home,
+) -> (crate::Headless, Props, crate::support::Server) {
+    let (mut app, props, server) = launch(home);
+    step(app.wait_for("id:guide-row >> text:Local A"));
+    step(
+        app.wait_outside("stored guide adopted", Duration::from_secs(20), || {
+            iptv_app::startup::marked("guide window shown")
+        }),
+    );
+    step(app.right_click("id:guide-row >> text:Local B"));
+    open_in_new_window(&mut app);
+    step(
+        app.wait_outside("the window plays Local B", Duration::from_secs(10), || {
+            iptv_app::player_has_source(1) && has_published_source(&props, 1)
+        }),
+    );
+    step(app.wait_for("id:auxiliary-player-1 >> label:Video"));
+    // A late index publication would rerun both queries and mask a lost timer.
+    // Finish it before measuring any overlapping edits.
+    let index = iptv_runtime::boundary_delay::hold_next("search", "program_index");
+    open_window_search(&mut app, SEARCH_MAIN);
+    step(app.type_text("id:app-ui >> id:search-field", "Local"));
+    step(app.run_for(Duration::from_millis(200)));
+    step(app.wait_outside("index build", Duration::from_secs(5), || index.is_entered()));
+    index.release();
+    step(app.wait_for("id:app-ui >> id:search-screen >> text:Programs · 0"));
+    step(app.wait_for("id:app-ui >> id:search-screen >> text:Channels · 3"));
+    step(app.press("id:app-ui >> id:search-screen >> text:Clear"));
+    step(
+        app.wait_until("cleared main query", Duration::from_secs(5), |s| {
+            s.input_text("id:app-ui >> id:search-field").ok().flatten() == Some("")
+        }),
+    );
+    open_window_search(&mut app, SEARCH_AUX);
+    (app, props, server)
+}
+
+// The controlled clock reaches each deadline independently. Using different
+// queries makes cross-window result delivery visible as well as cancellation.
+fn overlapping_searches(home: &crate::isolated::Home, first: &str, second: &str, gap: u64) {
+    let (mut app, _props, _server) = open_two_search_windows(home);
+    type_in_window_search(&mut app, first, "Local");
+    step(app.run_for(Duration::from_millis(gap)));
+    type_in_window_search(&mut app, second, "zzzz");
+    step(app.run_for(Duration::from_millis(200)));
+    let visible = |root: &str, text: &str| {
+        app.screen()
+            .matches(&format!("id:{root} >> id:search-screen >> text:{text}"))
+            .unwrap()
+    };
+    assert!(
+        visible(second, "/Nothing found for .*zzzz/"),
+        "{second} should finish its own query"
+    );
+    assert!(
+        visible(first, "Channels · 3"),
+        "{first} lost Local after an edit in {second} at {gap} ms, still searching = {}",
+        visible(first, "Searching…")
+    );
+}
+
+#[test]
+fn search_debounce_in_main_survives_a_player_window_edit() {
+    let Some(home) = isolated!() else { return };
+    overlapping_searches(&home, SEARCH_MAIN, SEARCH_AUX, 100);
+}
+
+#[test]
+fn search_debounce_in_player_window_survives_a_main_edit() {
+    let Some(home) = isolated!() else { return };
+    overlapping_searches(&home, SEARCH_AUX, SEARCH_MAIN, 100);
+}
+
+#[test]
+fn search_debounce_after_the_other_deadline() {
+    let Some(home) = isolated!() else { return };
+    overlapping_searches(&home, SEARCH_MAIN, SEARCH_AUX, 201);
+}
+
+#[test]
+fn search_debounce_replaces_local_edits_and_shares_the_index() {
+    let Some(home) = isolated!() else { return };
+    let (mut app, _props, _server) = open_two_search_windows(&home);
+    type_in_window_search(&mut app, SEARCH_AUX, "Loc");
+    step(app.run_for(Duration::from_millis(100)));
+    // Both status labels are already visible from the first edit.
+    let field = "id:auxiliary-player-1 >> id:search-field";
+    step(app.type_text(field, "al"));
+    step(app.wait_until(
+        "second edit completed Local",
+        Duration::from_secs(5),
+        |screen| screen.input_text(field).ok().flatten() == Some("Local"),
+    ));
+    step(app.run_for(Duration::from_millis(100)));
+    assert!(
+        app.screen()
+            .matches("id:auxiliary-player-1 >> id:search-screen >> text:Searching…")
+            .unwrap()
+    );
+    step(app.run_for(Duration::from_millis(100)));
+    step(app.wait_for("id:auxiliary-player-1 >> id:search-screen >> text:Channels · 3"));
+    type_in_window_search(&mut app, SEARCH_MAIN, "Local");
+    step(app.run_for(Duration::from_millis(100)));
+    close_window_search(&mut app, SEARCH_MAIN);
+    open_window_search(&mut app, SEARCH_MAIN);
+    type_in_window_search(&mut app, SEARCH_MAIN, "Local");
+    step(app.run_for(Duration::from_millis(100)));
+    assert!(
+        app.screen()
+            .matches("id:app-ui >> id:search-screen >> text:Searching…")
+            .unwrap()
+    );
+    step(app.run_for(Duration::from_millis(100)));
+    step(app.wait_for("id:app-ui >> id:search-screen >> text:Channels · 3"));
+    close_window_search(&mut app, SEARCH_AUX);
+    close_window_search(&mut app, SEARCH_MAIN);
+    open_window_search(&mut app, SEARCH_MAIN);
+    step(app.type_text("id:app-ui >> id:search-field", "Local"));
+    step(app.wait_for("id:app-ui >> id:search-screen >> text:Programs · …"));
+    step(app.run_for(Duration::from_millis(30)));
+    step(app.wait_for("id:app-ui >> id:search-screen >> text:Programs · 0"));
+}
+
+#[test]
+fn search_debounce_just_before_the_other_deadline() {
+    let Some(home) = isolated!() else { return };
+    overlapping_searches(&home, SEARCH_MAIN, SEARCH_AUX, 199);
+}
+
+#[test]
+fn search_debounce_at_the_other_deadline() {
+    let Some(home) = isolated!() else { return };
+    overlapping_searches(&home, SEARCH_MAIN, SEARCH_AUX, 200);
+}
+
+#[test]
+fn search_debounce_survives_the_other_screen_closing() {
+    let Some(home) = isolated!() else { return };
+    let (mut app, _props, _server) = open_two_search_windows(&home);
+    type_in_window_search(&mut app, SEARCH_MAIN, "Local");
+    step(app.run_for(Duration::from_millis(100)));
+    type_in_window_search(&mut app, SEARCH_AUX, "zzzz");
+    close_window_search(&mut app, SEARCH_AUX);
+    open_window_search(&mut app, SEARCH_AUX);
+    step(app.run_for(Duration::from_millis(400)));
+    assert_eq!(
+        app.screen()
+            .input_text("id:auxiliary-player-1 >> id:search-field")
+            .unwrap(),
+        Some("")
+    );
+    assert!(
+        !app.screen()
+            .matches("id:auxiliary-player-1 >> id:search-screen >> text:Searching…")
+            .unwrap()
+    );
+    assert!(
+        !app.screen()
+            .matches("id:auxiliary-player-1 >> id:search-screen >> text:/Nothing found/")
+            .unwrap()
+    );
+    assert!(
+        !app.screen()
+            .matches("id:app-ui >> id:search-screen >> text:Searching…")
+            .unwrap(),
+        "main still typing after the other window closed"
+    );
+    assert!(
+        app.screen()
+            .matches("id:app-ui >> id:search-screen >> text:Channels · 3")
+            .unwrap()
+    );
+}

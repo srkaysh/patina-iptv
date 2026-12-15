@@ -389,10 +389,7 @@ async fn stale_result_does_not_overwrite_portal_session() {
                 Some(&shared_ctx),
                 &page.items.items[0],
                 None,
-                iptv_guide::playback::Clock {
-                    now: 0,
-                    local_offset_secs: 0,
-                },
+                iptv_guide::playback::Clock::fixed(0, 0),
             ) else {
                 panic!("expected StalkerLink resolution");
             };

@@ -7,6 +7,11 @@ Use these questions to review a workflow. A good result is a rule that can
 change in one owner and a caller that can request a complete operation.
 Counting imports or root calls alone cannot tell us whether we got there.
 
+[Choose a layer](../architecture.md#where-a-piece-of-code-belongs) ·
+[Recognize failure patterns](#recurring-failure-patterns) ·
+[Compare designs](#refactoring-scorecard) ·
+[Check the boundaries](#what-we-enforce)
+
 ## Five principles
 
 ### 1. Put the decision with the owner of its inputs
@@ -81,6 +86,73 @@ all dependencies along that path, including construction, callbacks and
 forwarders. Count any new obligations, including ordering and timing.
 A view that formats a value and a caller that makes an admission decision
 from the same value require different reviews.
+
+## Recurring failure patterns
+
+These are questions for review. An observed dependency is a reason to
+inspect behavior. To call it a defect, show the outcome on the affected
+path. More than one pattern can explain a single failure.
+
+| Architectural weakness | Failure to look for | How to check |
+| --- | --- | --- |
+| Duplicated business decisions | Entry points disagree about the same request. | Replay the same facts through each entry point. Compare the decision separately from local feedback. |
+| Implicit protocols | One caller omits or repeats a required step. | Trace every success and failure path. Count effects such as notices, writes and releases. |
+| Missing identity preservation | A gesture or pending write affects replacement content. | Start on A, recycle its row or replace its source with B, then finish. Check that B is untouched. |
+| Incorrect ownership | A late result overwrites newer state. | Start A, commit B, deliver A last and verify B remains current. |
+| Temporal coupling | Advancing the clock changes which action completes. | Hold a lookup across expiry. Exercise just before, exactly at and just after the deadline. |
+| Business rules embedded in the UI | A policy change requires a mounted screen to test. | Supply explicit data and time to the owner. Keep a separate test of the actual screen and subscription. |
+| Incomplete lifecycle handling | Canceled work still publishes an effect. | Cancel before and after acceptance. Verify which effects must stop and which accepted writes must drain. |
+
+A [Settings relock](https://github.com/teng-lin/patina-iptv/pull/969)
+exposed a duplicated decision. One writer missed the freshness check.
+The [repository](../../crates/iptv-runtime/src/store_service/parental_repo.rs)
+now uses `settings_grant_current()` at four enforcement points. Keep all
+four checks. Each write can observe a grant that changed since the prompt.
+
+The [Sports recording lookup](https://github.com/teng-lin/patina-iptv/pull/1009)
+shows why a shared operation still runs more than once. Each lookup uses
+one schedule snapshot to resolve the current row, program and minute.
+The post-approval lookup needs a fresh snapshot. Reusing the first result
+across the PIN prompt would undo that protection.
+
+## Refactoring scorecard
+
+Use this comparison when changing a decision or operation boundary.
+Record the base and candidate commits, the entry points and the behavior
+that must stay the same. For a defect, first demonstrate the failure on
+the base. A correctness fix can be valuable with unchanged call counts.
+
+| Measure | Compare before and after |
+| --- | --- |
+| Change propagation | Apply the same small hypothetical rule change to both designs. Count production files, consumer files outside the owner and predicate sites. Report tests, generated records and wiring separately. |
+| Caller obligations | List what each caller must collect, order, recheck or pair. Include the longest path and any construction steps. |
+| Independent decisions | Count places that can answer the same question differently. Track necessary enforcement points separately. |
+| Boundary correctness | List planned and passing cases for normal use, cancellation, expiry, replacement and disposal. Name missing platform evidence. |
+| Independent testability | Identify which policy cases run without NSH. Deliberately change the rule and verify the intended tests fail. Exercise real UI wiring separately. |
+
+As a control, change a detail that belongs to one caller, such as the
+manual PiP explanation. It should stay local on both designs. Remove both
+experimental changes before submitting the implementation.
+
+Compare the same revision of the scanner on both trees. Separate raw
+facts interpreted by another owner, ordered calls and cross-feature
+dependencies from delegated decisions, commands and construction wiring.
+Inspect added dependencies as well as removed ones. Include new states,
+public APIs, production lines and repeated I/O where relevant.
+
+- **Adopt** when the named responsibility becomes simpler or independently
+  testable, behavior holds and the local control stays local.
+- **Hold** when an untested path could change the conclusion, or only the
+  totals improved.
+- **Narrow or discard** when the change creates a second authority, loses
+  a necessary check or adds a fragile ordering requirement. Keep a
+  separately proven correctness fix.
+
+For timing failures use the [stability guide](../test-stability.md).
+Seed relevant wall times explicitly, including minute and hour rollover,
+midnight and both daylight-saving transitions. Keep the monotonic app
+clock separate from worker completion. Distinguish a reproduced flake
+from a plausible risk found by inspection.
 
 ## What changed our judgment
 

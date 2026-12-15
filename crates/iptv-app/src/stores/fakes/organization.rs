@@ -135,13 +135,11 @@ impl OrganizationPort for FakeOrganizationPort {
         Box::pin(async move { if fail { Err(()) } else { Ok(()) } })
     }
 
-    fn favorite_provider_order(
-        &self,
-        _source: SourceId,
-        keys: Vec<String>,
-    ) -> BoxFuture<Result<Vec<String>, ()>> {
-        let fail = self.state.fail_load.get();
-        Box::pin(async move { if fail { Err(()) } else { Ok(keys) } })
+    fn reset_favorite_order(&self, source: SourceId) -> BoxFuture<Result<(), ()>> {
+        if self.state.fail_load.get() {
+            return Box::pin(async { Err(()) });
+        }
+        self.save_favorite_order(Some(source), self.favorites_ordered_keys())
     }
 
     fn rebased_favorite_order(&self, draft: &[String]) -> Vec<String> {

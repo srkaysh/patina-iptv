@@ -2039,6 +2039,71 @@ fn certified_league_week_across_dst(now: i64, midnight: i64) {
 }
 
 #[test]
+fn bye_row_and_open_panel_follow_current_coverage_and_official_time() {
+    with_store(Hooks::default(), |store| {
+        let league = LeagueKey("nfl".into());
+        let group = GroupKey::League(league.clone());
+        let club = team("nfl:juniper", "Juniper");
+        let mut snapshot = Snapshot {
+            complete_fixture_windows: [(league.clone(), store.window())].into(),
+            directory: [(league.clone(), vec![club.clone()])].into(),
+            ..Snapshot::default()
+        };
+        store.publish(Some(snapshot.clone()));
+        let absence = store.absences(&group).remove(0);
+        assert_eq!(absence.interval, store.window());
+        let panel = Panel::Absence(absence);
+        let check = |snapshot: &Snapshot, expected: bool| {
+            store.publish(Some(snapshot.clone()));
+            assert_eq!(!store.absences(&group).is_empty(), expected);
+            assert_eq!(store.panel_rows(&panel).is_some(), expected);
+        };
+        for (start, end, certified) in [
+            (-599, 21_600, false),
+            (-600, 21_599, false),
+            (-601, 21_601, true),
+            (-600, 21_600, true),
+        ] {
+            snapshot
+                .complete_fixture_windows
+                .insert(league.clone(), interval(start, end));
+            check(&snapshot, certified);
+        }
+
+        // The official kickoff of a visible game takes precedence over its airing.
+        let mut game = event("generated-visible", 0, EventStatus::Scheduled);
+        game.league = league;
+        game.participants = vec![club];
+        let key = game.key.clone();
+        snapshot.events.push(game.clone());
+        for (start, end, absent) in [
+            (-660, -600, true),
+            (-660, -599, false),
+            (21_599, 21_660, false),
+            (21_600, 21_660, true),
+        ] {
+            snapshot
+                .official_reminder_times
+                .insert(key.clone(), interval(start, end));
+            check(&snapshot, absent);
+        }
+
+        // Suppressed fixtures arrive without a separate official time.
+        snapshot.events.clear();
+        snapshot.official_reminder_times.clear();
+        game.key = EventKey("generated-suppressed".into());
+        game.interval = Some(interval(21_599, 21_660));
+        snapshot.suppressed_fixtures.push(game);
+        check(&snapshot, false);
+        snapshot.suppressed_fixtures.clear();
+        check(&snapshot, true);
+        store.publish(None);
+        assert!(store.absences(&group).is_empty());
+        assert!(store.panel_rows(&panel).is_none());
+    });
+}
+
+#[test]
 fn a_partial_or_short_schedule_window_makes_no_absence_claim() {
     with_store(Hooks::default(), |store| {
         let nfl = LeagueKey("nfl".into());

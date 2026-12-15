@@ -50,6 +50,18 @@ impl Pickers {
     }
 }
 
+/// Settings can review a pending restore even when it cannot open a new file.
+pub(crate) fn settings_offer(
+    key: &str,
+    pickers: Pickers,
+    restore_is_pending: impl FnOnce() -> bool,
+) -> bool {
+    match key {
+        "general.backup" => pickers.create,
+        _ => pickers.open || restore_is_pending(),
+    }
+}
+
 #[cfg(feature = "test-support")]
 static PICKERS_FOR_TEST: std::sync::Mutex<Option<Pickers>> = std::sync::Mutex::new(None);
 
@@ -241,11 +253,7 @@ impl BackupStore {
         if !port.has_workers() {
             return false;
         }
-        let pickers = self.pickers.get();
-        match key {
-            "general.backup" => pickers.create,
-            _ => pickers.open || port.restore_is_pending(),
-        }
+        settings_offer(key, self.pickers.get(), || port.restore_is_pending())
     }
 
     pub(crate) fn available(self) -> bool {

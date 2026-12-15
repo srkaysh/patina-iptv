@@ -15,6 +15,7 @@
 //!   the opacity stays).
 
 use nsh_core::prelude::*;
+use nsh_core::{TouchEvent, TouchPhase};
 
 use super::pan::Pan;
 use crate::kit::facts::{Kit, TouchHook};
@@ -37,6 +38,40 @@ type CellContent = (
     Memo<Option<usize>>,
     Memo<Option<String>>,
 );
+
+/// A timeline slot can display a different program before a hold fires.
+/// Keep only the pressed content, without retaining the catalog.
+#[derive(PartialEq, Eq)]
+struct HeldProgram {
+    channel: iptv_core::live::ChannelTarget,
+    epoch: i64,
+    program: Program,
+    listing: Option<Listing>,
+    // A correction can change seconds without changing the displayed minutes.
+    occurrence: Option<iptv_guide::playback::Archive>,
+}
+
+impl HeldProgram {
+    fn capture(
+        catalog: &dyn iptv_core::guide::Schedule,
+        channel: usize,
+        program: Program,
+    ) -> Option<Self> {
+        Some(Self {
+            channel: iptv_guide::combined::capture_live(catalog, channel)?,
+            epoch: catalog.epoch_unix(),
+            program,
+            listing: catalog.listing(channel, program),
+            occurrence: iptv_guide::combined::listing_window(catalog, channel, program.start),
+        })
+    }
+}
+
+enum Hold {
+    Idle,
+    Pressed(Box<HeldProgram>),
+    Canceled,
+}
 
 pub(super) fn cell(
     store: GuideStore,
@@ -155,15 +190,24 @@ pub(super) fn cell(
         });
         true
     };
-    let open_actions = move || {
-        let Some(p) = program() else {
-            return;
-        };
+    let held = stored(Hold::Idle);
+    let capture = move || {
+        let p = program()?;
+        let catalog = (store.hooks().catalog)();
+        HeldProgram::capture(&*catalog, channel.get_untracked()?, p).map(Box::new)
+    };
+    let open_actions = move |p: Program| {
         touch.notify();
         if focus_program(p) {
             (store.hooks().open_timeline_context)();
         }
     };
+    let open_current = move || {
+        if let Some(p) = program() {
+            open_actions(p);
+        }
+    };
+    let begin = move || capture().map_or(Hold::Canceled, Hold::Pressed);
     appearance::program_cell(size)
         .test_id("guide-program")
         .accessible(true)
@@ -173,8 +217,66 @@ pub(super) fn cell(
             ..Default::default()
         })
         .label(label)
-        .on_long_press(open_actions)
-        .on_context_menu(move |_: &nsh_core::ContextMenuEvent| open_actions())
+        // Scroll views can delay PressDown. Remember the first touch before
+        // that delay, and use PressDown for hosts that only send presses.
+        .on_touch(move |event: &TouchEvent| match event.phase {
+            TouchPhase::Start => held.with(|slot| {
+                // Android keeps the original timer running on another finger.
+                *slot = if event.points.len() == 1 {
+                    begin()
+                } else {
+                    Hold::Canceled
+                };
+            }),
+            // A second finger may lift before the delayed PressDown.
+            TouchPhase::End if event.points.iter().any(|point| !point.changed) => {
+                held.with(|slot| *slot = Hold::Canceled)
+            }
+            TouchPhase::Cancel | TouchPhase::End => held.with(|slot| *slot = Hold::Idle),
+            TouchPhase::Move => {}
+        })
+        .on_press_down(move || {
+            held.with(|slot| {
+                if matches!(slot, Hold::Idle) {
+                    *slot = begin();
+                }
+            })
+        })
+        .on_press_up(move || held.with(|slot| *slot = Hold::Idle))
+        .on_long_press(move || {
+            let Hold::Pressed(pressed) = held.with(|slot| std::mem::replace(slot, Hold::Idle))
+            else {
+                return;
+            };
+            let Some(ch) = channel.get_untracked() else {
+                return;
+            };
+            let p = pressed.program;
+            let hooks = store.hooks();
+            let catalog = (hooks.catalog)();
+            if key.get_untracked().as_ref() != Some(&pressed.channel.key)
+                || !programs.with_untracked(|ps| ps.contains(&p))
+                || catalog.program_at(ch, p.start) != p
+                || HeldProgram::capture(&*catalog, ch, p).as_ref() != Some(&pressed)
+                || (store.facts().game_guide.is_some() && !(hooks.game_guide_includes)(ch, p))
+            {
+                return;
+            }
+            open_actions(p);
+        })
+        .on_context_menu(move |_: &nsh_core::ContextMenuEvent| open_current())
+        // Accessibility long clicks have no preceding touch to validate.
+        .accessibility_actions(move || {
+            vec![nsh_core::AccessibilityActionDef {
+                name: "longpress".into(),
+                label: Some(crate::kit::i18n::tr("More options").into()),
+            }]
+        })
+        .on_accessibility_action(move |action: &str| {
+            if action == "longpress" {
+                open_current();
+            }
+        })
         .absolute()
         .top(move || {
             px(

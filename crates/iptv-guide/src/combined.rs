@@ -438,6 +438,20 @@ pub fn live_identity(schedule: &dyn Schedule, channel: usize) -> Option<iptv_cor
     })
 }
 
+/// Match the instant used by EpgSchedule::program_at. A gap or a generated
+/// channel has no EPG occurrence and retains its existing minute-based path.
+pub fn listing_window(
+    schedule: &dyn Schedule,
+    channel: usize,
+    start: i32,
+) -> Option<crate::playback::Archive> {
+    let (epg, local) = epg_channel(schedule, channel)?;
+    epg.archive_at(
+        local,
+        iptv_core::guide::unix_of(schedule, start).checked_add(59)?,
+    )
+}
+
 /// Preserve the owning guide's exact airing behind a row and display minute.
 pub fn recording_target(
     schedule: &dyn Schedule,
@@ -515,6 +529,12 @@ mod tests {
         let a = all.program_at(0, minute);
         let b = all.program_at(1, minute);
         assert_eq!(a, b);
+        let expected = Some(crate::playback::Archive {
+            start: t,
+            end: t + 3600,
+        });
+        assert_eq!(listing_window(&all, 0, a.start), expected);
+        assert_eq!(listing_window(&all, 1, b.start), expected);
         assert_eq!(
             all.listing(0, a),
             Some(Listing::Title("Alpha program".into()))
@@ -524,10 +544,7 @@ mod tests {
             Some(Listing::Title("Beta program".into()))
         );
         assert_eq!(all.description(1, b).as_deref(), Some("Beta description"));
-        let clock = crate::playback::Clock {
-            now: t + 7200,
-            local_offset_secs: 0,
-        };
+        let clock = crate::playback::Clock::fixed(t + 7200, 0);
         for (channel, name) in [(0, "Alpha"), (1, "Beta")] {
             let live = all.resolve_from(channel, None, 0, clock).ready().unwrap();
             assert!(

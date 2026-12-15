@@ -5,6 +5,7 @@ pub mod backtest;
 #[cfg(feature = "native")]
 pub mod coverage;
 mod directory;
+mod evidence;
 pub(crate) mod fence;
 mod fixture_links;
 pub mod fixtures;
@@ -38,7 +39,8 @@ use std::future::Future;
 use std::rc::Rc;
 use std::sync::Arc;
 
-pub use directory::{listed_teams, participant_roster_names, roster_team_key};
+pub use directory::{listed_teams, participant_roster_names, roster_team_key, schedule_team_key};
+pub use evidence::FixtureEvidence;
 pub use local::guide_cups::GuideCupAiring;
 pub use reminders::{Kickoff, ReminderNotice, ReminderTime, SavedReminderTap};
 

@@ -8,7 +8,10 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use iptv_nav::Action;
-use iptv_presentation::library::guide_assign::{Effect, Key, Picker, Row, Subject};
+pub(crate) use iptv_presentation::library::guide_assign::CurrentBinding as NowFact;
+use iptv_presentation::library::guide_assign::{
+    Effect, Key, Picker, Row, Subject, has_existing_assignment,
+};
 use iptv_presentation::request_state::Epoch;
 use iptv_runtime::data::assign::{Applied, Choice, Current};
 use iptv_runtime::model::{GuideChannel, SourceId};
@@ -29,19 +32,6 @@ pub(crate) struct LoadedGuideData {
     pub(crate) channels: Vec<GuideChannel>,
     pub(crate) feeds: Vec<(iptv_epg::FeedId, String)>,
     pub(crate) current: Current,
-}
-
-/// Read-only fact describing the channel's current guide binding.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) enum NowFact {
-    NoGuide,
-    Bound {
-        name: String,
-        source: String,
-        is_override: bool,
-    },
-    PendingOverride,
-    Unmatched,
 }
 
 /// Read-only fact describing a single row in the guide chooser list.
@@ -294,7 +284,7 @@ impl GuideAssignStore {
     }
 
     pub(crate) fn now_fact(self) -> Option<NowFact> {
-        self.read(project_now_fact)
+        self.read(Picker::current_binding)
     }
 
     pub(crate) fn is_busy(self) -> bool {
@@ -429,38 +419,6 @@ impl GuideAssignStore {
                 );
             }
         }
-    }
-}
-
-fn has_existing_assignment(current: &Current) -> bool {
-    matches!(
-        current.choice,
-        Some(Choice::Channel { .. } | Choice::NoGuide)
-    ) || current.bound.is_some()
-        || current.has_legacy_override
-}
-
-fn project_now_fact(picker: &Picker) -> NowFact {
-    let subject = picker.subject();
-    let bound = subject.current.bound.as_ref().map(|(feed, id, kind)| {
-        let name = subject
-            .channels
-            .iter()
-            .find(|c| c.feed == *feed && c.epg_channel == *id)
-            .and_then(|c| c.name.clone())
-            .unwrap_or_else(|| id.clone());
-        NowFact::Bound {
-            name,
-            source: picker.feed_name(*feed).to_owned(),
-            is_override: matches!(kind, iptv_epg::MatchKind::Override),
-        }
-    });
-    match (&subject.current.choice, bound) {
-        (Some(Choice::NoGuide), _) => NowFact::NoGuide,
-        (_, Some(bound)) => bound,
-        (Some(Choice::Channel { .. }), None) => NowFact::PendingOverride,
-        (None, None) if subject.current.has_legacy_override => NowFact::PendingOverride,
-        _ => NowFact::Unmatched,
     }
 }
 
@@ -1013,6 +971,122 @@ mod tests {
             assert_eq!(port.keyboard_dismissals.get(), 4);
             // Back when already closed returns false.
             assert!(!store.back());
+        });
+        owner.dispose();
+    }
+
+    #[test]
+    fn assignment_presence_and_current_binding_precedence_preserve_empty_and_automatic_cases() {
+        let rt = nsh_core::element::Runtime::default();
+        let _entered = rt.enter();
+        let (owner, ()) = create_root(|| {
+            let port = Rc::new(FakePort::default());
+            let store = test_store(&port);
+
+            // 1. Choice::Automatic alone with no bound match or legacy override does not
+            //    keep an empty chooser open.
+            port.push_channel(SourceId(1), "ch-auto", "Auto Channel");
+            let auto_empty = port.push_load();
+            store.open(0);
+            auto_empty
+                .send(LoadedGuideData {
+                    channels: Vec::new(),
+                    feeds: Vec::new(),
+                    current: Current {
+                        choice: Some(Choice::Automatic),
+                        bound: None,
+                        has_legacy_override: false,
+                    },
+                })
+                .ok();
+            port.poll_tasks();
+            assert!(!store.is_open());
+            assert_eq!(
+                port.notices.borrow().last().cloned(),
+                Some(StoreNotice::NoGuideDataStored)
+            );
+
+            // 2. Choice::NoGuide beats a stale bound override and stays open with no
+            //    candidates so the viewer can switch back to Automatic or close with Back.
+            port.push_channel(SourceId(1), "ch-noguide", "No Guide Channel");
+            let noguide_tx = port.push_load();
+            store.open(1);
+            noguide_tx
+                .send(LoadedGuideData {
+                    channels: Vec::new(),
+                    feeds: vec![(iptv_epg::FeedId(1), "Main Guide".into())],
+                    current: Current {
+                        choice: Some(Choice::NoGuide),
+                        bound: Some((
+                            iptv_epg::FeedId(1),
+                            "stale.epg".into(),
+                            iptv_epg::MatchKind::Override,
+                        )),
+                        has_legacy_override: true,
+                    },
+                })
+                .ok();
+            port.poll_tasks();
+            assert!(store.is_open());
+            assert_eq!(store.now_fact(), Some(NowFact::NoGuide));
+            assert!(store.back());
+            assert!(!store.is_open());
+
+            // 3. Automatic bound match uses catalog channel name + feed title and marks
+            //    is_override = false; when bound id is absent from channels, falls back to id.
+            port.push_channel(SourceId(1), "ch-bound", "Bound Channel");
+            let bound_tx = port.push_load();
+            store.open(2);
+            let mut loaded = sample_loaded();
+            loaded.current = Current {
+                choice: Some(Choice::Automatic),
+                bound: Some((
+                    iptv_epg::FeedId(1),
+                    "one".into(),
+                    iptv_epg::MatchKind::TvgId,
+                )),
+                has_legacy_override: false,
+            };
+            bound_tx.send(loaded).ok();
+            port.poll_tasks();
+            assert_eq!(
+                store.now_fact(),
+                Some(NowFact::Bound {
+                    name: "Guide One".into(),
+                    source: "Main Guide".into(),
+                    is_override: false,
+                })
+            );
+
+            port.push_channel(SourceId(1), "ch-missing-bound", "Missing Bound Channel");
+            let missing_bound_tx = port.push_load();
+            store.close();
+            store.open(3);
+            missing_bound_tx
+                .send(LoadedGuideData {
+                    channels: Vec::new(),
+                    feeds: Vec::new(),
+                    current: Current {
+                        choice: None,
+                        bound: Some((
+                            iptv_epg::FeedId(7),
+                            "missing.id".into(),
+                            iptv_epg::MatchKind::Name,
+                        )),
+                        has_legacy_override: false,
+                    },
+                })
+                .ok();
+            port.poll_tasks();
+            assert!(store.is_open());
+            assert_eq!(
+                store.now_fact(),
+                Some(NowFact::Bound {
+                    name: "missing.id".into(),
+                    source: String::new(),
+                    is_override: false,
+                })
+            );
         });
         owner.dispose();
     }

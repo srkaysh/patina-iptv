@@ -396,10 +396,7 @@ impl App {
         let Some(s) = self.schedule.clone() else {
             return false;
         };
-        let clock = Clock {
-            now: wall_secs(),
-            local_offset_secs: self.local_offset_secs,
-        };
+        let clock = Clock::fixed(wall_secs(), self.local_offset_secs);
         match s.resolve(channel, archive, clock) {
             Resolution::Play(source) if !crate::exec::allowed(&source.url, source.public_only) => {
                 host().emit(
