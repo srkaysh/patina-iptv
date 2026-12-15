@@ -339,12 +339,7 @@ fn the_finished_panel_hides_a_relocked_replay_in_the_cached_snapshot() {
     step(app.back());
     step(app.wait_for_gone("id:sports-screen", WAIT));
 
-    let (entered, release) = iptv_app::hold_analysis();
-    step(
-        app.wait_outside("the cached replay cannot refresh", WAIT, || {
-            entered.try_recv().is_ok()
-        }),
-    );
+    let release = crate::sports_playback::hold_analysis(app);
     let opens = iptv_app::player_opens(0);
     step(app.press("id:guide-row >> label:/Meridian Sport 2$/"));
     step(app.run_for(DELAY));

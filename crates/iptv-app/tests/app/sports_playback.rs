@@ -191,6 +191,19 @@ pub(super) fn select(app: &mut Headless) {
     step(app.run_for(DELAY));
 }
 
+/// Keep the cached Sports snapshot in place until the caller drops the sender.
+#[track_caller]
+pub(super) fn hold_analysis(app: &mut Headless) -> std::sync::mpsc::Sender<()> {
+    let (entered, release) = iptv_app::hold_analysis();
+    // wait_outside may recheck its predicate after the inner screen wait succeeds.
+    let mut ready = false;
+    step(app.wait_outside("Sports analysis worker held", WAIT, || {
+        ready = ready || entered.try_recv().is_ok();
+        ready
+    }));
+    release
+}
+
 pub(super) fn wait_open(app: &mut Headless, before: u64) {
     step(
         app.wait_outside("native player publishes a new source", WAIT, || {

@@ -1036,12 +1036,7 @@ fn the_strip_and_live_panel_hide_relocked_channels_in_the_cached_snapshot() {
     let mut fixture = launch(&server, home, false, &["Local B", "Local C"]);
     let app: &mut Headless = &mut fixture.app;
     play_locked_summit(app);
-    let (entered, release) = iptv_app::hold_analysis();
-    step(app.wait_outside(
-        "the Sports refresh cannot replace the cached snapshot",
-        WAIT,
-        || entered.try_recv().is_ok(),
-    ));
+    let release = crate::sports_playback::hold_analysis(app);
     let opens = iptv_app::player_opens(0);
     step(app.press_key("up"));
     step(app.run_for(DELAY));
