@@ -176,7 +176,6 @@ organization	channel_playlist
 organization	check_playlist_sort_write
 organization	drag_editing
 organization	edit_organization
-organization	favorite_provider_order
 organization	favorites_ordered_keys
 organization	guide_blocks
 organization	is_desktop
@@ -188,6 +187,7 @@ organization	playlists_by_hand
 organization	rebased_favorite_order
 organization	rename_organization_item
 organization	reorder_playlists
+organization	reset_favorite_order
 organization	save_favorite_order
 organization	save_organization_order
 organization	set_guide_block
