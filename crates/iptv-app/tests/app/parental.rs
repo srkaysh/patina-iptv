@@ -159,7 +159,7 @@ fn unlock_settings(app: &mut Headless, pin: &str) {
 }
 
 // Let the store worker finish verifying the PIN before waiting on the destination.
-fn wait_for_unlock(app: &mut Headless) {
+pub(super) fn wait_for_unlock(app: &mut Headless) {
     step(app.wait_for_gone("id:parental-card", Duration::from_secs(20)));
 }
 

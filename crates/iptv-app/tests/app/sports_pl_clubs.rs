@@ -319,6 +319,7 @@ fn the_finished_panel_hides_a_relocked_replay_in_the_cached_snapshot() {
     step(app.press("id:guide-row >> label:/Meridian Sport 1$/"));
     step(app.run_for(DELAY));
     unlock(app);
+    crate::parental::wait_for_unlock(app);
     wait_open(app, opens);
 
     let game = "Abbotsleigh – Kestrel Park Rangers";

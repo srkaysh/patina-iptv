@@ -1528,6 +1528,7 @@ fn reauthorize_during_channel_pin(home: crate::isolated::Home, grant: bool) {
     send(app, "reauthorize", json!({"token": token, "allowed": true}));
     if grant {
         unlock(app);
+        crate::parental::wait_for_unlock(app);
     } else {
         step(app.press("id:parental-cancel"));
     }
@@ -1620,6 +1621,7 @@ fn interrupt_guide_switch(home: crate::isolated::Home, menu: bool) {
         step(app.wait_for(PIN_PROMPT));
         assert_eq!(iptv_app::player_opens(0), opens);
         unlock(app);
+        crate::parental::wait_for_unlock(app);
         step(app.wait_for_gone(PIN_PROMPT, WAIT));
         ready_live_source(app, &source, Some(token), &server.url("/c.m3u8"));
     }
