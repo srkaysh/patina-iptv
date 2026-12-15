@@ -21,7 +21,7 @@ use crate::headless::Headless;
 use crate::personalization::{self, step};
 
 /// The props the app last sent each native component.
-type Props = Arc<Mutex<HashMap<NodeId, HashMap<String, Value>>>>;
+pub(super) type Props = Arc<Mutex<HashMap<NodeId, HashMap<String, Value>>>>;
 
 const NOTICE: &str = "id:rate-match-notice";
 const PROMPT: &str = "id:keep-picture-mode";
@@ -35,7 +35,7 @@ fn node(app: &Headless, test_id: &str) -> NodeId {
         .id
 }
 
-fn send(app: &mut Headless, test_id: &str, name: &str, data: Value) {
+pub(super) fn send(app: &mut Headless, test_id: &str, name: &str, data: Value) {
     app.engine().control().dispatch_event(
         node(app, test_id),
         EventKind::NativeEvent,
@@ -60,13 +60,13 @@ fn prop(app: &Headless, props: &Props, test_id: &str, name: &str) -> Value {
 
 /// The display mode the app asks for now: `modeId`, or `None` for the
 /// system's own.
-fn requested(app: &Headless, props: &Props) -> Option<u64> {
+pub(super) fn requested(app: &Headless, props: &Props) -> Option<u64> {
     prop(app, props, "device-signals", "displayMode")["modeId"].as_u64()
 }
 
 /// 4K at 29.97 (active), 50 and 59.94; an identified TV on the device's
 /// own port, so what is kept is stored.
-fn display(active: u32) -> Value {
+pub(super) fn display(active: u32) -> Value {
     let mode = |id: u32, hz: f64| json!({ "id": id, "width": 3840, "height": 2160, "hz": hz });
     let hz = [29.970_029_830_932_617, 50.0, 59.940_059_661_865_234];
     json!({
@@ -78,7 +78,7 @@ fn display(active: u32) -> Value {
     })
 }
 
-fn pacing(token: u64, fps: f64, presented: f64) -> Value {
+pub(super) fn pacing(token: u64, fps: f64, presented: f64) -> Value {
     json!({
         "token": token, "fps": fps, "measured": fps, "hdr": "sdr", "speed": 1.0,
         "clean": true, "decoded": fps, "rendered": fps, "presented": presented,
@@ -138,25 +138,29 @@ fn launch(home: Home, mut settings: Settings) -> Rig {
     let props: Props = Arc::default();
     let observed = props.clone();
     let fixture = personalization::start_with_setup(home, settings, move |app| {
-        app.observe(move |_, batch| {
-            let mut props = observed.lock().unwrap();
-            for item in &batch.items {
-                if let MountItem::ComponentProps { id, props: changed } = item {
-                    let entry = props.entry(*id).or_default();
-                    for (name, value) in changed {
-                        let value = value.clone().unwrap_or(Value::Null);
-                        let value = if name.as_ref() == "source" {
-                            crate::support::upstream_source(&value)
-                        } else {
-                            value
-                        };
-                        entry.insert(name.to_string(), value);
-                    }
-                }
-            }
-        });
+        observe_props(app, observed);
     });
     Rig { fixture, props }
+}
+
+pub(super) fn observe_props(app: &mut Headless, observed: Props) {
+    app.observe(move |_, batch| {
+        let mut props = observed.lock().unwrap();
+        for item in &batch.items {
+            if let MountItem::ComponentProps { id, props: changed } = item {
+                let entry = props.entry(*id).or_default();
+                for (name, value) in changed {
+                    let value = value.clone().unwrap_or(Value::Null);
+                    let value = if name.as_ref() == "source" {
+                        crate::support::upstream_source(&value)
+                    } else {
+                        value
+                    };
+                    entry.insert(name.to_string(), value);
+                }
+            }
+        }
+    });
 }
 
 #[test]
@@ -209,25 +213,35 @@ impl Rig {
     /// The main player's source token, once it has one: a busy machine
     /// can take a while to tune (waited for, never assumed).
     fn token(&mut self) -> u64 {
-        let id = node(&self.fixture.app, "video-player");
-        let props = self.props.clone();
-        let current = || {
-            props
-                .lock()
-                .unwrap()
-                .get(&id)
-                .and_then(|map| map.get("source"))
-                .and_then(|v| v["token"].as_u64())
-        };
-        if current().is_none() {
-            step(self.fixture.app.wait_outside(
-                "main player source token",
-                Duration::from_secs(10),
-                || current().is_some(),
-            ));
-        }
-        current().expect("main player source token")
+        source_token(&mut self.fixture.app, &self.props, None)
     }
+}
+
+pub(super) fn source_token(app: &mut Headless, props: &Props, path: Option<&str>) -> u64 {
+    let id = node(app, "video-player");
+    let current = || {
+        props
+            .lock()
+            .unwrap()
+            .get(&id)
+            .and_then(|map| map.get("source"))
+            .filter(|source| {
+                path.is_none_or(|path| {
+                    source["url"]
+                        .as_str()
+                        .is_some_and(|url| url.ends_with(path))
+                })
+            })
+            .and_then(|v| v["token"].as_u64())
+    };
+    if current().is_none() {
+        step(
+            app.wait_outside("main player source token", Duration::from_secs(10), || {
+                current().is_some()
+            }),
+        );
+    }
+    current().expect("main player source token")
 }
 
 #[test]
