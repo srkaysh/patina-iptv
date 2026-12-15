@@ -87,16 +87,12 @@ pub(super) async fn update(owner: &Rc<Runtime>, prompts: &impl UpdatePrompts, ve
             0 | 4 => break 4,
             5 => break 5,
             8 => break 8,
-            3 if !owner.recording_background_needed() && owner.shutdown_recording_host() => {
-                if owner.recording_background_needed() {
-                    owner.start_recordings();
-                } else {
-                    host_stopped = true;
-                    prompts.flush_bookmarks();
-                    crate::host::diagnostics::flush();
-                    // SAFETY: the native generation fence accepts approval only for this live session.
-                    unsafe { patina_sparkle_allow_restart(session.0) };
-                }
+            3 if owner.shutdown_recording_host_for_update() == Some(true) => {
+                host_stopped = true;
+                prompts.flush_bookmarks();
+                crate::host::diagnostics::flush();
+                // SAFETY: the native generation fence accepts approval only for this live session.
+                unsafe { patina_sparkle_allow_restart(session.0) };
             }
             _ => {}
         }

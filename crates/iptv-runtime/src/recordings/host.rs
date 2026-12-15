@@ -288,6 +288,22 @@ impl Runtime {
                 .stopped,
         )
     }
+    /// Retires the recording host when the installer is ready to close Patina.
+    ///
+    /// Returns `None` if recording needs to continue or work arrived during
+    /// retirement, `Some(false)` if shutdown has not completed, and
+    /// `Some(true)` when the installer may proceed.
+    pub fn shutdown_recording_host_for_update(&self) -> Option<bool> {
+        if self.recording_background_needed() {
+            return None;
+        }
+        let stopped = self.shutdown_recording_host_if_idle()?;
+        if stopped && self.recording_background_needed() {
+            self.start_recordings();
+            return None;
+        }
+        Some(stopped)
+    }
     /// [`stop_captures`] for this runtime's recordings.
     pub fn stop_captures(&self, why: EarlyStop) -> usize {
         self.recordings.shared().stop_captures(why)

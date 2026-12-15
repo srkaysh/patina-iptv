@@ -2213,6 +2213,36 @@ fn an_active_reservation_prevents_idle_shutdown_before_it_claims_the_job() {
     assert!(state.execution().shutdown.is_canceled());
 }
 
+#[test]
+fn update_retirement_refuses_an_active_reservation_before_the_job_is_published() {
+    let directory = tempfile::tempdir().unwrap();
+    let owner = owner(directory.path());
+    assert_eq!(owner.shutdown_recording_host_for_update(), Some(true));
+
+    let state = owner.recordings.shared();
+    {
+        let mut execution = state.execution();
+        execution.started = true;
+        execution.generation = 1;
+    }
+    let id = JobId(1);
+    {
+        let mut data = state.lock();
+        data.ready = true;
+        let lease = data.lease(1);
+        data.active.insert(id, (lease, CancelToken::new()));
+    }
+
+    assert!(!owner.recording_background_needed());
+    assert_eq!(owner.shutdown_recording_host_for_update(), None);
+    assert!(!state.execution().shutdown.is_canceled());
+
+    let mut data = state.lock();
+    data.active.remove(&id);
+    data.completed_run = 1;
+    data.stopped = true;
+}
+
 #[tokio::test]
 async fn a_missing_guide_listing_is_refused_at_the_accepting_write() {
     let directory = tempfile::tempdir().unwrap();
