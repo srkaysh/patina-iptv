@@ -50,6 +50,7 @@ pub use cast_handoff_trace::{
 };
 
 pub use guide::{header::debug_overlay, timeline};
+pub use host::configure_allocator;
 pub use host::diagnostics::{flush as flush_diagnostics, install as install_diagnostics};
 pub use host::set_tui_mode;
 #[cfg(feature = "test-support")]

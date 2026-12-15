@@ -262,14 +262,14 @@ fn resume_channel_waits_while_the_add_playlist_wizard_is_open() {
             group: None,
             name: "Generated Channel 1".into(),
         };
-        let mode = fx.chrome.mode_untracked();
+        let mode = untracked(|| fx.chrome.mode());
         fx.wizard.open_add();
         assert!(fx.wizard.is_open_untracked());
 
         // The saved source finishes signing in after Add Playlist opened.
         apply(ui, resume());
         assert_eq!(crate::root::player::playing_untracked(ui), None);
-        assert_eq!(fx.chrome.mode_untracked(), mode);
+        assert_eq!(untracked(|| fx.chrome.mode()), mode);
         assert!(fx.wizard.is_open_untracked());
         assert!(fx.player.wants_resume());
 
@@ -277,7 +277,7 @@ fn resume_channel_waits_while_the_add_playlist_wizard_is_open() {
         fx.wizard.close_after_external_import();
         apply(ui, resume());
         assert_eq!(crate::root::player::playing_untracked(ui), Some(1));
-        assert_eq!(fx.chrome.mode_untracked(), ViewMode::Fullscreen);
+        assert_eq!(untracked(|| fx.chrome.mode()), ViewMode::Fullscreen);
         fx.dispose();
     });
 }
@@ -442,6 +442,52 @@ fn library_changes_publish_the_tick_before_enforcing_external_player_state() {
         assert_eq!(*active_at_library_tick.borrow(), [true]);
         assert_eq!(shared.library_version(), 1);
         assert!(external_player.active().is_none());
+        owner.dispose();
+    });
+}
+
+#[test]
+fn refresh_progress_updates_activity_and_identifies_terminal_trim_states() {
+    use iptv_core::add_playlist::{FailureKind, ImportCounts, ImportFailure};
+    use iptv_runtime::model::{Activity, SourceId};
+
+    let done = Activity::Done(Ok(ImportCounts::default()));
+    let rejected = Activity::Rejected(ImportFailure::new(FailureKind::Network));
+    assert!(!should_trim_heap_after_refresh(Some(&Activity::Running(
+        None
+    ))));
+    assert!(!should_trim_heap_after_refresh(Some(&Activity::Checking(
+        None
+    ))));
+    assert!(should_trim_heap_after_refresh(Some(&done)));
+    assert!(should_trim_heap_after_refresh(Some(&rejected)));
+    assert!(should_trim_heap_after_refresh(None));
+
+    with_application(|_| {
+        let (owner, shared) = create_root(|| {
+            let shared = SharedStore::new();
+            FixtureStores::default().with(shared).provide();
+            shared
+        });
+        let source = SourceId(1);
+
+        apply(
+            owner,
+            RuntimeEvent::RefreshProgress(source, Some(Activity::Running(None))),
+        );
+        assert!(matches!(
+            shared.library_activity().get(&source),
+            Some(Activity::Running(None))
+        ));
+
+        apply(owner, RuntimeEvent::RefreshProgress(source, Some(done)));
+        assert!(matches!(
+            shared.library_activity().get(&source),
+            Some(Activity::Done(_))
+        ));
+
+        apply(owner, RuntimeEvent::RefreshProgress(source, None));
+        assert!(!shared.library_activity().contains_key(&source));
         owner.dispose();
     });
 }

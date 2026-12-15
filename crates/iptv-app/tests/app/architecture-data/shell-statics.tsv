@@ -40,6 +40,7 @@ host/native/platform_data.rs	ANDROID_FILES	Android files directory handle.
 host/native/platform_data.rs	HOST_STOP	The root owner's weak handle for off-thread host callbacks.
 host/native/platform_data.rs	TEST_DIRECTORY	Test-only explicit isolated storage handle.
 host/native/platform_data.rs	TUI_DEMO_PROFILE	Process-owned directory and ephemeral store key for the temporary terminal demo.
+host/native/process.rs	TRIM_IN_FLIGHT	Coalesces background glibc malloc_trim(0) requests.
 host/native/recording_host/android.rs	HOST	JNI VM/class handle for the recording host.
 host/native/simulator_entitlements.rs	ENTITLEMENTS	Immutable iOS simulator plist section.
 host/playlist_files/android.rs	HOST	Picked playlist documents JNI class handle.

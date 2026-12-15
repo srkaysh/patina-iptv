@@ -67,6 +67,13 @@ pub enum Cmd {
     /// Test observation of this worker's actual guarded downstream relay.
     #[cfg(all(test, target_os = "linux"))]
     WriteTimeouts(Sender<usize>),
+    /// Override `demuxer-max-bytes` / `demuxer-max-back-bytes` applied on each
+    /// load, for tests that exercise stalled-writer backpressure.
+    #[cfg(all(test, target_os = "linux"))]
+    OverrideDemuxerCache {
+        max_bytes: &'static str,
+        max_back_bytes: &'static str,
+    },
     /// A bounded synthetic pending command; never changes production ordering.
     #[cfg(all(test, target_os = "linux"))]
     Hold {
@@ -449,6 +456,14 @@ fn execute(mpv: &Mpv, cmd: Cmd, bridge: &mut Bridge, stats: &PlaybackStats) -> V
             Vec::new()
         }
         #[cfg(all(test, target_os = "linux"))]
+        Cmd::OverrideDemuxerCache {
+            max_bytes,
+            max_back_bytes,
+        } => {
+            bridge.demuxer_cache_override = Some((max_bytes, max_back_bytes));
+            Vec::new()
+        }
+        #[cfg(all(test, target_os = "linux"))]
         Cmd::Hold { entered, release } => {
             entered.send(()).unwrap();
             // The test parent supervises the entire drop handshake.
@@ -476,6 +491,11 @@ fn execute(mpv: &Mpv, cmd: Cmd, bridge: &mut Bridge, stats: &PlaybackStats) -> V
             // Also clears the bridge's spare options.
             for (name, value) in &options {
                 mpv.set(name, value);
+            }
+            #[cfg(all(test, target_os = "linux"))]
+            if let Some((max_bytes, max_back_bytes)) = bridge.demuxer_cache_override {
+                mpv.set("demuxer-max-bytes", max_bytes);
+                mpv.set("demuxer-max-back-bytes", max_back_bytes);
             }
             bridge.retire_transport();
             let url = if url
@@ -706,6 +726,8 @@ enum GuardFault {
 struct Bridge {
     #[cfg(all(test, target_os = "linux"))]
     guard_fault: Option<GuardFault>,
+    #[cfg(all(test, target_os = "linux"))]
+    demuxer_cache_override: Option<(&'static str, &'static str)>,
     policy: super::Policy,
     guarded: bool,
     playback_diagnostics: bool,
@@ -758,6 +780,8 @@ impl Bridge {
         Bridge {
             #[cfg(all(test, target_os = "linux"))]
             guard_fault: None,
+            #[cfg(all(test, target_os = "linux"))]
+            demuxer_cache_override: None,
             policy: super::default_policy,
             guarded: true,
             playback_diagnostics: false,

@@ -7,6 +7,7 @@
 
 #[cfg(target_os = "linux")]
 fn main() -> impl std::process::Termination {
+    iptv_app::configure_allocator();
     iptv_app::install_diagnostics();
     iptv_app::exit_background_recorder_launch();
     use nsh_platform_linux as platform;

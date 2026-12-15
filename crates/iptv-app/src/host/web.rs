@@ -375,6 +375,10 @@ pub(crate) fn process_age() -> Option<Duration> {
 
 pub(crate) fn log_library_base() {}
 
+pub fn configure_allocator() {}
+
+pub(crate) fn trim_unused_heap() {}
+
 /// An image's size from its header (NSH's own probe is native only).
 pub(crate) fn image_extent(bytes: &[u8]) -> super::Extent {
     match imagesize::blob_size(bytes) {

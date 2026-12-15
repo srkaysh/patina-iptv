@@ -2058,9 +2058,10 @@ fn a_recording_resumes_by_range_after_its_paused_writer_expires() {
         iptv_net::recording_file::RecordingFile::start(path).unwrap()
     };
     let mut player = Player::new();
-    let native = player.inner.mpv.as_ref().unwrap();
-    assert!(native.try_set("demuxer-max-bytes", "16KiB"));
-    assert!(native.try_set("demuxer-max-back-bytes", "0"));
+    player.inner.send(worker::Cmd::OverrideDemuxerCache {
+        max_bytes: "16KiB",
+        max_back_bytes: "0",
+    });
     player.set("paused", json!(true));
     player.set(
         "source",

@@ -182,9 +182,9 @@ pub(crate) fn splash_artwork() -> nsh_core::element::ImageSrc {
 /// The host's public entry points, re-exported at the crate root (a
 /// platform's native components).
 #[cfg(not(target_family = "wasm"))]
-pub use native::exports;
+pub use native::{configure_allocator, exports};
 #[cfg(target_family = "wasm")]
-pub use web::exports;
+pub use web::{configure_allocator, exports};
 
 static TUI_MODE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
