@@ -47,3 +47,39 @@ return slots, runtime state access, and answers when a window has no store.
 For playback-to-chooser dependencies it shows counts from `playback/` and from
 its feature modules in `root/`, plus their union. The artifact names the caller
 files for each operation. Scanner fixtures run in the app test harness.
+
+### Reading the structural coupling report
+
+Fresh scans classify each side with the same scanner. The third column of
+`root-functions.tsv` splits the former `feature-operation` label into `fact`,
+`decision` and `command`. Window entry evidence, workflow and forwarding
+labels remain intact. The reporter still accepts older three- and four-column
+inventories. Without scans on both sides it omits the category deltas.
+
+Review the following generated files in each side of the CI artifact.
+
+| File | Row and purpose |
+|---|---|
+| `operation-roles.tsv` | Root or store function path and inferred role, even for entry points. Signatures, verb conventions and return types suggest actions and decisions. |
+| `operation-categories.tsv` | Caller file, operation and primary category for each distinct edge from `store-root-operation-edges.tsv`. |
+| `root-call-categories.tsv` | Caller file, target, category, relation and count. This joins roles onto `root-call-sites.tsv`, which counts explicit call tokens, including repeats. |
+| `protocol-candidates.tsv` | File, function, earlier operation and later operation. Review whether the caller really has to perform both operations in order. |
+
+The edge table counts newly added and removed identities separately. A retained
+edge that changes role affects the category deltas only. A raw fact that is
+also a forwarder still counts once. Category 5 counts forwarder declarations.
+Category 3 counts calls between root modules. Same-feature calls are shown
+separately and excluded from the historical root-to-root total.
+
+For review, a boolean decision with a matching store method that posts a
+notice is a possible notifying guard. A decision followed by a notification
+marks the notification edge in that file. An untracked variant counts as
+duplication only when that file also uses its counterpart. An explicit store
+lookup counts as ambient access. Unresolved labels stay visible.
+
+These are source patterns. The protocol scan groups calls to distinct
+functions on the same feature within a lexical path, separates sibling match
+arms, if branches and callbacks, and looks for import cancellation tracking
+before submission on the same named receiver. It does not prove reachability,
+resolve all aliases, expand macros or infer effects across functions. A
+rendering read may be legitimate. Check the code before considering a change.

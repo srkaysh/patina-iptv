@@ -93,6 +93,10 @@ impl Imports {
         imports
     }
 
+    pub fn into_paths(self) -> impl Iterator<Item = (String, Vec<String>)> {
+        self.0.into_iter()
+    }
+
     pub fn contains(&self, name: &str) -> bool {
         self.0.contains_key(name)
     }

@@ -679,7 +679,7 @@ fn root_classification_covers_builders_entries_features_and_forwarders() {
             r#"
             pub fn build_pilot(player: PlayerStore, guide: GuideStore) { player.start(); guide.focus(); }
             pub fn conditional(owner: Owner) { WindowStores::of(owner).guide.map_or(0, |store| store.focus()); }
-            pub fn title(player: PlayerStore) { player.title(); }
+            pub fn title(player: PlayerStore) -> String { player.title() }
             pub fn default(player: PlayerStore) { player.default(); }
         "#,
         ),
@@ -699,7 +699,7 @@ fn root_classification_covers_builders_entries_features_and_forwarders() {
         "root/pilot.rs\tbuild_pilot\tbuilder-or-workflow\t-",
         "root/pilot.rs\tconditional\tentry-point\t-",
         "root/pilot.rs\tdefault\tforwarder\t-",
-        "root/pilot.rs\ttitle\tfeature-operation\t-",
+        "root/pilot.rs\ttitle\tfact\t-",
         "root/player.rs\tpause\tforwarder\t-",
         "root/player.rs\tplaying\tforwarder\t-",
     ];
@@ -1322,4 +1322,116 @@ fn a_registered_back_callback_is_not_an_effect_input() {
         ),
     ]);
     assert_eq!(result, ["guide\tshared\tdata_version\ttrigger"]);
+}
+
+#[test]
+fn protocol_candidates_respect_branches_and_handler_boundaries() {
+    let source = Source::parse(
+        "root/view.rs",
+        "view",
+        r#"
+        use crate::root::media as output;
+        fn request() {
+            if output::can_open() {
+                output::notify_action();
+            } else {
+                output::play();
+            }
+        }
+        fn bind() {
+            register(|| output::first());
+            register(|| output::second());
+            match action {
+                A => output::open(),
+                B => output::close(),
+            }
+        }
+        #[cfg(test)]
+        fn fake() { output::start(); output::stop(); }
+    "#,
+    );
+    let runtime = Source::parse(
+        "jobs.rs",
+        "runtime",
+        r#"
+        fn accepted() { svc.track_import_cancel(token); svc.submit_import(job); }
+        fn separate() { a.track_import_cancel(token); b.submit_import(job); }
+        fn reversed() { svc.submit_import(job); svc.track_import_cancel(token); }
+    "#,
+    );
+    let rows = super::categories::candidates(&[source], &[runtime]);
+    assert_eq!(
+        rows,
+        [
+            "root/view.rs\trequest\troot::media::can_open\troot::media::notify_action",
+            "root/view.rs\trequest\troot::media::can_open\troot::media::play",
+            "runtime/jobs.rs\taccepted\tsvc.track_import_cancel\tsvc.submit_import",
+        ]
+    );
+}
+
+#[test]
+fn root_call_detail_includes_same_feature_without_changing_historical_totals() {
+    let src = r#"
+        fn open() {
+            crate::root::view::lookup();
+            crate::root::other::show::<Option<T>>();
+            crate::root::other::show();
+        }
+        #[cfg(test)]
+        mod tests {
+            fn test() { crate::root::other::show(); }
+        }
+    "#;
+    let file = "root/view/details.rs";
+    let detail = super::super::counts::root_call_rows(file, src);
+    assert_eq!(
+        detail,
+        [
+            "root/view/details.rs\troot::other::show\tlateral\t2",
+            "root/view/details.rs\troot::view::lookup\tsame\t1"
+        ]
+    );
+    assert!(super::super::counts::file_counts(file, src).contains(&(
+        "root-call-sites",
+        "root".into(),
+        2
+    )));
+}
+
+#[test]
+fn role_evidence_distinguishes_a_silent_predicate_and_a_notification() {
+    let app = [
+        Source::parse(
+            "stores/example.rs",
+            "example",
+            r#"
+            impl Example {
+                fn entry_blocked(&self) -> bool { self.notices().notify(Warning); true }
+                fn exit_blocked(&self) -> bool { false }
+            }
+        "#,
+        ),
+        Source::parse(
+            "root/example.rs",
+            "example",
+            r#"
+            pub fn entry_blocked() -> bool { store().entry_blocked() }
+            pub fn exit_blocked() -> bool { store().exit_blocked() }
+            pub use actions::start as go;
+            #[cfg(test)]
+            fn fake() {}
+        "#,
+        ),
+        Source::parse("root/example/actions.rs", "example", "pub fn start() {}"),
+    ];
+    assert_eq!(
+        super::categories::roles(&app),
+        [
+            "root::example::actions::start\tcommand",
+            "root::example::entry_blocked\tguard",
+            "root::example::exit_blocked\tdecision",
+            "root::example::go\tcommand",
+        ]
+    );
 }

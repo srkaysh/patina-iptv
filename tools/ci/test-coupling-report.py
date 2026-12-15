@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Exercise the report with synthetic lists in a real two-commit Git history."""
+from collections import Counter
 import importlib.util
 from pathlib import Path
 import subprocess
@@ -262,6 +263,91 @@ playback-root\topen\troot/play_bar.rs
 playback-root\topen_more\troot/play_bar.rs
 """)
         self.assertEqual(REPORT.playback_chooser_counts(None), (2, 3, 5, 3))
+
+    def test_pilot_inventory_categories_from_synthetic_source(self):
+        # Two versions of the same policy experiment. The names differ from the
+        # real feature to keep this fixture independent of Git and product code.
+        tree = REPORT.ROOT
+        (tree / "crates/iptv-runtime/src").mkdir(parents=True)
+        src = tree / "crates/iptv-app/src"
+        for folder in ("stores", "root", "playback"):
+            (src / folder).mkdir(parents=True)
+        self.rows("converted-stores", "")
+        self.rows("converted-store-needs", "")
+        (src / "stores/output.rs").write_text("""
+            impl OutputStore {
+                pub fn action_blocked(&self) -> bool { self.notices().notify(Warning); true }
+            }
+        """, encoding="utf-8")
+        policy = src / "root/output.rs"
+        # File-to-operation identities, as in store-root-operation-edges.tsv.
+        # A site used twice in the same file still only adds one edge.
+        def scan(api, consumers):
+            policy.write_text(api, encoding="utf-8")
+            edges = []
+            for file, names in consumers.items():
+                calls = []
+                for name in names.split():
+                    edges.append((file, f"root::output::{name}"))
+                    if name[0].islower():
+                        calls.append(f"crate::root::output::{name}(ui);")
+                (src / file).write_text("fn route() {" + "".join(calls) + "}", encoding="utf-8")
+            with patch.object(REPORT, "ROOT", Path(__file__).resolve().parents[2]):
+                REPORT.scan_tree(tree, self.data)
+            return REPORT.categories(self.data, edges, REPORT.architecture_counts(self.data))
+
+        routes = ("playback/open.rs", "playback/start.rs", "root/tune.rs", "root/jobs.rs", "root/games.rs")
+        base = scan("""
+            pub fn is_active(ui: Owner) -> bool { true }
+            pub fn is_pending(ui: Owner) -> bool { false }
+            pub fn action_blocked(ui: Owner) -> bool { store(ui).action_blocked() }
+        """, {
+            **dict.fromkeys(routes, "action_blocked"),
+            "playback/open.rs": "is_active is_pending action_blocked",
+            "playback/tiles.rs": "is_pending action_blocked",
+            "playback/window.rs": "is_active is_pending",
+        })
+        query = "pub fn output_restriction(ui: Owner) -> Option<Rule> { None }"
+        pilot = scan(query + """
+            pub fn output_restriction_untracked(ui: Owner) -> Option<Rule> { output_restriction(ui) }
+            pub fn notify_refusal(ui: Owner) {}
+        """, {
+            **dict.fromkeys(routes, "output_restriction_untracked notify_refusal"),
+            "root/games.rs": "output_restriction_untracked notify_refusal Rule",
+            "playback/tiles.rs": "output_restriction",
+            "playback/window.rs": "output_restriction output_restriction_untracked",
+        })
+        revised = scan(query + "pub fn refuse_action(ui: Owner) -> bool { false }", {
+            **dict.fromkeys(routes, "refuse_action"),
+            "playback/open.rs": "output_restriction refuse_action",
+            "playback/tiles.rs": "output_restriction",
+            "playback/window.rs": "output_restriction",
+        })
+        self.assertEqual(Counter(base.edges.values()), {"fact": 5, "guard": 6})
+        self.assertEqual(Counter(pilot.edges.values()),
+                         {"decision": 7, "paired": 5, "type": 1, "variant": 1})
+        self.assertEqual(Counter(revised.edges.values()), {"decision": 3, "command": 5})
+        self.assertEqual([report.relations["lateral"] for report in (base, pilot, revised)], [3, 6, 3])
+        out = []
+        REPORT.category_tables(out, pilot, base)
+        self.assertIn("| 2 · Query then notice | 5 | 0 | 0 | 5 | 5 | 5 |", out)
+        self.assertIn("| 1 · Fact | 0 | 5 | 5 | 0 | -5 | -5 |", out)
+
+    def test_category_totals_do_not_double_count_or_disguise_reclassifications(self):
+        self.rows("operation-roles", "root::a::status\tfact\n")
+        self.rows("protocol-candidates", "")
+        self.rows("root-call-sites", "root/a.rs\troot::a::status\tsame\t1\n"
+                  "root/b.rs\troot::a::status\tlateral\t2\n")
+        edge = ("root/b.rs", "root::a::status")
+        base = REPORT.categories(self.data, [edge], {("root-call-sites", "root"): 2})
+        self.rows("operation-roles", "root::a::status\tdecision\n")
+        head = REPORT.categories(self.data, [edge], None)
+        out = []
+        REPORT.category_tables(out, head, base)
+        self.assertIn("| 7 · Decision | 1 | 0 | 0 | 0 | 1 | 2 |", out)
+        self.assertIn("Retained edges with a changed role: 1", "\n".join(out))
+        with self.assertRaisesRegex(ValueError, "does not reconcile"):
+            REPORT.categories(self.data, [edge], {})
 
     def test_invalid_revision_fails_instead_of_looking_like_missing_data(self):
         with self.assertRaises(subprocess.CalledProcessError):

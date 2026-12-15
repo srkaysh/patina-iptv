@@ -4,8 +4,9 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::path::Path;
 
-use super::super::counts::count_rows;
+use super::super::counts::{count_rows, root_call_rows};
 use super::super::files::{app_sources_at, file_name, shipped, sources, store_file_sets};
+use super::categories;
 use super::measure;
 use super::scan::{RootEntryEvidence, Scan};
 use super::source::Source;
@@ -48,6 +49,7 @@ pub(crate) fn write_report(root: &Path, round_one: &Path, output: &Path) -> std:
 
     let counts = count_rows(&app_root, &files)?;
     let mut app = Vec::new();
+    let mut sites = Vec::new();
     let mut size = BTreeMap::<String, usize>::new();
     for path in files {
         let file = file_name(&app_root, &path);
@@ -58,6 +60,7 @@ pub(crate) fn write_report(root: &Path, round_one: &Path, output: &Path) -> std:
                 .unwrap_or(tree)
         });
         let raw = fs::read_to_string(&path)?;
+        sites.extend(root_call_rows(&file, &raw));
         if !file.ends_with("/tests.rs") {
             *size.entry(tree.to_owned()).or_default() += shipped(&raw).lines().count();
         }
@@ -87,6 +90,12 @@ pub(crate) fn write_report(root: &Path, round_one: &Path, output: &Path) -> std:
         ("absent-stores", measure::absent_rows(&scan)),
         ("app-size", size),
         ("architecture-counts", counts),
+        ("root-call-sites", sites),
+        ("operation-roles", categories::roles(&app)),
+        (
+            "protocol-candidates",
+            categories::candidates(&app, &runtime),
+        ),
     ] {
         records.sort_unstable();
         records.dedup();
