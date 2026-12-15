@@ -6,7 +6,7 @@ use iptv_core::guide::Schedule;
 use iptv_core::multiview::MAX_SURFACES;
 use iptv_nav::Action;
 use iptv_presentation::channel_picker::{ChannelPicker, Pane};
-use iptv_presentation::lists::{Entry, ListId, VisibleEntries};
+use iptv_presentation::lists::{Entry, VisibleEntries};
 use iptv_presentation::multiview::Layout;
 use nsh_core::prelude::*;
 
@@ -531,7 +531,7 @@ pub(crate) fn bind_picker(owner: Owner) {
 
 pub(crate) fn open_picker(owner: Owner) {
     let catalog = crate::wiring::runtime_owner::schedule();
-    let group = ListId::of(crate::root::guide::list_entry_untracked(owner), &*catalog);
+    let group = crate::root::guide::list_id_untracked(owner, &*catalog);
     let channel = crate::playback::multiview::pick_from(owner).and_then(|c| catalog.channel_key(c));
     picker_command(
         owner,

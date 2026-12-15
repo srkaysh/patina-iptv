@@ -468,13 +468,7 @@ pub(crate) fn watch_focused(ui: nsh_core::prelude::Owner) {
             crate::playback::browse_playback::select(ui, channel)
         }
         crate::guide::ProgramSelection::Replay => {
-            let list = {
-                let list = crate::root::guide::list_rc_untracked(ui);
-                iptv_presentation::lists::ListId::of(
-                    list.entry(),
-                    &*crate::wiring::runtime_owner::schedule(),
-                )
-            };
+            let list = crate::root::guide::list_id_untracked(ui, &**view.catalog());
             crate::playback::archive_playback::select(ui, list, channel, program, false);
         }
         crate::guide::ProgramSelection::Upcoming | crate::guide::ProgramSelection::Unavailable => {

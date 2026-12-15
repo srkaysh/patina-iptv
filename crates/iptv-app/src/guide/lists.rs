@@ -107,21 +107,7 @@ pub fn rail(ui: nsh_core::prelude::Owner) -> Vec<RailItem> {
 const PLAYER_WINDOW_RAIL: [RailItem; 2] = [RailItem::Search, RailItem::Tv];
 
 fn rail_untracked(owner: Owner) -> Vec<RailItem> {
-    let Some(surface) = crate::root::player::surface(owner) else {
-        return Vec::new();
-    };
-    if surface != 0 {
-        return PLAYER_WINDOW_RAIL.to_vec();
-    }
-    rail_of(
-        VodAvailability {
-            shown: crate::root::shared::has_vod_untracked(owner),
-            any: crate::root::shared::any_vod_untracked(owner),
-            live_only: live_only(),
-        },
-        crate::wiring::capabilities::recordings_library_untracked(owner),
-        untracked(|| crate::root::sports::offered(owner)),
-    )
+    untracked(|| rail(owner))
 }
 
 /// Recordings only where the device shows the library

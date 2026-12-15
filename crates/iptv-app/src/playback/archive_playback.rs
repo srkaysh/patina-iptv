@@ -114,17 +114,33 @@ impl Choice {
     }
 
     pub(crate) fn resolve(&self, ui: nsh_core::prelude::Owner) -> Option<(usize, Program)> {
-        self.resolve_in(ui, false)
+        let schedule = crate::wiring::runtime_owner::schedule();
+        self.resolve_in(ui, &*schedule, false)
     }
 
     pub(crate) fn resolve_handoff(&self, ui: nsh_core::prelude::Owner) -> Option<(usize, Program)> {
-        self.resolve_in(ui, true)
+        let schedule = crate::wiring::runtime_owner::schedule();
+        self.resolve_in(ui, &*schedule, true)
     }
 
-    fn resolve_in(&self, ui: nsh_core::prelude::Owner, handoff: bool) -> Option<(usize, Program)> {
-        let schedule = crate::wiring::runtime_owner::schedule();
-        if !self.playing_context
-            && ListId::of(crate::root::guide::list_entry_untracked(ui), &*schedule) != self.list
+    fn resolve_current(
+        &self,
+        ui: nsh_core::prelude::Owner,
+        ticket: u64,
+    ) -> Option<(usize, Program)> {
+        if !ui.is_live() || crate::root::external_player::request_untracked(ui) != ticket {
+            return None;
+        }
+        self.resolve(ui)
+    }
+
+    fn resolve_in(
+        &self,
+        ui: nsh_core::prelude::Owner,
+        schedule: &dyn Schedule,
+        handoff: bool,
+    ) -> Option<(usize, Program)> {
+        if !self.playing_context && crate::root::guide::list_id_untracked(ui, schedule) != self.list
         {
             return None;
         }
@@ -142,18 +158,18 @@ impl Choice {
         {
             // The authorized handoff deliberately retires native playback.
             // Only its current, same-target transfer may bridge that boundary.
-            playing = self.pending.remap(&*schedule).map(|(channel, _)| channel);
+            playing = self.pending.remap(schedule).map(|(channel, _)| channel);
         }
-        let (channel, program) = self.remap(&*schedule, now, playing)?;
+        let (channel, program) = self.remap(schedule, now, playing)?;
         if self.playing_context {
             return Some((channel, program));
         }
-        let entry = self.list.resolve(&*schedule)?;
+        let entry = self.list.resolve(schedule)?;
         // Rebuild membership from current data: the mounted list can be waiting
         // for the same catalog publication to reach its own effect.
         let members = ChannelList::build(
             entry,
-            &*schedule,
+            schedule,
             &crate::guide::favorites::favorite_channels(),
             &crate::guide::favorites::recent_channels(),
         );
@@ -166,10 +182,10 @@ impl Choice {
         let Some(entry) = self.list.resolve(&*schedule) else {
             return false;
         };
-        let Some((channel, _)) = self.resolve(ui) else {
+        let Some((channel, _)) = self.resolve_in(ui, &*schedule, false) else {
             return false;
         };
-        ListId::of(crate::root::guide::list_entry_untracked(ui), &*schedule) == self.list
+        crate::root::guide::list_id_untracked(ui, &*schedule) == self.list
             && ChannelList::build(
                 entry,
                 &*schedule,
@@ -215,17 +231,9 @@ pub(crate) fn select(
     let ticket = crate::root::external_player::request_untracked(ui);
     crate::playback::browse_playback::hold(ui);
     let guarded = choice.clone();
-    let current = move || {
-        ui.is_live()
-            && crate::root::external_player::request_untracked(ui) == ticket
-            && guarded.resolve(ui).is_some()
-    };
-    let before_play = current.clone();
+    let current = move || guarded.resolve_current(ui, ticket).is_some();
     let play = move || {
-        if !before_play() {
-            return;
-        }
-        let Some((channel, program)) = choice.resolve(ui) else {
+        let Some((channel, program)) = choice.resolve_current(ui, ticket) else {
             return;
         };
         let Some(player) = crate::root::player::try_player(ui) else {
@@ -274,7 +282,7 @@ pub(crate) fn authorize_sports_listing(
     play: impl FnOnce(usize, Program, Option<Archive>) + 'static,
 ) {
     let schedule = crate::wiring::runtime_owner::schedule();
-    let list = ListId::of(crate::root::guide::list_entry_untracked(ui), &*schedule);
+    let list = crate::root::guide::list_id_untracked(ui, &*schedule);
     let Some(choice) = Choice::capture(&*schedule, list, channel, program, false).map(Rc::new)
     else {
         return;
@@ -282,16 +290,9 @@ pub(crate) fn authorize_sports_listing(
     crate::playback::external_player::cancel_pending(ui);
     let ticket = crate::root::external_player::request_untracked(ui);
     let check = Rc::clone(&choice);
-    let current = move || {
-        ui.is_live()
-            && crate::root::external_player::request_untracked(ui) == ticket
-            && check.resolve(ui).is_some()
-    };
-    let before_play = current.clone();
+    let current = move || check.resolve_current(ui, ticket).is_some();
     let play = move || {
-        if before_play()
-            && let Some((channel, program)) = choice.resolve(ui)
-        {
+        if let Some((channel, program)) = choice.resolve_current(ui, ticket) {
             play(channel, program, choice.window());
         }
     };

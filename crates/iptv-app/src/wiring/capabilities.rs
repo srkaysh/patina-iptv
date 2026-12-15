@@ -18,9 +18,4 @@ pub fn recordings_library(owner: nsh_core::prelude::Owner) -> bool {
     crate::root::recordings::library_offered(owner)
 }
 
-/// [`recordings_library`], without subscribing.
-pub fn recordings_library_untracked(owner: nsh_core::prelude::Owner) -> bool {
-    nsh_core::prelude::untracked(|| recordings_library(owner))
-}
-
 pub use crate::kit::playback_words::reason;
