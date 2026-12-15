@@ -2152,13 +2152,17 @@ fn a_cancelled_info_card_release_restores_the_card_timeout() {
     first_channel_fullscreen(app, &lifetime);
     step(app.remote_tap(RemoteKey::Ok));
     step(app.wait_for("id:player-actions >> text:TV guide"));
-    step(app.remote_tap(RemoteKey::Right));
+    step(app.remote_phase_timed(RemoteKey::Right, KeyPhase::Down, 950));
 
     let select = "key=ok phase=Up ctx=Controls action=Some(Select)";
     let selects = logged(select);
     step(app.remote_phase_timed(RemoteKey::Ok, KeyPhase::Down, 1_000));
+    step(app.remote_phase_timed(RemoteKey::Right, KeyPhase::Cancel, 1_050));
     step(app.run_for(Duration::from_millis(1_500)));
-    assert!(shows(app, "id:player-card"), "OK holds the info card open");
+    assert!(
+        shows(app, "id:player-card"),
+        "cancelling Right must leave OK's deadline in place after the card's idle timeout"
+    );
     step(app.remote_phase_timed(RemoteKey::Ok, KeyPhase::Cancel, 2_500));
     assert_eq!(
         logged(select),
