@@ -229,8 +229,7 @@ pub(crate) fn hooks(ui: Owner, player: crate::playback::player::Player) -> Recor
         }),
         play_recording: Rc::new(move |job, source, resume_ms| {
             if ui.is_live() {
-                crate::playback::player::play_recording(ui, job, source);
-                player.main().resume_ms.set(Some(resume_ms));
+                crate::playback::player::play_recording(ui, job, source, resume_ms);
             }
         }),
         stop_playback: Rc::new(move || {

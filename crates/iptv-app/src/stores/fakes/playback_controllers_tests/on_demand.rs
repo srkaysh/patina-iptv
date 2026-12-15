@@ -113,7 +113,7 @@ fn on_demand_active_seekable_and_title_track_reactive_signals() {
 
             // Publishing a recording via player::play_recording sets active + title + native publication.
             let (job, src) = sample_job("Recorded Show");
-            player::play_recording(ui, job, src);
+            player::play_recording(ui, job, src, 0);
             wait_native_published(ui, main).await;
             assert_eq!(*active_only.borrow(), vec![false, true]);
             assert_eq!(
@@ -141,7 +141,7 @@ fn emby_eof_before_the_first_sample_completes_the_title() {
         Box::pin(async move {
             let fx = FixtureStores::new(rt);
             let (job, recorded) = sample_job("Generated recording");
-            player::play_recording(fx.owner, job, recorded);
+            player::play_recording(fx.owner, job, recorded, 0);
             let main = fx.player.main();
             wait_native_published(fx.owner, main).await;
             fx.player.recorded.set(None);
@@ -178,7 +178,7 @@ fn an_emby_scrub_reopens_at_the_release_position_and_keeps_it_for_retry() {
             let ui = fx.owner;
             let stream = fx.player.main();
             let (job, recording) = sample_job("Generated recording");
-            player::play_recording(ui, job, recording);
+            player::play_recording(ui, job, recording, 0);
             wait_native_published(ui, stream).await;
             fx.player.recorded.set(None);
             let (mut movie, mut source) = sample_vod("Generated movie");
@@ -240,7 +240,7 @@ fn on_demand_seek_to_clears_finished_and_vod_ended_before_setting_seek() {
 
             // Publish a recording so stream.accepts_native(None) is true, plus a VOD entry with ended=true.
             let (job, src) = sample_job("Recorded Seek");
-            player::play_recording(ui, job, src);
+            player::play_recording(ui, job, src, 0);
             wait_native_published(ui, main).await;
             let (mut vod, vod_src) = sample_vod("Movie B");
             vod.ended = true;
