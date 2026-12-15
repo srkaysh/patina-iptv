@@ -751,7 +751,12 @@ fn check_replay_window(home: crate::isolated::Home, shown: bool) {
         step(app.wait_outside("seek published", WAIT, || {
             iptv_app::player_opens(0) > before
         }));
-        app.settle();
+        // A player open can precede the batch observed alongside window titles.
+        tokens.wait(app, "seek replacement published", WAIT, |values| {
+            values
+                .last()
+                .is_some_and(|token| Some(token) != observed.last())
+        });
         titles.never("seek exposed a result in the secondary title", |titles| {
             titles["player-window-1"]
                 .iter()

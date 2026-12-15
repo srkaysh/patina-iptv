@@ -358,11 +358,13 @@ pub(super) fn scored_replay_fixture(
     prepare: impl FnOnce(&std::path::Path, iptv_store_sqlite::SourceId),
 ) -> Fixture {
     let playlist = home.path().join("synthetic.m3u");
-    launch_prepared(
+    let refreshed = observe_refreshes();
+    let mut fixture = launch_inner(
         home,
         server,
         true,
         guide,
+        false,
         |path, source| {
             prepare(path, source);
             let channels =
@@ -373,7 +375,14 @@ pub(super) fn scored_replay_fixture(
                 .unwrap();
         },
         |_| {},
-    )
+    );
+    // The cached channels can appear before the import publishes their programmes.
+    step(fixture.app.wait_outside(
+        "scored replay guide published",
+        crate::headless::IMPORT,
+        || refreshed() > 0,
+    ));
+    wait_for_guide(fixture, CURRENT_GUIDE_PROGRAMME)
 }
 
 fn check_replay_privacy(home: Home, guide: String, game: &str, replay: &str) {
@@ -1909,7 +1918,7 @@ fn kickoff_test_home(name: &str) -> Option<Home> {
 }
 
 /// Count completed imports after the last guide publication. These
-/// relaunch tests each run in a fresh child with a single synthetic source.
+/// tests each run in a fresh child with a single synthetic source.
 pub(super) fn observe_refreshes() -> impl Fn() -> usize {
     use std::sync::atomic::{AtomicUsize, Ordering};
     struct Refreshes(AtomicUsize);
