@@ -3664,6 +3664,46 @@ mod store_tests {
         assert!(owner.drain_services());
     }
 
+    // These fixtures expect a nonempty count. Clear the previous result so
+    // even a repeated count publishes a change. An edit flush alone does not
+    // wait for the missing-favorites read on the same lane.
+    async fn recount_missing(owner: &Rc<Runtime>) -> Vec<FavoriteKey> {
+        let changed = Rc::new(tokio::sync::Notify::new());
+        let signal = changed.clone();
+        owner.bind(move |event| {
+            if matches!(event, crate::RuntimeEvent::FavoriteOrderChanged) {
+                signal.notify_one();
+            }
+        });
+        // Loading the initial snapshot starts a count of its own. Let it
+        // publish before clearing the list and requesting the next generation.
+        while owner
+            .organization
+            .favorites()
+            .with(|s| s.borrow().missing_pending)
+        {
+            changed.notified().await;
+        }
+        let generation = owner.organization.favorites().with(|state| {
+            let mut state = state.borrow_mut();
+            state.missing.clear();
+            state.missing_requested + 1
+        });
+        count_missing(owner);
+        loop {
+            changed.notified().await;
+            let completed = owner.organization.favorites().with(|state| {
+                let state = state.borrow();
+                state.missing_requested == generation && !state.missing_pending
+            });
+            if completed {
+                break;
+            }
+        }
+        owner.unbind();
+        missing(owner)
+    }
+
     /// Only playlists with a successful update are counted, and a failed
     /// update keeps the last count: missing means "not in the last catalog
     /// that was installed", never "not seen during a refresh".
@@ -3706,29 +3746,8 @@ mod store_tests {
                 .unwrap();
             show_combined(&owner, &[alpha, fresh], &[(alpha, "a1")]);
             assert!(ensure_loaded(&owner).await);
-            let counted = async || {
-                count_missing(&owner);
-                for _ in 0..100 {
-                    tokio::time::sleep(Duration::from_millis(10)).await;
-                    if !owner
-                        .organization
-                        .favorites()
-                        .with(|s| s.borrow().missing_pending)
-                    {
-                        break;
-                    }
-                }
-                missing(&owner)
-            };
-            let clear = || {
-                owner
-                    .organization
-                    .favorites()
-                    .with(|s| s.borrow_mut().missing.clear())
-            };
             // The playlist still loading its first update counts nothing.
-            clear();
-            assert_eq!(counted().await, [key(alpha, "a-gone")]);
+            assert_eq!(recount_missing(&owner).await, [key(alpha, "a-gone")]);
             // An update that fails keeps the catalog, and the count.
             owner
                 .services()
@@ -3738,8 +3757,7 @@ mod store_tests {
                 .await
                 .unwrap();
             // A fresh count, not the last one kept.
-            clear();
-            assert_eq!(counted().await, [key(alpha, "a-gone")]);
+            assert_eq!(recount_missing(&owner).await, [key(alpha, "a-gone")]);
         });
     }
 
@@ -3827,16 +3845,9 @@ mod store_tests {
                 .unwrap();
             show_combined(&owner, &[alpha], &[(alpha, "a1")]);
             assert!(ensure_loaded(&owner).await);
-            count_missing(&owner);
+            let counted = recount_missing(&owner).await;
             assert!(flush(&owner).await);
-            // The count arrives after the edits queued before it.
-            for _ in 0..50 {
-                if !missing(&owner).is_empty() {
-                    break;
-                }
-                tokio::time::sleep(Duration::from_millis(10)).await;
-            }
-            assert_eq!(missing(&owner), [key(alpha, "generated-gone")]);
+            assert_eq!(counted, [key(alpha, "generated-gone")]);
             assert!(remove_missing(&owner, missing(&owner)).await);
             assert!(missing(&owner).is_empty());
             assert_eq!(saved(&owner).await, [key(alpha, "a1")]);
