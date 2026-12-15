@@ -402,8 +402,8 @@ async fn emby_import_play_resume_watch_and_reauthenticate() {
         assert_eq!(playing.progress.resume_ms(), 42_000);
         assert!(stream.url.contains("/stream.mp4?Static=true"));
         assert!(!stream.url.contains("generated-token"));
-        owner.observe_vod_session(&stream, iptv_core::vod::Progress { position_ms: 42_000, ..Default::default() });
-        server.check_in("Sessions/Playing", 420_000_000).await;
+        owner.observe_vod_session(&stream, iptv_core::vod::Progress { position_ms: 45_000, ..Default::default() });
+        server.check_in("Sessions/Playing", 450_000_000).await;
         owner.observe_vod_session(&stream, iptv_core::vod::Progress { position_ms: 50_000, ..Default::default() });
         server.check_in("Sessions/Playing/Progress", 500_000_000).await;
         owner.observe_vod_session(&stream, iptv_core::vod::Progress {

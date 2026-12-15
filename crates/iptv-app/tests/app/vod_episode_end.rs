@@ -375,6 +375,68 @@ fn opens_on_next(run: &mut Run) {
 }
 
 #[test]
+fn vod_durable_checkpoint_delta_and_end_preserve_the_series_resume() {
+    let Some(home) = isolated!() else { return };
+    let mut run = watch(home, At::Guide, false, Lock::None);
+    let token = run.props.lock().unwrap()["source"]["token"]
+        .as_u64()
+        .expect("the playing episode has a numeric token");
+    let first = episode_key(&run.series, "101");
+    let path = run.path.clone();
+    let timeline = |run: &mut Run, position_ms| {
+        run.app.engine().control().dispatch_event(
+            run.surface,
+            EventKind::NativeEvent,
+            EventPayload::Native {
+                name: "timeline".into(),
+                data: json!({
+                    "token": token,
+                    "seekId": 0,
+                    "ms": position_ms,
+                    "durationMs": 120_000,
+                    "seekable": true,
+                }),
+            },
+        );
+    };
+    let wait_saved = |run: &mut Run, position_ms| {
+        step(run.app.wait_outside(
+            &format!("episode's durable checkpoint at {position_ms}"),
+            Duration::from_secs(10),
+            || {
+                crate::isolated::open_database(&path)
+                    .and_then(|store| store.vod_progress(&first))
+                    .is_ok_and(|point| point.position_ms == position_ms && !point.completed)
+            },
+        ));
+    };
+
+    const DURABLE_DELTA: u64 = 5_000;
+    timeline(&mut run, 20_000);
+    wait_saved(&mut run, 20_000);
+    // A premature write of the first sample would make the second delta only 1ms.
+    timeline(&mut run, 20_000 + DURABLE_DELTA - 1);
+    timeline(&mut run, 20_000 + DURABLE_DELTA);
+    wait_saved(&mut run, 20_000 + DURABLE_DELTA);
+    timeline(&mut run, 20_001);
+    timeline(&mut run, 20_000);
+    wait_saved(&mut run, 20_000);
+    assert_eq!(
+        crate::isolated::open_database(&path)
+            .unwrap()
+            .vod_progress(&run.series)
+            .unwrap()
+            .resume_ms(),
+        20_000
+    );
+
+    let opens = iptv_app::player_opens(0);
+    end(&mut run);
+    stopped(&mut run, opens);
+    up_next(&mut run);
+}
+
+#[test]
 fn full_screen_with_autoplay_plays_the_next_episode_full_screen() {
     let Some(home) = isolated!() else { return };
     let mut run = watch(home, At::FullScreen, true, Lock::None);
