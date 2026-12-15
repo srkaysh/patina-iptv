@@ -773,9 +773,23 @@ fn check_postponed_reminder(home: Home, postpone: impl FnOnce()) {
 }
 
 #[test]
+fn advance_reminder_skips_expired_passive_toast() {
+    fn here() {}
+    check_near_term_reminder(
+        std::any::type_name_of_val(&here),
+        ReminderSurface::Guide,
+        true,
+    );
+}
+
+#[test]
 fn a_near_term_reminder_fires_once_in_the_guide() {
     fn here() {}
-    check_near_term_reminder(std::any::type_name_of_val(&here), ReminderSurface::Guide);
+    check_near_term_reminder(
+        std::any::type_name_of_val(&here),
+        ReminderSurface::Guide,
+        false,
+    );
 }
 
 #[test]
@@ -784,13 +798,18 @@ fn a_near_term_reminder_fires_once_over_full_screen_live_tv() {
     check_near_term_reminder(
         std::any::type_name_of_val(&here),
         ReminderSurface::FullScreen,
+        false,
     );
 }
 
 #[test]
 fn a_near_term_reminder_fires_once_over_the_play_bar() {
     fn here() {}
-    check_near_term_reminder(std::any::type_name_of_val(&here), ReminderSurface::PlayBar);
+    check_near_term_reminder(
+        std::any::type_name_of_val(&here),
+        ReminderSurface::PlayBar,
+        false,
+    );
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -800,7 +819,7 @@ enum ReminderSurface {
     PlayBar,
 }
 
-fn check_near_term_reminder(test: &str, surface: ReminderSurface) {
+fn check_near_term_reminder(test: &str, surface: ReminderSurface, expire: bool) {
     let scenario = PremierLeagueScenario::ClubRows;
     let Some(home) = home(test, scenario) else {
         return;
@@ -808,7 +827,7 @@ fn check_near_term_reminder(test: &str, surface: ReminderSurface) {
     // Move the fixture to 13 minutes from now. With other games live, the
     // fixture cache will be stale by the time this alarm is due in 3 minutes.
     iptv_app::move_generated_club_fixture(Some(63 * 60 - 9 * DAY));
-    let (mut fixture, _server, _) = launch(home, scenario, "FHA", None);
+    let (mut fixture, _server, initial) = launch(home, scenario, "FHA", None);
     let app = &mut fixture.app;
     open_rail_item(app, "Sports hub");
     crate::sports_ui::wait_text(
@@ -882,6 +901,24 @@ fn check_near_term_reminder(test: &str, surface: ReminderSurface) {
     let selected_before =
         (!focus.is_empty()).then(|| app.screen().accessibility_state(focus).unwrap().selected);
     let opens = iptv_app::player_opens(0);
+    if expire {
+        use crate::AppHeadlessExt;
+        let resolved = iptv_runtime::boundary_delay::hold_next("sports_reminder", "resolved");
+        let finished = iptv_runtime::boundary_delay::hold_next("sports_reminder", "finished");
+        step(app.run_for(Duration::from_secs(1)));
+        step(app.wait_outside("passive reply held", WAIT, || resolved.is_entered()));
+        let end = initial + 13 * 60 + 120 * 60;
+        app.clock()
+            .set_system_time(std::time::UNIX_EPOCH + Duration::from_secs((end + 1) as u64));
+        resolved.release();
+        step(app.wait_outside("passive delivery complete", WAIT, || finished.is_entered()));
+        app.assert_quiet(Duration::from_millis(50));
+        assert!(!app.screen().matches(notice).unwrap());
+        speech.never("expired passive announcement", |texts| {
+            deliveries(texts) > 0
+        });
+        return;
+    }
     step(app.run_for(Duration::from_secs(1)));
     step(app.wait_for_within(notice, WAIT));
     let heard = speech.wait(app, "the passive reminder was announced", WAIT, |texts| {

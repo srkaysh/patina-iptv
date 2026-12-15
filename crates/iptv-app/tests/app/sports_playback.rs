@@ -1363,22 +1363,63 @@ fn a_saved_reminder_reports_permission_and_rechecks_after_settings() {
 
 #[test]
 fn a_due_sports_reminder_opens_its_game_and_cancel_retires_the_notification() {
+    fn here() {}
+    check_due_reminder(
+        std::any::type_name_of_val(&here),
+        AdvanceCase::OpenAndCancel,
+    );
+}
+
+#[test]
+fn advance_reminder_expires_at_the_end_while_the_reply_is_held() {
+    fn here() {}
+    check_due_reminder(std::any::type_name_of_val(&here), AdvanceCase::Expired);
+}
+
+#[test]
+fn advance_reminder_falls_back_on_timely_rejection() {
+    fn here() {}
+    check_due_reminder(std::any::type_name_of_val(&here), AdvanceCase::Rejected);
+}
+
+#[test]
+fn advance_reminder_skips_fallback_on_late_rejection() {
+    fn here() {}
+    check_due_reminder(
+        std::any::type_name_of_val(&here),
+        AdvanceCase::LateRejection,
+    );
+}
+
+#[derive(PartialEq, Eq)]
+enum AdvanceCase {
+    OpenAndCancel,
+    Expired,
+    Rejected,
+    LateRejection,
+}
+
+fn check_due_reminder(test: &str, case: AdvanceCase) {
+    use crate::AppHeadlessExt;
     use nsh_core::{
         Command, EventKind, EventPayload, PayloadValue, ROOT_ID,
         notifications::{NotificationCommand, NotificationEvent},
     };
 
-    fn here() {}
     let Some(home) = crate::isolated::run_with_env(
-        std::any::type_name_of_val(&here),
-        &[("PATINA_SPORTS_HUB", "1")],
+        test,
+        &[
+            ("PATINA_SPORTS_HUB", "1"),
+            ("IPTV_TEST_USE_ENGINE_WALL_CLOCK", "1"),
+        ],
     ) else {
         return;
     };
     let server = streams();
     let now = crate::support::now().div_euclid(60) * 60;
     // Kickoff is still in the future, with a ten-minute alarm already due.
-    // No clock advances or external notifications are needed.
+    // Match the NBA reminder interval (135 minutes from kickoff).
+    let end = now + 420 + 135 * 60;
     let reminder_game = "Red Valley – Summit";
     let xml = iptv_app::generated_sports_guide(now).replace(
         &format!(
@@ -1389,11 +1430,14 @@ fn a_due_sports_reminder_opens_its_game_and_cancel_retires_the_notification() {
         &format!(
             "start=\"{}\" stop=\"{}\"><title>Red Valley vs Summit",
             iptv_epg::format_xmltv_time(now + 420),
-            iptv_epg::format_xmltv_time(now + 5_820)
+            iptv_epg::format_xmltv_time(end)
         ),
     );
     let mut fixture = launch_with_guide(home, &server, false, xml, |config| {
         config.environment.notifications = true;
+        config.clock = nsh_core::time::Clock::manual(
+            std::time::UNIX_EPOCH + Duration::from_secs((now + 120) as u64),
+        );
     });
     let app = &mut fixture.app;
     step(app.set_viewport(Size::new(px(390.0), px(740.0))));
@@ -1418,19 +1462,43 @@ fn a_due_sports_reminder_opens_its_game_and_cancel_retires_the_notification() {
     wait_text(app, "menu-title", reminder_game);
     let add = "id:menu-panel >> role:menuitem[Remind me 10 minutes before the airing]";
     let cancel = "id:menu-panel >> role:menuitem[Cancel reminder]";
+    let resolved = iptv_runtime::boundary_delay::hold_next("sports_reminder", "resolved");
+    let finished = iptv_runtime::boundary_delay::hold_next("sports_reminder", "finished");
     step(app.press(add));
     step(app.wait_for(cancel));
+    step(app.wait_outside("advance reply held", WAIT, || resolved.is_entered()));
+    let wall = |at: i64| std::time::UNIX_EPOCH + Duration::from_secs(at as u64);
+    if case != AdvanceCase::OpenAndCancel {
+        app.clock()
+            .set_system_time(wall(if case == AdvanceCase::Expired {
+                end
+            } else {
+                end - 1
+            }));
+    }
+    resolved.release();
     let shown = commands.wait(
         app,
-        "the selected matchup reached the notification host",
+        "notification request or delivery complete",
         WAIT,
         |items| {
-            items.iter().any(|item| matches!(
-            item,
-            NotificationCommand::Show { notification, .. } if notification.title == reminder_game
-        ))
+            finished.is_entered()
+                || items
+                    .iter()
+                    .any(|item| matches!(item, NotificationCommand::Show { .. }))
         },
     );
+    let fallback = "id:app-notice >> text:/Red Valley.*Summit.*Airing at/";
+    if case == AdvanceCase::Expired {
+        assert!(
+            !shown
+                .iter()
+                .any(|item| matches!(item, NotificationCommand::Show { .. }))
+        );
+        app.assert_quiet(Duration::from_millis(50));
+        assert!(!app.screen().matches(fallback).unwrap());
+        return;
+    }
     let (request, notice) = shown
         .iter()
         .find_map(|item| match item {
@@ -1451,14 +1519,6 @@ fn a_due_sports_reminder_opens_its_game_and_cancel_retires_the_notification() {
     assert!(notice.body.starts_with("Airing at "));
     assert_eq!(saved[0].lead_seconds, 600);
 
-    let opens = iptv_app::player_opens(0);
-    step(app.press_key("escape"));
-    step(app.wait_for_gone("id:menu-title", WAIT));
-    step(app.press("role:button[More options for Northport – Lake City]"));
-    wait_text(app, "menu-title", CURRENT_GAME);
-    step(app.press_key("escape"));
-    step(app.wait_for_gone("id:menu-title", WAIT));
-
     let notify = |app: &Headless, fields| {
         app.engine().control().dispatch_event(
             ROOT_ID,
@@ -1466,6 +1526,19 @@ fn a_due_sports_reminder_opens_its_game_and_cancel_retires_the_notification() {
             EventPayload::Map(fields),
         );
     };
+    let accepted = case == AdvanceCase::OpenAndCancel;
+    if case == AdvanceCase::LateRejection {
+        app.clock().set_system_time(wall(end + 1));
+    }
+    let opens = iptv_app::player_opens(0);
+    if accepted {
+        step(app.press_key("escape"));
+        step(app.wait_for_gone("id:menu-title", WAIT));
+        step(app.press("role:button[More options for Northport – Lake City]"));
+        wait_text(app, "menu-title", CURRENT_GAME);
+        step(app.press_key("escape"));
+        step(app.wait_for_gone("id:menu-title", WAIT));
+    }
     notify(
         app,
         vec![
@@ -1473,9 +1546,20 @@ fn a_due_sports_reminder_opens_its_game_and_cancel_retires_the_notification() {
                 NotificationEvent::ID,
                 PayloadValue::Number(f64::from(request)),
             ),
-            (NotificationEvent::SHOWN, PayloadValue::Bool(true)),
+            (NotificationEvent::SHOWN, PayloadValue::Bool(accepted)),
         ],
     );
+    step(app.wait_outside("advance delivery complete", WAIT, || finished.is_entered()));
+    finished.release();
+    if !accepted {
+        if case == AdvanceCase::Rejected {
+            step(app.wait_for_within(fallback, WAIT));
+        } else {
+            app.assert_quiet(Duration::from_millis(50));
+            assert!(!app.screen().matches(fallback).unwrap());
+        }
+        return;
+    }
     notify(
         app,
         vec![(
