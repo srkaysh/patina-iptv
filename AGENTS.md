@@ -49,7 +49,10 @@
 3. **Prove flake fixes.** Reproduce the failure before and verify the fix
    after under matching conditions. For [boundary delays](docs/test-stability.md#boundary-delay-testing),
    match `IPTV_TEST_BOUNDARY_DELAY_MS`, operation and seed when used. Confirm
-   nonzero hits and run a normal control. Never mask races with sleeps,
+   a completed positive delay for the intended operation in the delayed run.
+   Run a normal control.
+   For a false pass, show that the test rejects a deliberately broken result.
+   Never mask races with sleeps,
    retries, `#[ignore]` or blind timeout increases.
 4. **Report the review in the PR and handoff.** List applicable category IDs,
    files checked, evidence and gaps. Group inapplicable categories by reason.
@@ -70,7 +73,7 @@ jobs. Verify executed checks and full Ready CI.
 
 | Changed scope | Additional checks |
 |---|---|
-| `crates/iptv-app/src/` or `crates/iptv-app/tests/app/` | Rerun architecture and catalog checks. |
+| `crates/iptv-app/src/` or `crates/iptv-app/tests/app/` | Run the [runtime shell boundary, app architecture and catalog checks](docs/architecture.md#verification-before-review), including for test-support changes. |
 | Visible UI | [Capture and inspect before and after](docs/development.md#see-a-view-change) on Linux with Sway. Name states or steps in the PR. Add a state for each new or reshaped page. |
 | `tools/` or `.github/` | Run `bash tools/ci/lint.sh` and matching `python3 tools/ci/test-*.py`. |
 | `hosts/tizen-nsh/` or dependencies | Run `cargo clippy --locked --manifest-path hosts/tizen-nsh/Cargo.toml --target wasm32-unknown-unknown -- -D warnings`. |

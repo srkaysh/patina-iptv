@@ -2,10 +2,10 @@
 
 Read this guide before writing, modifying, or debugging tests in Patina IPTV.
 
-Most flaky tests in this workspace come from a small set of recurring timing and
-synchronization hazards. Following the patterns below prevents races across
-Linux, macOS, Windows (6× parallel app scenarios), and `IPTV_TEST_BOUNDARY_DELAY_MS`
-sweeps.
+Check two properties independently. **Reliability** means a correct result
+still passes under valid changes in timing and ordering. **Defect detection**
+means the test fails when the behavior it promises to check is broken.
+A test can pass every CI run while reading stale state or missing a late event.
 
 ---
 
@@ -33,6 +33,9 @@ sweeps.
    - Beware permanent wrapper IDs (e.g. `id:parental-layer` stays mounted while its visibility toggles; wait for `id:parental-layer >> text:Enter parental PIN` or `id:parental-card` to leave instead).
    - When a keyboard scenario verifies that a specific field scrolls into view, advance toward that control with a bounded number of key presses and stop on its visible focus state. Assert exact navigation order in scenarios that explicitly test that order.
 5. **Use level-triggered latches over fixed sleeps, timed holds, or edge-triggered notifies.**
+   - Make wait predicates safe to evaluate repeatedly. A poll that consumes
+     a one-shot reply with `try_recv()` can succeed once and fail on the
+     final recheck. Retain the result and poll its recorded state.
    - Prefer `iptv_app::hold_writer()` (`TestGate`) over `occupy_writer(Duration)`.
    - Prefer `tokio::sync::watch::channel(false)` over `tokio::sync::Notify::notify_waiters()` (which loses wakeups if the receiver is mid-`.await` or between `select!` blocks).
    - Never use `app.idle(300ms)` or `std::thread::sleep` to wait for async teardown, window close, or playback stop; wait on the actual post-condition (`!player_has_source(n)`, `wait_for_gone`, window visibility).
@@ -72,10 +75,41 @@ use the [audit inventory and reporting format](test-stability-audit.md).
    record operation, delay, seed if used and actual hits on each revision.
    Zero hits leave that boundary untested. For a scheduler race, record
    the order forced by the test gates instead.
-4. **Verify the fix.** Reproduce the failure on the base and the pass on
-   the candidate with the same trigger and controls. Also run the ordinary
-   scenario. Include the category, evidence and remaining platform gaps in
-   the PR. A passing retry alone leaves the cause unresolved.
+4. **Verify the fix.** Match the trigger and controls on both revisions.
+   Use the expected outcomes below. Include the category, evidence and
+   remaining platform gaps in the PR. A passing retry alone leaves the
+   cause unresolved.
+
+### Prove the assertion can fail
+
+For a new regression test, run it against the broken behavior and the fix.
+For a suspected weak assertion, use a temporary, deterministic fault in a
+synthetic fixture or fake. Verify the fault reached the observation point
+and inspect the failure reason. A timeout in unrelated setup proves nothing
+about the assertion. Remove the temporary fault and rerun the clean control.
+
+| Probe | Original test | Corrected test |
+| --- | --- | --- |
+| Ordinary correct behavior | Pass | Pass |
+| Flake repair with correct behavior and forced ordering | Fail | Pass |
+| False-pass repair with the same deliberately broken behavior | Pass | Fail for the intended reason |
+
+Choose a probe that exercises the suspected gap. A pure unit test usually
+needs only a contrasting input with a known result. For asynchronous tests,
+identify the event that makes the assertion meaningful.
+
+| Risk seen in the audit | What to verify |
+| --- | --- |
+| A PIN prompt closes while verification is still pending | Hold the reply, then release it. Observe the result for that request and the intended destination. Repeat with a retired request and verify its reply has no effect. |
+| A forbidden tune arrives after a quiet interval | Hold the worker past the old wait. Release it and observe dispatch or cancellation before checking the count. A permitted gesture must still tune exactly once. |
+| A guide cell still contains the previous program | Seed fixture and reader clocks consistently. Cross the hour and check the current airing identity in the header. Leave the old cell visible as a control. |
+| A monitor starts and stops before its worker runs | Hold the worker before its first sample. Require acknowledgement of the sample before measuring or stopping. |
+| A failed read looks like an empty result | Require a successful read of required data before asserting absence. Exercise unreadable and forbidden-content fixtures separately. Allow a missing optional file only when the contract permits it. |
+
+When several tests share a helper, reproduce the problem at the narrowest
+boundary first. Then exercise a real caller and check which other callers
+have the same preconditions. Record direct and inferred coverage separately
+in the [audit evidence](test-stability-audit.md#follow-up-evidence).
 
 ## Recurring Flake Categories
 

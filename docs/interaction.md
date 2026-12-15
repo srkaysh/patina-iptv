@@ -1255,6 +1255,9 @@ needs at the current text size, not from the device type.
   shortcut from both the row and More. The guide’s channel options still offer
   recording. Play bar choices apply to every playlist and player window in the
   local installation and are included in settings backups.
+  Display, Record and Multiview default to on where supported. The app filters
+  hidden shortcuts before layout, overflow and focus traversal. When enabled,
+  Search sits between Channels and Guide and yields to Channels on TV and touch.
 - **Planned:** a list beside its details in Expanded, and collapsing the player's
   panels, the rail and the groups column by class.
 
