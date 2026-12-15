@@ -2886,4 +2886,157 @@ mod tests {
         assert_eq!(store.chrome().status, VodStatusFact::Idle);
         owner.dispose();
     }
+
+    #[test]
+    fn stale_pin_for_select_and_retry_play_is_rejected_after_close_reopen_or_dispose() {
+        let rt = nsh_core::element::Runtime::default();
+        let _entered = rt.enter();
+        for dispose in [false, true] {
+            let queue = Rc::new(TestQueue::default());
+            let details = show();
+            let first = card("a");
+            let state = Rc::new(RefCell::new(FakeVodState {
+                cards: vec![first.clone()],
+                ..Default::default()
+            }));
+            let held: Rc<RefCell<Vec<(Box<dyn Fn() -> bool>, Box<dyn FnOnce()>)>>> =
+                Rc::new(RefCell::new(Vec::new()));
+            let held_hook = Rc::clone(&held);
+            let hooks = VodHooks {
+                request_parental: Rc::new(move |_, current, done| {
+                    held_hook.borrow_mut().push((current, done));
+                }),
+                ..VodHooks::default()
+            };
+            let (owner, store) = create_root(|| {
+                VodStore::new(
+                    FakeVodPort(Rc::clone(&state)),
+                    QueuePort(Rc::clone(&queue)),
+                    hooks,
+                )
+            });
+
+            // 1. Hold PIN for `select`, then close+reopen (or dispose).
+            store.open(Kind::Movie);
+            queue.pump();
+            store.select(first.key.clone());
+            let (select_current, select_done) = held.borrow_mut().pop().expect("select PIN");
+            assert!(select_current());
+
+            if dispose {
+                owner.dispose();
+            } else {
+                store.close();
+                store.open(Kind::Movie);
+                queue.pump();
+            }
+            assert!(!select_current());
+            select_done();
+            queue.pump();
+            if !dispose {
+                assert!(!store.chrome().has_details);
+            }
+
+            if dispose {
+                continue;
+            }
+
+            // 2. Hold PIN for `retry` of a failed Play operation, then close+reopen.
+            store.screen.update(|screen| {
+                screen.show_details(details.clone());
+                screen.fail(
+                    VodMessage::PlaybackUnavailable.tag(),
+                    Operation::Play {
+                        item: details.item.key.clone(),
+                        key: details.episodes[0].key.clone(),
+                        restart: false,
+                        incarnation: details.incarnation.clone(),
+                    },
+                );
+            });
+            store.retry();
+            let (retry_current, retry_done) = held.borrow_mut().pop().expect("retry_play PIN");
+            assert!(retry_current());
+
+            store.close();
+            store.open(Kind::Series);
+            queue.pump();
+            assert!(!retry_current());
+            retry_done();
+            queue.pump();
+            assert!(!store.chrome().has_details);
+            assert!(state.borrow().plays.is_empty());
+
+            // 3. Also verify disposal rejects a held `retry_play` PIN cleanly.
+            store.screen.update(|screen| {
+                screen.show_details(details.clone());
+                screen.fail(
+                    VodMessage::PlaybackUnavailable.tag(),
+                    Operation::Play {
+                        item: details.item.key.clone(),
+                        key: details.episodes[0].key.clone(),
+                        restart: false,
+                        incarnation: details.incarnation.clone(),
+                    },
+                );
+            });
+            store.retry();
+            let (disposed_current, disposed_done) =
+                held.borrow_mut().pop().expect("disposed retry_play PIN");
+            assert!(disposed_current());
+            owner.dispose();
+            assert!(!disposed_current());
+            disposed_done();
+            queue.pump();
+            assert!(state.borrow().plays.is_empty());
+        }
+    }
+
+    #[test]
+    fn trailer_reply_after_close_and_reopen_same_details_does_not_surface_stale_notice() {
+        let rt = nsh_core::element::Runtime::default();
+        let _entered = rt.enter();
+        let queue = Rc::new(TestQueue::default());
+        let first = card("a");
+        let (release, pending) = futures_channel::oneshot::channel();
+        let state = Rc::new(RefCell::new(FakeVodState {
+            cards: vec![first.clone()],
+            trailer: Some("fakeVideo01".into()),
+            fail_trailer_open: true,
+            trailer_reply: Some(pending),
+            ..Default::default()
+        }));
+        let (owner, store) = create_root(|| {
+            VodStore::new(
+                FakeVodPort(Rc::clone(&state)),
+                QueuePort(Rc::clone(&queue)),
+                VodHooks::default(),
+            )
+        });
+        store.open(Kind::Movie);
+        queue.pump();
+        store.select(first.key.clone());
+        queue.pump();
+        store.open_trailer();
+        queue.pump();
+        assert_eq!(state.borrow().opened_trailers.len(), 1);
+
+        // Close and reopen the exact same movie's details before the old trailer reply arrives.
+        store.close();
+        store.open(Kind::Movie);
+        queue.pump();
+        store.select(first.key);
+        queue.pump();
+        assert!(store.chrome().has_details);
+        assert_eq!(store.chrome().notice, None);
+
+        release.send(()).expect("old trailer reply waiting");
+        queue.pump();
+        assert_eq!(
+            store.chrome().notice,
+            None,
+            "stale trailer failure from closed screen must not leak onto reopened details"
+        );
+        owner.dispose();
+    }
 }
