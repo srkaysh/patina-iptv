@@ -3,6 +3,7 @@
 use std::rc::Rc;
 use std::time::Duration;
 
+use iptv_core::live::ChannelTarget;
 use iptv_nav::Action;
 use iptv_presentation::channel_list::{ChannelList, ListMode, ListPane, Outcome};
 use iptv_presentation::lists::{ChannelList as Rows, VisibleEntries};
@@ -47,6 +48,7 @@ pub(crate) trait ChannelsListPort {
     fn empty_text(&self) -> String;
     fn current_entry(&self) -> usize;
     fn current_list_untracked(&self) -> Rc<Rows>;
+    fn channel_target(&self, row: usize) -> Option<ChannelTarget>;
     fn channel_row(&self, row: usize) -> Option<ChannelRowFact>;
     fn channel_logo(&self, row: usize) -> String;
     fn preview_info(&self, row: usize) -> Option<PreviewInfoFact>;
@@ -154,6 +156,10 @@ impl ChannelsListStore {
 
     pub(crate) fn show_channel_logos(self) -> bool {
         self.port().show_channel_logos()
+    }
+
+    pub(crate) fn channel_target(self, row: usize) -> Option<ChannelTarget> {
+        self.port().channel_target(row)
     }
 
     pub(crate) fn channel_row(self, row: usize) -> Option<ChannelRowFact> {
@@ -437,11 +443,13 @@ fn rest(_: &mut ChannelList, _: &Rows, _: VisibleEntries) -> Outcome {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::kit::facts::{InputFacts, Kit, ThemeFacts, TouchHook};
     use iptv_presentation::lists::ALL;
     use nsh_core::element::create_root;
     use std::cell::{Cell, RefCell};
 
     struct FakePort {
+        refresh: Option<Signal<Change>>,
         preview_mode: Cell<bool>,
         compact: Cell<bool>,
         list: RefCell<Rows>,
@@ -452,6 +460,7 @@ mod tests {
     impl Default for FakePort {
         fn default() -> Self {
             Self {
+                refresh: None,
                 preview_mode: Cell::new(false),
                 compact: Cell::new(false),
                 list: RefCell::new(Rows::new(ALL, vec![10, 20, 30])),
@@ -498,8 +507,34 @@ mod tests {
         fn current_list_untracked(&self) -> Rc<Rows> {
             Rc::new(self.list.borrow().clone())
         }
-        fn channel_row(&self, _row: usize) -> Option<ChannelRowFact> {
-            None
+        fn channel_target(&self, row: usize) -> Option<ChannelTarget> {
+            let change = self.refresh?.get();
+            let ch = self.list.borrow().channel(row)?;
+            Some(ChannelTarget {
+                key: format!("station:{ch}"),
+                identity: Some(iptv_core::live::Identity {
+                    source: 1,
+                    incarnation: if change == Change::ReplaceSource {
+                        "new"
+                    } else {
+                        "original"
+                    }
+                    .into(),
+                    channel: ch.to_string(),
+                }),
+            })
+        }
+        fn channel_row(&self, row: usize) -> Option<ChannelRowFact> {
+            let rev = self.refresh?.get();
+            let id = self.list.borrow().channel(row)?;
+            Some(ChannelRowFact {
+                heading: format!("Station {id}"),
+                channel_name: format!("Station {id}"),
+                detail: format!(
+                    "Source A start {}",
+                    if rev == Change::Program { 120 } else { 60 }
+                ),
+            })
         }
         fn channel_logo(&self, _row: usize) -> String {
             String::new()
@@ -574,5 +609,171 @@ mod tests {
         assert_eq!(closed.get(), 1);
 
         owner.dispose();
+    }
+
+    #[derive(Clone, Copy, PartialEq, Eq, Debug, Default, nsh_core::element::PropEnum)]
+    enum Change {
+        #[default]
+        Stable,
+        Reorder,
+        Program,
+        ReplaceSource,
+        Scroll,
+        Preview,
+    }
+    #[derive(Clone, PartialEq, Props)]
+    struct FixtureProps {
+        update: Change,
+    }
+
+    #[component]
+    fn ChannelListFixture(props: FixtureProps) -> impl IntoElement {
+        let change = signal(Change::Stable);
+        let action = signal("No action".to_owned());
+        let port = Rc::new(FakePort {
+            refresh: Some(change),
+            list: RefCell::new(Rows::new(ALL, (10..90).collect())),
+            ..Default::default()
+        });
+        let preview = port.clone();
+        let store = ChannelsListStore::new(
+            port.clone(),
+            ChannelsListHooks {
+                is_fullscreen: Rc::new(|| true),
+                is_accessibility_hidden: Rc::new(|| false),
+                hide_panels: Rc::new(|| {}),
+                pick_from: Rc::new(|| None),
+                playing_channel: Rc::new(|| Some(10)),
+                is_picking_multiview: Rc::new(|| false),
+                on_list_closed: Rc::new(|| {}),
+                on_multiview_picked: Rc::new(|_| false),
+                preview_group: Rc::new(move |entry| {
+                    *preview.list.borrow_mut() = Rows::new(entry, (110..190).collect());
+                    change.set(Change::Preview);
+                }),
+                play_channel: Rc::new(move |ch| action.set(format!("Play {ch}"))),
+                zap: Rc::new(|_| {}),
+                toggle_pause: Rc::new(|| {}),
+                has_group_options: Rc::new(|_| false),
+                open_group_options: Rc::new(|_| {}),
+                open_channel_menu: Rc::new(move |ch| action.set(format!("Menu {ch}"))),
+                on_drag: Rc::new(|| {}),
+            },
+        );
+        store.open(ListMode::Overlay);
+        let kit = Kit::new(
+            ThemeFacts::new(signal(crate::theme::Theme::default())),
+            InputFacts::new(signal(crate::Input::Pointer)),
+        );
+        if props.update == Change::Preview {
+            store.open_groups_column();
+            store.key(Action::MoveDown);
+        }
+        // Controlled time starts paused. Publish after touch-down, before
+        // either the short release or the long-press deadline.
+        drop(set_timeout(Duration::from_millis(150), move || {
+            match props.update {
+                Change::Reorder => {
+                    let mut ids: Vec<_> = (10..90).collect();
+                    ids.swap(1, 2);
+                    *port.list.borrow_mut() = Rows::new(ALL, ids);
+                }
+                Change::Scroll => {
+                    for _ in 0..6 {
+                        store.key(Action::PageDown);
+                    }
+                }
+                Change::Preview => {
+                    let task = port.timers.borrow_mut().pop().unwrap();
+                    task();
+                }
+                Change::Program | Change::ReplaceSource | Change::Stable => {}
+            }
+            change.set(props.update);
+        }));
+        view()
+            .w(px(1280.))
+            .h(px(720.))
+            .child(text(move || action.get()))
+            .child(text(move || match change.get() {
+                Change::Stable => "Unchanged".to_owned(),
+                published => format!("Published {published:?}"),
+            }))
+            .child(crate::screens::channels_view::layer(
+                store,
+                kit,
+                TouchHook::new(|| {}),
+            ))
+    }
+
+    fn press_during(change: Change, long: bool, expected: &str) {
+        use crate::test_support::headless::Headless;
+        let root = nsh_core::element::Root::new::<ChannelListFixture>(move || FixtureProps {
+            update: change,
+        });
+        let mut config = nsh_engine::EngineConfig::new(root);
+        config.viewport = nsh_core::Size::new(px(1280.), px(720.));
+        let mut app = Headless::start_controlled(config).unwrap();
+        let station = "text:Station 11";
+        app.wait_for(station).unwrap();
+        let publication = format!("Published {change:?}");
+        assert!(!app.screen().shows(&publication));
+        if long {
+            app.long_press(station).unwrap();
+        } else {
+            app.drag_and_hold(station, Default::default()).unwrap();
+            app.run_for(Duration::from_millis(200)).unwrap();
+        }
+        // Only the update cases publish. Check once, before a short release
+        // could act on the replacement, while the controlled clock is paused.
+        if change != Change::Stable {
+            assert!(app.screen().shows(&publication), "{change:?}");
+        }
+        if !long {
+            app.drop_held().unwrap();
+        }
+        if change == Change::Preview {
+            app.wait_for("text:Station 111").unwrap();
+        }
+        app.settle();
+        assert!(
+            app.screen().shows(expected),
+            "{change:?}: {:?}",
+            app.screen().texts()
+        );
+        if change == Change::Reorder {
+            // The replacement accepts a new interaction.
+            if long {
+                app.press("label:More options for Station 12").unwrap();
+                app.wait_for("text:Menu 12").unwrap();
+            } else {
+                app.press("text:Station 12").unwrap();
+                app.wait_for("text:Play 12").unwrap();
+            }
+        }
+    }
+
+    #[test]
+    fn a_release_cannot_play_the_replacement_channel() {
+        press_during(Change::Stable, false, "Play 11");
+        press_during(Change::Reorder, false, "No action");
+    }
+
+    #[test]
+    fn a_hold_cannot_open_the_replacement_channel_menu() {
+        press_during(Change::Stable, true, "Menu 11");
+        press_during(Change::Program, true, "Menu 11");
+        press_during(Change::Reorder, true, "No action");
+    }
+
+    #[test]
+    fn a_scroll_or_group_preview_cancels_a_recycled_channel_hold() {
+        press_during(Change::Scroll, true, "No action");
+        press_during(Change::Preview, true, "No action");
+    }
+
+    #[test]
+    fn a_replaced_source_cancels_a_press_even_when_the_channel_key_is_reused() {
+        press_during(Change::ReplaceSource, false, "No action");
     }
 }
