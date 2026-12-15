@@ -5,6 +5,7 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::task::{Context, Waker};
 
+use futures_channel::oneshot;
 use iptv_nav::Action;
 use nsh_core::element::{Runtime, create_root};
 
@@ -19,6 +20,8 @@ pub(crate) struct FakeBackupState {
     pub(crate) has_workers: Cell<bool>,
     pub(crate) is_android: Cell<bool>,
     pub(crate) restore_pending: Cell<bool>,
+    pending_reads: Cell<usize>,
+    pending_reply: RefCell<Option<oneshot::Receiver<PendingRestoreAction>>>,
     pub(crate) allow_session: Cell<bool>,
     pub(crate) flush_ok: Cell<bool>,
     pub(crate) confirm_export: Cell<bool>,
@@ -38,6 +41,8 @@ impl Default for FakeBackupState {
             has_workers: Cell::new(true),
             is_android: Cell::new(false),
             restore_pending: Cell::new(false),
+            pending_reads: Cell::new(0),
+            pending_reply: RefCell::new(None),
             allow_session: Cell::new(true),
             flush_ok: Cell::new(true),
             confirm_export: Cell::new(true),
@@ -97,6 +102,7 @@ impl BackupPort for FakeBackupPort {
         self.state.is_android.get()
     }
     fn restore_is_pending(&self) -> bool {
+        self.state.pending_reads.update(|reads| reads + 1);
         self.state.restore_pending.get()
     }
     fn probe_pickers(&self) {
@@ -136,6 +142,9 @@ impl BackupPort for FakeBackupPort {
             .calls
             .borrow_mut()
             .push(format!("pending_restore_dialog({can_replace})"));
+        if let Some(reply) = self.state.pending_reply.borrow_mut().take() {
+            return Box::pin(async move { reply.await.expect("test answers the pending dialog") });
+        }
         let act = self.state.pending_action.get();
         Box::pin(async move { act })
     }
@@ -311,6 +320,84 @@ fn backup_stale_review_buttons_cannot_answer_a_reopened_file() {
                 .filter(|c| *c == "stage_restore")
                 .count(),
             1
+        );
+    });
+}
+
+#[test]
+fn backup_settings_offers_use_current_pickers_and_read_pending_only_when_needed() {
+    with_store(|_owner, store, state, _tasks| {
+        state.is_android.set(true);
+        for workers in [false, true] {
+            state.has_workers.set(workers);
+            for create in [false, true] {
+                for open in [false, true] {
+                    store.report_pickers(create, open);
+                    for pending in [false, true] {
+                        state.restore_pending.set(pending);
+                        state.pending_reads.set(0);
+                        assert_eq!(store.offered("general.backup"), workers && create);
+                        assert_eq!(state.pending_reads.get(), 0);
+                        assert_eq!(
+                            store.offered("general.restore"),
+                            workers && (open || pending)
+                        );
+                        assert_eq!(state.pending_reads.get(), usize::from(workers && !open));
+                    }
+                }
+            }
+        }
+    });
+}
+
+#[test]
+fn backup_losing_the_open_picker_while_reviewing_pending_restore_blocks_replace() {
+    with_store(|_owner, store, state, tasks| {
+        state.is_android.set(true);
+        state.restore_pending.set(true);
+        let (reply, pending) = oneshot::channel();
+        *state.pending_reply.borrow_mut() = Some(pending);
+
+        store.request_restore();
+        assert_eq!(
+            *state.calls.borrow(),
+            ["begin_backup", "pending_restore_dialog(true)"]
+        );
+        assert_eq!(
+            store.report_pickers(false, false),
+            Some((Pickers::NONE, true))
+        );
+        assert!(!store.offered("general.backup"));
+        assert!(store.offered("general.restore"));
+
+        reply.send(PendingRestoreAction::Replace).unwrap();
+        tasks.poll_all();
+        assert!(tasks.0.borrow().is_empty(), "the Replace response finished");
+        assert!(!store.is_open());
+        assert_eq!(
+            *state.calls.borrow(),
+            ["begin_backup", "pending_restore_dialog(true)"]
+        );
+
+        state.pending_action.set(PendingRestoreAction::Keep);
+        store.request_restore();
+        assert_eq!(
+            &state.calls.borrow()[2..],
+            [
+                "begin_backup",
+                "pending_restore_dialog(false)",
+                "offer_restart"
+            ]
+        );
+        state.pending_action.set(PendingRestoreAction::Cancel);
+        store.request_restore();
+        assert_eq!(
+            &state.calls.borrow()[5..],
+            [
+                "begin_backup",
+                "pending_restore_dialog(false)",
+                "cancel_scheduled"
+            ]
         );
     });
 }
