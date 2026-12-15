@@ -1817,7 +1817,8 @@ mod tests {
             },
             |env| {
                 Box::pin(async move {
-                    let fx = FixtureStores::new(Rc::clone(&env.runtime));
+                    let log = crate::stores::fakes::cast::RecordingUi::default();
+                    let fx = FixtureStores::with_cast_notices(Rc::clone(&env.runtime), log.clone());
                     let ui = fx.owner;
                     root::shared::apply(ui, SharedCommand::SetLibraryShown(Some(env.source_id)));
                     let group_entry = Entry::Group(0).index();
@@ -1838,36 +1839,28 @@ mod tests {
 
                     let program = iptv_core::guide::Program { start: 0, end: 60 };
 
-                    fx.cast.state.update(|state| state.remote = true);
-                    let before = root::external_player::request_untracked(ui);
-                    assert!(
-                        !external_player::maybe_open(ui, 0, None),
-                        "live selection in an external group while casting must defer to cast::change"
-                    );
-                    assert_eq!(root::external_player::request_untracked(ui), before);
-                    if crate::host::EXTERNAL_PLAYER {
+                    for (remote, busy) in [(true, false), (false, true), (true, true)] {
+                        fx.cast.state.update(|state| {
+                            state.remote = remote;
+                            state.busy = busy;
+                        });
+                        let before = root::external_player::request_untracked(ui);
                         assert!(
-                            external_player::maybe_open(ui, 0, Some(program)),
-                            "archive selection while casting must be blocked immediately"
+                            !external_player::maybe_open(ui, 0, None),
+                            "live selection must fall back silently"
+                        );
+                        assert!(log.notices.borrow().is_empty());
+                        assert_eq!(root::external_player::request_untracked(ui), before);
+                        if crate::host::EXTERNAL_PLAYER {
+                            assert!(external_player::maybe_open(ui, 0, Some(program)));
+                            assert_eq!(log.notices.take(), vec![StoreNotice::CastLocalBlocked]);
+                        }
+                        assert_eq!(
+                            root::external_player::request_untracked(ui),
+                            before,
+                            "blocked archive selection must not start an external handoff"
                         );
                     }
-                    assert_eq!(
-                        root::external_player::request_untracked(ui),
-                        before,
-                        "blocked archive selection must not start an external handoff"
-                    );
-                    fx.cast.state.update(|state| state.remote = false);
-
-                    fx.cast.state.update(|state| state.busy = true);
-                    let before_busy = root::external_player::request_untracked(ui);
-                    assert!(!external_player::maybe_open(ui, 0, None));
-                    assert_eq!(root::external_player::request_untracked(ui), before_busy);
-                    if crate::host::EXTERNAL_PLAYER {
-                        assert!(external_player::maybe_open(ui, 0, Some(program)));
-                    }
-                    assert_eq!(root::external_player::request_untracked(ui), before_busy);
-                    fx.cast.state.update(|state| state.busy = false);
-
                     fx.dispose();
                 })
             },
@@ -2571,6 +2564,7 @@ mod eligibility_tests {
                 (cast::is_remote(self.ui), cast::is_busy(self.ui)),
                 (false, true)
             );
+            assert_ne!(multiview::availability(self.ui), CAST_OFFER_BLOCKED);
             assert_eq!(
                 untracked(|| cast::local_playback_restriction(self.ui)),
                 Some(Busy)
@@ -2659,17 +2653,14 @@ mod eligibility_tests {
     fn multiview_tracks_cast_admission_and_return_to_local() {
         with_session(|session, _| {
             let ui = session.ui;
+            // Observe only availability so direct flag reads cannot mask a lost subscription.
             let trace = record_effect(ui, move || {
-                (
-                    cast::is_remote(ui),
-                    cast::is_busy(ui),
-                    multiview::availability(ui) == CAST_OFFER_BLOCKED,
-                )
+                multiview::availability(ui) == CAST_OFFER_BLOCKED
             });
-            assert_eq!(trace.borrow().last(), Some(&(false, false, false)));
+            assert_eq!(trace.borrow().last(), Some(&false));
             session.connect(Ok(false));
-            assert!(trace.borrow().contains(&(false, true, false)));
-            assert_eq!(trace.borrow().last(), Some(&(true, false, true)));
+            assert_eq!((cast::is_remote(ui), cast::is_busy(ui)), (true, false));
+            assert_eq!(trace.borrow().last(), Some(&true));
             *session.port.state.cast_target.borrow_mut() =
                 Some((Target::Network(sample_receiver("tv-1", "TV")), session.key));
             session.port.state.active_ticket.set(Some(1));
@@ -2677,16 +2668,12 @@ mod eligibility_tests {
             *session.port.state.pending_command.borrow_mut() = Some(stop_rx);
             session.store.local_action(LocalAction::PlayHere);
             session.tasks.poll();
-            assert_eq!(trace.borrow().last(), Some(&(true, true, true)));
+            assert_eq!((cast::is_remote(ui), cast::is_busy(ui)), (true, true));
+            assert_eq!(trace.borrow().last(), Some(&true));
             finish_stop.send(Ok(())).unwrap();
             session.tasks.poll();
-            assert_eq!(trace.borrow().last(), Some(&(false, false, false)));
-            assert!(
-                trace
-                    .borrow()
-                    .iter()
-                    .all(|(remote, _, blocked)| remote == blocked)
-            );
+            assert_eq!((cast::is_remote(ui), cast::is_busy(ui)), (false, false));
+            assert_eq!(trace.borrow().last(), Some(&false));
             assert!(
                 !session
                     .log

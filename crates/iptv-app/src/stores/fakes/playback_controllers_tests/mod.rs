@@ -92,6 +92,13 @@ pub(crate) struct FixtureStores {
 
 impl FixtureStores {
     pub(crate) fn new(runtime: Rc<iptv_runtime::Runtime>) -> Self {
+        Self::with_cast_notices(runtime, QuietUi)
+    }
+
+    pub(crate) fn with_cast_notices(
+        runtime: Rc<iptv_runtime::Runtime>,
+        notices: impl NoticePort + 'static,
+    ) -> Self {
         let rt_for_root = Rc::clone(&runtime);
         let (owner, stores) = create_root(move || {
             let ui = Owner::current();
@@ -139,7 +146,7 @@ impl FixtureStores {
                     state: Rc::new(cast::FakeCastState::default()),
                 },
                 NoTasks,
-                QuietUi,
+                notices,
                 QuietUi,
                 cast::hooks(),
             );
