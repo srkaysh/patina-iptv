@@ -72,7 +72,9 @@ impl SportsPreference {
                     .lock()
                     .unwrap_or_else(PoisonError::into_inner);
                 if *published > version {
-                    return Ok(());
+                    // A different root published its own snapshot. It may
+                    // lack this edit, so we cannot acknowledge this save.
+                    return Err(WriteError::Storage(std::io::ErrorKind::Interrupted));
                 }
                 let result =
                     crate::file_writer::publish(path, bytes, crate::file_writer::sync_directory);
@@ -902,6 +904,65 @@ mod host_tests {
         fn now(&self) -> std::time::Duration {
             std::time::Duration::ZERO
         }
+    }
+
+    #[cfg(feature = "test-support")]
+    #[test]
+    fn a_superseded_playlist_save_reports_failure_and_preserves_the_newer_sports_choice() {
+        let home = tempfile::tempdir().unwrap();
+        let directory = home.path();
+        let mut seed = Settings::new();
+        seed.set(keys::PLAYLIST_SORT.as_str(), Value::choice("name"))
+            .unwrap();
+        std::fs::write(directory.join("settings.json"), seed.to_json_string()).unwrap();
+        let executor = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap();
+        tokio::task::LocalSet::new().block_on(&executor, async {
+            let launch = || {
+                let ports = crate::Ports::new(directory.to_owned(), |_| {
+                    Ok(crate::model::DatabaseKey::from_bytes([0x74; 32]))
+                });
+                let owner = std::rc::Rc::new(crate::Runtime::new(ports));
+                owner.bind_tasks(
+                    |task| {
+                        tokio::task::spawn_local(task);
+                    },
+                    |_| Box::pin(std::future::pending()),
+                );
+                owner.start_services();
+                owner.load_settings();
+                owner.bind_sports_preference();
+                owner
+            };
+            let writer = launch();
+            let peer = launch();
+            let gate = writer.host_handle().hold_file_write().unwrap();
+            let sort = keys::PLAYLIST_SORT;
+            let sports = keys::SPORTS_ENABLED;
+            let original = writer.settings().get(sort.as_str()).unwrap();
+            assert_ne!(original, Value::choice("manual"));
+            let mut save =
+                std::pin::pin!(writer.set_setting_and_wait(sort.as_str(), Value::choice("manual")));
+            assert!(
+                save.as_mut()
+                    .poll(&mut std::task::Context::from_waker(std::task::Waker::noop()))
+                    .is_pending()
+            );
+            assert!(gate.wait_entered(std::time::Duration::from_secs(5)));
+            peer.set_setting_and_wait(sports.as_str(), Value::Bool(true))
+                .await
+                .unwrap();
+            gate.release();
+            let reply = save.await;
+            let relaunched = launch();
+            assert!(relaunched.settings().bool(sports, &Target::Global));
+            let actual = relaunched.settings().get(sort.as_str()).unwrap();
+            assert!(reply.is_err(), "the superseded sort was never published");
+            assert_eq!(actual, original);
+            assert_eq!(writer.settings().get(sort.as_str()).unwrap(), original);
+            assert!(writer.setting_flag(sports));
+        });
     }
 
     #[test]
