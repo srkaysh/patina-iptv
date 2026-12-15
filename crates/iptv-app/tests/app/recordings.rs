@@ -1145,8 +1145,8 @@ pub(super) fn wait_for_menu_jobs(
 }
 
 #[track_caller]
-fn channel_menu_offering(app: &mut Headless, cell: &str, item: &str) {
-    step(app.long_press(cell));
+fn channel_menu_offering(app: &mut Headless, target: &str, item: &str) {
+    step(app.long_press(target));
     step(app.wait_for(item));
 }
 
@@ -1159,10 +1159,10 @@ fn record_key_and_channel_menu_start_and_stop_a_program_on_now() {
     let Some(home) = isolated!() else { return };
     let (url, server) = local_capture();
     let (mut app, path, end) = capture_fixture(&home, Idiom::Pad, &url);
-    // A badge prefixes the title while a job covers it.
-    let live = "role:cell[/Generated live program$/]";
+    // A minute tick can shift the timeline and reuse a program cell during
+    // the long press. Open the channel menu on the stable row header.
+    let channel = "id:guide-channel >> text:A";
     let stop = "id:menu-panel >> label:/^Stop recording · Generated live program/";
-    step(app.wait_for(live));
     step(app.press_remote(nsh_tv::RemoteKey::Record));
     wait_for_jobs(&mut app, &path, "the Record key starts a job", |jobs| {
         jobs.len() == 1 && jobs[0].status.active()
@@ -1172,7 +1172,7 @@ fn record_key_and_channel_menu_start_and_stop_a_program_on_now() {
 
     // Once the recorder lists the job, Record again only confirms it.
     wait_for_menu_jobs(&mut app, &home, &[Status::Recording]);
-    channel_menu_offering(&mut app, live, stop);
+    channel_menu_offering(&mut app, channel, stop);
     step(app.back());
     step(app.wait_for_gone(stop, Duration::from_secs(2)));
     step(app.press_remote(nsh_tv::RemoteKey::Record));
@@ -1186,7 +1186,7 @@ fn record_key_and_channel_menu_start_and_stop_a_program_on_now() {
         "a repeated Record starts no second job"
     );
 
-    channel_menu_offering(&mut app, live, stop);
+    channel_menu_offering(&mut app, channel, stop);
     step(app.press(stop));
     wait_for_jobs(&mut app, &path, "the channel menu stops it", |jobs| {
         jobs.len() == 1 && !jobs[0].status.active()
@@ -1194,14 +1194,14 @@ fn record_key_and_channel_menu_start_and_stop_a_program_on_now() {
 
     let record_now = "id:menu-panel >> label:/^Record now · Generated live program/";
     wait_for_menu_jobs(&mut app, &home, &[]);
-    channel_menu_offering(&mut app, live, record_now);
+    channel_menu_offering(&mut app, channel, record_now);
     step(app.press(record_now));
     wait_for_jobs(&mut app, &path, "Record now starts a new job", |jobs| {
         jobs.len() == 2 && jobs.iter().any(|j| j.status.active())
     });
     assert_capture_end(&path, end);
     wait_for_menu_jobs(&mut app, &home, &[Status::Recording]);
-    channel_menu_offering(&mut app, live, stop);
+    channel_menu_offering(&mut app, channel, stop);
     step(app.press(stop));
     wait_for_jobs(&mut app, &path, "the second job stops", |jobs| {
         jobs.iter().all(|j| !j.status.active())
