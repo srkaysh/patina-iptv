@@ -327,6 +327,12 @@ impl VodStore {
         self.owner.is_live()
     }
 
+    /// Whether this store is still live and its current screen generation still
+    /// accepts asynchronous replies for `generation`.
+    fn accepts_reply(self, generation: u64) -> bool {
+        self.is_live() && self.screen.with_untracked(|s| s.accepts_reply(generation))
+    }
+
     fn deps(self) -> Option<Rc<Deps>> {
         self.deps.try_with(|d| Rc::clone(d))
     }
@@ -1065,7 +1071,7 @@ impl VodStore {
         });
         let tasks = Rc::clone(&deps.tasks);
         tasks.spawn(Box::pin(async move {
-            if !self.is_live() || !self.screen.with_untracked(|s| s.accepts_reply(generation)) {
+            if !self.accepts_reply(generation) {
                 return;
             }
             let request = match (shelf, anchor) {
@@ -1085,11 +1091,7 @@ impl VodStore {
                 deps.port.queued_progress(&request)
             };
             let mut result = deps.port.list(request.clone(), queued.is_none()).await;
-            if result.is_err()
-                && queued.take().is_some()
-                && self.is_live()
-                && self.screen.with_untracked(|s| s.accepts_reply(generation))
-            {
+            if result.is_err() && queued.take().is_some() && self.accepts_reply(generation) {
                 result = deps.port.list(request, true).await;
             }
             if !self.is_live() {
@@ -1190,14 +1192,12 @@ impl VodStore {
         };
         let generation = self.screen.with_untracked(|s| s.generation);
         let target = deps.port.vod_target(&item);
-        let current = Box::new(move || {
-            self.is_live() && self.screen.with_untracked(|s| s.accepts_reply(generation))
-        });
+        let current = Box::new(move || self.accepts_reply(generation));
         (deps.hooks.request_parental)(
             target,
             current,
             Box::new(move || {
-                if !self.is_live() || !self.screen.with_untracked(|s| s.accepts_reply(generation)) {
+                if !self.accepts_reply(generation) {
                     return;
                 }
                 let Some(deps) = self.deps() else {
@@ -1277,7 +1277,7 @@ impl VodStore {
         let current = port
             .vod_is_incarnation(key.source, incarnation.clone())
             .await;
-        if !self.is_live() || !self.screen.with_untracked(|s| s.accepts_reply(generation)) {
+        if !self.accepts_reply(generation) {
             return None;
         }
         Some(match current {
@@ -1300,14 +1300,12 @@ impl VodStore {
         }
         let generation = self.screen.with_untracked(|s| s.generation);
         let target = deps.port.vod_target(&key);
-        let current = Box::new(move || {
-            self.is_live() && self.screen.with_untracked(|s| s.accepts_reply(generation))
-        });
+        let current = Box::new(move || self.accepts_reply(generation));
         (deps.hooks.request_parental)(
             target,
             current,
             Box::new(move || {
-                if self.is_live() && self.screen.with_untracked(|s| s.accepts_reply(generation)) {
+                if self.accepts_reply(generation) {
                     self.select_authorized(key, expected);
                 }
             }),
@@ -1675,7 +1673,7 @@ impl VodStore {
         let opened = deps.port.open_trailer(url);
         deps.tasks.spawn(Box::pin(async move {
             let opened = opened.await;
-            if self.is_live() && self.screen.with_untracked(|s| s.accepts_reply(generation)) {
+            if self.accepts_reply(generation) {
                 self.trailer_open
                     .set((!opened).then_some(TrailerOpen::Failed(generation)));
             }
@@ -2899,8 +2897,8 @@ mod tests {
                 cards: vec![first.clone()],
                 ..Default::default()
             }));
-            let held: Rc<RefCell<Vec<(Box<dyn Fn() -> bool>, Box<dyn FnOnce()>)>>> =
-                Rc::new(RefCell::new(Vec::new()));
+            type HeldPin = (Box<dyn Fn() -> bool>, Box<dyn FnOnce()>);
+            let held: Rc<RefCell<Vec<HeldPin>>> = Rc::new(RefCell::new(Vec::new()));
             let held_hook = Rc::clone(&held);
             let hooks = VodHooks {
                 request_parental: Rc::new(move |_, current, done| {
