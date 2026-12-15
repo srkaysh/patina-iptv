@@ -62,8 +62,7 @@ use crate::ViewMode;
 pub(crate) fn playing(ui: nsh_core::prelude::Owner) -> bool {
     crate::root::chrome::mode(ui) == ViewMode::Fullscreen
         && crate::root::player::playing(ui).is_some()
-        && !crate::root::cast::is_remote(ui)
-        && !crate::root::cast::is_busy(ui)
+        && crate::root::cast::local_playback_restriction(ui).is_none()
 }
 
 /// Whether the player shows in the desktops' window of its own now
@@ -134,7 +133,7 @@ pub fn bind(ui: nsh_core::prelude::Owner) {
 /// The control strip's button: asks the host to open the window (on the
 /// desktops, opens the app's own).
 pub fn enter(ui: nsh_core::prelude::Owner) {
-    if untracked(|| crate::root::cast::is_remote(ui) || crate::root::cast::is_busy(ui)) {
+    if untracked(|| crate::root::cast::local_playback_restriction(ui)).is_some() {
         crate::kit::toast::notify(crate::kit::i18n::tr(
             "Stop casting to open picture in picture.",
         ));

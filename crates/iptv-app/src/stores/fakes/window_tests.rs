@@ -676,7 +676,8 @@ fn assert_missing_main_only_features(window: Owner) {
     assert!(!root::cast::airplay_beside_cast(window));
     assert!(!root::cast::airplay_in_use(window));
     assert!(!root::cast::airplay_offered(window));
-    assert!(!root::cast::local_blocked(window));
+    assert_eq!(root::cast::local_playback_restriction(window), None);
+    assert!(!root::cast::refuse_local_playback(window));
     assert!(!root::cast::destination_selected(
         window,
         "synthetic destination"

@@ -977,7 +977,7 @@ fn prompt(request: Rc<Request>, required: Target, mut waits: Waits, prepared: Op
 fn local_allowed(ui: Owner, owner: &Runtime, channel: usize) -> bool {
     !untracked(|| crate::root::cast::is_busy(ui))
         && owner.cast_target().is_none()
-        && !crate::root::cast::local_blocked(ui)
+        && !crate::root::cast::refuse_local_playback(ui)
         && player::allow_guide_channel(channel)
 }
 
@@ -1151,5 +1151,103 @@ mod tests {
         assert!(!same_opening(original, replay(60, 13_616, 15)));
         assert!(!same_opening(original, replay(60, 13_615, 0)));
         assert!(!same_opening(original, Playback::Live));
+    }
+
+    #[test]
+    fn local_allowed_blocks_runtime_receiver_with_ui_flags_clear() {
+        use std::sync::Arc;
+
+        use iptv_core::cast::{Command, Controls, RemoteState};
+        use iptv_runtime::cast::{Admitted, Authorization, Prepared, Remote, Retirement, Task};
+
+        use crate::root;
+        use crate::stores::fakes::playback_controllers_tests::{
+            FixtureStores,
+            seeded::{SeedOptions, run_seeded_async},
+        };
+        use crate::stores::shared::SharedCommand;
+
+        struct StubRemote;
+        impl Remote for StubRemote {
+            fn controls(&self) -> Option<Controls> {
+                None
+            }
+            fn command(&self, _command: Command) -> Task<'_, ()> {
+                Box::pin(async { Ok(()) })
+            }
+            fn state(&self) -> Task<'_, RemoteState> {
+                Box::pin(async { Ok(RemoteState::Playing) })
+            }
+            fn retire(&self) -> Retirement<'_> {
+                Box::pin(async {})
+            }
+        }
+        struct AdmittingPrepared;
+        impl Prepared for AdmittingPrepared {
+            fn load(&mut self) -> Task<'_, ()> {
+                Box::pin(async { Ok(()) })
+            }
+            fn allow(self: Box<Self>, _authorization: &Authorization) -> Task<'_, Admitted> {
+                Box::pin(async {
+                    Ok(Admitted {
+                        remote: Arc::new(StubRemote),
+                        paused: false,
+                    })
+                })
+            }
+        }
+
+        run_seeded_async(SeedOptions::default(), |env| {
+            Box::pin(async move {
+                let fx = FixtureStores::new(Rc::clone(&env.runtime));
+                let ui = fx.owner;
+                root::shared::apply(ui, SharedCommand::SetLibraryShown(Some(env.source_id)));
+
+                let schedule = env.runtime.schedule();
+                let authority = iptv_runtime::Runtime::playback_authority(&*schedule, 0)
+                    .expect("seeded authority");
+                let key = schedule.channel_key(0).expect("seeded channel key");
+                let grant = env
+                    .runtime
+                    .authorize_cast_playback(authority.clone())
+                    .await
+                    .expect("authorization check")
+                    .expect("seeded grant");
+                let ticket = env.runtime.next_cast_intent();
+                env.runtime
+                    .admit_cast(
+                        ticket,
+                        Box::new(AdmittingPrepared),
+                        iptv_runtime::cast::Destination {
+                            receiver: iptv_core::cast::Target::AirPlay,
+                            key,
+                            authority,
+                        },
+                        Box::new(()),
+                        grant,
+                    )
+                    .await
+                    .expect("admit runtime cast target");
+
+                // Runtime has an active cast receiver while CastStore UI flags are BOTH clear.
+                assert!(env.runtime.cast_target().is_some());
+                assert!(!root::cast::is_remote(ui));
+                assert!(!root::cast::is_busy(ui));
+                assert!(
+                    !local_allowed(ui, &env.runtime, 0),
+                    "sports local_allowed must block when runtime cast_target is present even with both UI flags clear"
+                );
+
+                // Clear runtime receiver; with both UI flags clear, local_allowed succeeds.
+                env.runtime
+                    .replace_native_cast()
+                    .await
+                    .expect("clear runtime cast target");
+                assert!(env.runtime.cast_target().is_none());
+                assert!(local_allowed(ui, &env.runtime, 0));
+
+                fx.dispose();
+            })
+        });
     }
 }

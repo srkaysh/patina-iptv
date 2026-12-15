@@ -1230,7 +1230,7 @@ pub fn play_recording(
     let Some(native_player) = crate::root::player::try_player(ui) else {
         return;
     };
-    if crate::root::cast::local_blocked(ui) {
+    if crate::root::cast::refuse_local_playback(ui) {
         return;
     }
     crate::playback::seek::cancel(ui);
@@ -1277,7 +1277,7 @@ pub fn play_vod(
     let Some(native_player) = crate::root::player::try_player(ui) else {
         return;
     };
-    if crate::root::cast::local_blocked(ui) {
+    if crate::root::cast::refuse_local_playback(ui) {
         return;
     }
     crate::playback::interruption::viewer_acted(ui);

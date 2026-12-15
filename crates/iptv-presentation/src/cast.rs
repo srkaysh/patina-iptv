@@ -3,6 +3,28 @@
 use iptv_core::cast::{Controls, Error, Receiver};
 use zeroize::{Zeroize, Zeroizing};
 
+/// Why local playback is currently excluded by casting state.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LocalPlaybackRestriction {
+    Casting,
+    Busy,
+}
+
+/// Pure, side-effect-free local-playback eligibility decision over the
+/// authoritative cast state flags (`remote`, `busy`).
+pub const fn local_playback_restriction(
+    remote: bool,
+    busy: bool,
+) -> Option<LocalPlaybackRestriction> {
+    if remote {
+        Some(LocalPlaybackRestriction::Casting)
+    } else if busy {
+        Some(LocalPlaybackRestriction::Busy)
+    } else {
+        None
+    }
+}
+
 /// Progress of a receiver discovery request in the cast picker.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Discovery {
@@ -257,5 +279,22 @@ mod tests {
         state.close_pairing();
         assert!(state.prompt().is_none());
         assert!(state.firewall_help().is_none());
+    }
+
+    #[test]
+    fn local_playback_restriction_covers_all_four_flag_combinations() {
+        assert_eq!(local_playback_restriction(false, false), None);
+        assert_eq!(
+            local_playback_restriction(false, true),
+            Some(LocalPlaybackRestriction::Busy)
+        );
+        assert_eq!(
+            local_playback_restriction(true, false),
+            Some(LocalPlaybackRestriction::Casting)
+        );
+        assert_eq!(
+            local_playback_restriction(true, true),
+            Some(LocalPlaybackRestriction::Casting)
+        );
     }
 }

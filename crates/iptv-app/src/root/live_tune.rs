@@ -585,7 +585,7 @@ impl Tune {
             ));
             return PlayAdmission::Rejected;
         }
-        if playback != Playback::Live && crate::root::cast::local_blocked(ui) {
+        if playback != Playback::Live && crate::root::cast::refuse_local_playback(ui) {
             return PlayAdmission::Rejected;
         }
         crate::playback::external_player::cancel_pending(ui);

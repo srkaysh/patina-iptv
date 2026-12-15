@@ -217,7 +217,7 @@ pub(crate) fn hooks(ui: Owner, player: crate::playback::player::Player) -> Recor
             crate::root::player::playing(ui)
         }),
         checkpoint_before_playback: Rc::new(move || {
-            if !ui.is_live() || crate::root::cast::local_blocked(ui) {
+            if !ui.is_live() || crate::root::cast::refuse_local_playback(ui) {
                 return false;
             }
             crate::playback::on_demand::flush(
