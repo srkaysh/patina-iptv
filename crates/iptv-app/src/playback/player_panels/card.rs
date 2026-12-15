@@ -858,4 +858,85 @@ mod tests {
             });
         }
     }
+
+    #[test]
+    fn line_kind_tracks_live_catch_up_on_demand_and_no_channel() {
+        use std::cell::RefCell;
+
+        use nsh_core::element::{Runtime, create_root};
+        use nsh_core::prelude::*;
+
+        use super::{Line, line_kind};
+        use crate::Playback;
+        use crate::stores::fakes::panels::{FakePanelsPort, FakePanelsState, hooks};
+        use crate::stores::panels::{PanelsHooks, PanelsStore};
+
+        let rt = Runtime::default();
+        let _entered = rt.enter();
+        let (owner, ()) = create_root(|| {
+            let playback_kind = signal(Playback::Live);
+            let on_demand = signal(false);
+            let playing_channel = signal(Some(1usize));
+
+            let store = PanelsStore::new(
+                FakePanelsPort {
+                    state: Rc::new(FakePanelsState::default()),
+                },
+                PanelsHooks {
+                    playback_kind: Rc::new(move || playback_kind.get()),
+                    on_demand_active: Rc::new(move || on_demand.get()),
+                    playing_channel: Rc::new(move || playing_channel.get()),
+                    ..hooks()
+                },
+            );
+
+            let observed = Rc::new(RefCell::new(Vec::new()));
+            let observed_in_computed = Rc::clone(&observed);
+            let kind = computed(move || {
+                let k = line_kind(store);
+                observed_in_computed.borrow_mut().push(k);
+                k
+            });
+
+            // Live with channel -> Progress.
+            assert_eq!(kind.get(), Line::Progress);
+
+            // No channel (still Live, not on-demand) -> Progress.
+            playing_channel.set(None);
+            assert_eq!(kind.get(), Line::Progress);
+
+            // Catch-up -> Seek (tracked update).
+            playing_channel.set(Some(1));
+            playback_kind.set(Playback::CatchUp {
+                start: 60,
+                offset: 5,
+                window: None,
+            });
+            assert_eq!(kind.get(), Line::Seek);
+
+            // Back to Live -> Progress (tracked update).
+            playback_kind.set(Playback::Live);
+            assert_eq!(kind.get(), Line::Progress);
+
+            // On-demand (recording or VOD) -> Seek (tracked update).
+            on_demand.set(true);
+            assert_eq!(kind.get(), Line::Seek);
+
+            // Back to Live -> Progress (tracked update).
+            on_demand.set(false);
+            assert_eq!(kind.get(), Line::Progress);
+            assert_eq!(
+                *observed.borrow(),
+                vec![
+                    Line::Progress,
+                    Line::Seek,
+                    Line::Progress,
+                    Line::Seek,
+                    Line::Progress,
+                ],
+                "line_kind must reactively track playback_kind and on_demand_active"
+            );
+        });
+        owner.dispose();
+    }
 }

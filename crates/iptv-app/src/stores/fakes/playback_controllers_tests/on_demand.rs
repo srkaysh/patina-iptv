@@ -12,7 +12,7 @@ use nsh_core::prelude::*;
 use super::{FixtureStores, record_effect, run_headless_async};
 use crate::playback::{on_demand, player};
 
-fn sample_job(title: &str) -> (Job, PlaySource) {
+pub(crate) fn sample_job(title: &str) -> (Job, PlaySource) {
     (
         Job {
             id: JobId(1),
@@ -34,7 +34,7 @@ fn sample_job(title: &str) -> (Job, PlaySource) {
     )
 }
 
-fn sample_vod(title: &str) -> (Playing, PlaySource) {
+pub(crate) fn sample_vod(title: &str) -> (Playing, PlaySource) {
     (
         Playing {
             key: Key {

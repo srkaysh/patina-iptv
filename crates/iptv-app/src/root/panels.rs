@@ -497,4 +497,168 @@ mod tests {
         app.press("text:Check offered controls").unwrap();
         app.wait_for("text:Offered controls verified").unwrap();
     }
+
+    #[test]
+    fn idle_main_health_tracks_replay_controls() {
+        use crate::stores::fakes::playback_controllers_tests::{sample_job, sample_vod};
+        use crate::stores::player::PlayerCommand;
+        use nsh_core::element::Runtime;
+
+        let rt = Runtime::default();
+        let _entered = rt.enter();
+        let (owner, ()) = create_root(|| {
+            let (player, native) = crate::root::player::build_player_store();
+            let panels = build_panels_store(Instant::now());
+            crate::stores::window::FixtureStores::default()
+                .with(player)
+                .with(panels)
+                .provide();
+            let status = panels.hooks().main_health_status;
+            let health = computed(move || status());
+            assert_eq!(health.get(), MainHealthFact::Hidden);
+            player.command(PlayerCommand::SetPlaying(Some(2)));
+            assert_eq!(health.get(), MainHealthFact::Hidden);
+            player.command(PlayerCommand::SetPlayback(Playback::CatchUp {
+                start: 60,
+                offset: 15,
+                window: None,
+            }));
+            assert_eq!(health.get(), MainHealthFact::Over);
+            player.command(PlayerCommand::SetPlayback(Playback::Live));
+            player.command(PlayerCommand::SetPlaying(None));
+            assert_eq!(health.get(), MainHealthFact::Hidden);
+            native.recorded.set(Some(sample_job("Generated recording")));
+            assert_eq!(health.get(), MainHealthFact::Over);
+            native.recorded.set(None);
+            assert_eq!(health.get(), MainHealthFact::Hidden);
+            native.vod.set(Some(sample_vod("Generated movie")));
+            assert_eq!(health.get(), MainHealthFact::Over);
+            native.vod.set(None);
+            assert_eq!(health.get(), MainHealthFact::Hidden);
+        });
+        owner.dispose();
+    }
+
+    #[test]
+    fn touch_zap_changes_channel_tracks_and_show_playing_classifies_all_modes() {
+        use std::cell::{Cell, RefCell};
+
+        use crate::stores::fakes::playback_controllers_tests::{sample_job, sample_vod};
+        use nsh_core::element::Runtime;
+
+        use crate::stores::fakes::panels::{FakePanelsPort, FakePanelsState, hooks};
+        use crate::stores::player::PlayerCommand;
+
+        let rt = Runtime::default();
+        let _entered = rt.enter();
+        let (owner, ()) = create_root(|| {
+            let ui = Owner::current();
+            let (player, native) = crate::root::player::build_player_store();
+            let panels = PanelsStore::new(
+                FakePanelsPort {
+                    state: Rc::new(FakePanelsState::default()),
+                },
+                hooks(),
+            );
+            crate::stores::window::FixtureStores::default()
+                .with(player)
+                .with(panels)
+                .provide();
+
+            let catchup = Playback::CatchUp {
+                start: 60,
+                offset: 15,
+                window: None,
+            };
+
+            // Tracked updates on touch_zap_changes_channel across all modes.
+            let observed = Rc::new(RefCell::new(Vec::new()));
+            let observed_in_computed = Rc::clone(&observed);
+            let can_zap = computed(move || {
+                let v = touch_zap_changes_channel(ui);
+                observed_in_computed.borrow_mut().push(v);
+                v
+            });
+
+            // 1. Live with channel.
+            player.command(PlayerCommand::SetPlaying(Some(2)));
+            player.command(PlayerCommand::SetPlayback(Playback::Live));
+            assert!(can_zap.get());
+            show_playing(ui);
+            assert_eq!(panels.shown_untracked(), Shown::Banner);
+
+            // 2. No channel (Live, not on-demand).
+            player.command(PlayerCommand::SetPlaying(None));
+            assert!(can_zap.get());
+            panels.command(PanelCommand::Hide);
+            show_playing(ui);
+            assert_eq!(panels.shown_untracked(), Shown::Banner);
+
+            // 3. Catch-up.
+            player.command(PlayerCommand::SetPlaying(Some(2)));
+            player.command(PlayerCommand::SetPlayback(catchup));
+            assert!(!can_zap.get());
+            show_playing(ui);
+            assert_eq!(panels.shown_untracked(), Shown::Info);
+
+            // Back to Live.
+            player.command(PlayerCommand::SetPlayback(Playback::Live));
+            assert!(can_zap.get());
+
+            // 4. Recording (on-demand).
+            player.command(PlayerCommand::SetPlaying(None));
+            native.recorded.set(Some(sample_job("Generated recording")));
+            assert!(!can_zap.get());
+            panels.command(PanelCommand::Hide);
+            show_playing(ui);
+            assert_eq!(panels.shown_untracked(), Shown::Info);
+
+            // Back to Live.
+            native.recorded.set(None);
+            assert!(can_zap.get());
+
+            // 5. VOD (on-demand).
+            native.vod.set(Some(sample_vod("Generated movie")));
+            assert!(!can_zap.get());
+            panels.command(PanelCommand::Hide);
+            show_playing(ui);
+            assert_eq!(panels.shown_untracked(), Shown::Info);
+
+            // Back to Live.
+            native.vod.set(None);
+            assert!(can_zap.get());
+
+            assert_eq!(
+                *observed.borrow(),
+                vec![true, false, true, false, true, false, true],
+                "touch_zap_changes_channel must reactively track playback, recorded, and vod"
+            );
+
+            // show_playing must not subscribe an outer computed to playback changes.
+            let show_runs = Rc::new(Cell::new(0usize));
+            let show_runs_in_computed = Rc::clone(&show_runs);
+            let show_probe = computed(move || {
+                show_runs_in_computed.set(show_runs_in_computed.get() + 1);
+                show_playing(ui);
+            });
+            show_probe.get();
+            assert_eq!(show_runs.get(), 1);
+            native.recorded.set(Some(sample_job("Generated recording")));
+            show_probe.get();
+            native.recorded.set(None);
+            native.vod.set(Some(sample_vod("Generated movie")));
+            show_probe.get();
+            native.vod.set(None);
+            player.command(PlayerCommand::SetPlayback(catchup));
+            show_probe.get();
+            player.command(PlayerCommand::SetPlayback(Playback::Live));
+            show_probe.get();
+            assert_eq!(
+                show_runs.get(),
+                1,
+                "show_playing must read playback untracked"
+            );
+        });
+        owner.dispose();
+    }
 }
