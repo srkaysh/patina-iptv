@@ -101,6 +101,23 @@ fn fixture_with_seed(
     iptv_library::SourceId,
     Option<(i64, i64)>,
 ) {
+    fixture_at(home, idiom, media_url, guide_fixture, locale, seed, None)
+}
+
+fn fixture_at(
+    home: &crate::isolated::Home,
+    idiom: Idiom,
+    media_url: &str,
+    guide_fixture: Option<GuideFixture>,
+    locale: &str,
+    seed: impl FnOnce(&mut iptv_store_sqlite::Store, iptv_library::SourceId),
+    start: Option<i64>,
+) -> (
+    Headless,
+    std::path::PathBuf,
+    iptv_library::SourceId,
+    Option<(i64, i64)>,
+) {
     let mut settings = Settings::new();
     settings
         .set("general.language", Value::text(locale))
@@ -145,10 +162,12 @@ fn fixture_with_seed(
         .unwrap();
     let mut expected = None;
     if let Some(guide_fixture) = guide_fixture {
-        let now = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_secs() as i64;
+        let now = start.unwrap_or_else(|| {
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_secs() as i64
+        });
         let (future, end) = match guide_fixture {
             GuideFixture::Listing(_) => {
                 let start = now / 60 * 60 + 1200;
@@ -189,6 +208,11 @@ fn fixture_with_seed(
         viewport: Size::new(px(1920.0), px(1080.0)),
         ..EngineConfig::new(Root::of::<iptv_app::App>())
     };
+    if let Some(start) = start {
+        config.clock = nsh_core::time::Clock::manual(
+            std::time::UNIX_EPOCH + Duration::from_secs(start as u64),
+        );
+    }
     config.environment.idiom = idiom;
     config.environment.os = if idiom == Idiom::Desktop {
         nsh_core::platform::Os::MacOs
@@ -1585,4 +1609,38 @@ fn ordinary_details_record_pin_rejects_a_replaced_source() {
 fn play_bar_record_pin_rejects_a_replaced_source() {
     let Some(home) = isolated!() else { return };
     record_entry_refuses_replaced_source(&home, RecordEntry::PlayBar);
+}
+
+#[test]
+fn stationary_long_press_keeps_the_airing_across_guide_rollover() {
+    fn here() {}
+    let Some(home) = crate::isolated::run_with_env(
+        std::any::type_name_of_val(&here),
+        &[
+            ("IPTV_TEST_USE_ENGINE_WALL_CLOCK", "1"),
+            ("IPTV_TEST_UTC_OFFSET_MINUTES", "0"),
+            ("TZ", "UTC0"),
+        ],
+    ) else {
+        return;
+    };
+    let start = crate::support::now().div_euclid(86_400) * 86_400 + 12 * 3600 - 1;
+    let (mut app, _, _, _) = fixture_at(
+        &home,
+        Idiom::Pad,
+        "https://example.test/generated.ts",
+        Some(GuideFixture::Listing("Generated next program")),
+        "en",
+        |_, _| {},
+        Some(start),
+    );
+    let live = "role:cell[Generated live program]";
+    let next = "role:cell[Generated next program]";
+    step(app.wait_for(live));
+    step(app.wait_for(next));
+    // Hold a stationary finger through the home window's noon shift.
+    step(app.run_for(Duration::from_millis(800)));
+    step(app.long_press_at(live, nsh_core::geometry::point(px(10.0), px(10.0))));
+    step(app.wait_for("id:menu-panel >> text:Add to favorites"));
+    step(app.wait_for("id:menu-panel >> label:/^Record now · Generated live program/"));
 }
