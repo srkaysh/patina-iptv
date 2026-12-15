@@ -44,16 +44,7 @@ pub(crate) fn mark_shown() {
     SHOWN.with(|s| s.set(Some(Instant::now())));
 }
 
-#[cfg(test)]
-thread_local! {
-    pub(crate) static TEST_SHOWN_SECS: Cell<Option<u64>> = const { Cell::new(None) };
-}
-
-fn shown_secs() -> u64 {
-    #[cfg(test)]
-    if let Some(secs) = TEST_SHOWN_SECS.get() {
-        return secs;
-    }
+pub(crate) fn shown_secs() -> u64 {
     SHOWN.with(|s| {
         let at = s.get().unwrap_or_else(|| {
             let now = Instant::now();
@@ -71,11 +62,7 @@ pub fn now_minute() -> i32 {
 }
 
 pub(crate) fn now_minute_in(schedule: &dyn guide::Schedule) -> i32 {
-    minute_at(schedule, wall_unix())
-}
-
-pub(crate) fn minute_at(schedule: &dyn guide::Schedule, now: i64) -> i32 {
-    guide::now_minute(schedule, now, shown_secs())
+    guide::now_minute(schedule, wall_unix(), shown_secs())
 }
 
 /// Format a duration in seconds as `H:MM:SS` or `M:SS`.

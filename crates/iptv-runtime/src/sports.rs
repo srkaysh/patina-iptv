@@ -428,6 +428,17 @@ pub enum GuideCandidateReason {
     UnverifiedAiring,
 }
 
+/// A live Sports option's current guide cell. Recording still requires approval.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RecordingOccurrence {
+    /// Channel index in the displayed schedule.
+    pub row: usize,
+    /// First guide minute of the displayed program.
+    pub program_start: i32,
+    /// Current minute on the same schedule.
+    pub now_minute: i32,
+}
+
 /// A source-specific local option with its original evidence envelope.
 #[derive(Clone, PartialEq, Eq)]
 pub struct SportsOption {
@@ -1194,6 +1205,34 @@ impl Runtime {
     /// Current schedule row for an affordance, without affirming its airing.
     pub fn sports_option_current_row(&self, choice: &SportsOption) -> Option<usize> {
         self.sports_schedule_row(&*self.schedule(), choice).ok()
+    }
+
+    /// Locate the live option in one schedule snapshot. Read elapsed display
+    /// time only for a resolved row, since the first read may start that clock.
+    /// The recording target and Sports admission retain the exact airing.
+    pub fn sports_recording_occurrence(
+        &self,
+        choice: &SportsOption,
+        wall_unix: i64,
+        shown_secs: impl FnOnce() -> u64,
+    ) -> Option<RecordingOccurrence> {
+        let option = &choice.option;
+        if !option.confirms_live(&option.event, wall_unix) {
+            return None;
+        }
+        let schedule = self.schedule();
+        let row = self.sports_schedule_row(&*schedule, choice).ok()?;
+        let now_minute = iptv_core::guide::now_minute(&*schedule, wall_unix, shown_secs());
+        let program_start = schedule.program_at(row, now_minute).start;
+        // The guide rounds a listing's start down to the minute.
+        let start = unix_of(&*schedule, program_start);
+        (start..start + 60)
+            .contains(&option.airing.start())
+            .then_some(RecordingOccurrence {
+                row,
+                program_start,
+                now_minute,
+            })
     }
 
     /// Capture the original listing before waiting for Sports or parental approval.

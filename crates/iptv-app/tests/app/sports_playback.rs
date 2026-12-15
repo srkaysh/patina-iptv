@@ -1966,7 +1966,7 @@ fn record_verified_game(test: &str, fullscreen: bool, guide_at_write: GuideAtWri
     if matches!(guide_at_write, GuideAtWrite::SessionChanged) {
         let verify = iptv_runtime::boundary_delay::hold_next("sports_verification", "revalidate");
         let declined =
-            iptv_runtime::boundary_delay::hold_next("sports_recording", "session_changed");
+            iptv_runtime::boundary_delay::hold_next("sports_recording", "origin_declined");
         step(app.press(action));
         step(app.wait_outside("Sports verification pending", WAIT, || verify.is_entered()));
         step(app.wait_for_gone(action, WAIT));

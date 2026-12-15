@@ -831,6 +831,18 @@ fn recordings_cannot_reconstruct_a_guide_selection() {
 }
 
 #[test]
+fn sports_recording_leaves_guide_cell_matching_to_runtime() {
+    let (root, _) = app_sources();
+    let source = shipped(&code(&root.join("root/recordings.rs")));
+    let tokens = rust_tokens(&source);
+    assert!(tokens.contains(&"sports_recording_occurrence"));
+    assert!(
+        !tokens.contains(&"sports_option_current_row"),
+        "Sports recording must resolve the channel and cell together"
+    );
+}
+
+#[test]
 fn recording_views_leave_command_policy_to_presentation() {
     let (root, _) = app_sources();
     for file in [
