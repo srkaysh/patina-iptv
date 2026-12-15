@@ -1299,6 +1299,73 @@ fn start_summit_before_ready(app: &mut Headless) {
 }
 
 #[test]
+fn a_due_frame_rate_switch_waits_for_the_game_question_to_yield() {
+    use crate::rate_match::{Props, display, observe_props, pacing, requested, send, source_token};
+    use iptv_settings::{Settings, Value, keys};
+    use serde_json::json;
+    use std::time::Duration;
+
+    fn here() {}
+    let Some(home) = crate::isolated::run_with_env(
+        std::any::type_name_of_val(&here),
+        &[
+            ("PATINA_SPORTS_HUB", "1"),
+            ("IPTV_TEST_DEVICE_SIGNALS", "1"),
+            ("IPTV_TEST_PLATFORM", "android"),
+        ],
+    ) else {
+        return;
+    };
+    let server = streams();
+    let mut fixture = launch_prepared(
+        home,
+        &server,
+        false,
+        two_live_games(crate::support::now(), false),
+        |path, _| {
+            let file = path.parent().unwrap().join("settings.json");
+            let (mut settings, _) =
+                Settings::from_json(&std::fs::read_to_string(&file).unwrap()).unwrap();
+            settings.set(keys::AFR.as_str(), Value::Bool(true)).unwrap();
+            std::fs::write(file, settings.to_json_string()).unwrap();
+        },
+        |_| {},
+    );
+    let app = &mut fixture.app;
+    let props = Props::default();
+    observe_props(app, props.clone());
+    crate::device_settings::report(app, "tv", false, true);
+    send(app, "device-signals", "display", display(1));
+    start_summit_before_ready(app);
+    let token = source_token(app, &props, Some("/c.m3u8"));
+    send(app, "video-player", "state", json!({"state": "ready"}));
+    step(app.wait_for("id:game-check >> text:Is this Red Valley – Summit?"));
+    send(
+        app,
+        "video-player",
+        "size",
+        json!({"width": 1920, "height": 1080, "token": token}),
+    );
+    send(app, "video-player", "pacing", pacing(token, 50.0, 29.97));
+
+    // The same 50 Hz candidate can switch after this dwell in the AFR
+    // harness. While the game question owns input, even the notice waits.
+    step(app.run_for(Duration::from_secs(7)));
+    assert_eq!(requested(app, &props), None, "the game question owns input");
+    assert!(!app.screen().matches("id:rate-match-notice").unwrap());
+    assert!(app.screen().matches("id:game-check-later").unwrap());
+
+    step(app.press_key("enter"));
+    step(app.wait_for_gone("id:game-check", WAIT));
+    step(app.wait_for("id:rate-match-notice"));
+    step(app.run_for(Duration::from_millis(
+        iptv_presentation::rate_match::NOTICE_MS,
+    )));
+    assert_eq!(requested(app, &props), Some(2));
+    assert_eq!(source_token(app, &props, Some("/c.m3u8")), token);
+}
+
+#[test]
 fn a_held_menu_press_survives_the_game_question_opening() {
     use crate::{AppHeadlessExt, headless::KeyPhase};
     use nsh_tv::RemoteKey;

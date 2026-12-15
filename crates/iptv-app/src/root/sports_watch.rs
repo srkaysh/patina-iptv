@@ -29,6 +29,7 @@ use crate::root::live_tune::{
     PriorLive, TuneId, channel_identity, played_live_key, tune_registered,
 };
 use crate::root::sports_tune::SportsPlaybackAction;
+use crate::shell::input::InputOwner;
 use crate::stores::sports::ChoiceOrder;
 use crate::{Playback, ViewMode};
 use iptv_presentation::sports::watching::{GameOnScreen, GameState, LiveGame, LiveGames, Sure};
@@ -1419,9 +1420,8 @@ pub(crate) fn asking(ui: Owner) -> bool {
 /// The player's header badge follows the overlay's visibility.
 pub(crate) fn unverified_badge(ui: Owner) -> Option<String> {
     if crate::root::chrome::mode(ui) != ViewMode::Fullscreen
-        || crate::shell::overlays::any_overlay_open(ui)
+        || InputOwner::covers_video(ui, |_| true)
         || crate::root::play_bar::shows(ui)
-        || asking(ui)
     {
         return None;
     }

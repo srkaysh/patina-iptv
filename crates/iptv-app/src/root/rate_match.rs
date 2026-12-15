@@ -10,7 +10,7 @@ use nsh_core::platform::Lifecycle;
 use nsh_core::prelude::*;
 use nsh_core::time::Instant;
 
-use crate::kit::overlay::Overlay;
+use crate::shell::input::InputOwner;
 use crate::shell::ports::rate_match::LiveRateMatchPort;
 use crate::stores::rate_match::RateMatchStore;
 use crate::stores::window::WindowSet;
@@ -123,19 +123,12 @@ pub(crate) fn bind(ui: nsh_core::prelude::Owner, store: RateMatchStore) -> Signa
     });
     effect(move || {
         let mode = crate::root::chrome::mode(ui);
-        let top = crate::wiring::navigation::top_overlay(ui);
-        let panels = matches!(
-            crate::root::panels::shown(ui),
-            iptv_presentation::panels::Shown::Card | iptv_presentation::panels::Shown::Controls
-        );
         let scene = Scene {
             full_screen: mode != ViewMode::Guide && !crate::playback::pip::fills_app(ui),
             multiview: crate::playback::multiview::session(ui),
             focused_overlay: mode == ViewMode::Overlay
-                || top.is_some_and(|o| o != Overlay::KeepPictureMode)
+                || InputOwner::defers_rate_match(ui)
                 || crate::root::player::paused(ui)
-                || panels
-                || crate::root::play_bar::shows(ui)
                 || crate::root::chrome::exit_deadline(ui).is_some(),
             foreground: lifecycle() != Lifecycle::Background,
         };

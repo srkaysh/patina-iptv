@@ -1477,10 +1477,7 @@ fn video_catcher(
     let catcher = view()
         .test_id("video")
         .accessibility_elements_hidden(move || {
-            !fullscreen()
-                || crate::wiring::navigation::any_overlay_open(ui)
-                || crate::root::sports_watch::asking(ui)
-                || multiview::is_open(ui)
+            !fullscreen() || input::InputOwner::covers_video(ui, |_| true) || multiview::is_open(ui)
         })
         .absolute()
         .inset_0()
@@ -1521,10 +1518,7 @@ fn video_catcher(
 pub(crate) fn toggle_panels(ui: nsh_core::prelude::Owner) {
     // A screen of its own covers the video: a tap that fell through its
     // background is not one on the picture.
-    if untracked(|| {
-        crate::root::sports_watch::asking(ui)
-            || crate::wiring::navigation::overlay_open(ui, Overlay::covers_video)
-    }) {
+    if untracked(|| input::InputOwner::covers_video(ui, Overlay::covers_video)) {
         return;
     }
     // An iPad's tap on the video beside the channel list closes it.
