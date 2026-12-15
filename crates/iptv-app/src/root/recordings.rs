@@ -134,6 +134,20 @@ pub(crate) fn record_sports(ui: Owner, choice: SportsOption) {
             ui.run(|| {
                 store.record_airing(target, Rc::new(move || valid_origin() == Some(origin)));
             });
+        } else {
+            // Synchronize a negative assertion only after the approved intent was declined.
+            #[cfg(feature = "test-support")]
+            if let Some(session) = fullscreen_session
+                && ui.is_live()
+                && ui.run(|| {
+                    crate::root::chrome::mode_untracked(ui) == crate::ViewMode::Fullscreen
+                        && crate::root::sports::store(ui).is_some()
+                        && crate::playback::player::main_session(ui).is_some_and(|s| s != session)
+                })
+            {
+                iptv_runtime::boundary_delay::wait_for_hold("sports_recording", "session_changed")
+                    .await;
+            }
         }
     });
 }
@@ -250,3 +264,6 @@ pub(crate) fn hooks(ui: Owner, player: crate::playback::player::Player) -> Recor
         }),
     }
 }
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod sports_lookup;

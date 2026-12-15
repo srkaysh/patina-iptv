@@ -44,7 +44,16 @@ pub(crate) fn mark_shown() {
     SHOWN.with(|s| s.set(Some(Instant::now())));
 }
 
+#[cfg(test)]
+thread_local! {
+    pub(crate) static TEST_SHOWN_SECS: Cell<Option<u64>> = const { Cell::new(None) };
+}
+
 fn shown_secs() -> u64 {
+    #[cfg(test)]
+    if let Some(secs) = TEST_SHOWN_SECS.get() {
+        return secs;
+    }
     SHOWN.with(|s| {
         let at = s.get().unwrap_or_else(|| {
             let now = Instant::now();
