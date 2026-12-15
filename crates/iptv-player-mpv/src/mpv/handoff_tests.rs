@@ -840,13 +840,19 @@ fn live_input_cached_prelude_is_pat_aligned_and_bounded_during_playback() {
         "cached prelude must start at a PAT packet (PID 0, PUSI=1)"
     );
 
-    // Release stage 3 and verify playback continues strictly forward across 3+ segments.
+    // Earlier segments cannot prove that stage 3 played.
+    let before_tail = rec.sequence.len();
     gate2.store(true, Ordering::Release);
     rec.wait_until(
         &mut player,
         &gpu,
-        "LiveInput playback across 3+ numbered segments",
-        |r, _| r.ids().len() >= 3,
+        "a decoded tail segment after release and at least 3 segments overall",
+        |r, _| {
+            r.sequence.len() >= 3
+                && r.sequence[before_tail..]
+                    .iter()
+                    .any(|(id, _, _)| (6..10).contains(id))
+        },
     );
     assert!(
         rec.ids().len() >= 3,
