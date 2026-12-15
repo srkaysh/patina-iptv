@@ -1,5 +1,42 @@
 //! Stable binding tokens and safe user-editable context actions.
 use crate::{Action, Binding, Context, Press, RemoteKey};
+
+pub(super) fn offered_overrides(
+    bindings: impl IntoIterator<Item = Binding>,
+    strip_offered: bool,
+) -> impl Iterator<Item = Binding> {
+    bindings
+        .into_iter()
+        .filter(move |binding| strip_offered || binding.action != Action::ShowRecent)
+}
+
+/// Whether an eligible override for either press exists in this exact context.
+pub fn has_context_override(
+    bindings: impl IntoIterator<Item = Binding>,
+    strip_offered: bool,
+    context: Context,
+    key: RemoteKey,
+) -> bool {
+    offered_overrides(bindings, strip_offered)
+        .any(|binding| binding.context == Some(context) && binding.key == key)
+}
+
+/// Whether the current saved bindings explicitly request a media toggle for the press.
+/// Inspect the bindings before resolving duplicates so any matching explicit toggle counts.
+pub fn has_play_pause_override(
+    bindings: impl IntoIterator<Item = Binding>,
+    context: Context,
+    key: RemoteKey,
+    press: Press,
+) -> bool {
+    bindings.into_iter().any(|binding| {
+        binding.key == key
+            && binding.press == press
+            && binding.action == Action::PlayPause
+            && (binding.context.is_none() || binding.context == Some(context))
+    })
+}
+
 impl Context {
     pub fn token(self) -> &'static str {
         match self {
