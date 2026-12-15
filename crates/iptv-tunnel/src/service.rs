@@ -746,7 +746,7 @@ mod tests {
 
         pub(super) struct FakeState {
             pub(super) healthy: AtomicBool,
-            pub(super) resets: AtomicUsize,
+            pub(super) session_reset: watch::Sender<()>,
             pub(super) tcp_dials: AtomicUsize,
             pub(super) fail_upstream_tcp: AtomicBool,
             pub(super) udp_by_server: Mutex<std::collections::HashMap<IpAddr, UdpBehavior>>,
@@ -757,7 +757,7 @@ mod tests {
             pub(super) fn new() -> Arc<Self> {
                 Arc::new(Self {
                     healthy: AtomicBool::new(true),
-                    resets: AtomicUsize::new(0),
+                    session_reset: watch::Sender::new(()),
                     tcp_dials: AtomicUsize::new(0),
                     fail_upstream_tcp: AtomicBool::new(false),
                     udp_by_server: Mutex::new(std::collections::HashMap::new()),
@@ -1017,7 +1017,7 @@ mod tests {
             }
 
             fn reset_sessions(&self) {
-                self.state.resets.fetch_add(1, Ordering::SeqCst);
+                self.state.session_reset.send_replace(());
             }
 
             fn health(&self) -> &ProxyHealth {
@@ -1363,8 +1363,9 @@ mod tests {
         );
         state.fail_upstream_tcp.store(false, Ordering::SeqCst);
 
-        // 6. Trigger a heartbeat outage -> reset_sessions -> backoff -> reconnect
-        //    and wait on the level-triggered watch channel for each transition.
+        // 6. Trigger a heartbeat outage and wait for recovery.
+        // Blocked is published before the supervisor drains streams and resets sessions.
+        let mut reset = state.session_reset.subscribe();
         state.healthy.store(false, Ordering::SeqCst);
         let blocked = timeout(CONNECT, status.wait_for(|s| *s == VpnState::Blocked))
             .await
@@ -1372,10 +1373,10 @@ mod tests {
             .unwrap();
         assert_eq!(*blocked, VpnState::Blocked);
         drop(blocked);
-        assert!(
-            state.resets.load(Ordering::SeqCst) >= 1,
-            "outage must call reset_sessions"
-        );
+        timeout(CONNECT, reset.changed())
+            .await
+            .expect("outage must call reset_sessions")
+            .unwrap();
 
         state.healthy.store(true, Ordering::SeqCst);
         let reconnected = timeout(CONNECT, status.wait_for(|s| *s == VpnState::Connected))
