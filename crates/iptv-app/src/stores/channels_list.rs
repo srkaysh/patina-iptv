@@ -638,6 +638,144 @@ mod tests {
         owner.dispose();
     }
 
+    /// What the list asked of other features, in order.
+    #[derive(Default)]
+    struct Calls {
+        log: RefCell<Vec<String>>,
+    }
+
+    impl Calls {
+        fn note(self: &Rc<Self>, call: String) {
+            self.log.borrow_mut().push(call);
+        }
+        fn take(&self) -> Vec<String> {
+            std::mem::take(&mut *self.log.borrow_mut())
+        }
+    }
+
+    /// A store over three channels (10, 20, 30) that records every outbound call.
+    /// `picking` is whether multiview is choosing a channel, `admit` its answer to a pick.
+    fn recorded_store(
+        picking: bool,
+        admit: bool,
+    ) -> (nsh_core::prelude::Owner, ChannelsListStore, Rc<Calls>) {
+        let port = Rc::new(FakePort::default());
+        let calls = Rc::new(Calls::default());
+        let note = |name: &'static str| {
+            let calls = Rc::clone(&calls);
+            move || calls.note(name.to_owned())
+        };
+        let (owner, store) = create_root(|| {
+            ChannelsListStore::new(
+                port,
+                ChannelsListHooks {
+                    is_fullscreen: Rc::new(|| true),
+                    is_accessibility_hidden: Rc::new(|| false),
+                    hide_panels: Rc::new(note("hide_panels")),
+                    pick_from: Rc::new(|| None),
+                    playing_channel: Rc::new(|| Some(10)),
+                    is_picking_multiview: Rc::new(move || picking),
+                    on_list_closed: Rc::new(note("list_closed")),
+                    on_multiview_picked: {
+                        let calls = Rc::clone(&calls);
+                        Rc::new(move |ch| {
+                            calls.note(format!("picked {ch}"));
+                            admit
+                        })
+                    },
+                    preview_group: Rc::new(|_| {}),
+                    play_channel: {
+                        let calls = Rc::clone(&calls);
+                        Rc::new(move |ch| calls.note(format!("play {ch}")))
+                    },
+                    zap: {
+                        let calls = Rc::clone(&calls);
+                        Rc::new(move |by| calls.note(format!("zap {by}")))
+                    },
+                    toggle_pause: Rc::new(note("toggle_pause")),
+                    has_group_options: Rc::new(|_| true),
+                    open_group_options: {
+                        let calls = Rc::clone(&calls);
+                        Rc::new(move |entry| calls.note(format!("group_options {entry}")))
+                    },
+                    open_channel_menu: {
+                        let calls = Rc::clone(&calls);
+                        Rc::new(move |ch| calls.note(format!("channel_menu {ch}")))
+                    },
+                    on_drag: Rc::new(|| {}),
+                },
+            )
+        });
+        (owner, store, calls)
+    }
+
+    #[test]
+    fn an_admitted_multiview_pick_closes_the_list_without_playing() {
+        let rt = nsh_core::element::Runtime::default();
+        let _entered = rt.enter();
+        let (owner, store, calls) = recorded_store(true, true);
+        store.open(ListMode::Overlay);
+        calls.take();
+        store.key(Action::MoveDown);
+        store.key(Action::Select);
+        assert_eq!(calls.take(), ["picked 20", "list_closed"]);
+        assert!(!store.is_open());
+        owner.dispose();
+    }
+
+    #[test]
+    fn a_refused_multiview_pick_keeps_the_list_open_without_playing() {
+        let rt = nsh_core::element::Runtime::default();
+        let _entered = rt.enter();
+        let (owner, store, calls) = recorded_store(true, false);
+        store.open(ListMode::Overlay);
+        calls.take();
+        store.key(Action::MoveDown);
+        store.key(Action::Select);
+        assert_eq!(calls.take(), ["picked 20"]);
+        assert!(store.is_open());
+        owner.dispose();
+    }
+
+    #[test]
+    fn picking_for_multiview_refuses_menus_zapping_and_pause() {
+        let rt = nsh_core::element::Runtime::default();
+        let _entered = rt.enter();
+        let (owner, store, calls) = recorded_store(true, true);
+        store.open(ListMode::Overlay);
+        calls.take();
+        store.key(Action::ShowMenu);
+        store.open_channel_menu_for_row(1);
+        store.open_group_options(2);
+        store.key(Action::ChannelUp);
+        store.key(Action::ChannelDown);
+        store.key(Action::PlayPause);
+        assert_eq!(calls.take(), Vec::<String>::new());
+        assert!(store.is_open());
+        owner.dispose();
+    }
+
+    #[test]
+    fn outside_multiview_the_list_menus_zaps_and_pauses() {
+        let rt = nsh_core::element::Runtime::default();
+        let _entered = rt.enter();
+        let (owner, store, calls) = recorded_store(false, true);
+        store.open(ListMode::Overlay);
+        assert_eq!(calls.take(), ["hide_panels"]);
+        store.key(Action::MoveDown);
+        store.key(Action::ShowMenu);
+        assert_eq!(calls.take(), ["channel_menu 20"]);
+        store.open_group_options(2);
+        store.key(Action::PlayPause);
+        store.key(Action::ChannelUp);
+        assert_eq!(calls.take(), ["group_options 2", "toggle_pause", "zap 1"]);
+        // The zap followed the playing channel (10), so selecting it closes the list.
+        store.key(Action::Select);
+        assert_eq!(calls.take(), ["list_closed"]);
+        assert!(!store.is_open());
+        owner.dispose();
+    }
+
     #[derive(Clone, Copy, PartialEq, Eq, Debug, Default, nsh_core::element::PropEnum)]
     enum Change {
         #[default]
