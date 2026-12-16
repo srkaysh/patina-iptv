@@ -619,9 +619,10 @@ fn premier_league_final_panel_reveals_the_draw_once_and_plays_an_archive() {
             .unwrap()
     );
     step(app.back());
-    if !app.screen().matches("id:sports-agenda-events").unwrap() {
-        step(app.back());
-    }
+    // The first Back leaves full screen for the guide, the replay still
+    // playing in the preview; the second reaches the hub.
+    step(app.wait_for("id:guide-ui"));
+    step(app.back());
     step(app.wait_for("id:sports-agenda-events"));
     league_agenda(app);
     open_panel(app, FINISHED);
@@ -969,9 +970,10 @@ fn premier_league_search_follows_show_scores() {
     wait_open(app, before);
     step(app.wait_for("id:player-banner >> text:/Watching from kick-off.*scores hidden/"));
     step(app.back());
-    if !app.screen().matches("id:sports-agenda-events").unwrap() {
-        step(app.back());
-    }
+    // The first Back leaves full screen for the guide, the replay still
+    // playing in the preview; the second reaches the hub.
+    step(app.wait_for("id:guide-ui"));
+    step(app.back());
     step(app.wait_for("id:sports-screen"));
     step(app.wait_for("role:button[Hide scores]"));
     let hints = search_hints(app);
@@ -1018,9 +1020,10 @@ fn back_to_the_hub_and_search_keep_the_replayed_games_score_hidden() {
     wait_open(app, before);
     step(app.wait_for("id:player-banner >> text:/Watching from kick-off.*scores hidden/"));
     step(app.back());
-    if !app.screen().matches("id:sports-agenda-events").unwrap() {
-        step(app.back());
-    }
+    // The first Back leaves full screen for the guide, the replay still
+    // playing in the preview; the second reaches the hub.
+    step(app.wait_for("id:guide-ui"));
+    step(app.back());
     step(app.wait_for("id:sports-screen"));
     step(app.wait_for("role:button[Hide scores]"));
     // The hub focuses the replayed game: wait for its status line, then
