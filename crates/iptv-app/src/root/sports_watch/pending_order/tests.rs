@@ -1,8 +1,10 @@
 //! Order characterization for the pending Sports choice's three callers in
 //! `root/sports.rs` (tests only, no product change). Each test drives the
-//! caller through its real entry point and pins what the steps leave behind;
-//! the order itself is pinned by what a different order would break, named in
-//! each test. Channels, games and the playlist are synthetic.
+//! caller through its real entry point and pins what the steps leave behind.
+//! Only the Sports-off order is pinned by a swap that fails (`close` before
+//! `abandon` resumes the predecessor instead of stopping it). Callers 1 and 3
+//! commute on their final state, so these tests protect the outcome, not the
+//! order of their steps. Channels, games and the playlist are synthetic.
 //!
 //! 1. The hub's "return to the video" hook: `abandon_unstarted`, then a second
 //!    "can the viewer return?" check, then `sports_tune::fullscreen`.
@@ -134,6 +136,10 @@ fn return_to_the_video_retires_a_waiting_choice_then_enters_full_screen() {
             let ui = lane.fx.owner;
             let id = waiting_choice_over_connecting_channel(&lane, &env);
             assert_eq!(pending_id(ui), Some(id));
+            assert!(
+                lane.epoch.has_deferred_reauthorization(),
+                "precondition: the channel is parked behind the waiting choice"
+            );
             assert!(untracked(|| crate::root::player::can_return(ui)));
             assert_ne!(
                 crate::root::chrome::mode_untracked(ui),
@@ -143,7 +149,8 @@ fn return_to_the_video_retires_a_waiting_choice_then_enters_full_screen() {
             ui.run(|| lane.store.key(iptv_nav::Action::ReturnToPlayer));
 
             // Step 1 ran: the waiting choice is gone and the parked channel
-            // came back (a swap would enter full screen over a held session).
+            // came back. (A swap with step 3 leaves the same final state: not
+            // pinned.)
             assert_eq!(pending_id(ui), None, "the waiting choice is retired");
             assert!(
                 !lane.epoch.has_deferred_reauthorization(),
@@ -303,6 +310,11 @@ fn a_pre_kickoff_pick_hands_off_then_tunes_without_going_back_to_the_prior_chann
                 .schedule()
                 .channel_key(0)
                 .expect("channel 0 key");
+            // Game A, started from the hub on channel 0, is what Back would
+            // return to while game B's choice still names channel 0 as prior.
+            let hub_game = game("event-a", lane.ch0_id.clone());
+            let hub_event = hub_game.event.clone();
+            remember(ui, state(ui).expect("sports watch state"), hub_game);
             // Channel 0 plays (Ready) from the hub; game B is started on
             // channel 1 and has not reached Ready, with channel 0 as its
             // `prior_live`.
@@ -340,9 +352,16 @@ fn a_pre_kickoff_pick_hands_off_then_tunes_without_going_back_to_the_prior_chann
                 Some(PriorLive::from_parts(ch0_key, lane.ch0_id.clone())),
                 "precondition: the choice captured channel 0"
             );
+            assert_eq!(
+                returns_to_hub(ui),
+                Some(hub_event),
+                "precondition: Back would return to game A through the prior channel"
+            );
             let session = crate::playback::player::main_session(ui);
 
-            // `watch_now`, before kickoff: the two steps in the caller's order.
+            // `watch_now`, before kickoff: its two steps in the caller's order
+            // (private, so not driven through `watch_now`; the pair commutes
+            // here because channel 1 is already playing).
             hand_off_to_channel(ui);
             crate::root::live_tune::play_recent(ui, 1);
 
