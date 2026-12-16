@@ -393,8 +393,8 @@ fn game_check_reader_check_finds_paths_and_imports() {
 }
 
 /// Functions that clear what plays and return to browsing by hand:
-/// `SetPlaying(None)` (or `stop_surface(_, 0)`, which clears it) and
-/// `ReturnToBrowse` in one body.
+/// `SetPlaying(None)` (or `stop_surface(_, 0)`, which clears it, or the
+/// player's own `stop`) and `ReturnToBrowse` in one body.
 fn hand_run_stop_to_guide(file: &str, source: &str) -> Vec<String> {
     if file == "playback/player_keys.rs" {
         return Vec::new();
@@ -408,6 +408,8 @@ fn hand_run_stop_to_guide(file: &str, source: &str) -> Vec<String> {
             body.contains(&"ReturnToBrowse")
                 && (body.windows(4).any(|window| {
                     window[..3] == ["SetPlaying", "(", "None"] && matches!(window[3], ")" | ",")
+                }) || body.windows(4).any(|window| {
+                    matches!(window[0], "super" | "player") && window[1..] == ["::", "stop", "("]
                 }) || body.iter().enumerate().any(|(i, &token)| {
                     token == "stop_surface" && body.get(i + 1) == Some(&"(") && {
                         let args = call_arguments(body, i + 1);
@@ -550,6 +552,12 @@ fn stop_to_guide_check_finds_hand_run_copies() {
     assert_eq!(
         hand_run_stop_to_guide("playback/player.rs", long_owner),
         ["playback/player.rs: leave"]
+    );
+    let through_player_stop = "fn gone(ui: Owner) { super::stop(ui); \
+        apply(ui, ApplyMode(Action::ReturnToBrowse)); }";
+    assert_eq!(
+        hand_run_stop_to_guide("playback/player/resume.rs", through_player_stop),
+        ["playback/player/resume.rs: gone"]
     );
     let other_surface = "fn leave(ui: Owner) { stop_surface(ui, surface); \
         apply(ui, ApplyMode(Action::ReturnToBrowse)); }";

@@ -284,19 +284,11 @@ pub fn adopt(ui: nsh_core::prelude::Owner) -> bool {
     };
     let Some(channel) = schedule.find_channel(&key) else {
         log::info!("iptv player: the early channel is not in the guide; stopping");
-        super::stop(ui);
-        crate::root::chrome::apply(
-            ui,
-            crate::root::chrome::ChromeCommand::ApplyMode(crate::kit::mode::Action::ReturnToBrowse),
-        );
+        crate::playback::player_keys::stopped(ui);
         return true;
     };
     if !schedule.playback_eligibility(channel).is_allowed() {
-        super::stop(ui);
-        crate::root::chrome::apply(
-            ui,
-            crate::root::chrome::ChromeCommand::ApplyMode(crate::kit::mode::Action::ReturnToBrowse),
-        );
+        crate::playback::player_keys::stopped(ui);
         return true;
     }
     // Preparing the early stream already owns this request, even before a

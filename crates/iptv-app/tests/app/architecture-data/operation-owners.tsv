@@ -1,4 +1,5 @@
 guide/lists.rs	select_game_listing	owner	Game-guide selection	One route for a selection in game-guide mode: it plays as the guide's game, goes through Sports, or is refused (#1058).
+playback/player/resume.rs	adopt	owner	Startup resume	The guide's arrival adopts the early stream, or stops it to the Guide through `stopped` when its channel is gone or blocked (#453, #498, #667, #983, #1089).
 playback/player_keys.rs	leave_for_background	owner	Quit or hide while playing	Retires the PIN prompt, leaves the compact window, stops and holds autoplay in one order when the main window hides; `shell/desktop.rs` marks and hides the window (#1089 pinned the order).
 playback/player_keys.rs	stop_to_guide	owner	Stop and return to the Guide	Closes multiview, clears the playing row, stops the player and returns the window to browsing, in one order (#1074).
 shell/app.rs	bind_window	owner	Assemble a window	The binds every window runs in one order after its store set is provided (#1061).
