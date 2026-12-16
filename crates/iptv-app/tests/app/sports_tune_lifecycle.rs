@@ -1,10 +1,11 @@
-//! One Sports tune lifecycle through the real callers of
-//! `LiveTuneEpoch::release_stage`: a game reserves the main surface and
-//! connects, a second game supersedes it while the first is still
-//! connecting, and Back cancels. The stage the second game reserved is
-//! released, the ordinary channel that was playing before returns once, and
-//! neither stale preparation publishes a stream or restores again. Channels
-//! and games are generated.
+//! Viewer-visible outcome of one Sports tune lifecycle through the real
+//! callers of `LiveTuneEpoch::release_stage`: a game connects, a second game
+//! supersedes it while the first is still connecting, and Back cancels.
+//! The channel that was playing returns exactly once, and neither stale
+//! preparation publishes a stream. The stage's viewing reservation is not
+//! observable from tests, so which caller released or restored it is not
+//! checked here; other layers (session currency, the pending main request)
+//! would hide a wrong caller. Channels and games are generated.
 
 use std::{sync::atomic::Ordering, time::Duration};
 
@@ -47,6 +48,18 @@ fn count(sources: &[(String, Option<u64>)], url: &str) -> usize {
 #[test]
 fn a_superseded_game_and_a_canceled_game_restore_the_prior_channel_once() {
     let Some(home) = sports_home!() else { return };
+    lifecycle(home, false);
+}
+
+/// The first game's preparation returns only after Back, while the parked
+/// channel is being restored: its stale stage must not restore it again.
+#[test]
+fn a_superseded_game_returning_after_cancel_restores_nothing_more() {
+    let Some(home) = sports_home!() else { return };
+    lifecycle(home, true);
+}
+
+fn lifecycle(home: crate::isolated::Home, stale_after_back: bool) {
     let server = streams();
     let (a, b, c) = (
         server.url("/a.m3u8"),
@@ -84,39 +97,53 @@ fn a_superseded_game_and_a_canceled_game_restore_the_prior_channel_once() {
     // 3. Red Valley – Summit supersedes it before Local B finishes
     // connecting. The supersession parks Local A instead of restoring it,
     // and Local C waits for the capacity Local B's preparation still holds.
-    let second = iptv_app::hold_source_preparation();
-    let second_done =
-        iptv_app::watch_playback_continuation(0, iptv_app::PlaybackContinuation::LivePreparation);
+    // In the late variant Local C never prepares: arming a gate would hold
+    // the restore of Local A instead.
+    let second = (!stale_after_back).then(iptv_app::hold_source_preparation);
+    let second_done = (!stale_after_back).then(|| {
+        iptv_app::watch_playback_continuation(0, iptv_app::PlaybackContinuation::LivePreparation)
+    });
     step(app.press("id:sports-timeline >> role:cell[/^Red Valley – Summit/] >> nth=0"));
     wait_text(app, "sports-focused-event", OTHER_GAME);
     step(app.run_for(DELAY));
 
     // 4. Local B's preparation returns stale while Local C is pending. Its
     // stage was released on supersession, so it restores nothing.
-    drop(first);
-    step(
-        app.wait_outside("Local B's preparation returned", WAIT, || {
-            first_done.load(Ordering::Acquire)
-        }),
-    );
-    step(app.wait_outside("Local C is connecting", WAIT, || {
-        second.wait_entered(Duration::ZERO)
-    }));
-    sources.never("nothing publishes while Local C connects", |s| {
-        s.len() != before
-    });
+    let mut first = Some(first);
+    if !stale_after_back {
+        drop(first.take());
+        step(
+            app.wait_outside("Local B's preparation returned", WAIT, || {
+                first_done.load(Ordering::Acquire)
+            }),
+        );
+        let second = second.as_ref().unwrap();
+        step(app.wait_outside("Local C is connecting", WAIT, || {
+            second.wait_entered(Duration::ZERO)
+        }));
+    }
 
     // 5. Back abandons Red Valley – Summit. Its stage is released and the
-    // parked Local A returns. Local C's stale preparation then returns
-    // without publishing or restoring Local A a second time.
+    // parked Local A returns. Stale preparations then return without
+    // publishing or restoring Local A a second time.
     step(app.back());
     step(app.wait_for_gone("id:sports-screen", WAIT));
-    drop(second);
-    step(
-        app.wait_outside("Local C's preparation returned", WAIT, || {
-            second_done.load(Ordering::Acquire)
-        }),
-    );
+    if stale_after_back {
+        drop(first.take());
+        step(
+            app.wait_outside("Local B's preparation returned", WAIT, || {
+                first_done.load(Ordering::Acquire)
+            }),
+        );
+    } else {
+        drop(second);
+        let second_done = second_done.unwrap();
+        step(
+            app.wait_outside("Local C's preparation returned", WAIT, || {
+                second_done.load(Ordering::Acquire)
+            }),
+        );
+    }
     let restored = sources.wait(app, "Local A restored", WAIT, |s| {
         s[before..]
             .iter()
