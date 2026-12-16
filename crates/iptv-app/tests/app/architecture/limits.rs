@@ -393,8 +393,8 @@ fn game_check_reader_check_finds_paths_and_imports() {
 }
 
 /// Functions that clear what plays and return to browsing by hand:
-/// `SetPlaying(None)` (or `stop_surface(_, 0)`, which clears it) and
-/// `ReturnToBrowse` in one body.
+/// `SetPlaying(None)` (or `stop_surface(_, 0)`, which clears it, or the
+/// player's own `stop`) and `ReturnToBrowse` in one body.
 fn hand_run_stop_to_guide(file: &str, source: &str) -> Vec<String> {
     if file == "playback/player_keys.rs" {
         return Vec::new();
@@ -408,6 +408,8 @@ fn hand_run_stop_to_guide(file: &str, source: &str) -> Vec<String> {
             body.contains(&"ReturnToBrowse")
                 && (body.windows(4).any(|window| {
                     window[..3] == ["SetPlaying", "(", "None"] && matches!(window[3], ")" | ",")
+                }) || body.windows(4).any(|window| {
+                    matches!(window[0], "super" | "player") && window[1..] == ["::", "stop", "("]
                 }) || body.iter().enumerate().any(|(i, &token)| {
                     token == "stop_surface" && body.get(i + 1) == Some(&"(") && {
                         let args = call_arguments(body, i + 1);
@@ -441,6 +443,147 @@ fn stop_to_guide_steps_run_only_in_their_owner() {
     );
 }
 
+/// Functions in `shell/` that run two of the steps of leaving playback when
+/// the main window hides (the compact window's exit, the viewer's Stop, the
+/// autoplay hold) by hand: `DesktopClose::hide_main` did, with a second Stop
+/// beside the compact window's exit. One step alone is a caller, not a copy.
+fn shell_hand_runs_leave_steps(file: &str, source: &str) -> Vec<String> {
+    if !file.starts_with("shell/") {
+        return Vec::new();
+    }
+    let shipped = shipped(source);
+    let tokens = rust_tokens(&shipped);
+    fn_items(&tokens)
+        .into_iter()
+        .filter(|function| {
+            let body = &tokens[function.body.0..function.body.1];
+            let path_call = |module: &str, name: &str| {
+                body.windows(3).any(|window| window == [module, "::", name])
+            };
+            [
+                body.windows(2)
+                    .any(|window| window == ["stop_playback", "("]),
+                path_call("pip", "exit"),
+                path_call("browse_playback", "hold"),
+            ]
+            .into_iter()
+            .filter(|step| *step)
+            .count()
+                >= 2
+        })
+        .map(|function| format!("{file}: {}", function.name))
+        .collect()
+}
+
+/// Leaving playback when the main window hides runs through one owner
+/// operation (`playback::player_keys::leave_for_background`): no `shell/`
+/// function orders its steps.
+#[test]
+fn shell_leaves_playback_to_its_owner() {
+    let (root, files) = app_sources();
+    let found: Vec<String> = files
+        .iter()
+        .flat_map(|file| {
+            shell_hand_runs_leave_steps(
+                &file_name(&root, file),
+                &std::fs::read_to_string(file).unwrap(),
+            )
+        })
+        .collect();
+    assert!(
+        found.is_empty(),
+        "call playback::player_keys::leave_for_background instead: {found:#?}"
+    );
+}
+
+#[test]
+fn shell_leave_check_finds_hand_ordered_steps() {
+    let copy = "fn hide(ui: Owner) { crate::playback::pip::exit(ui, Exit::Close); \
+        crate::playback::player_keys::stop_playback(ui); \
+        crate::playback::browse_playback::hold(ui); }";
+    assert_eq!(
+        shell_hand_runs_leave_steps("shell/desktop.rs", copy),
+        ["shell/desktop.rs: hide"]
+    );
+    let pair = "fn hide(ui: Owner) { pip::exit(ui, Exit::Close); stop_playback(ui); }";
+    assert_eq!(
+        shell_hand_runs_leave_steps("shell/back.rs", pair),
+        ["shell/back.rs: hide"]
+    );
+    assert!(shell_hand_runs_leave_steps("playback/player_keys.rs", copy).is_empty());
+    assert!(shell_hand_runs_leave_steps("root/pip.rs", copy).is_empty());
+    let alone = "fn back(ui: Owner) { crate::playback::pip::exit(ui, Exit::BackToApp); }\n\
+        fn stop(ui: Owner) { stop_playback(ui); }";
+    assert!(shell_hand_runs_leave_steps("shell/back.rs", alone).is_empty());
+    let owner = "fn hide(ui: Owner) { crate::playback::player_keys::leave_for_background(ui); }";
+    assert!(shell_hand_runs_leave_steps("shell/desktop.rs", owner).is_empty());
+    let words = "fn n() { log(\"stop_playback pip::exit\"); /* browse_playback::hold */ }";
+    assert!(shell_hand_runs_leave_steps("shell/desktop.rs", words).is_empty());
+    let test_only = "#[cfg(test)]\nmod tests { fn t() { stop_playback(ui); pip::exit(ui, a); } }";
+    assert!(shell_hand_runs_leave_steps("shell/desktop.rs", test_only).is_empty());
+}
+
+/// Functions that end a player window's stream by hand: unpausing and
+/// returning to browsing in one body, outside the owner.
+fn hand_run_window_stream_end(file: &str, source: &str) -> Vec<String> {
+    if file == "playback/player_keys.rs" {
+        return Vec::new();
+    }
+    let shipped = shipped(source);
+    let tokens = rust_tokens(&shipped);
+    fn_items(&tokens)
+        .into_iter()
+        .filter(|function| {
+            let body = &tokens[function.body.0..function.body.1];
+            body.contains(&"ReturnToBrowse")
+                && body.windows(4).any(|window| {
+                    window[..3] == ["SetPaused", "(", "false"] && matches!(window[3], ")" | ",")
+                })
+        })
+        .map(|function| format!("{file}: {}", function.name))
+        .collect()
+}
+
+/// A player window whose stream ended returns to its guide through one owner
+/// operation (`playback::player_keys::window_stream_ended`): no other
+/// function unpauses and returns to browsing by hand.
+#[test]
+fn window_stream_end_steps_run_only_in_their_owner() {
+    let (root, files) = app_sources();
+    let found: Vec<String> = files
+        .iter()
+        .flat_map(|file| {
+            hand_run_window_stream_end(
+                &file_name(&root, file),
+                &std::fs::read_to_string(file).unwrap(),
+            )
+        })
+        .collect();
+    assert!(
+        found.is_empty(),
+        "call playback::player_keys::window_stream_ended instead: {found:#?}"
+    );
+}
+
+#[test]
+fn window_stream_end_check_finds_hand_run_copies() {
+    let copy = "fn ended(local: Owner) { command(local, PlayerCommand::SetPaused(false)); \
+        controls.apply_mode(Action::ReturnToBrowse); }";
+    assert_eq!(
+        hand_run_window_stream_end("playback/player_windows.rs", copy),
+        ["playback/player_windows.rs: ended"]
+    );
+    assert!(hand_run_window_stream_end("playback/player_keys.rs", copy).is_empty());
+    let paused = "fn pause(local: Owner) { command(local, PlayerCommand::SetPaused(true)); \
+        apply(Action::ReturnToBrowse); }";
+    assert!(hand_run_window_stream_end("a.rs", paused).is_empty());
+    let apart = "fn resume(local: Owner) { command(local, PlayerCommand::SetPaused(false)); }\n\
+        fn back() { apply(Action::ReturnToBrowse); }";
+    assert!(hand_run_window_stream_end("a.rs", apart).is_empty());
+    let words = "fn n() { log(\"SetPaused(false) ReturnToBrowse\"); }";
+    assert!(hand_run_window_stream_end("a.rs", words).is_empty());
+}
+
 #[test]
 fn stop_to_guide_check_finds_hand_run_copies() {
     let copy = "fn gone(ui: Owner) { command(ui, PlayerCommand::SetPlaying(None)); stop(ui); \
@@ -471,6 +614,12 @@ fn stop_to_guide_check_finds_hand_run_copies() {
     assert_eq!(
         hand_run_stop_to_guide("playback/player.rs", long_owner),
         ["playback/player.rs: leave"]
+    );
+    let through_player_stop = "fn gone(ui: Owner) { super::stop(ui); \
+        apply(ui, ApplyMode(Action::ReturnToBrowse)); }";
+    assert_eq!(
+        hand_run_stop_to_guide("playback/player/resume.rs", through_player_stop),
+        ["playback/player/resume.rs: gone"]
     );
     let other_surface = "fn leave(ui: Owner) { stop_surface(ui, surface); \
         apply(ui, ApplyMode(Action::ReturnToBrowse)); }";
@@ -599,4 +748,35 @@ fn the_tune_machine_names_no_owner_store_or_runtime() {
     .filter(|name| tokens.contains(name))
     .collect();
     assert!(named.is_empty(), "the tune machine names {named:?}");
+}
+
+/// The steps that leave the playing content for an on-demand start run in
+/// `Player::depart_for_on_demand`, in one order. Other files start playback
+/// through `play_recording` and `play_vod` instead of repeating them.
+#[test]
+fn leaving_content_for_on_demand_stays_inside_the_player() {
+    const OWNER: &str = "playback/player.rs";
+    const STEPS: &[&str] = &[
+        "close_recording_playback(",
+        "leave_live_for_on_demand(",
+        "depart_for_on_demand(",
+    ];
+    let (root, files) = app_sources();
+    let mut found = Vec::new();
+    for file in &files {
+        let name = file_name(&root, file);
+        if name == OWNER || name.ends_with("/tests.rs") {
+            continue;
+        }
+        let code = shipped(&code(file));
+        for step in STEPS {
+            if code.contains(step) {
+                found.push(format!("{name}: {step}"));
+            }
+        }
+    }
+    assert!(
+        found.is_empty(),
+        "departure steps run outside `{OWNER}`; start through play_recording or play_vod: {found:#?}"
+    );
 }

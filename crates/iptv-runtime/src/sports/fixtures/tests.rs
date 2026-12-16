@@ -750,6 +750,56 @@ impl FixtureProvider for Paused {
     }
 }
 
+/// Never answers, and says how long a request may be held.
+struct Held(Duration);
+impl FixtureProvider for Held {
+    fn leagues(&self) -> Vec<LeagueKey> {
+        vec![window().league().clone()]
+    }
+
+    fn request_deadline(&self) -> Duration {
+        self.0
+    }
+
+    fn fixtures(
+        &self,
+        _: FixtureWindow,
+        _: CancelToken,
+    ) -> NetFuture<'_, Result<FixtureBatch, FixtureError>> {
+        Box::pin(std::future::pending())
+    }
+}
+
+#[test]
+fn a_held_request_ends_at_the_deadline_its_provider_names() {
+    let (_directory, owner, executor) = runtime();
+    let (started, _unread) = std::sync::mpsc::channel();
+    assert_eq!(
+        FixtureProvider::request_deadline(&Paused {
+            calls: Arc::new(AtomicUsize::new(0)),
+            started,
+        }),
+        cache::DEADLINE,
+        "a provider that names no deadline keeps the cache's own"
+    );
+    let named = Duration::from_millis(50);
+    allow(&owner, Held(named));
+    let started = std::time::Instant::now();
+    assert_eq!(
+        executor.block_on(owner.refresh_sports_fixtures(window(), NOW)),
+        Err(FixtureError::Transport)
+    );
+    let waited = started.elapsed();
+    assert!(
+        waited >= named,
+        "the request ended before the deadline its provider names: {waited:?}"
+    );
+    assert!(
+        waited < cache::DEADLINE / 2,
+        "the request waited for the cache's deadline instead of the provider's: {waited:?}"
+    );
+}
+
 #[test]
 fn live_airing_proof_survives_refresh_handoff_until_the_schedule_changes() {
     use crate::inspection::{ChannelRef, SportsAiring, SportsEvidence};

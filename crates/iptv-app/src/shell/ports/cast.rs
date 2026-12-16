@@ -94,6 +94,10 @@ impl CastPort for LiveCastPort {
         self.runtime.cancel_pending_native_cast();
     }
 
+    fn cancel_pending_cast(&self) -> u64 {
+        self.runtime.cancel_pending_cast()
+    }
+
     fn airplay_firewall_notice(&self) -> bool {
         crate::host::airplay_firewall_notice()
     }

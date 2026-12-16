@@ -18,6 +18,7 @@ cast	airplay_firewall_notice
 cast	airplay_ports
 cast	apply_user_agent
 cast	authorize_cast_playback
+cast	cancel_pending_cast
 cast	cancel_pending_native_cast
 cast	cancel_stream_resolution
 cast	cast_available

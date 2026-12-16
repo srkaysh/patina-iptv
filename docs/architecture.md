@@ -180,6 +180,33 @@ source, so it sees path calls and writes through a handle bound from another
 feature's call, but not calls through a hook field, a trait object or a
 macro.
 
+### Review lines for new code in `iptv-app`
+
+Four questions for a reviewer, asked of new code only. They do not call for
+rewriting what exists.
+
+1. **Facts by question, commands through an owner.** A feature asks another
+   feature for facts by a named question. It commands across features only
+   through a registered owner
+   ([operation-owners.tsv](../crates/iptv-app/tests/app/architecture-data/operation-owners.tsv)).
+2. **Outcomes by call, not by signal.** A discrete outcome goes through a
+   synchronous call or hook, never a signal and an effect. NSH drops equal
+   writes, coalesces a round's writes and runs subscribers after the
+   writer's whole `Owner::run`, so a signal can lose or delay the outcome.
+3. **Late binds need a gain.** A new late bind, or a lookup traded for a
+   handle, needs a scorecard gain (see the
+   [refactoring scorecard](#refactoring-scorecard)).
+4. **Workflow state lives in a store.** New workflow state goes in a store
+   with named questions, not in `root/` or `playback/`. Otherwise the tune
+   and Sports pattern grows back.
+
+A path removed from a tree stays removed with a zero-check from
+[seams](../crates/iptv-app/tests/app/architecture/seams.rs). It takes the
+names that may no longer appear and the trees where that holds. It follows
+`use` aliases, groups and re-exports, ignores test code, and fails when a
+name no longer matches where it is still expected, so a rename cannot make
+it pass for nothing.
+
 ## Inside the shell
 
 ### State, views and actions

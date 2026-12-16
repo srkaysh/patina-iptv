@@ -183,6 +183,13 @@ impl CastPort for FakeCastPort {
             .set(self.state.canceled_native_casts.get() + 1);
     }
 
+    fn cancel_pending_cast(&self) -> u64 {
+        let ticket = self.next_cast_intent();
+        self.cancel_stream_resolution(StreamPurpose::Cast);
+        self.cancel_pending_native_cast();
+        ticket
+    }
+
     fn airplay_firewall_notice(&self) -> bool {
         self.state.airplay_firewall_notice.get()
     }

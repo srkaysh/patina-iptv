@@ -362,6 +362,13 @@ pub trait FixtureProvider: Send + Sync {
     /// Purges optional provider observations when the viewer disables the source.
     fn clear_observations(&self) {}
 
+    /// How long one request may run before the cache gives up on it. A test
+    /// provider that holds a request until the test releases it overrides
+    /// this, because the test's own waits are not bounded by the cache.
+    fn request_deadline(&self) -> std::time::Duration {
+        cache::DEADLINE
+    }
+
     /// Fetches bounded schedule data for the specified sport/league and UTC window.
     fn fixtures(
         &self,

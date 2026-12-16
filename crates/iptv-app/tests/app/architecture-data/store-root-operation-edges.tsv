@@ -404,6 +404,8 @@ playback/player_keys.rs	root::chrome::ChromeCommand
 playback/player_keys.rs	root::chrome::apply
 playback/player_keys.rs	root::chrome::mode
 playback/player_keys.rs	root::chrome::mode_untracked
+playback/player_keys.rs	root::guide::GuideCommand
+playback/player_keys.rs	root::guide::command
 playback/player_keys.rs	root::guide::focus_channel
 playback/player_keys.rs	root::guide::list_rc
 playback/player_keys.rs	root::live_tune::previous_channel
@@ -412,6 +414,7 @@ playback/player_keys.rs	root::panels::captures_input
 playback/player_keys.rs	root::panels::command
 playback/player_keys.rs	root::panels::enabled
 playback/player_keys.rs	root::panels::select
+playback/player_keys.rs	root::parental::hidden
 playback/player_keys.rs	root::play_bar::remote
 playback/player_keys.rs	root::player::PlayerCommand
 playback/player_keys.rs	root::player::command
@@ -1406,7 +1409,6 @@ shell/chooser.rs	stores::chooser::ChooserStore
 shell/desktop.rs	root::settings_screen::open
 shell/desktop.rs	stores::window::WindowSet
 shell/desktop.rs	stores::window::WindowSet.chrome
-shell/desktop.rs	stores::window::WindowSet.parental
 shell/desktop/quit_confirm.rs	root::chrome::ChromeCommand
 shell/desktop/quit_confirm.rs	root::chrome::apply
 shell/desktop/quit_confirm.rs	root::chrome::quit_confirm

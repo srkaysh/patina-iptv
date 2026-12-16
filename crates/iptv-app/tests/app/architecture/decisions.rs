@@ -487,3 +487,72 @@ fn raw_cast_reads_flag_the_facts_and_pass_the_decision() {
     let offered = "fn offered(owner: Owner) -> bool { crate::root::cast::is_remote(owner) }";
     assert!(raw_cast_reads("root/play_bar.rs", offered).is_empty());
 }
+
+/// The function that may take a new cast intent and cancel the native cast
+/// itself: `play_here`. The fake port repeats the runtime's operation, but
+/// `stores/fakes` is not scanned.
+///
+/// `play_here` is a different operation: it hands playback back to this
+/// device while a cast is connecting. It cancels the Cast resolution first
+/// and, on a remote receiver, keeps the current ticket (`cast_intent()`)
+/// instead of taking a new one, because the local start must wait for the
+/// remote session's stop; only on a local receiver does it take a new ticket
+/// and cancel the native cast. Its effects on both branches are pinned by
+/// `play_here_on_a_remote_receiver_keeps_the_ticket_and_skips_the_native_cast`
+/// and `play_here_on_a_local_receiver_takes_a_new_ticket_and_cancels_the_native_cast`
+/// (`stores/cast.rs`).
+fn pending_cast_steps_allowed(file: &str, caller: &str) -> bool {
+    matches!((file, caller), ("stores/cast.rs", "play_here"))
+}
+
+fn pending_cast_violations(file: &str, source: &str) -> Vec<String> {
+    if !source.contains("next_cast_intent") || !source.contains("cancel_pending_native_cast") {
+        return Vec::new();
+    }
+    let production = shipped(source);
+    let tokens = rust_tokens(&production);
+    fn_items(&tokens)
+        .into_iter()
+        .filter(|f| {
+            let body = &tokens[f.body.0..f.body.1];
+            body.contains(&"next_cast_intent") && body.contains(&"cancel_pending_native_cast")
+        })
+        .filter(|f| !pending_cast_steps_allowed(file, f.name))
+        .map(|f| {
+            format!(
+                "{file}::{} retires a pending cast request step by step, call cancel_pending_cast",
+                f.name
+            )
+        })
+        .collect()
+}
+
+#[test]
+fn a_pending_cast_request_is_retired_by_one_operation() {
+    let (root, files) = app_sources();
+    let mut problems = Vec::new();
+    for file in files {
+        let source = std::fs::read_to_string(&file).unwrap();
+        problems.extend(pending_cast_violations(&file_name(&root, &file), &source));
+    }
+    assert!(problems.is_empty(), "{}", problems.join("\n"));
+}
+
+#[test]
+fn pending_cast_check_distinguishes_the_operation_from_its_steps() {
+    let steps = "fn stop() { r.next_cast_intent(); r.cancel_stream_resolution(c); r.cancel_pending_native_cast(); }";
+    assert_eq!(
+        pending_cast_violations("playback/example.rs", steps).len(),
+        1
+    );
+    assert!(
+        pending_cast_violations("stores/cast.rs", &steps.replace("stop", "play_here")).is_empty()
+    );
+    assert_eq!(pending_cast_violations("stores/cast.rs", steps).len(), 1);
+    let operation = "fn stop() { r.cancel_pending_cast(); }
+        fn admit() { let t = r.next_cast_intent(); }
+        fn flush() { r.cancel_pending_native_cast(); }
+        #[cfg(test)]
+        mod tests { fn raw() { r.next_cast_intent(); r.cancel_pending_native_cast(); } }";
+    assert!(pending_cast_violations("playback/example.rs", operation).is_empty());
+}

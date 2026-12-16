@@ -642,24 +642,7 @@ fn player_content(
             .map(|s| s.playing);
         let Some(playing) = playing else { return };
         if was_playing.replace(playing) && !playing {
-            untracked(|| {
-                crate::playback::pip::exit(local, iptv_presentation::pip_window::Exit::BackToApp);
-                batch(|| {
-                    crate::root::player::command(
-                        local,
-                        crate::root::player::PlayerCommand::CancelPendingZap,
-                    );
-                    crate::root::guide::command(
-                        local,
-                        crate::root::guide::GuideCommand::ResetBrowsePlayback,
-                    );
-                    crate::root::player::command(
-                        local,
-                        crate::root::player::PlayerCommand::SetPaused(false),
-                    );
-                    controls.apply_mode(crate::kit::mode::Action::ReturnToBrowse);
-                });
-            });
+            untracked(|| crate::playback::player_keys::window_stream_ended(local, controls));
         }
     });
     // The window the viewer is in, for the app-wide New window (`FOCUSED`):
