@@ -18,7 +18,7 @@ use std::{
 use iptv_presentation::playback::LiveHistoryTiming;
 
 use super::*;
-use crate::root::live_tune::LiveTuneEpoch;
+use crate::root::live_tune::{LiveTuneEpoch, selection_facts};
 use crate::stores::fakes::playback_controllers_tests::{
     FixtureStores, record_effect,
     seeded::{SeedOptions, run_seeded_async},
@@ -178,7 +178,7 @@ fn starting_game(
     let watch = state(ui).expect("sports watch state");
     assert!(watch.pending.with_untracked(|slot| slot.is_some()));
     assert_eq!(
-        fx.player.starting_selection(),
+        selection_facts(fx.owner).starting,
         Some(id),
         "the selection is starting it"
     );
@@ -209,11 +209,10 @@ fn leave_with_a_starting_game(leave: Leave) -> (Vec<Seen>, Seen) {
             let ui = fx.owner;
 
             // The tap: runs once now (pending still set), then at each change.
-            let player = fx.player;
             let tap = record_effect(ui, move || Seen {
                 pending: watch.pending.with(|slot| slot.is_some()),
                 tune_continues: untracked(|| epoch.continues(id)),
-                starting: untracked(|| player.starting_selection().is_some()),
+                starting: untracked(|| epoch.selection().starting.is_some()),
             });
             assert_eq!(tap.borrow().len(), 1, "the tap's first run");
 
@@ -230,7 +229,7 @@ fn leave_with_a_starting_game(leave: Leave) -> (Vec<Seen>, Seen) {
             let after = Seen {
                 pending: watch.pending.with_untracked(|slot| slot.is_some()),
                 tune_continues: untracked(|| epoch.continues(id)),
-                starting: untracked(|| player.starting_selection().is_some()),
+                starting: untracked(|| epoch.selection().starting.is_some()),
             };
             *out.lock().unwrap() = (tap.borrow().clone(), Some(after));
             fx.dispose();
@@ -441,13 +440,13 @@ fn go_live_keeps_the_group_saved_for_the_playing_channel() {
                     start: 60,
                     offset: 0,
                 }));
-            let opens_before = fx.player.starting_selection();
+            let opens_before = selection_facts(fx.owner).starting;
             crate::playback::tune_entry::request_tune(
                 ui,
                 crate::kit::tune_ticket::TuneIntent::GoLive,
             );
             assert_ne!(
-                fx.player.starting_selection(),
+                selection_facts(fx.owner).starting,
                 opens_before,
                 "Go Live tuned the channel again"
             );

@@ -14,7 +14,8 @@ use iptv_core::guide::Schedule;
 use iptv_core::parental::Target;
 use iptv_guide::combined::{capture_live, resolve_live};
 use iptv_presentation::playback::tune::{Effect, Event, Kind as TuneKindWork, Why, Work};
-use iptv_presentation::playback::{LiveHistoryTiming, Reopen};
+use iptv_presentation::playback::{LiveHistoryTiming, Outcome, Reopen};
+use iptv_presentation::playback_health::Health;
 use iptv_runtime::Runtime;
 use iptv_runtime::model::{LiveViewingCapacity, StreamPurpose};
 use iptv_runtime::parental::{VerifiedGrant, ViewingAdmission};
@@ -25,15 +26,14 @@ use nsh_core::prelude::{Owner, set_interval};
 use crate::Playback;
 use crate::kit::tune_ticket::{TuneGroup, TuneId, TuneIntent, TuneKind, TuneRequest};
 use crate::stores::player::PlayerTuneReport;
-use crate::stores::tune::TuneStore;
+use crate::stores::tune::{SelectionFacts, SelectionStep, TuneStore};
 use crate::stores::window::WindowSet;
 
 mod selection;
 pub(super) use selection::{
-    PriorLive, cancel, channel_identity, current_channel, played_live_key, previous_key,
-    ready_replay_key, reuse_guide, starting,
+    PriorLive, cancel, channel_identity, current_channel, played_live_key, ready_replay_key, reuse_guide, start_main, starting,
 };
-pub(crate) use selection::{notify, previous_channel};
+pub(crate) use selection::{notify, previous_channel, previous_key};
 
 pub(super) use iptv_presentation::playback::tune::Stage;
 
@@ -208,10 +208,8 @@ impl LiveTuneEpoch {
             for effect in effects {
                 match effect {
                     Effect::SupersedeSelection => {
-                        if let Some(player) = crate::root::player::try_player(self.owner) {
-                            // Ended handlers must only retire the old choice.
-                            notify(self.owner, player.supersede_selection());
-                        }
+                        // Ended handlers must only retire the old choice.
+                        notify(self.owner, self.store.select(SelectionStep::Supersede).outcome);
                     }
                     Effect::DropWork { slot, ticket } => {
                         crate::root::sports_tune::drop_work(self.owner, slot, ticket);
@@ -253,10 +251,8 @@ impl LiveTuneEpoch {
                         crate::root::sports_tune::wake_deferred_tile_prompts(self.owner);
                     }
                     Effect::RequestSelection(ticket) => {
-                        if let Some(id) = self.id(ticket)
-                            && let Some(player) = crate::root::player::try_player(self.owner)
-                        {
-                            notify(self.owner, player.request_selection(id));
+                        if let Some(id) = self.id(ticket) {
+                            notify(self.owner, self.store.select(SelectionStep::Request(id)).outcome);
                         }
                     }
                     Effect::CancelSelection(ticket) => {
@@ -297,6 +293,11 @@ impl LiveTuneEpoch {
         nsh_core::prelude::untracked(|| crate::playback::player::main_session(self.owner))
     }
 
+    /// What the main surface's choice answers about itself.
+    pub(crate) fn selection(self) -> SelectionFacts {
+        self.store.selection()
+    }
+
     /// Whether the window is still alive.
     pub(super) fn is_live(self) -> bool {
         self.owner.is_live()
@@ -309,8 +310,10 @@ impl LiveTuneEpoch {
             && channel.is_some_and(|channel| {
                 crate::root::player::facts(self.owner)
                     .is_some_and(|facts| facts.is_playing_live_untracked(channel))
-                    && crate::root::player::try_player(self.owner)
-                        .and_then(|player| player.starting_selection())
+                    && self
+                        .store
+                        .selection()
+                        .starting
                         .is_some_and(|id| self.continues(id))
             });
         self.send(Event::Watch {
@@ -404,17 +407,29 @@ impl LiveTuneEpoch {
     }
 
     pub(super) fn cancel_selection(self, id: TuneId) {
-        if id.is_main()
-            && let Some(player) = crate::root::player::try_player(self.owner)
-        {
-            notify(self.owner, player.cancel_selection(id));
+        if id.is_main() {
+            notify(self.owner, self.store.select(SelectionStep::Cancel(id)).outcome);
         }
     }
 
+    /// An already playing session of the main surface serves the waiting
+    /// choice `id`: `admitted` runs, then history and the outcome follow, in
+    /// that order.
     pub(super) fn reuse_selection(self, id: TuneId, admitted: impl FnOnce()) -> bool {
-        id.is_main()
-            && crate::root::player::try_player(self.owner)
-                .is_some_and(|player| player.reuse_selection(self.owner, id, admitted))
+        if !id.is_main() {
+            return false;
+        }
+        let Some(player) = crate::root::player::try_player(self.owner) else {
+            return false;
+        };
+        let session = player.main().health.with_untracked(Health::session);
+        let decision = self.store.select(SelectionStep::Reuse { id, session });
+        if decision.outcome != Some(Outcome::Reused(id)) {
+            return false;
+        }
+        admitted();
+        selection::apply(self.owner, decision);
+        true
     }
 
     /// A tune continues after a wait (a guide page, a capacity wait): a new
@@ -438,8 +453,9 @@ impl LiveTuneEpoch {
                 kind: TuneKind::Reopen(kind),
             });
         }
-        let player = crate::root::player::try_player(self.owner)?;
-        let starting = player.starting_selection().map(|id| {
+        crate::root::player::try_player(self.owner)?;
+        let facts = self.store.selection();
+        let starting = facts.starting.map(|id| {
             // A ticket of another window or surface is never ours.
             if self.owner == id.owner && Some(self.surface) == id.surface {
                 id.origin.get()
@@ -453,7 +469,7 @@ impl LiveTuneEpoch {
                 Reopen::Retry => TuneKindWork::Retry,
             },
             main_session: self.main_session(),
-            waiting_for_admission: player.waiting_for_admission(),
+            waiting_for_admission: facts.waiting.is_some(),
             starting,
         });
         Some(TuneRequest {
@@ -474,8 +490,7 @@ impl LiveTuneEpoch {
     }
 
     pub(super) fn waiting_for_admission(self) -> bool {
-        crate::root::player::try_player(self.owner)
-            .is_some_and(|player| player.waiting_for_admission())
+        self.store.selection().waiting.is_some()
     }
 
     pub(super) fn auxiliary(self, kind: TuneKind) -> Option<TuneRequest> {
@@ -606,6 +621,14 @@ pub(crate) fn watch_focused(ui: nsh_core::prelude::Owner) {
     }
 }
 
+/// What a test reads of the window's main choice.
+#[cfg(test)]
+pub(crate) fn selection_facts(ui: Owner) -> SelectionFacts {
+    LiveTuneEpoch::of(ui)
+        .expect("the window has a tune")
+        .selection()
+}
+
 /// What the player reports to the window's tune, carried out in the order the
 /// player made the reports. A report is a new event for the tune state: it
 /// steps the state as it is when the report arrives, and the effects an
@@ -614,13 +637,25 @@ pub(crate) fn watch_focused(ui: nsh_core::prelude::Owner) {
 /// was decided in.
 pub(crate) fn on_player_report(ui: nsh_core::prelude::Owner, report: PlayerTuneReport) {
     match report {
-        PlayerTuneReport::Outcome(outcome) => notify(ui, outcome),
+        PlayerTuneReport::SessionPhase {
+            surface,
+            session,
+            phase,
+        } => selection::observe(ui, surface, session, &phase),
+        PlayerTuneReport::SessionContinued {
+            surface,
+            previous,
+            next,
+            kind,
+        } => selection::continued(ui, surface, previous, next, kind),
         PlayerTuneReport::LeftLive { surface } => {
             if let Some(epoch) = LiveTuneEpoch::of(ui)
                 && epoch.surface == surface
             {
                 epoch.leave();
             }
+            // The tune retired first; the choice it left ends after it.
+            selection::stop(ui, surface);
         }
         PlayerTuneReport::Reopen {
             surface,
@@ -935,19 +970,7 @@ impl Tune {
             if let Some(epoch) = LiveTuneEpoch::of(ui) {
                 epoch.send(Event::SurfaceOwned);
             }
-            crate::playback::player::start_main_admitted(
-                ui,
-                channel,
-                playback,
-                self.group,
-                self.request,
-                || {
-                    crate::root::guide::command(
-                        ui,
-                        crate::root::guide::GuideCommand::ResetBrowsePlayback,
-                    );
-                },
-            );
+            selection::start_main(ui, channel, playback, self.group, self.request, None);
         }
         if let Some(reply) = self.reply {
             reply.deliver(channel);
@@ -1533,11 +1556,11 @@ mod tests {
         let request = epoch.begin(LiveHistoryTiming::OnFirstReady).unwrap();
         player.reset_watch_history();
         assert!(epoch.continues(request.id));
-        assert!(player.waiting_for_admission());
+        assert!(epoch.selection().waiting.is_some());
 
         crate::playback::player::source_left(ui, crate::playback::player::SourceLeft::Replaced);
         assert!(!epoch.continues(request.id));
-        assert!(!player.waiting_for_admission());
+        assert!(epoch.selection().waiting.is_none());
         ui.dispose();
     }
 
@@ -1552,7 +1575,7 @@ mod tests {
         let runtime = Rc::new(runtime_owner::new_runtime(directory.path().to_owned()));
         let queue = Rc::new(TestQueue::default());
         runtime_owner::with_runtime(runtime.clone(), || {
-            let (ui, (epoch, player)) = create_root(|| {
+            let (ui, (epoch, _player)) = create_root(|| {
                 let epoch = LiveTuneEpoch::new(0);
                 let (store, player) = crate::root::player::build_player_store();
                 let parental = ParentalStore::new(
@@ -1595,10 +1618,10 @@ mod tests {
             let replacement = catalog(7, "replacement", false);
             assert_eq!(replacement.find_channel(&key), Some(0));
             runtime.set_test_schedule(Rc::new(replacement));
-            assert!(epoch.continues(id) && player.waiting_for_admission());
+            assert!(epoch.continues(id) && epoch.selection().waiting.is_some());
             queue.pump();
             assert!(!epoch.continues(id));
-            assert!(!player.waiting_for_admission());
+            assert!(epoch.selection().waiting.is_none());
             ui.dispose();
         });
     }

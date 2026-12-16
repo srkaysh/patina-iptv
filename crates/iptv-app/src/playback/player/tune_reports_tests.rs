@@ -20,12 +20,17 @@ type Seen = Rc<RefCell<Vec<String>>>;
 
 fn describe(report: &PlayerTuneReport) -> String {
     match report {
-        PlayerTuneReport::Outcome(outcome) => {
-            format!(
-                "outcome {}",
-                if outcome.is_some() { "some" } else { "none" }
-            )
-        }
+        PlayerTuneReport::SessionPhase {
+            surface,
+            session,
+            phase,
+        } => format!("phase {surface} {session} {phase:?}"),
+        PlayerTuneReport::SessionContinued {
+            surface,
+            previous,
+            next,
+            kind,
+        } => format!("continued {surface} {previous}->{next} {kind:?}"),
         PlayerTuneReport::LeftLive { surface } => format!("left-live {surface}"),
         PlayerTuneReport::Reopen { surface, kind, .. } => format!("reopen {surface} {kind:?}"),
         PlayerTuneReport::MainDisplaced { session } => format!("main-displaced {session}"),
@@ -45,34 +50,95 @@ fn recording(fx: &FixtureStores) -> Seen {
     seen
 }
 
-/// Stop leaves live one way: the tune is told first, then the selection ends
-/// (its outcome is delivered). A tile closing tells the tune only that it
-/// left, and never ends the main selection.
+/// Stop leaves live one way: the player says only that the surface left. It
+/// does not end the main choice itself; the tune does, after it retires (the
+/// order is pinned in `root::sports_watch::tune_orders_tests`). A tile closing
+/// reports the same, for its own surface.
 #[test]
-fn stop_and_a_closing_tile_report_in_one_order_without_a_tune_owner() {
+fn stop_and_a_closing_tile_report_only_that_the_surface_left_live() {
     run_seeded_async(SeedOptions::default(), |env| {
         Box::pin(async move {
             let fx = FixtureStores::new(Rc::clone(&env.runtime));
             let seen = recording(&fx);
 
             stop(fx.owner);
-            let stopped = seen.borrow().clone();
-            assert_eq!(
-                stopped.first().map(String::as_str),
-                Some("left-live 0"),
-                "the tune is told before the selection's outcome: {stopped:?}"
-            );
             // Stop leaves live at its start and again when it closes the
-            // surface; each leave tells the tune, then delivers the outcome.
-            assert_eq!(
-                stopped,
-                ["left-live 0", "outcome none", "left-live 0", "outcome none"],
-                "stop reports leaving live, then the outcome, once per leave"
-            );
+            // surface; the player says only that, each time. Ending the main
+            // choice is the tune's.
+            assert_eq!(*seen.borrow(), ["left-live 0", "left-live 0"]);
 
             seen.borrow_mut().clear();
             stop_surface(fx.owner, 1);
             assert_eq!(*seen.borrow(), ["left-live 1"]);
+        })
+    });
+}
+
+/// The main surface's accepted health phase is reported once per update, in
+/// the player's words, with the session it belongs to; a tile's is not.
+#[test]
+fn a_main_health_update_reports_its_phase_and_a_tiles_does_not() {
+    run_seeded_async(SeedOptions::default(), |env| {
+        Box::pin(async move {
+            let fx = FixtureStores::new(Rc::clone(&env.runtime));
+            let seen = recording(&fx);
+            let mut session = 0;
+            fx.player
+                .main()
+                .health
+                .update(|health| session = health.start(true, 1_000));
+            assert!(seen.borrow().is_empty(), "minting a session is not a phase");
+
+            crate::playback::player::on_state(
+                fx.owner,
+                0,
+                iptv_core::playback::PlayerState::Ready,
+            );
+            let reported = seen.borrow().clone();
+            assert_eq!(reported.len(), 1, "{reported:?}");
+            assert!(
+                reported[0].starts_with(&format!("phase 0 {session} ")),
+                "{reported:?}"
+            );
+
+            seen.borrow_mut().clear();
+            fx.player
+                .stream(1)
+                .health
+                .update(|health| _ = health.start(true, 1_000));
+            crate::playback::player::on_state(
+                fx.owner,
+                1,
+                iptv_core::playback::PlayerState::Ready,
+            );
+            assert!(seen.borrow().is_empty(), "{:?}", seen.borrow());
+        })
+    });
+}
+
+/// Try again and a reauthorized transport continue the choice on a new
+/// session: the player reports the move, `previous` to `next`.
+#[test]
+fn reauthorizing_the_main_surface_reports_the_move_to_its_new_session() {
+    run_seeded_async(SeedOptions::default(), |env| {
+        Box::pin(async move {
+            let fx = FixtureStores::new(Rc::clone(&env.runtime));
+            let seen = recording(&fx);
+            let mut session = 0;
+            fx.player
+                .main()
+                .health
+                .update(|health| session = health.start(true, 1_000));
+
+            reauthorize(fx.owner, 0, true);
+            let next = crate::playback::player::main_session(fx.owner).expect("a session");
+            assert_ne!(next, session);
+            assert!(
+                seen.borrow()
+                    .contains(&format!("continued 0 {session}->{next} Reauthorize")),
+                "{:?}",
+                seen.borrow()
+            );
         })
     });
 }
