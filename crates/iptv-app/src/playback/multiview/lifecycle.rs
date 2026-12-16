@@ -450,6 +450,93 @@ pub(super) mod tests {
         app.wait_for("text:Multiview end order verified").unwrap();
     }
 
+    /// Every tile's channel leaves the guide while the channel picker is
+    /// open for another tile: `follow` ends the session, and a picker left
+    /// open would have no session to pick for (`picked` refuses with none).
+    #[component]
+    fn FollowPickerProbe() -> impl IntoElement {
+        let directory = tempfile::tempdir().unwrap();
+        let runtime = Rc::new(runtime_owner::new_runtime(directory.path().to_owned()));
+        let ui = Owner::current();
+        ui.run(|| {
+            let owner = Owner::current();
+            let shared = crate::root::shared::build_shared_store();
+            let chrome = crate::root::chrome::build_chrome_store(owner, shared.settings_facts());
+            let (player_store, player) = crate::root::player::build_player_store();
+            let multiview = crate::root::multiview::build_multiview_store(owner);
+            crate::stores::window::FixtureStores::default()
+                .with(chrome)
+                .with(multiview)
+                .with(player_store)
+                .with(shared)
+                .provide();
+            chrome.apply(ChromeCommand::ApplyMode(
+                crate::kit::mode::Action::EnterFullscreen,
+            ));
+            multiview.command(MultiviewCommand::Open {
+                channel: 0,
+                limits: Limits {
+                    decoders: 4,
+                    connections: None,
+                },
+                windows: Vec::new(),
+            });
+            let surfaces = [false; crate::playback::player::SURFACES];
+            multiview
+                .step(false, false, surfaces, MultiviewStep::Add)
+                .expect("an open grid accepts Add");
+            multiview
+                .step(
+                    false,
+                    false,
+                    surfaces,
+                    MultiviewStep::Picked {
+                        channel: 1,
+                        exceeded: None,
+                    },
+                )
+                .expect("the grid receives the selected channel");
+            multiview
+                .step(false, false, surfaces, MultiviewStep::Add)
+                .expect("a two-tile grid accepts another Add");
+            multiview.picker_command(crate::root::multiview::PickerCommand::Open {
+                group: iptv_presentation::lists::ListId::All,
+                channel: None,
+                catalog: Rc::new(iptv_core::guide::SyntheticSchedule),
+            });
+            player_store.command(crate::root::player::PlayerCommand::SetPlaying(Some(0)));
+            for surface in 0..2 {
+                let stream = player.stream(surface);
+                stream.key.set(Some(format!("missing tile {surface}")));
+                stream
+                    .source
+                    .set(Some(PlaySource::new("http://127.0.0.1:1/generated")));
+            }
+            assert!(
+                crate::root::multiview::picker_is_open(ui),
+                "picker starts open"
+            );
+        });
+
+        runtime_owner::with_runtime(runtime, || ui.run(|| assert!(follow(ui))));
+        assert!(!ui.run(|| crate::root::multiview::session(ui)));
+        if ui.run(|| crate::root::multiview::picker_is_open(ui)) {
+            text("Picker still open after follow ended the session")
+        } else {
+            text("Picker closed after follow ended the session")
+        }
+    }
+
+    #[test]
+    fn follow_closes_the_picker_with_the_session() {
+        let mut app = crate::test_support::headless::Headless::start_controlled(
+            nsh_engine::EngineConfig::new(nsh_core::element::Root::of::<FollowPickerProbe>()),
+        )
+        .unwrap();
+        app.wait_for("text:Picker closed after follow ended the session")
+            .unwrap();
+    }
+
     #[test]
     fn refresh_stops_every_missing_tile_before_clearing_and_browsing() {
         let mut app = crate::test_support::headless::Headless::start(
