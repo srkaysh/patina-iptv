@@ -201,8 +201,21 @@ fn WindowStoreFixture(props: WindowStoreFixtureProps) -> impl IntoElement {
 
 #[test]
 fn w_typed_main_stores_are_hidden_during_secondary_construction() {
-    run_window_store_fixture("construction");
+    let mut app = run_window_store_fixture("construction");
+    // The completion text is rendered whatever the deferred checks do: wait
+    // for the checks themselves (they panic on the engine thread if a bind
+    // is missing, and then never record that they ran).
+    app.wait_outside(
+        "the deferred construction checks ran",
+        std::time::Duration::from_secs(5),
+        || CONSTRUCTION_CHECKS_RAN.load(std::sync::atomic::Ordering::Acquire),
+    )
+    .unwrap();
 }
+
+/// Set by the last step of the construction case's deferred checks.
+static CONSTRUCTION_CHECKS_RAN: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
 
 fn a_secondary_cannot_resolve_the_main_store_set() {
     let directory = tempfile::tempdir().unwrap();
@@ -211,88 +224,92 @@ fn a_secondary_cannot_resolve_the_main_store_set() {
     });
     ports.sports_default = || true;
     let runtime = Rc::new(iptv_runtime::Runtime::new(ports));
-    crate::wiring::runtime_owner::with_runtime(runtime.clone(), || {
-        let (main, nested) = create_root(|| {
-            let main = Owner::current();
-            crate::shell::app::install_main_for_window_test();
-            assert!(matches!(WindowSet::of(main), Some(WindowSet::Main(_))));
-            assert!(
-                main.run(WindowSet::lookup)
-                    .main(|main| main.backup)
-                    .is_some()
+    // The windows' effects run after this function returns, at the end of the
+    // fixture's round: the runtime stays bound, and its directory alive, until
+    // the fixture owner is disposed.
+    crate::wiring::runtime_owner::bind_test_runtime(runtime.clone());
+    cleanup(move || drop(directory));
+    let (main, nested) = create_root(|| {
+        let main = Owner::current();
+        crate::shell::app::install_main_for_window_test();
+        assert!(matches!(WindowSet::of(main), Some(WindowSet::Main(_))));
+        assert!(
+            main.run(WindowSet::lookup)
+                .main(|main| main.backup)
+                .is_some()
+        );
+        assert!(WindowSet::picker(main).is_some());
+        let (secondary, ()) = create_root(|| {
+            let secondary = Owner::current();
+            assert!(matches!(WindowSet::of(secondary), Some(WindowSet::Main(_))));
+            let observed = Rc::new(Cell::new(false));
+            let during_construction = Rc::clone(&observed);
+            crate::shell::app::install_secondary_for_window_test(
+                secondary,
+                main,
+                1,
+                move |owner| {
+                    assert_eq!(owner, secondary);
+                    assert!(WindowSet::of(owner).is_none());
+                    assert!(owner.run(WindowSet::lookup).chooser().is_none());
+                    assert!(owner.run(WindowSet::lookup).picker().is_none());
+                    assert!(WindowSet::picker(owner).is_none());
+                    assert_missing_main_only_features(owner);
+                    during_construction.set(true);
+                },
             );
-            assert!(WindowSet::picker(main).is_some());
-            let (secondary, ()) = create_root(|| {
-                let secondary = Owner::current();
-                assert!(matches!(WindowSet::of(secondary), Some(WindowSet::Main(_))));
-                let observed = Rc::new(Cell::new(false));
-                let during_construction = Rc::clone(&observed);
-                crate::shell::app::install_secondary_for_window_test(
-                    secondary,
-                    main,
-                    1,
-                    move |owner| {
-                        assert_eq!(owner, secondary);
-                        assert!(WindowSet::of(owner).is_none());
-                        assert!(owner.run(WindowSet::lookup).chooser().is_none());
-                        assert!(owner.run(WindowSet::lookup).picker().is_none());
-                        assert!(WindowSet::picker(owner).is_none());
-                        assert_missing_main_only_features(owner);
-                        during_construction.set(true);
-                    },
-                );
-                assert!(observed.get(), "the production installer ran the probe");
-                assert!(matches!(
-                    WindowSet::of(secondary),
-                    Some(WindowSet::Secondary(_))
-                ));
-                assert!(
-                    secondary
-                        .run(WindowSet::lookup)
-                        .main(|main| main.backup)
-                        .is_none()
-                );
-                assert!(
-                    secondary
-                        .run(WindowSet::lookup)
-                        .main(|main| main.settings)
-                        .is_none()
-                );
-                assert_installed_pickers(main, secondary);
-                assert_construction_binds(main, secondary, 1);
-                assert_missing_main_only_features(secondary);
-                let before = crate::root::shared::settings_version(secondary);
-                runtime.bind(move |event| {
-                    crate::wiring::runtime_events::apply(main, event);
-                });
-                let key = iptv_settings::keys::SPORTS_ENABLED;
-                assert!(runtime.setting_flag(key));
-                runtime
-                    .set_setting(key.as_str(), iptv_settings::Value::Bool(false))
-                    .unwrap();
-                assert_eq!(crate::root::shared::settings_version(main), before + 1);
-                assert_eq!(crate::root::shared::settings_version(secondary), before + 1);
-                runtime.unbind();
+            assert!(observed.get(), "the production installer ran the probe");
+            assert!(matches!(
+                WindowSet::of(secondary),
+                Some(WindowSet::Secondary(_))
+            ));
+            assert!(
+                secondary
+                    .run(WindowSet::lookup)
+                    .main(|main| main.backup)
+                    .is_none()
+            );
+            assert!(
+                secondary
+                    .run(WindowSet::lookup)
+                    .main(|main| main.settings)
+                    .is_none()
+            );
+            assert_installed_pickers(main, secondary);
+            assert_construction_binds(main, secondary, 1);
+            assert_missing_main_only_features(secondary);
+            let before = crate::root::shared::settings_version(secondary);
+            runtime.bind(move |event| {
+                crate::wiring::runtime_events::apply(main, event);
             });
-            secondary
+            let key = iptv_settings::keys::SPORTS_ENABLED;
+            assert!(runtime.setting_flag(key));
+            runtime
+                .set_setting(key.as_str(), iptv_settings::Value::Bool(false))
+                .unwrap();
+            assert_eq!(crate::root::shared::settings_version(main), before + 1);
+            assert_eq!(crate::root::shared::settings_version(secondary), before + 1);
+            runtime.unbind();
         });
-        let sibling = sibling_window_installs_its_own_binds(main);
-        // The fixture runs inside one reactive round: the windows' effects
-        // wait for its end, so reading what they did needs an effect made
-        // after theirs, which runs after them in creation order. The windows
-        // are disposed from it, since a disposed effect never runs.
-        after_the_windows_effects(move || {
-            assert_shared_binds(main, "main window");
-            assert_shared_binds(nested, "a player window nested in the main root");
-            assert_shared_binds(sibling, "a player window beside the main root");
-            nested.dispose();
-            assert!(WindowSet::of(nested).is_none());
-            assert!(WindowSet::picker(nested).is_none());
-            sibling.dispose();
-            assert!(WindowSet::of(sibling).is_none());
-            assert!(matches!(WindowSet::of(main), Some(WindowSet::Main(_))));
-            main.dispose();
-        });
+        secondary
+    });
+    let sibling = sibling_window_installs_its_own_binds(main);
+    // The fixture runs inside one reactive round: the windows' effects
+    // wait for its end, so reading what they did needs an effect made
+    // after theirs, which runs after them in creation order. The windows
+    // are disposed from it, since a disposed effect never runs.
+    after_the_windows_effects(move || {
+        assert_shared_binds(main, "main window");
+        assert_shared_binds(nested, "a player window nested in the main root");
+        assert_shared_binds(sibling, "a player window beside the main root");
+        nested.dispose();
+        assert!(WindowSet::of(nested).is_none());
+        assert!(WindowSet::picker(nested).is_none());
+        sibling.dispose();
+        assert!(WindowSet::of(sibling).is_none());
+        assert!(matches!(WindowSet::of(main), Some(WindowSet::Main(_))));
+        main.dispose();
+        CONSTRUCTION_CHECKS_RAN.store(true, std::sync::atomic::Ordering::Release);
     });
 }
 
@@ -426,7 +443,7 @@ fn assert_installed_pickers(main: Owner, secondary: Owner) {
     );
 }
 
-fn run_window_store_fixture(case: &'static str) {
+fn run_window_store_fixture(case: &'static str) -> crate::test_support::headless::Headless {
     // MenuStore allocates a scroll element reference during construction.
     let root = Root::new::<WindowStoreFixture>(move || WindowStoreFixtureProps {
         case: case.to_owned(),
@@ -436,6 +453,7 @@ fn run_window_store_fixture(case: &'static str) {
     )
     .unwrap();
     app.wait_for("text:Window store checks finished").unwrap();
+    app
 }
 
 #[test]
