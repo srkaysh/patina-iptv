@@ -1306,7 +1306,7 @@ mod tests {
                 assert!(crate::root::player::main_choice_waiting(ui));
                 crate::root::live_tune::on_player_report(
                     ui,
-                    crate::stores::player::PlayerTuneReport::MainDisplaced { session: parked },
+                    crate::stores::player::PlayerReport::MainDisplaced { session: parked },
                 );
                 assert!(staged_on_main(ui), "the parked session is on screen");
 
@@ -1411,7 +1411,7 @@ mod tests {
                 assert!(crate::root::player::main_choice_waiting(ui));
                 crate::root::live_tune::on_player_report(
                     ui,
-                    crate::stores::player::PlayerTuneReport::MainDisplaced {
+                    crate::stores::player::PlayerReport::MainDisplaced {
                         session: prior_session,
                     },
                 );
@@ -1650,7 +1650,7 @@ mod tests {
             FixtureStores,
             seeded::{SeedOptions, run_seeded_async},
         };
-        use crate::stores::player::PlayerTuneReport;
+        use crate::stores::player::PlayerReport;
         use crate::stores::shared::SharedCommand;
 
         run_seeded_async(SeedOptions::default(), move |env| {
@@ -1675,7 +1675,7 @@ mod tests {
                         tap_sent.set(tap_sent.get() + 1);
                         crate::root::live_tune::on_player_report(
                             ui,
-                            PlayerTuneReport::LeftLive { surface: 0 },
+                            PlayerReport::LeftLive { surface: 0 },
                         );
                         // At once: the state is already stepped when the
                         // report returns, before the effect finishes.

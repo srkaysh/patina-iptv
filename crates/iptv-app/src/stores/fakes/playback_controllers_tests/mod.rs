@@ -29,6 +29,7 @@ use nsh_core::prelude::*;
 use super::{NoTasks, cast, chooser, menu, search};
 use crate::playback::player::Player;
 use crate::root;
+use crate::stores::player::PlayerListener;
 use crate::stores::{
     cast::CastStore,
     channels_list::ChannelsListStore,
@@ -128,6 +129,23 @@ impl FixtureStores {
         runtime: Rc<iptv_runtime::Runtime>,
         notices: impl NoticePort + 'static,
     ) -> Self {
+        Self::build(runtime, notices, None)
+    }
+
+    /// A window whose player's listener is the tune's with `adjust` applied
+    /// (a recording report, say).
+    pub(crate) fn with_listener(
+        runtime: Rc<iptv_runtime::Runtime>,
+        adjust: impl FnOnce(PlayerListener) -> PlayerListener + 'static,
+    ) -> Self {
+        Self::build(runtime, QuietUi, Some(Box::new(adjust)))
+    }
+
+    fn build(
+        runtime: Rc<iptv_runtime::Runtime>,
+        notices: impl NoticePort + 'static,
+        adjust: Option<Box<dyn FnOnce(PlayerListener) -> PlayerListener>>,
+    ) -> Self {
         let rt_for_root = Rc::clone(&runtime);
         let (owner, stores) = create_root(move || {
             let ui = Owner::current();
@@ -139,7 +157,11 @@ impl FixtureStores {
                 ui,
                 crate::kit::facts::SettingsFacts::new(signal(0)),
             );
-            let (player_store, player) = root::player::build_player_store();
+            let mut listener = crate::root::live_tune::player_listener(ui);
+            if let Some(adjust) = adjust {
+                listener = adjust(listener);
+            }
+            let (player_store, player) = root::player::build_player_store_with(listener);
             let multiview = root::multiview::build_multiview_store(ui);
             let pip = root::pip::build_pip_store(ui, true);
             let external_player = root::external_player::build_external_player_store();

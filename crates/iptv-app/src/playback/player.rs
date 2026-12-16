@@ -42,7 +42,7 @@ use crate::Playback;
 use crate::kit::tune_ticket::TuneGroup;
 use crate::playback::seek;
 use crate::root::live_tune::admit_tile;
-use crate::stores::player::PlayerTuneReport;
+use crate::stores::player::PlayerReport;
 use crate::wiring::cast_playback::CastPlayback;
 use crate::wiring::runtime_owner::runtime;
 use crate::wiring::viewing::live_target;
@@ -142,9 +142,9 @@ pub(crate) fn restore_after_sports_stage(ui: Owner, previous: u64) {
 // Restoring a displaced transport must not earn the history entry
 // reserved for an explicit Try again on a superseded channel.
 fn reauthorize_airing(ui: Owner, surface: usize, attempt: SportsAttempt) {
-    crate::root::player::report_to_tune(
+    crate::root::player::report(
         ui,
-        PlayerTuneReport::Reopen {
+        PlayerReport::Reopen {
             surface,
             choice: Box::new(attempt.choice),
             playback: attempt.playback,
@@ -529,9 +529,9 @@ impl Player {
         // The main surface's phase is what its choice waits on: the tune
         // observes it and carries out what follows, in this same call.
         if let Some((session, phase)) = phase {
-            crate::root::player::report_to_tune(
+            crate::root::player::report(
                 ui,
-                PlayerTuneReport::SessionPhase {
+                PlayerReport::SessionPhase {
                     surface,
                     session,
                     phase,
@@ -553,7 +553,7 @@ impl Player {
     /// outcome triggers can restore over the content being left. The player
     /// says only that the surface left; the order is the tune's.
     fn leave_live(self, ui: Owner, surface: usize) {
-        crate::root::player::report_to_tune(ui, PlayerTuneReport::LeftLive { surface });
+        crate::root::player::report(ui, PlayerReport::LeftLive { surface });
     }
 
     /// Leaves the current content (live, a replay, another movie or
@@ -1332,9 +1332,9 @@ pub(crate) fn reauthorize(ui: nsh_core::prelude::Owner, surface: usize, allowed:
     }
     let previous = stream.health.with_untracked(Health::session);
     if surface == 0 && crate::root::player::main_choice_waiting(ui) {
-        crate::root::player::report_to_tune(
+        crate::root::player::report(
             ui,
-            PlayerTuneReport::MainDisplaced { session: previous },
+            PlayerReport::MainDisplaced { session: previous },
         );
         return;
     }
@@ -1349,9 +1349,9 @@ pub(crate) fn reauthorize(ui: nsh_core::prelude::Owner, surface: usize, allowed:
     if let Some(session) = session {
         stream.parked.set(None);
         if surface == 0 {
-            crate::root::player::report_to_tune(
+            crate::root::player::report(
                 ui,
-                PlayerTuneReport::SessionContinued {
+                PlayerReport::SessionContinued {
                     surface,
                     previous,
                     next: session,

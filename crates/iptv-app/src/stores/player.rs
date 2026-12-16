@@ -115,10 +115,10 @@ impl PlaybackFacts {
     }
 }
 
-/// What the player tells the window's tune. The player never names the tune
-/// owner: it reports, and the owner decides what follows. Reports are
+/// What the player tells its window. The player never names who listens: it
+/// reports, and the listener decides what follows. Reports are
 /// delivered synchronously, in the order the player makes them.
-pub(crate) enum PlayerTuneReport {
+pub(crate) enum PlayerReport {
     /// The accepted health phase of the main surface's session `session`:
     /// the tune decides whether it ends or completes the viewer's choice.
     SessionPhase {
@@ -169,10 +169,42 @@ pub(crate) struct PlayerHooks {
     pub(crate) surface_audio_delay: Rc<dyn Fn(usize) -> i32>,
     pub(crate) surface_pip: Rc<dyn Fn(usize) -> Option<PipProps>>,
     pub(crate) on_native_event: Rc<dyn Fn(usize, &NativeEvent)>,
-    /// The player's reports to the window's tune.
-    pub(crate) report_to_tune: Rc<dyn Fn(PlayerTuneReport)>,
-    /// A playback path's request to start a tune (`root::live_tune::enter`).
-    pub(crate) tune_entry: Rc<dyn Fn(TuneIntent)>,
+    /// Whoever listens in the window that owns this player.
+    pub(crate) listener: PlayerListener,
+}
+
+/// What the window that owns a player passes in: where its reports go, where
+/// a playback path's request to start goes, and the two questions the player
+/// asks the window about the main surface's pending choice. The player never
+/// names who answers; the window wires it (`PlayerListener::default` for a
+/// window without one).
+#[derive(Clone)]
+#[allow(clippy::type_complexity)]
+pub(crate) struct PlayerListener {
+    /// The player's reports, delivered synchronously in the order made.
+    pub(crate) report: Rc<dyn Fn(PlayerReport)>,
+    /// A playback path's request to start something.
+    pub(crate) start: Rc<dyn Fn(TuneIntent)>,
+    /// Whether the main surface waits on staged work or a parked resume for
+    /// the given session on screen: a retry of that surface must not open
+    /// over it.
+    pub(crate) staged_on_main: Rc<dyn Fn(Option<u64>) -> bool>,
+    /// Whether the main surface waits on a choice: a displaced transport's
+    /// restore then waits for it.
+    pub(crate) waiting_on_main: Rc<dyn Fn() -> bool>,
+}
+
+impl Default for PlayerListener {
+    /// A window nobody listens in: reports and requests are dropped, and no
+    /// choice is pending.
+    fn default() -> Self {
+        Self {
+            report: Rc::new(|_| {}),
+            start: Rc::new(|_| {}),
+            staged_on_main: Rc::new(|_| false),
+            waiting_on_main: Rc::new(|| false),
+        }
+    }
 }
 
 /// Typed state transitions for [`PlayerStore`].
@@ -466,8 +498,7 @@ mod tests {
                 surface_audio_delay: Rc::new(|_| 0),
                 surface_pip: Rc::new(|_| None),
                 on_native_event: Rc::new(|_, _| {}),
-                report_to_tune: Rc::new(|_| {}),
-                tune_entry: Rc::new(|_| {}),
+                listener: PlayerListener::default(),
             },
         )
     }

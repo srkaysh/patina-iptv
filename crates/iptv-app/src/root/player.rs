@@ -11,20 +11,12 @@ use nsh_core::prelude::*;
 use crate::kit::tune_ticket::TuneIntent;
 use crate::playback::player::Player;
 pub(crate) use crate::stores::player::{
-    PlaybackFacts, PlayerCommand, PlayerHooks, PlayerStore, PlayerTuneReport,
+    PlaybackFacts, PlayerCommand, PlayerHooks, PlayerListener, PlayerReport, PlayerStore,
 };
 use crate::stores::window::WindowSet;
 use crate::{Playback, ViewMode};
 
-/// A test's own tune hooks (a recording one), looked up when the hooks run.
-#[cfg(test)]
-#[derive(Clone)]
-pub(crate) struct TestTuneHooks {
-    pub(crate) report: Rc<dyn Fn(PlayerTuneReport)>,
-    pub(crate) entry: Rc<dyn Fn(TuneIntent)>,
-}
-
-fn build_hooks(owner: Owner) -> PlayerHooks {
+fn build_hooks(owner: Owner, listener: PlayerListener) -> PlayerHooks {
     let coord = VideoCoord(owner);
     PlayerHooks {
         surface_rect: Rc::new(move |surface| layout_rect(owner, surface)),
@@ -74,24 +66,18 @@ fn build_hooks(owner: Owner) -> PlayerHooks {
         }),
         surface_pip: Rc::new(move |surface| crate::playback::pip::prop(owner, surface)),
         on_native_event: Rc::new(move |surface, e| coord.on_native_event(surface, e)),
-        report_to_tune: Rc::new(move |report| {
-            #[cfg(test)]
-            if let Some(hooks) = owner.run(use_context::<TestTuneHooks>) {
-                return (hooks.report)(report);
-            }
-            crate::root::live_tune::on_player_report(owner, report)
-        }),
-        tune_entry: Rc::new(move |intent| {
-            #[cfg(test)]
-            if let Some(hooks) = owner.run(use_context::<TestTuneHooks>) {
-                return (hooks.entry)(intent);
-            }
-            crate::root::live_tune::enter(owner, intent);
-        }),
+        listener,
     }
 }
 
+/// A window nobody listens in (a test's, mostly): see
+/// [`build_player_store_with`] for one with a listener.
 pub(crate) fn build_player_store() -> (PlayerStore, Player) {
+    build_player_store_with(PlayerListener::default())
+}
+
+/// The window's main player, reporting to `listener`.
+pub(crate) fn build_player_store_with(listener: PlayerListener) -> (PlayerStore, Player) {
     let owner = Owner::current();
     let player = Player::new();
     provide_context(player);
@@ -103,12 +89,21 @@ pub(crate) fn build_player_store() -> (PlayerStore, Player) {
         player.main().channel_target,
         player.vod,
         player.recorded,
-        build_hooks(owner),
+        build_hooks(owner, listener),
     );
     (store, player)
 }
 
 pub(crate) fn build_secondary_player_store(parent: Owner, surface: usize) -> (PlayerStore, Player) {
+    build_secondary_player_store_with(parent, surface, PlayerListener::default())
+}
+
+/// A player window's player, reporting to its own window's `listener`.
+pub(crate) fn build_secondary_player_store_with(
+    parent: Owner,
+    surface: usize,
+    listener: PlayerListener,
+) -> (PlayerStore, Player) {
     let owner = Owner::current();
     let parent_player = player(parent);
     let local = parent_player.for_window(surface);
@@ -121,7 +116,7 @@ pub(crate) fn build_secondary_player_store(parent: Owner, surface: usize) -> (Pl
         local.main().channel_target,
         local.vod,
         local.recorded,
-        build_hooks(owner),
+        build_hooks(owner, listener),
     );
     (store, local)
 }
@@ -226,39 +221,37 @@ pub(crate) fn report_interruption(
     store(owner).and_then(|s| s.report_interruption(interruption, stream_id, playing))
 }
 
-/// Tells the window's tune what the player did; it is dropped when the
-/// window has no player store.
-pub(crate) fn report_to_tune(owner: Owner, report: PlayerTuneReport) {
+/// Tells the window what the player did; it is dropped when the window has
+/// no player store.
+pub(crate) fn report(owner: Owner, report: PlayerReport) {
     if let Some(store) = store(owner) {
-        (store.hooks().report_to_tune)(report);
+        (store.hooks().listener.report)(report);
     }
 }
 
 /// Whether the main surface waits on staged work or a parked resume for the
-/// session on screen: a question the window's tune store answers, so a retry
+/// session on screen: a question the window's listener answers, so a retry
 /// of that surface must not open over it.
 pub(crate) fn main_choice_staged(owner: Owner) -> bool {
-    owner.run(WindowSet::lookup).tune().is_some_and(|tune| {
-        tune.staged_on_main(untracked(|| crate::playback::player::main_session(owner)))
+    store(owner).is_some_and(|store| {
+        (store.hooks().listener.staged_on_main)(untracked(|| {
+            crate::playback::player::main_session(owner)
+        }))
     })
 }
 
-/// A playback path's request to start a tune; dropped when the window has no
-/// player store.
-pub(crate) fn start_tune(owner: Owner, intent: TuneIntent) {
+/// A playback path's request to start; dropped when the window has no player
+/// store.
+pub(crate) fn request_start(owner: Owner, intent: TuneIntent) {
     if let Some(store) = store(owner) {
-        (store.hooks().tune_entry)(intent);
+        (store.hooks().listener.start)(intent);
     }
 }
 
 /// Whether the main surface waits on a choice: a displaced transport's
-/// restore then waits for it. A question the window's tune store answers.
+/// restore then waits for it. A question the window's listener answers.
 pub(crate) fn main_choice_waiting(owner: Owner) -> bool {
-    owner.is_live()
-        && owner
-            .run(WindowSet::lookup)
-            .tune()
-            .is_some_and(|tune| tune.main_request().is_some())
+    owner.is_live() && store(owner).is_some_and(|store| (store.hooks().listener.waiting_on_main)())
 }
 
 pub(crate) fn command(owner: Owner, cmd: PlayerCommand) {
