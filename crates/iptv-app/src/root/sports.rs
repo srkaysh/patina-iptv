@@ -724,7 +724,7 @@ pub(crate) fn install(ui: Owner, runtime: Rc<iptv_runtime::Runtime>) -> Option<S
     // After the store: the games over video read it.
     crate::root::sports_watch::provide(ui);
     crate::kit::listing_labels::provide_sports_scores(
-        move |event| store.scores_for(event),
+        move |event| store.scores(Some(event)),
         move || crate::root::sports_watch::score_privacy(ui),
         move |title| store.snapshot().programme_teams.hides(title),
     );
@@ -878,7 +878,7 @@ pub(crate) fn install(ui: Owner, runtime: Rc<iptv_runtime::Runtime>) -> Option<S
     // Score opt-in can also refresh the focused game's league in a hub overview.
     let score_league = computed(move || match fixture_group.get()? {
         GroupKey::League(_) => None,
-        _ if store.scores() == Scores::Visible => {
+        _ if store.scores(None) == Scores::Visible => {
             store.event(&store.focus().event?).map(|event| event.league)
         }
         _ => None,

@@ -863,7 +863,7 @@ pub(crate) fn score_privacy(ui: Owner) -> crate::kit::listing_labels::ScorePriva
 pub(crate) fn live_score_privacy(ui: Owner) -> crate::kit::listing_labels::ScorePrivacy {
     use crate::kit::listing_labels::ScorePrivacy;
     let hidden = crate::root::sports::store(ui)
-        .is_none_or(|store| store.scores() == iptv_presentation::sports::Scores::Hidden);
+        .is_none_or(|store| store.scores(None) == iptv_presentation::sports::Scores::Hidden);
     if !hidden {
         return ScorePrivacy::Visible;
     }

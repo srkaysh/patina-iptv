@@ -1324,7 +1324,7 @@ fn game(
                 store.channel_facts(&event.key, crate::stores::sports::ChoiceOrder::SNAPSHOT);
             let time = facts
                 .finished
-                .unwrap_or_else(|| hub_event_time(event, store.scores_for(&event.key)));
+                .unwrap_or_else(|| hub_event_time(event, store.scores(Some(&event.key))));
             if confirmed.get() {
                 format!("{time} · {}", tr("Confirmed by you"))
             } else {
@@ -1359,7 +1359,7 @@ fn game(
             if matchup.display_pair().is_none() {
                 return title.clone();
             }
-            if store.scores_for(&event.key) == iptv_presentation::sports::Scores::Visible
+            if store.scores(Some(&event.key)) == iptv_presentation::sports::Scores::Visible
                 && !postponed
                 && let Some([first, second]) = matchup.display_pair()
                 && let Some((first, second)) = first.score.zip(second.score)
