@@ -566,6 +566,18 @@ mod tests {
     }
 
     #[test]
+    fn an_archive_window_is_the_airing_only_to_the_second() {
+        use crate::sports::Interval;
+        let airing = Interval::new(1_000, 4_600).unwrap();
+        assert!(airing.spans(1_000, 4_600));
+        // One second off is the same program in the guide's minutes, but it is
+        // not the airing a replay may be authorized for.
+        for (start, end) in [(1_001, 4_600), (1_000, 4_601), (999, 4_600)] {
+            assert!(!airing.spans(start, end), "{start}..{end}");
+        }
+    }
+
+    #[test]
     fn the_archive_reaches_a_program_from_its_start_to_the_last_instant_of_the_window() {
         let day = 86_400;
         assert_eq!(replay_until(1_000, 3), 1_000 + 3 * day);
