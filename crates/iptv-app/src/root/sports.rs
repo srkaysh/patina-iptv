@@ -102,8 +102,10 @@ pub(crate) fn explore(ui: Owner) {
     }
 }
 
+/// Search offers Sports in the main window only: a player window is
+/// display-only for Sports and never acts on the main window's hub.
 pub(crate) fn search_offered(ui: Owner) -> bool {
-    offered(ui) || exploring(ui)
+    crate::root::player::surface(ui) == Some(0) && (offered(ui) || exploring(ui))
 }
 
 pub(crate) fn watch_notice_allowed(ui: Owner) -> bool {
@@ -150,8 +152,37 @@ pub(crate) fn verified_live_listing(ui: Owner) -> bool {
     })
 }
 
+/// A desktop player window follows Settings → Sports like the main window:
+/// it shares the main window's Sports preference, store and search index,
+/// and the listing classifier that reads them. The hub and games over
+/// video (`sports_watch`) stay with the main window.
+pub(crate) fn share_with(parent: Owner, local: Owner) {
+    let preference = parent.run(use_context::<SportsPreference>);
+    let index = parent.run(use_context::<SearchIndex>);
+    let store = parent.run(use_context::<SportsStore>);
+    local.run(|| {
+        if let Some(preference) = preference {
+            provide_context(preference);
+        }
+        if let Some(index) = index {
+            provide_context(index);
+        }
+        if let Some(store) = store {
+            provide_context(store);
+            crate::kit::listing_labels::provide_sports_scores(
+                move |event| store.scores(Some(event)),
+                move || crate::root::sports_watch::score_privacy(local),
+                move |title| store.snapshot().programme_teams.hides(title),
+            );
+        }
+    });
+}
+
+/// The hub is on screen in this window. Only the main window has a hub: a
+/// player window sharing the store never counts the main window's.
 pub(crate) fn visible(ui: Owner) -> bool {
-    store(ui).is_some_and(|store| store.is_open())
+    crate::root::player::surface(ui) == Some(0)
+        && store(ui).is_some_and(|store| store.is_open())
         && crate::root::chrome::mode(ui) == crate::ViewMode::Guide
 }
 
@@ -159,6 +190,10 @@ pub(crate) fn visible(ui: Owner) -> bool {
 /// in its preview, while the hub is open or a game started from it plays
 /// (`sports_watch`). The hub focuses the game playing.
 pub(crate) fn restore_preview(ui: Owner) -> bool {
+    // Back in a player window never follows the main window's open hub.
+    if crate::root::player::surface(ui) != Some(0) {
+        return false;
+    }
     let Some(store) = store(ui) else {
         return false;
     };
@@ -276,7 +311,19 @@ pub(crate) fn open_reminder(ui: Owner, snapshot: SportsSnapshot, event: &EventKe
     store.open_event(event, OpenEventFrom::Reminder);
 }
 
+/// Fills the Search index the windows share, as a published snapshot does.
+#[cfg(test)]
+pub(crate) fn set_search_index_for_test(ui: Owner, snapshot: SportsSnapshot) {
+    let SearchIndex(index) = ui
+        .run(use_context::<SearchIndex>)
+        .expect("a window with Sports has a search index");
+    index.set(Some(Rc::new(snapshot)));
+}
+
 pub(crate) fn search_matches(ui: Owner, query: &str) -> Vec<SportsHit> {
+    if crate::root::player::surface(ui) != Some(0) {
+        return Vec::new();
+    }
     let Some(SearchIndex(index)) = ui.run(use_context::<SearchIndex>) else {
         return Vec::new();
     };
