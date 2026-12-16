@@ -470,6 +470,19 @@ impl std::fmt::Debug for SportsOption {
     }
 }
 
+#[cfg(feature = "test-support")]
+impl SportsOption {
+    /// A choice without evidence, for tests that never reach admission.
+    pub fn without_evidence(option: WatchOption) -> Self {
+        Self {
+            option,
+            source_name: String::new(),
+            canonical: None,
+            proof: None,
+        }
+    }
+}
+
 impl SportsOption {
     /// Whether the choice has scoped local evidence that can be dismissed.
     pub fn can_dismiss(&self) -> bool {
