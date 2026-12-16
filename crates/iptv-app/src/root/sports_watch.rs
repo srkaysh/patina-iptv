@@ -311,10 +311,12 @@ pub(crate) fn provide(ui: Owner) {
                 {
                     crate::root::panels::command(ui, crate::root::panels::PanelCommand::Hide);
                 }
-            } else if asking.is_none()
-                && crate::wiring::settings::flag(iptv_settings::keys::INFO_ON_SWITCH)
-            {
-                crate::root::panels::show_playing(ui);
+            } else if asking.is_none() {
+                // Full screen: the effect returned above otherwise.
+                crate::root::panels::present_started(
+                    ui,
+                    crate::root::panels::Started::Switch { touched: false },
+                );
             }
         });
     });

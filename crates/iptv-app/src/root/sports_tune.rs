@@ -970,11 +970,7 @@ fn local_allowed(ui: Owner, owner: &Runtime, channel: usize) -> bool {
 }
 
 pub(super) fn fullscreen(ui: Owner) {
-    crate::root::chrome::apply(
-        ui,
-        crate::root::chrome::ChromeCommand::ApplyMode(crate::kit::mode::Action::EnterFullscreen),
-    );
-    crate::root::panels::show_playing(ui);
+    crate::root::panels::present_started(ui, crate::root::panels::Started::Watch);
 }
 
 /// The existing player remains the visible session while the candidate relay
