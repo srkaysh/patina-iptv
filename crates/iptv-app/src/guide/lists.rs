@@ -258,12 +258,9 @@ fn same_airing(
     at: i64,
     airing: iptv_core::sports::Interval,
 ) -> bool {
-    let start = iptv_core::guide::unix_of(schedule, program.start);
-    let end = iptv_core::guide::unix_of(schedule, program.end);
-    start <= at
-        && at < end
-        && start.abs_diff(airing.start()) < 60
-        && end.abs_diff(airing.end()) < 60
+    iptv_core::guide::unix_of(schedule, program.start) <= at
+        && at < iptv_core::guide::unix_of(schedule, program.end)
+        && iptv_core::guide::program_is_airing(schedule, program, airing.start(), airing.end())
 }
 
 fn game_list(
