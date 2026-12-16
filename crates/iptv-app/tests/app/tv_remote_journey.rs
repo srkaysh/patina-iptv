@@ -1702,8 +1702,10 @@ fn a_long_back_held_across_leaving_active_does_not_swallow_the_next_back() {
     // A platform-only Back (a touch gesture) well inside the guard's
     // timeout. The held key's release never reached Patina.
     step(app.back());
-    assert_eq!(logged(guard), swallowed, "the next Back is the viewer's");
+    // The Back's effect first (the details close), so the log read below
+    // cannot pass early on a swallow that has not logged yet.
     step(app.wait_for_gone(DETAILS, Duration::from_secs(2)));
+    assert_eq!(logged(guard), swallowed, "the next Back is the viewer's");
     persistent(app, &lifetime, player);
 }
 
