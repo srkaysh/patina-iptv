@@ -26,6 +26,7 @@ use crate::stores::fakes::playback_controllers_tests::{
 use crate::stores::player::PlayerCommand;
 use crate::stores::shared::SharedCommand;
 use crate::stores::sports::SportsStore;
+use iptv_presentation::panels::Shown;
 
 struct Lane {
     fx: FixtureStores,
@@ -394,6 +395,234 @@ fn a_pre_kickoff_pick_with_nothing_pending_still_tunes_the_channel() {
             leave_pending(ui, Next::HandOffThenTune(1));
 
             assert_eq!(crate::root::player::playing_untracked(ui), Some(1));
+            lane.fx.dispose();
+        })
+    });
+}
+
+// ---- 4. how `commit` presents a started choice ----------------------------
+//
+// `Fullscreen::Direct` (every start but the hub's) enters full screen and then
+// hides the play bar, with no panel of its own; `WithPlayingPanel` (the hub's
+// "watch") presents through `panels::present_started`. A replay with a fixture
+// start adds the banner after either, unless the viewer is being asked. These
+// pass on the base and pin what the viewer sees.
+
+/// Channel 0 plays Ready, so a started choice has a main session to bind.
+fn playing_channel_zero(lane: &Lane, env: &SeededEnv) {
+    let key = env
+        .runtime
+        .schedule()
+        .channel_key(0)
+        .expect("channel 0 key");
+    lane.fx
+        .player_store
+        .command(PlayerCommand::SetPlaying(Some(0)));
+    lane.fx
+        .player_store
+        .command(PlayerCommand::SetPlayback(Playback::Live));
+    lane.fx.player.main().key.set(Some(key));
+    lane.fx.player.main().health.update(|h| {
+        h.start(true, 1_000);
+        h.resolved(1_001);
+        h.on_state(iptv_core::playback::PlayerState::Ready, 1_002);
+    });
+}
+
+fn commit_choice(
+    lane: &Lane,
+    fullscreen: Option<Fullscreen>,
+    replay: bool,
+    ask: bool,
+    fixture_replay: Option<FixtureReplay>,
+) {
+    let ui = lane.fx.owner;
+    let mut game = game("event-direct", lane.ch0_id.clone());
+    game.fixture_replay = fixture_replay;
+    let id = lane
+        .epoch
+        .begin(LiveHistoryTiming::OnFirstReady)
+        .expect("a tune id")
+        .id;
+    commit(
+        ui,
+        state(ui).expect("sports watch state"),
+        id,
+        Selection {
+            game,
+            ask,
+            overlap: false,
+            fullscreen,
+            replay,
+        },
+    );
+}
+
+/// The window starts in the guide with the play bar up, as a viewer who picks
+/// a game from a list over the video has it.
+fn guide_with_the_play_bar_up(ui: Owner) {
+    crate::root::play_bar::remote(ui);
+    assert!(
+        crate::root::play_bar::shown(ui),
+        "precondition: the play bar is up"
+    );
+    assert_ne!(
+        crate::root::chrome::mode_untracked(ui),
+        ViewMode::Fullscreen,
+        "precondition: not full screen"
+    );
+}
+
+#[test]
+fn a_direct_choice_enters_full_screen_and_hides_the_play_bar_without_a_panel() {
+    run_seeded_async(SeedOptions::default(), |env| {
+        Box::pin(async move {
+            let lane = lane(&env);
+            let ui = lane.fx.owner;
+            playing_channel_zero(&lane, &env);
+            guide_with_the_play_bar_up(ui);
+
+            commit_choice(&lane, Some(Fullscreen::Direct), false, false, None);
+
+            assert_eq!(
+                crate::root::chrome::mode_untracked(ui),
+                ViewMode::Fullscreen
+            );
+            assert!(
+                !crate::root::play_bar::shown(ui),
+                "the play bar is hidden once full screen is entered"
+            );
+            assert_eq!(
+                crate::root::panels::shown_untracked(ui),
+                Shown::Hidden,
+                "Direct shows no panel of its own"
+            );
+            lane.fx.dispose();
+        })
+    });
+}
+
+#[test]
+fn a_choice_without_full_screen_leaves_the_view_and_the_play_bar_alone() {
+    run_seeded_async(SeedOptions::default(), |env| {
+        Box::pin(async move {
+            let lane = lane(&env);
+            let ui = lane.fx.owner;
+            playing_channel_zero(&lane, &env);
+            guide_with_the_play_bar_up(ui);
+
+            commit_choice(
+                &lane,
+                None,
+                true,
+                false,
+                Some(FixtureReplay::ProgrammeStart),
+            );
+
+            assert_ne!(
+                crate::root::chrome::mode_untracked(ui),
+                ViewMode::Fullscreen
+            );
+            assert!(crate::root::play_bar::shown(ui));
+            assert_eq!(
+                crate::root::panels::shown_untracked(ui),
+                Shown::Hidden,
+                "no full screen, no banner, even for a replay with a fixture start"
+            );
+            lane.fx.dispose();
+        })
+    });
+}
+
+#[test]
+fn a_direct_replay_with_a_fixture_start_shows_the_banner_after_full_screen() {
+    run_seeded_async(SeedOptions::default(), |env| {
+        Box::pin(async move {
+            let lane = lane(&env);
+            let ui = lane.fx.owner;
+            playing_channel_zero(&lane, &env);
+            guide_with_the_play_bar_up(ui);
+
+            commit_choice(
+                &lane,
+                Some(Fullscreen::Direct),
+                true,
+                false,
+                Some(FixtureReplay::ProgrammeStart),
+            );
+
+            assert_eq!(
+                crate::root::chrome::mode_untracked(ui),
+                ViewMode::Fullscreen
+            );
+            assert!(!crate::root::play_bar::shown(ui));
+            assert_eq!(
+                crate::root::panels::shown_untracked(ui),
+                Shown::Banner,
+                "the replay's banner follows the full-screen entry"
+            );
+            lane.fx.dispose();
+        })
+    });
+}
+
+#[test]
+fn a_direct_replay_that_asks_the_viewer_shows_no_banner() {
+    run_seeded_async(SeedOptions::default(), |env| {
+        Box::pin(async move {
+            let lane = lane(&env);
+            let ui = lane.fx.owner;
+            playing_channel_zero(&lane, &env);
+            guide_with_the_play_bar_up(ui);
+
+            commit_choice(
+                &lane,
+                Some(Fullscreen::Direct),
+                true,
+                true,
+                Some(FixtureReplay::ProgrammeStart),
+            );
+
+            assert_eq!(
+                crate::root::chrome::mode_untracked(ui),
+                ViewMode::Fullscreen
+            );
+            assert_eq!(
+                crate::root::panels::shown_untracked(ui),
+                Shown::Hidden,
+                "the question owns the screen: no banner"
+            );
+            lane.fx.dispose();
+        })
+    });
+}
+
+#[test]
+fn a_hub_choice_presents_through_the_playing_panel_then_adds_the_replay_banner() {
+    run_seeded_async(SeedOptions::default(), |env| {
+        Box::pin(async move {
+            let lane = lane(&env);
+            let ui = lane.fx.owner;
+            playing_channel_zero(&lane, &env);
+            guide_with_the_play_bar_up(ui);
+
+            commit_choice(
+                &lane,
+                Some(Fullscreen::WithPlayingPanel),
+                true,
+                false,
+                Some(FixtureReplay::ProgrammeStart),
+            );
+
+            assert_eq!(
+                crate::root::chrome::mode_untracked(ui),
+                ViewMode::Fullscreen
+            );
+            assert_eq!(
+                crate::root::panels::shown_untracked(ui),
+                Shown::Banner,
+                "the playing panel, then the replay banner"
+            );
             lane.fx.dispose();
         })
     });
