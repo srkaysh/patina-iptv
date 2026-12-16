@@ -18,7 +18,7 @@ use std::{
 use iptv_presentation::playback::LiveHistoryTiming;
 
 use super::*;
-use crate::root::live_tune::{LiveTuneEpoch, selection_facts};
+use crate::root::live_tune::LiveTuneEpoch;
 use crate::stores::fakes::playback_controllers_tests::{
     FixtureStores, record_effect,
     seeded::{SeedOptions, run_seeded_async},
@@ -178,7 +178,7 @@ fn starting_game(
     let watch = state(ui).expect("sports watch state");
     assert!(watch.pending.with_untracked(|slot| slot.is_some()));
     assert_eq!(
-        selection_facts(fx.owner).starting,
+        fx.starting(),
         Some(id),
         "the selection is starting it"
     );
@@ -440,13 +440,13 @@ fn go_live_keeps_the_group_saved_for_the_playing_channel() {
                     start: 60,
                     offset: 0,
                 }));
-            let opens_before = selection_facts(fx.owner).starting;
+            let opens_before = fx.starting();
             crate::playback::tune_entry::request_tune(
                 ui,
                 crate::kit::tune_ticket::TuneIntent::GoLive,
             );
             assert_ne!(
-                selection_facts(fx.owner).starting,
+                fx.starting(),
                 opens_before,
                 "Go Live tuned the channel again"
             );
