@@ -2884,11 +2884,14 @@ fn guide_group_steps_keep_up_with_the_keys() {
     }
 }
 
-/// #556: a tap on a groups entry acts on the list on screen. A step's owed
-/// preview is dropped, so the tapped group shows and the step's group never
-/// replaces it once the wait would have ended (`guide::lists::forgo_preview`).
+/// #556: a tap on a groups entry shows the tapped group, and the group a step
+/// still owes never replaces it once the wait would have ended. This pins the
+/// visible outcome only: it stays green without `forgo_preview`, because the
+/// step settles its owed list first and the tap then replaces it in the same
+/// call. The order itself is pinned by the zero-check
+/// `architecture::limits::guide_taps_order_forgo_and_step_in_one_place`.
 #[test]
-fn a_tap_on_a_group_drops_the_preview_a_step_still_owes() {
+fn a_tap_on_a_group_shows_it_not_the_group_a_step_owes() {
     let Some(home) = tv_isolated!() else { return };
     let opening = iptv_runtime::boundary_delay::hold_next("stored_opening", "guide_window");
     let playlist = large_playlist(10, 20);
