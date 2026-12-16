@@ -93,6 +93,33 @@ pub(crate) struct FixtureStores {
 }
 
 impl FixtureStores {
+    /// The choice the main surface is starting (admitted, no first picture
+    /// yet). Tests ask the selection only through these three, so that the
+    /// state can change owner without touching a test body.
+    pub(crate) fn starting(&self) -> Option<crate::kit::tune_ticket::TuneId> {
+        crate::root::live_tune::selection_facts(self.owner).starting
+    }
+
+    /// A replacement was requested before `session` ever played: Back must
+    /// not restore it.
+    pub(crate) fn abandoned(&self, session: u64) -> bool {
+        crate::root::live_tune::selection_facts(self.owner).abandoned(session)
+    }
+
+    /// Last Channel's target: the last committed channel while a start is
+    /// provisional, otherwise the one before the current.
+    pub(crate) fn previous_key(&self) -> Option<String> {
+        crate::root::live_tune::previous_key(self.owner)
+    }
+
+    /// A choice is requested but not yet admitted (a PIN, a capacity wait or
+    /// a switch delay).
+    pub(crate) fn waiting_for_admission(&self) -> bool {
+        crate::root::live_tune::selection_facts(self.owner)
+            .waiting
+            .is_some()
+    }
+
     pub(crate) fn new(runtime: Rc<iptv_runtime::Runtime>) -> Self {
         Self::with_cast_notices(runtime, QuietUi)
     }
