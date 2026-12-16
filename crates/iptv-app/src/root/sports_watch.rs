@@ -2064,6 +2064,7 @@ mod tests {
     use std::rc::Rc;
 
     use super::*;
+    use crate::kit::listing_labels::ScorePrivacy;
     use crate::root::live_tune::LiveTuneEpoch;
     use crate::stores::fakes::playback_controllers_tests::{
         FixtureStores,
@@ -2180,6 +2181,76 @@ mod tests {
                 rebind_replay(ui, 13, 16);
                 assert_eq!(watch.session_for(choice), None);
                 assert_eq!(watch.session_for(replacement), Some(14));
+            })
+        });
+    }
+
+    #[test]
+    fn a_player_window_hides_scores_while_the_main_window_plays_a_replay() {
+        run_seeded_async(SeedOptions::default(), |env| {
+            Box::pin(async move {
+                let fx = FixtureStores::new(Rc::clone(&env.runtime));
+                let main = fx.owner;
+                crate::root::shared::apply(
+                    main,
+                    SharedCommand::SetLibraryShown(Some(env.source_id)),
+                );
+                main.run(|| {
+                    LiveTuneEpoch::new(0).provide();
+                    provide(main);
+                });
+                let schedule = env.runtime.schedule();
+                let key = schedule.channel_key(0).expect("seeded channel 0 key");
+                let identity = iptv_guide::combined::live_identity(&*schedule, 0)
+                    .expect("seeded channel 0 identity");
+                drop(schedule);
+                // A player window is a sibling root with no Sports watch of its own.
+                let (window, ()) = nsh_core::element::create_root(|| {
+                    crate::root::sports::follow_main_window(Owner::current(), main);
+                });
+                assert!(state(window).is_none());
+                assert_ne!(score_privacy(window), ScorePrivacy::HiddenPlayback);
+
+                let game = sample_game("game-replay", identity, false);
+                let archive = iptv_guide::playback::Archive {
+                    start: game.option.airing.start(),
+                    end: game.option.airing.end(),
+                };
+                fx.player_store.command(PlayerCommand::SetPlaying(Some(0)));
+                fx.player.main().key.set(Some(key.clone()));
+                fx.player.main().health.update(|h| {
+                    h.start(true, 500);
+                    h.resolved(501);
+                    h.on_state(iptv_core::playback::PlayerState::Ready, 502);
+                });
+                fx.player_store
+                    .command(PlayerCommand::SetPlayback(Playback::CatchUp {
+                        start: 0,
+                        offset: 0,
+                        window: Some(archive),
+                    }));
+                let session = crate::playback::player::main_session(main).expect("main session");
+                let choice = LiveTuneEpoch::new(0)
+                    .begin(LiveHistoryTiming::OnFirstReady)
+                    .unwrap()
+                    .id;
+                state(main).expect("main watch").replay.set(Some(Replay {
+                    choice,
+                    session,
+                    game,
+                }));
+
+                // The replay is the main window's, and the window asks it.
+                assert_eq!(score_privacy(main), ScorePrivacy::HiddenPlayback);
+                assert_eq!(
+                    score_privacy(window),
+                    ScorePrivacy::HiddenPlayback,
+                    "a replay stays hidden in every window"
+                );
+
+                state(main).expect("main watch").replay.set(None);
+                assert_ne!(score_privacy(window), ScorePrivacy::HiddenPlayback);
+                window.dispose();
             })
         });
     }
