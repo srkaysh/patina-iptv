@@ -189,6 +189,10 @@ pub(crate) fn visible(ui: Owner) -> bool {
 /// in its preview, while the hub is open or a game started from it plays
 /// (`sports_watch`). The hub focuses the game playing.
 pub(crate) fn restore_preview(ui: Owner) -> bool {
+    // Back in a player window never follows the main window's open hub.
+    if crate::root::player::surface(ui) != Some(0) {
+        return false;
+    }
     let Some(store) = store(ui) else {
         return false;
     };

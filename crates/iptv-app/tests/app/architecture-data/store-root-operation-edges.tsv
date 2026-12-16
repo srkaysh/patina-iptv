@@ -1289,6 +1289,7 @@ shell/app.rs	root::sports::follow_main_window
 shell/app.rs	root::sports::install
 shell/app.rs	root::sports::offered
 shell/app.rs	root::sports::open
+shell/app.rs	root::sports::share_with
 shell/app.rs	root::sports::store
 shell/app.rs	root::sports::visible
 shell/app.rs	root::sports::watch_notice_allowed
