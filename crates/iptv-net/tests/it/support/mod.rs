@@ -34,7 +34,7 @@ impl RefusedEndpoint {
 pub fn refused_endpoint() -> RefusedEndpoint {
     #[cfg(target_os = "macos")]
     {
-        let closed = std::net::TcpListener::bind(([127, 0, 0, 1], 0)).unwrap();
+        let closed = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = closed.local_addr().unwrap();
         drop(closed);
         RefusedEndpoint { addr }
