@@ -1296,7 +1296,11 @@ mod tests {
                     .begin(iptv_presentation::playback::LiveHistoryTiming::OnFirstReady)
                     .expect("main tune");
                 assert!(install_test_pending(ui, &epoch, tune, None));
-                assert!(defer_main_reauthorization(ui, parked));
+                assert!(crate::root::player::main_choice_waiting(ui));
+                crate::root::live_tune::on_player_report(
+                    ui,
+                    crate::stores::player::PlayerTuneReport::MainDisplaced { session: parked },
+                );
                 assert!(staged_on_main(ui), "the parked session is on screen");
 
                 let mut other = 0;
