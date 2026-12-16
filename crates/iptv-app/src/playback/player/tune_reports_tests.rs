@@ -131,13 +131,11 @@ fn reauthorizing_the_main_surface_reports_the_move_to_its_new_session() {
                 .update(|health| session = health.start(true, 1_000));
 
             reauthorize(fx.owner, 0, true);
-            let next = crate::playback::player::main_session(fx.owner).expect("a session");
-            assert_ne!(next, session);
-            assert!(
-                seen.borrow()
-                    .contains(&format!("continued 0 {session}->{next} Reauthorize")),
-                "{:?}",
-                seen.borrow()
+            let reported = seen.borrow().clone();
+            assert_eq!(
+                reported.first().map(String::as_str),
+                Some(format!("continued 0 {session}->{} Reauthorize", session + 1).as_str()),
+                "the move to the next session is the first report: {reported:?}"
             );
         })
     });
