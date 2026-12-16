@@ -2476,11 +2476,12 @@ pub fn source_changed(ui: nsh_core::prelude::Owner) {
     crate::playback::multiview::close(ui);
     if crate::root::player::playing_untracked(ui).is_some() || resume::source(ui).is_some() {
         log::info!("iptv player: another playlist is shown; stopping");
-        crate::root::player::command(ui, crate::root::player::PlayerCommand::SetPlaying(None));
-        stop(ui);
-        crate::root::chrome::apply(
+        // Multiview closed above, whether or not anything plays.
+        crate::playback::player_keys::stop_to_guide(
             ui,
-            crate::root::chrome::ChromeCommand::ApplyMode(crate::kit::mode::Action::ReturnToBrowse),
+            crate::playback::player_keys::Stop::Local,
+            crate::playback::player_keys::Multiview::Handled,
+            crate::playback::player_keys::Channel::Keep,
         );
     } else {
         player.leave_selection(ui);
@@ -2571,16 +2572,12 @@ fn follow_playing(ui: nsh_core::prelude::Owner) {
 /// shows.
 fn gone(ui: nsh_core::prelude::Owner) {
     log::info!("iptv player: the playing channel is not in the new guide; stopping");
-    crate::root::player::command(ui, crate::root::player::PlayerCommand::SetPlaying(None));
-    crate::root::player::player(ui).main().key.set(None);
-    crate::root::player::player(ui)
-        .main()
-        .channel_target
-        .set(None);
-    stop(ui);
-    crate::root::chrome::apply(
+    // Both callers leave multiview to follow its own tiles first.
+    crate::playback::player_keys::stop_to_guide(
         ui,
-        crate::root::chrome::ChromeCommand::ApplyMode(crate::kit::mode::Action::ReturnToBrowse),
+        crate::playback::player_keys::Stop::Local,
+        crate::playback::player_keys::Multiview::Handled,
+        crate::playback::player_keys::Channel::Forget,
     );
 }
 

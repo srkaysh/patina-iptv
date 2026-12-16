@@ -414,6 +414,7 @@ playback/player_keys.rs	root::player::PlayerCommand
 playback/player_keys.rs	root::player::command
 playback/player_keys.rs	root::player::pending_zap_untracked
 playback/player_keys.rs	root::player::playback_untracked
+playback/player_keys.rs	root::player::player
 playback/player_keys.rs	root::player::playing
 playback/player_keys.rs	root::player::surface
 playback/player_keys.rs	root::recordings::open
