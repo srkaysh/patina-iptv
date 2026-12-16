@@ -154,9 +154,10 @@ when the certificate itself is missing. Rehearsals always require preview mode
 and receive no credentials. Change the policy and provision the complete signing
 configuration together; credential presence never silently downgrades a release.
 For intentional previews, the
-release notes start with a "Preview builds" section naming each unsigned
-package (`tools/ci/publish-release.py notes`, from a record each signing job
-writes). The README's download table and its "Opening the macOS and Windows
+release notes start with the Downloader install steps (the same text on every
+release, kept in `INSTALL_NOTES` in `tools/ci/publish-release.py`), then a
+"Preview builds" section naming each unsigned package
+(`tools/ci/publish-release.py notes`, from a record each signing job writes). The README's download table and its "Opening the macOS and Windows
 builds" section describe the previews. File names do not change.
 
 - **macOS.** `tools/ci/package-macos.sh` checks for `MACOS_CERTIFICATE`: when
