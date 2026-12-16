@@ -613,6 +613,7 @@ mod tests {
             .with(player)
             .with(shared)
             .with(chrome)
+            .with(crate::root::multiview::build_multiview_store(owner))
             .provide();
         player.command(PlayerCommand::SetPlaying(Some(3)));
         native
@@ -627,11 +628,26 @@ mod tests {
                 crate::kit::mode::Action::EnterFullscreen,
             ));
         });
+        if early {
+            // A grid is open: the startup stop closes it first.
+            crate::root::multiview::command(
+                owner,
+                crate::stores::multiview::MultiviewCommand::Open {
+                    channel: 3,
+                    limits: iptv_presentation::multiview::Limits {
+                        decoders: 4,
+                        connections: None,
+                    },
+                    windows: Vec::new(),
+                },
+            );
+        }
         effect(move || {
             trace.borrow_mut().push((
                 player.playing(),
                 native.main().source.with(Option::is_some),
                 chrome.mode(),
+                crate::root::multiview::session(owner),
             ));
         });
         let verified = signal(false);
@@ -654,19 +670,22 @@ mod tests {
                     .h(px(40.))
                     .on_press(move || {
                         let expected: &[_] = if early {
-                            // The early stream is a startup stop: Guide.
+                            // The early stream is a startup stop: multiview
+                            // closes first, then the Guide shows.
                             &[
-                                (Some(3), true, ViewMode::Fullscreen),
-                                (None, true, ViewMode::Fullscreen),
-                                (None, false, ViewMode::Fullscreen),
-                                (None, false, ViewMode::Guide),
+                                (Some(3), true, ViewMode::Fullscreen, true),
+                                (Some(3), true, ViewMode::Fullscreen, false),
+                                (None, true, ViewMode::Fullscreen, false),
+                                (None, false, ViewMode::Fullscreen, false),
+                                (None, false, ViewMode::Guide, false),
                             ]
                         } else {
-                            // Any other surface-0 stop leaves the window as it is.
+                            // With neither an early stream nor a startup channel, the stop
+                            // leaves the window as it is.
                             &[
-                                (Some(3), true, ViewMode::Fullscreen),
-                                (None, true, ViewMode::Fullscreen),
-                                (None, false, ViewMode::Fullscreen),
+                                (Some(3), true, ViewMode::Fullscreen, false),
+                                (None, true, ViewMode::Fullscreen, false),
+                                (None, false, ViewMode::Fullscreen, false),
                             ]
                         };
                         assert_eq!(*observed.borrow(), expected);
