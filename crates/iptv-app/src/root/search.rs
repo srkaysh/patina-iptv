@@ -1,6 +1,6 @@
 //! Cross-feature root coordinator for per-window search screens.
 
-use crate::kit::tune_ticket::TuneGroup;
+use crate::kit::tune_ticket::{TuneGroup, TuneIntent};
 use std::rc::Rc;
 
 use iptv_nav::Action;
@@ -141,7 +141,14 @@ pub(crate) fn hooks(ui: nsh_core::prelude::Owner) -> SearchHooks {
             }
             let now = crate::root::guide::focus_now(ui);
             crate::guide::lists::tap(ui, channel, now);
-            crate::playback::player::play(ui, channel, playback, TuneGroup::Current);
+            crate::root::live_tune::enter(
+                ui,
+                TuneIntent::Channel {
+                    channel,
+                    playback,
+                    group: TuneGroup::Current,
+                },
+            );
             crate::root::panels::present_started(ui, crate::root::panels::Started::Watch);
         }),
         sports_offered: Rc::new(move || crate::root::sports::search_offered(ui)),

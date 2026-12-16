@@ -23,7 +23,7 @@ use nsh_core::prelude::use_context;
 use nsh_core::prelude::{Owner, set_interval};
 
 use crate::Playback;
-use crate::kit::tune_ticket::{TuneGroup, TuneId, TuneKind, TuneRequest};
+use crate::kit::tune_ticket::{TuneGroup, TuneId, TuneIntent, TuneKind, TuneRequest};
 use crate::stores::player::PlayerTuneReport;
 use crate::stores::tune::TuneStore;
 use crate::stores::window::WindowSet;
@@ -576,6 +576,20 @@ pub(crate) fn on_player_report(ui: nsh_core::prelude::Owner, report: PlayerTuneR
                 epoch.send(Event::DeferReauthorization { session });
             }
         }
+    }
+}
+
+/// The one entry into a tune: every caller names an intent. Playback paths
+/// reach it through the player's `tune_entry` hook, the owner's own
+/// callers directly.
+pub(crate) fn enter(ui: nsh_core::prelude::Owner, intent: TuneIntent) {
+    match intent {
+        TuneIntent::Channel {
+            channel,
+            playback,
+            group,
+        } => tune(ui, channel, playback, group),
+        TuneIntent::LastChannel => previous_channel(ui),
     }
 }
 

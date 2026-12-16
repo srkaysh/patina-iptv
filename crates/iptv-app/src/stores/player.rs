@@ -18,7 +18,7 @@ use nsh_core::prelude::*;
 
 #[cfg(feature = "test-support")]
 use crate::cast_handoff_trace::{CastHandoffWrite, record_handoff_write};
-use crate::kit::tune_ticket::TuneId;
+use crate::kit::tune_ticket::{TuneId, TuneIntent};
 use crate::{Playback, PlayingKind};
 
 /// Runtime data used when saving a window's picture choice.
@@ -157,6 +157,8 @@ pub(crate) struct PlayerHooks {
     pub(crate) on_native_event: Rc<dyn Fn(usize, &NativeEvent)>,
     /// The player's reports to the window's tune.
     pub(crate) report_to_tune: Rc<dyn Fn(PlayerTuneReport)>,
+    /// A playback path's request to start a tune (`root::live_tune::enter`).
+    pub(crate) tune_entry: Rc<dyn Fn(TuneIntent)>,
 }
 
 /// Typed state transitions for [`PlayerStore`].
@@ -451,6 +453,7 @@ mod tests {
                 surface_pip: Rc::new(|_| None),
                 on_native_event: Rc::new(|_, _| {}),
                 report_to_tune: Rc::new(|_| {}),
+                tune_entry: Rc::new(|_| {}),
             },
         )
     }

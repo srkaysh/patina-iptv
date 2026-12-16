@@ -205,7 +205,7 @@ pub(crate) fn previous_channel(ui: Owner) {
     if crate::root::sports_watch::previous(ui, &key) {
         return;
     }
-    crate::playback::player::play(ui, channel, Playback::Live, TuneGroup::Current);
+    super::tune(ui, channel, Playback::Live, TuneGroup::Current);
     crate::root::panels::present_started(
         ui,
         crate::root::panels::Started::Switch { touched: false },

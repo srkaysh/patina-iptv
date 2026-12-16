@@ -78,11 +78,6 @@ struct LiveHistory {
     keep_group: bool,
 }
 
-/// Starts `channel` live or from the archive.
-pub(crate) fn play(owner: Owner, channel: usize, playback: Playback, group: TuneGroup) {
-    crate::root::live_tune::tune(owner, channel, playback, group);
-}
-
 #[cfg(debug_assertions)]
 fn synthetic_url(schedule: &dyn Schedule, channel: usize, playback: Playback) -> Option<String> {
     use crate::host::MOCK_SERVER;
@@ -2454,17 +2449,6 @@ impl Player {
     }
 }
 
-/// From catch-up back to the live stream of the playing channel.
-pub fn go_live(ui: nsh_core::prelude::Owner) {
-    if let (Some(channel), Playback::CatchUp { .. }) = (
-        crate::root::player::playing_untracked(ui),
-        crate::root::player::playback_untracked(ui),
-    ) {
-        crate::playback::player::play(ui, channel, Playback::Live, TuneGroup::Continue);
-        crate::root::panels::present_started(ui, crate::root::panels::Started::InPlace);
-    }
-}
-
 /// Why playback no longer belongs to the shown playlist.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SourceLeft {
@@ -2830,7 +2814,12 @@ mod pending_archive_regressions {
             with_runtime(runtime.clone(), || {
                 crate::playback::player_keys::stop_playback(secondary);
                 start_secondary_admitted(secondary, 7);
-                play(secondary, 7, Playback::Live, TuneGroup::Current);
+                crate::playback::tune_entry::tune_channel(
+                    secondary,
+                    7,
+                    Playback::Live,
+                    TuneGroup::Current,
+                );
                 retry(secondary);
             });
             assert_eq!(main.playing_untracked(), Some(3));

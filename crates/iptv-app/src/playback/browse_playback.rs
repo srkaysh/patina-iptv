@@ -218,7 +218,7 @@ fn run(ui: Owner, selected: Option<usize>) {
                     } else {
                         TuneGroup::Current
                     };
-                    crate::playback::player::play(ui, channel, Playback::Live, group);
+                    crate::playback::tune_entry::tune_channel(ui, channel, Playback::Live, group);
                     crate::root::guide::command(
                         ui,
                         crate::root::guide::GuideCommand::SetBrowsePlayback(state),

@@ -8,6 +8,7 @@ use iptv_presentation::browse_playback::Target as ZapTarget;
 use iptv_presentation::interruption::Response as InterruptionResponse;
 use nsh_core::prelude::*;
 
+use crate::kit::tune_ticket::TuneIntent;
 use crate::playback::player::Player;
 pub(crate) use crate::stores::player::{
     PlaybackFacts, PlayerCommand, PlayerHooks, PlayerStore, PlayerTuneReport,
@@ -20,6 +21,7 @@ use crate::{Playback, ViewMode};
 #[derive(Clone)]
 pub(crate) struct TestTuneHooks {
     pub(crate) report: Rc<dyn Fn(PlayerTuneReport)>,
+    pub(crate) entry: Rc<dyn Fn(TuneIntent)>,
 }
 
 fn build_hooks(owner: Owner) -> PlayerHooks {
@@ -78,6 +80,13 @@ fn build_hooks(owner: Owner) -> PlayerHooks {
                 return (hooks.report)(report);
             }
             crate::root::live_tune::on_player_report(owner, report)
+        }),
+        tune_entry: Rc::new(move |intent| {
+            #[cfg(test)]
+            if let Some(hooks) = owner.run(use_context::<TestTuneHooks>) {
+                return (hooks.entry)(intent);
+            }
+            crate::root::live_tune::enter(owner, intent)
         }),
     }
 }
@@ -232,6 +241,14 @@ pub(crate) fn main_choice_staged(owner: Owner) -> bool {
     owner.run(WindowSet::lookup).tune().is_some_and(|tune| {
         tune.staged_on_main(untracked(|| crate::playback::player::main_session(owner)))
     })
+}
+
+/// A playback path's request to start a tune; dropped when the window has no
+/// player store.
+pub(crate) fn start_tune(owner: Owner, intent: TuneIntent) {
+    if let Some(store) = store(owner) {
+        (store.hooks().tune_entry)(intent);
+    }
 }
 
 /// Whether the main surface waits on a choice: a displaced transport's

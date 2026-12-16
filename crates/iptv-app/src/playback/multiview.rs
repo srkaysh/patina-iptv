@@ -337,7 +337,7 @@ pub fn open(ui: nsh_core::prelude::Owner) {
         return;
     }
     if crate::root::player::playback_untracked(ui) != Playback::Live {
-        crate::playback::player::play(ui, channel, Playback::Live, TuneGroup::Continue);
+        crate::playback::tune_entry::tune_channel(ui, channel, Playback::Live, TuneGroup::Continue);
     }
     crate::root::player::command(ui, crate::root::player::PlayerCommand::SetPaused(false));
     crate::root::panels::command(ui, crate::root::panels::PanelCommand::Hide);
@@ -583,7 +583,7 @@ fn leave(ui: nsh_core::prelude::Owner, channel: usize, surface: usize) {
     end(ui);
     if surface != 0 || crate::root::player::playing_untracked(ui) != Some(channel) {
         crate::guide::lists::show_channel(ui, channel);
-        crate::playback::player::play(ui, channel, Playback::Live, TuneGroup::Current);
+        crate::playback::tune_entry::tune_channel(ui, channel, Playback::Live, TuneGroup::Current);
     }
     if crate::root::chrome::keys_shown(ui) {
         crate::root::panels::present_started(ui, crate::root::panels::Started::InPlace);
