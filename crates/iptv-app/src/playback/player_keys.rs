@@ -619,6 +619,13 @@ mod tests {
         native.main().key.set(Some("gone".to_owned()));
         native
             .main()
+            .channel_target
+            .set(Some(iptv_core::live::ChannelTarget {
+                key: "gone".to_owned(),
+                identity: None,
+            }));
+        native
+            .main()
             .source
             .set(Some(PlaySource::new("https://example.test/play.ts")));
         with_runtime(runtime.clone(), || {
@@ -630,6 +637,7 @@ mod tests {
             trace.borrow_mut().push((
                 player.playing(),
                 native.main().key.with(Option::is_some),
+                native.main().channel_target.with(Option::is_some),
                 native.main().source.with(Option::is_some),
                 chrome.mode(),
                 observe_runtime.cast_intent(),
@@ -659,11 +667,12 @@ mod tests {
                         assert_eq!(
                             *observed.borrow(),
                             [
-                                (Some(3), true, true, ViewMode::Fullscreen, intent),
-                                (None, true, true, ViewMode::Fullscreen, intent),
-                                (None, false, true, ViewMode::Fullscreen, intent),
-                                (None, false, false, ViewMode::Fullscreen, intent),
-                                (None, false, false, ViewMode::Guide, intent),
+                                (Some(3), true, true, true, ViewMode::Fullscreen, intent),
+                                (None, true, true, true, ViewMode::Fullscreen, intent),
+                                (None, false, true, true, ViewMode::Fullscreen, intent),
+                                (None, false, false, true, ViewMode::Fullscreen, intent),
+                                (None, false, false, false, ViewMode::Fullscreen, intent),
+                                (None, false, false, false, ViewMode::Guide, intent),
                             ]
                         );
                         verified.set(true);
@@ -679,7 +688,7 @@ mod tests {
     }
 
     /// Characterizes `gone` (the playing channel left the guide): clear
-    /// playing, then forget the channel key, then stop, then the Guide; no
+    /// playing, then forget the channel key and target, then stop, then the Guide; no
     /// multiview close (its callers handle multiview first).
     #[test]
     fn a_vanished_channel_clears_playing_then_its_key_then_source_then_returns_to_the_guide() {
