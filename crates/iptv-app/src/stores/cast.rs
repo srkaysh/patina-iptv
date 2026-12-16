@@ -95,6 +95,9 @@ pub(crate) trait CastPort {
     fn cast_intent_current(&self, ticket: u64) -> bool;
     fn cancel_stream_resolution(&self, purpose: StreamPurpose);
     fn cancel_pending_native_cast(&self);
+    /// Drops a pending cast request: `next_cast_intent`, then the Cast
+    /// `cancel_stream_resolution`, then `cancel_pending_native_cast`.
+    fn cancel_pending_cast(&self) -> u64;
     fn airplay_firewall_notice(&self) -> bool;
     fn airplay_firewall_acknowledged(&self) -> bool;
     fn acknowledge_airplay_firewall(&self);
@@ -714,10 +717,7 @@ impl CastStore {
 
     pub(crate) fn local_action(&self, action: LocalAction) {
         if matches!(action, LocalAction::Cancel) && untracked(|| self.interrupted()) {
-            let port = self.port();
-            port.next_cast_intent();
-            port.cancel_stream_resolution(StreamPurpose::Cast);
-            port.cancel_pending_native_cast();
+            self.port().cancel_pending_cast();
         } else {
             self.play_here();
         }
@@ -1134,9 +1134,7 @@ impl CastStore {
     fn cancel_replacement(&self) {
         let port = self.port();
         let stop_requested = self.pending_stop_current();
-        let ticket = port.next_cast_intent();
-        port.cancel_stream_resolution(StreamPurpose::Cast);
-        port.cancel_pending_native_cast();
+        let ticket = port.cancel_pending_cast();
         self.pending_local_target.replace(None);
         self.state.update(|state| {
             state.stop_pending = stop_requested.then_some(ticket);
@@ -3083,5 +3081,170 @@ mod decision_tests {
         assert_eq!(keys(true, false), (true, true), "casting");
         assert_eq!(keys(false, true), (false, true), "handoff only: Stop alone");
         assert_eq!(keys(true, true), (true, true), "casting and busy");
+    }
+}
+
+#[cfg(test)]
+mod pending_intent_tests {
+    //! The three steps that retire a pending cast request (a new intent
+    //! ticket, the stream resolution, the native cast in flight) run
+    //! together where the store drops the request. Each caller path is
+    //! pinned by the effects on the port, with no window.
+
+    use super::*;
+    use crate::stores::fakes::cast::{DeferredTasks, FakeCastPort, RecordingUi, hooks};
+    use nsh_core::element::{Runtime, create_root};
+
+    /// The store over its port, and the port's state before any call.
+    fn fixture<T>(run: impl FnOnce(CastStore, &FakeCastPort) -> T) -> T {
+        let runtime = Runtime::default();
+        let _entered = runtime.enter();
+        let (_root, out) = create_root(|| {
+            let port = FakeCastPort::default();
+            let ui = RecordingUi::default();
+            let mut h = hooks();
+            h.live_target = Rc::new(|_| Some(iptv_core::parental::Target::live(1, "ch-1")));
+            let store = CastStore::new(
+                true,
+                port.clone(),
+                DeferredTasks::default(),
+                ui.clone(),
+                ui,
+                h,
+            );
+            run(store, &port)
+        });
+        out
+    }
+
+    /// What the three steps did: tickets handed out, resolution purposes
+    /// cancelled, native casts cancelled.
+    fn effects(port: &FakeCastPort) -> (u64, Vec<StreamPurpose>, usize) {
+        (
+            port.cast_intent(),
+            port.state.canceled_resolutions.borrow().clone(),
+            port.state.canceled_native_casts.get(),
+        )
+    }
+
+    /// A cast the receiver dropped while its channel still plays here:
+    /// the main player shows "ch-1" and the port resolves it to a row.
+    fn interrupt(store: CastStore, port: &FakeCastPort) {
+        let channel = ChannelTarget {
+            key: "ch-1".to_owned(),
+            identity: None,
+        };
+        port.state
+            .resolved_channels
+            .borrow_mut()
+            .push((channel.clone(), 3));
+        store.interrupted.set(Some(Interrupted {
+            channel,
+            receiver: Target::AirPlay,
+            content: iptv_core::parental::Target::live(1, "ch-1"),
+        }));
+        assert!(store.interrupted(), "the fixture is interrupted");
+    }
+
+    #[test]
+    fn cancel_on_the_interruption_prompt_retires_the_whole_pending_request() {
+        fixture(|store, port| {
+            interrupt(store, port);
+            let before = effects(port);
+            store.local_action(LocalAction::Cancel);
+            assert_eq!(
+                effects(port),
+                (before.0 + 1, vec![StreamPurpose::Cast], 1),
+                "one new ticket, the Cast resolution, one native cast"
+            );
+        });
+    }
+
+    #[test]
+    fn replacing_a_request_that_a_stop_waits_on_hands_the_new_ticket_to_the_stop() {
+        fixture(|store, port| {
+            interrupt(store, port);
+            let current = port.cast_intent();
+            store
+                .state
+                .update(|state| state.stop_pending = Some(current));
+            store.cancel_replacement();
+            assert_eq!(
+                store.state.with_untracked(|state| state.stop_pending),
+                Some(current + 1),
+                "the stop keeps waiting, now on the new ticket"
+            );
+        });
+    }
+
+    #[test]
+    fn replacing_a_pending_request_retires_the_whole_one_and_clears_the_interruption() {
+        fixture(|store, port| {
+            interrupt(store, port);
+            let before = effects(port);
+            store.cancel_replacement();
+            assert_eq!(
+                effects(port),
+                (before.0 + 1, vec![StreamPurpose::Cast], 1),
+                "one new ticket, the Cast resolution, one native cast"
+            );
+            assert!(!store.interrupted(), "the interruption goes with it");
+        });
+    }
+
+    /// `play_here` while a cast is connecting is not the retirement above:
+    /// the viewer hands playback back to this device, and the local start
+    /// must wait for the remote session's stop. On a remote receiver it
+    /// keeps the current ticket (the stop is its own request) and leaves the
+    /// native cast alone; on a local receiver it takes a new one and drops
+    /// the native cast. Both cancel the Cast resolution first.
+    fn play_here_while_connecting(
+        remote: bool,
+    ) -> ((u64, Vec<StreamPurpose>, usize), u64, Option<u64>) {
+        fixture(|store, port| {
+            // A ticket other than the port's first, so a kept ticket cannot
+            // be mistaken for a default.
+            port.next_cast_intent();
+            port.next_cast_intent();
+            store.state.update(|state| {
+                state.busy = true;
+                state.remote = remote;
+            });
+            let before = effects(port);
+            store.local_action(LocalAction::PlayHere);
+            let after = effects(port);
+            let pending = store.state.with_untracked(|state| state.local_pending);
+            (after, before.0, pending)
+        })
+    }
+
+    #[test]
+    fn play_here_on_a_remote_receiver_keeps_the_ticket_and_skips_the_native_cast() {
+        let (after, ticket, pending) = play_here_while_connecting(true);
+        assert_eq!(
+            after,
+            (ticket, vec![StreamPurpose::Cast], 0),
+            "resolution cancelled, ticket kept, no native cancel"
+        );
+        assert_eq!(
+            pending,
+            Some(ticket),
+            "the local start waits on that ticket"
+        );
+    }
+
+    #[test]
+    fn play_here_on_a_local_receiver_takes_a_new_ticket_and_cancels_the_native_cast() {
+        let (after, ticket, pending) = play_here_while_connecting(false);
+        assert_eq!(
+            after,
+            (ticket + 1, vec![StreamPurpose::Cast], 1),
+            "resolution cancelled, a new ticket, one native cancel"
+        );
+        assert_eq!(
+            pending,
+            Some(ticket + 1),
+            "the local start waits on the new ticket"
+        );
     }
 }
