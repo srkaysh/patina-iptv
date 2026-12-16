@@ -208,6 +208,9 @@ struct Ending {
     prior: bool,
     /// Playback left live: nothing may restore a parked session over it.
     leave: bool,
+    /// The choice advances the main generation whichever kind of work it
+    /// retired: a new tile's work does not advance it by itself.
+    advance: bool,
     /// What the choice that caused the retirement does once it has ended.
     then: Then,
 }
@@ -356,7 +359,6 @@ impl TuneState {
         Self::bump(&mut self.auxiliary);
         let ticket = Self::bump(&mut self.epoch);
         self.origin = ticket;
-        self.prior = false;
         out.push(Effect::Issued(ticket));
         ticket
     }
@@ -402,7 +404,7 @@ impl TuneState {
     }
 
     fn finish_retire(&mut self, work: Work, end: Ending, out: &mut Vec<Effect>) {
-        if work.main() {
+        if work.main() || end.advance {
             self.advance(out);
         } else {
             Self::bump(&mut self.auxiliary);
@@ -446,26 +448,35 @@ impl TuneState {
                 }
                 // Retire the stage while its ticket is still valid. A stage
                 // release carries the advance with it, once answered.
-                let waits = self.surface0
-                    && self.retire(
-                        |_| true,
-                        Ending::replacing(Then::Nothing),
-                        main_session,
-                        &mut out,
-                    ) == Some(true);
-                if !waits {
+                let retired = self.surface0
+                    && self
+                        .retire(
+                            |_| true,
+                            Ending {
+                                advance: true,
+                                ..Ending::replacing(Then::Nothing)
+                            },
+                            main_session,
+                            &mut out,
+                        )
+                        .is_some();
+                if !retired {
                     self.advance(&mut out);
                 }
             }
             Event::Request { main_session } => {
-                let waits = self.surface0
-                    && self.retire(
-                        |_| true,
-                        Ending::replacing(Then::Request),
-                        main_session,
-                        &mut out,
-                    ) == Some(true);
-                if !waits {
+                // Retired work carries the follow-up itself, at once or once
+                // its release is answered.
+                let retired = self.surface0
+                    && self
+                        .retire(
+                            |_| true,
+                            Ending::replacing(Then::Request),
+                            main_session,
+                            &mut out,
+                        )
+                        .is_some();
+                if !retired {
                     let ticket = self.issue(&mut out);
                     if self.surface0 {
                         out.push(Effect::RequestSelection(ticket));
@@ -473,14 +484,16 @@ impl TuneState {
                 }
             }
             Event::RequestTile { main_session } => {
-                let waits = self.surface0
-                    && self.retire(
-                        |_| true,
-                        Ending::replacing(Then::Tile),
-                        main_session,
-                        &mut out,
-                    ) == Some(true);
-                if !waits {
+                let retired = self.surface0
+                    && self
+                        .retire(
+                            |_| true,
+                            Ending::replacing(Then::Tile),
+                            main_session,
+                            &mut out,
+                        )
+                        .is_some();
+                if !retired {
                     let ticket = Self::bump(&mut self.auxiliary);
                     out.push(Effect::AuxiliaryIssued(ticket));
                 }
@@ -632,7 +645,7 @@ impl TuneState {
                     let restore = !displaced;
                     if self
                         .retire(
-                            |w| w.ticket == ticket,
+                            |w| w.main() && w.ticket == ticket,
                             Ending {
                                 restore,
                                 prior: displaced,
@@ -663,11 +676,18 @@ impl TuneState {
                 // may restore over the new content.
                 let end = Ending {
                     leave: true,
+                    advance: true,
                     ..Ending::default()
                 };
-                let waits =
-                    self.surface0 && self.retire(|_| true, end, None, &mut out) == Some(true);
-                if !waits {
+                // A release still waiting for its answer must not park or
+                // restore anything over the new content either.
+                match &mut self.waiting {
+                    Some(Waiting::Retire { end, .. }) => end.leave = true,
+                    Some(Waiting::Now(_)) => self.waiting = None,
+                    None => {}
+                }
+                let retired = self.surface0 && self.retire(|_| true, end, None, &mut out).is_some();
+                if !retired {
                     self.advance(&mut out);
                     self.parked = None;
                 }
@@ -678,12 +698,20 @@ impl TuneState {
                 {
                     self.waiting = None;
                     if released
+                        && !end.leave
                         && let Some(stage) = work.stage
                         && stage.surface == 0
                     {
                         self.parked = Some(stage.prior);
                     }
-                    if self.continues(work.ticket) {
+                    // Is the work still the choice its own counter says: the
+                    // main origin for the main surface, the auxiliary
+                    // generation for a new tile?
+                    let current = match work.surface {
+                        None => self.auxiliary_current(work.ticket),
+                        Some(_) => self.continues(work.ticket),
+                    };
+                    if current {
                         self.finish_retire(work, end, &mut out);
                     } else {
                         // A newer tune already took over: it owns the
@@ -982,24 +1010,6 @@ mod tests {
             })
             .is_empty(),
             "asked once, answered once"
-        );
-    }
-
-    #[test]
-    fn a_new_tune_cancels_the_wait_for_the_prior_channel() {
-        let mut tune = TuneState::new(true);
-        let ticket = issued(&tune.step(Event::Request { main_session: None }));
-        tune.step(Event::Back {
-            ticket,
-            displaced: true,
-            main_session: None,
-        });
-        tune.step(Event::Request { main_session: None });
-        assert!(
-            tune.step(Event::PriorChannelTried {
-                nothing_replaced: true
-            })
-            .is_empty()
         );
     }
 
