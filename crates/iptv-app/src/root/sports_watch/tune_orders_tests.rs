@@ -116,7 +116,7 @@ enum Leave {
 struct Starting {
     fx: FixtureStores,
     epoch: LiveTuneEpoch,
-    id: crate::root::live_tune::TuneId,
+    id: crate::kit::tune_ticket::TuneId,
     watch: Watch,
 }
 
@@ -414,7 +414,7 @@ fn go_live_keeps_the_group_saved_for_the_playing_channel() {
                 ui,
                 0,
                 Playback::Live,
-                crate::playback::player::TuneGroup::Current,
+                crate::kit::tune_ticket::TuneGroup::Current,
             );
             ready_on_main(&fx);
             assert_eq!(
@@ -463,7 +463,7 @@ fn go_live_keeps_the_group_saved_for_the_playing_channel() {
                 ui,
                 0,
                 Playback::Live,
-                crate::playback::player::TuneGroup::Current,
+                crate::kit::tune_ticket::TuneGroup::Current,
             );
             ready_on_main(&fx);
             assert_eq!(
@@ -506,7 +506,7 @@ fn last_channel_returns_to_the_previous_channel_and_records_it() {
                     ui,
                     channel,
                     Playback::Live,
-                    crate::playback::player::TuneGroup::Current,
+                    crate::kit::tune_ticket::TuneGroup::Current,
                 );
                 ready_on_main(&fx);
                 assert_eq!(crate::root::player::playing_untracked(ui), Some(channel));
