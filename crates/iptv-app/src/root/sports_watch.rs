@@ -514,7 +514,9 @@ fn commit(ui: Owner, watch: Watch, id: TuneId, selection: Selection) {
             enter_fullscreen(ui);
             crate::root::play_bar::hide(ui);
         }
-        Some(Fullscreen::WithPlayingPanel) => crate::root::sports_tune::fullscreen(ui),
+        Some(Fullscreen::WithPlayingPanel) => {
+            crate::root::panels::present_started(ui, crate::root::panels::Started::Watch)
+        }
         None => {}
     }
     if fullscreen.is_some() && replay_banner && !ask {
@@ -599,7 +601,7 @@ pub(crate) fn leave_pending(ui: Owner, next: Next) -> bool {
             if !untracked(|| crate::root::player::can_return(ui)) {
                 return false;
             }
-            crate::root::sports_tune::fullscreen(ui);
+            crate::root::panels::present_started(ui, crate::root::panels::Started::Watch);
             true
         }
         Next::Disabled => {

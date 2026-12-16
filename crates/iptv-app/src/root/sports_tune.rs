@@ -753,7 +753,7 @@ fn admit(
             return;
         }
         if already_previewed {
-            fullscreen(ui);
+            crate::root::panels::present_started(ui, crate::root::panels::Started::Watch);
         }
         return;
     }
@@ -953,10 +953,6 @@ fn local_allowed(ui: Owner, owner: &Runtime, channel: usize) -> bool {
         && owner.cast_target().is_none()
         && !crate::root::cast::refuse_local_playback(ui)
         && player::allow_guide_channel(channel)
-}
-
-pub(super) fn fullscreen(ui: Owner) {
-    crate::root::panels::present_started(ui, crate::root::panels::Started::Watch);
 }
 
 /// The existing player remains the visible session while the candidate relay
