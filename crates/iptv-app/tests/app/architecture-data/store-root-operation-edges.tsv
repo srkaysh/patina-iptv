@@ -890,7 +890,7 @@ root/play_bar.rs	root::sports_watch::open_hub
 root/play_bar.rs	root::sports_watch::pick
 root/play_bar.rs	root::sports_watch::playing
 root/play_bar.rs	root::sports_watch::replay_labels
-root/play_bar.rs	root::sports_watch::replay_protects_scores
+root/play_bar.rs	root::sports_watch::replay_playing_here
 root/play_bar.rs	root::sports_watch::score_privacy
 root/play_bar.rs	root::vod::returns_to
 root/play_bar.rs	stores::play_bar::BackDestination

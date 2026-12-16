@@ -535,6 +535,7 @@ root/sports_watch.rs	provide	builder-or-workflow	-
 root/sports_watch.rs	question	builder-or-workflow	-
 root/sports_watch.rs	rebind_replay	command	-
 root/sports_watch.rs	replay_labels	builder-or-workflow	-
+root/sports_watch.rs	replay_playing_here	builder-or-workflow	-
 root/sports_watch.rs	replay_protects_scores	builder-or-workflow	-
 root/sports_watch.rs	returns_to_hub	builder-or-workflow	-
 root/sports_watch.rs	score_privacy	builder-or-workflow	-
