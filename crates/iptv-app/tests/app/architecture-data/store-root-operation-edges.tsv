@@ -43,7 +43,7 @@ guide/lists.rs	root::guide::preview_wait_matches
 guide/lists.rs	root::guide::settle_opening
 guide/lists.rs	root::guide::step_focus
 guide/lists.rs	root::guide::store
-guide/lists.rs	root::live_tune::watch_focused
+guide/lists.rs	root::guide::watch_focused
 guide/lists.rs	root::panels::show_playing
 guide/lists.rs	root::player::can_return
 guide/lists.rs	root::player::surface
@@ -132,7 +132,9 @@ playback/browse_playback.rs	root::guide::list_rc_untracked
 playback/browse_playback.rs	root::guide::pan_anchor
 playback/browse_playback.rs	root::guide::pan_anchor_untracked
 playback/browse_playback.rs	root::guide::store
-playback/browse_playback.rs	root::live_tune::LiveTuneEpoch
+playback/browse_playback.rs	root::live_tune::BrowseReport
+playback/browse_playback.rs	root::live_tune::on_browse
+playback/browse_playback.rs	root::live_tune::switch_delay_ticket
 playback/browse_playback.rs	root::panels::Started
 playback/browse_playback.rs	root::panels::present_started
 playback/browse_playback.rs	root::player::PlayerCommand
@@ -587,7 +589,9 @@ root/guide.rs	root::chrome::apply
 root/guide.rs	root::chrome::mode
 root/guide.rs	root::chrome::stats
 root/guide.rs	root::chrome::surface
-root/guide.rs	root::live_tune::watch_focused
+root/guide.rs	root::live_tune::BrowseReport
+root/guide.rs	root::live_tune::on_browse
+root/guide.rs	root::menu::open_description
 root/guide.rs	root::organization::draft_playlist
 root/guide.rs	root::organization::drag_callbacks
 root/guide.rs	root::organization::guide_order
@@ -597,10 +601,13 @@ root/guide.rs	root::organization::guide_order_open
 root/guide.rs	root::organization::guide_order_scope
 root/guide.rs	root::organization::inline_order_open
 root/guide.rs	root::organization::invalidate_changed_guide_order
+root/guide.rs	root::panels::Started
+root/guide.rs	root::panels::present_started
 root/guide.rs	root::panels::show_playing
 root/guide.rs	root::player::backdrop_clear
 root/guide.rs	root::player::can_return
 root/guide.rs	root::player::layout_rect
+root/guide.rs	root::player::playback
 root/guide.rs	root::player::playing
 root/guide.rs	root::player::surface
 root/guide.rs	root::recordings::badge
@@ -626,9 +633,6 @@ root/live_tune.rs	root::chrome::ChromeCommand
 root/live_tune.rs	root::chrome::apply
 root/live_tune.rs	root::guide::GuideCommand
 root/live_tune.rs	root::guide::command
-root/live_tune.rs	root::guide::focus
-root/live_tune.rs	root::guide::list_id_untracked
-root/live_tune.rs	root::menu::open_description
 root/live_tune.rs	root::multiview::awaiting_pin
 root/live_tune.rs	root::multiview::restore_tile
 root/live_tune.rs	root::panels::PanelCommand
@@ -638,9 +642,7 @@ root/live_tune.rs	root::panels::present_started
 root/live_tune.rs	root::player::PlayerCommand
 root/live_tune.rs	root::player::command
 root/live_tune.rs	root::player::facts
-root/live_tune.rs	root::player::playback
 root/live_tune.rs	root::player::playback_untracked
-root/live_tune.rs	root::player::playing
 root/live_tune.rs	root::player::playing_untracked
 root/live_tune.rs	root::player::surface
 root/live_tune.rs	root::player::try_player
