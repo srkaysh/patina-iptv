@@ -1281,6 +1281,57 @@ mod tests {
         });
     }
 
+    /// A parked resume only holds back a retry while the session it waits to
+    /// restore is the one on screen (`TuneStore::staged_on_main`): once the
+    /// main player shows another session, the retry may open.
+    #[test]
+    fn a_parked_resume_does_not_hold_back_a_retry_once_another_session_is_on_screen() {
+        use crate::root::live_tune::LiveTuneEpoch;
+        use crate::stores::fakes::playback_controllers_tests::{
+            FixtureStores,
+            seeded::{SeedOptions, run_seeded_async},
+        };
+        use crate::stores::shared::SharedCommand;
+
+        run_seeded_async(SeedOptions::default(), |env| {
+            Box::pin(async move {
+                let fx = FixtureStores::new(Rc::clone(&env.runtime));
+                let ui = fx.owner;
+                crate::root::shared::apply(ui, SharedCommand::SetLibraryShown(Some(env.source_id)));
+                let epoch = ui.run(|| {
+                    let epoch = LiveTuneEpoch::new(0);
+                    epoch.provide();
+                    provide(ui);
+                    epoch
+                });
+                let mut parked = 0;
+                fx.player
+                    .main()
+                    .health
+                    .update(|h| parked = h.start(true, 1_000));
+                let tune = epoch
+                    .begin(iptv_presentation::playback::LiveHistoryTiming::OnFirstReady)
+                    .expect("main tune");
+                assert!(install_test_pending(ui, &epoch, tune, None));
+                assert!(defer_main_reauthorization(ui, parked));
+                assert!(staged_on_main(ui), "the parked session is on screen");
+
+                let mut other = 0;
+                fx.player
+                    .main()
+                    .health
+                    .update(|h| other = h.start(true, 2_000));
+                assert_ne!(other, parked);
+                assert_eq!(player::main_session(ui), Some(other));
+                assert!(
+                    !staged_on_main(ui),
+                    "another session is on screen: nothing holds back a retry"
+                );
+                fx.dispose();
+            })
+        });
+    }
+
     use super::late_on as late;
 
     #[test]
