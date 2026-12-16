@@ -343,7 +343,7 @@ impl Cache {
                 Load::Done(result) => result,
                 Load::Joined(result) => result.await.unwrap_or(Err(FixtureError::Canceled)),
                 Load::New { provider, lease } => {
-                    let until = Instant::now() + DEADLINE;
+                    let until = Instant::now() + provider.request_deadline();
                     let window = lease.window.clone();
                     let cancel = lease.cancel.clone();
                     let worker = services.clone();
