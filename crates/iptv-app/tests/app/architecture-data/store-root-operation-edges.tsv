@@ -58,6 +58,7 @@ guide/lists.rs	root::shared::library_version
 guide/lists.rs	root::sports::offered
 guide/lists.rs	root::sports::open
 guide/lists.rs	root::sports::return_from_game_guide
+guide/lists.rs	root::sports_watch::watch_guide_listing
 guide/lists.rs	root::vod::open
 guide/lists.rs	root::vod::open_shelf
 guide/lists.rs	stores::guide::GameGuide
@@ -628,7 +629,6 @@ root/live_tune.rs	root::guide::GuideCommand
 root/live_tune.rs	root::guide::command
 root/live_tune.rs	root::guide::focus
 root/live_tune.rs	root::guide::list_id_untracked
-root/live_tune.rs	root::guide::store
 root/live_tune.rs	root::menu::open_description
 root/live_tune.rs	root::multiview::awaiting_pin
 root/live_tune.rs	root::multiview::restore_tile
@@ -649,7 +649,6 @@ root/live_tune.rs	root::player_windows::take_rollback
 root/live_tune.rs	root::shared::library_shown_untracked
 root/live_tune.rs	root::sports_tune::provide
 root/live_tune.rs	root::sports_tune::supersede
-root/live_tune.rs	root::sports_watch::watch_guide_listing
 root/live_tune.rs	stores::window::WindowSet
 root/live_tune.rs	stores::window::WindowSet.parental
 root/live_tune.rs	stores::window::WindowSet.vod
@@ -678,7 +677,6 @@ root/menu.rs	root::guide::facts
 root/menu.rs	root::guide::focus
 root/menu.rs	root::guide::focus_now
 root/menu.rs	root::guide::list_rc
-root/menu.rs	root::guide::store
 root/menu.rs	root::live_tune::live_target
 root/menu.rs	root::multiview::subscribe
 root/menu.rs	root::organization::open
@@ -711,7 +709,6 @@ root/menu.rs	root::shared::settings_version
 root/menu.rs	root::shared::with_favorites
 root/menu.rs	root::sports::store
 root/menu.rs	root::sports_watch::stop_rejected_candidate
-root/menu.rs	root::sports_watch::watch_guide_listing
 root/menu.rs	stores::menu::MenuActivation
 root/menu.rs	stores::menu::MenuHooks
 root/menu.rs	stores::menu::MenuOrgAction

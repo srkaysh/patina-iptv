@@ -240,3 +240,44 @@ fn ui_parameter_counter_handles_refs_paths_generics_and_tests() {
     ";
     assert_eq!(ui_parameter_functions(&shipped(source)), 3);
 }
+
+/// Files other than the game guide's own route and Sports that start a
+/// game from a guide listing.
+fn game_listing_routes(file: &str, source: &str) -> bool {
+    if file.starts_with("root/sports") || file == "guide/lists.rs" {
+        return false;
+    }
+    source.contains("watch_guide_listing")
+        && rust_tokens(&shipped(source)).contains(&"watch_guide_listing")
+}
+
+/// A selection in game-guide mode has one route,
+/// `guide::lists::select_game_listing`. Entry points pass what they hand
+/// over instead of calling Sports themselves.
+#[test]
+fn game_guide_selections_take_one_route() {
+    let (root, files) = app_sources();
+    let problems: Vec<String> = files
+        .iter()
+        .map(|file| {
+            (
+                file_name(&root, file),
+                std::fs::read_to_string(file).unwrap(),
+            )
+        })
+        .filter(|(name, source)| game_listing_routes(name, source))
+        .map(|(name, _)| format!("{name} calls watch_guide_listing, use select_game_listing"))
+        .collect();
+    assert!(problems.is_empty(), "{}", problems.join("\n"));
+}
+
+#[test]
+fn game_listing_route_check_finds_direct_callers() {
+    let call =
+        "fn pick(ui: Owner) { crate::root::sports_watch::watch_guide_listing(ui, o, 1, None); }";
+    assert!(game_listing_routes("root/menu.rs", call));
+    assert!(!game_listing_routes("guide/lists.rs", call));
+    assert!(!game_listing_routes("root/sports.rs", call));
+    let test_only = "#[cfg(test)]\nmod tests { fn t() { watch_guide_listing(ui, o, 1, None); } }";
+    assert!(!game_listing_routes("root/menu.rs", test_only));
+}
