@@ -6,6 +6,7 @@ mod source;
 use crate::model::{VodListPage as ListPage, VodListQuery as ListQuery};
 use crate::{Error, Runtime};
 use iptv_core::{
+    parental::Target,
     playback::PlaySource,
     vod::{
         Card, Category, Details, DiscoveryPage, DiscoveryQuery, Episode, Key, Kind, Progress,
@@ -509,11 +510,11 @@ impl Runtime {
     /// Removes poster and plot from every card the parental policy hides
     /// now (its own block or a protected category or source).
     async fn vod_redact_protected(&self, cards: &mut [Card]) -> Result<(), Error> {
-        self.parental_refresh_targets(cards.iter().map(|card| target(&card.key)).collect())
+        self.parental_refresh_targets(cards.iter().map(|card| Target::vod(&card.key)).collect())
             .await
             .map_err(|_| unavailable())?;
         for card in cards.iter_mut() {
-            if !self.parental_allowed(&target(&card.key)) {
+            if !self.parental_allowed(&Target::vod(&card.key)) {
                 card.plot = None;
                 card.poster = None;
             }
@@ -590,7 +591,7 @@ impl Runtime {
             expected = Some(identity.clone());
             *captured = Some(identity);
         }
-        self.parental_check(&target(&key))
+        self.parental_check(&Target::vod(&key))
             .await
             .map_err(|_| unavailable())?;
         if retain_playback {
@@ -1001,7 +1002,7 @@ url,
             .await
             .map_err(|_| unavailable())??;
         self.vod_update_session(key.source);
-        self.parental_check(&target(&key))
+        self.parental_check(&Target::vod(&key))
             .await
             .map_err(|_| unavailable())?;
         let lookup = key.clone();
@@ -1018,7 +1019,7 @@ url,
             .await?;
         // Keep the source read last, then check access without yielding:
         // an expired or revoked grant cannot survive that final store await.
-        if !current || !services.is_current() || !self.parental_allowed(&target(&key)) {
+        if !current || !services.is_current() || !self.parental_allowed(&Target::vod(&key)) {
             return Err(unavailable());
         }
         if retain_playback {
@@ -1086,11 +1087,11 @@ url,
             .ok_or_else(unavailable)?;
         let pending = self.vod.track_episode(&key, &entry);
         if let Some(parent) = &entry.parent {
-            self.parental_check(&target(parent))
+            self.parental_check(&Target::vod(parent))
                 .await
                 .map_err(|_| unavailable())?;
         }
-        self.parental_check(&target(&key))
+        self.parental_check(&Target::vod(&key))
             .await
             .map_err(|_| unavailable())?;
         let expected_item = entry.parent.as_ref().unwrap_or(&key);
@@ -1275,11 +1276,11 @@ url,
         // Portal authentication and link creation can outlive a playlist edit,
         // disable or deletion. The old catalog's result is no longer authority.
         if let Some(parent) = &playing.parent {
-            self.parental_check(&target(parent))
+            self.parental_check(&Target::vod(parent))
                 .await
                 .map_err(|_| unavailable())?;
         }
-        self.parental_check(&target(&playing.key))
+        self.parental_check(&Target::vod(&playing.key))
             .await
             .map_err(|_| unavailable())?;
         let lookup = playing.key.clone();
@@ -1305,11 +1306,11 @@ url,
         }
         if !current
             || !services.is_current()
-            || !self.parental_allowed(&target(&playing.key))
+            || !self.parental_allowed(&Target::vod(&playing.key))
             || playing
                 .parent
                 .as_ref()
-                .is_some_and(|parent| !self.parental_allowed(&target(parent)))
+                .is_some_and(|parent| !self.parental_allowed(&Target::vod(parent)))
             || pending.is_some_and(|episode| episode.removed.load(Ordering::Acquire))
         {
             return Err(unavailable());
@@ -1609,23 +1610,12 @@ fn append_stalker(
     }
 }
 
-pub fn target(key: &Key) -> iptv_core::parental::Target {
-    use iptv_core::parental::ContentKind;
-    iptv_core::parental::Target {
-        source: key.source,
-        id: key.id.clone(),
-        kind: match key.kind {
-            Kind::Movie => ContentKind::Movie,
-            Kind::Series => ContentKind::Series,
-            Kind::Episode => ContentKind::Episode,
-        },
-    }
-}
-
 impl Runtime {
-    /// Derives the parental authorization target of an on-demand identity.
-    pub fn vod_target(key: &Key) -> iptv_core::parental::Target {
-        target(key)
+    /// The parental target of an on-demand identity. The rule is
+    /// `iptv_core::parental::Target::vod`; this forwards for the callers in the
+    /// player and tune files, which move to the core constructor with their own PRs.
+    pub fn vod_target(key: &Key) -> Target {
+        Target::vod(key)
     }
 }
 
@@ -1778,7 +1768,7 @@ mod tests {
                 .parental_change_pin(None, Pin::parse("2468").unwrap())
                 .await
                 .unwrap();
-            let protected = target(&parent);
+            let protected = Target::vod(&parent);
             owner
                 .parental_set_blocked(protected.clone(), true)
                 .await

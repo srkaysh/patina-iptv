@@ -165,7 +165,7 @@ fn seed_series(
             _ => episode_key(&series_key, "102"),
         };
         store
-            .set_parental_blocked(&iptv_runtime::vod::target(&locked), true)
+            .set_parental_blocked(&iptv_core::parental::Target::vod(&locked), true)
             .unwrap();
     }
     (path, series_key)
