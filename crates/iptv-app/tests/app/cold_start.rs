@@ -293,6 +293,15 @@ fn the_guide_adopts_the_original_early_preparation_before_native_publication() {
     cold_start(home, true);
 }
 
+/// Whether a private copy named `name` exists under any document folder.
+fn kept_file_exists(playlists: &std::path::Path, name: &str) -> bool {
+    std::fs::read_dir(playlists).is_ok_and(|folders| {
+        folders
+            .flatten()
+            .any(|folder| folder.path().join(name).is_file())
+    })
+}
+
 fn cold_start(home: crate::isolated::Home, hold_preparation: bool) {
     crate::performance::prepare(&home);
     let now = SystemTime::now()
@@ -335,6 +344,15 @@ fn cold_start(home: crate::isolated::Home, hold_preparation: bool) {
         "audio/x-mpegurl",
         ImageData::new(playlist.as_bytes().to_vec()),
     )]));
+    // The kept copy is written by the store worker in real time. Wait on that
+    // durable fact first, so a slow worker and a label that never renders
+    // fail with different messages (test-stability category 3).
+    let kept = home.data_dir().join("playlists");
+    step(first.wait_outside(
+        "the picked playlist file is kept",
+        nsh_testing::WAIT,
+        || kept_file_exists(&kept, "synthetic.m3u"),
+    ));
     step(first.wait_for("text:synthetic.m3u"));
     step(first.press("text:Add playlist"));
     step(first.wait_for_import("text:Playlist added"));
