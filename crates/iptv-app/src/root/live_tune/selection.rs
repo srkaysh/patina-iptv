@@ -10,7 +10,7 @@ use nsh_core::prelude::{Owner, batch, untracked};
 use super::{Link, LiveTuneEpoch};
 use crate::{
     Playback,
-    playback::tune_ticket::{TuneGroup, TuneId},
+    kit::tune_ticket::{TuneGroup, TuneId},
 };
 use iptv_presentation::playback::tune::Event;
 

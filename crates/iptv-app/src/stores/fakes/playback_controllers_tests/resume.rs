@@ -202,7 +202,7 @@ fn resume_adopt_batches_key_history_playing_and_early_clear_then_shows_banner() 
                 ui,
                 0,
                 Playback::Live,
-                crate::playback::tune_ticket::TuneGroup::Current,
+                crate::kit::tune_ticket::TuneGroup::Current,
             );
             assert_eq!(fx.player.previous_key(), Some(env.beta_key));
             fx.player.reset_watch_history();

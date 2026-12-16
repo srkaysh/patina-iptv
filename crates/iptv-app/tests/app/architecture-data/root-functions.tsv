@@ -137,7 +137,7 @@ root/guide.rs	visible_rows_untracked	fact	-
 root/live_tune.rs	LiveTuneEpoch::advance	builder-or-workflow	-
 root/live_tune.rs	LiveTuneEpoch::auxiliary	builder-or-workflow	-
 root/live_tune.rs	LiveTuneEpoch::auxiliary_current	builder-or-workflow	-
-root/live_tune.rs	LiveTuneEpoch::begin	forwarder	-
+root/live_tune.rs	LiveTuneEpoch::begin	builder-or-workflow	-
 root/live_tune.rs	LiveTuneEpoch::cancel_selection	forwarder	-
 root/live_tune.rs	LiveTuneEpoch::choose_live	builder-or-workflow	-
 root/live_tune.rs	LiveTuneEpoch::continues	builder-or-workflow	-

@@ -23,7 +23,7 @@ use iptv_runtime::parental::{VerifiedGrant, ViewingAdmission};
 use nsh_core::prelude::{Owner, Stored, provide_context, set_interval, stored, use_context};
 
 use crate::Playback;
-use crate::playback::tune_ticket::{TuneGroup, TuneId, TuneKind, TuneRequest};
+use crate::kit::tune_ticket::{TuneGroup, TuneId, TuneKind, TuneRequest};
 use crate::stores::window::WindowSet;
 
 mod selection;

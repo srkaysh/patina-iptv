@@ -1,8 +1,14 @@
 //! The tickets a live tune carries: which tune (`TuneId`), what it asks for
 //! (`TuneKind`, `TuneRequest`) and where its last-watched group comes from
 //! (`TuneGroup`). The player keys its selection by `TuneId` and takes a
-//! `TuneRequest` to start a channel; the tune owner issues them. They live
-//! here so the player does not name the tune owner for its types.
+//! `TuneRequest` to start a channel; the tune owner issues them.
+//!
+//! They live in `kit/` because everything that names them must be able to
+//! import them: the player (`playback/`), the tune owner (`root/`) and, with
+//! the tune state store, the stores (`stores/`, which cannot import
+//! `playback/` or `root/`). They depend only on `iptv_presentation` and the
+//! NSH `Owner`, so `kit/`'s own layering rule (no feature tree, no shell)
+//! holds.
 
 use std::num::NonZeroU64;
 

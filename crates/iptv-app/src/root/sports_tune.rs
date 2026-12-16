@@ -19,10 +19,8 @@ use nsh_core::prelude::{
 
 use crate::{
     Playback,
-    playback::{
-        player::{self, PreparedSports},
-        tune_ticket::{TuneId, TuneKind, TuneRequest},
-    },
+    kit::tune_ticket::{TuneId, TuneKind, TuneRequest},
+    playback::player::{self, PreparedSports},
     root::live_tune::{Link, LiveTuneEpoch, Stage, stage_active},
     stores::window::WindowSet,
     wiring::{schedule_clock::now, viewing::live_target},

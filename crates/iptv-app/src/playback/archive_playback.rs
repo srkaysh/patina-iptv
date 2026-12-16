@@ -1,6 +1,6 @@
 //! Explicit archive choices keep their list and occurrence through authorization.
 use crate::Playback;
-use crate::playback::tune_ticket::TuneGroup;
+use crate::kit::tune_ticket::TuneGroup;
 use iptv_core::guide::{Listing, Program, Schedule};
 use iptv_guide::combined::listing_window;
 use iptv_guide::playback::Archive;

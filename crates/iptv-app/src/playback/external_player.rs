@@ -1,5 +1,5 @@
 //! Handoff for an explicit channel choice in a group with external playback.
-use crate::playback::tune_ticket::TuneGroup;
+use crate::kit::tune_ticket::TuneGroup;
 use crate::{Playback, ViewMode, host, kit::i18n::tr};
 use iptv_core::guide::{Program, Schedule};
 use iptv_core::parental::Target;

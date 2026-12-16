@@ -30,6 +30,7 @@ pub(crate) mod sports_fit;
 pub(crate) mod sports_words;
 pub mod startup;
 pub(crate) mod toast;
+pub(crate) mod tune_ticket;
 pub(crate) mod ui_kit;
 pub(crate) mod viewport;
 pub(crate) mod wizard_words;

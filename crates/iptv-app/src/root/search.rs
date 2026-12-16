@@ -1,6 +1,6 @@
 //! Cross-feature root coordinator for per-window search screens.
 
-use crate::playback::tune_ticket::TuneGroup;
+use crate::kit::tune_ticket::TuneGroup;
 use std::rc::Rc;
 
 use iptv_nav::Action;

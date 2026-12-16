@@ -34,7 +34,6 @@ playback/player_windows	player_windows
 playback/rate_match	rate_match
 playback/seek	player
 playback/touch_zap	player
-playback/tune_ticket	player
 playback/video	player
 screens/airplay	cast
 screens/cast_pairing	cast

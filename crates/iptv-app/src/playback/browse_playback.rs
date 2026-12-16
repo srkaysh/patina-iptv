@@ -1,5 +1,5 @@
 //! Adapter for presentation's cancelable live-preview policy.
-use crate::playback::tune_ticket::TuneGroup;
+use crate::kit::tune_ticket::TuneGroup;
 use crate::{Playback, ViewMode};
 use iptv_core::guide::{Airing, Schedule};
 use iptv_guide::combined::{capture_live, resolve_live};
