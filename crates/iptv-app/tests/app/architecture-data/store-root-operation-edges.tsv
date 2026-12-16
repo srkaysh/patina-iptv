@@ -1015,7 +1015,6 @@ root/sports.rs	root::menu::close_sports
 root/sports.rs	root::menu::open_sports
 root/sports.rs	root::play_bar::strip_open
 root/sports.rs	root::player::can_return
-root/sports.rs	root::player::playback
 root/sports.rs	root::player::playing
 root/sports.rs	root::player::surface
 root/sports.rs	root::player::try_player
