@@ -2326,6 +2326,38 @@ mod source_tests {
     // a grant goes stale between the reservation and its activation cannot be
     // reached from here (nothing moves inside the call); it releases the
     // surface (`admit_and_reserve_viewing`), and a test needs a seam.
+    // Step B0, Sports side of the lease (found by the non-author review of
+    // #1121): a refused Sports reservation leaves no lease, whether the PIN
+    // check or the stream limit refused it.
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_refused_sports_reservation_leaves_no_lease_for_a_locked_channel_or_full_streams() {
+        let (owner, _dir, source_id, blocked, _free) = admission_fixture(0x69).await;
+        assert_eq!(
+            owner.reserve_sports_viewing(0, source_id, "chan-a", SportsViewingKind::Live, None),
+            ViewingAdmission::ParentalRequired(blocked)
+        );
+        assert_eq!(
+            owner.viewing_reservation_revision(0),
+            None,
+            "the PIN check comes before the reservation"
+        );
+
+        let _cast = owner.reserve_cast_viewing(source_id).unwrap();
+        owner
+            .set_setting("playlists.max_connections", iptv_settings::Value::Int(1))
+            .unwrap();
+        assert_eq!(
+            owner.reserve_sports_viewing(0, source_id, "chan-free", SportsViewingKind::Live, None),
+            ViewingAdmission::CapacityFull
+        );
+        assert_eq!(
+            owner.viewing_reservation_revision(0),
+            None,
+            "a refused reservation leaves no lease"
+        );
+        assert!(owner.drain_services());
+    }
+
     #[tokio::test(flavor = "current_thread")]
     async fn a_refused_admission_leaves_no_reservation_and_a_granted_one_leaves_one() {
         let (owner, _dir, source_id, blocked, _free) = admission_fixture(0x68).await;

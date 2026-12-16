@@ -60,17 +60,30 @@ fn sports_references(text: &str) -> BTreeSet<(String, String)> {
     found
 }
 
+/// The first line of a `use ...;` statement (grouped or multi-line included)
+/// that imports `sports_tune` or `sports_watch`.
+fn sports_import(text: &str) -> Option<String> {
+    for statement in text.split(';') {
+        let is_use = ["use ", "pub use ", "pub(crate) use ", "pub(super) use "]
+            .iter()
+            .any(|head| {
+                statement.trim_start().starts_with(head) || statement.contains(&format!("\n{head}"))
+            });
+        if is_use && let Some(line) = statement.lines().find(|l| l.contains("sports_")) {
+            return Some(line.trim().to_owned());
+        }
+    }
+    None
+}
+
 #[test]
 fn the_tune_names_exactly_these_sports_items() {
     let mut found = BTreeSet::new();
     for file in tune_files() {
         let text = code(&file);
-        for line in text.lines() {
-            let trimmed = line.trim_start();
-            assert!(
-                !(trimmed.starts_with("use ")
-                    && (trimmed.contains("sports_tune") || trimmed.contains("sports_watch"))),
-                "{}: the tune imports a Sports module ({trimmed}); name the item by path or add it to FROZEN with its turning PR",
+        if let Some(line) = sports_import(&text) {
+            panic!(
+                "{}: the tune imports a Sports module (`{line}`); name the item by path or add it to FROZEN with its turning PR",
                 file.display()
             );
         }
@@ -99,4 +112,17 @@ fn the_edge_scan_finds_a_path_and_ignores_a_longer_name() {
     );
     let names: Vec<_> = found.iter().map(|(m, i)| format!("{m}::{i}")).collect();
     assert_eq!(names, ["sports_tune::retry", "sports_watch::previous"]);
+}
+
+#[test]
+fn a_grouped_or_multi_line_import_of_a_sports_module_is_found() {
+    assert!(sports_import("use crate::root::sports_tune;").is_some());
+    assert!(sports_import("fn a() {}\nuse crate::root::{\n    sports_tune as st,\n};").is_some());
+    assert!(
+        sports_import("use crate::root::{\n    live_tune,\n    sports_watch::{previous},\n};")
+            .is_some()
+    );
+    assert!(
+        sports_import("use crate::root::live_tune;\nfn f() { sports_tune::retry(); }").is_none()
+    );
 }
