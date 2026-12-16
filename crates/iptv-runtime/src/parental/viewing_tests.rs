@@ -3,9 +3,8 @@
 //! (parental unlocks, the surface's reservation revision). Channels, the
 //! source and the PIN are synthetic.
 //!
-//! Part 1 pins `admit_and_reserve_viewing` as it is, so that re-expressing it
-//! as a reserve and a commit cannot change it. The two-phase calls are pinned
-//! further down.
+//! Part 1 pins `admit_and_reserve_viewing` as it was before it became a
+//! reserve and a commit, and still is. Part 2 pins the two phases themselves.
 
 use super::*;
 use iptv_providers::{
@@ -71,6 +70,11 @@ async fn rig(window: &str) -> Rig {
     owner.parental_set_blocked(a.clone(), true).await.unwrap();
     owner.parental_set_blocked(b.clone(), true).await.unwrap();
     owner.parental_lock();
+    // Room for several surfaces; capacity tests lower it again.
+    owner
+        .set_setting("playlists.max_connections", iptv_settings::Value::Int(6))
+        .unwrap();
+    owner.apply_stream_limits().await;
     Rig {
         _dir: dir,
         owner,
@@ -121,6 +125,32 @@ impl Rig {
             .await
             .unwrap();
         self.owner.parental_lock();
+    }
+
+    /// Streams at once, applied now rather than on the settings task.
+    async fn set_limit(&self, streams: i64) {
+        self.owner
+            .set_setting(
+                "playlists.max_connections",
+                iptv_settings::Value::Int(streams),
+            )
+            .unwrap();
+        self.owner.apply_stream_limits().await;
+    }
+
+    /// The request for a start of `target` on `surface`.
+    fn request<'a>(
+        &'a self,
+        surface: usize,
+        target: &'a Target,
+        kind: ViewingKind,
+    ) -> ViewingRequest<'a> {
+        ViewingRequest {
+            surface,
+            source: Some((self.id, key_of(target))),
+            kind,
+            target: Some(target),
+        }
     }
 
     fn revision(&self, surface: usize) -> Option<u64> {
@@ -300,13 +330,8 @@ async fn admission_replaces_the_surfaces_reservation_and_a_refusal_leaves_it() {
     assert_eq!(rig.revision(0), Some(second));
 
     // Denied by capacity (a cast lease and a limit of one): the same.
-    rig.owner
-        .set_setting("playlists.max_connections", iptv_settings::Value::Int(2))
-        .unwrap();
     let cast = rig.owner.reserve_cast_viewing(rig.id).unwrap();
-    rig.owner
-        .set_setting("playlists.max_connections", iptv_settings::Value::Int(1))
-        .unwrap();
+    rig.set_limit(1).await;
     assert_eq!(
         rig.admit(1, &rig.open, false, None, None),
         ViewingAdmission::CapacityFull
@@ -314,5 +339,326 @@ async fn admission_replaces_the_surfaces_reservation_and_a_refusal_leaves_it() {
     assert_eq!(rig.revision(0), Some(second));
     assert_eq!(rig.revision(1), None);
     drop(cast);
+    assert!(rig.owner.drain_services());
+}
+
+// ---- 2. the two phases ------------------------------------------------------
+
+fn held(reserved: Reserved) -> Held {
+    match reserved {
+        Reserved::Held(held) => held,
+        other => panic!("expected a reservation, got {other:?}"),
+    }
+}
+
+/// `reserve` asks the PIN first and capacity second, and activates nothing:
+/// not the grant it was shown, not the previous channel's retirement, not the
+/// unblocked-channel rule.
+#[tokio::test(flavor = "current_thread")]
+async fn reserve_decides_the_pin_then_capacity_and_touches_no_parental_state() {
+    let rig = rig("every_time").await;
+    // The previous channel's unlock, to see it untouched.
+    let grant_b = rig.grant(&rig.b).await;
+    assert_eq!(
+        rig.admit(0, &rig.b, true, None, Some(grant_b)),
+        ViewingAdmission::Admitted
+    );
+    assert!(rig.owner.parental_allowed(&rig.b));
+    let before = rig.revision(0);
+
+    // Blocked and no grant: asked for the PIN, nothing reserved.
+    assert_eq!(
+        rig.owner
+            .reserve_viewing_for(&rig.request(1, &rig.a, ViewingKind::Live), None),
+        Reserved::ParentalRequired(rig.a.clone())
+    );
+    assert_eq!(rig.revision(1), None);
+
+    // With the grant: reserved, but the grant is not activated.
+    let grant_a = rig.grant(&rig.a).await;
+    let held_a = held(
+        rig.owner
+            .reserve_viewing_for(&rig.request(1, &rig.a, ViewingKind::Live), Some(&grant_a)),
+    );
+    assert_eq!(held_a.surface, 1);
+    assert_eq!(held_a.revision, rig.revision(1));
+    assert!(held_a.revision.is_some());
+    assert!(
+        !rig.owner.parental_allowed(&rig.a),
+        "the grant is not spent"
+    );
+    assert!(
+        rig.owner.parental_allowed(&rig.b),
+        "nothing was retired by reserving"
+    );
+    assert_eq!(rig.revision(0), before, "another surface is untouched");
+
+    // An open live channel reserved does not count as played.
+    held(
+        rig.owner
+            .reserve_viewing_for(&rig.request(2, &rig.open, ViewingKind::Live), None),
+    );
+    assert!(
+        rig.owner.parental_allowed(&rig.b),
+        "reserve does not lock the per-use unlocks"
+    );
+
+    // The PIN is asked before capacity: with no room, a blocked channel
+    // still asks for the PIN, and with its grant it is refused for capacity.
+    let cast = rig.owner.reserve_cast_viewing(rig.id).unwrap();
+    rig.set_limit(1).await;
+    assert_eq!(
+        rig.owner
+            .reserve_viewing_for(&rig.request(3, &rig.a, ViewingKind::Archive), None),
+        Reserved::ParentalRequired(rig.a.clone())
+    );
+    let grant_a2 = rig.grant(&rig.a).await;
+    assert_eq!(
+        rig.owner.reserve_viewing_for(
+            &rig.request(3, &rig.a, ViewingKind::Archive),
+            Some(&grant_a2)
+        ),
+        Reserved::CapacityFull
+    );
+    assert_eq!(rig.revision(3), None);
+    drop(cast);
+    assert!(rig.owner.drain_services());
+}
+
+/// A reserve on a surface replaces its lease and bumps its revision, so the
+/// earlier `Held` is stale; a request with no source reserves nothing and
+/// holds no revision.
+#[tokio::test(flavor = "current_thread")]
+async fn reserve_replaces_the_surfaces_lease_and_the_earlier_hold_goes_stale() {
+    let rig = rig("every_time").await;
+    let request = rig.request(0, &rig.open, ViewingKind::Live);
+    let first = held(rig.owner.reserve_viewing_for(&request, None));
+    let second = held(rig.owner.reserve_viewing_for(&request, None));
+    assert!(second.revision > first.revision);
+    assert_eq!(rig.revision(0), second.revision);
+    assert!(
+        !rig.owner.release_viewing_reservation(first),
+        "the first hold no longer owns the surface"
+    );
+    assert_eq!(rig.revision(0), second.revision);
+    assert_eq!(
+        rig.owner.commit_viewing(first, &request, None, None),
+        Err(Refused::Superseded)
+    );
+
+    let cast = ViewingRequest {
+        source: None,
+        ..request
+    };
+    assert_eq!(
+        held(rig.owner.reserve_viewing_for(&cast, None)),
+        Held {
+            surface: 0,
+            revision: None
+        }
+    );
+    assert_eq!(rig.revision(0), second.revision, "no source, no change");
+    assert!(rig.owner.drain_services());
+}
+
+/// A refused commit changes nothing: the grant is not activated, the leaving
+/// channel is not retired, and the surface's current reservation stays.
+#[tokio::test(flavor = "current_thread")]
+async fn a_commit_for_a_stale_revision_is_refused_and_changes_nothing() {
+    let rig = rig("every_time").await;
+    let grant_b = rig.grant(&rig.b).await;
+    assert_eq!(
+        rig.admit(0, &rig.b, true, None, Some(grant_b)),
+        ViewingAdmission::Admitted
+    );
+    let grant_a = rig.grant(&rig.a).await;
+    let request_a = rig.request(1, &rig.a, ViewingKind::Live);
+    let stale = held(rig.owner.reserve_viewing_for(&request_a, Some(&grant_a)));
+    // The surface is reserved again by someone else.
+    let current = held(
+        rig.owner
+            .reserve_viewing_for(&rig.request(1, &rig.open, ViewingKind::Live), None),
+    );
+
+    assert_eq!(
+        rig.owner
+            .commit_viewing(stale, &request_a, Some(grant_a), Some(&rig.b)),
+        Err(Refused::Superseded)
+    );
+    assert!(
+        !rig.owner.parental_allowed(&rig.a),
+        "the grant was not used"
+    );
+    assert!(
+        rig.owner.parental_allowed(&rig.b),
+        "the leaving channel was not retired"
+    );
+    assert_eq!(rig.revision(1), current.revision);
+
+    // A released hold is stale too.
+    assert!(rig.owner.release_viewing_reservation(current));
+    assert_eq!(rig.revision(1), None);
+    assert_eq!(
+        rig.owner.commit_viewing(
+            current,
+            &rig.request(1, &rig.open, ViewingKind::Live),
+            None,
+            None
+        ),
+        Err(Refused::Superseded)
+    );
+    assert!(rig.owner.drain_services());
+}
+
+/// Release is by revision and idempotent: the first call gives the
+/// reservation back, later calls and a stale hold change nothing.
+#[tokio::test(flavor = "current_thread")]
+async fn release_is_by_revision_and_idempotent() {
+    let rig = rig("every_time").await;
+    let request = rig.request(0, &rig.open, ViewingKind::Live);
+    let first = held(rig.owner.reserve_viewing_for(&request, None));
+    assert!(rig.owner.release_viewing_reservation(first));
+    assert_eq!(rig.revision(0), None);
+    assert!(!rig.owner.release_viewing_reservation(first));
+
+    let second = held(rig.owner.reserve_viewing_for(&request, None));
+    assert!(
+        !rig.owner.release_viewing_reservation(first),
+        "an old hold cannot release a newer reservation"
+    );
+    assert_eq!(rig.revision(0), second.revision);
+    assert!(rig.owner.release_viewing_reservation(second));
+    assert!(!rig.owner.release_viewing_reservation(second));
+    assert!(
+        !rig.owner.release_viewing_reservation(Held {
+            surface: 0,
+            revision: None
+        }),
+        "a hold with no revision has nothing to release"
+    );
+    assert!(rig.owner.drain_services());
+}
+
+/// What commit does, step by step, each seen alone: the grant is activated,
+/// the leaving channel is retired only when it is not the target, and a live
+/// open channel (only) locks the per-use unlocks.
+#[tokio::test(flavor = "current_thread")]
+async fn commit_activates_the_grant_retires_the_leaving_channel_and_locks_for_a_live_open_channel()
+{
+    let rig = rig("every_time").await;
+    // Activates the grant, and nothing else.
+    let grant_a = rig.grant(&rig.a).await;
+    let request_a = rig.request(0, &rig.a, ViewingKind::Live);
+    let held_a = held(rig.owner.reserve_viewing_for(&request_a, Some(&grant_a)));
+    assert!(!rig.owner.parental_allowed(&rig.a));
+    assert_eq!(
+        rig.owner
+            .commit_viewing(held_a, &request_a, Some(grant_a), None),
+        Ok(Committed)
+    );
+    assert!(rig.owner.parental_allowed(&rig.a));
+    assert_eq!(rig.revision(0), held_a.revision, "the reservation stays");
+
+    // Leaving the channel itself retires nothing; leaving another one does.
+    let grant_a2 = rig.grant(&rig.a).await;
+    let held_a2 = held(rig.owner.reserve_viewing_for(&request_a, Some(&grant_a2)));
+    assert!(
+        rig.owner
+            .commit_viewing(held_a2, &request_a, Some(grant_a2), Some(&rig.a))
+            .is_ok()
+    );
+    assert!(rig.owner.parental_allowed(&rig.a));
+    let grant_b = rig.grant(&rig.b).await;
+    let request_b = rig.request(0, &rig.b, ViewingKind::Live);
+    let held_b = held(rig.owner.reserve_viewing_for(&request_b, Some(&grant_b)));
+    assert!(
+        rig.owner
+            .commit_viewing(held_b, &request_b, Some(grant_b), Some(&rig.a))
+            .is_ok()
+    );
+    assert!(rig.owner.parental_allowed(&rig.b));
+    assert!(
+        !rig.owner.parental_allowed(&rig.a),
+        "the leaving channel went"
+    );
+
+    // An archive start of an open channel locks nothing; a live one does.
+    let archive = rig.request(0, &rig.open, ViewingKind::Archive);
+    let held_archive = held(rig.owner.reserve_viewing_for(&archive, None));
+    assert!(
+        rig.owner
+            .commit_viewing(held_archive, &archive, None, None)
+            .is_ok()
+    );
+    assert!(rig.owner.parental_allowed(&rig.b));
+    let live = rig.request(0, &rig.open, ViewingKind::Live);
+    let held_live = held(rig.owner.reserve_viewing_for(&live, None));
+    assert!(
+        rig.owner
+            .commit_viewing(held_live, &live, None, None)
+            .is_ok()
+    );
+    assert!(
+        !rig.owner.parental_allowed(&rig.b),
+        "a live open channel locks the per-use unlocks"
+    );
+    assert!(rig.owner.drain_services());
+}
+
+/// A grant that went stale between the phases for a channel that needs the
+/// PIN: commit refuses and releases the surface (what the atomic call did
+/// when activation failed). A stale grant for a channel that is allowed now
+/// is ignored, and a grant for another target is never used.
+#[tokio::test(flavor = "current_thread")]
+async fn a_grant_that_went_stale_between_the_phases_releases_the_surface() {
+    let rig = rig("until_restart").await;
+    let grant_a = rig.grant(&rig.a).await;
+    let request_a = rig.request(0, &rig.a, ViewingKind::Live);
+    let held_a = held(rig.owner.reserve_viewing_for(&request_a, Some(&grant_a)));
+    assert!(held_a.revision.is_some());
+    rig.owner.parental_lock();
+    assert_eq!(
+        rig.owner
+            .commit_viewing(held_a, &request_a, Some(grant_a), None),
+        Err(Refused::ParentalRequired(rig.a.clone()))
+    );
+    assert_eq!(rig.revision(0), None, "the surface was released");
+    assert!(!rig.owner.parental_allowed(&rig.a));
+
+    // Allowed by the time of the commit: the stale grant is ignored.
+    let rig = self::rig("until_restart").await;
+    rig.unblock(&rig.a).await;
+    let grant = rig.grant(&rig.a).await;
+    let request = rig.request(0, &rig.a, ViewingKind::Live);
+    let held = held(rig.owner.reserve_viewing_for(&request, Some(&grant)));
+    rig.owner.parental_lock();
+    assert!(
+        rig.owner
+            .commit_viewing(held, &request, Some(grant), None)
+            .is_ok()
+    );
+    assert_eq!(rig.revision(0), held.revision);
+    assert!(
+        !rig.owner.parental_allowed(&rig.b),
+        "the stale grant activated nothing"
+    );
+
+    // A grant for another target is ignored too.
+    let grant_b = rig.grant(&rig.b).await;
+    let held_open = self::held(
+        rig.owner
+            .reserve_viewing_for(&rig.request(1, &rig.open, ViewingKind::Live), None),
+    );
+    assert!(
+        rig.owner
+            .commit_viewing(
+                held_open,
+                &rig.request(1, &rig.open, ViewingKind::Live),
+                Some(grant_b),
+                None
+            )
+            .is_ok()
+    );
+    assert!(!rig.owner.parental_allowed(&rig.b));
     assert!(rig.owner.drain_services());
 }
