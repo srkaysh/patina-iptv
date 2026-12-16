@@ -1006,10 +1006,8 @@ root/sports.rs	root::chrome::apply
 root/sports.rs	root::chrome::mode
 root/sports.rs	root::guide::facts
 root/sports.rs	root::guide::focus_now
-root/sports.rs	root::live_tune::play_recent
 root/sports.rs	root::menu::open_sports
 root/sports.rs	root::play_bar::strip_open
-root/sports.rs	root::player::can_return
 root/sports.rs	root::player::playing
 root/sports.rs	root::player::surface
 root/sports.rs	root::player::try_player
@@ -1028,16 +1026,16 @@ root/sports.rs	root::shared::settings_version
 root/sports.rs	root::shared::with_favorites
 root/sports.rs	root::sports_tune::SportsPlaybackAction
 root/sports.rs	root::sports_tune::can_add_to_multiview
-root/sports.rs	root::sports_tune::fullscreen
 root/sports.rs	root::sports_tune::playing_action
 root/sports.rs	root::sports_tune::select_multiview
 root/sports.rs	root::sports_watch::From
+root/sports.rs	root::sports_watch::Next
 root/sports.rs	root::sports_watch::abandon
 root/sports.rs	root::sports_watch::abandon_unstarted
 root/sports.rs	root::sports_watch::details_event
 root/sports.rs	root::sports_watch::game_panel_hides_results
-root/sports.rs	root::sports_watch::hand_off_to_channel
 root/sports.rs	root::sports_watch::is_confirmed
+root/sports.rs	root::sports_watch::leave_pending
 root/sports.rs	root::sports_watch::playing
 root/sports.rs	root::sports_watch::protected_replay_event
 root/sports.rs	root::sports_watch::provide
@@ -1090,6 +1088,7 @@ root/sports_watch.rs	root::live_tune::PriorLive
 root/sports_watch.rs	root::live_tune::cancel
 root/sports_watch.rs	root::live_tune::channel_identity
 root/sports_watch.rs	root::live_tune::current_channel
+root/sports_watch.rs	root::live_tune::play_recent
 root/sports_watch.rs	root::live_tune::played_live_key
 root/sports_watch.rs	root::live_tune::previous_key
 root/sports_watch.rs	root::live_tune::ready_replay_key
@@ -1113,6 +1112,7 @@ root/sports_watch.rs	root::play_bar::hide
 root/sports_watch.rs	root::play_bar::open_live_games
 root/sports_watch.rs	root::play_bar::shows
 root/sports_watch.rs	root::play_bar::strip_open
+root/sports_watch.rs	root::player::can_return
 root/sports_watch.rs	root::player::playback
 root/sports_watch.rs	root::player::surface
 root/sports_watch.rs	root::sports::choice_for
