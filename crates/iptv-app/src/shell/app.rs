@@ -780,8 +780,7 @@ fn ready_app(
         wizard,
     });
     WindowSet::Main(Rc::clone(&stores)).provide(ui);
-    crate::root::menu::bind(ui, menu);
-    LiveTuneEpoch::new(0).provide();
+    bind_window(ui, 0, menu, search);
     crate::root::sports::install(ui, Rc::clone(&rt));
     effect(move || wizard.refresh_sports_availability());
     let controls = crate::wiring::playback_chrome::PlaybackChrome::new(chrome);
@@ -790,7 +789,6 @@ fn ready_app(
     browse_playback::bind(ui);
     let desktop_refresh = crate::root::rate_match::bind(ui, rate_match);
     crate::root::multiview::bind_picker(ui);
-    crate::root::panels::bind_offered(ui);
     interruption::bind(ui);
     desktop::bind(ui);
     desktop::menus(ui);
@@ -803,10 +801,6 @@ fn ready_app(
         } else if startup_pending.get_untracked() && main_player.startup_channel().is_some() {
             startup_pending.set(false);
         }
-    });
-    effect(move || {
-        let _ = crate::root::shared::data_version(ui);
-        search.on_data_changed();
     });
     // A cast firewall prompt still waiting to continue has nothing to send once playback ends.
     effect(move || {
@@ -1039,19 +1033,32 @@ fn install_secondary_window_stores(
     #[cfg(test)]
     window_test::before_publish(local);
     WindowSet::Secondary(Rc::clone(&stores)).provide(local);
-    crate::root::menu::bind(local, local_menu);
-    crate::root::panels::bind_offered(local);
-    LiveTuneEpoch::new(surface).provide();
+    bind_window(local, surface, local_menu, local_search);
     effect(move || {
         if !local_chrome.fullscreen_controls() {
             local_search.on_left_fullscreen();
         }
     });
-    effect(move || {
-        let _ = crate::root::shared::data_version(local);
-        local_search.on_data_changed();
-    });
     stores
+}
+
+/// The binds every window runs, in one order, right after its store set is
+/// provided: they resolve the window's stores and features through it.
+/// Leaving full screen stays with each installer: the main window also
+/// hides its panels and ends the startup wait in that step.
+fn bind_window(
+    owner: nsh_core::prelude::Owner,
+    surface: usize,
+    menu: crate::stores::menu::MenuStore,
+    search: crate::stores::search::SearchStore,
+) {
+    crate::root::menu::bind(owner, menu);
+    LiveTuneEpoch::new(surface).provide();
+    crate::root::panels::bind_offered(owner);
+    effect(move || {
+        let _ = crate::root::shared::data_version(owner);
+        search.on_data_changed();
+    });
 }
 
 /// What covers the video while the iPad's picture-in-picture window plays
