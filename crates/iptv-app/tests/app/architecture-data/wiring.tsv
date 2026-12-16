@@ -56,6 +56,7 @@ effect	shell/app.rs	ready_app	12
 registration	root/live_tune.rs	LiveTuneEpoch::provide	1
 registration	root/player.rs	build_player_store	1
 registration	root/player.rs	build_secondary_player_store	1
+registration	root/sports.rs	follow_main_window	1
 registration	root/sports.rs	install	5
 registration	root/sports.rs	watch_now	1
 registration	root/sports_tune.rs	provide	1

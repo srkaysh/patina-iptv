@@ -938,6 +938,8 @@ fn install_secondary_window_stores(
     surface: usize,
 ) -> Rc<crate::stores::window::SecondaryStores> {
     WindowSet::begin_secondary(local);
+    // The main window answers this window's replay protection.
+    crate::root::sports::follow_main_window(local, parent);
     let rt = runtime();
     let local_shared = crate::root::shared::share_from(parent);
     let local_chrome =

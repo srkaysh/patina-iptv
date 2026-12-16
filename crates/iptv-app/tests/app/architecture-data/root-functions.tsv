@@ -465,7 +465,9 @@ root/sports.rs	choice_for	forwarder	-
 root/sports.rs	explore	builder-or-workflow	-
 root/sports.rs	exploring	entry-point	-
 root/sports.rs	fixture_explore_offered	builder-or-workflow	-
+root/sports.rs	follow_main_window	builder-or-workflow	-
 root/sports.rs	install	builder-or-workflow	-
+root/sports.rs	main_window	builder-or-workflow	-
 root/sports.rs	mappings_changed	builder-or-workflow	-
 root/sports.rs	offered	builder-or-workflow	-
 root/sports.rs	open	command	-
@@ -521,7 +523,6 @@ root/sports_watch.rs	key	builder-or-workflow	-
 root/sports_watch.rs	kickoff	builder-or-workflow	-
 root/sports_watch.rs	live_game_playing_or_starting	builder-or-workflow	-
 root/sports_watch.rs	live_games	builder-or-workflow	-
-root/sports_watch.rs	live_score_privacy	builder-or-workflow	-
 root/sports_watch.rs	on_outcome	builder-or-workflow	-
 root/sports_watch.rs	on_screen	builder-or-workflow	-
 root/sports_watch.rs	open_hub	builder-or-workflow	-

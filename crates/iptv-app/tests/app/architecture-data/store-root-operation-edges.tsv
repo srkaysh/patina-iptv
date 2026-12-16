@@ -467,7 +467,6 @@ playback/player_windows.rs	root::player_windows::sessions_untracked
 playback/player_windows.rs	root::shared::data_version
 playback/player_windows.rs	root::shared::guide_data
 playback/player_windows.rs	root::shared::list_version
-playback/player_windows.rs	root::sports_watch::live_score_privacy
 playback/player_windows.rs	root::sports_watch::score_privacy
 playback/player_windows.rs	stores::window::SecondaryStores
 playback/rate_match.rs	stores::rate_match::RateMatchStore
@@ -1125,6 +1124,7 @@ root/sports_watch.rs	root::play_bar::strip_open
 root/sports_watch.rs	root::player::playback
 root/sports_watch.rs	root::player::surface
 root/sports_watch.rs	root::sports::choice_for
+root/sports_watch.rs	root::sports::main_window
 root/sports_watch.rs	root::sports::open
 root/sports_watch.rs	root::sports::restore_preview
 root/sports_watch.rs	root::sports::store
@@ -1282,6 +1282,7 @@ shell/app.rs	root::shared::share_from
 shell/app.rs	root::sports::explore
 shell/app.rs	root::sports::exploring
 shell/app.rs	root::sports::fixture_explore_offered
+shell/app.rs	root::sports::follow_main_window
 shell/app.rs	root::sports::install
 shell/app.rs	root::sports::offered
 shell/app.rs	root::sports::open
