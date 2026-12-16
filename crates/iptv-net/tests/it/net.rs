@@ -441,20 +441,24 @@ async fn timeouts_and_connection_failures() {
     assert_eq!(err.kind, FetchErrorKind::Timeout, "{err}");
 
     // A closed port; credentials in the URL never reach the error.
-    let reserved = support::refused_endpoint();
-    let port = reserved.local_addr().unwrap().port();
-    let url = format!(
-        "http://127.0.0.1:{port}/player_api.php?username=demo-user&password=synthetic-pass"
-    );
-    // Connection refusal can take longer than the deliberate 200 ms read timeout.
-    let err = client().fetch(HttpRequest::get(url)).await.unwrap_err();
-    assert_eq!(err.kind, FetchErrorKind::Connect, "{err}");
-    let shown = format!("{err} {err:?}");
-    assert!(
-        !shown.contains("synthetic-pass") && !shown.contains("demo-user"),
-        "{shown}"
-    );
-    assert!(!shown.contains("127.0.0.1"), "no URL in errors: {shown}");
+    for reserved in [
+        support::refused_endpoint(),
+        support::RefusedEndpoint::unassigned_loopback(),
+    ] {
+        let port = reserved.local_addr().unwrap().port();
+        let url = format!(
+            "http://127.0.0.1:{port}/player_api.php?username=demo-user&password=synthetic-pass"
+        );
+        // Connection refusal can take longer than the deliberate 200 ms read timeout.
+        let err = client().fetch(HttpRequest::get(url)).await.unwrap_err();
+        assert_eq!(err.kind, FetchErrorKind::Connect, "{err}");
+        let shown = format!("{err} {err:?}");
+        assert!(
+            !shown.contains("synthetic-pass") && !shown.contains("demo-user"),
+            "{shown}"
+        );
+        assert!(!shown.contains("127.0.0.1"), "no URL in errors: {shown}");
+    }
 }
 
 #[tokio::test]

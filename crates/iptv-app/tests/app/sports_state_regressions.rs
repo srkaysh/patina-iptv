@@ -656,8 +656,10 @@ fn open_scored_window(app: &mut Headless, window_titles: &WindowTitles) {
     );
 }
 
+// Owner ruling (2026-12-16): a replay stays hidden in every window, whatever
+// Show scores says there.
 #[test]
-fn replay_privacy_leaves_other_live_windows_shown() {
+fn replay_privacy_hides_other_live_windows_too() {
     let Some(home) = sports_home!() else { return };
     check_replay_window(home, true);
 }
@@ -736,48 +738,37 @@ fn check_replay_window(home: crate::isolated::Home, shown: bool) {
     );
     app.settle();
     step(app.wait_for_gone("id:sports-screen", WAIT));
-    if !shown {
-        titles.wait(
-            app,
-            "secondary title protected during replay",
-            WAIT,
-            |titles| {
-                titles["player-window-1"]
-                    .last()
-                    .is_some_and(|name| name.starts_with("Channel"))
-            },
-        );
-        titles.record(|titles| titles.get_mut("player-window-1").unwrap().clear());
-        let before = iptv_app::player_opens(0);
-        step(app.press_key("i"));
-        step(app.wait_for("id:player-card"));
-        step(app.press_key("right"));
-        step(app.wait_for("id:player-time-line >> text:/^⇢/"));
-        step(app.press_key("enter"));
-        step(app.wait_outside("seek published", WAIT, || {
-            iptv_app::player_opens(0) > before
-        }));
-        // A player open can precede the batch observed alongside window titles.
-        tokens.wait(app, "seek replacement published", WAIT, |values| {
-            values
-                .last()
-                .is_some_and(|token| Some(token) != observed.last())
-        });
-        titles.never("seek exposed a result in the secondary title", |titles| {
-            titles["player-window-1"]
-                .iter()
-                .any(|title| title.contains("Thornwick United 2-1"))
-        });
-        return;
-    }
-    titles.never(
-        "main replay changed independent live window privacy",
+    titles.wait(
+        app,
+        "secondary title protected during replay",
+        WAIT,
         |titles| {
             titles["player-window-1"]
-                .iter()
-                .any(|title| !title.contains("Thornwick United 2-1"))
+                .last()
+                .is_some_and(|name| name.starts_with("Channel"))
         },
     );
+    titles.record(|titles| titles.get_mut("player-window-1").unwrap().clear());
+    let before = iptv_app::player_opens(0);
+    step(app.press_key("i"));
+    step(app.wait_for("id:player-card"));
+    step(app.press_key("right"));
+    step(app.wait_for("id:player-time-line >> text:/^⇢/"));
+    step(app.press_key("enter"));
+    step(app.wait_outside("seek published", WAIT, || {
+        iptv_app::player_opens(0) > before
+    }));
+    // A player open can precede the batch observed alongside window titles.
+    tokens.wait(app, "seek replacement published", WAIT, |values| {
+        values
+            .last()
+            .is_some_and(|token| Some(token) != observed.last())
+    });
+    titles.never("seek exposed a result in the secondary title", |titles| {
+        titles["player-window-1"]
+            .iter()
+            .any(|title| title.contains("Thornwick United 2-1"))
+    });
 }
 
 enum ReplayRecovery {

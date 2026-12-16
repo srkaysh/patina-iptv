@@ -411,7 +411,6 @@ impl Stream {
 /// Playback state beside [`Ui`]'s `playing`/`playback` (signals are `Copy`).
 #[derive(Clone, Copy)]
 pub struct Player {
-    cast: Stored<CastPlayback>,
     pub vod: Signal<Option<(iptv_core::vod::Playing, PlaySource)>>,
     pub recorded: Signal<Option<(iptv_core::recording::Job, PlaySource)>>,
     /// By surface; 0 is the full-screen player.
@@ -437,24 +436,16 @@ enum Resume {
     Finished,
 }
 
-/// Playback entry points with only a window handle capture the player's
-/// binding once, including across external handoff checks.
+/// Playback entry points with only a window handle capture the window's
+/// cast store once, including across external handoff checks. Only the main
+/// window has one: a player window keeps local transport.
 pub(crate) fn cast_playback(ui: Owner) -> CastPlayback {
-    ui.run(use_context::<Player>)
-        .map(Player::cast)
+    crate::root::cast::store(ui)
+        .map(|store| CastPlayback::new(store.owner, store))
         .unwrap_or_default()
 }
 
 impl Player {
-    /// The cast store depends on the player's signals, so bind after both exist.
-    pub(crate) fn bind_cast(self, cast: CastPlayback) {
-        self.cast.replace(cast);
-    }
-
-    pub(super) fn cast(self) -> CastPlayback {
-        self.cast.try_with(|cast| *cast).unwrap_or_default()
-    }
-
     pub(super) fn clear_ended(self) {
         let stream = self.main();
         if stream.finished.get_untracked() {
@@ -478,7 +469,6 @@ impl Player {
             recorded: signal(None),
             vod: signal(None),
             streams,
-            cast: stored(CastPlayback::default()),
             history: signal(ChannelHistory::default()),
             selection: stored(Selection::default()),
             watching: stored(None),
@@ -499,7 +489,6 @@ impl Player {
             vod: signal(None),
             recorded: signal(None),
             streams,
-            cast: stored(CastPlayback::default()),
             history: signal(ChannelHistory::default()),
             selection: stored(Selection::default()),
             watching: stored(None),
@@ -1074,7 +1063,7 @@ fn apply_pause(ui: Owner, requested: Option<bool>) {
     let Some(player) = crate::root::player::try_player(ui) else {
         return;
     };
-    let cast = player.cast();
+    let cast = cast_playback(ui);
     let local_paused = || crate::root::player::paused_untracked(ui);
     let can_replay = || {
         crate::playback::on_demand::active(ui)
@@ -1253,7 +1242,7 @@ fn stop_current(ui: nsh_core::prelude::Owner, handoff: Option<&iptv_core::parent
     if let Some(target) = handoff {
         crate::wiring::runtime_owner::runtime().parental_content_transferred(target);
     } else {
-        native_player.cast().clear_interruption();
+        cast_playback(ui).clear_interruption();
         crate::wiring::runtime_owner::runtime().parental_content_closed();
     }
     native_player.vod.set(None);
@@ -1271,7 +1260,7 @@ pub fn play_recording(
     let Some(native_player) = crate::root::player::try_player(ui) else {
         return;
     };
-    if native_player.cast().refuse_local_playback() {
+    if cast_playback(ui).refuse_local_playback() {
         return;
     }
     crate::playback::seek::cancel(ui);
@@ -1311,7 +1300,7 @@ pub fn play_vod(
     let Some(native_player) = crate::root::player::try_player(ui) else {
         return;
     };
-    if native_player.cast().refuse_local_playback() {
+    if cast_playback(ui).refuse_local_playback() {
         return;
     }
     crate::playback::interruption::viewer_acted(ui);
@@ -2483,11 +2472,12 @@ pub fn source_changed(ui: nsh_core::prelude::Owner) {
     crate::playback::multiview::close(ui);
     if crate::root::player::playing_untracked(ui).is_some() || resume::source(ui).is_some() {
         log::info!("iptv player: another playlist is shown; stopping");
-        crate::root::player::command(ui, crate::root::player::PlayerCommand::SetPlaying(None));
-        stop(ui);
-        crate::root::chrome::apply(
+        // Multiview closed above, whether or not anything plays.
+        crate::playback::player_keys::stop_to_guide(
             ui,
-            crate::root::chrome::ChromeCommand::ApplyMode(crate::kit::mode::Action::ReturnToBrowse),
+            crate::playback::player_keys::Stop::Local,
+            crate::playback::player_keys::Multiview::Handled,
+            crate::playback::player_keys::Channel::Keep,
         );
     } else {
         player.leave_selection(ui);
@@ -2578,16 +2568,12 @@ fn follow_playing(ui: nsh_core::prelude::Owner) {
 /// shows.
 fn gone(ui: nsh_core::prelude::Owner) {
     log::info!("iptv player: the playing channel is not in the new guide; stopping");
-    crate::root::player::command(ui, crate::root::player::PlayerCommand::SetPlaying(None));
-    crate::root::player::player(ui).main().key.set(None);
-    crate::root::player::player(ui)
-        .main()
-        .channel_target
-        .set(None);
-    stop(ui);
-    crate::root::chrome::apply(
+    // Both callers leave multiview to follow its own tiles first.
+    crate::playback::player_keys::stop_to_guide(
         ui,
-        crate::root::chrome::ChromeCommand::ApplyMode(crate::kit::mode::Action::ReturnToBrowse),
+        crate::playback::player_keys::Stop::Local,
+        crate::playback::player_keys::Multiview::Handled,
+        crate::playback::player_keys::Channel::Forget,
     );
 }
 

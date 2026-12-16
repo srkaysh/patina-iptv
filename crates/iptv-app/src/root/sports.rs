@@ -36,6 +36,23 @@ use crate::stores::window::WindowSet;
 #[derive(Clone, Copy)]
 struct SearchIndex(Signal<Option<Rc<SportsSnapshot>>>);
 
+/// The main window, for a player window whose protection questions about
+/// playback the main window answers.
+#[derive(Clone, Copy)]
+struct MainWindow(Owner);
+
+/// Makes `local` a player window of `main`: its protection questions about
+/// playback are answered by the main window.
+pub(crate) fn follow_main_window(local: Owner, main: Owner) {
+    local.run(|| provide_context(MainWindow(main)));
+}
+
+/// The main window's owner, asked from a player window. The main window
+/// itself has none: it is the owner of the answer.
+pub(crate) fn main_window(ui: Owner) -> Option<Owner> {
+    ui.run(use_context::<MainWindow>).map(|main| main.0)
+}
+
 #[derive(Clone, Copy)]
 struct SportsPreference {
     enabled: Signal<bool>,
