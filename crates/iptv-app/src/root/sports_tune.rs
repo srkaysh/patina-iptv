@@ -1516,8 +1516,10 @@ mod tests {
                 };
                 install_test_pending_select(ui, &epoch, revision, prior_session)
                     .expect("staged choice");
+                epoch.park_resume(prior_session);
                 assert!(staged_on_main(ui));
                 assert!(stage.active(&env.runtime));
+                assert!(epoch.has_parked_resume(), "a game is parked to resume");
 
                 match leave {
                     Leave::Stop => player::stop(ui),
@@ -1538,11 +1540,11 @@ mod tests {
                     Pending::on(ui, 0)
                         .expect("main pending slot")
                         .try_with(|slot| slot.is_none())
-                        .unwrap_or(true),
+                        == Some(true),
                     "{leave:?}: no pending work outlives the stage"
                 );
                 assert!(
-                    !epoch.has_deferred_reauthorization(),
+                    !epoch.has_parked_resume() && !epoch.has_deferred_reauthorization(),
                     "{leave:?}: no parked game resumes over the new content"
                 );
                 fx.dispose();

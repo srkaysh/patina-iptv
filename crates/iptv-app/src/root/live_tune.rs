@@ -220,6 +220,13 @@ impl LiveTuneEpoch {
             })
     }
 
+    /// Whether a resume is parked at all, whatever session is on screen now.
+    #[cfg(test)]
+    pub(super) fn has_parked_resume(self) -> bool {
+        self.deferred_reauthorization
+            .with(|session| session.is_some())
+    }
+
     /// A switch delay can release a parked resume until another choice
     /// takes over. A PIN or an admission in progress owns its own outcome.
     pub(crate) fn on_switch_cancel(self) -> Option<impl FnOnce()> {
