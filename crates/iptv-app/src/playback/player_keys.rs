@@ -218,6 +218,25 @@ pub(crate) fn stop_playback(ui: nsh_core::prelude::Owner) {
     stopped(ui);
 }
 
+/// Closing the main window while recordings keep running: the window hides
+/// and nothing keeps playing behind it. In order: the PIN prompt retires,
+/// the compact picture-in-picture window closes (stopping the player when it
+/// was that window), the viewer's Stop runs, and autoplay holds so the guide
+/// does not start a stream in the hidden window. `shell/desktop.rs` marks
+/// the window hidden and hides it; it names none of these steps (the check
+/// `shell_leaves_playback_to_its_owner`).
+///
+/// In the compact window the Stop runs twice (`pip::exit` stops, then this
+/// does): kept as it was. A cast makes the two differ (the first ends the
+/// cast and returns, the second stops the local player), so dropping the
+/// second needs its own decision.
+pub(crate) fn leave_for_background(ui: nsh_core::prelude::Owner) {
+    crate::root::parental::hidden(ui);
+    crate::playback::pip::exit(ui, iptv_presentation::pip_window::Exit::Close);
+    stop_playback(ui);
+    crate::playback::browse_playback::hold(ui);
+}
+
 /// Nothing plays, as after the viewer's Stop: also when an episode ends
 /// away from its player (#187).
 pub(crate) fn stopped(ui: nsh_core::prelude::Owner) {

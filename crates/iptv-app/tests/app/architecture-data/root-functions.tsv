@@ -305,6 +305,7 @@ root/panels.rs	touch_zap_changes_channel	builder-or-workflow	-
 root/panels.rs	touch_zap_live	builder-or-workflow	-
 root/panels.rs	touch_zap_touched	builder-or-workflow	-
 root/panels.rs	touch_zap_zap	builder-or-workflow	-
+root/parental.rs	hidden	command	-
 root/parental.rs	protected_settings	command	-
 root/parental.rs	request	command	-
 root/parental.rs	request_if	command	-

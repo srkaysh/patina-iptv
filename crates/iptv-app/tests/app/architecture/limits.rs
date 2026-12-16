@@ -441,6 +441,85 @@ fn stop_to_guide_steps_run_only_in_their_owner() {
     );
 }
 
+/// Functions in `shell/` that run two of the steps of leaving playback when
+/// the main window hides (the compact window's exit, the viewer's Stop, the
+/// autoplay hold) by hand: `DesktopClose::hide_main` did, with a second Stop
+/// beside the compact window's exit. One step alone is a caller, not a copy.
+fn shell_hand_runs_leave_steps(file: &str, source: &str) -> Vec<String> {
+    if !file.starts_with("shell/") {
+        return Vec::new();
+    }
+    let shipped = shipped(source);
+    let tokens = rust_tokens(&shipped);
+    fn_items(&tokens)
+        .into_iter()
+        .filter(|function| {
+            let body = &tokens[function.body.0..function.body.1];
+            let path_call = |module: &str, name: &str| {
+                body.windows(3).any(|window| window == [module, "::", name])
+            };
+            [
+                body.contains(&"stop_playback"),
+                path_call("pip", "exit"),
+                path_call("browse_playback", "hold"),
+            ]
+            .into_iter()
+            .filter(|step| *step)
+            .count()
+                >= 2
+        })
+        .map(|function| format!("{file}: {}", function.name))
+        .collect()
+}
+
+/// Leaving playback when the main window hides runs through one owner
+/// operation (`playback::player_keys::leave_for_background`): no `shell/`
+/// function orders its steps.
+#[test]
+fn shell_leaves_playback_to_its_owner() {
+    let (root, files) = app_sources();
+    let found: Vec<String> = files
+        .iter()
+        .flat_map(|file| {
+            shell_hand_runs_leave_steps(
+                &file_name(&root, file),
+                &std::fs::read_to_string(file).unwrap(),
+            )
+        })
+        .collect();
+    assert!(
+        found.is_empty(),
+        "call playback::player_keys::leave_for_background instead: {found:#?}"
+    );
+}
+
+#[test]
+fn shell_leave_check_finds_hand_ordered_steps() {
+    let copy = "fn hide(ui: Owner) { crate::playback::pip::exit(ui, Exit::Close); \
+        crate::playback::player_keys::stop_playback(ui); \
+        crate::playback::browse_playback::hold(ui); }";
+    assert_eq!(
+        shell_hand_runs_leave_steps("shell/desktop.rs", copy),
+        ["shell/desktop.rs: hide"]
+    );
+    let pair = "fn hide(ui: Owner) { pip::exit(ui, Exit::Close); stop_playback(ui); }";
+    assert_eq!(
+        shell_hand_runs_leave_steps("shell/back.rs", pair),
+        ["shell/back.rs: hide"]
+    );
+    assert!(shell_hand_runs_leave_steps("playback/player_keys.rs", copy).is_empty());
+    assert!(shell_hand_runs_leave_steps("root/pip.rs", copy).is_empty());
+    let alone = "fn back(ui: Owner) { crate::playback::pip::exit(ui, Exit::BackToApp); }\n\
+        fn stop(ui: Owner) { stop_playback(ui); }";
+    assert!(shell_hand_runs_leave_steps("shell/back.rs", alone).is_empty());
+    let owner = "fn hide(ui: Owner) { crate::playback::player_keys::leave_for_background(ui); }";
+    assert!(shell_hand_runs_leave_steps("shell/desktop.rs", owner).is_empty());
+    let words = "fn n() { log(\"stop_playback pip::exit\"); /* browse_playback::hold */ }";
+    assert!(shell_hand_runs_leave_steps("shell/desktop.rs", words).is_empty());
+    let test_only = "#[cfg(test)]\nmod tests { fn t() { stop_playback(ui); pip::exit(ui, a); } }";
+    assert!(shell_hand_runs_leave_steps("shell/desktop.rs", test_only).is_empty());
+}
+
 #[test]
 fn stop_to_guide_check_finds_hand_run_copies() {
     let copy = "fn gone(ui: Owner) { command(ui, PlayerCommand::SetPlaying(None)); stop(ui); \
