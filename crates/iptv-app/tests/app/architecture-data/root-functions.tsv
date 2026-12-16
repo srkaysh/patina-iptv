@@ -292,6 +292,7 @@ root/panels.rs	channel_number_digits	entry-point	-
 root/panels.rs	command	builder-or-workflow	-
 root/panels.rs	enabled	builder-or-workflow	-
 root/panels.rs	expire_channel_number	builder-or-workflow	-
+root/panels.rs	present_started	builder-or-workflow	-
 root/panels.rs	push_digit	entry-point	-
 root/panels.rs	select	command	-
 root/panels.rs	show_playing	builder-or-workflow	-
@@ -498,7 +499,7 @@ root/sports_tune.rs	can_add_to_multiview	builder-or-workflow	-
 root/sports_tune.rs	cancel	forwarder	-
 root/sports_tune.rs	defer_main_reauthorization	command	-
 root/sports_tune.rs	drop_work	builder-or-workflow	-
-root/sports_tune.rs	fullscreen	builder-or-workflow	-
+root/sports_tune.rs	fullscreen	forwarder	-
 root/sports_tune.rs	now	fact	-
 root/sports_tune.rs	playing_action	builder-or-workflow	-
 root/sports_tune.rs	provide	builder-or-workflow	-
