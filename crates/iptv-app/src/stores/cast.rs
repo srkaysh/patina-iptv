@@ -217,7 +217,9 @@ struct Scans {
 /// Per-window store for Cast, AirPlay, and receiver pairing prompts.
 #[derive(Clone, Copy)]
 pub(crate) struct CastStore {
-    owner: Owner,
+    /// The window root this store was built on. A handle that outlives a
+    /// caller's child owner must be tied to this one.
+    pub(crate) owner: Owner,
     state: Signal<State>,
     busy: Memo<bool>,
     paused_intent: Memo<Option<bool>>,
@@ -378,12 +380,6 @@ impl CastStore {
 
     pub(crate) fn is_busy(&self) -> bool {
         self.busy.get()
-    }
-
-    /// The window root this store was built on. A handle that outlives a
-    /// caller's child owner must be tied to this one.
-    pub(crate) fn owner(&self) -> Owner {
-        self.owner
     }
 
     pub(crate) fn paused_intent(&self) -> Option<bool> {

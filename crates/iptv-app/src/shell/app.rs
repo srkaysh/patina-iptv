@@ -1624,10 +1624,11 @@ mod window_test {
     pub(crate) fn install_secondary_for_window_test(
         local: Owner,
         parent: Owner,
+        surface: usize,
         probe: impl Fn(Owner) + 'static,
     ) {
         local.run(|| provide_context(SecondaryConstructionProbe(Rc::new(probe))));
-        install_secondary_window_stores(local, parent, 1);
+        install_secondary_window_stores(local, parent, surface);
     }
 
     pub(super) fn before_publish(local: Owner) {

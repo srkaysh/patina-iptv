@@ -297,11 +297,6 @@ impl RecordingsStore {
         self.announce_retired_once();
     }
 
-    #[cfg(test)]
-    pub(crate) fn is_bound(&self) -> bool {
-        self.bound.with(|bound| *bound)
-    }
-
     pub(crate) fn bind(&self) {
         #[cfg(test)]
         self.bound.with(|bound| *bound = true);
@@ -954,6 +949,19 @@ impl RecordingsStore {
 
     pub(crate) fn local_offset_minutes(&self, unix: i64) -> i32 {
         self.port().local_offset_minutes(unix)
+    }
+}
+
+/// Test-only reads of what the window's bind steps did. They live in a
+/// `#[cfg(test)]` module so the production public-function counts stay put.
+#[cfg(test)]
+mod bind_probe {
+    use super::*;
+
+    impl RecordingsStore {
+        pub(crate) fn is_bound(&self) -> bool {
+            self.bound.with(|bound| *bound)
+        }
     }
 }
 

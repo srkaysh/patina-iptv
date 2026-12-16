@@ -238,6 +238,8 @@ pub(crate) fn bind(owner: Owner, store: MenuStore) {
         crate::root::recordings::subscribe(owner);
         store.track_sports();
         untracked(|| {
+            #[cfg(test)]
+            store.note_bind_run();
             store.on_external_changed();
             store.sync_rows();
         });

@@ -212,7 +212,7 @@ fn a_secondary_cannot_resolve_the_main_store_set() {
     ports.sports_default = || true;
     let runtime = Rc::new(iptv_runtime::Runtime::new(ports));
     crate::wiring::runtime_owner::with_runtime(runtime.clone(), || {
-        let (main, ()) = create_root(|| {
+        let (main, nested) = create_root(|| {
             let main = Owner::current();
             crate::shell::app::install_main_for_window_test();
             assert!(matches!(WindowSet::of(main), Some(WindowSet::Main(_))));
@@ -230,6 +230,7 @@ fn a_secondary_cannot_resolve_the_main_store_set() {
                 crate::shell::app::install_secondary_for_window_test(
                     secondary,
                     main,
+                    1,
                     move |owner| {
                         assert_eq!(owner, secondary);
                         assert!(WindowSet::of(owner).is_none());
@@ -258,7 +259,7 @@ fn a_secondary_cannot_resolve_the_main_store_set() {
                         .is_none()
                 );
                 assert_installed_pickers(main, secondary);
-                assert_construction_binds(main, secondary);
+                assert_construction_binds(main, secondary, 1);
                 assert_missing_main_only_features(secondary);
                 let before = crate::root::shared::settings_version(secondary);
                 runtime.bind(move |event| {
@@ -273,25 +274,47 @@ fn a_secondary_cannot_resolve_the_main_store_set() {
                 assert_eq!(crate::root::shared::settings_version(secondary), before + 1);
                 runtime.unbind();
             });
-            secondary.dispose();
-            assert!(WindowSet::of(secondary).is_none());
-            assert!(WindowSet::picker(secondary).is_none());
-            assert!(matches!(WindowSet::of(main), Some(WindowSet::Main(_))));
+            secondary
         });
-        sibling_window_installs_its_own_binds(main);
-        main.dispose();
+        let sibling = sibling_window_installs_its_own_binds(main);
+        // The fixture runs inside one reactive round: the windows' effects
+        // wait for its end, so reading what they did needs an effect made
+        // after theirs, which runs after them in creation order. The windows
+        // are disposed from it, since a disposed effect never runs.
+        after_the_windows_effects(move || {
+            assert_shared_binds(main, "main window");
+            assert_shared_binds(nested, "a player window nested in the main root");
+            assert_shared_binds(sibling, "a player window beside the main root");
+            nested.dispose();
+            assert!(WindowSet::of(nested).is_none());
+            assert!(WindowSet::picker(nested).is_none());
+            sibling.dispose();
+            assert!(WindowSet::of(sibling).is_none());
+            assert!(matches!(WindowSet::of(main), Some(WindowSet::Main(_))));
+            main.dispose();
+        });
+    });
+}
+
+/// Runs `check` once, after the effects the fixture queued so far.
+fn after_the_windows_effects(check: impl FnOnce() + 'static) {
+    let check = std::cell::RefCell::new(Some(check));
+    effect(move || {
+        if let Some(check) = check.borrow_mut().take() {
+            untracked(check);
+        }
     });
 }
 
 /// Each window's construction ran the binds its features need. A missing
 /// bind would otherwise degrade silently: these handles read as absent.
-fn assert_construction_binds(main: Owner, secondary: Owner) {
+fn assert_construction_binds(main: Owner, secondary: Owner, surface: usize) {
     let tune_surface =
         |owner: Owner| root::live_tune::LiveTuneEpoch::of(owner).map(|epoch| epoch.surface);
     assert_eq!(tune_surface(main), Some(0), "main window tune epoch");
     assert_eq!(
         tune_surface(secondary),
-        Some(1),
+        Some(surface),
         "a player window tunes its own surface"
     );
     assert!(
@@ -309,30 +332,49 @@ fn assert_construction_binds(main: Owner, secondary: Owner) {
     assert!(recordings.is_bound(), "main window started recordings");
 }
 
+/// The binds every window runs through `bind_window`: each one's effect has
+/// run at least once, which the counters record (they move only inside
+/// those effects). Call it after the fixture's effects have run.
+fn assert_shared_binds(owner: Owner, window: &str) {
+    let lookup = || owner.run(WindowSet::lookup);
+    assert!(
+        lookup().menu().expect("menu store").bind_runs() > 0,
+        "{window}: menu bind"
+    );
+    assert!(
+        lookup().panels().expect("panels store").offer_runs() > 0,
+        "{window}: offered panel controls bind"
+    );
+    assert!(
+        lookup().search().expect("search store").data_checks() > 0,
+        "{window}: search data effect"
+    );
+}
+
 /// Production mounts a desktop player window beside the main window, not
 /// inside it (`shell/app.rs`, `player_windows::windows`): nothing the main
 /// root provides is visible from the secondary root by context lookup. The
 /// root is created outside the main root's closure, with the same main window
 /// still live (a second main window in one fixture would trip the process-wide
-/// diagnostics storage and the kit's window facts).
-fn sibling_window_installs_its_own_binds(main: Owner) {
+/// diagnostics storage and the kit's window facts). It takes surface 2: the
+/// nested window is still live and the search registry is keyed by surface.
+fn sibling_window_installs_its_own_binds(main: Owner) -> Owner {
     let (secondary, ()) = create_root(|| {
         let secondary = Owner::current();
         assert!(
             WindowSet::of(secondary).is_none(),
             "a sibling root cannot see the main window's stores"
         );
-        crate::shell::app::install_secondary_for_window_test(secondary, main, |_| {});
+        crate::shell::app::install_secondary_for_window_test(secondary, main, 2, |_| {});
     });
     assert!(matches!(WindowSet::of(main), Some(WindowSet::Main(_))));
     assert!(matches!(
         WindowSet::of(secondary),
         Some(WindowSet::Secondary(_))
     ));
-    assert_construction_binds(main, secondary);
+    assert_construction_binds(main, secondary, 2);
     assert_missing_main_only_features(secondary);
-    secondary.dispose();
-    assert!(WindowSet::of(secondary).is_none());
+    secondary
 }
 
 fn assert_installed_pickers(main: Owner, secondary: Owner) {
