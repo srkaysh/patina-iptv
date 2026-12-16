@@ -356,7 +356,10 @@ impl Nav {
                 self.back_in = None;
                 self.presses.cancel();
                 PressEnding {
-                    guard: None,
+                    // A held Back's release goes to whatever covered the app,
+                    // never to Patina, so a guard a Long Back armed would
+                    // swallow the viewer's next Back instead.
+                    guard: Some(GuardStep::Disarm),
                     release_controls: held.is_some(),
                 }
             }
