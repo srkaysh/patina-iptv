@@ -9,9 +9,11 @@ fake-store	stores/cast.rs	tests::cast_rollback_and_queued_play_here_use_committe
 fake-store	stores/cast.rs	tests::cast_select_with_real_root_hooks_cancels_pending_external_handoff
 fake-store	stores/cast.rs	tests::receiver_discovery_does_not_notify_remote_controls
 fake-store	stores/channels_list.rs	tests::a_hold_cannot_open_the_replacement_channel_menu
+fake-store	stores/channels_list.rs	tests::a_refused_multiview_pick_keeps_the_list_open_without_playing
 fake-store	stores/channels_list.rs	tests::a_release_cannot_play_the_replacement_channel
 fake-store	stores/channels_list.rs	tests::a_replaced_source_cancels_a_press_even_when_the_channel_key_is_reused
 fake-store	stores/channels_list.rs	tests::a_scroll_or_group_preview_cancels_a_recycled_channel_hold
+fake-store	stores/channels_list.rs	tests::an_admitted_multiview_pick_closes_the_list_without_playing
 fake-store	stores/channels_list.rs	tests::list_reuse_group_controls
 fake-store	stores/channels_list.rs	tests::list_reuse_group_filter_hold
 fake-store	stores/channels_list.rs	tests::list_reuse_group_filter_release
@@ -21,6 +23,10 @@ fake-store	stores/channels_list.rs	tests::list_reuse_group_scroll_release
 fake-store	stores/channels_list.rs	tests::list_reuse_group_source_replaced_on_hold
 fake-store	stores/channels_list.rs	tests::list_reuse_group_source_replaced_on_release
 fake-store	stores/channels_list.rs	tests::open_select_plays_and_close_notifies_multiview
+fake-store	stores/channels_list.rs	tests::outside_multiview_the_list_menus_zaps_and_pauses
+fake-store	stores/channels_list.rs	tests::picking_for_multiview_can_pick_the_playing_channel
+fake-store	stores/channels_list.rs	tests::picking_for_multiview_refuses_menus_zapping_and_pause
+fake-store	stores/channels_list.rs	tests::the_groups_column_offers_its_menu_only_outside_multiview_picking
 fake-store	stores/chooser.rs	tests::receiver_presses_follow_the_id_only_in_the_original_picker
 fake-store	stores/custom_groups.rs	tests::a_failed_copy_member_load_recovers_groups_after_a_background_reload
 fake-store	stores/custom_groups.rs	tests::backing_out_during_a_copy_or_its_reload_updates_the_count_and_keeps_focus
