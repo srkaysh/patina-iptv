@@ -2333,6 +2333,53 @@ mod tests {
         owner.dispose();
     }
 
+    /// The PIN prompt for an on-demand title names that title's own kind: a
+    /// movie, a series or an episode is never asked for as a live channel.
+    #[test]
+    fn a_title_pin_request_names_the_titles_own_kind() {
+        use iptv_core::parental::ContentKind;
+        let rt = nsh_core::element::Runtime::default();
+        let _entered = rt.enter();
+        for (kind, expected) in [
+            (Kind::Movie, ContentKind::Movie),
+            (Kind::Series, ContentKind::Series),
+            (Kind::Episode, ContentKind::Episode),
+        ] {
+            let queue = Rc::new(TestQueue::default());
+            let state = Rc::new(RefCell::new(FakeVodState::default()));
+            let asked = Rc::new(RefCell::new(Vec::new()));
+            let record = Rc::clone(&asked);
+            let (owner, store) = create_root(|| {
+                VodStore::new(
+                    FakeVodPort(Rc::clone(&state)),
+                    QueuePort(Rc::clone(&queue)),
+                    VodHooks {
+                        request_parental: Rc::new(move |target, _, _| {
+                            record.borrow_mut().push(target);
+                        }),
+                        ..VodHooks::default()
+                    },
+                )
+            });
+            let key = Key {
+                source: 7,
+                kind,
+                id: "generated-title".into(),
+            };
+            store.select(key);
+            assert_eq!(
+                *asked.borrow(),
+                [Target {
+                    source: 7,
+                    kind: expected,
+                    id: "generated-title".into(),
+                }],
+                "{kind:?}"
+            );
+            owner.dispose();
+        }
+    }
+
     #[test]
     fn progress_refresh_preserves_a_title_choice_waiting_for_authorization() {
         let rt = nsh_core::element::Runtime::default();
