@@ -380,6 +380,12 @@ impl CastStore {
         self.busy.get()
     }
 
+    /// The window root this store was built on. A handle that outlives a
+    /// caller's child owner must be tied to this one.
+    pub(crate) fn owner(&self) -> Owner {
+        self.owner
+    }
+
     pub(crate) fn paused_intent(&self) -> Option<bool> {
         self.paused_intent.get()
     }

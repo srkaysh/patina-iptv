@@ -441,7 +441,7 @@ enum Resume {
 /// window has one: a player window keeps local transport.
 pub(crate) fn cast_playback(ui: Owner) -> CastPlayback {
     crate::root::cast::store(ui)
-        .map(|store| CastPlayback::new(ui, store))
+        .map(|store| CastPlayback::new(store.owner(), store))
         .unwrap_or_default()
 }
 
