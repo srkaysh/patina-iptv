@@ -432,6 +432,103 @@ fn multiview_follow_closes_the_channel_list_picking_for_a_removed_tile() {
     });
 }
 
+/// A Replace pick whose tile's channel leaves the guide while another tile's
+/// stays: the session goes on with that tile, and the picker must not stay
+/// open for a pick that no longer exists (`Multiview::remove` clears it, and
+/// a choice in the picker would then be dropped).
+#[test]
+fn multiview_follow_closes_the_picker_for_a_replace_whose_tile_went_while_a_tile_stays() {
+    with_fixture(|fx| {
+        let ui = fx.owner;
+        prime_playing_fullscreen(&fx, 0);
+        multiview::open(ui);
+        assert!(multiview::picked(ui, 1));
+        multiview::key(ui, Action::ShowMenu);
+        let replace = root::multiview::state_untracked(ui)
+            .and_then(|m| match m.dialog() {
+                Some(iptv_presentation::multiview::Dialog::Options { items, .. }) => items
+                    .iter()
+                    .position(|a| *a == iptv_presentation::multiview::TileAction::Replace),
+                _ => None,
+            })
+            .expect("the tile's menu offers Replace");
+        multiview::choose(ui, replace);
+        assert!(multiview::picking(ui), "Replace starts a pick");
+        root::multiview::picker_command(ui, root::multiview::PickerCommand::CloseOnly);
+        root::channels_list::open(ui, ListMode::Overlay);
+        assert!(
+            root::channels_list::is_open(ui) && multiview::picking(ui),
+            "the list is open to pick"
+        );
+        let target = root::multiview::state_untracked(ui)
+            .and_then(|m| match m.pick() {
+                Some(iptv_presentation::multiview::Pick::Replace(tile)) => Some(tile),
+                _ => None,
+            })
+            .expect("the pick replaces a tile");
+
+        // The target tile's channel left the guide; the other tile's stays.
+        let key0 = fx.runtime.schedule().channel_key(0);
+        let key1 = fx.runtime.schedule().channel_key(1);
+        let surfaces = root::multiview::tile_surfaces_untracked(ui);
+        let (target_surface, kept_surface) = (surfaces[target], surfaces[1 - target]);
+        let key_of = |surface: usize| {
+            if surface == 0 {
+                key0.clone()
+            } else {
+                key1.clone()
+            }
+        };
+        fx.player
+            .stream(target_surface)
+            .key
+            .set(Some("missing target tile".into()));
+        fx.player.stream(kept_surface).key.set(key_of(kept_surface));
+        assert!(multiview::follow(ui));
+
+        assert!(multiview::session(ui), "the kept tile keeps the session");
+        assert_eq!(root::multiview::tile_surfaces_untracked(ui), [kept_surface]);
+        assert!(!multiview::picking(ui), "the pick went with its tile");
+        assert!(
+            !root::channels_list::is_open(ui),
+            "the list stayed open to pick for a tile that is gone"
+        );
+        fx.dispose();
+    });
+}
+
+/// An Add pick stays valid whichever tile goes, so the picker stays open for
+/// it when a tile's channel leaves the guide and another stays.
+#[test]
+fn multiview_follow_keeps_the_picker_for_an_add_when_a_tile_goes() {
+    with_fixture(|fx| {
+        let ui = fx.owner;
+        prime_playing_fullscreen(&fx, 0);
+        multiview::open(ui);
+        assert!(multiview::picked(ui, 1));
+        multiview::add(ui);
+        assert!(multiview::picking(ui), "Add starts a pick");
+        assert!(root::multiview::picker_is_open(ui));
+
+        let key0 = fx.runtime.schedule().channel_key(0);
+        fx.player.stream(0).key.set(key0);
+        fx.player
+            .stream(1)
+            .key
+            .set(Some("missing second tile".into()));
+        assert!(multiview::follow(ui));
+
+        assert!(multiview::session(ui));
+        assert_eq!(root::multiview::tile_surfaces_untracked(ui), [0]);
+        assert!(multiview::picking(ui), "the Add pick is still pending");
+        assert!(
+            root::multiview::picker_is_open(ui),
+            "the picker stays open for an Add"
+        );
+        fx.dispose();
+    });
+}
+
 #[test]
 fn multiview_hint_timer_dismisses_hint_and_ignores_disposed_window() {
     // 1. Live window: hint dismisses after HINT_MS (5000 ms).

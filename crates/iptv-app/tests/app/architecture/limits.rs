@@ -782,31 +782,531 @@ fn tune_state_check_finds_a_counter_a_stage_field_and_a_revived_name() {
 }
 
 /// The machine is pure: no owner, runtime, store or window, so its policy is
-/// testable without NSH or a clock.
+/// testable without NSH or a clock. Three things keep it so, each with a
+/// positive control (`the_purity_checks_find_what_they_guard`):
 ///
-/// A backstop, not the enforcement: `iptv-presentation` does not depend on
-/// `nsh_core`, `iptv_runtime` or `iptv_app`, so Cargo already refuses an
-/// import of them and this check cannot fail for that reason. It fails only
-/// if someone adds such a dependency edge or defines a local type with one of
-/// these names (found by the tests review of #1080).
+/// * the crate's manifest lists no dependency on the runtime or app crates or
+///   on any `nsh*` crate, in the inline, dotted and `[dependencies.name]`
+///   forms and under a `package = ".."` rename (Cargo then refuses the
+///   import, so this is where an edge would first appear);
+/// * the machine's `use` items start only at `crate`, `super`, `std`, `core`
+///   or `alloc`;
+/// * its code names none of the owner-world types, and no clock type: its
+///   time comes in as an event.
+const TUNE_MACHINE_FORBIDDEN_DEPENDENCIES: [&str; 2] = ["iptv-runtime", "iptv-app"];
+const TUNE_MACHINE_FORBIDDEN_DEPENDENCY_PREFIX: &str = "nsh";
+const TUNE_MACHINE_ALLOWED_ROOTS: [&str; 6] = ["crate", "super", "self", "std", "core", "alloc"];
+const TUNE_MACHINE_FORBIDDEN_NAMES: [&str; 8] = [
+    "Owner",
+    "Stored",
+    "nsh_core",
+    "iptv_app",
+    "iptv_runtime",
+    "Runtime",
+    "Instant",
+    "SystemTime",
+];
+
+fn forbidden_tune_dependency(name: &str) -> bool {
+    TUNE_MACHINE_FORBIDDEN_DEPENDENCIES.contains(&name)
+        || name.starts_with(TUNE_MACHINE_FORBIDDEN_DEPENDENCY_PREFIX)
+}
+
+/// The crate a manifest line renames with `package = "name"`, if it does.
+fn renamed_package(line: &str) -> Option<&str> {
+    let after = line
+        .split_once("package")?
+        .1
+        .trim_start()
+        .strip_prefix('=')?;
+    let quoted = after.trim_start().strip_prefix('"')?;
+    quoted.split('"').next()
+}
+
+fn tune_machine_purity_problems(source: &str, manifest: &str) -> Vec<String> {
+    let mut problems = Vec::new();
+    let mut in_dependencies = false;
+    for line in manifest.lines() {
+        let line = line.split('#').next().unwrap_or("").trim();
+        if line.starts_with('[') {
+            let table = line.trim_start_matches('[').trim_end_matches(']').trim();
+            // `[dependencies]`, `[target.x.dependencies]` and the table form
+            // `[dependencies.name]`; the dev- and build- kinds are not the
+            // machine's own.
+            let named = table
+                .strip_prefix("dependencies.")
+                .or_else(|| table.split_once(".dependencies.").map(|(_, name)| name));
+            in_dependencies =
+                table == "dependencies" || table.ends_with(".dependencies") || named.is_some();
+            if let Some(name) = named.map(|name| name.trim_matches('"'))
+                && forbidden_tune_dependency(name)
+            {
+                problems.push(format!("the manifest depends on {name}"));
+            }
+            continue;
+        }
+        if !in_dependencies {
+            continue;
+        }
+        let name = line
+            .split(['=', '.'])
+            .next()
+            .unwrap_or("")
+            .trim()
+            .trim_matches('"');
+        if forbidden_tune_dependency(name) {
+            problems.push(format!("the manifest depends on {name}"));
+        }
+        if let Some(package) = renamed_package(line)
+            && forbidden_tune_dependency(package)
+        {
+            problems.push(format!("the manifest depends on {package} (renamed)"));
+        }
+    }
+    let code = shipped(source);
+    let tokens = rust_tokens(&code);
+    for (i, token) in tokens.iter().enumerate() {
+        if *token == "use"
+            // `use ::name` starts at `name`.
+            && let Some(root) = tokens
+                .get(i + 1)
+                .filter(|root| **root != "::")
+                .or_else(|| tokens.get(i + 2))
+            && !TUNE_MACHINE_ALLOWED_ROOTS.contains(root)
+        {
+            problems.push(format!("a `use` starts at {root}"));
+        }
+        if TUNE_MACHINE_FORBIDDEN_NAMES.contains(token) {
+            problems.push(format!("the machine names {token}"));
+        }
+    }
+    problems
+}
+
 #[test]
-fn the_tune_machine_names_no_owner_store_or_runtime() {
-    let path =
+fn the_tune_machine_depends_on_and_names_no_owner_store_or_runtime() {
+    let machine =
         Path::new(env!("CARGO_MANIFEST_DIR")).join("../iptv-presentation/src/playback/tune.rs");
-    let tokens_source = shipped(&std::fs::read_to_string(&path).unwrap());
-    let tokens = rust_tokens(&tokens_source);
-    let named: Vec<&str> = [
-        "Owner",
-        "Stored",
-        "nsh_core",
-        "iptv_app",
-        "iptv_runtime",
-        "Runtime",
-    ]
-    .into_iter()
-    .filter(|name| tokens.contains(name))
-    .collect();
-    assert!(named.is_empty(), "the tune machine names {named:?}");
+    let manifest = Path::new(env!("CARGO_MANIFEST_DIR")).join("../iptv-presentation/Cargo.toml");
+    let source = std::fs::read_to_string(&machine).unwrap();
+    let manifest = std::fs::read_to_string(&manifest).unwrap();
+    // The scan reads what it should: the machine's own code, and a manifest
+    // with dependencies in it.
+    assert!(source.contains("pub fn step("), "not the tune machine");
+    assert!(
+        manifest.contains("iptv-core"),
+        "not the presentation manifest"
+    );
+    let problems = tune_machine_purity_problems(&source, &manifest);
+    assert!(problems.is_empty(), "{}", problems.join("\n"));
+}
+
+#[test]
+fn the_purity_checks_find_what_they_guard() {
+    let manifest = "[package]\nname = \"p\"\n\n[dependencies]\niptv-core.workspace = true\n";
+    let clean = "use super::Stage;\nuse std::collections::VecDeque;\nfn step() {}\n";
+    assert!(tune_machine_purity_problems(clean, manifest).is_empty());
+
+    let edge = format!("{manifest}nsh-core.workspace = true\n");
+    assert_eq!(tune_machine_purity_problems(clean, &edge).len(), 1);
+    let dotted = format!("{manifest}iptv-runtime = {{ path = \"../r\" }}\n");
+    assert_eq!(tune_machine_purity_problems(clean, &dotted).len(), 1);
+    let dev = format!("{manifest}\n[dev-dependencies]\nnsh-core.workspace = true\n");
+    assert!(
+        tune_machine_purity_problems(clean, &dev).is_empty(),
+        "dev-dependencies are tests, not the machine"
+    );
+
+    // The other spellings of a manifest edge: a dependency table, a rename,
+    // any `nsh*` crate, and a comment on the header.
+    for edit in [
+        "\n[dependencies.iptv-runtime]\npath = \"../r\"\n",
+        "\n[dependencies] # the machine's\nnsh-base.workspace = true\n",
+        "\n[target.'cfg(unix)'.dependencies]\nrt = { package = \"iptv-app\", path = \"../a\" }\n",
+        "\n[dependencies.rt]\npackage = \"iptv-runtime\"\n",
+        "\n[dependencies]\n\"iptv-app\" = { path = \"../a\" }\n",
+    ] {
+        let edited = format!("{manifest}{edit}");
+        assert_eq!(
+            tune_machine_purity_problems(clean, &edited).len(),
+            1,
+            "{edit}"
+        );
+    }
+    let build = format!("{manifest}\n[build-dependencies.nsh-core]\npath = \"../n\"\n");
+    assert!(tune_machine_purity_problems(clean, &build).is_empty());
+    // A clock, and a `use` that starts with `::`.
+    let clock = "fn step() { let _ = std::time::Instant::now(); }\n";
+    assert_eq!(tune_machine_purity_problems(clock, manifest).len(), 1);
+    let rooted = "use ::iptv_providers::X;\nfn step() {}\n";
+    assert_eq!(tune_machine_purity_problems(rooted, manifest).len(), 1);
+
+    let imported = "use nsh_core::prelude::untracked;\nfn step() {}\n";
+    let problems = tune_machine_purity_problems(imported, manifest);
+    assert!(
+        problems
+            .iter()
+            .any(|p| p.contains("`use` starts at nsh_core"))
+    );
+    assert!(problems.iter().any(|p| p.contains("names nsh_core")));
+    let local = "struct Owner;\nfn step(_: Owner) {}\n";
+    assert_eq!(tune_machine_purity_problems(local, manifest).len(), 2);
+
+    let words = "// Owner, Stored\nfn step() { log(\"use iptv_app::X; Runtime\"); }\n";
+    assert!(tune_machine_purity_problems(words, manifest).is_empty());
+    let in_test = "fn step() {}\n#[cfg(test)]\nmod tests { use nsh_core::Owner; }\n";
+    assert!(tune_machine_purity_problems(in_test, manifest).is_empty());
+}
+
+/// The only files that may name the tune machine's module, and the events
+/// each one sends to it. Nearly every event can park, drop or resume the
+/// session a choice displaced (`TuneState::parked`); `Hold`, `Forget`,
+/// `Continue`, `NextAuxiliary` and `PriorChannelTried` are the ones that
+/// never do. So the list is the whole vocabulary, by sender:
+///
+/// * `root/live_tune.rs`: the interpreter and the handle's methods (the
+///   viewer's actions, the playback and surface facts, the runtime's and
+///   the interpreter's answers);
+/// * `root/live_tune/selection.rs`: Back on a tune;
+/// * `root/sports_tune.rs`: Sports' own work (held, staged, forgotten,
+///   rejected, ended, a deferred reauthorization).
+///
+/// A new sender is an edit here, reviewed as a new way to move the parked
+/// session. The player and every other feature report through the handle's
+/// methods (`LiveTuneEpoch::leave`, `choose_live`, ...), never by event.
+const TUNE_EVENT_SENDERS: [(&str, &[&str]); 3] = [
+    (
+        "root/live_tune.rs",
+        &[
+            "Continue",
+            "NextAuxiliary",
+            "OnDemandStarted",
+            "PendingEnded",
+            "PriorChannelTried",
+            "Reopen",
+            "Request",
+            "RequestTile",
+            "ReturnedToCurrent",
+            "StageReleased",
+            "SurfaceOwned",
+            "Watch",
+        ],
+    ),
+    ("root/live_tune/selection.rs", &["Back"]),
+    (
+        "root/sports_tune.rs",
+        &[
+            "DeferReauthorization",
+            "Forget",
+            "Hold",
+            "PendingEnded",
+            "Rejected",
+            "Staged",
+        ],
+    ),
+];
+
+/// Whether `tokens` name the tune machine's module: the path
+/// `playback::tune`, written out, or as an item of a `playback::{..}` group;
+/// the module reached through a glob or an alias of `playback`
+/// (`playback::*`, `playback as pb`), which is `tune::Event` or `tune::{..}`
+/// with another prefix.
+fn names_tune_machine(tokens: &[&str]) -> bool {
+    for (i, token) in tokens.iter().enumerate() {
+        if *token == "tune"
+            && tokens.get(i + 1) == Some(&"::")
+            && matches!(tokens.get(i + 2), Some(&"Event" | &"{" | &"*"))
+        {
+            return true;
+        }
+        if *token != "playback" {
+            continue;
+        }
+        if tokens.get(i + 1) == Some(&"as") || tokens.get(i + 1..i + 3) == Some(&["::", "*"]) {
+            return true;
+        }
+        if tokens.get(i + 1) != Some(&"::") {
+            continue;
+        }
+        match tokens.get(i + 2) {
+            Some(&"tune") => return true,
+            Some(&"{") => {
+                let end = skip_balanced(tokens, i + 2, "{", "}");
+                let mut depth = 0usize;
+                for token in &tokens[i + 2..end] {
+                    match *token {
+                        "{" => depth += 1,
+                        "}" => depth -= 1,
+                        "tune" if depth == 1 => return true,
+                        _ => {}
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    false
+}
+
+/// For each shipped file naming the tune machine, the events it names.
+fn tune_event_senders(files: &[(String, String)]) -> BTreeMap<String, BTreeSet<String>> {
+    let mut senders = BTreeMap::new();
+    for (name, source) in files {
+        let code = shipped(source);
+        let tokens = rust_tokens(&code);
+        if !names_tune_machine(&tokens) {
+            continue;
+        }
+        let events = tokens
+            .windows(3)
+            .filter(|w| w[0] == "Event" && w[1] == "::")
+            .map(|w| w[2].to_owned())
+            .collect::<BTreeSet<_>>();
+        senders.insert(name.clone(), events);
+    }
+    senders
+}
+
+/// Whether a `use` item hands on the module itself (`..::tune;`, `{tune, ..}`,
+/// `tune as t`, `tune::*`), not just a type from it (`tune::Stage`).
+fn reexports_tune_module(item: &[&str]) -> bool {
+    item.iter().enumerate().any(|(i, token)| {
+        *token == "tune"
+            && match item.get(i + 1) {
+                None => true,
+                Some(next) => [",", "}", "as"].contains(next) || item.get(i + 2) == Some(&"*"),
+            }
+    })
+}
+
+fn tune_event_problems(files: &[(String, String)], allowed: &[(&str, &[&str])]) -> Vec<String> {
+    let found = tune_event_senders(files);
+    let mut problems = Vec::new();
+    for (name, events) in &found {
+        let Some((_, listed)) = allowed.iter().find(|(file, _)| file == name) else {
+            problems.push(format!(
+                "{name} names the tune machine; only its owners may send it events"
+            ));
+            continue;
+        };
+        let listed: BTreeSet<String> = listed.iter().map(|e| (*e).to_owned()).collect();
+        for extra in events.difference(&listed) {
+            problems.push(format!(
+                "{name} sends Event::{extra}, which it is not listed for"
+            ));
+        }
+        for gone in listed.difference(events) {
+            problems.push(format!(
+                "{name} no longer sends Event::{gone}; update the list"
+            ));
+        }
+    }
+    // An alias hides the variants the list is about.
+    for (name, source) in files {
+        let code = shipped(source);
+        let tokens = rust_tokens(&code);
+        if names_tune_machine(&tokens) && tokens.windows(2).any(|w| w[0] == "Event" && w[1] == "as")
+        {
+            problems.push(format!("{name} renames the tune machine's Event"));
+        }
+    }
+    for (file, _) in allowed {
+        if !found.contains_key(*file) {
+            problems.push(format!(
+                "{file} no longer names the tune machine; update the list"
+            ));
+        }
+    }
+    // A module under an owner sees the owner's private imports (`use
+    // super::*;`, `use super::Event;`), so it can send events without ever
+    // naming the machine's path. Its own events are a listed edit too.
+    for (name, source) in files {
+        let under_an_owner = allowed.iter().any(|(owner, _)| {
+            name.strip_prefix(owner.trim_end_matches(".rs"))
+                .is_some_and(|rest| rest.starts_with('/'))
+        });
+        let test_file = name.ends_with("/tests.rs") || name.ends_with("_tests.rs");
+        let listed = allowed.iter().any(|(file, _)| file == name);
+        if !under_an_owner || test_file || listed {
+            continue;
+        }
+        let code = shipped(source);
+        let tokens = rust_tokens(&code);
+        if let Some(event) = tokens
+            .windows(3)
+            .find(|w| w[0] == "Event" && w[1] == "::")
+            .map(|w| w[2])
+        {
+            problems.push(format!(
+                "{name} sits under an owner and sends Event::{event}; list it or send through the owner"
+            ));
+        }
+    }
+    // Re-exporting the event type, the module or a type alias of the event
+    // would let any module send it unseen.
+    for (name, source) in files {
+        let code = shipped(source);
+        let tokens = rust_tokens(&code);
+        for (i, token) in tokens.iter().enumerate() {
+            if *token != "pub" {
+                continue;
+            }
+            // `pub use`, `pub(crate) use`, `pub(in path) use`, `pub type`.
+            let after = skip_balanced(&tokens, i + 1, "(", ")");
+            let item = tokens
+                .get(after..)
+                .unwrap_or(&[])
+                .split(|token| *token == ";")
+                .next()
+                .unwrap_or(&[]);
+            match tokens.get(after) {
+                Some(&"use") if item.contains(&"Event") || reexports_tune_module(item) => {
+                    problems.push(format!(
+                        "{name} re-exports the tune machine's Event or module"
+                    ));
+                }
+                Some(&"type")
+                    if item
+                        .split(|token| *token == "=")
+                        .nth(1)
+                        .is_some_and(|aliased| aliased.contains(&"Event")) =>
+                {
+                    problems.push(format!("{name} aliases the tune machine's Event"));
+                }
+                _ => {}
+            }
+        }
+    }
+    problems
+}
+
+#[test]
+fn only_the_tune_owners_send_events_to_the_tune_machine() {
+    let (root, files) = app_sources();
+    let sources: Vec<(String, String)> = files
+        .iter()
+        .map(|file| {
+            (
+                file_name(&root, file),
+                std::fs::read_to_string(file).unwrap(),
+            )
+        })
+        .collect();
+    let problems = tune_event_problems(&sources, &TUNE_EVENT_SENDERS);
+    assert!(problems.is_empty(), "{}", problems.join("\n"));
+
+    // Every listed event is the machine's own.
+    let machine =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../iptv-presentation/src/playback/tune.rs");
+    let machine = std::fs::read_to_string(machine).unwrap();
+    let machine = rust_tokens(&machine);
+    for (file, events) in TUNE_EVENT_SENDERS {
+        for event in events {
+            assert!(
+                machine.windows(3).any(|w| w == ["Event", "::", *event]),
+                "{file} is listed for Event::{event}, which the machine does not handle"
+            );
+        }
+    }
+}
+
+#[test]
+fn the_event_check_finds_a_new_sender_a_new_event_and_a_reexport() {
+    let allowed: [(&str, &[&str]); 1] = [("root/live_tune.rs", &["Watch"])];
+    let owner = |source: &str| vec![("root/live_tune.rs".to_owned(), source.to_owned())];
+    let watch = "use iptv_presentation::playback::tune::Event;\nfn f() { send(Event::Watch); }\n";
+    assert!(tune_event_problems(&owner(watch), &allowed).is_empty());
+
+    // A listed event the owner stopped sending, and a new one.
+    let other =
+        "use iptv_presentation::playback::tune::Event;\nfn f() { send(Event::SurfaceOwned); }\n";
+    assert_eq!(tune_event_problems(&owner(other), &allowed).len(), 2);
+
+    // An owner that no longer names the machine.
+    assert_eq!(tune_event_problems(&[], &allowed).len(), 1);
+
+    // Another file, however it names the module.
+    let direct = "use iptv_presentation::playback::tune::Event;\nfn f() { Event::SurfaceOwned; }";
+    let grouped = "use iptv_presentation::playback::{LiveHistoryTiming, tune::{Event, Why}};";
+    let qualified = "fn f() { iptv_presentation::playback::tune::Event::Back; }";
+    let module = "use iptv_presentation::playback;\nfn f() { playback::tune::Event::Back; }";
+    for source in [direct, grouped, qualified, module] {
+        let mut files = owner(watch);
+        files.push(("root/menu.rs".to_owned(), source.to_owned()));
+        let problems = tune_event_problems(&files, &allowed);
+        assert_eq!(problems.len(), 1, "{source}: {problems:?}");
+        assert!(problems[0].starts_with("root/menu.rs names the tune machine"));
+    }
+
+    // A glob or an alias of `playback` still reaches the module; an alias of
+    // the event hides its variants from the list.
+    let globbed = "use iptv_presentation::playback::*;\nfn f() { tune::Event::Back; }";
+    let aliased = "use iptv_presentation::playback as pb;\nfn f() { pb::tune::Event::Back; }";
+    for source in [globbed, aliased] {
+        let mut files = owner(watch);
+        files.push(("root/menu.rs".to_owned(), source.to_owned()));
+        let problems = tune_event_problems(&files, &allowed);
+        assert_eq!(problems.len(), 1, "{source}: {problems:?}");
+        assert!(problems[0].starts_with("root/menu.rs names the tune machine"));
+    }
+    let renamed = "use iptv_presentation::playback::tune::Event as E;\nfn f() { send(E::Watch); send(Event::Watch); }\n";
+    let problems = tune_event_problems(&owner(renamed), &allowed);
+    assert!(
+        problems.iter().any(|p| p.contains("renames")),
+        "{problems:?}"
+    );
+
+    // Words, other `tune` paths and test-only code are not the machine.
+    let mut files = owner(watch);
+    files.push((
+        "root/menu.rs".to_owned(),
+        "// playback::tune::Event\nfn f() { log(\"playback::tune\"); super::live_tune::tune(); }\n#[cfg(test)]\nmod tests { use iptv_presentation::playback::tune::Event; }\n".to_owned(),
+    ));
+    assert!(tune_event_problems(&files, &allowed).is_empty());
+
+    // A module under an owner reaches the owner's private import without
+    // naming the machine; a test file and a listed file do not count.
+    let child = "use super::*;\nfn f() { send(Event::Hold); }\n";
+    let mut files = owner(watch);
+    files.push(("root/live_tune/helper.rs".to_owned(), child.to_owned()));
+    let problems = tune_event_problems(&files, &allowed);
+    assert_eq!(problems.len(), 1, "{problems:?}");
+    assert!(problems[0].starts_with("root/live_tune/helper.rs sits under an owner"));
+    for exempt in ["root/live_tune/tests.rs", "root/live_tune/helper_tests.rs"] {
+        let mut files = owner(watch);
+        files.push((exempt.to_owned(), child.to_owned()));
+        assert!(tune_event_problems(&files, &allowed).is_empty(), "{exempt}");
+    }
+    let mut files = owner(watch);
+    files.push((
+        "root/live_tune/helper.rs".to_owned(),
+        "use super::*;\nfn f() { let e = Other::Hold; }\n".to_owned(),
+    ));
+    assert!(tune_event_problems(&files, &allowed).is_empty());
+
+    // The module and an alias of the event re-exported from an owner.
+    for source in [
+        "pub(super) use iptv_presentation::playback::tune;\nfn f() { send(Event::Watch); }\n",
+        "pub(super) use iptv_presentation::playback::{tune, Stage};\nfn f() { send(Event::Watch); }\n",
+        "pub(super) use iptv_presentation::playback::tune::*;\nfn f() { send(Event::Watch); }\n",
+        "use iptv_presentation::playback::tune::Event;\npub(crate) type E = Event;\nfn f() { send(Event::Watch); }\n",
+    ] {
+        let problems = tune_event_problems(&owner(source), &allowed);
+        assert_eq!(problems.len(), 1, "{source}: {problems:?}");
+    }
+    // A type from the module is not the module.
+    let stage = "pub(super) use iptv_presentation::playback::tune::Stage;\nfn f() { send(Event::Watch); }\n";
+    assert!(tune_event_problems(&owner(stage), &allowed).is_empty());
+    // An unrelated public type named Event is not the machine's.
+    let unrelated = "pub type Event = u8;\nfn f() { send(Event::Watch); }\n";
+    let own = "use iptv_presentation::playback::tune::Event;\n";
+    assert!(tune_event_problems(&owner(&format!("{own}{unrelated}")), &allowed).is_empty());
+
+    // A public re-export.
+    let reexport = "pub(super) use iptv_presentation::playback::tune::Event;\nfn f() { send(Event::Watch); }\n";
+    let problems = tune_event_problems(&owner(reexport), &allowed);
+    assert_eq!(problems.len(), 1);
+    assert!(problems[0].contains("re-exports"));
 }
 
 /// The steps that leave the playing content for an on-demand start run in
