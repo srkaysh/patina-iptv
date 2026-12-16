@@ -238,7 +238,8 @@ fn raw_cast_reads(file: &str, source: &str) -> Vec<String> {
     } else {
         return Vec::new();
     };
-    let tokens = rust_tokens(&shipped(source));
+    let production = shipped(source);
+    let tokens = rust_tokens(&production);
     tokens
         .iter()
         .enumerate()

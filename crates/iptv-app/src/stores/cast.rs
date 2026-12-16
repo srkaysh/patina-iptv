@@ -408,12 +408,12 @@ impl CastStore {
         self.port().native_cast_view()
     }
 
-    pub(crate) fn airplay_beside_cast(&self) -> bool {
+    fn airplay_beside_cast(&self) -> bool {
         let port = self.port();
         port.native_cast_available() && port.network_cast_available()
     }
 
-    pub(crate) fn airplay_in_use(&self) -> bool {
+    fn airplay_in_use(&self) -> bool {
         self.remote.get()
             && self
                 .port()
