@@ -50,6 +50,8 @@ pub fn follow(ui: nsh_core::prelude::Owner) -> bool {
         tests::observe_refresh(ui);
     }
     if !retained.any {
+        // As `end` does: a picker left open would have no session to pick for.
+        dismiss_picker(ui, untracked(|| super::picking(ui)));
         crate::root::multiview::command(ui, MultiviewCommand::Clear);
         #[cfg(test)]
         tests::observe_refresh(ui);
