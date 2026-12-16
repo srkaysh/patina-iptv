@@ -515,6 +515,7 @@ root/sports_watch.rs	bind_replay	command	-
 root/sports_watch.rs	channel_name	builder-or-workflow	-
 root/sports_watch.rs	confirm	forwarder	-
 root/sports_watch.rs	details_event	builder-or-workflow	-
+root/sports_watch.rs	game_panel_hides_results	builder-or-workflow	-
 root/sports_watch.rs	hand_off_to_channel	forwarder	-
 root/sports_watch.rs	hide	forwarder	-
 root/sports_watch.rs	is_confirmed	builder-or-workflow	-
@@ -522,13 +523,13 @@ root/sports_watch.rs	key	builder-or-workflow	-
 root/sports_watch.rs	kickoff	builder-or-workflow	-
 root/sports_watch.rs	live_game_playing_or_starting	builder-or-workflow	-
 root/sports_watch.rs	live_games	builder-or-workflow	-
-root/sports_watch.rs	live_score_privacy	builder-or-workflow	-
 root/sports_watch.rs	on_outcome	builder-or-workflow	-
 root/sports_watch.rs	on_screen	builder-or-workflow	-
 root/sports_watch.rs	open_hub	builder-or-workflow	-
 root/sports_watch.rs	pick	builder-or-workflow	-
 root/sports_watch.rs	playing	forwarder	-
 root/sports_watch.rs	previous	builder-or-workflow	-
+root/sports_watch.rs	protected_replay_event	builder-or-workflow	-
 root/sports_watch.rs	provide	builder-or-workflow	-
 root/sports_watch.rs	question	builder-or-workflow	-
 root/sports_watch.rs	rebind_replay	command	-
@@ -538,6 +539,7 @@ root/sports_watch.rs	returns_to_hub	builder-or-workflow	-
 root/sports_watch.rs	score_privacy	builder-or-workflow	-
 root/sports_watch.rs	seek_replay	builder-or-workflow	-
 root/sports_watch.rs	stop_rejected_candidate	builder-or-workflow	-
+root/sports_watch.rs	surface_score_privacy	builder-or-workflow	-
 root/sports_watch.rs	unconfirm	builder-or-workflow	-
 root/sports_watch.rs	unverified_badge	builder-or-workflow	-
 root/sports_watch.rs	verification_shortcut	builder-or-workflow	-

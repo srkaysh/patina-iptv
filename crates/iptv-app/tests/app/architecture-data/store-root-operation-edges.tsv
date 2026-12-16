@@ -464,8 +464,8 @@ playback/player_windows.rs	root::player_windows::sessions_untracked
 playback/player_windows.rs	root::shared::data_version
 playback/player_windows.rs	root::shared::guide_data
 playback/player_windows.rs	root::shared::list_version
-playback/player_windows.rs	root::sports_watch::live_score_privacy
 playback/player_windows.rs	root::sports_watch::score_privacy
+playback/player_windows.rs	root::sports_watch::surface_score_privacy
 playback/player_windows.rs	stores::window::SecondaryStores
 playback/rate_match.rs	stores::rate_match::RateMatchStore
 playback/seek.rs	root::chrome::keys_shown
@@ -1015,7 +1015,6 @@ root/sports.rs	root::menu::close_sports
 root/sports.rs	root::menu::open_sports
 root/sports.rs	root::play_bar::strip_open
 root/sports.rs	root::player::can_return
-root/sports.rs	root::player::playback
 root/sports.rs	root::player::playing
 root/sports.rs	root::player::surface
 root/sports.rs	root::player::try_player
@@ -1045,11 +1044,12 @@ root/sports.rs	root::sports_watch::From
 root/sports.rs	root::sports_watch::abandon
 root/sports.rs	root::sports_watch::abandon_unstarted
 root/sports.rs	root::sports_watch::details_event
+root/sports.rs	root::sports_watch::game_panel_hides_results
 root/sports.rs	root::sports_watch::hand_off_to_channel
 root/sports.rs	root::sports_watch::is_confirmed
 root/sports.rs	root::sports_watch::playing
+root/sports.rs	root::sports_watch::protected_replay_event
 root/sports.rs	root::sports_watch::provide
-root/sports.rs	root::sports_watch::replay_protects_scores
 root/sports.rs	root::sports_watch::returns_to_hub
 root/sports.rs	root::sports_watch::score_privacy
 root/sports.rs	root::sports_watch::unconfirm
@@ -1130,6 +1130,7 @@ root/sports_watch.rs	root::sports::open
 root/sports_watch.rs	root::sports::restore_preview
 root/sports_watch.rs	root::sports::store
 root/sports_watch.rs	root::sports::verified_live_listing
+root/sports_watch.rs	root::sports::visible
 root/sports_watch.rs	root::sports_tune::SportsPlaybackAction
 root/sports_watch.rs	root::sports_tune::cancel
 root/sports_watch.rs	root::sports_tune::fullscreen
