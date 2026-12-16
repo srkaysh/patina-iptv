@@ -858,9 +858,29 @@ pub(crate) fn score_privacy(ui: Owner) -> crate::kit::listing_labels::ScorePriva
     live_score_privacy(ui)
 }
 
+/// The decision for one player surface, asked on the main window's owner.
+/// A secondary window owns its live playback, so the main surface's
+/// protected replay does not hide its scores.
+pub(crate) fn surface_score_privacy(
+    ui: Owner,
+    surface: usize,
+) -> crate::kit::listing_labels::ScorePrivacy {
+    if surface == 0 {
+        score_privacy(ui)
+    } else {
+        live_score_privacy(ui)
+    }
+}
+
+/// The game panel over playback shields a protected replay's results. The
+/// hub itself follows the session choice, even while a replay previews.
+pub(crate) fn game_panel_hides_results(ui: Owner) -> bool {
+    !crate::root::sports::visible(ui) && replay_protects_scores(ui)
+}
+
 /// An independent live window follows the viewer's choice even while
 /// the main surface plays a protected replay.
-pub(crate) fn live_score_privacy(ui: Owner) -> crate::kit::listing_labels::ScorePrivacy {
+fn live_score_privacy(ui: Owner) -> crate::kit::listing_labels::ScorePrivacy {
     use crate::kit::listing_labels::ScorePrivacy;
     let hidden = crate::root::sports::store(ui)
         .is_none_or(|store| store.scores() == iptv_presentation::sports::Scores::Hidden);

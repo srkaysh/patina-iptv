@@ -348,7 +348,7 @@ fn player_window(
             let channel = crate::kit::listing_labels::channel_label(
                 &crate::channel_name(channel),
                 None,
-                crate::root::sports_watch::live_score_privacy(ui),
+                crate::root::sports_watch::surface_score_privacy(ui, surface),
             );
             // Which window has the sound shows in its title, where the
             // taskbar and window switcher show it too (`docs/interaction.md`).

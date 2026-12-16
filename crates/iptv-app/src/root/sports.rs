@@ -421,9 +421,7 @@ pub(crate) fn install(ui: Owner, runtime: Rc<iptv_runtime::Runtime>) -> Option<S
                 );
             }
         }),
-        hide_playback_results: Rc::new(move || {
-            !visible(ui) && super::sports_watch::replay_protects_scores(ui)
-        }),
+        hide_playback_results: Rc::new(move || super::sports_watch::game_panel_hides_results(ui)),
         replay_event: Rc::new(move || super::sports_watch::protected_replay_event(ui)),
         playing: Rc::new(move |option| {
             // The admission facts are read synchronously. Watch the player's
