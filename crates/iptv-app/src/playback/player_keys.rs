@@ -586,6 +586,141 @@ mod tests {
         app.wait_for("text:Source change order verified").unwrap();
     }
 
+    /// Surface 0 stopped through `stop_surface`, with or without an early
+    /// stream; `early` picks which.
+    fn stop_surface_order(early: bool) -> impl nsh_core::prelude::IntoElement {
+        use std::{cell::RefCell, rc::Rc};
+
+        use iptv_core::playback::PlaySource;
+        use nsh_core::prelude::*;
+
+        use crate::stores::chrome::ChromeCommand;
+        use crate::stores::player::PlayerCommand;
+        use crate::stores::shared::SharedStore;
+        use crate::stores::window::FixtureStores;
+        use crate::wiring::runtime_owner::{new_runtime, with_runtime};
+
+        let directory = tempfile::tempdir().unwrap();
+        let runtime = Rc::new(new_runtime(directory.path().to_owned()));
+        cleanup(move || drop(directory));
+        let observed = Rc::new(RefCell::new(Vec::new()));
+        let trace = Rc::clone(&observed);
+        let owner = Owner::current();
+        let (player, native) = crate::root::player::build_player_store();
+        let shared = SharedStore::new();
+        let chrome = crate::root::chrome::build_chrome_store(owner, shared.settings_facts());
+        FixtureStores::default()
+            .with(player)
+            .with(shared)
+            .with(chrome)
+            .provide();
+        player.command(PlayerCommand::SetPlaying(Some(3)));
+        native
+            .main()
+            .source
+            .set(Some(PlaySource::new("https://example.test/play.ts")));
+        if early {
+            native.begin_early_fixture();
+        }
+        with_runtime(runtime.clone(), || {
+            chrome.apply(ChromeCommand::ApplyMode(
+                crate::kit::mode::Action::EnterFullscreen,
+            ));
+        });
+        effect(move || {
+            trace.borrow_mut().push((
+                player.playing(),
+                native.main().source.with(Option::is_some),
+                chrome.mode(),
+            ));
+        });
+        let verified = signal(false);
+        view()
+            .child(
+                view()
+                    .label("Stop surface zero")
+                    .w(px(120.))
+                    .h(px(40.))
+                    .on_press(move || {
+                        with_runtime(runtime.clone(), || {
+                            crate::playback::player::stop_surface(owner, 0)
+                        });
+                    }),
+            )
+            .child(
+                view()
+                    .label("Check stop order")
+                    .w(px(180.))
+                    .h(px(40.))
+                    .on_press(move || {
+                        let expected: &[_] = if early {
+                            // The early stream is a startup stop: Guide.
+                            &[
+                                (Some(3), true, ViewMode::Fullscreen),
+                                (None, true, ViewMode::Fullscreen),
+                                (None, false, ViewMode::Fullscreen),
+                                (None, false, ViewMode::Guide),
+                            ]
+                        } else {
+                            // Any other surface-0 stop leaves the window as it is.
+                            &[
+                                (Some(3), true, ViewMode::Fullscreen),
+                                (None, true, ViewMode::Fullscreen),
+                                (None, false, ViewMode::Fullscreen),
+                            ]
+                        };
+                        assert_eq!(*observed.borrow(), expected);
+                        verified.set(true);
+                    }),
+            )
+            .child(text(move || {
+                if verified.get() {
+                    "Surface zero order verified"
+                } else {
+                    "Ready"
+                }
+            }))
+    }
+
+    #[nsh_core::prelude::component]
+    fn EarlyStopOrderHarness() -> impl nsh_core::prelude::IntoElement {
+        stop_surface_order(true)
+    }
+
+    #[nsh_core::prelude::component]
+    fn PlainStopOrderHarness() -> impl nsh_core::prelude::IntoElement {
+        stop_surface_order(false)
+    }
+
+    /// Characterizes `stop_surface(0)` with an early stream (the retry before
+    /// the guide arrived): the whole stop-to-Guide sequence, as the viewer's
+    /// Stop. `enforce_guide_blocks` relies on it for a blocked early stream.
+    #[test]
+    fn stopping_surface_zero_with_an_early_stream_returns_to_the_guide() {
+        let mut app = crate::test_support::headless::Headless::start_controlled(
+            nsh_engine::EngineConfig::new(nsh_core::element::Root::of::<EarlyStopOrderHarness>()),
+        )
+        .unwrap();
+        app.wait_for("text:Ready").unwrap();
+        app.press("label:Stop surface zero").unwrap();
+        app.press("label:Check stop order").unwrap();
+        app.wait_for("text:Surface zero order verified").unwrap();
+    }
+
+    /// Characterizes the other `stop_surface(0)`: clear playing, stop, and
+    /// stay where the window is (owner question F of #1074, as it stands).
+    #[test]
+    fn stopping_surface_zero_without_an_early_stream_stays_in_the_window() {
+        let mut app = crate::test_support::headless::Headless::start_controlled(
+            nsh_engine::EngineConfig::new(nsh_core::element::Root::of::<PlainStopOrderHarness>()),
+        )
+        .unwrap();
+        app.wait_for("text:Ready").unwrap();
+        app.press("label:Stop surface zero").unwrap();
+        app.press("label:Check stop order").unwrap();
+        app.wait_for("text:Surface zero order verified").unwrap();
+    }
+
     #[nsh_core::prelude::component]
     fn GoneOrderHarness() -> impl nsh_core::prelude::IntoElement {
         use std::{cell::RefCell, rc::Rc};

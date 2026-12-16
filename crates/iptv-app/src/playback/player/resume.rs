@@ -35,6 +35,50 @@ pub struct Early {
     pub authority: iptv_guide::playback::ResolutionAuthority,
 }
 
+#[cfg(test)]
+impl Early {
+    /// A generated early stream for order tests.
+    pub(crate) fn fixture() -> Self {
+        use iptv_providers::{
+            SecretUrl,
+            model::{M3uSourceConfig, SourceConfig},
+        };
+        let parsed = iptv_providers::m3u::parse_m3u(concat!(
+            "#EXTM3U\n",
+            "#EXTINF:-1 tvg-id=\"generated-one\",Generated one\n",
+            "https://example.test/one.ts\n",
+        ));
+        let channel = parsed.channels.items[0].clone();
+        let authority = iptv_guide::playback::SourceAuthority::new(
+            7,
+            "fixture".into(),
+            SourceConfig::M3u(M3uSourceConfig {
+                location: SecretUrl::new("https://example.test/generated.m3u"),
+                user_agent: None,
+                referrer: None,
+                origin: None,
+            }),
+        )
+        .resolve(&channel);
+        Self {
+            key: "generated-one".to_owned(),
+            group: None,
+            name: "Generated one".to_owned(),
+            source_id: 7,
+            source: PlaySource::new("https://example.test/one.ts"),
+            authority,
+        }
+    }
+}
+
+#[cfg(test)]
+impl super::Player {
+    /// Surface 0 plays an early stream, as before the guide arrived.
+    pub(crate) fn begin_early_fixture(self) {
+        self.begin_early(Early::fixture());
+    }
+}
+
 impl super::Player {
     fn begin_early(self, channel: Early) {
         self.resume.set(super::Resume::Finished);
