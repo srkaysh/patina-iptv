@@ -142,7 +142,7 @@ impl PartialEq for Open {
 
 impl Open {
     fn has_cancellable_handoff(&self) -> bool {
-        if self.state.dialog.has_held_notice() {
+        if self.state.has_held_notice() {
             return false;
         }
         match &*self.done.borrow() {
@@ -256,13 +256,10 @@ impl ParentalStore {
         if !owner.is_live() {
             return;
         }
-        let mut state = PromptState::new(Phase::Unlock, Target::settings(), None);
-        state.locked_on_hide = true;
-        state.dialog.hold_notice(code);
         replace_prompt(
             open,
             Some(Open {
-                state,
+                state: PromptState::with_held_notice(Target::settings(), code),
                 done: Rc::new(RefCell::new(None)),
                 current: Rc::new(|| true),
             }),
@@ -281,17 +278,17 @@ impl ParentalStore {
     }
 
     pub(crate) fn phase(self) -> Option<Phase> {
-        self.open.with(|o| o.as_ref().map(|o| o.state.dialog.phase))
+        self.open.with(|o| o.as_ref().map(|o| o.state.phase()))
     }
 
     pub(crate) fn managing(self) -> bool {
         self.open
-            .with(|o| o.as_ref().is_some_and(|o| o.state.blocks.is_some()))
+            .with(|o| o.as_ref().is_some_and(|o| o.state.is_managing()))
     }
 
     pub(crate) fn busy(self) -> bool {
         self.open
-            .with(|o| o.as_ref().is_some_and(|o| o.state.dialog.busy))
+            .with(|o| o.as_ref().is_some_and(|o| o.state.busy()))
     }
 
     pub(crate) fn committing(self) -> bool {
@@ -301,10 +298,10 @@ impl ParentalStore {
     pub(crate) fn heading(self) -> Option<PromptHeading> {
         self.open.with(|o| {
             o.as_ref().map(|o| {
-                if o.state.blocks.is_some() {
+                if o.state.is_managing() {
                     return PromptHeading::BlockedContent;
                 }
-                match o.state.dialog.phase {
+                match o.state.phase() {
                     Phase::Unlock => PromptHeading::Unlock,
                     Phase::Old => PromptHeading::OldPin,
                     Phase::New => PromptHeading::NewPin,
@@ -318,50 +315,37 @@ impl ParentalStore {
 
     pub(crate) fn focused(self, index: usize) -> bool {
         self.open
-            .with(|o| o.as_ref().is_some_and(|o| o.state.dialog.focus == index))
+            .with(|o| o.as_ref().is_some_and(|o| o.state.focus() == index))
     }
 
     pub(crate) fn focus_index(self) -> Option<usize> {
-        self.open.with(|o| o.as_ref().map(|o| o.state.dialog.focus))
+        self.open.with(|o| o.as_ref().map(|o| o.state.focus()))
     }
 
     pub(crate) fn cancel_focused(self) -> bool {
-        self.open.with(|o| {
-            o.as_ref().is_some_and(|o| {
-                let cancel = o.state.blocks.as_ref().map_or_else(
-                    || match o.state.dialog.phase {
-                        Phase::Recovery => 2,
-                        Phase::RecoveryNotice => 1,
-                        _ => 13,
-                    },
-                    |b| b.len() + 1,
-                );
-                o.state.dialog.focus == cancel
-            })
-        })
+        self.open
+            .with(|o| o.as_ref().is_some_and(|o| o.state.cancel_focused()))
     }
 
     pub(crate) fn masked_input(self) -> String {
-        self.open.with(|o| {
-            o.as_ref()
-                .map_or(String::new(), |o| o.state.dialog.masked_input())
-        })
+        self.open
+            .with(|o| o.as_ref().map_or(String::new(), |o| o.state.masked_input()))
     }
 
     pub(crate) fn recovery_code(self) -> String {
         self.open.with(|o| {
             o.as_ref()
-                .map_or(String::new(), |o| o.state.dialog.recovery.to_string())
+                .map_or(String::new(), |o| o.state.recovery_code().to_owned())
         })
     }
 
     pub(crate) fn status_fact(self) -> Option<StatusFact> {
         self.open.with(|o| {
             o.as_ref().map(|o| {
-                if o.state.dialog.busy {
+                if o.state.busy() {
                     StatusFact::Checking
                 } else {
-                    StatusFact::Message(o.state.dialog.message.clone())
+                    StatusFact::Message(o.state.message().to_owned())
                 }
             })
         })
@@ -370,7 +354,7 @@ impl ParentalStore {
     pub(crate) fn manage_count(self) -> usize {
         self.open.with(|o| {
             o.as_ref()
-                .and_then(|o| o.state.blocks.as_ref())
+                .and_then(|o| o.state.blocks())
                 .map_or(1, |b| b.len() + 1)
         })
     }
@@ -378,7 +362,7 @@ impl ParentalStore {
     pub(crate) fn manage_row(self, index: usize) -> ManageRowFact {
         let target = self.open.with(|o| {
             o.as_ref()
-                .and_then(|o| o.state.blocks.as_ref())
+                .and_then(|o| o.state.blocks())
                 .and_then(|blocks| blocks.get(index))
                 .cloned()
         });
@@ -429,7 +413,7 @@ impl ParentalStore {
         }
         let revoke_settings = self.open.with_untracked(|open| {
             open.as_ref().is_some_and(|open| {
-                open.state.blocks.is_some() || open.state.dialog.phase == Phase::RecoveryNotice
+                open.state.is_managing() || open.state.phase() == Phase::RecoveryNotice
             })
         });
         self.recovery_focus_req.set(0);
@@ -455,7 +439,7 @@ impl ParentalStore {
             || self.phase() == Some(Phase::RecoveryNotice)
             || self
                 .open
-                .with_untracked(|o| o.as_ref().is_some_and(|o| o.state.dialog.has_held_notice()));
+                .with_untracked(|o| o.as_ref().is_some_and(|o| o.state.has_held_notice()));
         if keep {
             self.open.update(|open| {
                 if let Some(open) = open {
@@ -769,7 +753,7 @@ impl ParentalStore {
         }
         if self.open.with_untracked(|o| {
             o.as_ref()
-                .and_then(|o| o.state.blocks.as_ref())
+                .and_then(|o| o.state.blocks())
                 .is_some_and(|blocks| index == blocks.len() + 1)
         }) {
             self.close();
@@ -777,7 +761,7 @@ impl ParentalStore {
         }
         let target = self
             .open
-            .with_untracked(|o| o.as_ref()?.state.blocks.as_ref()?.get(index).cloned());
+            .with_untracked(|o| o.as_ref()?.state.blocks()?.get(index).cloned());
         if let Some(target) = target {
             self.finish();
             self.block(target, false);
@@ -808,7 +792,7 @@ impl ParentalStore {
             Action::Select => {
                 let at = self
                     .open
-                    .with_untracked(|o| o.as_ref().map_or(0, |o| o.state.dialog.focus));
+                    .with_untracked(|o| o.as_ref().map_or(0, |o| o.state.focus()));
                 self.activate(at);
             }
             _ => {}
@@ -825,7 +809,7 @@ impl ParentalStore {
         }
         if self
             .open
-            .with_untracked(|o| o.as_ref().is_some_and(|o| o.state.blocks.is_some()))
+            .with_untracked(|o| o.as_ref().is_some_and(|o| o.state.is_managing()))
         {
             match key {
                 RemoteKey::Up => self.move_focus(-1),
@@ -833,7 +817,7 @@ impl ParentalStore {
                 RemoteKey::Ok => {
                     let at = self
                         .open
-                        .with_untracked(|o| o.as_ref().map_or(0, |o| o.state.dialog.focus));
+                        .with_untracked(|o| o.as_ref().map_or(0, |o| o.state.focus()));
                     self.manage_pick(at);
                 }
                 RemoteKey::Back => self.close(),
@@ -844,7 +828,7 @@ impl ParentalStore {
         match key {
             RemoteKey::Digit(d) => self.open.update(|o| {
                 if let Some(o) = o {
-                    o.state.dialog.key_digit(d);
+                    o.state.key_digit(d);
                 }
             }),
             RemoteKey::Up => self.key(Action::MoveUp),
@@ -860,18 +844,17 @@ impl ParentalStore {
                 {
                     let at = self
                         .open
-                        .with_untracked(|o| o.as_ref().map_or(0, |o| o.state.dialog.focus));
+                        .with_untracked(|o| o.as_ref().map_or(0, |o| o.state.focus()));
                     self.activate(at);
-                } else if self.open.with_untracked(|o| {
-                    o.as_ref().is_some_and(|o| {
-                        matches!(o.state.dialog.focus, 0..=8 | 10) && o.state.dialog.ok_submits()
-                    })
-                }) {
+                } else if self
+                    .open
+                    .with_untracked(|o| o.as_ref().is_some_and(|o| o.state.ok_submits_at_focus()))
+                {
                     self.submit();
                 } else {
                     let at = self
                         .open
-                        .with_untracked(|o| o.as_ref().map_or(0, |o| o.state.dialog.focus));
+                        .with_untracked(|o| o.as_ref().map_or(0, |o| o.state.focus()));
                     self.activate(at);
                 }
             }
@@ -886,7 +869,7 @@ impl ParentalStore {
         }
         self.open.update(|o| {
             if let Some(o) = o {
-                o.state.dialog.focus = 0;
+                o.state.focus_first();
             }
         });
     }
@@ -897,8 +880,7 @@ impl ParentalStore {
         }
         self.open.update(|o| {
             if let Some(o) = o {
-                o.state.dialog.recovery.clear();
-                o.state.dialog.recovery.push_str(&text.to_ascii_lowercase());
+                o.state.set_recovery_text(text);
             }
         });
     }
@@ -928,15 +910,7 @@ impl ParentalStore {
     fn move_focus(self, step: isize) {
         self.open.update(|o| {
             if let Some(o) = o {
-                let count = o.state.blocks.as_ref().map_or_else(
-                    || match o.state.dialog.phase {
-                        Phase::Recovery => 3,
-                        Phase::RecoveryNotice => 2,
-                        _ => 14,
-                    },
-                    |b| b.len() + 2,
-                );
-                o.state.dialog.move_focus(step, count);
+                o.state.move_focus(step);
             }
         });
         if self.phase() == Some(Phase::Recovery)
@@ -959,7 +933,7 @@ impl ParentalStore {
         }
         if self
             .open
-            .with_untracked(|o| o.as_ref().is_some_and(|o| o.state.blocks.is_some()))
+            .with_untracked(|o| o.as_ref().is_some_and(|o| o.state.is_managing()))
         {
             self.manage_pick(index);
             return;
@@ -981,23 +955,23 @@ impl ParentalStore {
         match index {
             0..=8 => self.open.update(|o| {
                 if let Some(o) = o {
-                    o.state.dialog.digit(index as u8 + 1);
+                    o.state.digit(index as u8 + 1);
                 }
             }),
             9 => self.open.update(|o| {
                 if let Some(o) = o {
-                    o.state.dialog.erase();
+                    o.state.erase();
                 }
             }),
             10 => self.open.update(|o| {
                 if let Some(o) = o {
-                    o.state.dialog.digit(0);
+                    o.state.digit(0);
                 }
             }),
             11 => self.submit(),
             12 => self.open.update(|o| {
                 if let Some(o) = o {
-                    o.state.dialog.recover();
+                    o.state.recover();
                 }
             }),
             _ => self.close(),
@@ -1020,12 +994,8 @@ impl ParentalStore {
             if let Some(o) = o {
                 // Re-authenticating for a held recovery code must verify
                 // settings authority rather than the original content target.
-                target = if o.state.dialog.has_held_notice() {
-                    Target::settings()
-                } else {
-                    o.state.target.clone()
-                };
-                submission = o.state.dialog.submit();
+                target = o.state.verify_target();
+                submission = o.state.submit();
             }
         });
         match submission {
@@ -1084,13 +1054,12 @@ impl ParentalStore {
                     }
                     let locked = self
                         .open
-                        .with_untracked(|o| o.as_ref().is_some_and(|o| o.state.locked_on_hide));
+                        .with_untracked(|o| o.as_ref().is_some_and(|o| o.state.locked_on_hide()));
                     match result {
                         Ok(Reply::Verified(grant)) => {
                             let still_current = self.open.with_untracked(|o| {
-                                o.as_ref().is_some_and(|o| {
-                                    o.state.dialog.has_held_notice() || (o.current)()
-                                })
+                                o.as_ref()
+                                    .is_some_and(|o| o.state.has_held_notice() || (o.current)())
                             });
                             if !still_current {
                                 self.open.set(None);
@@ -1099,7 +1068,7 @@ impl ParentalStore {
                             }
                             let is_handoff = self.open.with_untracked(|o| {
                                 o.as_ref().is_some_and(|o| {
-                                    !o.state.dialog.has_held_notice()
+                                    !o.state.has_held_notice()
                                         && matches!(
                                             &*o.done.borrow(),
                                             Some(Completion::Handoff { .. })
@@ -1113,7 +1082,7 @@ impl ParentalStore {
                             if let Err(error) = deps.port.grant(grant) {
                                 self.open.update(|o| {
                                     if let Some(o) = o {
-                                        o.state.dialog.fail(error.to_string());
+                                        o.state.fail(error.to_string());
                                     }
                                 });
                                 return;
@@ -1121,9 +1090,9 @@ impl ParentalStore {
                             let mut resumed = false;
                             self.open.update(|o| {
                                 if let Some(o) = o {
-                                    resumed = o.state.dialog.resume_notice();
+                                    resumed = o.state.resume_notice();
                                     if resumed {
-                                        o.state.locked_on_hide = false;
+                                        o.state.clear_locked_on_hide();
                                     }
                                 }
                             });
@@ -1137,9 +1106,9 @@ impl ParentalStore {
                             self.open.update(|o| {
                                 if let Some(o) = o {
                                     if show_notice {
-                                        o.state.dialog.notice(code);
+                                        o.state.notice(code);
                                     } else {
-                                        o.state.dialog.hold_notice(code);
+                                        o.state.hold_notice(code);
                                     }
                                 }
                             });
@@ -1163,10 +1132,10 @@ impl ParentalStore {
                         }
                         Err(error) => self.open.update(|o| {
                             if let Some(o) = o {
-                                if !o.state.dialog.has_held_notice() {
-                                    o.state.locked_on_hide = false;
+                                if !o.state.has_held_notice() {
+                                    o.state.clear_locked_on_hide();
                                 }
-                                o.state.dialog.fail(error.to_string());
+                                o.state.fail(error.to_string());
                             }
                         }),
                     }
