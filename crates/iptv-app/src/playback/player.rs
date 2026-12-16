@@ -1262,14 +1262,30 @@ pub fn play_recording(
         return;
     }
     crate::playback::seek::cancel(ui);
+    #[cfg(test)]
+    admitted_start_tests::observe(ui, admitted_start_tests::StartPhase::SeekCancelled);
     crate::playback::on_demand::flush(ui, native_player, crate::playback::on_demand::Flush::Close);
+    #[cfg(test)]
+    admitted_start_tests::observe(ui, admitted_start_tests::StartPhase::OnDemandFlushed);
     native_player.vod.set(None);
+    #[cfg(test)]
+    admitted_start_tests::observe(ui, admitted_start_tests::StartPhase::OnDemandCleared);
     crate::playback::multiview::close(ui);
+    #[cfg(test)]
+    admitted_start_tests::observe(ui, admitted_start_tests::StartPhase::MultiviewClosed);
     cancel_resolve(0);
+    #[cfg(test)]
+    admitted_start_tests::observe(ui, admitted_start_tests::StartPhase::ResolveCancelled);
     native_player.leave_live_for_on_demand(ui);
+    #[cfg(test)]
+    admitted_start_tests::observe(ui, admitted_start_tests::StartPhase::LeftLive);
     native_player.recorded.set(Some((job, source.clone())));
     crate::root::player::command(ui, crate::root::player::PlayerCommand::SetPaused(false));
+    #[cfg(test)]
+    admitted_start_tests::observe(ui, admitted_start_tests::StartPhase::ChannelPublished);
     release_viewing(0);
+    #[cfg(test)]
+    admitted_start_tests::observe(ui, admitted_start_tests::StartPhase::ViewingReleased);
     let mut session = 0;
     let stream = native_player.main();
     stream
@@ -1302,19 +1318,35 @@ pub fn play_vod(
         return;
     }
     crate::playback::interruption::viewer_acted(ui);
+    #[cfg(test)]
+    admitted_start_tests::observe(ui, admitted_start_tests::StartPhase::ViewerActed);
     crate::playback::seek::cancel(ui);
+    #[cfg(test)]
+    admitted_start_tests::observe(ui, admitted_start_tests::StartPhase::SeekCancelled);
     crate::playback::on_demand::flush(ui, native_player, crate::playback::on_demand::Flush::Close);
+    #[cfg(test)]
+    admitted_start_tests::observe(ui, admitted_start_tests::StartPhase::OnDemandFlushed);
     let resume = playing
         .progress
         .resume_ms()
         .saturating_sub(source.timeline_offset_ms);
     crate::playback::multiview::close(ui);
+    #[cfg(test)]
+    admitted_start_tests::observe(ui, admitted_start_tests::StartPhase::MultiviewClosed);
     cancel_resolve(0);
+    #[cfg(test)]
+    admitted_start_tests::observe(ui, admitted_start_tests::StartPhase::ResolveCancelled);
     crate::wiring::runtime_owner::runtime().close_recording_playback();
+    #[cfg(test)]
+    admitted_start_tests::observe(ui, admitted_start_tests::StartPhase::RecordingClosed);
     native_player.leave_live_for_on_demand(ui);
+    #[cfg(test)]
+    admitted_start_tests::observe(ui, admitted_start_tests::StartPhase::LeftLive);
     native_player.recorded.set(None);
     native_player.vod.set(Some((playing, source.clone())));
     crate::root::player::command(ui, crate::root::player::PlayerCommand::SetPaused(false));
+    #[cfg(test)]
+    admitted_start_tests::observe(ui, admitted_start_tests::StartPhase::ChannelPublished);
     let mut session = 0;
     native_player
         .main()
@@ -2909,6 +2941,11 @@ mod admitted_start_tests {
         BrowseReset,
         ChannelPublished,
         PlayerStarted,
+        // On-demand starts (play_recording, play_vod).
+        MultiviewClosed,
+        ResolveCancelled,
+        LeftLive,
+        ViewingReleased,
     }
 
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -2953,6 +2990,80 @@ mod admitted_start_tests {
                 resume_ms: native_player.main().resume_ms.get_untracked(),
             });
         }
+    }
+
+    /// Pins today's departure order of both on-demand starts, including
+    /// the differences the audit left unexplained: the recording path has
+    /// no ViewerActed and no RecordingClosed; the VOD path has no
+    /// ViewingReleased.
+    #[test]
+    fn on_demand_starts_leave_the_current_content_in_a_fixed_order() {
+        use StartPhase::*;
+        assert_eq!(
+            on_demand_phases(false),
+            [
+                SeekCancelled,
+                OnDemandFlushed,
+                OnDemandCleared,
+                MultiviewClosed,
+                ResolveCancelled,
+                LeftLive,
+                ChannelPublished,
+                ViewingReleased,
+            ],
+            "play_recording"
+        );
+        assert_eq!(
+            on_demand_phases(true),
+            [
+                ViewerActed,
+                SeekCancelled,
+                OnDemandFlushed,
+                MultiviewClosed,
+                ResolveCancelled,
+                RecordingClosed,
+                LeftLive,
+                ChannelPublished,
+            ],
+            "play_vod"
+        );
+    }
+
+    fn on_demand_phases(vod: bool) -> Vec<StartPhase> {
+        use iptv_presentation::lists::{ALL, ChannelList};
+
+        let ns = Runtime::default();
+        let _entered = ns.enter();
+        let directory = tempfile::tempdir().unwrap();
+        let runtime = Rc::new(runtime_owner::new_runtime(directory.path().to_owned()));
+        let observed = StartObservations::default();
+        let (ui, ()) = create_root(|| {
+            let (player, _native_player) = crate::root::player::build_player_store();
+            let guide = GuideStore::new(
+                Rc::new(ChannelList::new(ALL, vec![0, 1])),
+                GuideHooks::default(),
+            );
+            crate::stores::window::FixtureStores::default()
+                .with(guide)
+                .with(player)
+                .provide();
+            crate::root::live_tune::LiveTuneEpoch::new(0).provide();
+            provide_context(observed.clone());
+            player.command(PlayerCommand::SetPlaying(Some(0)));
+            player.command(PlayerCommand::SetPlayback(Playback::Live));
+        });
+        let source = PlaySource::new("https://example.test/on-demand.ts");
+        runtime_owner::with_runtime(runtime, || {
+            ui.run(|| {
+                if vod {
+                    play_vod(ui, generated_vod(), source, true);
+                } else {
+                    play_recording(ui, generated_recording(), source, 0);
+                }
+            });
+        });
+        let phases = observed.0.borrow().iter().map(|s| s.phase).collect();
+        phases
     }
 
     #[test]
