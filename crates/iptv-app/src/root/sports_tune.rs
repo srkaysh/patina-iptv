@@ -1485,6 +1485,8 @@ mod tests {
                     provide(ui);
                     epoch
                 });
+                let probe = crate::root::live_tune::RestoreProbe::default();
+                ui.run(|| provide_context(probe.clone()));
                 let mut prior_session = 0;
                 fx.player
                     .main()
@@ -1515,6 +1517,7 @@ mod tests {
                 assert!(staged_on_main(ui));
                 assert!(stage_active(stage, &env.runtime));
                 assert!(epoch.has_parked_resume(), "a game is parked to resume");
+                probe.0.set(0);
 
                 match leave {
                     Leave::Stop => player::stop(ui),
@@ -1541,6 +1544,11 @@ mod tests {
                 assert!(
                     !epoch.has_parked_resume() && !epoch.has_deferred_reauthorization(),
                     "{leave:?}: no parked game resumes over the new content"
+                );
+                assert_eq!(
+                    probe.0.get(),
+                    0,
+                    "{leave:?}: the parked game is dropped, not restored"
                 );
                 fx.dispose();
             })
@@ -1784,6 +1792,129 @@ mod tests {
             assert!(slot_is_empty(ui), "its Sports work is dropped");
             assert!(!stage_active(stage, runtime), "its reservation is released");
             assert!(epoch.has_parked_resume(), "the displaced game is parked");
+        });
+    }
+
+    /// Leaving live with only a parked resume (no staged work) drops it: the
+    /// interpreter restores nothing over the new content. A resume carried
+    /// out instead of dropped looks the same to every other assertion.
+    fn leaving_live_drops_a_lone_parked_resume(leave: Leave) {
+        use crate::root::live_tune::LiveTuneEpoch;
+        use crate::stores::fakes::playback_controllers_tests::{
+            FixtureStores,
+            seeded::{SeedOptions, run_seeded_async},
+        };
+        use crate::stores::shared::SharedCommand;
+
+        run_seeded_async(SeedOptions::default(), move |env| {
+            Box::pin(async move {
+                let fx = FixtureStores::new(Rc::clone(&env.runtime));
+                let ui = fx.owner;
+                crate::root::shared::apply(ui, SharedCommand::SetLibraryShown(Some(env.source_id)));
+                let epoch = ui.run(|| {
+                    let epoch = LiveTuneEpoch::new(0);
+                    epoch.provide();
+                    provide(ui);
+                    epoch
+                });
+                let probe = crate::root::live_tune::RestoreProbe::default();
+                ui.run(|| provide_context(probe.clone()));
+                let mut session = 0;
+                fx.player
+                    .main()
+                    .health
+                    .update(|h| session = h.start(true, 1_000));
+                epoch.send(Event::Reopen {
+                    kind: WorkKind::Reauthorize,
+                    main_session: Some(session),
+                    waiting_for_admission: true,
+                    starting: None,
+                });
+                assert!(epoch.has_parked_resume(), "a game is parked to resume");
+                probe.0.set(0);
+
+                match leave {
+                    Leave::Stop => player::stop(ui),
+                    Leave::PlayVod => player::play_vod(
+                        ui,
+                        generated_vod(),
+                        iptv_core::playback::PlaySource::new("https://example.test/movie.mp4"),
+                        false,
+                    ),
+                }
+
+                assert!(
+                    !epoch.has_parked_resume(),
+                    "{leave:?}: the resume is dropped"
+                );
+                assert_eq!(
+                    probe.0.get(),
+                    0,
+                    "{leave:?}: nothing is restored over the new content"
+                );
+                fx.dispose();
+            })
+        });
+    }
+
+    #[test]
+    fn stopping_playback_drops_a_lone_parked_resume_without_restoring_it() {
+        leaving_live_drops_a_lone_parked_resume(Leave::Stop);
+    }
+
+    #[test]
+    fn starting_on_demand_playback_drops_a_lone_parked_resume_without_restoring_it() {
+        leaving_live_drops_a_lone_parked_resume(Leave::PlayVod);
+    }
+
+    /// An overtaken request's reservation is released on the runtime that
+    /// holds it, even when the shell's current runtime is another one.
+    #[test]
+    fn a_late_release_goes_to_the_runtime_that_holds_the_reservation() {
+        use crate::root::live_tune::LiveTuneEpoch;
+        use crate::stores::fakes::playback_controllers_tests::{
+            FixtureStores,
+            seeded::{SeedOptions, run_seeded_async},
+        };
+        use crate::stores::shared::SharedCommand;
+
+        run_seeded_async(SeedOptions::default(), |env| {
+            Box::pin(async move {
+                let fx = FixtureStores::new(Rc::clone(&env.runtime));
+                let ui = fx.owner;
+                crate::root::shared::apply(ui, SharedCommand::SetLibraryShown(Some(env.source_id)));
+                let epoch = ui.run(|| {
+                    let epoch = LiveTuneEpoch::new(0);
+                    epoch.provide();
+                    provide(ui);
+                    epoch
+                });
+                assert!(env.runtime.reserve_viewing(0, env.source_id));
+                let revision = env
+                    .runtime
+                    .viewing_reservation_revision(0)
+                    .expect("stage reservation");
+                let stage = Stage {
+                    surface: 0,
+                    revision,
+                    prior: 1,
+                };
+                // Another runtime is the shell's current one when the late
+                // answer arrives.
+                let dir = tempfile::tempdir().unwrap();
+                let other = Rc::new(iptv_runtime::Runtime::new(iptv_runtime::Ports::new(
+                    dir.path().to_path_buf(),
+                    |_| Ok(iptv_runtime::model::DatabaseKey::from_bytes([7; 32])),
+                )));
+                crate::wiring::runtime_owner::with_runtime(other, || {
+                    late_on(&epoch, &env.runtime, stage);
+                });
+                assert!(
+                    !stage_active(stage, &env.runtime),
+                    "the reservation is released on the runtime that holds it"
+                );
+                fx.dispose();
+            })
         });
     }
 }

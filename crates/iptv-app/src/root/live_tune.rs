@@ -79,6 +79,13 @@ pub(super) struct Sent {
     pub(super) reopened: Option<u64>,
 }
 
+/// Counts the restores the interpreter carries out for a window, when a test
+/// provides it as context: whether leaving live dropped a parked resume or
+/// carried it out is not visible anywhere else.
+#[cfg(test)]
+#[derive(Clone, Default)]
+pub(super) struct RestoreProbe(pub(super) std::rc::Rc<std::cell::Cell<usize>>);
+
 /// What the interpreter needs beyond the owner for some effects.
 #[derive(Clone, Copy, Default)]
 pub(super) struct Link<'a> {
@@ -166,6 +173,12 @@ impl LiveTuneEpoch {
                         });
                     }
                     Effect::ResumeParked(session) | Effect::RestoreNow(session) => {
+                        #[cfg(test)]
+                        if let Some(RestoreProbe(count)) =
+                            self.owner.run(use_context::<RestoreProbe>)
+                        {
+                            count.set(count.get() + 1);
+                        }
                         crate::playback::player::restore_after_sports_stage(self.owner, session);
                     }
                     Effect::RestorePriorChannel => {

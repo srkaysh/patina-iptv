@@ -1147,9 +1147,16 @@ mod tests {
         let ticket = issued(&tune.step(Event::Request { main_session: None }));
         tune.step(park(Some(6)));
         let effects = tune.step(Event::OnDemandStarted);
-        assert!(!effects.iter().any(|e| matches!(e, Effect::ReleaseStage(_))));
+        // Dropped, not resumed: the parked session is never restored over
+        // the new content, and the sequence is exactly an advance.
+        assert_eq!(
+            effects,
+            [Effect::SupersedeSelection, Effect::Issued(tune.ticket())]
+        );
+        assert_eq!(resumes(&effects, 6), 0);
         assert_eq!(tune.parked(), None);
         assert!(!tune.is_current(ticket));
+        assert!(tune.step(Event::ReturnedToCurrent).is_empty());
     }
 
     #[test]
@@ -1764,5 +1771,187 @@ mod tests {
         tune.step(Event::OnDemandStarted);
         let after = tune.step(released(true));
         assert!(!after.contains(&Effect::RestoreNow(STAGE.prior)));
+    }
+
+    // --- Mutations the tests review found alive on 11ca1ee1c ---------------
+
+    fn position(effects: &[Effect], wanted: Effect) -> usize {
+        effects
+            .iter()
+            .position(|e| *e == wanted)
+            .unwrap_or_else(|| panic!("{wanted:?} not in {effects:?}"))
+    }
+
+    #[test]
+    fn a_tiles_rejection_never_cancels_the_main_selection() {
+        for surface in [Some(1), None] {
+            let mut tune = TuneState::new(true);
+            issued(&tune.step(Event::Request { main_session: None }));
+            tune.step(Event::Hold(Work {
+                ticket: 5,
+                surface,
+                kind: Kind::Select,
+                stage: None,
+            }));
+            let effects = tune.step(Event::Rejected {
+                ticket: 5,
+                current: true,
+                surface,
+            });
+            assert!(
+                !effects
+                    .iter()
+                    .any(|e| matches!(e, Effect::CancelSelection(_))),
+                "{surface:?}: a tile never cancels the main selection"
+            );
+        }
+        let mut tune = TuneState::new(true);
+        let main = issued(&tune.step(Event::Request { main_session: None }));
+        let effects = tune.step(Event::Rejected {
+            ticket: main,
+            current: true,
+            surface: Some(0),
+        });
+        assert!(effects.contains(&Effect::CancelSelection(main)));
+    }
+
+    #[test]
+    fn stale_new_tile_work_is_not_retired() {
+        let mut tune = TuneState::new(true);
+        tune.step(Event::Request { main_session: None });
+        let tile = auxiliary_issued(&tune.step(Event::RequestTile { main_session: None }));
+        tune.step(Event::Hold(Work {
+            ticket: tile,
+            surface: None,
+            kind: Kind::Select,
+            stage: None,
+        }));
+        tune.step(Event::NextAuxiliary); // a later tile took the generation
+        for why in [Why::Replaced, Why::UserLeft] {
+            assert!(tune.step(ended(why)).is_empty(), "{why:?}");
+            assert!(tune.pending().is_some(), "{why:?}: its work is not ended");
+        }
+    }
+
+    #[test]
+    fn a_tile_staging_leaves_the_main_sessions_resume_parked() {
+        let mut tune = TuneState::new(true);
+        tune.step(Event::Request { main_session: None });
+        tune.step(park(Some(3)));
+        let tile = auxiliary_issued(&tune.step(Event::RequestTile { main_session: None }));
+        tune.step(Event::Hold(Work {
+            ticket: tile,
+            surface: None,
+            kind: Kind::Select,
+            stage: None,
+        }));
+        tune.step(Event::Staged {
+            ticket: tile,
+            surface: None,
+            stage: TILE_STAGE,
+        });
+        assert_eq!(
+            tune.parked(),
+            Some(3),
+            "a tile's reservation owns no resume"
+        );
+        // The main surface's own stage does take the resume over.
+        let (mut main, ticket) = staged();
+        main.step(park(Some(3)));
+        main.step(Event::Staged {
+            ticket,
+            surface: Some(0),
+            stage: STAGE,
+        });
+        assert_eq!(main.parked(), None);
+    }
+
+    #[test]
+    fn an_interrupted_refresh_or_choice_parks_nothing_only_a_reauthorization_does() {
+        for (kind, parks) in [
+            (Kind::Retry, false),
+            (Kind::Select, false),
+            (Kind::Reauthorize, true),
+        ] {
+            let mut tune = TuneState::new(true);
+            let ticket = issued(&tune.step(Event::Request { main_session: None }));
+            tune.step(Event::Hold(work(ticket, kind, None)));
+            tune.step(Event::PendingEnded {
+                why: Why::Replaced,
+                main_session: Some(5),
+            });
+            assert_eq!(tune.parked(), parks.then_some(5), "{kind:?}");
+        }
+    }
+
+    #[test]
+    fn back_without_held_work_advances_and_then_resumes() {
+        let mut tune = TuneState::new(true);
+        let ticket = issued(&tune.step(Event::Request { main_session: None }));
+        tune.step(park(Some(3)));
+        let effects = tune.step(Event::Back {
+            ticket,
+            displaced: false,
+            main_session: None,
+        });
+        assert_eq!(
+            effects,
+            [
+                Effect::SupersedeSelection,
+                Effect::Issued(tune.ticket()),
+                Effect::ResumeParked(3)
+            ]
+        );
+    }
+
+    #[test]
+    fn a_retirement_with_a_restore_advances_before_it_resumes() {
+        let (mut tune, _) = staged();
+        tune.step(ended(Why::UserLeft));
+        let after = tune.step(released(true));
+        assert_eq!(
+            after,
+            [
+                Effect::SupersedeSelection,
+                Effect::Issued(tune.ticket()),
+                Effect::ResumeParked(STAGE.prior),
+                Effect::WakeDeferredTilePrompts
+            ]
+        );
+        assert!(
+            position(&after, Effect::Issued(tune.ticket()))
+                < position(&after, Effect::ResumeParked(STAGE.prior))
+        );
+    }
+
+    #[test]
+    fn leaving_live_over_staged_work_drops_the_resume_instead_of_restoring_it() {
+        let (mut tune, _) = staged();
+        let first = tune.step(Event::OnDemandStarted);
+        assert!(first.contains(&Effect::ReleaseStage(STAGE)));
+        let after = tune.step(released(true));
+        assert_eq!(resumes(&after, STAGE.prior), 0);
+        assert!(!after.contains(&Effect::RestoreNow(STAGE.prior)));
+        assert_eq!(tune.parked(), None, "dropped");
+        assert!(tune.step(Event::ReturnedToCurrent).is_empty());
+    }
+
+    #[test]
+    fn a_release_answer_for_another_reservation_restores_nothing() {
+        let (mut tune, ticket) = staged();
+        tune.step(Event::Rejected {
+            ticket,
+            current: true,
+            surface: Some(0),
+        });
+        let other = Event::StageReleased {
+            revision: STAGE.revision + 1,
+            released: true,
+        };
+        assert!(tune.step(other).is_empty(), "another reservation's answer");
+        assert!(
+            tune.step(released(true))
+                .contains(&Effect::RestoreNow(STAGE.prior))
+        );
     }
 }

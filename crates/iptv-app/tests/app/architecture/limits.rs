@@ -575,6 +575,12 @@ fn tune_state_check_finds_a_counter_a_stage_field_and_a_revived_name() {
 
 /// The machine is pure: no owner, runtime, store or window, so its policy is
 /// testable without NSH or a clock.
+///
+/// A backstop, not the enforcement: `iptv-presentation` does not depend on
+/// `nsh_core`, `iptv_runtime` or `iptv_app`, so Cargo already refuses an
+/// import of them and this check cannot fail for that reason. It fails only
+/// if someone adds such a dependency edge or defines a local type with one of
+/// these names (found by the tests review of #1080).
 #[test]
 fn the_tune_machine_names_no_owner_store_or_runtime() {
     let path =
