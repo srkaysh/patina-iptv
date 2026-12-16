@@ -106,9 +106,29 @@ fn strip_test_code(source: &str, in_place: bool) -> String {
     result
 }
 
-/// The line without a trailing `//` comment.
+/// The line without a trailing `//` comment; `//` inside a string or char
+/// literal is not one.
 pub(super) fn code_part(line: &str) -> &str {
-    line.split("//").next().unwrap_or(line)
+    let bytes = line.as_bytes();
+    let (mut at, mut in_string) = (0usize, false);
+    while at < bytes.len() {
+        match bytes[at] {
+            b'\\' if in_string => at += 1,
+            b'"' => in_string = !in_string,
+            // A quote in a char literal does not open a string.
+            b'\'' if !in_string && bytes.get(at + 2) == Some(&b'\'') => at += 2,
+            b'\'' if !in_string && bytes.get(at + 1) == Some(&b'\\') => {
+                at += 2;
+                while at < bytes.len() && bytes[at] != b'\'' {
+                    at += 1;
+                }
+            }
+            b'/' if !in_string && bytes.get(at + 1) == Some(&b'/') => return &line[..at],
+            _ => {}
+        }
+        at += 1;
+    }
+    line
 }
 
 /// Whether a `#[cfg(..)]` attribute can only hold in a test build: `test`

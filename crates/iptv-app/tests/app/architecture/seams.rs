@@ -1398,3 +1398,25 @@ fn a_long_chain_of_re_exports_is_still_followed() {
     let message = check(&files, &["playback/**"], RETRY, &["root/**"]).unwrap_err();
     assert!(message.contains("playback/player.rs:1:"), "{message}");
 }
+
+#[test]
+fn slashes_inside_a_string_are_not_a_comment_when_ending_a_gated_item() {
+    // `//` in the literal must not hide the `;` that ends the test-only item.
+    let variant = "#[cfg(test)]\nconst URL: &str = \"http://x.test\";\n\
+                   fn f() { crate::root::sports_tune::retry(); }";
+    let message = only_in_player(variant).unwrap_err();
+    assert!(message.contains("playback/player.rs:3:"), "{message}");
+    let import = "#[cfg(test)]\nuse crate::fixtures::helper; // tests only, see http://x\n\
+                  fn f() { crate::root::sports_tune::retry(); }";
+    assert!(
+        only_in_player(import)
+            .unwrap_err()
+            .contains("playback/player.rs:3:")
+    );
+    let character = "#[cfg(test)]\nconst Q: char = '\"'; // quote\nfn f() { crate::root::sports_tune::retry(); }";
+    assert!(
+        only_in_player(character)
+            .unwrap_err()
+            .contains("playback/player.rs:3:")
+    );
+}
