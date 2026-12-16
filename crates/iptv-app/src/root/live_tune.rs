@@ -1376,7 +1376,7 @@ mod tests {
         assert!(epoch.continues(request.id));
         assert!(player.waiting_for_admission());
 
-        crate::playback::player::source_changed(ui);
+        crate::playback::player::source_left(ui, crate::playback::player::SourceLeft::Replaced);
         assert!(!epoch.continues(request.id));
         assert!(!player.waiting_for_admission());
         ui.dispose();
