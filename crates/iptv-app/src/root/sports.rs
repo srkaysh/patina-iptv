@@ -151,8 +151,37 @@ pub(crate) fn verified_live_listing(ui: Owner) -> bool {
     })
 }
 
+/// A desktop player window follows Settings → Sports like the main window:
+/// it shares the main window's Sports preference, store and search index,
+/// and the listing classifier that reads them. The hub and games over
+/// video (`sports_watch`) stay with the main window.
+pub(crate) fn share_with(parent: Owner, local: Owner) {
+    let preference = parent.run(use_context::<SportsPreference>);
+    let index = parent.run(use_context::<SearchIndex>);
+    let store = parent.run(use_context::<SportsStore>);
+    local.run(|| {
+        if let Some(preference) = preference {
+            provide_context(preference);
+        }
+        if let Some(index) = index {
+            provide_context(index);
+        }
+        if let Some(store) = store {
+            provide_context(store);
+            crate::kit::listing_labels::provide_sports_scores(
+                move |event| store.scores(Some(event)),
+                move || crate::root::sports_watch::score_privacy(local),
+                move |title| store.snapshot().programme_teams.hides(title),
+            );
+        }
+    });
+}
+
+/// The hub is on screen in this window. Only the main window has a hub: a
+/// player window sharing the store never counts the main window's.
 pub(crate) fn visible(ui: Owner) -> bool {
-    store(ui).is_some_and(|store| store.is_open())
+    crate::root::player::surface(ui) == Some(0)
+        && store(ui).is_some_and(|store| store.is_open())
         && crate::root::chrome::mode(ui) == crate::ViewMode::Guide
 }
 
