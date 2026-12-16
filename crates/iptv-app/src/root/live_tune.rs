@@ -18,12 +18,12 @@ use iptv_presentation::playback::tune::{
 };
 use iptv_presentation::playback::{LiveHistoryTiming, Reopen};
 use iptv_runtime::Runtime;
-use iptv_runtime::model::{LiveViewingCapacity, SourceId, StreamPurpose};
+use iptv_runtime::model::{LiveViewingCapacity, StreamPurpose};
 use iptv_runtime::parental::{VerifiedGrant, ViewingAdmission};
 use nsh_core::prelude::{Owner, Stored, provide_context, set_interval, stored, use_context};
 
 use crate::Playback;
-use crate::playback::player::TuneGroup;
+use crate::kit::tune_ticket::{TuneGroup, TuneId, TuneKind, TuneRequest};
 use crate::stores::window::WindowSet;
 
 mod selection;
@@ -32,37 +32,6 @@ pub(super) use selection::{
     ready_replay_key, reuse_guide, starting,
 };
 pub(crate) use selection::{notify, previous_channel};
-
-/// Stable across admission, PIN and capacity waits. Tickets from a different
-/// window (including a replacement on the same surface) never match.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct TuneId {
-    owner: Owner,
-    /// A new auxiliary tile uses the window's auxiliary admission clock
-    /// (`None`). An existing tile reopens against its own surface and session.
-    pub(super) surface: Option<usize>,
-    pub(super) origin: NonZeroU64,
-}
-
-impl TuneId {
-    pub(super) fn is_main(self) -> bool {
-        self.surface == Some(0)
-    }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum TuneKind {
-    Select(LiveHistoryTiming),
-    Reopen(Reopen),
-}
-
-/// Live history policy belongs to the viewer's choice, independent of how
-/// the channel is admitted. Archive playback never writes live history.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct TuneRequest {
-    pub(crate) id: TuneId,
-    pub(crate) kind: TuneKind,
-}
 
 pub(super) use iptv_presentation::playback::tune::Stage;
 
@@ -863,30 +832,6 @@ pub(crate) fn play_recent(ui: nsh_core::prelude::Owner, channel: usize) {
     crate::root::panels::command(ui, crate::root::panels::PanelCommand::HideAndShowBanner);
 }
 
-/// Resolves the parental target for a live channel index in the active guide.
-pub(crate) fn live_target(owner: Owner, channel: usize) -> Option<Target> {
-    let key = crate::wiring::runtime_owner::schedule().channel_key(channel)?;
-    if crate::wiring::data::combined::active(&crate::wiring::runtime_owner::runtime()) {
-        let (source, id) =
-            crate::wiring::data::combined::owner(&crate::wiring::runtime_owner::runtime(), &key)?;
-        Some(Target::live(source.0, id))
-    } else {
-        Some(Target::live(
-            crate::root::shared::library_shown_untracked(owner)?.0,
-            key,
-        ))
-    }
-}
-
-/// Resolves the `(SourceId, channel_key)` used for viewing capacity reservation.
-fn reservation_source(channel: usize) -> Option<(SourceId, String)> {
-    crate::wiring::runtime_owner::schedule()
-        .channel_key(channel)
-        .and_then(|key| {
-            crate::wiring::data::combined::owner(&crate::wiring::runtime_owner::runtime(), &key)
-        })
-}
-
 /// Runs `start` for a pending startup resume, at once or after its PIN.
 /// `start` still plays through
 /// [`admit_and_reserve_for_play`], which then admits it.
@@ -902,7 +847,7 @@ pub(crate) fn admitted(
         return;
     };
     let owner = crate::wiring::runtime_owner::runtime();
-    match live_target(ui, channel) {
+    match crate::wiring::viewing::live_target(ui, channel) {
         Some(target) if !owner.parental_allowed(&target) => {
             let tune_epoch = LiveTuneEpoch::of(ui);
             let ticket = tune_epoch.map(LiveTuneEpoch::advance).unwrap_or(0);
@@ -996,7 +941,7 @@ fn admit_and_reserve_for_play(
         }
     });
     let owner = crate::wiring::runtime_owner::runtime();
-    let target = live_target(ui, channel);
+    let target = crate::wiring::viewing::live_target(ui, channel);
 
     let secondary = surface != 0 && tune.is_some();
     // Do not grant parental access to a secondary window unless it has capacity.
@@ -1041,12 +986,12 @@ fn admit_and_reserve_for_play(
     let leaving = if surface == 0 {
         crate::root::player::playing_untracked(ui)
             .filter(|old| *old != channel)
-            .and_then(|old| live_target(ui, old))
+            .and_then(|old| crate::wiring::viewing::live_target(ui, old))
     } else {
         None
     };
     let source = if !casting_live {
-        reservation_source(channel)
+        crate::wiring::viewing::reservation_source(channel)
     } else {
         None
     };
@@ -1232,28 +1177,12 @@ pub(crate) fn enforce(ui: nsh_core::prelude::Owner) {
     }
     for surface in 0..crate::playback::player::SURFACES {
         if let Some((channel, _)) = crate::playback::player::target(ui, surface)
-            && let Some(target) = live_target(ui, channel)
+            && let Some(target) = crate::wiring::viewing::live_target(ui, channel)
             && !owner.parental_allowed(&target)
         {
             crate::playback::player::stop_surface(ui, surface);
         }
     }
-}
-
-/// Reserves viewing capacity for `surface` on `channel`'s owning playlist.
-pub(crate) fn try_reserve_viewing(surface: usize, channel: usize, live: bool) -> bool {
-    let source = crate::wiring::runtime_owner::schedule()
-        .channel_key(channel)
-        .and_then(|key| {
-            crate::wiring::data::combined::owner(&crate::wiring::runtime_owner::runtime(), &key)
-        });
-    source.is_none_or(|(source, channel)| {
-        if live {
-            crate::wiring::runtime_owner::runtime().reserve_live_viewing(surface, source, &channel)
-        } else {
-            crate::wiring::runtime_owner::runtime().reserve_viewing(surface, source)
-        }
-    })
 }
 
 pub(crate) fn bind(ui: nsh_core::prelude::Owner) {

@@ -95,7 +95,7 @@ pub(crate) fn build_menu_store(
                 crate::playback::archive_playback::select(ui, list, ch, program, playing_context);
             }
         }),
-        live_target: Rc::new(move |ch| crate::root::live_tune::live_target(ui, ch)),
+        live_target: Rc::new(move |ch| crate::wiring::viewing::live_target(ui, ch)),
         stored_channel: Rc::new(move |ch| {
             catalog
                 .search_channel_identity(&*catalog.schedule(), ch)

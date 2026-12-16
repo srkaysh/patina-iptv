@@ -89,7 +89,7 @@ pub(super) fn attempt(ui: Owner, stream: Stream, session: u64) -> Option<SportsA
         // linear station. Preview and archive recovery remain game-specific.
         let ordinary = event.promoted
             && event.playback == Playback::Live
-            && event.choice.option.airing.end() <= crate::root::sports_tune::now()
+            && event.choice.option.airing.end() <= crate::wiring::schedule_clock::now()
             && state.identity.as_ref().is_some_and(|open| {
                 let owner = crate::wiring::runtime_owner::runtime();
                 let schedule = owner.schedule();

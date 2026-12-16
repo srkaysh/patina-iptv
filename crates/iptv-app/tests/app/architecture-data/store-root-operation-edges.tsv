@@ -107,7 +107,6 @@ library_ui/wizard_view/entry.rs	stores::wizard::WizardStore
 playback/archive_playback.rs	root::external_player::request_untracked
 playback/archive_playback.rs	root::guide::focus_now_untracked
 playback/archive_playback.rs	root::guide::list_id_untracked
-playback/archive_playback.rs	root::live_tune::live_target
 playback/archive_playback.rs	root::panels::Started
 playback/archive_playback.rs	root::panels::present_started
 playback/archive_playback.rs	root::player::playback_untracked
@@ -164,7 +163,6 @@ playback/external_player.rs	root::external_player::pending_target
 playback/external_player.rs	root::external_player::request_untracked
 playback/external_player.rs	root::external_player::supersede
 playback/external_player.rs	root::guide::list_entry_untracked
-playback/external_player.rs	root::live_tune::live_target
 playback/external_player.rs	root::player::playback_untracked
 playback/external_player.rs	root::player::playing_untracked
 playback/external_player.rs	root::player::surface
@@ -326,13 +324,8 @@ playback/player.rs	root::guide::GuideCommand
 playback/player.rs	root::guide::command
 playback/player.rs	root::live_tune::LiveTuneEpoch
 playback/player.rs	root::live_tune::PlayAdmission
-playback/player.rs	root::live_tune::TuneId
-playback/player.rs	root::live_tune::TuneKind
-playback/player.rs	root::live_tune::TuneRequest
 playback/player.rs	root::live_tune::admit_tile
-playback/player.rs	root::live_tune::live_target
 playback/player.rs	root::live_tune::notify
-playback/player.rs	root::live_tune::try_reserve_viewing
 playback/player.rs	root::live_tune::tune
 playback/player.rs	root::live_tune::tune_with_grant
 playback/player.rs	root::multiview::MultiviewCommand
@@ -361,7 +354,6 @@ playback/player.rs	root::sports_watch::bind_replay
 playback/player.rs	root::sports_watch::rebind_replay
 playback/player/airing.rs	root::player::playback
 playback/player/airing.rs	root::player::try_player
-playback/player/airing.rs	root::sports_tune::now
 playback/player/recover.rs	root::chrome::mode
 playback/player/recover.rs	root::player::PlayerCommand
 playback/player/recover.rs	root::player::command
@@ -506,7 +498,6 @@ root/cast.rs	root::chooser::show_receivers
 root/cast.rs	root::live_tune::cast_return
 root/cast.rs	root::live_tune::cast_set_paused
 root/cast.rs	root::live_tune::cast_stop_local
-root/cast.rs	root::live_tune::live_target
 root/cast.rs	root::multiview::is_open
 root/cast.rs	root::pip::in_window
 root/cast.rs	root::play_bar::shows
@@ -654,7 +645,6 @@ root/live_tune.rs	root::player::try_player
 root/live_tune.rs	root::player_windows::awaiting_pin
 root/live_tune.rs	root::player_windows::on_surface_untracked
 root/live_tune.rs	root::player_windows::take_rollback
-root/live_tune.rs	root::shared::library_shown_untracked
 root/live_tune.rs	root::sports_tune::drop_work
 root/live_tune.rs	root::sports_tune::provide
 root/live_tune.rs	root::sports_tune::wake_deferred_tile_prompts
@@ -685,7 +675,6 @@ root/menu.rs	root::guide::facts
 root/menu.rs	root::guide::focus
 root/menu.rs	root::guide::focus_now
 root/menu.rs	root::guide::list_rc
-root/menu.rs	root::live_tune::live_target
 root/menu.rs	root::multiview::subscribe
 root/menu.rs	root::organization::open
 root/menu.rs	root::organization::open_context_reorder
@@ -765,7 +754,6 @@ root/organization.rs	root::guide::groups_width
 root/organization.rs	root::guide::header_now
 root/organization.rs	root::guide::list_rc
 root/organization.rs	root::guide::rail_width
-root/organization.rs	root::live_tune::live_target
 root/organization.rs	root::panels::PanelCommand
 root/organization.rs	root::panels::command
 root/organization.rs	root::settings_screen::close
@@ -1081,10 +1069,6 @@ root/sports_tune.rs	root::cast::refuse_local_playback
 root/sports_tune.rs	root::live_tune::Link
 root/sports_tune.rs	root::live_tune::LiveTuneEpoch
 root/sports_tune.rs	root::live_tune::Stage
-root/sports_tune.rs	root::live_tune::TuneId
-root/sports_tune.rs	root::live_tune::TuneKind
-root/sports_tune.rs	root::live_tune::TuneRequest
-root/sports_tune.rs	root::live_tune::live_target
 root/sports_tune.rs	root::live_tune::stage_active
 root/sports_tune.rs	root::multiview::tile_on
 root/sports_tune.rs	root::panels::Started
@@ -1103,7 +1087,6 @@ root/sports_watch.rs	root::chrome::apply
 root/sports_watch.rs	root::chrome::mode
 root/sports_watch.rs	root::guide::focus_now
 root/sports_watch.rs	root::live_tune::PriorLive
-root/sports_watch.rs	root::live_tune::TuneId
 root/sports_watch.rs	root::live_tune::cancel
 root/sports_watch.rs	root::live_tune::channel_identity
 root/sports_watch.rs	root::live_tune::current_channel
@@ -1142,7 +1125,6 @@ root/sports_watch.rs	root::sports::visible
 root/sports_watch.rs	root::sports_tune::SportsPlaybackAction
 root/sports_watch.rs	root::sports_tune::cancel
 root/sports_watch.rs	root::sports_tune::fullscreen
-root/sports_watch.rs	root::sports_tune::now
 root/sports_watch.rs	root::sports_tune::select
 root/sports_watch.rs	stores::panels::PanelCommand
 root/sports_watch.rs	stores::sports::ChoiceOrder
@@ -1868,3 +1850,4 @@ wiring/settings_wiring.rs	root::shared::SharedCommand
 wiring/settings_wiring.rs	root::shared::apply
 wiring/settings_wiring.rs	root::shared::settings_facts
 wiring/settings_wiring.rs	root::shared::settings_version
+wiring/viewing.rs	root::shared::library_shown_untracked

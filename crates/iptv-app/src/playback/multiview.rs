@@ -43,7 +43,7 @@
 mod lifecycle;
 mod pointer;
 
-use crate::playback::player::TuneGroup;
+use crate::kit::tune_ticket::TuneGroup;
 use iptv_core::multiview::MAX_SURFACES;
 use iptv_nav::Action;
 use iptv_presentation::capabilities::{Availability, Device, MultiviewOffer};

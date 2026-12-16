@@ -39,10 +39,12 @@ use nsh_core::platform::Lifecycle;
 use nsh_core::prelude::*;
 
 use crate::Playback;
+use crate::kit::tune_ticket::{TuneGroup, TuneId, TuneKind, TuneRequest};
 use crate::playback::seek;
-use crate::root::live_tune::{TuneId, TuneKind, TuneRequest, admit_tile, live_target};
+use crate::root::live_tune::admit_tile;
 use crate::wiring::cast_playback::CastPlayback;
 use crate::wiring::runtime_owner::runtime;
+use crate::wiring::viewing::live_target;
 use iptv_core::guide::Schedule;
 use iptv_runtime::Runtime;
 use iptv_runtime::model::{
@@ -65,19 +67,6 @@ pub use recover::{failed, on_error, on_state, retry, retry_surface, surface_fail
 
 #[cfg(feature = "test-support")]
 use crate::test_support::playback::{PlaybackContinuation, acknowledge};
-
-/// Where a live tune gets its last-watched guide group.
-#[derive(Clone)]
-pub(crate) enum TuneGroup {
-    /// Use the guide list the viewer tuned from.
-    Current,
-    /// Follow a zap to the channel's group if it leaves the current list.
-    Zap,
-    /// Keep the stored group when resuming the same channel after a handoff.
-    Continue,
-    /// Use the startup record, including its absence of a group.
-    Saved(Option<String>),
-}
 
 /// A Sports choice records live history only when its native source plays.
 struct LiveHistory {
@@ -1801,7 +1790,7 @@ fn open_allowed(ui: Owner, player: Player, surface: usize, session: u64) {
         open_early_resume(ui, player, surface, session);
         return;
     };
-    if !crate::root::live_tune::try_reserve_viewing(
+    if !crate::wiring::viewing::try_reserve_viewing(
         surface,
         channel,
         matches!(playback, Playback::Live),

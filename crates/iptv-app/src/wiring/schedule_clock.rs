@@ -14,6 +14,17 @@ pub fn now_minute() -> i32 {
     now_minute_in(&*schedule())
 }
 
+/// Unix seconds now on the current schedule: the wall clock, or the guide
+/// minute when the schedule does not follow it.
+pub(crate) fn now() -> i64 {
+    let schedule = schedule();
+    if !schedule.follows_wall_clock() {
+        guide::unix_of(&*schedule, now_minute_in(&*schedule))
+    } else {
+        wall_unix()
+    }
+}
+
 /// Guide `minute` as local wall-clock time on the current schedule, with
 /// the weekday and date when it is not today.
 pub fn clock(minute: i32) -> String {

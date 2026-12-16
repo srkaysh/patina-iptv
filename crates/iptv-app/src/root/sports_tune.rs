@@ -19,11 +19,11 @@ use nsh_core::prelude::{
 
 use crate::{
     Playback,
+    kit::tune_ticket::{TuneId, TuneKind, TuneRequest},
     playback::player::{self, PreparedSports},
-    root::live_tune::{
-        Link, LiveTuneEpoch, Stage, TuneId, TuneKind, TuneRequest, live_target, stage_active,
-    },
+    root::live_tune::{Link, LiveTuneEpoch, Stage, stage_active},
     stores::window::WindowSet,
+    wiring::{schedule_clock::now, viewing::live_target},
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -349,15 +349,6 @@ pub(crate) fn retry(
         },
     ) {
         dispatch(request, true);
-    }
-}
-
-pub(crate) fn now() -> i64 {
-    let schedule = crate::wiring::runtime_owner::schedule();
-    if !schedule.follows_wall_clock() {
-        iptv_core::guide::unix_of(&*schedule, crate::kit::clock::now_minute_in(&*schedule))
-    } else {
-        crate::kit::clock::wall_unix()
     }
 }
 

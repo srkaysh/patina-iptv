@@ -1,5 +1,5 @@
 //! Handoff for an explicit channel choice in a group with external playback.
-use crate::playback::player::TuneGroup;
+use crate::kit::tune_ticket::TuneGroup;
 use crate::{Playback, ViewMode, host, kit::i18n::tr};
 use iptv_core::guide::{Program, Schedule};
 use iptv_core::parental::Target;
@@ -189,7 +189,7 @@ impl PreviousPlayback {
         if !crate::playback::player::allow_guide_channel(channel) {
             return;
         }
-        let Some(target) = crate::root::live_tune::live_target(ui, channel) else {
+        let Some(target) = crate::wiring::viewing::live_target(ui, channel) else {
             return;
         };
         if !pending.owner.parental_allowed(&target) {
@@ -301,7 +301,7 @@ fn open_from(
         return Outcome::Internal;
     }
     let owner = crate::wiring::runtime_owner::runtime();
-    let Some(target) = crate::root::live_tune::live_target(ui, channel) else {
+    let Some(target) = crate::wiring::viewing::live_target(ui, channel) else {
         return if choice.is_some() {
             Outcome::Handled
         } else {

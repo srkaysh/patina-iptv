@@ -25,9 +25,8 @@ use nsh_core::prelude::*;
 
 use crate::kit::i18n::{tr, trf};
 use crate::kit::sports_words::{SpokenMatchup, fixture_noun, label_with_lock};
-use crate::root::live_tune::{
-    PriorLive, TuneId, channel_identity, played_live_key, tune_registered,
-};
+use crate::kit::tune_ticket::TuneId;
+use crate::root::live_tune::{PriorLive, channel_identity, played_live_key, tune_registered};
 use crate::root::sports_tune::SportsPlaybackAction;
 use crate::shell::input::InputOwner;
 use crate::stores::sports::ChoiceOrder;
@@ -624,7 +623,7 @@ fn safe_channel_name(ui: Owner, option: &WatchOption) -> String {
 }
 
 fn now() -> i64 {
-    crate::root::sports_tune::now()
+    crate::wiring::schedule_clock::now()
 }
 
 fn game_on(ui: Owner, key: &str) -> Option<Game> {
