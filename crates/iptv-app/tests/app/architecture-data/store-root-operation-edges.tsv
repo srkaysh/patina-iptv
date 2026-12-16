@@ -420,7 +420,6 @@ playback/player_keys.rs	root::player::command
 playback/player_keys.rs	root::player::is_on_demand
 playback/player_keys.rs	root::player::kind_untracked
 playback/player_keys.rs	root::player::pending_zap_untracked
-playback/player_keys.rs	root::player::playback_untracked
 playback/player_keys.rs	root::player::player
 playback/player_keys.rs	root::player::playing
 playback/player_keys.rs	root::player::surface
