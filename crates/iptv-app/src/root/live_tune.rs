@@ -1940,7 +1940,7 @@ mod tests {
             }));
             epoch.send(Event::DeferReauthorization { session });
             // The choice is admitted and on screen: nothing waits for admission.
-            fx.player.supersede_selection();
+            epoch.store.select(SelectionStep::Supersede);
             assert!(epoch.has_parked_resume() && epoch.has_deferred_reauthorization());
             assert!(epoch.is_current(ticket) && !epoch.waiting_for_admission());
 
@@ -2118,7 +2118,7 @@ mod tests {
                         .epoch
                         .work_id(armed.epoch.main_request().unwrap())
                         .unwrap();
-                    armed.player.request_selection(id);
+                    armed.epoch.store.select(SelectionStep::Request(id));
                     assert!(armed.epoch.is_current(armed.ticket));
                     assert!(armed.epoch.waiting_for_admission());
                     observe_after_the_timer(&armed)
@@ -2141,12 +2141,12 @@ mod tests {
                         .epoch
                         .work_id(armed.epoch.main_request().unwrap())
                         .unwrap();
-                    armed.player.request_selection(id);
+                    armed.epoch.store.select(SelectionStep::Request(id));
                     assert!(armed.epoch.on_switch_cancel().is_none());
                     arm(&armed);
                     menu_clears_the_delay(&armed);
                     // Admission completes before the timer fires.
-                    armed.player.supersede_selection();
+                    armed.epoch.store.select(SelectionStep::Supersede);
                     assert!(!armed.epoch.waiting_for_admission());
                     assert!(armed.epoch.on_switch_cancel().is_some(), "now it would");
                     observe_after_the_timer(&armed)
