@@ -198,9 +198,26 @@ fn lock(app: &mut Headless, surface: NodeId) {
 /// A generated series of three episodes, the viewer at `at` with its first
 /// episode playing.
 fn watch(home: crate::isolated::Home, at: At, autoplay: bool, lock: Lock) -> Run {
+    watch_on(
+        home,
+        at,
+        autoplay,
+        lock,
+        engine(nsh_core::platform::Idiom::Tv),
+    )
+}
+
+/// [`watch`] on an app configured as `config`.
+fn watch_on(
+    home: crate::isolated::Home,
+    at: At,
+    autoplay: bool,
+    lock: Lock,
+    config: nsh_engine::EngineConfig,
+) -> Run {
     let server = Server::start(&[("/player_api.php", SERIES_INFO.into())]);
     let (path, series_key) = seed_series(&home, &server.base, autoplay, lock);
-    let mut app = Headless::start_controlled(engine(nsh_core::platform::Idiom::Tv)).unwrap();
+    let mut app = Headless::start_controlled(config).unwrap();
     let props = observe_props(&mut app);
     step(app.wait_for_within("text:Generated group", Duration::from_secs(20)));
     let surface = player(&app);
@@ -786,6 +803,14 @@ fn up_and_down_during_vod_open_controls_instead_of_switching_to_live_tv() {
     });
 }
 
+/// A desktop app with the keys of a TV, as `pip_control.rs` runs it: the
+/// compact window needs a desktop and a pointer to hover.
+fn desktop_tv() -> nsh_engine::EngineConfig {
+    let mut config = engine(nsh_core::platform::Idiom::Tv);
+    config.environment.os = nsh_core::platform::Os::Linux;
+    config
+}
+
 /// Menu over the full-screen episode, then its Picture in picture button:
 /// the main window turns into the compact window on the same player.
 fn enter_pip(run: &mut Run) {
@@ -799,7 +824,7 @@ fn enter_pip(run: &mut Run) {
 #[test]
 fn an_episode_plays_in_picture_in_picture_with_no_channel_buttons() {
     let Some(home) = isolated!() else { return };
-    let mut run = watch(home, At::FullScreen, true, Lock::None);
+    let mut run = watch_on(home, At::FullScreen, true, Lock::None, desktop_tv());
     let opens = iptv_app::player_opens(0);
     enter_pip(&mut run);
     assert_eq!(iptv_app::player_opens(0), opens, "no second stream");
@@ -816,7 +841,7 @@ fn an_episode_plays_in_picture_in_picture_with_no_channel_buttons() {
 #[test]
 fn an_episode_ending_in_picture_in_picture_goes_on_with_the_next_one_there() {
     let Some(home) = isolated!() else { return };
-    let mut run = watch(home, At::FullScreen, true, Lock::None);
+    let mut run = watch_on(home, At::FullScreen, true, Lock::None, desktop_tv());
     enter_pip(&mut run);
     end(&mut run);
     plays(&mut run.app, &run.props, "102");
@@ -829,7 +854,7 @@ fn an_episode_ending_in_picture_in_picture_goes_on_with_the_next_one_there() {
 #[test]
 fn an_episode_ending_in_picture_in_picture_without_autoplay_returns_to_the_app() {
     let Some(home) = isolated!() else { return };
-    let mut run = watch(home, At::FullScreen, false, Lock::None);
+    let mut run = watch_on(home, At::FullScreen, false, Lock::None, desktop_tv());
     enter_pip(&mut run);
     let opens = iptv_app::player_opens(0);
     end(&mut run);

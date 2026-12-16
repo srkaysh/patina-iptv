@@ -120,7 +120,8 @@ mod two_roots;
 mod type_drift;
 mod vod_empty_compact;
 mod vod_episode_end;
-mod vod_finished_back;
+pub(crate) mod vod_finished_back;
+mod vod_pip;
 mod vod_library;
 mod window_store_workflows;
 
