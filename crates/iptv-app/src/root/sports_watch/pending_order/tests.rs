@@ -151,16 +151,16 @@ fn return_to_the_video_retires_a_waiting_choice_then_enters_full_screen() {
 
             ui.run(|| lane.store.key(iptv_nav::Action::ReturnToPlayer));
 
-            // Step 1 ran: the waiting choice is gone and the parked channel
-            // came back. (A swap with step 3 leaves the same final state: not
-            // pinned.)
+            // `leave_pending` retired the waiting choice and the parked
+            // channel came back. (Presenting before retiring would leave the
+            // same final state: not pinned.)
             assert_eq!(pending_id(ui), None, "the waiting choice is retired");
             assert!(
                 !lane.epoch.has_deferred_reauthorization(),
                 "the parked session resumed"
             );
             assert_eq!(crate::root::player::playing_untracked(ui), Some(0));
-            // Step 2 (the second check) passed and step 3 ran.
+            // The second check passed and the full-screen present ran.
             assert_eq!(
                 crate::root::chrome::mode_untracked(ui),
                 ViewMode::Fullscreen
@@ -591,6 +591,37 @@ fn a_direct_replay_that_asks_the_viewer_shows_no_banner() {
                 crate::root::panels::shown_untracked(ui),
                 Shown::Hidden,
                 "the question owns the screen: no banner"
+            );
+            lane.fx.dispose();
+        })
+    });
+}
+
+#[test]
+fn a_hub_choice_without_a_replay_still_presents_through_the_playing_panel() {
+    run_seeded_async(SeedOptions::default(), |env| {
+        Box::pin(async move {
+            let lane = lane(&env);
+            let ui = lane.fx.owner;
+            playing_channel_zero(&lane, &env);
+            guide_with_the_play_bar_up(ui);
+
+            commit_choice(
+                &lane,
+                Some(Fullscreen::WithPlayingPanel),
+                false,
+                false,
+                None,
+            );
+
+            assert_eq!(
+                crate::root::chrome::mode_untracked(ui),
+                ViewMode::Fullscreen
+            );
+            assert_eq!(
+                crate::root::panels::shown_untracked(ui),
+                Shown::Banner,
+                "no replay banner is involved: the banner is the playing panel's"
             );
             lane.fx.dispose();
         })

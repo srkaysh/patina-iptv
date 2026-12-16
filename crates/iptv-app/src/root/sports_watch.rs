@@ -2603,7 +2603,7 @@ mod tests {
                 assert_eq!(crate::root::player::playing_untracked(ui), Some(1));
 
                 // 3. Before Ready, viewer chooses "watch this channel now" (root/sports.rs):
-                // `sports_watch::hand_off_to_channel(ui)` + `play_recent(ui, 1)`.
+                // `leave_pending(ui, Next::HandOffThenTune(1))` = `hand_off_to_channel(ui)` + `play_recent(ui, 1)`.
                 // Must clear `watch.pending` without restoring channel 0 or restarting channel 1.
                 let session_before = crate::playback::player::main_session(ui);
                 hand_off_to_channel(ui);
