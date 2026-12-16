@@ -97,6 +97,8 @@ impl Pending {
 /// cancels on drop. The work's identity, kind and stage live in the live-tune
 /// state, which is the only owner of them.
 struct PendingWork {
+    /// The ticket of the work it holds the control for.
+    ticket: u64,
     control: InspectionControl,
 }
 
@@ -266,16 +268,21 @@ fn end(ui: Owner, why: Why) {
     if let Some(epoch) = LiveTuneEpoch::of(ui) {
         epoch.send(Event::PendingEnded {
             why,
-            main_session: player::main_session(ui),
+            main_session: nsh_core::prelude::untracked(|| player::main_session(ui)),
         });
     }
 }
 
-/// The machine ended the work in `slot`: drop its inspection control.
-pub(super) fn drop_work(ui: Owner, slot: usize) {
+/// The machine ended the work `ticket` in `slot`: drop its inspection
+/// control, unless a newer hold has taken the slot since.
+pub(super) fn drop_work(ui: Owner, slot: usize, ticket: u64) {
     if let Some(pending) = Pending::on(ui, slot) {
         // Dropping the work cancels its inspection.
-        let _ = pending.try_with(|pending| pending.take());
+        let _ = pending.try_with(|pending| {
+            if pending.as_ref().is_some_and(|work| work.ticket == ticket) {
+                pending.take();
+            }
+        });
     }
 }
 
@@ -356,6 +363,11 @@ pub(crate) fn now() -> i64 {
 /// A request overtaken after its reservation: the state ends it and the
 /// reservation is released on the runtime that holds it.
 fn late_on(epoch: &LiveTuneEpoch, runtime: &Runtime, stage: Stage) {
+    if !epoch.is_live() {
+        // The window's state is gone: nothing else will release it.
+        runtime.release_viewing_revision(stage.surface, stage.revision);
+        return;
+    }
     epoch.send_with(
         Event::PendingEnded {
             why: Why::Late(stage),
@@ -591,6 +603,7 @@ fn choose(
     let control = InspectionControl::default();
     pending.try_with(|pending| {
         *pending = Some(PendingWork {
+            ticket: tune.id.origin.get(),
             control: control.clone(),
         });
     });
@@ -1118,6 +1131,7 @@ pub(super) fn install_test_pending(
     };
     slot.try_with(|pending| {
         *pending = Some(PendingWork {
+            ticket: tune.id.origin.get(),
             control: InspectionControl::default(),
         });
     });
@@ -1689,6 +1703,88 @@ mod tests {
                 fx.cast.set_busy_for_test(false);
                 fx.dispose();
             })
+        });
+    }
+
+    /// A staged Sports choice on the main surface over a playing game.
+    fn with_staged_choice(
+        check: fn(Owner, crate::root::live_tune::LiveTuneEpoch, &Rc<Runtime>, Stage, TuneId),
+    ) {
+        use crate::root::live_tune::LiveTuneEpoch;
+        use crate::stores::fakes::playback_controllers_tests::{
+            FixtureStores,
+            seeded::{SeedOptions, run_seeded_async},
+        };
+        use crate::stores::shared::SharedCommand;
+
+        run_seeded_async(SeedOptions::default(), move |env| {
+            Box::pin(async move {
+                let fx = FixtureStores::new(Rc::clone(&env.runtime));
+                let ui = fx.owner;
+                crate::root::shared::apply(ui, SharedCommand::SetLibraryShown(Some(env.source_id)));
+                let epoch = ui.run(|| {
+                    let epoch = LiveTuneEpoch::new(0);
+                    epoch.provide();
+                    provide(ui);
+                    epoch
+                });
+                let mut prior_session = 0;
+                fx.player
+                    .main()
+                    .health
+                    .update(|h| prior_session = h.start(true, 1_000));
+                assert!(env.runtime.reserve_viewing(0, env.source_id));
+                let revision = env
+                    .runtime
+                    .viewing_reservation_revision(0)
+                    .expect("stage reservation");
+                let id = install_test_pending_select(ui, &epoch, revision, prior_session)
+                    .expect("staged choice");
+                let stage = Stage {
+                    surface: 0,
+                    revision,
+                    prior: prior_session,
+                };
+                check(ui, epoch, &env.runtime, stage, id);
+                fx.dispose();
+            })
+        });
+    }
+
+    fn slot_is_empty(ui: Owner) -> bool {
+        Pending::on(ui, 0)
+            .expect("main pending slot")
+            .try_with(|slot| slot.is_none())
+            == Some(true)
+    }
+
+    /// The machine's `DropWork` names the work it ended: a newer hold that
+    /// took the slot since is left alone.
+    #[test]
+    fn dropping_work_leaves_a_newer_hold_in_the_slot() {
+        with_staged_choice(|ui, _epoch, _runtime, _stage, id| {
+            let ticket = id.origin.get();
+            drop_work(ui, 0, ticket + 1000);
+            assert!(!slot_is_empty(ui), "another ticket's drop leaves the hold");
+            drop_work(ui, 0, ticket);
+            assert!(slot_is_empty(ui), "its own ticket drops it");
+        });
+    }
+
+    /// `advance` (the startup-resume PIN path) is a Watch: it retires a
+    /// staged Sports choice, parks the game it displaced for the newer tune,
+    /// and returns the ticket it issued.
+    #[test]
+    fn advancing_retires_a_staged_choice_and_returns_the_ticket_it_issued() {
+        with_staged_choice(|ui, epoch, runtime, stage, id| {
+            assert!(epoch.is_original(id));
+            let ticket = epoch.advance();
+            assert_ne!(ticket, 0, "a ticket was issued");
+            assert!(!epoch.is_original(id), "the staged choice is stale");
+            assert!(epoch.is_current(ticket), "it is the ticket now current");
+            assert!(slot_is_empty(ui), "its Sports work is dropped");
+            assert!(!stage_active(stage, runtime), "its reservation is released");
+            assert!(epoch.has_parked_resume(), "the displaced game is parked");
         });
     }
 }

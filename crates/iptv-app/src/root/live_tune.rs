@@ -147,8 +147,8 @@ impl LiveTuneEpoch {
                             notify(self.owner, player.supersede_selection());
                         }
                     }
-                    Effect::DropWork(slot) => {
-                        crate::root::sports_tune::drop_work(self.owner, slot);
+                    Effect::DropWork { slot, ticket } => {
+                        crate::root::sports_tune::drop_work(self.owner, slot, ticket);
                     }
                     Effect::CancelStreamResolution => {
                         crate::wiring::runtime_owner::runtime()
@@ -208,9 +208,22 @@ impl LiveTuneEpoch {
     pub(crate) fn advance(self) -> u64 {
         self.send(Event::Watch {
             already_starting: false,
-            main_session: crate::playback::player::main_session(self.owner),
-        });
-        self.read(TuneState::ticket).unwrap_or(0)
+            main_session: self.main_session(),
+        })
+        .issued
+        .unwrap_or(0)
+    }
+
+    /// The session on the main surface, as a fact for an event. Read
+    /// untracked: a tune is started from a key handler or an effect, and the
+    /// facts it passes must not subscribe the caller to the stream's health.
+    fn main_session(self) -> Option<u64> {
+        nsh_core::prelude::untracked(|| crate::playback::player::main_session(self.owner))
+    }
+
+    /// Whether the window is still alive.
+    pub(super) fn is_live(self) -> bool {
+        self.owner.is_live()
     }
 
     fn read<R>(self, read: impl FnOnce(&TuneState) -> R) -> Option<R> {
@@ -230,7 +243,7 @@ impl LiveTuneEpoch {
             });
         self.send(Event::Watch {
             already_starting,
-            main_session: crate::playback::player::main_session(self.owner),
+            main_session: self.main_session(),
         });
     }
 
@@ -254,7 +267,7 @@ impl LiveTuneEpoch {
         }
         let ticket = self.read(TuneState::ticket)?;
         Some(move || {
-            let main_session = crate::playback::player::main_session(self.owner);
+            let main_session = self.main_session();
             self.send(Event::PendingEnded {
                 why: Why::DelayCancelled {
                     ticket,
@@ -305,7 +318,7 @@ impl LiveTuneEpoch {
     pub(super) fn begin(self, history: LiveHistoryTiming) -> Option<TuneRequest> {
         let id = self.id(self
             .send(Event::Request {
-                main_session: crate::playback::player::main_session(self.owner),
+                main_session: self.main_session(),
             })
             .issued?)?;
         Some(TuneRequest {
@@ -363,7 +376,7 @@ impl LiveTuneEpoch {
                 Reopen::Reauthorize => TuneKindWork::Reauthorize,
                 Reopen::Retry => TuneKindWork::Retry,
             },
-            main_session: crate::playback::player::main_session(self.owner),
+            main_session: self.main_session(),
             waiting_for_admission: player.waiting_for_admission(),
             starting,
         });
@@ -391,7 +404,7 @@ impl LiveTuneEpoch {
 
     pub(super) fn auxiliary(self, kind: TuneKind) -> Option<TuneRequest> {
         let sent = self.send(Event::RequestTile {
-            main_session: crate::playback::player::main_session(self.owner),
+            main_session: self.main_session(),
         });
         let id = TuneId {
             owner: self.owner,

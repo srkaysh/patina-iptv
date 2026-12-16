@@ -166,9 +166,13 @@ pub enum Event {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Effect {
-    /// The slot's work ended: its owner drops what it holds for it (an
-    /// inspection control, cancelled on drop).
-    DropWork(usize),
+    /// The slot's work ended: its owner drops what it holds for that ticket
+    /// (an inspection control, cancelled on drop). A newer hold in the same
+    /// slot is not the owner's to drop.
+    DropWork {
+        slot: usize,
+        ticket: u64,
+    },
     /// Retire the player's provisional selection.
     SupersedeSelection,
     /// Cancel the Sports preview's stream resolution.
@@ -385,7 +389,10 @@ impl TuneState {
             .iter()
             .position(|work| work.slot() == 0 && matches(work) && self.is_original(work))?;
         let work = self.pending.remove(index);
-        out.push(Effect::DropWork(work.slot()));
+        out.push(Effect::DropWork {
+            slot: work.slot(),
+            ticket: work.ticket,
+        });
         out.push(Effect::CancelStreamResolution);
         if let Some(stage) = work.stage {
             self.waiting = Some(Waiting::Retire { work, end });
@@ -521,7 +528,10 @@ impl TuneState {
             }
             Event::Forget { ticket, surface } => {
                 if let Some(work) = self.take(ticket, surface) {
-                    out.push(Effect::DropWork(work.slot()));
+                    out.push(Effect::DropWork {
+                        slot: work.slot(),
+                        ticket: work.ticket,
+                    });
                     if work.slot() == 0 {
                         out.push(Effect::WakeDeferredTilePrompts);
                     }
@@ -534,7 +544,10 @@ impl TuneState {
             } => {
                 let taken = self.take(ticket, surface);
                 if let Some(work) = taken {
-                    out.push(Effect::DropWork(work.slot()));
+                    out.push(Effect::DropWork {
+                        slot: work.slot(),
+                        ticket: work.ticket,
+                    });
                     if work.slot() == 0 {
                         out.push(Effect::WakeDeferredTilePrompts);
                     }
@@ -855,7 +868,7 @@ mod tests {
         assert_eq!(
             effects,
             [
-                Effect::DropWork(0),
+                Effect::DropWork { slot: 0, ticket: 1 },
                 Effect::CancelStreamResolution,
                 Effect::ReleaseStage(STAGE)
             ]
@@ -1109,7 +1122,7 @@ mod tests {
         assert_eq!(
             effects,
             [
-                Effect::DropWork(0),
+                Effect::DropWork { slot: 0, ticket: 1 },
                 Effect::CancelStreamResolution,
                 Effect::ReleaseStage(STAGE)
             ]
@@ -1223,7 +1236,7 @@ mod tests {
         assert_eq!(
             effects,
             [
-                Effect::DropWork(0),
+                Effect::DropWork { slot: 0, ticket: 1 },
                 Effect::WakeDeferredTilePrompts,
                 Effect::CancelSelection(ticket),
                 Effect::ReleaseStage(STAGE)
@@ -1258,7 +1271,10 @@ mod tests {
         });
         assert_eq!(
             effects,
-            [Effect::DropWork(0), Effect::WakeDeferredTilePrompts]
+            [
+                Effect::DropWork { slot: 0, ticket: 1 },
+                Effect::WakeDeferredTilePrompts
+            ]
         );
         assert!(tune.pending().is_none());
         assert!(tune.step(released(true)).is_empty(), "nothing waits");
