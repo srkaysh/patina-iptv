@@ -1101,11 +1101,9 @@ pub(crate) fn enforce_guide_blocks(ui: nsh_core::prelude::Owner, schedule: &dyn 
     if let Some(early) = resume::source(ui)
         && early_guide_blocked(&early)
     {
-        stop_surface(ui, 0);
-        crate::root::chrome::apply(
-            ui,
-            crate::root::chrome::ChromeCommand::ApplyMode(crate::kit::mode::Action::ReturnToBrowse),
-        );
+        // An early stream is surface 0's startup stop (`stop_surface`):
+        // the whole stop-to-Guide sequence.
+        crate::playback::player_keys::stopped(ui);
     }
     let mut stopped = false;
     for surface in 0..SURFACES {

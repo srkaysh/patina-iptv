@@ -393,7 +393,8 @@ fn game_check_reader_check_finds_paths_and_imports() {
 }
 
 /// Functions that clear what plays and return to browsing by hand:
-/// `SetPlaying(None)` and `ReturnToBrowse` in one body.
+/// `SetPlaying(None)` (or `stop_surface(_, 0)`, which clears it) and
+/// `ReturnToBrowse` in one body.
 fn hand_run_stop_to_guide(file: &str, source: &str) -> Vec<String> {
     if file == "playback/player_keys.rs" {
         return Vec::new();
@@ -405,9 +406,14 @@ fn hand_run_stop_to_guide(file: &str, source: &str) -> Vec<String> {
         .filter(|function| {
             let body = &tokens[function.body.0..function.body.1];
             body.contains(&"ReturnToBrowse")
-                && body.windows(4).any(|window| {
+                && (body.windows(4).any(|window| {
                     window[..3] == ["SetPlaying", "(", "None"] && matches!(window[3], ")" | ",")
-                })
+                }) || body.iter().enumerate().any(|(i, &token)| {
+                    token == "stop_surface" && body.get(i + 1) == Some(&"(") && {
+                        let args = call_arguments(body, i + 1);
+                        args.len() == 2 && body[args[1].0..args[1].1] == ["0"]
+                    }
+                }))
         })
         .map(|function| format!("{file}: {}", function.name))
         .collect()
@@ -448,6 +454,27 @@ fn stop_to_guide_check_finds_hand_run_copies() {
         PlayerCommand::SetPlaying(\n                None,\n            ),\n        );\n        \
         apply(ReturnToBrowse);\n    }\n}";
     assert_eq!(hand_run_stop_to_guide("a.rs", wrapped), ["a.rs: leave"]);
+    let through_stop_surface = "fn leave(ui: Owner) { stop_surface(ui, 0); \
+        apply(ui, ApplyMode(Action::ReturnToBrowse)); }";
+    assert_eq!(
+        hand_run_stop_to_guide("playback/player.rs", through_stop_surface),
+        ["playback/player.rs: leave"]
+    );
+    let wrapped_stop_surface = "fn leave(ui: Owner) {\n    stop_surface(\n        ui,\n        0,\n    );\n    \
+        apply(ReturnToBrowse);\n}";
+    assert_eq!(
+        hand_run_stop_to_guide("playback/player.rs", wrapped_stop_surface),
+        ["playback/player.rs: leave"]
+    );
+    let long_owner = "fn leave(&self) { stop_surface(Owner::current(), 0); \
+        apply(ReturnToBrowse); }";
+    assert_eq!(
+        hand_run_stop_to_guide("playback/player.rs", long_owner),
+        ["playback/player.rs: leave"]
+    );
+    let other_surface = "fn leave(ui: Owner) { stop_surface(ui, surface); \
+        apply(ui, ApplyMode(Action::ReturnToBrowse)); }";
+    assert!(hand_run_stop_to_guide("playback/player.rs", other_surface).is_empty());
     let apart = "fn clear(ui: Owner) { command(ui, SetPlaying(None)); }\n\
         pub(crate) fn back(ui: Owner) { apply(ReturnToBrowse); }";
     assert!(hand_run_stop_to_guide("a.rs", apart).is_empty());
