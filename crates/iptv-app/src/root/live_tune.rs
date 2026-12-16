@@ -13,16 +13,14 @@ use std::rc::Rc;
 use iptv_core::guide::Schedule;
 use iptv_core::parental::Target;
 use iptv_guide::combined::{capture_live, resolve_live};
-use iptv_presentation::playback::tune::{
-    Effect, Event, Kind as TuneKindWork, Why, Work,
-};
+use iptv_presentation::playback::tune::{Effect, Event, Kind as TuneKindWork, Why, Work};
 use iptv_presentation::playback::{LiveHistoryTiming, Reopen};
 use iptv_runtime::Runtime;
 use iptv_runtime::model::{LiveViewingCapacity, StreamPurpose};
 use iptv_runtime::parental::{VerifiedGrant, ViewingAdmission};
-use nsh_core::prelude::{Owner, set_interval};
 #[cfg(test)]
 use nsh_core::prelude::use_context;
+use nsh_core::prelude::{Owner, set_interval};
 
 use crate::Playback;
 use crate::kit::tune_ticket::{TuneGroup, TuneId, TuneKind, TuneRequest};
@@ -293,8 +291,8 @@ impl LiveTuneEpoch {
 
     pub(super) fn has_deferred_reauthorization(self) -> bool {
         self.store.parked().is_some_and(|session| {
-                crate::playback::player::main_session(self.owner) == Some(session)
-            })
+            crate::playback::player::main_session(self.owner) == Some(session)
+        })
     }
 
     fn id(self, ticket: u64) -> Option<TuneId> {

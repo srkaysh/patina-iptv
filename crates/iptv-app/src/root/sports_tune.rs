@@ -292,8 +292,7 @@ fn has_main_request(ui: Owner) -> bool {
 }
 
 pub(crate) fn staged_on_main(ui: Owner) -> bool {
-    ui.is_live()
-        && LiveTuneEpoch::of(ui).is_some_and(|epoch| epoch.staged_on_main())
+    ui.is_live() && LiveTuneEpoch::of(ui).is_some_and(|epoch| epoch.staged_on_main())
 }
 
 /// A replacement owns the next open. Before reservation, remember which

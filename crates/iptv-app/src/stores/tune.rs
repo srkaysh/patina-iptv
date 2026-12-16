@@ -38,7 +38,9 @@ impl TuneStore {
 
     /// The work held in `slot`.
     pub(crate) fn pending_at(self, slot: usize) -> Option<Work> {
-        self.state.try_with(|state| state.pending_at(slot)).flatten()
+        self.state
+            .try_with(|state| state.pending_at(slot))
+            .flatten()
     }
 
     /// The main surface's work, while it is still the viewer's choice.
@@ -65,9 +67,7 @@ impl TuneStore {
     }
 
     pub(crate) fn auxiliary_current(self, ticket: u64) -> bool {
-        self.state
-            .try_with(|state| state.auxiliary_current(ticket))
-            == Some(true)
+        self.state.try_with(|state| state.auxiliary_current(ticket)) == Some(true)
     }
 
     /// Whether the main surface waits on work that holds a stage or a parked
