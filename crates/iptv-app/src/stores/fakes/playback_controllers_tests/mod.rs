@@ -106,6 +106,12 @@ impl FixtureStores {
         self.player.abandoned(session)
     }
 
+    /// Last Channel's target: the last committed channel while a start is
+    /// provisional, otherwise the one before the current.
+    pub(crate) fn previous_key(&self) -> Option<String> {
+        crate::root::live_tune::previous_key(self.owner)
+    }
+
     /// A choice is requested but not yet admitted (a PIN, a capacity wait or
     /// a switch delay).
     pub(crate) fn waiting_for_admission(&self) -> bool {
