@@ -159,6 +159,18 @@ impl LiveTuneEpoch {
         self.advance();
     }
 
+    /// Stop or on-demand content takes the surface: retire the main
+    /// surface's Sports stage with the tune, so its inspection and preview
+    /// resolution end, and drop the parked resume, which nothing may restore
+    /// over the new content.
+    pub(crate) fn leave(self) {
+        if self.surface == 0 {
+            crate::root::sports_tune::supersede(self.owner);
+        }
+        self.advance();
+        self.deferred_reauthorization.replace(None);
+    }
+
     fn issue(self) -> u64 {
         // A new ticket replaces the pending choice. The parked resume belongs
         // to the session still on screen and outlives any number of PIN checks.
