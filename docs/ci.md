@@ -881,6 +881,29 @@ is made; investigate and retry manually if appropriate. A second Validation
 attempt never qualifies for another automatic retry. Alert API failure leaves
 the observer red and requires normal Actions monitoring.
 
+### A pull request does not wait for a macOS runner that never came
+
+The Mac tests also run in a separate Mac session, so a pull request does not
+wait for the macOS host job when GitHub never gives it a runner (owner decision
+21; a second attempt is not needed). The gate (`validation-plan.py gate`,
+`waive_unacquired_macos_host`) turns its failure into a visible warning in the
+job log and step summary (“macOS runner not acquired for host / host-tests
+(macos-15) … Ignored: …”) instead of a red gate. It does so only when all of
+these hold: the plan is a plain pull request plan (not a draft, a scoped master
+run or a master candidate; nightly and release tiers never qualify), the job
+is `host / host-tests (macos-15)`, every unsuccessful job of the attempt is
+that job cancelled with no step and the exact annotation of the previous
+section, and every gate error is one its absence causes (`selected host`, the
+macOS host or application harness evidence, the iOS evidence it carries). A
+macOS job that ran and failed, any other unsuccessful lane (including macOS
+packaging and the standalone iOS compile), a generic cancellation, or a lookup
+that fails keeps the gate red. Only `pull_request` events qualify (not
+`merge_group` or dispatch). A waived run records it in its `validation` job (step
+“Record the waived macOS host job”) and is never taken as evidence that the macOS
+tests passed: the incremental planner and the scoped-master and candidate reuse
+lookups skip it, so a later push or the merge to master still runs them. The
+master observer's retry of scheduled runs is unchanged.
+
 ### Flaky test ledger
 
 [Flaky test ledger](../.github/workflows/flaky-ledger.yml) keeps one more
