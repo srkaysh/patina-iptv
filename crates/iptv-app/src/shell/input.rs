@@ -322,6 +322,91 @@ impl Nav {
         }
         pending.is_some()
     }
+
+    /// Ends a held press in one place: the press state here, the Back
+    /// guard and the held controls in [`finish_press`].
+    fn end_press(&mut self, end: PressEnd) -> PressEnding {
+        match end {
+            PressEnd::Cancelled { key, down_ms } => {
+                let cancelled = self.presses.cancel_key(key, down_ms);
+                self.unconsume(key);
+                let back = key == RemoteKey::Back;
+                if back {
+                    self.back_in = None;
+                }
+                PressEnding {
+                    // Android never calls platform Back for a cancelled release.
+                    guard: back.then_some(GuardStep::Disarm),
+                    release_controls: cancelled,
+                }
+            }
+            PressEnd::FocusLost => {
+                let held = self.presses.held_key();
+                self.down_times.clear();
+                self.presses.cancel();
+                PressEnding {
+                    guard: (held == Some(RemoteKey::Back)).then_some(GuardStep::ArmForRelease),
+                    release_controls: held.is_some(),
+                }
+            }
+            PressEnd::LifecycleLost => {
+                let held = self.presses.held_key();
+                self.raw.clear();
+                self.down_times.clear();
+                self.back_in = None;
+                self.presses.cancel();
+                PressEnding {
+                    guard: None,
+                    release_controls: held.is_some(),
+                }
+            }
+            PressEnd::Settled { released } => PressEnding {
+                guard: None,
+                release_controls: released,
+            },
+        }
+    }
+}
+
+/// How a held press ended without its release reaching the keymap.
+/// Each way keeps what it must for a release that may still come.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PressEnd {
+    /// The host ended this key's press without activating it (Android's
+    /// cancelled `KeyUp`). A different key may still own the controls'
+    /// deadline, so only this key's press ends.
+    Cancelled {
+        key: RemoteKey,
+        down_ms: Option<u64>,
+    },
+    /// Another element inside the app took focus. `raw`, `consumed` and
+    /// `back_in` stay, so prompts opening mid-hold still cut short held
+    /// keys, and a held Back's release can still arrive as platform Back.
+    FocusLost,
+    /// The app left Active (window focus loss, system overlays,
+    /// backgrounding): upstream NSH delivers no cancelled `KeyUp`
+    /// (#4271, #4296), so every held key counts as released.
+    LifecycleLost,
+    /// The press machine already decided the press, or a prompt cut it
+    /// short. `released`: nothing the controls wait for is held any more.
+    Settled { released: bool },
+}
+
+/// What ending a press asks of the Back guard.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum GuardStep {
+    /// A fresh decision: whatever an earlier Long Back armed is gone.
+    Disarm,
+    /// The held Back's release may still come as platform Back: swallow it.
+    ArmForRelease,
+}
+
+/// The effects of an ended press, applied once `Nav` is no longer borrowed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[must_use]
+struct PressEnding {
+    guard: Option<GuardStep>,
+    release_controls: bool,
 }
 
 #[derive(Clone)]
@@ -344,24 +429,11 @@ impl InputScope {
                 if phase == Phase::Up && event.cancelled {
                     // The host ended this press without activating its key.
                     // A different key may still own the controls' deadline.
-                    let back = key == RemoteKey::Back;
-                    let mut nav = self.nav.borrow_mut();
-                    let cancelled = nav.presses.cancel_key(key, source.map(|time| time.down_ms));
-                    nav.unconsume(key);
-                    if back {
-                        nav.back_in = None;
-                    }
-                    drop(nav);
-                    if back {
-                        // Android never calls platform Back for a canceled release.
-                        crate::root::chrome::apply(
-                            self.ui,
-                            crate::root::chrome::ChromeCommand::BackGuardPressed,
-                        );
-                    }
-                    if cancelled {
-                        release_controls(self.ui);
-                    }
+                    let ending = self.nav.borrow_mut().end_press(PressEnd::Cancelled {
+                        key,
+                        down_ms: source.map(|time| time.down_ms),
+                    });
+                    finish_press(self.ui, ending);
                 } else {
                     key_event(self.ui, &self.nav, key, phase, source);
                 }
@@ -375,17 +447,8 @@ impl InputScope {
     /// short held keys.
     fn focus_lost(&self) {
         self.owner.run(|| {
-            let mut nav = self.nav.borrow_mut();
-            let held = nav.presses.held_key();
-            nav.down_times.clear();
-            nav.presses.cancel();
-            drop(nav);
-            if held == Some(RemoteKey::Back) {
-                swallow_release(self.ui);
-            }
-            if held.is_some() {
-                release_controls(self.ui);
-            }
+            let ending = self.nav.borrow_mut().end_press(PressEnd::FocusLost);
+            finish_press(self.ui, ending);
         });
     }
 
@@ -394,16 +457,8 @@ impl InputScope {
     /// cancelled `KeyUp` event (#4271, #4296).
     fn lifecycle_lost(&self) {
         self.owner.run(|| {
-            let mut nav = self.nav.borrow_mut();
-            let had_pending = nav.presses.held_key().is_some();
-            nav.raw.clear();
-            nav.down_times.clear();
-            nav.back_in = None;
-            nav.presses.cancel();
-            drop(nav);
-            if had_pending {
-                release_controls(self.ui);
-            }
+            let ending = self.nav.borrow_mut().end_press(PressEnd::LifecycleLost);
+            finish_press(self.ui, ending);
         });
     }
 }
@@ -560,10 +615,10 @@ pub(crate) fn bind(ui: nsh_core::prelude::Owner) -> InputScope {
             && let Some(capture) = now
         {
             nav.cut_short(&capture);
-            if nav.presses.held_key().is_none() {
-                drop(nav);
-                release_controls(ui);
-            }
+            let released = nav.presses.held_key().is_none();
+            let ending = nav.end_press(PressEnd::Settled { released });
+            drop(nav);
+            finish_press(ui, ending);
         }
     });
     // Treat held keys as released when the app leaves Active (window focus
@@ -745,6 +800,7 @@ fn key_event(
         // held.
         let mut nav = nav.borrow_mut();
         let pending = nav.cut_short(&capture);
+        let ending = nav.end_press(PressEnd::Settled { released: pending });
         if phase == Phase::Up {
             // A remote's Back released here went down before this capture
             // (one that went down in it is `back_in`'s): Android's Back on
@@ -800,9 +856,8 @@ fn key_event(
                 }
             }
         }
-        if pending {
-            release_controls(ui);
-        }
+        // As before: the effects follow the prompt's own handling.
+        finish_press(ui, ending);
         return;
     }
     {
@@ -874,7 +929,12 @@ fn key_event(
     match waiting {
         Some(at) if phase != Phase::Up => keep_controls_until(ui, at + 50),
         Some(_) => {}
-        None => release_controls(ui),
+        None => {
+            let ending = nav
+                .borrow_mut()
+                .end_press(PressEnd::Settled { released: true });
+            finish_press(ui, ending);
+        }
     }
     let action = decision.and_then(|d| resolve(ui, &nav.borrow().keymap, d));
     if let Some((key, press, action)) = action {
@@ -931,7 +991,10 @@ fn key_event(
                 let Some(decision) = decision else {
                     return;
                 };
-                release_controls(ui);
+                let ending = nav
+                    .borrow_mut()
+                    .end_press(PressEnd::Settled { released: true });
+                finish_press(ui, ending);
                 if let Some(capture) = captured {
                     log::info!("iptv long press by timer dropped: a prompt took the keys");
                     nav.borrow_mut().cut_short(&capture);
@@ -1113,6 +1176,21 @@ fn keep_controls(ui: nsh_core::prelude::Owner) {
 fn release_consumed(ui: nsh_core::prelude::Owner, nav: &Nav, key: RemoteKey) {
     if nav.unconsume(key) && key == RemoteKey::Back {
         swallow_release(ui);
+    }
+}
+
+/// Applies an ended press's effects: the Back guard first, then the held
+/// controls, as each path did by hand before.
+fn finish_press(ui: nsh_core::prelude::Owner, ending: PressEnding) {
+    match ending.guard {
+        Some(GuardStep::Disarm) => {
+            crate::root::chrome::apply(ui, crate::root::chrome::ChromeCommand::BackGuardPressed)
+        }
+        Some(GuardStep::ArmForRelease) => swallow_release(ui),
+        None => {}
+    }
+    if ending.release_controls {
+        release_controls(ui);
     }
 }
 
