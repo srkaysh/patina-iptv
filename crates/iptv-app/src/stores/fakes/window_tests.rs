@@ -1524,6 +1524,40 @@ fn sibling_player_window(sports_on: bool) {
                 "player window: Back does not follow the main window's open hub"
             );
         }
+        // A player window is display-only for Sports: its Search offers no
+        // Sports results and never acts on the main window's hub, even while
+        // the main window's hub is exploring fixtures.
+        if let Some(hub) = root::sports::store(main) {
+            hub.configure_fixtures(true, true);
+            hub.explore();
+            assert!(hub.exploring());
+            assert!(
+                !root::sports::search_offered(secondary),
+                "player window: Search offers no Sports while the main hub explores"
+            );
+            assert!(
+                root::sports::search_matches(secondary, "").is_empty(),
+                "player window: Search finds no Sports results"
+            );
+            let event = iptv_core::sports::Event {
+                key: iptv_core::sports::EventKey("generated-event".to_owned()),
+                league: iptv_core::sports::LeagueKey("generated-league".to_owned()),
+                participants: Vec::new(),
+                interval: iptv_core::sports::Interval::new(1_800_000_000, 1_800_003_600),
+                status: iptv_core::sports::EventStatus::Scheduled,
+                scores: None,
+            };
+            hub.publish(Some(crate::stores::sports::Snapshot {
+                events: vec![event.clone()],
+                ..Default::default()
+            }));
+            assert!(hub.event(&event.key).is_some(), "the hub holds the event");
+            assert!(
+                !root::sports::open_event(secondary, &event.key),
+                "player window: Search never opens the main window's hub"
+            );
+            assert!(hub.exploring(), "the main hub is left as it was");
+        }
         // Closing the player window leaves the main window's Sports intact.
         secondary.dispose();
         assert_eq!(root::sports::store(main).is_some(), sports_on);
