@@ -331,3 +331,35 @@ fn game_check_reader_check_finds_paths_and_imports() {
     let words = "fn note() { log(\"asking\"); crate::root::sports_watch::key(ui, a); }";
     assert!(!reads_game_check_from_sports("shell/app.rs", words));
 }
+
+/// Stop-and-return-to-the-Guide runs through one owner operation
+/// (`playback::player_keys::stop_to_guide`): no other top-level function
+/// clears what plays and returns to browsing by hand, where a copy can
+/// drop a step (multiview close, `7d44c5ae6`).
+#[test]
+fn stop_to_guide_steps_run_only_in_their_owner() {
+    let (root, files) = app_sources();
+    let mut found = Vec::new();
+    for file in &files {
+        let name = file_name(&root, file);
+        if name == "playback/player_keys.rs" {
+            continue;
+        }
+        let source = shipped(&code(file));
+        for item in source
+            .split("\nfn ")
+            .flat_map(|part| part.split("\npub fn "))
+        {
+            for function in item.split("\npub(crate) fn ") {
+                if function.contains("SetPlaying(None)") && function.contains("ReturnToBrowse") {
+                    let head = function.split('(').next().unwrap_or_default().trim();
+                    found.push(format!("{name}: {head}"));
+                }
+            }
+        }
+    }
+    assert!(
+        found.is_empty(),
+        "call playback::player_keys::stop_to_guide instead: {found:#?}"
+    );
+}
