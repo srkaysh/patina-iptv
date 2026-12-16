@@ -353,6 +353,21 @@ pub(crate) fn now() -> i64 {
     }
 }
 
+/// A request overtaken after its reservation: the state ends it and the
+/// reservation is released on the runtime that holds it.
+fn late_on(epoch: &LiveTuneEpoch, runtime: &Runtime, stage: Stage) {
+    epoch.send_with(
+        Event::PendingEnded {
+            why: Why::Late(stage),
+            main_session: None,
+        },
+        Link {
+            runtime: Some(runtime),
+            prior: None,
+        },
+    );
+}
+
 struct Request {
     ui: Owner,
     owner: Rc<Runtime>,
@@ -375,16 +390,7 @@ impl Request {
     /// The request was overtaken: its reservation restores the session it
     /// displaced, on the runtime that holds it.
     fn late(&self, stage: Stage) {
-        self.epoch.send_with(
-            Event::PendingEnded {
-                why: Why::Late(stage),
-                main_session: None,
-            },
-            Link {
-                runtime: Some(&self.owner),
-                prior: None,
-            },
-        );
+        late_on(&self.epoch, &self.owner, stage);
     }
 
     fn staged(&self, stage: Stage) {
@@ -1276,19 +1282,7 @@ mod tests {
         });
     }
 
-    /// A request overtaken after its reservation: released on its own runtime.
-    fn late(epoch: &LiveTuneEpoch, runtime: &Runtime, stage: Stage) {
-        epoch.send_with(
-            Event::PendingEnded {
-                why: Why::Late(stage),
-                main_session: None,
-            },
-            Link {
-                runtime: Some(runtime),
-                prior: None,
-            },
-        );
-    }
+    use super::late_on as late;
 
     #[test]
     fn parked_resume_transitions_across_stage_release_park_and_restore() {
@@ -1585,5 +1579,116 @@ mod tests {
             last_saved_ms: None,
             ended: false,
         }
+    }
+
+    /// What the review of #1080 found: the late release rides on the window's
+    /// state, so a request that outlives its window left its reservation.
+    #[test]
+    fn a_late_release_frees_the_reservation_after_the_window_is_gone() {
+        use crate::root::live_tune::LiveTuneEpoch;
+        use crate::stores::fakes::playback_controllers_tests::{
+            FixtureStores,
+            seeded::{SeedOptions, run_seeded_async},
+        };
+        use crate::stores::shared::SharedCommand;
+
+        run_seeded_async(SeedOptions::default(), |env| {
+            Box::pin(async move {
+                let fx = FixtureStores::new(Rc::clone(&env.runtime));
+                let ui = fx.owner;
+                crate::root::shared::apply(ui, SharedCommand::SetLibraryShown(Some(env.source_id)));
+                let epoch = ui.run(|| {
+                    let epoch = LiveTuneEpoch::new(0);
+                    epoch.provide();
+                    provide(ui);
+                    epoch
+                });
+                assert!(env.runtime.reserve_viewing(0, env.source_id));
+                let revision = env
+                    .runtime
+                    .viewing_reservation_revision(0)
+                    .expect("stage reservation");
+                let stage = Stage {
+                    surface: 0,
+                    revision,
+                    prior: 1,
+                };
+                assert!(stage_active(stage, &env.runtime));
+
+                fx.dispose();
+                late_on(&epoch, &env.runtime, stage);
+
+                assert!(
+                    !stage_active(stage, &env.runtime),
+                    "the overtaken request's reservation is released"
+                );
+            })
+        });
+    }
+
+    /// A displaced Back whose prior channel is refused at once (a cast
+    /// request is busy) still stops the abandoned game: it must not keep
+    /// publishing.
+    #[test]
+    fn a_displaced_back_with_a_refused_prior_channel_stops_the_abandoned_game() {
+        use crate::Playback;
+        use crate::root::live_tune::{LiveTuneEpoch, PriorLive};
+        use crate::stores::fakes::playback_controllers_tests::{
+            FixtureStores,
+            seeded::{SeedOptions, run_seeded_async},
+        };
+        use crate::stores::player::PlayerCommand;
+        use crate::stores::shared::SharedCommand;
+        use iptv_core::playback::PlayerState;
+
+        run_seeded_async(SeedOptions::default(), |env| {
+            Box::pin(async move {
+                let fx = FixtureStores::new(Rc::clone(&env.runtime));
+                let ui = fx.owner;
+                crate::root::shared::apply(ui, SharedCommand::SetLibraryShown(Some(env.source_id)));
+                ui.run(|| {
+                    LiveTuneEpoch::new(0).provide();
+                    provide(ui);
+                });
+                let schedule = env.runtime.schedule();
+                let key = schedule.channel_key(0).expect("seeded channel 0 key");
+                let identity = iptv_guide::combined::live_identity(&*schedule, 0)
+                    .expect("seeded channel 0 identity");
+                drop(schedule);
+                // Channel 0 is on screen and ready.
+                fx.player_store.command(PlayerCommand::SetPlaying(Some(0)));
+                fx.player_store
+                    .command(PlayerCommand::SetPlayback(Playback::Live));
+                fx.player.main().key.set(Some(key.clone()));
+                fx.player.main().health.update(|h| {
+                    h.start(true, 500);
+                    h.resolved(501);
+                    h.on_state(PlayerState::Ready, 502);
+                });
+                // A later choice (channel 1) is starting, displacing it.
+                let started = std::cell::Cell::new(None);
+                crate::root::live_tune::tune_registered(
+                    ui,
+                    1,
+                    Playback::Live,
+                    iptv_presentation::playback::LiveHistoryTiming::OnFirstReady,
+                    |id| started.set(Some(id)),
+                );
+                let id = started.get().expect("registered tune id");
+                assert_eq!(fx.player.starting_selection(), Some(id));
+
+                // Back asks for channel 0 again, and a cast request refuses it.
+                fx.cast.set_busy_for_test(true);
+                crate::root::live_tune::cancel(ui, id, Some(PriorLive::from_parts(key, identity)));
+
+                assert_eq!(
+                    crate::root::player::playing_untracked(ui),
+                    None,
+                    "the abandoned game must not keep publishing"
+                );
+                fx.cast.set_busy_for_test(false);
+                fx.dispose();
+            })
+        });
     }
 }
