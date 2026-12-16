@@ -218,6 +218,46 @@ pub(crate) fn stop_playback(ui: nsh_core::prelude::Owner) {
     stopped(ui);
 }
 
+/// Closing the main window while recordings keep running: the window hides
+/// and nothing keeps playing behind it. In order: the PIN prompt retires,
+/// the compact picture-in-picture window closes (stopping the player when it
+/// was that window), the viewer's Stop runs, and autoplay holds so the guide
+/// does not start a stream in the hidden window. `shell/desktop.rs` marks
+/// the window hidden and hides it; no `shell/` function orders two of these
+/// steps (the check `shell_leaves_playback_to_its_owner`).
+///
+/// In the compact window the Stop runs twice (`pip::exit` stops, then this
+/// does): kept as it was. A cast makes the two differ (the first ends the
+/// cast and returns, the second stops the local player), so dropping the
+/// second needs its own decision.
+pub(crate) fn leave_for_background(ui: nsh_core::prelude::Owner) {
+    crate::root::parental::hidden(ui);
+    crate::playback::pip::exit(ui, iptv_presentation::pip_window::Exit::Close);
+    stop_playback(ui);
+    crate::playback::browse_playback::hold(ui);
+}
+
+/// A player window's stream ended (Stop, a refused or locked channel, a
+/// channel gone from the guide): the window leaves compact, drops what its
+/// zap and browse preview were doing, unpauses and returns to its guide with
+/// nothing playing, in one batch after the compact exit. The stream is
+/// already closed here, so this is not [`stop_to_guide`], whose steps close
+/// content; `controls` is the window's own chrome (it may be gone by now).
+/// Called from an effect: wrap the call in `untracked`, or the effect
+/// subscribes to every store these steps read.
+pub(crate) fn window_stream_ended(
+    local: nsh_core::prelude::Owner,
+    controls: crate::wiring::playback_chrome::PlaybackChrome,
+) {
+    crate::playback::pip::exit(local, iptv_presentation::pip_window::Exit::BackToApp);
+    nsh_core::prelude::batch(|| {
+        crate::root::player::command(local, crate::root::player::PlayerCommand::CancelPendingZap);
+        crate::root::guide::command(local, crate::root::guide::GuideCommand::ResetBrowsePlayback);
+        crate::root::player::command(local, crate::root::player::PlayerCommand::SetPaused(false));
+        controls.apply_mode(crate::kit::mode::Action::ReturnToBrowse);
+    });
+}
+
 /// Nothing plays, as after the viewer's Stop: also when an episode ends
 /// away from its player (#187).
 pub(crate) fn stopped(ui: nsh_core::prelude::Owner) {
@@ -392,6 +432,10 @@ pub fn press_control(ui: nsh_core::prelude::Owner, control: Control) {
         }
     }
 }
+
+#[path = "player_keys/window_end/tests.rs"]
+#[cfg(test)]
+mod window_end_tests;
 
 #[cfg(test)]
 mod tests {

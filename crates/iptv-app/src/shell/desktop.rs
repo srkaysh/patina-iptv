@@ -248,13 +248,7 @@ impl DesktopClose {
     }
 
     fn hide_main(self) {
-        let ui = self.ui;
-        if let Some(store) = ui.run(crate::stores::window::WindowSet::lookup).parental() {
-            store.hidden();
-        }
-        crate::playback::pip::exit(ui, iptv_presentation::pip_window::Exit::Close);
-        crate::playback::player_keys::stop_playback(ui);
-        crate::playback::browse_playback::hold(ui);
+        crate::playback::player_keys::leave_for_background(self.ui);
         HIDDEN_BY_CLOSE.with(|hidden| hidden.set(true));
         with_window(WindowRef::hide);
     }

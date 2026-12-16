@@ -35,3 +35,11 @@ pub(crate) fn protected_settings(owner: Owner, then: impl FnOnce() + 'static) {
         parental.protected_settings(then);
     }
 }
+
+/// The window hides (the main window closing while recordings run): the
+/// PIN prompt and any verification in flight retire now.
+pub(crate) fn hidden(owner: Owner) {
+    if let Some(parental) = store(owner.run(WindowSet::lookup)) {
+        parental.hidden();
+    }
+}
