@@ -209,7 +209,7 @@ impl<S: Clone + PartialEq> Routes<S> {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::Routes;
 
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
     enum Surface {
