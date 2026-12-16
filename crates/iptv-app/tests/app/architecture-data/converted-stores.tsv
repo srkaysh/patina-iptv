@@ -30,6 +30,7 @@ search	stores/search.rs	screens/search_view.rs	shell/ports/search.rs
 settings	stores/settings_screen.rs	screens/settings_view.rs,screens/settings_view/view.rs,screens/settings_view/editors.rs	shell/ports/settings.rs
 shared	stores/shared.rs	-	-
 sports	stores/sports.rs	screens/sports_view.rs	-
+tune	stores/tune.rs	-	-
 updates	stores/updates.rs	screens/updates_view.rs	shell/ports/updates.rs
 vod	stores/vod.rs	screens/vod_view.rs,screens/vod_view/browser.rs,screens/vod_view/empty.rs	shell/ports/vod.rs
 wizard	stores/wizard.rs	library_ui/wizard_view.rs,library_ui/wizard_view/entry.rs	shell/ports/wizard.rs

@@ -642,6 +642,9 @@ root/live_tune.rs	root::player_windows::take_rollback
 root/live_tune.rs	root::sports_tune::drop_work
 root/live_tune.rs	root::sports_tune::provide
 root/live_tune.rs	root::sports_tune::wake_deferred_tile_prompts
+root/live_tune.rs	stores::tune::TuneStore
+root/live_tune.rs	stores::window::FixtureStores
+root/live_tune.rs	stores::window::WindowLookup
 root/live_tune.rs	stores::window::WindowSet
 root/live_tune.rs	stores::window::WindowSet.parental
 root/live_tune.rs	stores::window::WindowSet.vod
@@ -1215,7 +1218,6 @@ shell/app.rs	root::guide::focus_channel
 shell/app.rs	root::guide::guide_header_now
 shell/app.rs	root::guide::list_rc_untracked
 shell/app.rs	root::guide::visible_rows_untracked
-shell/app.rs	root::live_tune::LiveTuneEpoch
 shell/app.rs	root::live_tune::enforce
 shell/app.rs	root::media::build_media_store
 shell/app.rs	root::menu::bind
@@ -1274,6 +1276,7 @@ shell/app.rs	root::sports::open
 shell/app.rs	root::sports::store
 shell/app.rs	root::sports::visible
 shell/app.rs	root::sports::watch_notice_allowed
+shell/app.rs	root::sports_tune::provide
 shell/app.rs	root::updates::hooks
 shell/app.rs	root::vod::source_vods
 shell/app.rs	root::vod::where_watched
@@ -1306,6 +1309,7 @@ shell/app.rs	stores::playlists::PlaylistsStore
 shell/app.rs	stores::recordings::RecordingsStore
 shell/app.rs	stores::search::SearchRegistry
 shell/app.rs	stores::search::SearchStore
+shell/app.rs	stores::tune::TuneStore
 shell/app.rs	stores::updates::UpdatesStore
 shell/app.rs	stores::vod::VodHooks
 shell/app.rs	stores::vod::VodStore
@@ -1733,6 +1737,7 @@ stores/window.rs	stores::remote_editor::RemoteEditorStore
 stores/window.rs	stores::search::SearchStore
 stores/window.rs	stores::settings_screen::SettingsStore
 stores/window.rs	stores::shared::SharedStore
+stores/window.rs	stores::tune::TuneStore
 stores/window.rs	stores::updates::UpdatesStore
 stores/window.rs	stores::vod::VodStore
 stores/window.rs	stores::wizard::WizardStore
