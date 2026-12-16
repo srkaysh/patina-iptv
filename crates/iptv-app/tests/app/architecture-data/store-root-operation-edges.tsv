@@ -882,7 +882,6 @@ root/play_bar.rs	root::shared::favorites_contains
 root/play_bar.rs	root::shared::guide_data
 root/play_bar.rs	root::shared::list_version
 root/play_bar.rs	root::sports::open_game_panel
-root/play_bar.rs	root::sports_watch::asking
 root/play_bar.rs	root::sports_watch::details_event
 root/play_bar.rs	root::sports_watch::history_scores_hidden
 root/play_bar.rs	root::sports_watch::live_games
@@ -1283,7 +1282,6 @@ shell/app.rs	root::sports::open
 shell/app.rs	root::sports::store
 shell/app.rs	root::sports::visible
 shell/app.rs	root::sports::watch_notice_allowed
-shell/app.rs	root::sports_watch::asking
 shell/app.rs	root::updates::hooks
 shell/app.rs	root::vod::source_vods
 shell/app.rs	root::vod::where_watched

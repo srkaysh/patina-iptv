@@ -244,7 +244,7 @@ impl PlayBarCoord {
     }
 
     fn show(self, cmd: PlayBarCommand) {
-        if untracked(|| crate::root::sports_watch::asking(self.0)) {
+        if untracked(|| InputOwner::game_check(self.0)) {
             return;
         }
         if self.panels().shown != iptv_presentation::panels::Shown::Hidden {
@@ -472,7 +472,7 @@ pub(crate) fn shows(owner: Owner) -> bool {
         && shown(owner)
         && !crate::playback::multiview::is_open(owner)
         && available()
-        && !crate::root::sports_watch::asking(owner)
+        && !InputOwner::game_check(owner)
         && (crate::kit::viewport::size().height.0 - safe_area().top.0 - safe_area().bottom.0
             >= 400.0
             || !(crate::root::chooser::is_any_open(owner)

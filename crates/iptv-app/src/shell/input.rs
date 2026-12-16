@@ -140,7 +140,10 @@ pub(crate) enum InputOwner {
 }
 
 impl InputOwner {
-    fn game_check(ui: Owner) -> bool {
+    /// Whether the "Is this…?" card over a game holds the arrows and OK.
+    /// Readers ask here rather than Sports; it is not `owner()`, which
+    /// ranks overlays first and itself reads the play bar.
+    pub(crate) fn game_check(ui: Owner) -> bool {
         crate::root::sports_watch::asking(ui)
     }
 

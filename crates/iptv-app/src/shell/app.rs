@@ -1184,7 +1184,7 @@ fn ui_layers(
                 .absolute()
                 .inset_0()
                 .pointer_events(PointerEvents::BoxNone)
-                .accessibility_elements_hidden(move || crate::root::sports_watch::asking(ui))
+                .accessibility_elements_hidden(move || input::InputOwner::game_check(ui))
                 .child(touch_zap::layer(panels, kit))
                 .child(player_panels::status(
                     panels,
@@ -1343,12 +1343,12 @@ fn ui_layers(
                 .absolute()
                 .inset_0()
                 .pointer_events(PointerEvents::BoxNone)
-                .accessibility_elements_hidden(move || crate::root::sports_watch::asking(ui))
+                .accessibility_elements_hidden(move || input::InputOwner::game_check(ui))
                 .child(toast::layer(
                     move || {
                         if updates.overlay_open()
                             || updates.notice_open()
-                            || crate::root::sports_watch::asking(ui)
+                            || input::InputOwner::game_check(ui)
                         {
                             toast::Placement::Top
                         } else if crate::kit::scale::tv() && menu.sports_panel().is_some() {
@@ -1362,7 +1362,7 @@ fn ui_layers(
                     move |sports_watch| {
                         use crate::kit::overlay::Overlay;
                         let top = crate::wiring::navigation::top_overlay(ui);
-                        !crate::root::sports_watch::asking(ui)
+                        !input::InputOwner::game_check(ui)
                             && (top.is_none()
                                 || (sports_watch
                                     && top == Some(Overlay::Sports)
