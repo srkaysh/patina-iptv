@@ -164,6 +164,13 @@ pub enum Event {
     PriorChannelTried { nothing_replaced: bool },
 }
 
+/// What the interpreter carries out for a step.
+///
+/// A report from the player is a new event. It steps the state as it is when
+/// it arrives, at once, even from inside one of these effects. The effects an
+/// earlier step had already returned still run to their end, so each one
+/// re-checks its own ticket (or stage revision) instead of assuming the state
+/// it was decided in. Write every new effect that way.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Effect {
     /// The slot's work ended: its owner drops what it holds for that ticket
@@ -1157,6 +1164,76 @@ mod tests {
         assert_eq!(tune.parked(), None);
         assert!(!tune.is_current(ticket));
         assert!(tune.step(Event::ReturnedToCurrent).is_empty());
+    }
+
+    /// Stop reports leaving live twice (its own leave, then the close's), so
+    /// the second leave must find nothing to retire, release, drop or
+    /// restore in any state: it only advances the generation again.
+    fn a_second_leave_only_advances(mut tune: TuneState, answers_release: bool) {
+        let first = tune.step(Event::OnDemandStarted);
+        let released_first = first.contains(&Effect::ReleaseStage(STAGE));
+        if released_first && answers_release {
+            tune.step(released(true));
+        }
+        let second = tune.step(Event::OnDemandStarted);
+        assert!(
+            second
+                .iter()
+                .all(|e| matches!(e, Effect::SupersedeSelection | Effect::Issued(_))),
+            "a second leave advances and nothing else: {second:?}"
+        );
+        if released_first && !answers_release {
+            // The release is still awaited: its answer restores nothing.
+            let after = tune.step(released(true));
+            assert!(
+                after.iter().all(|e| !matches!(
+                    e,
+                    Effect::ResumeParked(_) | Effect::RestoreNow(_) | Effect::RestorePriorChannel
+                )),
+                "{after:?}"
+            );
+        }
+        assert!(tune.pending().is_none(), "no work outlives the leaves");
+        assert!(tune.main_request().is_none());
+        assert_eq!(tune.parked(), None);
+        assert!(tune.step(Event::ReturnedToCurrent).is_empty());
+    }
+
+    #[test]
+    fn a_second_leave_is_inert_in_every_state_of_the_machine() {
+        // Idle, with a ticket issued.
+        let mut idle = TuneState::new(true);
+        idle.step(Event::Request { main_session: None });
+        a_second_leave_only_advances(idle, true);
+
+        // An unstaged main request.
+        a_second_leave_only_advances(unstaged(), true);
+
+        // A staged main request, with its release answered between the
+        // leaves and with the second leave arriving before the answer.
+        a_second_leave_only_advances(staged().0, true);
+        a_second_leave_only_advances(staged().0, false);
+
+        // A parked resume (a reopen waiting for admission).
+        let mut parked = TuneState::new(true);
+        parked.step(park(Some(6)));
+        a_second_leave_only_advances(parked, true);
+
+        // Pending auxiliary work (a tile's request).
+        let mut tile = TuneState::new(true);
+        let main = issued(&tile.step(Event::Request { main_session: None }));
+        tile.step(Event::Hold(Work {
+            ticket: main,
+            surface: None,
+            kind: Kind::Select,
+            stage: None,
+        }));
+        a_second_leave_only_advances(tile, true);
+
+        // A window whose store serves a tile (not the main surface).
+        let mut other = TuneState::new(false);
+        other.step(park(Some(6)));
+        a_second_leave_only_advances(other, true);
     }
 
     #[test]
