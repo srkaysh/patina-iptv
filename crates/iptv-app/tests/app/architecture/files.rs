@@ -27,7 +27,11 @@ fn strip_test_code(source: &str, in_place: bool) -> String {
     let mut lines = source.lines().peekable();
     let mut result = String::new();
     while let Some(line) = lines.next() {
-        let attribute = line.trim();
+        let attribute = if in_place {
+            code_part(line).trim()
+        } else {
+            line.trim()
+        };
         if attribute.starts_with("#[cfg(") {
             let mut cfg = attribute.to_owned();
             let mut spanned = 0usize;
@@ -36,15 +40,25 @@ fn strip_test_code(source: &str, in_place: bool) -> String {
                     break;
                 };
                 spanned += 1;
-                cfg.push_str(continuation.trim());
+                cfg.push_str(if in_place {
+                    code_part(continuation).trim()
+                } else {
+                    continuation.trim()
+                });
             }
-            let test = cfg == "#[cfg(test)]" || cfg.starts_with("#[cfg(all(test,");
+            let test = if in_place {
+                requires_test(&cfg)
+            } else {
+                cfg == "#[cfg(test)]" || cfg.starts_with("#[cfg(all(test,")
+            };
             if test {
                 if in_place {
-                    while lines
-                        .peek()
-                        .is_some_and(|next| next.trim_start().starts_with("#["))
-                    {
+                    // Blank lines, comments and further attributes between
+                    // the gate and its item.
+                    while lines.peek().is_some_and(|next| {
+                        let next = next.trim_start();
+                        next.is_empty() || next.starts_with("//") || next.starts_with("#[")
+                    }) {
                         lines.next();
                         result.push('\n');
                     }
@@ -68,7 +82,7 @@ fn strip_test_code(source: &str, in_place: bool) -> String {
                             result.push('\n');
                         }
                         let done = if in_place {
-                            depth <= 0 && (opened || line.trim_end().ends_with(';'))
+                            depth <= 0 && (opened || code_part(line).trim_end().ends_with(';'))
                         } else {
                             depth <= 0
                         };
@@ -90,6 +104,48 @@ fn strip_test_code(source: &str, in_place: bool) -> String {
         result.push('\n');
     }
     result
+}
+
+/// The line without a trailing `//` comment.
+pub(super) fn code_part(line: &str) -> &str {
+    line.split("//").next().unwrap_or(line)
+}
+
+/// Whether a `#[cfg(..)]` attribute can only hold in a test build: `test`
+/// itself, or an `all(..)` with `test` as one of its arguments.
+pub(super) fn requires_test(cfg: &str) -> bool {
+    let Some(inner) = cfg
+        .strip_prefix("#[cfg(")
+        .and_then(|rest| rest.strip_suffix(")]"))
+    else {
+        return false;
+    };
+    let inner = inner.trim();
+    if inner == "test" {
+        return true;
+    }
+    let Some(arguments) = inner
+        .strip_prefix("all(")
+        .and_then(|rest| rest.strip_suffix(')'))
+    else {
+        return false;
+    };
+    let mut depth = 0usize;
+    let mut start = 0usize;
+    let mut parts = Vec::new();
+    for (at, character) in arguments.char_indices() {
+        match character {
+            '(' => depth += 1,
+            ')' => depth = depth.saturating_sub(1),
+            ',' if depth == 0 => {
+                parts.push(&arguments[start..at]);
+                start = at + 1;
+            }
+            _ => {}
+        }
+    }
+    parts.push(&arguments[start..]);
+    parts.iter().any(|part| part.trim() == "test")
 }
 
 /// Whether a line begins an item a `#[cfg(test)]` attribute can gate.

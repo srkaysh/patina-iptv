@@ -187,8 +187,9 @@ rewriting what exists.
 
 1. **Facts by question, commands through an owner.** A feature asks another
    feature for facts by a named question. It commands across features only
-   through a registered owner
-   ([operation-owners.tsv](../crates/iptv-app/tests/app/architecture-data/operation-owners.tsv)).
+   through a registered owner, or from a registered leave with its reason
+   (see [workflow sites](#workflow-sites);
+   [operation-owners.tsv](../crates/iptv-app/tests/app/architecture-data/operation-owners.tsv)).
 2. **Outcomes by call, not by signal.** A discrete outcome goes through a
    synchronous call or hook, never a signal and an effect. NSH drops equal
    writes, coalesces a round's writes and runs subscribers after the
