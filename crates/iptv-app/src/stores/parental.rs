@@ -1509,6 +1509,175 @@ mod tests {
         });
     }
 
+    // Characterization of what each PIN reply does today (logic plan, pilot
+    // 1). The fake port cannot build a grant, so these pin the `Err` replies
+    // and the replies that must be dropped; the `Ok` replies are pinned by
+    // the scenarios in `tests/app/parental.rs` and
+    // `tests/app/window_store_workflows.rs`.
+
+    /// A prompt open for a handed-off grant, its reply cell, and the store.
+    fn open_handoff(
+        store: ParentalStore,
+        queue: &TestQueue,
+        current: impl Fn() -> bool + 'static,
+    ) -> Rc<Cell<Reply>> {
+        let grant = request_grant(store, current);
+        queue.pump();
+        assert_eq!(store.phase(), Some(Phase::Unlock));
+        grant
+    }
+
+    #[test]
+    fn a_pin_reply_arriving_after_the_prompt_closed_is_dropped() {
+        with_grant_store(|store, queue, state, notices| {
+            let grant = open_handoff(store, queue, || true);
+            state.borrow_mut().verify_error = Some(Error::Storage);
+            submit_pin(store);
+            store.close();
+            assert_eq!(grant.get(), Reply::Cancelled);
+            queue.pump();
+            assert!(!store.is_open());
+            assert!(
+                notices.0.borrow().is_empty(),
+                "a dropped reply neither notifies nor cancels twice"
+            );
+        });
+    }
+
+    #[test]
+    fn a_pin_reply_for_a_replaced_prompt_leaves_the_new_prompt_alone() {
+        with_grant_store(|store, queue, state, notices| {
+            let grant = open_handoff(store, queue, || true);
+            state.borrow_mut().verify_error = Some(Error::Incorrect);
+            submit_pin(store);
+            // A settings prompt displaces the one being verified.
+            store.show(Target::settings(), Phase::New, || {});
+            assert_eq!(grant.get(), Reply::Cancelled);
+            queue.pump();
+            assert_eq!(store.phase(), Some(Phase::New));
+            assert!(!store.busy());
+            assert_eq!(
+                store.status_fact(),
+                Some(StatusFact::Message(String::new())),
+                "the stale error is not shown on the new prompt"
+            );
+            assert!(notices.0.borrow().is_empty());
+        });
+    }
+
+    #[test]
+    fn terminal_pin_errors_end_a_cancellable_handoff_only() {
+        for error in [Error::NoPin, Error::Storage, Error::OwnerClosed] {
+            // Current request: the prompt closes, the request is cancelled
+            // and the viewer is told once.
+            with_grant_store(|store, queue, state, notices| {
+                let grant = open_handoff(store, queue, || true);
+                state.borrow_mut().verify_error = Some(error);
+                submit_pin(store);
+                queue.pump();
+                assert_eq!(grant.get(), Reply::Cancelled, "{error:?}");
+                assert!(!store.is_open(), "{error:?}");
+                assert_eq!(
+                    *notices.0.borrow(),
+                    vec![StoreNotice::ParentalUnavailable],
+                    "{error:?}"
+                );
+            });
+            // A request that is no longer current closes silently.
+            with_grant_store(|store, queue, state, notices| {
+                let current = Rc::new(Cell::new(true));
+                let flag = Rc::clone(&current);
+                let grant = open_handoff(store, queue, move || flag.get());
+                state.borrow_mut().verify_error = Some(error);
+                submit_pin(store);
+                current.set(false);
+                queue.pump();
+                assert_eq!(grant.get(), Reply::Pending, "{error:?}: not current");
+                assert!(!store.is_open(), "{error:?}");
+                assert!(notices.0.borrow().is_empty(), "{error:?}");
+            });
+            // A plain prompt (no handoff to cancel) keeps the prompt and
+            // shows the error for a retry.
+            with_grant_store(|store, queue, state, notices| {
+                state.borrow_mut().check_error = Some(Error::Locked);
+                store.request(Target::live(1, "ch-1"), || panic!("not granted"));
+                queue.pump();
+                assert_eq!(store.phase(), Some(Phase::Unlock));
+                state.borrow_mut().verify_error = Some(error);
+                submit_pin(store);
+                queue.pump();
+                assert!(store.is_open(), "{error:?}");
+                assert!(!store.busy(), "{error:?}");
+                assert_eq!(
+                    store.status_fact(),
+                    Some(StatusFact::Message(error.to_string())),
+                    "{error:?}"
+                );
+                assert!(notices.0.borrow().is_empty(), "{error:?}");
+            });
+        }
+    }
+
+    #[test]
+    fn a_wrong_pin_resets_the_entry_for_a_retry_whether_or_not_the_request_is_current() {
+        for still_current in [true, false] {
+            with_grant_store(|store, queue, state, notices| {
+                let current = Rc::new(Cell::new(true));
+                let flag = Rc::clone(&current);
+                let grant = open_handoff(store, queue, move || flag.get());
+                state.borrow_mut().verify_error = Some(Error::Incorrect);
+                submit_pin(store);
+                current.set(still_current);
+                queue.pump();
+                assert!(store.is_open());
+                assert!(!store.busy());
+                assert_eq!(store.phase(), Some(Phase::Unlock));
+                assert_eq!(store.masked_input(), "", "the entry is cleared");
+                assert_eq!(store.focus_index(), Some(0));
+                assert_eq!(
+                    store.status_fact(),
+                    Some(StatusFact::Message(Error::Incorrect.to_string()))
+                );
+                assert_eq!(grant.get(), Reply::Pending, "a wrong PIN is not terminal");
+                assert!(notices.0.borrow().is_empty());
+            });
+        }
+    }
+
+    #[test]
+    fn a_pin_reply_after_the_window_closed_does_nothing() {
+        let rt = nsh_core::element::Runtime::default();
+        let _entered = rt.enter();
+        let queue = Rc::new(TestQueue::default());
+        let notices = FakeNotices::default();
+        let state = Rc::new(RefCell::new(FakeState {
+            has_pin: true,
+            check_error: Some(Error::Locked),
+            verify_error: Some(Error::Storage),
+            ..Default::default()
+        }));
+        let (owner, store) = create_root(|| {
+            ParentalStore::new(
+                FakeParental(Rc::clone(&state)),
+                QueuePort(Rc::clone(&queue)),
+                notices.clone(),
+                FakeKeyboard::default(),
+                ParentalHooks::default(),
+            )
+        });
+        let grant = request_grant(store, || true);
+        queue.pump();
+        submit_pin(store);
+        owner.dispose();
+        queue.pump();
+        assert_eq!(
+            grant.get(),
+            Reply::Pending,
+            "nothing runs for a closed window"
+        );
+        assert!(notices.0.borrow().is_empty());
+    }
+
     #[test]
     fn lock_now_retires_in_flight_grant_check() {
         with_grant_store(|store, queue, state, notices| {
