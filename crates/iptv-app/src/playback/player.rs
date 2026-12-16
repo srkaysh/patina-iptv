@@ -639,6 +639,45 @@ impl Player {
         self.stop_selection(ui);
     }
 
+    /// Leaves the current content (live, a replay, another movie or
+    /// recording) before an on-demand start publishes its own. `to` keeps
+    /// each kind's steps where they ran before this was one operation;
+    /// the differences are pinned by
+    /// `on_demand_starts_leave_the_current_content_in_a_fixed_order`.
+    fn depart_for_on_demand(self, ui: Owner, to: OnDemandStart) {
+        if to == OnDemandStart::Vod {
+            crate::playback::interruption::viewer_acted(ui);
+            #[cfg(test)]
+            admitted_start_tests::observe(ui, admitted_start_tests::StartPhase::ViewerActed);
+        }
+        crate::playback::seek::cancel(ui);
+        #[cfg(test)]
+        admitted_start_tests::observe(ui, admitted_start_tests::StartPhase::SeekCancelled);
+        crate::playback::on_demand::flush(ui, self, crate::playback::on_demand::Flush::Close);
+        #[cfg(test)]
+        admitted_start_tests::observe(ui, admitted_start_tests::StartPhase::OnDemandFlushed);
+        if to == OnDemandStart::Recording {
+            self.vod.set(None);
+            #[cfg(test)]
+            admitted_start_tests::observe(ui, admitted_start_tests::StartPhase::OnDemandCleared);
+        }
+        crate::playback::multiview::close(ui);
+        #[cfg(test)]
+        admitted_start_tests::observe(ui, admitted_start_tests::StartPhase::MultiviewClosed);
+        cancel_resolve(0);
+        #[cfg(test)]
+        admitted_start_tests::observe(ui, admitted_start_tests::StartPhase::ResolveCancelled);
+        if to == OnDemandStart::Vod {
+            // A recording start replaces the playing recording instead.
+            crate::wiring::runtime_owner::runtime().close_recording_playback();
+            #[cfg(test)]
+            admitted_start_tests::observe(ui, admitted_start_tests::StartPhase::RecordingClosed);
+        }
+        self.leave_live_for_on_demand(ui);
+        #[cfg(test)]
+        admitted_start_tests::observe(ui, admitted_start_tests::StartPhase::LeftLive);
+    }
+
     fn leave_live_for_on_demand(self, ui: Owner) {
         crate::root::player::command(ui, crate::root::player::PlayerCommand::CancelPendingZap);
         crate::root::guide::command(ui, crate::root::guide::GuideCommand::ResetBrowsePlayback);
@@ -1261,24 +1300,7 @@ pub fn play_recording(
     if cast_playback(ui).refuse_local_playback() {
         return;
     }
-    crate::playback::seek::cancel(ui);
-    #[cfg(test)]
-    admitted_start_tests::observe(ui, admitted_start_tests::StartPhase::SeekCancelled);
-    crate::playback::on_demand::flush(ui, native_player, crate::playback::on_demand::Flush::Close);
-    #[cfg(test)]
-    admitted_start_tests::observe(ui, admitted_start_tests::StartPhase::OnDemandFlushed);
-    native_player.vod.set(None);
-    #[cfg(test)]
-    admitted_start_tests::observe(ui, admitted_start_tests::StartPhase::OnDemandCleared);
-    crate::playback::multiview::close(ui);
-    #[cfg(test)]
-    admitted_start_tests::observe(ui, admitted_start_tests::StartPhase::MultiviewClosed);
-    cancel_resolve(0);
-    #[cfg(test)]
-    admitted_start_tests::observe(ui, admitted_start_tests::StartPhase::ResolveCancelled);
-    native_player.leave_live_for_on_demand(ui);
-    #[cfg(test)]
-    admitted_start_tests::observe(ui, admitted_start_tests::StartPhase::LeftLive);
+    native_player.depart_for_on_demand(ui, OnDemandStart::Recording);
     native_player.recorded.set(Some((job, source.clone())));
     crate::root::player::command(ui, crate::root::player::PlayerCommand::SetPaused(false));
     #[cfg(test)]
@@ -1302,6 +1324,13 @@ pub fn play_recording(
     }
 }
 
+/// Which on-demand start is leaving the current content.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum OnDemandStart {
+    Recording,
+    Vod,
+}
+
 /// Plays a movie or an episode on surface 0: full screen, or (`full_screen`
 /// false) where the screen shows the player now, the preview behind a
 /// series' details for its next episode (#187).
@@ -1317,31 +1346,12 @@ pub fn play_vod(
     if cast_playback(ui).refuse_local_playback() {
         return;
     }
-    crate::playback::interruption::viewer_acted(ui);
-    #[cfg(test)]
-    admitted_start_tests::observe(ui, admitted_start_tests::StartPhase::ViewerActed);
-    crate::playback::seek::cancel(ui);
-    #[cfg(test)]
-    admitted_start_tests::observe(ui, admitted_start_tests::StartPhase::SeekCancelled);
-    crate::playback::on_demand::flush(ui, native_player, crate::playback::on_demand::Flush::Close);
-    #[cfg(test)]
-    admitted_start_tests::observe(ui, admitted_start_tests::StartPhase::OnDemandFlushed);
+    // Pure: computed before departing, which reads nothing it uses.
     let resume = playing
         .progress
         .resume_ms()
         .saturating_sub(source.timeline_offset_ms);
-    crate::playback::multiview::close(ui);
-    #[cfg(test)]
-    admitted_start_tests::observe(ui, admitted_start_tests::StartPhase::MultiviewClosed);
-    cancel_resolve(0);
-    #[cfg(test)]
-    admitted_start_tests::observe(ui, admitted_start_tests::StartPhase::ResolveCancelled);
-    crate::wiring::runtime_owner::runtime().close_recording_playback();
-    #[cfg(test)]
-    admitted_start_tests::observe(ui, admitted_start_tests::StartPhase::RecordingClosed);
-    native_player.leave_live_for_on_demand(ui);
-    #[cfg(test)]
-    admitted_start_tests::observe(ui, admitted_start_tests::StartPhase::LeftLive);
+    native_player.depart_for_on_demand(ui, OnDemandStart::Vod);
     native_player.recorded.set(None);
     native_player.vod.set(Some((playing, source.clone())));
     crate::root::player::command(ui, crate::root::player::PlayerCommand::SetPaused(false));
