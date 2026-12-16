@@ -259,6 +259,56 @@ fn cancel_pending_cast_retires_the_intent_and_returns_the_new_ticket() {
     assert!(owner.drain_services());
 }
 
+/// A native route picker that counts the requests to drop its pending cast.
+struct RecordingNative(Arc<std::sync::atomic::AtomicUsize>);
+impl port::NativePort for RecordingNative {
+    fn view_id(&self) -> Option<u64> {
+        None
+    }
+    fn prepare(&self, _source: iptv_core::playback::PlaySource) -> Task<'_, Box<dyn Prepared>> {
+        unreachable!()
+    }
+    fn cancel_pending(&self) {
+        self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
+#[test]
+fn cancel_pending_cast_also_cancels_the_cast_resolution_and_the_native_cast() {
+    let cancels = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let mut ports = crate::Ports::for_tests();
+    ports.native_cast = Some(Arc::new(RecordingNative(Arc::clone(&cancels))));
+    let owner = Runtime::new(ports);
+    owner.start_services();
+    let resolving = CancelToken::new();
+    owner
+        .catalog
+        .pending_resolutions()
+        .borrow_mut()
+        .insert(crate::model::StreamPurpose::Cast, (1, resolving.clone()));
+    let earlier = owner.next_cast_intent();
+    let ticket = owner.cancel_pending_cast();
+    assert_eq!(ticket, earlier + 1, "one new ticket");
+    assert!(
+        !owner.cast_intent_current(earlier),
+        "the request is retired"
+    );
+    assert!(resolving.is_canceled(), "the Cast resolution is cancelled");
+    assert!(
+        !owner
+            .catalog
+            .pending_resolutions()
+            .borrow()
+            .contains_key(&crate::model::StreamPurpose::Cast)
+    );
+    assert_eq!(
+        cancels.load(std::sync::atomic::Ordering::SeqCst),
+        1,
+        "the native cast in flight is cancelled once"
+    );
+    assert!(owner.drain_services());
+}
+
 #[test]
 fn cancel_during_allow_keeps_the_claim_until_relay_shutdown() {
     let owner = owner();
