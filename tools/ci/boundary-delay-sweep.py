@@ -378,6 +378,7 @@ CHANGED_FILE_RULES: tuple[MappingRule, ...] = (
             "crates/iptv-runtime/src/recordings/shared.rs",
             "crates/iptv-app/src/playback/multiview.rs",
             "crates/iptv-app/src/root/live_tune.rs",
+            "crates/iptv-app/src/wiring/viewing.rs",
         ),
         modules=NIGHTLY_SWEEP_TARGETS["playback_retirement"],
         operations=("playback_retirement", "live_viewing_capacity",),
