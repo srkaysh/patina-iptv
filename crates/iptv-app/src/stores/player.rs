@@ -12,13 +12,14 @@ use iptv_core::playback::PlaySource;
 use iptv_player_mpv::{PipProps, SeekProps, SourceProps};
 use iptv_presentation::browse_playback::Target as ZapTarget;
 use iptv_presentation::interruption::{Interruptions, Response as InterruptionResponse};
-use iptv_presentation::playback::{Outcome, Reopen};
+use iptv_presentation::playback::Reopen;
+use iptv_presentation::playback_health::Phase;
 use iptv_runtime::sports::SportsOption;
 use nsh_core::prelude::*;
 
 #[cfg(feature = "test-support")]
 use crate::cast_handoff_trace::{CastHandoffWrite, record_handoff_write};
-use crate::kit::tune_ticket::{TuneId, TuneIntent};
+use crate::kit::tune_ticket::TuneIntent;
 use crate::{Playback, PlayingKind};
 
 /// Runtime data used when saving a window's picture choice.
@@ -118,9 +119,22 @@ impl PlaybackFacts {
 /// owner: it reports, and the owner decides what follows. Reports are
 /// delivered synchronously, in the order the player makes them.
 pub(crate) enum PlayerTuneReport {
-    /// The selection moved or ended; Sports and the deferred tile prompts
-    /// hear the outcome (`None`: nothing for Sports to learn).
-    Outcome(Option<Outcome<TuneId>>),
+    /// The accepted health phase of the main surface's session `session`:
+    /// the tune decides whether it ends or completes the viewer's choice.
+    SessionPhase {
+        surface: usize,
+        session: u64,
+        phase: Phase,
+    },
+    /// An explicit reopening (Try again, a reauthorized transport) moved
+    /// `surface` from session `previous` to a new session `next`; the choice
+    /// it plays continues.
+    SessionContinued {
+        surface: usize,
+        previous: u64,
+        next: u64,
+        kind: Reopen,
+    },
     /// `surface` left live play (a stop, an on-demand start, the surface
     /// closing): the staged choice retires with the tune and nothing
     /// restores over the new content.

@@ -1054,7 +1054,14 @@ fn prepare(
                 #[cfg(feature = "test-support")]
                 crate::test_support::playback::record_tune_request(stage.surface);
                 if stage.surface == 0 {
-                    player::start_sports_admitted(ui, channel, current, prepared, request.tune);
+                    crate::root::live_tune::start_main(
+                        ui,
+                        channel,
+                        current,
+                        crate::kit::tune_ticket::TuneGroup::Current,
+                        request.tune,
+                        Some(prepared),
+                    );
                     crate::root::sports_watch::admitted(
                         ui,
                         &request.choice.option,

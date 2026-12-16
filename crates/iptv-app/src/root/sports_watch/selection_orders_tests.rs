@@ -142,7 +142,7 @@ fn saved(env: &SeededEnv) -> Option<String> {
 /// channel is read untracked at that moment.
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Row {
-    /// Last Channel's target (`Player::previous_key`).
+    /// Last Channel's target (`live_tune::previous_key`).
     previous: Option<String>,
     pending: bool,
     starting: bool,
@@ -152,11 +152,15 @@ struct Row {
 fn rows(env: &SeededEnv, fx: &FixtureStores) -> Rc<RefCell<Vec<Row>>> {
     let runtime = Rc::clone(&env.runtime);
     let source = env.source_id;
-    let (player, watch) = (fx.player, state(fx.owner).expect("watch state"));
+    let (owner, watch) = (fx.owner, state(fx.owner).expect("watch state"));
     record_effect(fx.owner, move || Row {
-        previous: player.previous_key(),
+        previous: crate::root::live_tune::previous_key(owner),
         pending: watch.pending.with(|slot| slot.is_some()),
-        starting: untracked(|| player.starting_selection().is_some()),
+        starting: untracked(|| {
+            crate::root::live_tune::selection_facts(owner)
+                .starting
+                .is_some()
+        }),
         saved: untracked(|| {
             runtime
                 .load_last_watched(Some(source))
@@ -177,7 +181,7 @@ fn history_is_earned_on_start_or_on_the_first_picture_by_the_choice_s_timing() {
             play_ready(&fx, 0);
             play_ready(&fx, 1);
             assert_eq!(saved(&env), Some(k1.clone()));
-            assert_eq!(fx.player.previous_key(), Some(k0.clone()));
+            assert_eq!(fx.previous_key(), Some(k0.clone()));
 
             // OnStart: channel 0 is the saved channel before any picture.
             crate::root::live_tune::tune(fx.owner, 0, Playback::Live, TuneGroup::Current);
@@ -187,7 +191,7 @@ fn history_is_earned_on_start_or_on_the_first_picture_by_the_choice_s_timing() {
                 "OnStart earns history at once"
             );
             ready(&fx);
-            assert_eq!(fx.player.previous_key(), Some(k1.clone()));
+            assert_eq!(fx.previous_key(), Some(k1.clone()));
 
             // OnFirstReady: nothing is earned until the picture.
             let id = start_game(&env, &fx, 1, "game-timing");
@@ -198,14 +202,14 @@ fn history_is_earned_on_start_or_on_the_first_picture_by_the_choice_s_timing() {
                 "no history before the first picture"
             );
             assert_eq!(
-                fx.player.previous_key(),
+                fx.previous_key(),
                 Some(k0.clone()),
                 "Last Channel stays on the committed channel while a start is provisional"
             );
             ready(&fx);
             assert_eq!(fx.starting(), None);
             assert_eq!(saved(&env), Some(k1.clone()), "earned on the first picture");
-            assert_eq!(fx.player.previous_key(), Some(k0));
+            assert_eq!(fx.previous_key(), Some(k0));
             fx.dispose();
         })
     });
@@ -228,7 +232,7 @@ fn a_start_that_fails_before_its_first_picture_ends_its_choice_once() {
             let id = start_game(&env, &fx, 0, "game-fails");
             let trace = rows(&env, &fx);
             let before = trace.borrow().len();
-            assert_eq!(fx.player.previous_key(), Some(k1.clone()));
+            assert_eq!(fx.previous_key(), Some(k1.clone()));
             assert!(epoch.continues(id));
 
             // A network error before the first picture retries behind a
@@ -255,7 +259,7 @@ fn a_start_that_fails_before_its_first_picture_ends_its_choice_once() {
                 (false, false, Some(k1.clone())),
                 "{after:?}"
             );
-            assert_eq!(fx.player.previous_key(), Some(k1.clone()));
+            assert_eq!(fx.previous_key(), Some(k1.clone()));
             assert_eq!(fx.starting(), None);
 
             // A second failure report of the same session ends nothing again.
@@ -299,7 +303,7 @@ fn try_again_after_a_failed_start_earns_history_without_reviving_the_choice() {
                 Some(k1.clone()),
                 "earned on the retry's picture"
             );
-            assert_eq!(fx.player.previous_key(), Some(k0));
+            assert_eq!(fx.previous_key(), Some(k0));
             assert!(
                 watch.pending.with_untracked(|slot| slot.is_none()),
                 "the choice stays ended"
@@ -382,7 +386,7 @@ fn replacing_a_starting_choice_ends_it_first_and_abandons_its_session() {
                 "the first game ended: {seen:?}"
             );
             assert_eq!(
-                fx.player.previous_key(),
+                fx.previous_key(),
                 Some(k1.clone()),
                 "Last Channel targets the committed channel"
             );
@@ -404,10 +408,20 @@ fn stop_ends_a_starting_choice_once_and_a_started_one_never() {
             play_ready(&fx, 0);
             let id = start_game(&env, &fx, 1, "game-stop");
             assert_eq!(fx.starting(), Some(id));
+            assert_eq!(
+                fx.previous_key(),
+                Some(k0.clone()),
+                "while the game's start is provisional Last Channel targets the committed channel"
+            );
             let trace = rows(&env, &fx);
             let before = trace.borrow().len();
 
             crate::playback::player::stop(fx.owner);
+            assert_eq!(
+                fx.previous_key(),
+                None,
+                "Stop drops the provisional start with its binding, not only its choice"
+            );
             let after_stop = trace.borrow()[before..].to_vec();
             assert_eq!(
                 after_stop.iter().filter(|row| !row.pending).count(),
@@ -495,6 +509,32 @@ fn reusing_the_playing_session_admits_the_choice_before_it_completes() {
                 "then completed, its game taken: {seen:?}"
             );
             assert_eq!(saved(&env), Some(k0));
+            fx.dispose();
+        })
+    });
+}
+
+/// Last Channel's target is a tracked read of the viewing history: an effect
+/// that reads nothing else hears each change of it. (Every other row of these
+/// tests also reads the pending choice, which changes at the same moments, so
+/// none of them would notice if the move made the read untracked. Added in 5b.)
+#[test]
+fn last_channels_target_is_a_tracked_read_of_the_history() {
+    run_seeded_async(SeedOptions::default(), |env| {
+        Box::pin(async move {
+            let (fx, _epoch) = rig(&env);
+            let owner = fx.owner;
+            let seen = record_effect(owner, move || crate::root::live_tune::previous_key(owner));
+            let first = seen.borrow().len();
+            play_ready(&fx, 0);
+            let after_first = seen.borrow().len();
+            assert!(
+                after_first > first,
+                "the effect is told the history changed: {first} -> {after_first}"
+            );
+            play_ready(&fx, 1);
+            assert!(seen.borrow().len() > after_first);
+            assert_eq!(seen.borrow().last().cloned().flatten(), Some(key(&env, 0)));
             fx.dispose();
         })
     });
