@@ -345,7 +345,7 @@ mod tests {
         let _entered = runtime.enter();
         let (root, ()) = create_root(|| {
             provide_sports_scores(
-                || Scores::Visible,
+                |_| Scores::Visible,
                 || ScorePrivacy::Visible,
                 |name| name == SCORED,
             );
