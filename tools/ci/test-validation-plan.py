@@ -697,8 +697,11 @@ class DraftReadyReuse(unittest.TestCase):
         self.assertTrue(whole["host"] and whole["windows"] and whole["android"])
         self.assertEqual((plan["host"], plan["windows"], plan["android"], plan["macos_host"]), (False, False, False, "skip"))
         # Every lane the draft deferred still runs, exactly as a whole-PR plan selects it.
+        # (Windows is the exception here only because this fixture's draft run, from before drafts
+        # deferred it, ran and passed it; `test_a_draft_no_longer_runs_windows_...` covers the new rule.)
         for lane in v.DRAFT_DEFERRED:
-            self.assertEqual(plan[lane], whole[lane], lane)
+            if lane != "windows":
+                self.assertEqual(plan[lane], whole[lane], lane)
         self.assertEqual(draft["deferred"], [lane for lane in (*v.DRAFT_DEFERRED, "fuzz") if whole[lane]])
         self.assertEqual(plan["fuzz"], whole["fuzz"])
         self.assertEqual(plan["draft_reused"], record)
@@ -1360,8 +1363,11 @@ class Aggregate(unittest.TestCase):
             self.assertTrue(ready[lane], lane)
             self.assertFalse(draft[lane], lane)
         self.assertEqual(draft["package_matrix"], {"include": []})
-        for lane in ("host", "windows", "android", "credentials", "stress"):
+        for lane in ("host", "android", "credentials", "stress"):
             self.assertEqual(draft[lane], ready[lane], lane)
+        # The Windows test lanes (core and app) wait for the ready run (decision 21).
+        self.assertTrue(ready["windows"])
+        self.assertFalse(draft["windows"])
         self.assertEqual(ready["macos_host"], "host")
         self.assertEqual(draft["macos_host"], "skip")
         self.assertTrue(ready["ios_on_host"])
@@ -1373,13 +1379,31 @@ class Aggregate(unittest.TestCase):
         errors = v.gate(draft, self.successful_needs(draft))
         self.assertEqual(len(errors), 1)
         self.assertIn("Validation deferred for draft pull request", errors[0])
-        self.assertIn("packages, windows-package, smoke", errors[0])
+        self.assertIn("windows, packages, windows-package, smoke", errors[0])
         self.assertEqual(v.gate(ready, self.successful_needs(ready)), [])
         # A failing lane is still reported beside the draft notice.
         needs = self.successful_needs(draft)
         needs["host"]["result"] = "failure"
         self.assertIn("selected host: failure", v.gate(draft, needs))
         self.assertEqual(v.select(["docs/ci.md"], draft=True)["deferred"], [])
+
+    def test_a_draft_no_longer_runs_windows_and_the_ready_run_selects_it_as_before(self):
+        for paths in ([".github/actions/setup/action.yml"], ["crates/iptv-app/src/lib.rs"]):
+            draft = v.select(paths, draft=True)
+            ready = v.select(paths)
+            self.assertFalse(draft["windows"], paths)
+            self.assertIn("windows", draft["deferred"], paths)
+            self.assertTrue(ready["windows"], paths)
+            self.assertNotIn("windows", ready["deferred"], paths)
+        # A draft that selects no Windows lane has nothing of it to defer; docs stay unselected either way.
+        self.assertFalse(v.select(["docs/ci.md"], draft=True)["windows"])
+        self.assertNotIn("windows", v.select(["docs/ci.md"], draft=True)["deferred"])
+        # Master and merge candidates are unchanged: only a draft pull request run defers lanes.
+        self.assertTrue(v.select([".github/actions/setup/action.yml"], tier="full")["windows"])
+        # A draft run that did not run Windows leaves the ready run to select it.
+        record = {"run_id": 960, "attempt": 1, "head_sha": "a" * 40, "lanes": ["host-linux", "android"]}
+        plan = v.select([".github/actions/setup/action.yml"], draft_reuse=record)
+        self.assertTrue(plan["windows"])
 
     def test_gate_marks_only_a_clean_draft_and_still_fails(self):
         draft = v.select(["tools/ci/validation-plan.py"], draft=True)

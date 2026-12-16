@@ -264,8 +264,9 @@ BRANCH_PR_RUNS = 100
 
 
 # Heavy lanes a draft pull request defers until it is marked ready for review
+# (`windows` is the Windows native tier: core and application tests).
 # `macos_app` is the macOS application harness inside the macOS host checks.
-DRAFT_DEFERRED = ("packages", "windows-package", "smoke", "macos_app")
+DRAFT_DEFERRED = ("windows", "packages", "windows-package", "smoke", "macos_app")
 DRAFT_OPTIONAL = ("macos_host", "ios", "fuzz")
 DRAFT_MESSAGE = "Validation deferred for draft pull request. Mark it ready for review to complete the gate."
 
@@ -985,6 +986,7 @@ MACOS_HOST_JOB = "host / host-tests (macos-15)"
 # Units a draft run executes exactly as the ready run would: (the jobs of its
 # called workflow, the jobs that must have passed). The deferred lanes, fuzz
 # (its targets are not in the job record) and helpers always run again. A draft no
+# longer runs `windows`; its entry only recognizes older drafts that did.
 DRAFT_REUSABLE = {
     "host-linux": ("host / host-tests (ubuntu-24.04, *", (LINUX_CORE_JOB, "host / host-tests (ubuntu-24.04, app)")),
     "macos-host": (MACOS_HOST_JOB, (MACOS_HOST_JOB,)),

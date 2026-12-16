@@ -56,7 +56,7 @@ Linux tests read, #537) fails the PR rather than master. It also executes the
 native player suite and Windows chrome tests, and builds the production app
 without test-support.
 On Windows it also runs the application integration harness, so a failure that
-only Windows shows is caught before merge. A ready PR that changes
+only Windows shows is caught before merge (a draft defers the Windows lanes until ready). A ready PR that changes
 `crates/iptv-app`, `crates/iptv-player-mpv`, `crates/iptv-cast`,
 `crates/iptv-runtime`, a build input (manifests, `Cargo.lock`, `nsh.rev`,
 `vendor/nsh-tv`) or the CI plan and workflows runs the same application
@@ -200,7 +200,8 @@ selection, exact ignored filters, output flags, wrapper delegation and failure
 propagation. Windows PRs run the native tier on two runners. The core job runs
 Clippy, Win32 chrome/pointer, mpv, and updater checks. The app job runs the
 integration harnesses, builds the executable, and checks its icon. Full
-validation and direct dispatch run the combined Windows job.
+validation and direct dispatch run the combined Windows job. A draft pull request runs none of
+them until it is marked ready.
 Linux's EGL/decode unit tests and GTK native-player harness are Linux-only;
 the Xvfb/GTK coverage and performance lanes do not establish Windows or macOS
 real-decoder coverage. `IPTV_REQUIRE_PLAYER_TESTS` does not enable those tests
@@ -279,9 +280,11 @@ release/rehearsal runs always exercise the full path and requested matrix,
 including optional iOS packaging. Publication still attests the final signed
 bytes under the release workflow/tag/SHA and verifies public bytes afterwards.
 
-PR validation cancels older runs of that PR. Drafts postpone packaging,
-the Windows installer, emulator smoke, fuzz and the macOS application
-harness with its host job until review. The ready run repeats only what the
+PR validation cancels older runs of that PR. Drafts postpone the Windows
+test lanes (core and application), packaging, the Windows installer, emulator
+smoke, fuzz and the macOS application harness with its host job until review:
+a draft's Windows lanes cost a runner for a result the ready run has to
+produce anyway, and master and merge candidates still run them. The ready run repeats only what the
 earlier run at the same commit deferred or did not pass (see "Reusing the draft run when a PR is
 marked ready"); with no such run it is a complete run. Open a PR as a draft
 while pushing fixups. A draft run always fails its gate, naming the lanes it
