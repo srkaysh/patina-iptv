@@ -31,6 +31,17 @@ For a different ownership layout, the reviewed `converted-stores.tsv` maps
 each store name to store, page and live-port files. Separate multiple paths
 with commas and use `-` for an empty set.
 
+Two hand-edited files back the workflow-site section of the coupling report.
+`feature-map.tsv` maps each file under `playback/`, `guide/`, `screens/` and
+`library_ui/` to its feature by path prefix (`-` marks a file that is not
+feature code); `root/` maps by directory and composition trees are skipped. A
+file with no row fails `every_source_file_has_a_feature_or_is_not_feature_code`
+and the report. `operation-owners.tsv` registers owners and leaves by file and
+function with a workflow and a reason; it is never blessed, because
+`root-functions.tsv` is regenerated and would erase hand-written rows. A row
+for a function that no longer exists fails the architecture tests. Keep both
+sorted.
+
 CI scans crossings and other coupling metrics for the PR head and merge base.
 The resulting files are published in the `coupling-report` artifact. Run the
 same report locally from the repository root after committing:

@@ -157,6 +157,29 @@ Start with a real caller. Keep a direct call when it already expresses
 the complete operation. Introduce a port when it isolates an effect or a
 genuine variation. An event bus makes a required sequence harder to see.
 
+### Workflow sites
+
+A feature commands another feature only by calling a workflow's owner, or
+from a registered leave. A **workflow site** is a function (a hook closure
+belongs to the feature that builds it) that commands two or more other
+features on one path. A function that sends one command per branch, such as
+a key router, is not one. An **owner** is the one function or state machine
+that runs a workflow's sequence and holds its rule, and anyone may call it.
+A **leave** is a site kept as it is, with a reason: its callers run different
+steps under different conditions and no cross-feature rule is copied. Owners
+and leaves are registered by file and function in
+[operation-owners.tsv](../crates/iptv-app/tests/app/architecture-data/operation-owners.tsv),
+and [feature-map.tsv](../crates/iptv-app/tests/app/architecture-data/feature-map.tsv)
+says which feature each source file belongs to. A file with no row is an
+error, never skipped. The coupling report in CI lists first each function a
+PR newly makes a workflow site outside the registry, and the PR description
+answers each one: owner, leave with its reason, or fix. The list never counts
+and never blocks: a count that may not grow was tried and deleted on
+2026-12-10 because it conflicted on nearly every parallel PR. It reads
+source, so it sees path calls and writes through a handle bound from another
+feature's call, but not calls through a hook field, a trait object or a
+macro.
+
 ## Inside the shell
 
 ### State, views and actions

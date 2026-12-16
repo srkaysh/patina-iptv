@@ -242,7 +242,9 @@ class CouplingReportTests(unittest.TestCase):
             {edge: "method"},
         )
         lines = REPORT.compare(head, base, "Head (123)", "Merge base (456)")
-        self.assertEqual(lines[2], "### Crossing changes")
+        # The workflow sites lead (here with no scan), then the changes.
+        self.assertEqual(lines[2], "### Workflow sites")
+        self.assertLess(lines.index("### Workflow sites"), lines.index("### Crossing changes"))
         self.assertLess(lines.index("### Architecture"), lines.index("<details><summary>Head (123) details</summary>"))
         report = "\n".join(lines)
         self.assertIn("| Same identity, different evidence route | 1 |", report)
@@ -362,6 +364,72 @@ playback-root\topen_more\troot/play_bar.rs
         self.assertIn("Retained edges with a changed role: 1", "\n".join(out))
         with self.assertRaisesRegex(ValueError, "does not reconcile"):
             REPORT.categories(self.data, [edge], {})
+
+    def scan(self, sites, registry=(), unmapped=()):
+        return REPORT.WorkflowScan(
+            {(file, function): (frozenset(features.split(",")), steps) for file, function, features, steps in sites},
+            list(unmapped),
+            {(file, function): (kind, "workflow", "reason") for file, function, kind in registry},
+        )
+
+    @staticmethod
+    def revision(workflow):
+        return REPORT.RevisionReport(["", ""], {}, {}, None, None, workflow)
+
+    def test_workflow_sites_list_only_functions_that_newly_command_more_features(self):
+        base = self.scan([
+            ("root/a.rs", "same", "b,c", "b::x;c::y"),
+            ("root/a.rs", "grows", "b,c", "b::x;c::y"),
+            ("root/a.rs", "moves", "b,c", "b::x;c::y"),
+        ])
+        head = self.scan(
+            [
+                ("root/a.rs", "same", "b,c", "b::x;c::y"),
+                ("root/a.rs", "grows", "b,c,d", "b::x;c::y;d::z"),
+                ("root/m.rs", "moves", "b,c", "b::x;c::y"),
+                ("root/a.rs", "fresh", "b,c", "b::x;c::y"),
+                ("root/a.rs", "owner", "b,c", "b::x;c::y"),
+                ("root/a.rs", "leave", "b,c", "b::x;c::y"),
+            ],
+            registry=[("root/a.rs", "owner", "owner"), ("root/a.rs", "leave", "leave")],
+        )
+        flagged = REPORT.new_workflow_sites(head, base)
+        self.assertEqual(
+            [(file, function, new) for file, function, _, new, _ in flagged],
+            [("root/a.rs", "fresh", "b, c"), ("root/a.rs", "grows", "d")],
+        )
+        # A function that stopped commanding something is not new.
+        self.assertEqual(REPORT.new_workflow_sites(base, head), [])
+
+    def test_workflow_sites_lead_the_comparison_and_never_count(self):
+        base = self.scan([])
+        head = self.scan([("root/a.rs", "fresh", "b,c", "b::x;c::y")])
+        text = REPORT.compare(self.revision(head), self.revision(base), "Head", "Base")
+        joined = "\n".join(text)
+        self.assertEqual(text[0], "## Head · Base")
+        self.assertLess(joined.index("### Workflow sites"), joined.index("### Crossing changes"))
+        self.assertIn("| root/a.rs | fresh | b, c | b, c | b::x → c::y |", joined)
+        self.assertIn("Answer each in the PR body", joined)
+        quiet = "\n".join(REPORT.compare(self.revision(base), self.revision(base), "Head", "Base"))
+        self.assertIn("No function newly commands two or more other features", quiet)
+
+    def test_a_head_file_without_a_feature_fails_loudly_and_a_base_one_does_not(self):
+        clean = self.scan([])
+        unmapped = self.scan([], unmapped=["newtree/x.rs"])
+        with self.assertRaisesRegex(ValueError, "newtree/x.rs"):
+            REPORT.compare(self.revision(unmapped), self.revision(clean), "Head", "Base")
+        REPORT.compare(self.revision(clean), self.revision(unmapped), "Head", "Base")
+
+    def test_the_scan_files_are_read_with_the_registry_keyed_by_file_and_function(self):
+        self.rows("workflow-sites", "root/a.rs\tgo\tb,c\tb::x;c::y\n")
+        self.rows("workflow-sites-unmapped", "")
+        self.rows("operation-owners", "root/a.rs\tgo\towner\tGo\tRuns the steps in one order.\n")
+        scan = REPORT.workflow_scan(self.data)
+        self.assertEqual(scan.sites[("root/a.rs", "go")][0], frozenset({"b", "c"}))
+        self.assertEqual(scan.registry[("root/a.rs", "go")][0], "owner")
+        self.assertEqual(REPORT.new_workflow_sites(scan, REPORT.WorkflowScan({}, [], {})), [])
+        (self.data / "workflow-sites.tsv").unlink()
+        self.assertIsNone(REPORT.workflow_scan(self.data))
 
     def test_invalid_revision_fails_instead_of_looking_like_missing_data(self):
         with self.assertRaises(subprocess.CalledProcessError):
