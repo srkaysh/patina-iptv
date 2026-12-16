@@ -312,7 +312,7 @@ impl LiveTuneEpoch {
 
     /// A second OK can promote an already published preview before Ready.
     /// Keep its choice alive, but still retire a different pending tune.
-    pub(crate) fn choose_live(self, channel: Option<usize>) {
+    fn choose_live(self, channel: Option<usize>) {
         let already_starting = self.surface == 0
             && channel.is_some_and(|channel| {
                 crate::root::player::facts(self.owner)
@@ -331,7 +331,7 @@ impl LiveTuneEpoch {
 
     /// The channel on screen is the one the viewer returned to: its parked
     /// resume, if any, restores.
-    pub(crate) fn returned_to_current(self) {
+    pub(super) fn returned_to_current(self) {
         self.send(Event::ReturnedToCurrent);
     }
 
@@ -341,24 +341,24 @@ impl LiveTuneEpoch {
         self.store.parked().is_some()
     }
 
-    /// A switch delay can release a parked resume until another choice
-    /// takes over. A PIN or an admission in progress owns its own outcome.
-    pub(crate) fn on_switch_cancel(self) -> Option<impl FnOnce()> {
-        if !self.has_deferred_reauthorization() || self.waiting_for_admission() {
-            return None;
-        }
-        let ticket = self.store.ticket()?;
-        Some(move || {
-            let main_session = self.main_session();
-            self.send(Event::PendingEnded {
-                why: Why::DelayCancelled {
-                    ticket,
-                    waiting_for_admission: self.waiting_for_admission(),
-                    main_session,
-                },
+    /// [`switch_delay_ticket`] by the name the characterization tests ask.
+    #[cfg(test)]
+    fn on_switch_cancel(self) -> Option<u64> {
+        switch_delay_ticket(self.owner)
+    }
+
+    /// The switch delay armed under `ticket` is gone and nothing tuned: the
+    /// state releases the parked resume unless another choice took over.
+    fn switch_delay_cancelled(self, ticket: u64) {
+        let main_session = self.main_session();
+        self.send(Event::PendingEnded {
+            why: Why::DelayCancelled {
+                ticket,
+                waiting_for_admission: self.waiting_for_admission(),
                 main_session,
-            });
-        })
+            },
+            main_session,
+        });
     }
 
     /// Whether the main surface waits on staged work or a parked resume
@@ -563,71 +563,38 @@ impl LiveTuneEpoch {
     }
 }
 
-/// OK or a tap on the focused program: a live one plays (OK on the
-/// channel already playing goes full screen). An available replay plays
-/// from the archive. Other listings open their details.
-pub(crate) fn watch_focused(ui: nsh_core::prelude::Owner) {
-    let Some(surface) = crate::root::player::surface(ui) else {
+/// The ticket a switch delay armed now can release: set while a parked resume
+/// waits for the session on screen. A PIN or an admission in progress owns its
+/// own outcome.
+pub(crate) fn switch_delay_ticket(ui: nsh_core::prelude::Owner) -> Option<u64> {
+    let epoch = LiveTuneEpoch::of(ui)?;
+    if !epoch.has_deferred_reauthorization() || epoch.waiting_for_admission() {
+        return None;
+    }
+    epoch.store.ticket()
+}
+
+/// What browsing tells the window's tune.
+pub(crate) enum BrowseReport {
+    /// A channel was chosen: a pending tune for another one retires.
+    Chose(Option<usize>),
+    /// The viewer returned to the channel on screen.
+    ReturnedToCurrent,
+    /// A switch delay ended with nothing tuned; `ticket` is what
+    /// [`switch_delay_ticket`] answered when it was armed.
+    SwitchDelayCancelled { ticket: u64 },
+}
+
+/// The one entry for browsing into the window's tune. A window without a tune
+/// owner ignores it.
+pub(crate) fn on_browse(ui: nsh_core::prelude::Owner, report: BrowseReport) {
+    let Some(epoch) = LiveTuneEpoch::of(ui) else {
         return;
     };
-    let view = crate::guide::lists::view(ui);
-    let focus = crate::root::guide::focus(ui);
-    let (row, program, now) = (focus.channel, focus.program(&view), focus.now);
-    let Some(channel) = view.channel(row) else {
-        return;
-    };
-    let live = (crate::root::player::playback(ui) == Playback::Live)
-        .then(|| crate::root::player::playing(ui))
-        .flatten();
-    let mut selection = crate::guide::ProgramSelection::for_program(
-        &program,
-        now,
-        view.catchup_days(row),
-        channel,
-        live,
-    );
-    // A player window plays live only: a past program shows its details.
-    if surface != 0 && selection == crate::guide::ProgramSelection::Replay {
-        selection = crate::guide::ProgramSelection::Unavailable;
-    }
-    match crate::guide::lists::select_game_listing(
-        ui,
-        crate::guide::lists::GameListingEntry::GuideOk(selection),
-        channel,
-        program,
-    ) {
-        crate::guide::lists::GameListingRoute::Ordinary => {}
-        crate::guide::lists::GameListingRoute::Watched => return,
-        crate::guide::lists::GameListingRoute::Refused => {
-            selection = crate::guide::ProgramSelection::Unavailable;
-        }
-    }
-    if selection == crate::guide::ProgramSelection::AlreadyLive
-        && let Some(epoch) = LiveTuneEpoch::of(ui)
-    {
-        epoch.choose_live(Some(channel));
-        epoch.returned_to_current();
-    }
-    match selection {
-        crate::guide::ProgramSelection::AlreadyLive
-            if crate::playback::external_player::maybe_open(ui, channel, None) => {}
-        crate::guide::ProgramSelection::AlreadyLive => {
-            crate::root::panels::present_started(ui, crate::root::panels::Started::Watch);
-        }
-        crate::guide::ProgramSelection::Live => {
-            crate::playback::browse_playback::select(ui, channel)
-        }
-        crate::guide::ProgramSelection::Replay => {
-            let list = crate::root::guide::list_id_untracked(ui, &**view.catalog());
-            crate::playback::archive_playback::select(ui, list, channel, program, false);
-        }
-        crate::guide::ProgramSelection::Upcoming | crate::guide::ProgramSelection::Unavailable => {
-            let origin = iptv_presentation::menu::Origin {
-                channel,
-                program_start: program.start,
-            };
-            crate::root::menu::open_description(ui, origin);
-        }
+    match report {
+        BrowseReport::Chose(channel) => epoch.choose_live(channel),
+        BrowseReport::ReturnedToCurrent => epoch.returned_to_current(),
+        BrowseReport::SwitchDelayCancelled { ticket } => epoch.switch_delay_cancelled(ticket),
     }
 }
 
