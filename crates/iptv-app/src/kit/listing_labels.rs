@@ -337,66 +337,89 @@ mod tests {
         Some(Listing::Title(text.to_owned()))
     }
 
+    /// Runs `check` where the scored-title test reads the window's Sports
+    /// state, as it does in the app.
+    fn with_sports_scores(check: impl FnOnce()) {
+        use nsh_core::element::{Runtime, create_root};
+        let runtime = Runtime::default();
+        let _entered = runtime.enter();
+        let (root, ()) = create_root(|| {
+            provide_sports_scores(
+                || Scores::Visible,
+                || ScorePrivacy::Visible,
+                |name| name == SCORED,
+            );
+            check();
+        });
+        root.dispose();
+    }
+
     #[test]
     fn the_compact_play_bar_name_follows_playback_privacy() {
-        for privacy in [ScorePrivacy::Visible, ScorePrivacy::HiddenHistory] {
-            assert_eq!(compact_channel_name(SCORED.into(), privacy), SCORED);
-        }
-        assert!(compact_channel_name(SCORED.into(), ScorePrivacy::HiddenPlayback).is_empty());
-        assert_eq!(
-            compact_channel_name(PLAIN.into(), ScorePrivacy::HiddenPlayback),
-            PLAIN
-        );
+        with_sports_scores(|| {
+            for privacy in [ScorePrivacy::Visible, ScorePrivacy::HiddenHistory] {
+                assert_eq!(compact_channel_name(SCORED.into(), privacy), SCORED);
+            }
+            assert!(compact_channel_name(SCORED.into(), ScorePrivacy::HiddenPlayback).is_empty());
+            assert_eq!(
+                compact_channel_name(PLAIN.into(), ScorePrivacy::HiddenPlayback),
+                PLAIN
+            );
+        });
     }
 
     #[test]
     fn the_next_title_is_strict_for_sports_and_protected_playback() {
-        use ScorePrivacy::{HiddenHistory, HiddenPlayback, Visible};
-        // Plain playback shows the listing text as it is, gaps included.
-        for privacy in [Visible, HiddenHistory] {
+        with_sports_scores(|| {
+            use ScorePrivacy::{HiddenHistory, HiddenPlayback, Visible};
+            // Plain playback shows the listing text as it is, gaps included.
+            for privacy in [Visible, HiddenHistory] {
+                assert_eq!(
+                    next_title(title(SCORED), false, false, privacy).as_deref(),
+                    Some(SCORED)
+                );
+                assert_eq!(
+                    next_title(Some(Listing::Gap), true, false, privacy),
+                    Some(listing(Some(Listing::Gap)))
+                );
+            }
+            // A game or replay on screen asks for a real title that follows.
             assert_eq!(
-                next_title(title(SCORED), false, false, privacy).as_deref(),
+                next_title(title(SCORED), true, true, Visible).as_deref(),
                 Some(SCORED)
             );
-            assert_eq!(
-                next_title(Some(Listing::Gap), true, false, privacy),
-                Some(listing(Some(Listing::Gap)))
-            );
-        }
-        // A game or replay on screen asks for a real title that follows.
-        assert_eq!(
-            next_title(title(SCORED), true, true, Visible).as_deref(),
-            Some(SCORED)
-        );
-        assert_eq!(next_title(title(PLAIN), false, true, Visible), None);
-        assert_eq!(next_title(Some(Listing::Gap), true, true, Visible), None);
-        assert_eq!(next_title(title("  "), true, true, Visible), None);
-        // Protected playback is strict on its own and drops a scored title.
-        for strict in [false, true] {
-            assert_eq!(
-                next_title(title(SCORED), true, strict, HiddenPlayback),
-                None
-            );
-            assert_eq!(
-                next_title(title(PLAIN), true, strict, HiddenPlayback).as_deref(),
-                Some(PLAIN)
-            );
-            assert_eq!(
-                next_title(title(PLAIN), false, strict, HiddenPlayback),
-                None
-            );
-        }
+            assert_eq!(next_title(title(PLAIN), false, true, Visible), None);
+            assert_eq!(next_title(Some(Listing::Gap), true, true, Visible), None);
+            assert_eq!(next_title(title("  "), true, true, Visible), None);
+            // Protected playback is strict on its own and drops a scored title.
+            for strict in [false, true] {
+                assert_eq!(
+                    next_title(title(SCORED), true, strict, HiddenPlayback),
+                    None
+                );
+                assert_eq!(
+                    next_title(title(PLAIN), true, strict, HiddenPlayback).as_deref(),
+                    Some(PLAIN)
+                );
+                assert_eq!(
+                    next_title(title(PLAIN), false, strict, HiddenPlayback),
+                    None
+                );
+            }
+        });
     }
 
     #[test]
     fn a_history_listing_hides_a_scored_title_while_history_is_protected() {
-        use ScorePrivacy::{HiddenHistory, HiddenPlayback, Visible};
-        assert_eq!(history_listing(title(SCORED), Visible), title(SCORED));
-        for privacy in [HiddenHistory, HiddenPlayback] {
-            assert_eq!(history_listing(title(SCORED), privacy), Some(Listing::Gap));
-            assert_eq!(history_listing(title(PLAIN), privacy), title(PLAIN));
-            assert_eq!(history_listing(None, privacy), None);
-        }
+        with_sports_scores(|| {
+            use ScorePrivacy::{HiddenHistory, HiddenPlayback, Visible};
+            assert_eq!(history_listing(title(SCORED), Visible), title(SCORED));
+            for privacy in [HiddenHistory, HiddenPlayback] {
+                assert_eq!(history_listing(title(SCORED), privacy), Some(Listing::Gap));
+                assert_eq!(history_listing(title(PLAIN), privacy), title(PLAIN));
+                assert_eq!(history_listing(None, privacy), None);
+            }
+        });
     }
 
     #[test]
