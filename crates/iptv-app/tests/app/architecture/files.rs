@@ -13,41 +13,115 @@ pub(super) fn file_name(root: &Path, file: &Path) -> String {
 /// Test harnesses can instantiate the application to exercise real host
 /// adapters. Skip those modules when checking production dependencies.
 pub(super) fn shipped(source: &str) -> String {
+    strip_test_code(source, false)
+}
+
+/// Shipped code with every removed line left blank, so a line number in the
+/// result is the line number in the file. It also drops other test-only
+/// items (`#[cfg(test)] use`, `fn`, `impl`, ...), not just modules.
+pub(super) fn shipped_in_place(source: &str) -> String {
+    strip_test_code(source, true)
+}
+
+fn strip_test_code(source: &str, in_place: bool) -> String {
     let mut lines = source.lines().peekable();
     let mut result = String::new();
     while let Some(line) = lines.next() {
         let attribute = line.trim();
         if attribute.starts_with("#[cfg(") {
             let mut cfg = attribute.to_owned();
+            let mut spanned = 0usize;
             while !cfg.ends_with(']') {
                 let Some(continuation) = lines.next() else {
                     break;
                 };
+                spanned += 1;
                 cfg.push_str(continuation.trim());
             }
             let test = cfg == "#[cfg(test)]" || cfg.starts_with("#[cfg(all(test,");
-            if test
-                && lines
-                    .peek()
-                    .is_some_and(|next| next.trim_start().starts_with("mod "))
-            {
-                let mut depth = 0isize;
-                for line in lines.by_ref() {
-                    depth +=
-                        line.matches('{').count() as isize - line.matches('}').count() as isize;
-                    if depth <= 0 {
-                        break;
+            if test {
+                if in_place {
+                    while lines
+                        .peek()
+                        .is_some_and(|next| next.trim_start().starts_with("#["))
+                    {
+                        lines.next();
+                        result.push('\n');
                     }
                 }
-                continue;
+                let item = lines.peek().is_some_and(|next| {
+                    if in_place {
+                        is_item_start(next.trim_start())
+                    } else {
+                        next.trim_start().starts_with("mod ")
+                    }
+                });
+                if item {
+                    result.push_str(&"\n".repeat(if in_place { spanned + 1 } else { 0 }));
+                    let mut depth = 0isize;
+                    let mut opened = false;
+                    for line in lines.by_ref() {
+                        let (open, close) = brace_counts(line, in_place);
+                        depth += open as isize - close as isize;
+                        opened |= open > 0;
+                        if in_place {
+                            result.push('\n');
+                        }
+                        let done = if in_place {
+                            depth <= 0 && (opened || line.trim_end().ends_with(';'))
+                        } else {
+                            depth <= 0
+                        };
+                        if done {
+                            break;
+                        }
+                    }
+                    continue;
+                }
             }
             result.push_str(&cfg);
-        } else {
-            result.push_str(line);
+            result.push('\n');
+            if in_place {
+                result.push_str(&"\n".repeat(spanned));
+            }
+            continue;
         }
+        result.push_str(line);
         result.push('\n');
     }
     result
+}
+
+/// Whether a line begins an item a `#[cfg(test)]` attribute can gate.
+fn is_item_start(line: &str) -> bool {
+    let mut line = line;
+    if let Some(rest) = line.strip_prefix("pub") {
+        line = match rest.strip_prefix('(') {
+            Some(inner) => inner.split_once(')').map_or("", |(_, after)| after),
+            None => rest,
+        }
+        .trim_start();
+    }
+    [
+        "mod ", "use ", "fn ", "async ", "unsafe ", "extern ", "impl", "struct ", "enum ",
+        "trait ", "type ", "const ", "static ",
+    ]
+    .iter()
+    .any(|keyword| line.starts_with(keyword))
+}
+
+/// Braces on one line. The in-place mode skips braces in strings, chars and
+/// comments; the original mode keeps its plain text count.
+fn brace_counts(line: &str, tokens_only: bool) -> (usize, usize) {
+    if tokens_only {
+        let tokens = super::lex::rust_tokens(line);
+        (
+            tokens.iter().filter(|token| **token == "{").count(),
+            tokens.iter().filter(|token| **token == "}").count(),
+        )
+    } else {
+        (line.matches('{').count(), line.matches('}').count())
+    }
 }
 
 pub(super) fn sources(dir: &Path, files: &mut Vec<PathBuf>) {

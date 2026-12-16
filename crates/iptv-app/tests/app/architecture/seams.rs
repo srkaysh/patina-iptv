@@ -73,7 +73,29 @@ pub(super) fn zero_references(sources: &[Source], zero: &Zero) -> Result<(), Str
         .map(File::parse)
         .collect();
     let modules: BTreeSet<Vec<String>> = files.iter().map(|file| file.module.clone()).collect();
+    let mut files = files;
+    for file in &mut files {
+        file.leaves = file.resolved(&modules);
+    }
     let mut problems = Vec::new();
+    if zero.names.is_empty() {
+        problems.push(format!("{} lists no names", zero.label));
+    }
+    if zero.scope.is_empty() {
+        problems.push(format!("{} has an empty scope", zero.label));
+    }
+    for tree in zero
+        .scope
+        .iter()
+        .chain(zero.names.iter().flat_map(|n| n.expected_in))
+    {
+        if tree.is_empty() || !files.iter().any(|file| in_tree(&file.name, tree)) {
+            problems.push(format!(
+                "{}: `{tree}` matches no shipped file; was a directory renamed or mistyped?",
+                zero.label
+            ));
+        }
+    }
     for named in zero.names {
         if named.expected_in.is_empty() {
             problems.push(format!(
@@ -141,32 +163,40 @@ fn is_test_source(name: &str) -> bool {
         || name == "tests.rs"
 }
 
+/// A tree is `**` (everything), a `.rs` file, or a directory/module stem
+/// (optionally `dir/**`): `playback/player` covers `playback/player.rs` and
+/// everything under `playback/player/`.
 fn in_tree(name: &str, tree: &str) -> bool {
+    if tree.ends_with(".rs") {
+        return name == tree;
+    }
     let tree = tree
         .strip_suffix("/**")
         .unwrap_or(tree)
         .trim_end_matches('/');
-    tree == "**"
-        || tree.is_empty()
-        || name == tree
-        || name.strip_suffix(".rs") == Some(tree)
-        || name.starts_with(&format!("{tree}/"))
+    tree == "**" || name.strip_suffix(".rs") == Some(tree) || name.starts_with(&format!("{tree}/"))
 }
 
 fn overlaps(left: &str, right: &str) -> bool {
-    let strip = |tree: &str| {
+    let stem = |tree: &str| {
         tree.strip_suffix("/**")
             .unwrap_or(tree)
             .trim_end_matches('/')
-            .trim_end_matches(".rs")
             .to_owned()
     };
-    let (left, right) = (strip(left), strip(right));
-    left == "**"
-        || right == "**"
-        || left == right
-        || left.starts_with(&format!("{right}/"))
-        || right.starts_with(&format!("{left}/"))
+    match (left.ends_with(".rs"), right.ends_with(".rs")) {
+        (true, true) => left == right,
+        (true, false) => in_tree(left, right),
+        (false, true) => in_tree(right, left),
+        (false, false) => {
+            let (left, right) = (stem(left), stem(right));
+            left == "**"
+                || right == "**"
+                || left == right
+                || left.starts_with(&format!("{right}/"))
+                || right.starts_with(&format!("{left}/"))
+        }
+    }
 }
 
 struct Tok {
@@ -174,12 +204,20 @@ struct Tok {
     line: usize,
 }
 
+/// What a `use` leaf binds.
+#[derive(Clone, PartialEq)]
+enum Bind {
+    Name(String),
+    /// `use path as _`: the trait's methods come into scope, no name does.
+    Discard,
+    Glob,
+}
+
 /// One `use` leaf: the name it binds and the path it names.
 struct Leaf {
     /// Absolute when the first segment resolved, else as written.
     path: Vec<String>,
-    /// The bound name; `None` for a glob.
-    bind: Option<String>,
+    bind: Bind,
     public: bool,
     line: usize,
 }
@@ -191,14 +229,9 @@ struct File {
     /// Token ranges of `use` statements.
     use_spans: Vec<(usize, usize)>,
     /// Raw (unabsolutized) leaves; resolved against the module set later.
-    raw_leaves: Vec<RawLeaf>,
-}
-
-struct RawLeaf {
-    path: Vec<String>,
-    bind: Option<String>,
-    public: bool,
-    line: usize,
+    raw_leaves: Vec<Leaf>,
+    /// `raw_leaves` made absolute, filled once every file is parsed.
+    leaves: Vec<Leaf>,
 }
 
 fn module_of(name: &str) -> Vec<String> {
@@ -224,19 +257,24 @@ fn is_ident(token: &str) -> bool {
 
 impl File {
     fn parse(source: &Source) -> File {
-        let text = shipped(&source.text);
+        // Removed test code stays as blank lines, so a line number here is
+        // the line in the file.
+        let text = shipped_in_place(&source.text);
         let raw = rust_tokens(&text);
         let base = text.as_ptr() as usize;
         let mut toks = Vec::with_capacity(raw.len());
-        let mut at = 0usize;
+        let (mut at, mut line) = (0usize, 1usize);
         for token in raw {
             let start = token.as_ptr() as usize;
+            // String and char literals come back as shared constants: they
+            // keep the position of the token before them.
             if start >= base && start <= base + text.len() {
+                line += text[at..start - base].matches('\n').count();
                 at = start - base;
             }
             toks.push(Tok {
                 text: token.to_owned(),
-                line: text[..at].matches('\n').count() + 1,
+                line,
             });
         }
         let mut use_spans = Vec::new();
@@ -249,10 +287,7 @@ impl File {
                     ";" | "{" | "}" | "]" | ")" | "pub"
                 );
             if toks[i].text == "use" && after_item {
-                let public = i > 0
-                    && (toks[i - 1].text == "pub"
-                        || (toks[i - 1].text == ")"
-                            && toks[..i].iter().rev().take(6).any(|t| t.text == "pub")));
+                let public = i > 0 && (toks[i - 1].text == "pub" || ends_visibility(&toks, i));
                 let start = i;
                 i += 1;
                 let mut leaves = Vec::new();
@@ -261,7 +296,7 @@ impl File {
                     i += 1;
                 }
                 for (path, bind, line) in leaves {
-                    raw_leaves.push(RawLeaf {
+                    raw_leaves.push(Leaf {
                         path,
                         bind,
                         public,
@@ -278,6 +313,7 @@ impl File {
             toks,
             use_spans,
             raw_leaves,
+            leaves: Vec::new(),
         }
     }
 
@@ -288,13 +324,33 @@ impl File {
     }
 }
 
-/// Expands a use tree into `(path, bound name, line)` leaves. A glob is a
-/// leaf whose bound name is `None`.
+/// Whether the token before `use` closes a `pub(...)` visibility.
+fn ends_visibility(toks: &[Tok], use_at: usize) -> bool {
+    if toks[use_at - 1].text != ")" {
+        return false;
+    }
+    let mut depth = 0usize;
+    for at in (0..use_at).rev() {
+        match toks[at].text.as_str() {
+            ")" => depth += 1,
+            "(" => {
+                depth -= 1;
+                if depth == 0 {
+                    return at > 0 && toks[at - 1].text == "pub";
+                }
+            }
+            _ => {}
+        }
+    }
+    false
+}
+
+/// Expands a use tree into `(path, binding, line)` leaves.
 fn use_tree(
     toks: &[Tok],
     i: &mut usize,
     prefix: &[String],
-    out: &mut Vec<(Vec<String>, Option<String>, usize)>,
+    out: &mut Vec<(Vec<String>, Bind, usize)>,
 ) {
     let mut path = prefix.to_vec();
     loop {
@@ -322,7 +378,7 @@ fn use_tree(
             }
             "*" => {
                 *i += 1;
-                out.push((path, None, line));
+                out.push((path, Bind::Glob, line));
                 return;
             }
             word if is_ident(word) => {
@@ -332,7 +388,10 @@ fn use_tree(
                     Some("as") => {
                         let alias = toks.get(*i + 1).map(|t| t.text.clone());
                         *i += 2;
-                        let bind = alias.filter(|alias| alias != "_");
+                        let bind = match alias {
+                            Some(alias) if alias != "_" => Bind::Name(alias),
+                            _ => Bind::Discard,
+                        };
                         // `use a::b as c`: `c` names `a::b`; `{self as c}` names `a`.
                         if word == "self" {
                             path.pop();
@@ -344,9 +403,9 @@ fn use_tree(
                     _ => {
                         let bind = if word == "self" {
                             path.pop();
-                            path.last().cloned()
+                            path.last().cloned().map_or(Bind::Discard, Bind::Name)
                         } else {
-                            Some(word.to_owned())
+                            Bind::Name(word.to_owned())
                         };
                         out.push((path, bind, line));
                         return;
@@ -396,13 +455,13 @@ impl<'a> Matcher<'a> {
         for _ in 0..8 {
             let mut added = Vec::new();
             for file in files {
-                for leaf in file.resolved(modules) {
-                    if !leaf.public {
-                        continue;
-                    }
+                // Private `use` counts too: the module itself and its
+                // children (`super::name`, `use super::*`) can reach it.
+                for leaf in &file.leaves {
                     for banned_path in &banned {
                         let exported = match &leaf.bind {
-                            Some(bind) => {
+                            Bind::Discard => None,
+                            Bind::Name(bind) => {
                                 let mut at = file.module.clone();
                                 at.push(bind.clone());
                                 if leaf.path.starts_with(banned_path) {
@@ -414,8 +473,8 @@ impl<'a> Matcher<'a> {
                                     None
                                 }
                             }
-                            None => {
-                                // `pub use module::*` re-exports what is under it.
+                            Bind::Glob => {
+                                // `use module::*` brings in what is under it.
                                 if banned_path.len() > leaf.path.len()
                                     && banned_path.starts_with(&leaf.path)
                                 {
@@ -476,7 +535,7 @@ impl<'a> Matcher<'a> {
     }
 
     fn path_hits(&self, file: &File, banned: &[Vec<String>]) -> Vec<Hit> {
-        let leaves = file.resolved(self.modules);
+        let leaves = &file.leaves;
         let is_banned = |candidate: &[String], exact_root: bool| {
             banned.iter().any(|banned| {
                 candidate.starts_with(banned)
@@ -491,10 +550,8 @@ impl<'a> Matcher<'a> {
         };
         let mut hits = Vec::new();
         // The imports themselves.
-        for leaf in &leaves {
-            if leaf.bind.is_some()
-                && is_banned(&leaf.path, leaf.path.first().is_some_and(|f| f == "crate"))
-            {
+        for leaf in leaves {
+            if is_banned(&leaf.path, leaf.path.first().is_some_and(|f| f == "crate")) {
                 hits.push(Hit {
                     line: leaf.line,
                     how: if leaf.public {
@@ -505,13 +562,16 @@ impl<'a> Matcher<'a> {
                 });
             }
         }
-        let binds: BTreeMap<&str, &Vec<String>> = leaves
-            .iter()
-            .filter_map(|leaf| Some((leaf.bind.as_deref()?, &leaf.path)))
-            .collect();
+        // A name can be bound in several functions: keep every binding.
+        let mut binds: BTreeMap<&str, Vec<&Vec<String>>> = BTreeMap::new();
+        for leaf in leaves {
+            if let Bind::Name(name) = &leaf.bind {
+                binds.entry(name).or_default().push(&leaf.path);
+            }
+        }
         let globs: Vec<&Vec<String>> = leaves
             .iter()
-            .filter(|leaf| leaf.bind.is_none())
+            .filter(|leaf| leaf.bind == Bind::Glob)
             .map(|leaf| &leaf.path)
             .collect();
         let toks = &file.toks;
@@ -540,11 +600,19 @@ impl<'a> Matcher<'a> {
             }
             let mut segs = vec![token.text.clone()];
             let mut j = i + 1;
-            while toks.get(j).is_some_and(|t| t.text == "::")
-                && toks.get(j + 1).is_some_and(|t| is_ident(&t.text))
-            {
-                segs.push(toks[j + 1].text.clone());
-                j += 2;
+            loop {
+                if toks.get(j).is_none_or(|t| t.text != "::") {
+                    break;
+                }
+                match toks.get(j + 1) {
+                    Some(next) if is_ident(&next.text) => {
+                        segs.push(next.text.clone());
+                        j += 2;
+                    }
+                    // `Type::<T>::method`: step over the generic arguments.
+                    Some(next) if next.text == "<" => j = skip_angles(toks, j + 1),
+                    _ => break,
+                }
             }
             let mut candidates: Vec<(Vec<String>, bool)> = Vec::new();
             let first = segs[0].as_str();
@@ -555,10 +623,12 @@ impl<'a> Matcher<'a> {
                     }
                 }
                 _ => {
-                    if let Some(path) = binds.get(first) {
-                        let mut full = (*path).clone();
-                        full.extend(segs[1..].iter().cloned());
-                        candidates.push((full, path.first().is_some_and(|f| f == "crate")));
+                    if let Some(paths) = binds.get(first) {
+                        for path in paths {
+                            let mut full = (*path).clone();
+                            full.extend(segs[1..].iter().cloned());
+                            candidates.push((full, path.first().is_some_and(|f| f == "crate")));
+                        }
                     } else if self.modules.contains(&child(&file.module, first)) {
                         let mut full = file.module.clone();
                         full.extend(segs.iter().cloned());
@@ -586,6 +656,27 @@ impl<'a> Matcher<'a> {
         }
         hits
     }
+}
+
+/// The index after the `<...>` group that starts at `open`.
+fn skip_angles(toks: &[Tok], open: usize) -> usize {
+    let mut depth = 0usize;
+    let mut at = open;
+    while let Some(token) = toks.get(at) {
+        match token.text.as_str() {
+            "<" => depth += 1,
+            ">" if at > 0 && toks[at - 1].text != "-" => {
+                depth -= 1;
+                if depth == 0 {
+                    return at + 1;
+                }
+            }
+            ";" | "{" => return at,
+            _ => {}
+        }
+        at += 1;
+    }
+    at
 }
 
 fn child(module: &[String], name: &str) -> Vec<String> {
@@ -928,4 +1019,162 @@ fn a_local_item_with_the_same_last_name_is_not_a_reference() {
         check(&other_module, &["playback/**"], RETRY, &["root/**"]),
         Ok(())
     );
+}
+
+#[test]
+fn a_scope_that_matches_no_file_or_is_empty_is_refused() {
+    let files = tree("fn stop(ui: Owner) {}");
+    let typo = check(&files, &["playbak/**"], RETRY, &["root/**"]).unwrap_err();
+    assert!(
+        typo.contains("`playbak/**` matches no shipped file"),
+        "{typo}"
+    );
+    let none = check(&files, &[], RETRY, &["root/**"]).unwrap_err();
+    assert!(none.contains("empty scope"), "{none}");
+    let blank = check(&files, &[""], RETRY, &["root/**"]).unwrap_err();
+    assert!(blank.contains("matches no shipped file"), "{blank}");
+    let no_names = zero_references(
+        &files,
+        &Zero {
+            label: "the demo",
+            scope: &["playback/**"],
+            names: &[],
+        },
+    )
+    .unwrap_err();
+    assert!(no_names.contains("lists no names"), "{no_names}");
+}
+
+#[test]
+fn a_discard_import_of_a_banned_trait_is_found() {
+    let files = tree("use crate::root::sports_tune::RetryExt as _;\nfn f() {}");
+    let result = check(
+        &files,
+        &["playback/**"],
+        "crate::root::sports_tune::RetryExt",
+        &["root/**"],
+    );
+    // The control needs a use of the trait under root/.
+    assert!(
+        result
+            .as_ref()
+            .unwrap_err()
+            .contains("positive control failed"),
+        "{result:?}"
+    );
+    let mut files = files;
+    files.push(src(
+        "root/user.rs",
+        "use crate::root::sports_tune::RetryExt;\nfn f() {}",
+    ));
+    let message = check(
+        &files,
+        &["playback/**"],
+        "crate::root::sports_tune::RetryExt",
+        &["root/user.rs"],
+    )
+    .unwrap_err();
+    assert!(message.contains("playback/player.rs:1:"), "{message}");
+    assert!(message.contains("imported"), "{message}");
+}
+
+#[test]
+fn a_glob_import_of_a_banned_module_is_found() {
+    let files = tree("use crate::root::sports_tune::*;\nfn f() {}");
+    let message = check(
+        &files,
+        &["playback/**"],
+        "crate::root::sports_tune",
+        &["root/**"],
+    )
+    .unwrap_err();
+    assert!(message.contains("playback/player.rs:1:"), "{message}");
+}
+
+#[test]
+fn lines_are_the_file_lines_after_removed_test_code() {
+    let variant = "#[cfg(test)]\nmod fixtures {\n    fn a() {}\n    fn b() { let _ = \"{\"; }\n}\n\
+                   #[cfg(test)]\nuse crate::root::sports_tune::retry;\n\
+                   #[cfg(test)]\nfn only_in_tests() { crate::root::sports_tune::retry(); }\n\
+                   #[cfg(all(\n    test,\n    unix\n))]\nimpl Foo { fn t() { retry(); } }\n\
+                   fn real() {\n    crate::root::sports_tune::retry();\n}\n";
+    let files = tree(variant);
+    let message = check(&files, &["playback/**"], RETRY, &["root/**"]).unwrap_err();
+    assert_eq!(
+        message
+            .lines()
+            .filter(|l| l.contains("playback/player.rs"))
+            .collect::<Vec<_>>()
+            .len(),
+        1,
+        "{message}"
+    );
+    assert!(message.contains("playback/player.rs:16:"), "{message}");
+}
+
+#[test]
+fn a_private_use_in_a_parent_module_is_followed_into_its_children() {
+    let mut files = tree("use super::retry;\nfn f() { retry(); }");
+    files.push(src(
+        "playback.rs",
+        "use crate::root::sports_tune::retry;\nmod player;",
+    ));
+    let message = check(&files, &["playback/**"], RETRY, &["root/**"]).unwrap_err();
+    assert!(message.contains("playback/player.rs:1:"), "{message}");
+    let glob = tree("use super::*;\nfn f() { retry(); }");
+    let mut glob = glob;
+    glob.push(src(
+        "playback.rs",
+        "use crate::root::sports_tune::retry;\nmod player;",
+    ));
+    let message = check(&glob, &["playback/**"], RETRY, &["root/**"]).unwrap_err();
+    assert!(message.contains("playback/player.rs:2:"), "{message}");
+}
+
+#[test]
+fn generics_on_the_type_do_not_end_the_path() {
+    let files = vec![
+        src(
+            "root/sports_tune.rs",
+            "fn f() { crate::root::live_tune::LiveTuneEpoch::release_stage(); }",
+        ),
+        src(
+            "playback/player.rs",
+            "use crate::root::live_tune::LiveTuneEpoch;\n\
+             fn g() { LiveTuneEpoch::<u8>::release_stage(); }",
+        ),
+    ];
+    let message = check(
+        &files,
+        &["playback/**"],
+        "crate::root::live_tune::LiveTuneEpoch::release_stage",
+        &["root/**"],
+    )
+    .unwrap_err();
+    assert!(message.contains("playback/player.rs:2:"), "{message}");
+}
+
+#[test]
+fn a_name_bound_twice_in_one_file_keeps_both_bindings() {
+    let variant = "fn a() { use crate::root::sports_tune as st; st::retry(); }\n\
+                   fn b() { use crate::root::player as st; st::ok(); }\n";
+    let files = tree(variant);
+    let message = check(&files, &["playback/**"], RETRY, &["root/**"]).unwrap_err();
+    assert!(message.contains("playback/player.rs:1:"), "{message}");
+}
+
+#[test]
+fn trees_name_files_and_directories_consistently() {
+    assert!(in_tree("playback/player.rs", "playback/player"));
+    assert!(in_tree("playback/player/recover.rs", "playback/player"));
+    assert!(in_tree("playback/player.rs", "playback/player.rs"));
+    assert!(!in_tree("playback/player/recover.rs", "playback/player.rs"));
+    assert!(!overlaps(
+        "playback/player.rs",
+        "playback/player/recover.rs"
+    ));
+    assert!(overlaps("playback/player.rs", "playback/**"));
+    assert!(overlaps("playback/**", "playback/player/recover.rs"));
+    assert!(overlaps("**", "root/x.rs"));
+    assert!(!overlaps("root/**", "playback/**"));
 }
