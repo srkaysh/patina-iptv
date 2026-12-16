@@ -899,7 +899,7 @@ pub(super) fn replay_protects_scores(ui: Owner) -> bool {
 /// A replay plays in this window itself. A player window follows the main
 /// window's replay for score privacy, but its own programme is not the replay.
 pub(crate) fn replay_playing_here(ui: Owner) -> bool {
-    replay_protects_scores(ui)
+    crate::root::sports::main_window(ui).is_none() && replay_protects_scores(ui)
 }
 
 fn sports_playback_active(ui: Owner) -> bool {
