@@ -1654,6 +1654,61 @@ fn a_cancelled_long_back_does_not_swallow_an_independent_back() {
     persistent(app, &lifetime, player);
 }
 
+/// A Long Back that acted, then the app leaves Active before its release:
+/// the release goes to whatever covered the app, never to Patina. The
+/// first Back after returning is the viewer's next step, not that release.
+#[test]
+fn a_long_back_held_across_leaving_active_does_not_swallow_the_next_back() {
+    const DETAILS: &str = "id:description-scroll >> text:/\\S/";
+    let Some(home) = tv_isolated!() else { return };
+    let (mut fixture, lifetime, player) = tv(home, |settings| {
+        settings
+            .set(
+                keys::KEY_OVERRIDES.as_str(),
+                Value::KeyBindings(vec![KeyBinding::new(
+                    Some("player"),
+                    "back",
+                    PressKind::Long,
+                    "show_details",
+                )]),
+            )
+            .unwrap();
+    });
+    let app = &mut fixture.app;
+    step(app.wait_outside(
+        "stored guide window adopted",
+        Duration::from_secs(10),
+        || iptv_app::startup::marked("guide window shown"),
+    ));
+    first_channel_fullscreen(app, &lifetime);
+
+    step(app.remote_phase_timed(RemoteKey::Back, KeyPhase::Down, 1_000));
+    step(app.run_for(Duration::from_millis(450)));
+    step(app.remote_phase_timed(RemoteKey::Back, KeyPhase::Repeat, 1_450));
+    step(app.wait_for(DETAILS));
+    let guard = "released after a long back; no step back";
+    let swallowed = logged(guard);
+    step(app.set_environment("leave Patina with Back held", |env| {
+        env.lifecycle = nsh_core::platform::Lifecycle::Inactive;
+    }));
+    // `set_environment` applies the change and runs its effects before it
+    // returns (the exit prompt test asserts right after Inactive, too), so
+    // `lifecycle_lost` has run by here.
+    step(app.set_environment("return to Patina", |env| {
+        env.lifecycle = nsh_core::platform::Lifecycle::Active;
+    }));
+    assert!(shows(app, DETAILS), "leaving Active sends no Back");
+
+    // A platform-only Back (a touch gesture) well inside the guard's
+    // timeout. The held key's release never reached Patina.
+    step(app.back());
+    // The Back's effect first (the details close), so the log read below
+    // cannot pass early on a swallow that has not logged yet.
+    step(app.wait_for_gone(DETAILS, Duration::from_secs(2)));
+    assert_eq!(logged(guard), swallowed, "the next Back is the viewer's");
+    persistent(app, &lifetime, player);
+}
+
 /// Over the info card Info showed, Hold OK opens the play bar, as it does
 /// over the play bar: the strip is for the video alone (#770).
 #[test]
