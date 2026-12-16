@@ -641,6 +641,10 @@ fn finished_club_stays_first_without_a_score_after_replay_expiry() {
     step(app.back());
     step(app.wait_for_gone(replay, WAIT));
     // The replay expires a day after kickoff. The row lasts a day after the end.
+    // Each clock jump starts an analysis on the worker thread. Keep the cached
+    // snapshot until the end: an older result that lands after the hub reopens
+    // would consume its entry focus before the current one arrives.
+    let _cached_snapshot = crate::sports_playback::hold_analysis(app);
     step(app.fast_forward(Duration::from_secs((DAY - 3 * 3_600) as u64)));
     let expired = "id:sports-team-row >> nth=0 >> role:cell[/Abbotsleigh – Kestrel Park Rangers.*Full time.*No replay kept/]";
     selected(app, expired);
