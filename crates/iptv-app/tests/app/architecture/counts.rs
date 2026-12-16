@@ -442,6 +442,20 @@ pub(super) fn ambient_service_calls(source: &str, file: &str) -> Vec<String> {
     violations
 }
 
+/// `ambient_service_calls` plus the schedule-reading clock. A converted store or port is
+/// handed the time; a page may still read it (`clock`), so pages use the plain check.
+pub(super) fn store_ambient_service_calls(source: &str, file: &str) -> Vec<String> {
+    let mut violations = ambient_service_calls(source, file);
+    for path in resolved_paths(source, file) {
+        if path.first().map(String::as_str) == Some("wiring")
+            && path.get(1).map(String::as_str) == Some("schedule_clock")
+        {
+            violations.push(format!("crate::{}", path.join("::")));
+        }
+    }
+    violations
+}
+
 pub(super) fn page_runtime_or_settings_refs(source: &str, file: &str) -> Vec<String> {
     let mut violations = ambient_service_calls(source, file);
     let tokens = rust_tokens(source);

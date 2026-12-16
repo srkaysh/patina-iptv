@@ -362,14 +362,14 @@ fn converted_stores_stay_at_zero() {
                 generic_mutators(&source, false)
             );
             assert!(
-                ambient_service_calls(&source, file).is_empty()
+                store_ambient_service_calls(&source, file).is_empty()
                     && !resolved_paths(&source, file)
                         .iter()
                         .any(|p| p.first().map(String::as_str) == Some("wiring")
                             && p.get(1).map(String::as_str) == Some("tasks")),
                 "converted store `{}` ({file}) calls ambient services: {:?}",
                 name,
-                ambient_service_calls(&source, file)
+                store_ambient_service_calls(&source, file)
             );
         }
         if public_fns > STORE_PUBLIC_FN_BUDGET {
@@ -461,14 +461,14 @@ fn converted_stores_stay_at_zero() {
                 generic_mutators(&source, false)
             );
             assert!(
-                ambient_service_calls(&source, file).is_empty()
+                store_ambient_service_calls(&source, file).is_empty()
                     && !resolved_paths(&source, file)
                         .iter()
                         .any(|p| p.first().map(String::as_str) == Some("wiring")
                             && p.get(1).map(String::as_str) == Some("tasks")),
                 "converted store `{}` port ({file}) calls ambient services: {:?}",
                 name,
-                ambient_service_calls(&source, file)
+                store_ambient_service_calls(&source, file)
             );
             assert!(
                 sibling_feature_imports(&root, name, store_files, file, &source).is_empty(),
@@ -687,6 +687,30 @@ fn converted_store_detectors_catch_each_escape_hatch() {
             .is_empty()
     );
     assert!(!ambient_service_calls("let _ = settings::flag(key);", "stores/vod.rs").is_empty());
+    // The schedule-reading clock is an ambient service too: a converted store or port
+    // must receive the time, not read it.
+    assert!(
+        !store_ambient_service_calls(
+            "use crate::wiring::schedule_clock::now_minute;",
+            "stores/vod.rs"
+        )
+        .is_empty()
+    );
+    assert!(
+        !store_ambient_service_calls(
+            "let now = crate::wiring::schedule_clock::now_minute();",
+            "shell/ports/vod.rs"
+        )
+        .is_empty()
+    );
+    // Pages may still read the clock.
+    assert!(
+        ambient_service_calls(
+            "use crate::wiring::schedule_clock::clock;",
+            "playback/multiview_picker.rs"
+        )
+        .is_empty()
+    );
     assert!(
         page_runtime_or_settings_refs("let label = \"Runtime Settings\";", "screens/p.rs")
             .is_empty()
