@@ -738,6 +738,44 @@ mod tests {
     }
 
     #[test]
+    fn picking_for_multiview_can_pick_the_playing_channel() {
+        let rt = nsh_core::element::Runtime::default();
+        let _entered = rt.enter();
+        let (owner, store, calls) = recorded_store(true, true);
+        store.open(ListMode::Overlay);
+        calls.take();
+        // Row 0 is channel 10, the one playing. Outside picking, Select on it only closes.
+        store.key(Action::Select);
+        assert_eq!(calls.take(), ["picked 10", "list_closed"]);
+        assert!(!store.is_open());
+        owner.dispose();
+    }
+
+    #[test]
+    fn the_groups_column_offers_its_menu_only_outside_multiview_picking() {
+        let rt = nsh_core::element::Runtime::default();
+        let _entered = rt.enter();
+        let (owner, store, calls) = recorded_store(true, true);
+        store.open(ListMode::Overlay);
+        store.key(Action::MoveLeft);
+        calls.take();
+        store.key(Action::ShowMenu);
+        assert_eq!(calls.take(), Vec::<String>::new());
+        owner.dispose();
+
+        // Control: the same key press in the same column asks for the group's options.
+        let (owner, store, calls) = recorded_store(false, true);
+        store.open(ListMode::Overlay);
+        store.key(Action::MoveLeft);
+        calls.take();
+        store.key(Action::ShowMenu);
+        let asked = calls.take();
+        assert_eq!(asked.len(), 1);
+        assert!(asked[0].starts_with("group_options "), "{asked:?}");
+        owner.dispose();
+    }
+
+    #[test]
     fn picking_for_multiview_refuses_menus_zapping_and_pause() {
         let rt = nsh_core::element::Runtime::default();
         let _entered = rt.enter();
