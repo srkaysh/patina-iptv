@@ -213,3 +213,64 @@ fn decision_checks_distinguish_delegation_from_raw_reads() {
     "#;
     assert!(violations(consumer, delegated).is_empty());
 }
+
+/// Cast's raw facts a file must not read: Cast answers through
+/// `CastStore::destination` (the play bar's Cast and AirPlay buttons) and
+/// `CastStore::transport_owner` (who answers the transport keys).
+fn raw_cast_reads(file: &str, source: &str) -> Vec<String> {
+    let raw: &[&str] = if file == "shell/input/player_actions.rs" {
+        &["is_remote", "is_busy"]
+    } else if file == "playback/play_bar.rs"
+        || file.starts_with("playback/play_bar/")
+        || file == "stores/play_bar.rs"
+        || file == "root/play_bar.rs"
+    {
+        &[
+            "airplay_beside_cast",
+            "airplay_in_use",
+            "is_remote",
+            "chooser_is_cast",
+        ]
+    } else {
+        return Vec::new();
+    };
+    let tokens = rust_tokens(&shipped(source));
+    tokens
+        .iter()
+        .enumerate()
+        .filter(|(i, name)| {
+            raw.contains(name)
+                && i.checked_sub(1)
+                    .is_some_and(|j| matches!(tokens[j], "." | "::"))
+        })
+        .map(|(_, name)| format!("{file} reads Cast's {name}, ask CastStore instead"))
+        .collect()
+}
+
+#[test]
+fn cast_answers_its_button_and_transport_questions() {
+    let (root, files) = app_sources();
+    let mut problems = Vec::new();
+    for file in files {
+        let source = std::fs::read_to_string(&file).unwrap();
+        problems.extend(raw_cast_reads(&file_name(&root, &file), &source));
+    }
+    assert!(problems.is_empty(), "{}", problems.join("\n"));
+}
+
+#[test]
+fn raw_cast_reads_flag_the_facts_and_pass_the_decision() {
+    let raw = "fn lit(store: CastStore) -> bool { store.is_remote() && !store.airplay_in_use() }";
+    assert_eq!(raw_cast_reads("playback/play_bar.rs", raw).len(), 2);
+    assert_eq!(
+        raw_cast_reads(
+            "shell/input/player_actions.rs",
+            "fn s(c: CastStore) -> bool { c.is_busy() }"
+        )
+        .len(),
+        1
+    );
+    let asked = "fn lit(store: CastStore) -> bool { store.destination(Destination::Cast).active }";
+    assert!(raw_cast_reads("playback/play_bar.rs", asked).is_empty());
+    assert!(raw_cast_reads("stores/cast.rs", raw).is_empty());
+}
