@@ -483,3 +483,120 @@ fn stop_to_guide_check_finds_hand_run_copies() {
     let test_only = "#[cfg(test)]\nmod tests { fn t() { SetPlaying(None); ReturnToBrowse; } }";
     assert!(hand_run_stop_to_guide("a.rs", test_only).is_empty());
 }
+
+/// Live tune's generations, parked session and staged work live in one
+/// place: `TuneState`. The handle around it declares no counters, Sports
+/// keeps only an inspection control per slot, and the old per-fact methods
+/// stay deleted.
+const TUNE_STATE_REPLACED: [&str; 7] = [
+    "deferred_reauthorization",
+    "park_resume",
+    "stage_owns_resume",
+    "release_stage",
+    "resume_deferred",
+    "install_stage",
+    "StageRelease",
+];
+
+fn tune_state_problems(
+    live_tune: &str,
+    sports_tune: &str,
+    others: &[(String, String)],
+) -> Vec<String> {
+    let mut problems = Vec::new();
+    let handle = struct_fields(&shipped(live_tune), "pub(crate) struct LiveTuneEpoch {");
+    let allowed: BTreeSet<String> = ["owner", "state", "surface"].map(String::from).into();
+    if handle != allowed {
+        problems.push(format!(
+            "LiveTuneEpoch must hold only owner, state and surface; it declares {handle:?}"
+        ));
+    }
+    let pending = struct_fields(&shipped(sports_tune), "struct PendingWork {");
+    let allowed: BTreeSet<String> = ["control"].map(String::from).into();
+    if pending != allowed {
+        problems.push(format!(
+            "PendingWork must hold only its control (the state owns the work); it declares {pending:?}"
+        ));
+    }
+    for (name, source) in others {
+        let code = shipped(source);
+        let tokens = rust_tokens(&code);
+        for removed in TUNE_STATE_REPLACED {
+            if tokens.contains(&removed) {
+                problems.push(format!("{name} names {removed}, which TuneState replaced"));
+            }
+        }
+    }
+    problems
+}
+
+#[test]
+fn live_tune_facts_exist_once_in_the_tune_state() {
+    let (root, files) = app_sources();
+    let read = |name: &str| std::fs::read_to_string(root.join(name)).unwrap();
+    let others: Vec<(String, String)> = files
+        .iter()
+        .map(|file| {
+            (
+                file_name(&root, file),
+                std::fs::read_to_string(file).unwrap(),
+            )
+        })
+        .collect();
+    let problems = tune_state_problems(
+        &read("root/live_tune.rs"),
+        &read("root/sports_tune.rs"),
+        &others,
+    );
+    assert!(problems.is_empty(), "{}", problems.join("\n"));
+}
+
+#[test]
+fn tune_state_check_finds_a_counter_a_stage_field_and_a_revived_name() {
+    let handle = "pub(crate) struct LiveTuneEpoch {\n    owner: Owner,\n    state: Stored<TuneState>,\n    surface: usize,\n}\n";
+    let pending = "struct PendingWork {\n    control: InspectionControl,\n}\n";
+    assert!(tune_state_problems(handle, pending, &[]).is_empty());
+    let counted = "pub(crate) struct LiveTuneEpoch {\n    owner: Owner,\n    state: Stored<TuneState>,\n    epoch: Stored<u64>,\n    surface: usize,\n}\n";
+    assert_eq!(tune_state_problems(counted, pending, &[]).len(), 1);
+    let staged =
+        "struct PendingWork {\n    control: InspectionControl,\n    stage: Option<Stage>,\n}\n";
+    assert_eq!(tune_state_problems(handle, staged, &[]).len(), 1);
+    let revived = [(
+        "root/menu.rs".to_owned(),
+        "fn go(e: E) { e.park_resume(1); }".to_owned(),
+    )];
+    assert_eq!(tune_state_problems(handle, pending, &revived).len(), 1);
+    let in_test = [(
+        "root/menu.rs".to_owned(),
+        "#[cfg(test)]\nmod tests { fn t(e: E) { e.park_resume(1); } }".to_owned(),
+    )];
+    assert!(tune_state_problems(handle, pending, &in_test).is_empty());
+}
+
+/// The machine is pure: no owner, runtime, store or window, so its policy is
+/// testable without NSH or a clock.
+///
+/// A backstop, not the enforcement: `iptv-presentation` does not depend on
+/// `nsh_core`, `iptv_runtime` or `iptv_app`, so Cargo already refuses an
+/// import of them and this check cannot fail for that reason. It fails only
+/// if someone adds such a dependency edge or defines a local type with one of
+/// these names (found by the tests review of #1080).
+#[test]
+fn the_tune_machine_names_no_owner_store_or_runtime() {
+    let path =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../iptv-presentation/src/playback/tune.rs");
+    let tokens_source = shipped(&std::fs::read_to_string(&path).unwrap());
+    let tokens = rust_tokens(&tokens_source);
+    let named: Vec<&str> = [
+        "Owner",
+        "Stored",
+        "nsh_core",
+        "iptv_app",
+        "iptv_runtime",
+        "Runtime",
+    ]
+    .into_iter()
+    .filter(|name| tokens.contains(name))
+    .collect();
+    assert!(named.is_empty(), "the tune machine names {named:?}");
+}

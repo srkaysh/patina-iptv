@@ -226,7 +226,7 @@ fn run(ui: Owner, selected: Option<usize>) {
                 } else if let Some(epoch) = tune_epoch {
                     // Zapping back to the current channel skips admission.
                     // Only the committed target can consume its parked resume.
-                    epoch.resume_deferred();
+                    epoch.returned_to_current();
                 }
                 if target.surface == Surface::Player {
                     cancel_pending_zap();
@@ -250,7 +250,7 @@ fn run(ui: Owner, selected: Option<usize>) {
                 }
             } else {
                 if let Some(epoch) = tune_epoch {
-                    epoch.resume_deferred();
+                    epoch.returned_to_current();
                 }
                 if target.surface == Surface::Player {
                     cancel_pending_zap();

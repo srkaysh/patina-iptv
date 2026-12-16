@@ -648,8 +648,9 @@ root/live_tune.rs	root::player_windows::awaiting_pin
 root/live_tune.rs	root::player_windows::on_surface_untracked
 root/live_tune.rs	root::player_windows::take_rollback
 root/live_tune.rs	root::shared::library_shown_untracked
+root/live_tune.rs	root::sports_tune::drop_work
 root/live_tune.rs	root::sports_tune::provide
-root/live_tune.rs	root::sports_tune::supersede
+root/live_tune.rs	root::sports_tune::wake_deferred_tile_prompts
 root/live_tune.rs	stores::window::WindowSet
 root/live_tune.rs	stores::window::WindowSet.parental
 root/live_tune.rs	stores::window::WindowSet.vod
@@ -660,7 +661,6 @@ root/live_tune/selection.rs	root::player::player
 root/live_tune/selection.rs	root::player::playing
 root/live_tune/selection.rs	root::player::try_player
 root/live_tune/selection.rs	root::shared::data_version
-root/live_tune/selection.rs	root::sports_tune::abandon
 root/live_tune/selection.rs	root::sports_tune::staged_on_main
 root/live_tune/selection.rs	root::sports_tune::wake_deferred_tile_prompts
 root/live_tune/selection.rs	root::sports_watch::on_outcome
@@ -1069,13 +1069,14 @@ root/sports.rs	stores::window::WindowSet.menu
 root/sports.rs	stores::window::WindowSet.wizard
 root/sports_tune.rs	root::cast::is_busy
 root/sports_tune.rs	root::cast::refuse_local_playback
+root/sports_tune.rs	root::live_tune::Link
 root/sports_tune.rs	root::live_tune::LiveTuneEpoch
 root/sports_tune.rs	root::live_tune::Stage
-root/sports_tune.rs	root::live_tune::StageRelease
 root/sports_tune.rs	root::live_tune::TuneId
 root/sports_tune.rs	root::live_tune::TuneKind
 root/sports_tune.rs	root::live_tune::TuneRequest
 root/sports_tune.rs	root::live_tune::live_target
+root/sports_tune.rs	root::live_tune::stage_active
 root/sports_tune.rs	root::multiview::tile_on
 root/sports_tune.rs	root::panels::Started
 root/sports_tune.rs	root::panels::present_started

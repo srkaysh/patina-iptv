@@ -7,8 +7,9 @@ use iptv_presentation::{
 };
 use nsh_core::prelude::{Owner, batch, untracked};
 
-use super::{LiveTuneEpoch, TuneId};
+use super::{Link, LiveTuneEpoch, TuneId};
 use crate::{Playback, playback::player::TuneGroup};
+use iptv_presentation::playback::tune::Event;
 
 /// The holder has already consumed this transition. Deliver it directly
 /// after releasing its borrow, including when admission finishes inline.
@@ -154,33 +155,37 @@ pub(crate) fn cancel(ui: Owner, id: TuneId, prior: Option<PriorLive>) {
     // In that case Back restores A, just as it would during B's own start.
     let displaced = player.starting_selection() == Some(id)
         || session.is_some_and(|session| player.abandoned(session));
-    if !crate::root::sports_tune::abandon(ui, id, !displaced) {
-        epoch.advance();
-        // An ordinary selection can inherit a parked session when it
-        // supersedes a staged Sports choice before admission.
-        if !displaced {
-            epoch.resume_deferred();
+    // The prior channel, asked for by the state when the choice displaced
+    // a stream: answers whether nothing replaced the displaced session.
+    let try_prior = || {
+        if session.is_none() || crate::playback::player::main_session(ui) != session {
+            return false;
         }
-    }
-    if !displaced || session.is_none() || crate::playback::player::main_session(ui) != session {
-        return;
-    }
-    if let Some(prior) = prior
-        && let Some((key, channel)) = prior.valid_channel(ui)
-        && crate::wiring::runtime_owner::runtime()
-            .parental_allowed(&Target::live(channel.source, &channel.channel))
-        && let Some(row) = crate::wiring::runtime_owner::schedule().find_channel(key)
-    {
-        super::tune(ui, row, Playback::Live, TuneGroup::Continue);
-    }
-    // A missing or newly locked preview must not let an abandoned source
-    // publish. Never stop a replacement, including one waiting for a PIN.
-    if crate::playback::player::main_session(ui) == session
-        && !player.waiting_for_admission()
-        && player.starting_selection().is_none()
-    {
-        crate::playback::player::stop_surface(ui, 0);
-    }
+        if let Some(prior) = &prior
+            && let Some((key, channel)) = prior.valid_channel(ui)
+            && crate::wiring::runtime_owner::runtime()
+                .parental_allowed(&Target::live(channel.source, &channel.channel))
+            && let Some(row) = crate::wiring::runtime_owner::schedule().find_channel(key)
+        {
+            super::tune(ui, row, Playback::Live, TuneGroup::Continue);
+        }
+        // A missing or newly locked preview must not let an abandoned source
+        // publish. Never stop a replacement, including one waiting for a PIN.
+        crate::playback::player::main_session(ui) == session
+            && !player.waiting_for_admission()
+            && player.starting_selection().is_none()
+    };
+    epoch.send_with(
+        Event::Back {
+            ticket: id.origin.get(),
+            displaced,
+            main_session: session,
+        },
+        Link {
+            runtime: None,
+            prior: Some(&try_prior),
+        },
+    );
 }
 
 /// Prefer the remembered game on the previous live channel.
