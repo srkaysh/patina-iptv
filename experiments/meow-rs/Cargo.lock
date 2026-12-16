@@ -1715,7 +1715,7 @@ checksum = "cf370abdafd54d13e54a620e8c3e1145f28e46cc9d704bc6d94414559df41763"
 
 [[package]]
 name = "iptv-core"
-version = "0.2.5-beta.2"
+version = "0.2.5-beta.3"
 dependencies = [
  "chrono",
  "regex",
@@ -1726,7 +1726,7 @@ dependencies = [
 
 [[package]]
 name = "iptv-epg"
-version = "0.2.5-beta.2"
+version = "0.2.5-beta.3"
 dependencies = [
  "flate2",
  "iptv-core",
@@ -1738,7 +1738,7 @@ dependencies = [
 
 [[package]]
 name = "iptv-import"
-version = "0.2.5-beta.2"
+version = "0.2.5-beta.3"
 dependencies = [
  "flate2",
  "iptv-core",
@@ -1753,7 +1753,7 @@ dependencies = [
 
 [[package]]
 name = "iptv-library"
-version = "0.2.5-beta.2"
+version = "0.2.5-beta.3"
 dependencies = [
  "iptv-epg",
  "iptv-providers",
@@ -1761,7 +1761,7 @@ dependencies = [
 
 [[package]]
 name = "iptv-net"
-version = "0.2.5-beta.2"
+version = "0.2.5-beta.3"
 dependencies = [
  "base64 0.22.1",
  "chrono",
@@ -1788,7 +1788,7 @@ dependencies = [
 
 [[package]]
 name = "iptv-providers"
-version = "0.2.5-beta.2"
+version = "0.2.5-beta.3"
 dependencies = [
  "iptv-core",
  "percent-encoding",
@@ -1802,14 +1802,14 @@ dependencies = [
 
 [[package]]
 name = "iptv-settings"
-version = "0.2.5-beta.2"
+version = "0.2.5-beta.3"
 dependencies = [
  "serde_json",
 ]
 
 [[package]]
 name = "iptv-tunnel"
-version = "0.2.5-beta.2"
+version = "0.2.5-beta.3"
 dependencies = [
  "hickory-proto",
  "iptv-core",
