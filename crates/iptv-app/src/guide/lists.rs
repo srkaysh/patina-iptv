@@ -309,6 +309,60 @@ pub(crate) fn game_guide_option(
         .cloned()
 }
 
+/// Where a selection on a game-guide listing came from, with what that
+/// entry point hands to the game.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum GameListingEntry {
+    /// OK or a tap on the focused listing in the guide.
+    GuideOk(crate::guide::ProgramSelection),
+    /// The program menu's archive action ("Play from the beginning").
+    MenuArchive { playing_context: bool },
+}
+
+/// What [`select_game_listing`] did with a selection.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum GameListingRoute {
+    /// Not a game-guide selection: the entry point handles it as usual.
+    Ordinary,
+    /// The game's own path took it.
+    Watched,
+    /// A game-guide selection with no game option for this listing.
+    Refused,
+}
+
+/// One route for a selection while the guide is in game-guide mode: the
+/// listing plays as the guide's game, through Sports, or is refused.
+/// Which selections each entry point hands over stays explicit here.
+pub(crate) fn select_game_listing(
+    ui: Owner,
+    entry: GameListingEntry,
+    channel: usize,
+    program: iptv_core::guide::Program,
+) -> GameListingRoute {
+    use crate::guide::ProgramSelection::{AlreadyLive, Live, Replay};
+    if game_guide(ui).is_none() {
+        return GameListingRoute::Ordinary;
+    }
+    let archive = match entry {
+        GameListingEntry::GuideOk(Live | AlreadyLive) => None,
+        GameListingEntry::GuideOk(Replay) => Some(program),
+        GameListingEntry::GuideOk(_) => return GameListingRoute::Ordinary,
+        GameListingEntry::MenuArchive {
+            playing_context: false,
+        } => Some(program),
+        GameListingEntry::MenuArchive {
+            playing_context: true,
+        } => return GameListingRoute::Ordinary,
+    };
+    match game_guide_option(ui, channel, program) {
+        Some(option) => {
+            crate::root::sports_watch::watch_guide_listing(ui, option, channel, archive);
+            GameListingRoute::Watched
+        }
+        None => GameListingRoute::Refused,
+    }
+}
+
 fn game_guide(ui: Owner) -> Option<Rc<crate::stores::guide::GameGuide>> {
     let store = crate::root::guide::store(ui)?;
     untracked(|| store.facts().game_guide)
@@ -941,9 +995,7 @@ pub fn open_rail(ui: nsh_core::prelude::Owner, destination: Option<RailItem>) {
 
 /// A tap on a groups column entry.
 pub fn tap_entry(ui: nsh_core::prelude::Owner, entry: usize) {
-    forgo_preview(ui);
-    let o = step(ui, FocusStep::TapEntry(entry));
-    follow(ui, o);
+    let o = tap_list(ui, FocusStep::TapEntry(entry));
     // A parent previews its source before changing section visibility.
     if o != Outcome::None {
         toggle_playlist(entry);
@@ -953,9 +1005,7 @@ pub fn tap_entry(ui: nsh_core::prelude::Owner, entry: usize) {
 /// Activates a group from the desktop's pointer. Playlist section
 /// headings fold or unfold, as they do on Enter.
 pub fn activate_entry(ui: nsh_core::prelude::Owner, entry: usize) {
-    forgo_preview(ui);
-    let outcome = step(ui, FocusStep::TapEntry(entry));
-    follow(ui, outcome);
+    tap_list(ui, FocusStep::TapEntry(entry));
     ok(ui);
 }
 
@@ -970,9 +1020,17 @@ pub fn preview(ui: nsh_core::prelude::Owner, entry: usize) {
 
 /// A tap on a rail item.
 pub fn tap_rail(ui: nsh_core::prelude::Owner, index: usize) {
+    tap_list(ui, FocusStep::TapRail(index));
+}
+
+/// A tap or click acts on the list on screen, so a groups column step's
+/// owed preview is dropped before the step, which would otherwise show it
+/// first (`step` settles). The one place that orders the three.
+fn tap_list(ui: nsh_core::prelude::Owner, focus_step: FocusStep) -> Outcome {
     forgo_preview(ui);
-    let o = step(ui, FocusStep::TapRail(index));
-    follow(ui, o);
+    let outcome = step(ui, focus_step);
+    follow(ui, outcome);
+    outcome
 }
 
 fn follow(ui: nsh_core::prelude::Owner, outcome: Outcome) {

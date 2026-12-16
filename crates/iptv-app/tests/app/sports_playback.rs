@@ -415,6 +415,9 @@ fn check_replay_privacy(home: Home, guide: String, game: &str, replay: &str) {
     step(app.wait_for("id:player-time-line >> text:/^⇢/"));
     step(app.press_key("enter"));
     wait_open(app, before_seek);
+    // The seek preview clears only once the replacement is applied; the card
+    // label was already on screen before the seek.
+    step(app.wait_for_gone("id:player-time-line >> text:/^⇢/", WAIT));
     step(app.wait_for("id:player-card >> text:/Channel [0-9]+/"));
     assert!(
         !app.screen()

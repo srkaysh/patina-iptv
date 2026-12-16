@@ -151,6 +151,9 @@ pub(crate) struct RecordingsStore {
     open: Memo<bool>,
     deps: Stored<RecordingsDeps>,
     play_cancel: Stored<Option<CancelToken>>,
+    /// Whether the window's construction ran [`Self::bind`].
+    #[cfg(test)]
+    bound: Stored<bool>,
 }
 
 impl RecordingsStore {
@@ -167,6 +170,8 @@ impl RecordingsStore {
             screen,
             open,
             play_cancel: stored(None),
+            #[cfg(test)]
+            bound: stored(false),
             deps: stored(RecordingsDeps {
                 poll_pauses: Rc::default(),
                 port: Rc::new(port),
@@ -293,6 +298,8 @@ impl RecordingsStore {
     }
 
     pub(crate) fn bind(&self) {
+        #[cfg(test)]
+        self.bound.with(|bound| *bound = true);
         let port = self.port();
         port.start_recordings();
         self.announce_retired_once();
@@ -942,6 +949,19 @@ impl RecordingsStore {
 
     pub(crate) fn local_offset_minutes(&self, unix: i64) -> i32 {
         self.port().local_offset_minutes(unix)
+    }
+}
+
+/// Test-only reads of what the window's bind steps did. They live in a
+/// `#[cfg(test)]` module so the production public-function counts stay put.
+#[cfg(test)]
+mod bind_probe {
+    use super::*;
+
+    impl RecordingsStore {
+        pub(crate) fn is_bound(&self) -> bool {
+            self.bound.with(|bound| *bound)
+        }
     }
 }
 

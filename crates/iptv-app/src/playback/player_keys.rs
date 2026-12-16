@@ -215,22 +215,64 @@ pub(crate) fn stop_playback(ui: nsh_core::prelude::Owner) {
 /// Nothing plays, as after the viewer's Stop: also when an episode ends
 /// away from its player (#187).
 pub(crate) fn stopped(ui: nsh_core::prelude::Owner) {
-    stop_to_guide(ui, crate::playback::player::stop);
+    stop_to_guide(ui, Stop::Local, Multiview::Close, Channel::Keep);
 }
 
 pub(crate) fn stopped_for_external(
     ui: nsh_core::prelude::Owner,
     target: &iptv_core::parental::Target,
 ) {
-    stop_to_guide(ui, |ui| {
-        crate::playback::player::stop_for_handoff(ui, target)
-    });
+    stop_to_guide(ui, Stop::Handoff(target), Multiview::Close, Channel::Keep);
 }
 
-fn stop_to_guide(ui: nsh_core::prelude::Owner, stop: impl FnOnce(nsh_core::prelude::Owner)) {
-    crate::playback::multiview::close(ui);
+/// How [`stop_to_guide`] stops the local player.
+pub(crate) enum Stop<'a> {
+    /// The content closes (the viewer's Stop, a vanished channel).
+    Local,
+    /// The content moves to another player (parental state transfers).
+    Handoff(&'a iptv_core::parental::Target),
+}
+
+/// Whether [`stop_to_guide`] closes multiview.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Multiview {
+    Close,
+    /// The caller already closed it, or found no session to close
+    /// (`player::row_dropped` and `follow_playing` check first).
+    Handled,
+}
+
+/// Whether the main stream forgets its channel after clearing what plays.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Channel {
+    /// The main stream keeps its key (`player::stop_surface`'s rule).
+    Keep,
+    /// The channel left the guide: its key and target go too.
+    Forget,
+}
+
+/// Nothing plays and the Guide shows: multiview closes, the playing row
+/// clears, the player stops, the window returns to browsing. In this
+/// order: `stop_current` never closes multiview itself (`7d44c5ae6`).
+pub(crate) fn stop_to_guide(
+    ui: nsh_core::prelude::Owner,
+    stop: Stop<'_>,
+    multiview: Multiview,
+    channel: Channel,
+) {
+    if multiview == Multiview::Close {
+        crate::playback::multiview::close(ui);
+    }
     crate::root::player::command(ui, crate::root::player::PlayerCommand::SetPlaying(None));
-    stop(ui);
+    if channel == Channel::Forget {
+        let main = crate::root::player::player(ui).main();
+        main.key.set(None);
+        main.channel_target.set(None);
+    }
+    match stop {
+        Stop::Local => crate::playback::player::stop(ui),
+        Stop::Handoff(target) => crate::playback::player::stop_for_handoff(ui, target),
+    }
     crate::root::chrome::apply(
         ui,
         crate::root::chrome::ChromeCommand::ApplyMode(crate::kit::mode::Action::ReturnToBrowse),
@@ -432,6 +474,217 @@ mod tests {
                     "Ready"
                 }
             }))
+    }
+
+    #[nsh_core::prelude::component]
+    fn SourceChangedOrderHarness() -> impl nsh_core::prelude::IntoElement {
+        use std::{cell::RefCell, rc::Rc};
+
+        use iptv_core::playback::PlaySource;
+        use nsh_core::prelude::*;
+
+        use crate::stores::chrome::ChromeCommand;
+        use crate::stores::player::PlayerCommand;
+        use crate::stores::shared::SharedStore;
+        use crate::stores::window::FixtureStores;
+        use crate::wiring::runtime_owner::{new_runtime, with_runtime};
+
+        let directory = tempfile::tempdir().unwrap();
+        let runtime = Rc::new(new_runtime(directory.path().to_owned()));
+        cleanup(move || drop(directory));
+        let intent = runtime.cast_intent();
+        let observed = Rc::new(RefCell::new(Vec::new()));
+        let trace = Rc::clone(&observed);
+        let observe_runtime = Rc::clone(&runtime);
+        let owner = Owner::current();
+        let (player, native) = crate::root::player::build_player_store();
+        let shared = SharedStore::new();
+        let chrome = crate::root::chrome::build_chrome_store(owner, shared.settings_facts());
+        FixtureStores::default()
+            .with(player)
+            .with(shared)
+            .with(chrome)
+            .provide();
+        player.command(PlayerCommand::SetPlaying(Some(3)));
+        native
+            .main()
+            .source
+            .set(Some(PlaySource::new("https://example.test/play.ts")));
+        with_runtime(runtime.clone(), || {
+            chrome.apply(ChromeCommand::ApplyMode(
+                crate::kit::mode::Action::EnterFullscreen,
+            ));
+        });
+        effect(move || {
+            trace.borrow_mut().push((
+                player.playing(),
+                native.main().source.with(Option::is_some),
+                chrome.mode(),
+                observe_runtime.cast_intent(),
+            ));
+        });
+        let verified = signal(false);
+        view()
+            .child(
+                view()
+                    .label("Show another playlist")
+                    .w(px(120.))
+                    .h(px(40.))
+                    .on_press(move || {
+                        with_runtime(runtime.clone(), || {
+                            crate::playback::player::source_changed(owner)
+                        });
+                    }),
+            )
+            .child(
+                view()
+                    .label("Check stop order")
+                    .w(px(180.))
+                    .h(px(40.))
+                    .on_press(move || {
+                        assert_eq!(
+                            *observed.borrow(),
+                            [
+                                (Some(3), true, ViewMode::Fullscreen, intent),
+                                (None, true, ViewMode::Fullscreen, intent),
+                                (None, false, ViewMode::Fullscreen, intent),
+                                (None, false, ViewMode::Guide, intent),
+                            ]
+                        );
+                        verified.set(true);
+                    }),
+            )
+            .child(text(move || {
+                if verified.get() {
+                    "Source change order verified"
+                } else {
+                    "Ready"
+                }
+            }))
+    }
+
+    /// Characterizes `source_changed` (another playlist is shown): the
+    /// same clear-playing, stop, return-to-Guide order as Stop, without a
+    /// new cast intent.
+    #[test]
+    fn another_playlist_clears_playing_then_source_then_returns_to_the_guide() {
+        let mut app = crate::test_support::headless::Headless::start_controlled(
+            nsh_engine::EngineConfig::new(
+                nsh_core::element::Root::of::<SourceChangedOrderHarness>(),
+            ),
+        )
+        .unwrap();
+        app.wait_for("text:Ready").unwrap();
+        app.press("label:Show another playlist").unwrap();
+        app.press("label:Check stop order").unwrap();
+        app.wait_for("text:Source change order verified").unwrap();
+    }
+
+    #[nsh_core::prelude::component]
+    fn GoneOrderHarness() -> impl nsh_core::prelude::IntoElement {
+        use std::{cell::RefCell, rc::Rc};
+
+        use iptv_core::playback::PlaySource;
+        use nsh_core::prelude::*;
+
+        use crate::stores::chrome::ChromeCommand;
+        use crate::stores::player::PlayerCommand;
+        use crate::stores::shared::SharedStore;
+        use crate::stores::window::FixtureStores;
+        use crate::wiring::runtime_owner::{new_runtime, with_runtime};
+
+        let directory = tempfile::tempdir().unwrap();
+        let runtime = Rc::new(new_runtime(directory.path().to_owned()));
+        cleanup(move || drop(directory));
+        let intent = runtime.cast_intent();
+        let observed = Rc::new(RefCell::new(Vec::new()));
+        let trace = Rc::clone(&observed);
+        let observe_runtime = Rc::clone(&runtime);
+        let owner = Owner::current();
+        let (player, native) = crate::root::player::build_player_store();
+        let shared = SharedStore::new();
+        let chrome = crate::root::chrome::build_chrome_store(owner, shared.settings_facts());
+        FixtureStores::default()
+            .with(player)
+            .with(shared)
+            .with(chrome)
+            .provide();
+        player.command(PlayerCommand::SetPlaying(Some(3)));
+        native.main().key.set(Some("gone".to_owned()));
+        native
+            .main()
+            .source
+            .set(Some(PlaySource::new("https://example.test/play.ts")));
+        with_runtime(runtime.clone(), || {
+            chrome.apply(ChromeCommand::ApplyMode(
+                crate::kit::mode::Action::EnterFullscreen,
+            ));
+        });
+        effect(move || {
+            trace.borrow_mut().push((
+                player.playing(),
+                native.main().key.with(Option::is_some),
+                native.main().source.with(Option::is_some),
+                chrome.mode(),
+                observe_runtime.cast_intent(),
+            ));
+        });
+        let verified = signal(false);
+        view()
+            .child(
+                view()
+                    .label("Drop the playing row")
+                    .w(px(120.))
+                    .h(px(40.))
+                    .on_press(move || {
+                        with_runtime(runtime.clone(), || {
+                            // The installed guide is empty: the key is gone.
+                            let schedule = crate::wiring::runtime_owner::schedule();
+                            crate::playback::player::row_dropped(owner, &*schedule)
+                        });
+                    }),
+            )
+            .child(
+                view()
+                    .label("Check stop order")
+                    .w(px(180.))
+                    .h(px(40.))
+                    .on_press(move || {
+                        assert_eq!(
+                            *observed.borrow(),
+                            [
+                                (Some(3), true, true, ViewMode::Fullscreen, intent),
+                                (None, true, true, ViewMode::Fullscreen, intent),
+                                (None, false, true, ViewMode::Fullscreen, intent),
+                                (None, false, false, ViewMode::Fullscreen, intent),
+                                (None, false, false, ViewMode::Guide, intent),
+                            ]
+                        );
+                        verified.set(true);
+                    }),
+            )
+            .child(text(move || {
+                if verified.get() {
+                    "Gone order verified"
+                } else {
+                    "Ready"
+                }
+            }))
+    }
+
+    /// Characterizes `gone` (the playing channel left the guide): clear
+    /// playing, then forget the channel key, then stop, then the Guide; no
+    /// multiview close (its callers handle multiview first).
+    #[test]
+    fn a_vanished_channel_clears_playing_then_its_key_then_source_then_returns_to_the_guide() {
+        let mut app = crate::test_support::headless::Headless::start_controlled(
+            nsh_engine::EngineConfig::new(nsh_core::element::Root::of::<GoneOrderHarness>()),
+        )
+        .unwrap();
+        app.wait_for("text:Ready").unwrap();
+        app.press("label:Drop the playing row").unwrap();
+        app.press("label:Check stop order").unwrap();
+        app.wait_for("text:Gone order verified").unwrap();
     }
 
     #[test]

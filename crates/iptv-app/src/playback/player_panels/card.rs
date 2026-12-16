@@ -240,24 +240,12 @@ pub(super) fn info_card(
         }
         let p = catalog_next().program_at(channel(), now().end);
         let listing = catalog_next().listing(channel(), p);
-        let privacy = (store.hooks().score_privacy)();
-        let title = if game_line.with(Option::is_some)
-            || replay.with(Option::is_some)
-            || privacy.hides_playback()
-        {
-            match listing {
-                Some(Listing::Title(title) | Listing::Live(title))
-                    if p.start >= now().end
-                        && !title.trim().is_empty()
-                        && privacy.playback_title_visible(&title) =>
-                {
-                    title
-                }
-                _ => return None,
-            }
-        } else {
-            crate::kit::listing_labels::listing(listing)
-        };
+        let title = crate::kit::listing_labels::next_title(
+            listing,
+            p.start >= now().end,
+            game_line.with(Option::is_some) || replay.with(Option::is_some),
+            (store.hooks().score_privacy)(),
+        )?;
         Some(crate::kit::i18n::trf(
             "Next  {time}  {title}",
             &[

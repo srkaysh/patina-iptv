@@ -1,4 +1,5 @@
 //! Transport, auxiliary windows, player controls, and the guide preview.
+use iptv_presentation::cast::LocalPlaybackRestriction;
 use nsh_core::prelude::Owner;
 
 use super::{Action, Move, Pane, Press, RemoteKey, ViewMode};
@@ -10,7 +11,8 @@ pub(super) fn transport(ui: Owner, key: RemoteKey, press: Press, action: Action)
     // Transport keys control the owned playback even while an overlay has focus.
     let cast = crate::root::cast::store(ui);
     if action == Action::PlayPause
-        && nsh_core::prelude::untracked(|| cast.is_some_and(|cast| cast.is_remote()))
+        && cast
+            .is_some_and(|cast| cast.transport_owner() == Some(LocalPlaybackRestriction::Casting))
     {
         crate::playback::player_keys::play_pause(ui, key, press);
         return true;
@@ -22,9 +24,7 @@ pub(super) fn transport(ui: Owner, key: RemoteKey, press: Press, action: Action)
             crate::root::chooser::close_if_cast_or_airplay(ui);
         }
         if interrupted
-            || nsh_core::prelude::untracked(|| {
-                cast.is_some_and(|cast| cast.is_remote() || cast.is_busy())
-            })
+            || cast.is_some_and(|cast| cast.transport_owner().is_some())
             || crate::playback::external_player::is_playing(ui)
         {
             crate::playback::player_keys::stop_playback(ui);

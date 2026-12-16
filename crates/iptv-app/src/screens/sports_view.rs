@@ -327,7 +327,10 @@ fn preview_card(
                                 "Preview · OK for full screen"
                             })
                             .to_owned()
-                        } else if store.scores() == Scores::Hidden && !fixture_art {
+                        } else if !fixture_art
+                            && (store.scores(None) == Scores::Hidden
+                                || store.hub_header().preview_shielded)
+                        {
                             tr("Current preview").to_owned()
                         } else {
                             label()
@@ -416,7 +419,7 @@ fn header_details(store: SportsStore, kit: Kit, touch: TouchHook, size: Scale) -
                 header.with(|header| {
                     header.event.as_ref().map_or_else(
                         || header.absence_line.clone().unwrap_or_default(),
-                        |event| header_time(event, store.scores(), store.now()),
+                        |event| header_time(event, store.scores(Some(&event.key)), store.now()),
                     )
                 })
             })
@@ -902,7 +905,7 @@ fn control_label(control: &SportsControl, store: SportsStore) -> String {
             tr("Find a team or league")
         }
         SportsControl::Search => tr("Search"),
-        SportsControl::Scores if store.scores() == Scores::Visible => tr("Hide scores"),
+        SportsControl::Scores if store.scores(None) == Scores::Visible => tr("Hide scores"),
         SportsControl::Scores => tr("Show scores"),
         SportsControl::AddPlaylist => tr("Add a playlist"),
         SportsControl::Settings => tr("Settings"),

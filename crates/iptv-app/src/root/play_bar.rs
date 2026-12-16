@@ -93,21 +93,14 @@ pub(crate) fn build_play_bar_store(owner: Owner, epoch: Instant) -> PlayBarStore
                     crate::root::cast::paused_intent(owner).is_some()
                 }),
                 cast_paused: Rc::new(move || crate::root::cast::paused(owner)),
-                cast_picker_open: Rc::new(move || crate::root::cast::picker_open(owner)),
-                cast_airplay_beside_cast: Rc::new(move || {
-                    crate::root::cast::airplay_beside_cast(owner)
+                cast_destination: Rc::new(move |button| {
+                    crate::root::cast::destination(owner, button)
                 }),
-                cast_airplay_in_use: Rc::new(move || crate::root::cast::airplay_in_use(owner)),
-                cast_is_remote: Rc::new(move || crate::root::cast::is_remote(owner)),
                 chooser_is_more: Rc::new(move || {
                     crate::playback::picker::is_for(
                         Control::More,
                         crate::root::chooser::open_kind(owner),
                     )
-                }),
-                chooser_is_cast: Rc::new(move || {
-                    crate::root::chooser::open_kind(owner)
-                        == Some(crate::wiring::navigation::ChooserKind::Cast)
                 }),
                 recording_active: Rc::new(move || crate::root::recordings::recording_active(owner)),
                 multiview_disabled_reason: Rc::new(
@@ -240,7 +233,7 @@ impl PlayBarCoord {
     }
 
     fn show(self, cmd: PlayBarCommand) {
-        if untracked(|| crate::root::sports_watch::asking(self.0)) {
+        if untracked(|| InputOwner::game_check(self.0)) {
             return;
         }
         if self.panels().shown != iptv_presentation::panels::Shown::Hidden {
@@ -473,7 +466,7 @@ pub(crate) fn shows(owner: Owner) -> bool {
         && shown(owner)
         && !crate::playback::multiview::is_open(owner)
         && available()
-        && !crate::root::sports_watch::asking(owner)
+        && !InputOwner::game_check(owner)
         && (crate::kit::viewport::size().height.0 - safe_area().top.0 - safe_area().bottom.0
             >= 400.0
             || !(crate::root::chooser::is_any_open(owner)

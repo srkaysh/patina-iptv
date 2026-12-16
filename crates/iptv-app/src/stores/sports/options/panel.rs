@@ -1325,7 +1325,7 @@ impl SportsStore {
 
     /// These channels have no game-specific reveal.
     fn feed_label(self, name: &str) -> String {
-        if self.scores() == Scores::Visible
+        if self.scores(None) == Scores::Visible
             && !self.hooks.with(|hooks| (hooks.hide_playback_results)())
         {
             name.to_owned()

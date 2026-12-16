@@ -6,6 +6,7 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use iptv_core::guide::SyntheticSchedule;
+use iptv_presentation::cast::DestinationLook;
 use iptv_presentation::play_bar::layout::Arrangement as Layout;
 use nsh_core::prelude::view;
 
@@ -68,12 +69,8 @@ pub(crate) fn hooks() -> PlayBarHooks {
         cast_is_busy: Rc::new(|| false),
         cast_paused_intent: Rc::new(|| false),
         cast_paused: Rc::new(|| false),
-        cast_picker_open: Rc::new(|| false),
-        cast_airplay_beside_cast: Rc::new(|| false),
-        cast_airplay_in_use: Rc::new(|| false),
-        cast_is_remote: Rc::new(|| false),
+        cast_destination: Rc::new(|_| DestinationLook::default()),
         chooser_is_more: Rc::new(|| false),
-        chooser_is_cast: Rc::new(|| false),
         recording_active: Rc::new(|| false),
         multiview_disabled_reason: Rc::new(|| None),
         is_muted: Rc::new(|| false),
