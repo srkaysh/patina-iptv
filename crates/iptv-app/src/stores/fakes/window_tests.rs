@@ -67,7 +67,15 @@ fn modal_stores(
         NoTasks,
         chooser::hooks(),
     );
-    let menu = MenuStore::new(surface, menu_port, ReadyTasks, NoUi, menu::hooks());
+    let surfaces = crate::stores::surfaces::SurfacesStore::new();
+    let menu = MenuStore::new(
+        surface,
+        menu_port,
+        ReadyTasks,
+        NoUi,
+        surfaces,
+        menu::hooks(),
+    );
     let search = SearchStore::new(
         surface,
         registry,
@@ -75,7 +83,7 @@ fn modal_stores(
         ReadyTasks,
         NoUi,
         NoUi,
-        crate::stores::surfaces::SurfacesStore::new(),
+        surfaces,
         search::hooks(),
     );
     (chooser, menu, search)
@@ -491,7 +499,14 @@ fn playlist_pin_follows_reordering_and_rejects_id_reuse() {
         let pending = Rc::new(Cell::new(None));
         let waiting = pending.clone();
         hooks.settings_guarded = Rc::new(move |run| waiting.set(Some(run)));
-        let store = MenuStore::new(0, port.clone(), ReadyTasks, NoUi, hooks);
+        let store = MenuStore::new(
+            0,
+            port.clone(),
+            ReadyTasks,
+            NoUi,
+            crate::stores::surfaces::SurfacesStore::new(),
+            hooks,
+        );
         assert!(store.open_group_options(ALL));
         let request = || {
             store.perform(

@@ -127,6 +127,7 @@ impl FixtureStores {
                 menu::FakeMenuPort::default(),
                 NoTasks,
                 QuietUi,
+                crate::stores::surfaces::SurfacesStore::new(),
                 menu::hooks(),
             );
             let search = SearchStore::new(

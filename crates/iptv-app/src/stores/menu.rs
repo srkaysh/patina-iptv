@@ -25,6 +25,7 @@ use crate::kit::listing_labels::history_channel;
 use crate::kit::organization_words::sort_label;
 use crate::kit::ui_kit::FocusScroll;
 use crate::stores::ports::{BoxFuture, NoticePort, StoreNotice, TaskPort, guard_playlist_action};
+use crate::stores::surfaces::SurfacesStore;
 
 /// Key identifying a row in the menu's virtual list for stable recycling.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -252,8 +253,6 @@ pub(crate) struct MenuHooks {
     pub(crate) organization_action: Rc<dyn Fn(MenuOrgAction)>,
     pub(crate) sports_rows: SportsRowsReader,
     pub(crate) sports_choose: SportsChooser,
-    /// Back closed a Sports panel (not a child panel).
-    pub(crate) sports_closed: Rc<dyn Fn()>,
 }
 
 fn main_window_only(item: MenuItem) -> bool {
@@ -439,6 +438,9 @@ pub(crate) struct MenuStore {
     tasks: Stored<Rc<dyn TaskPort>>,
     notices: Stored<Rc<dyn NoticePort>>,
     hooks: Stored<MenuHooks>,
+    /// Whether a Sports panel is open is the window's list of open surfaces;
+    /// the menu shows it, and holds what it shows (rows, nested panels).
+    surfaces: SurfacesStore,
     /// Times the window's menu bind effect has run.
     #[cfg(test)]
     bind_runs: Stored<usize>,
@@ -450,9 +452,10 @@ impl MenuStore {
         port: impl MenuPort + 'static,
         tasks: impl TaskPort + 'static,
         notices: impl NoticePort + 'static,
+        surfaces: SurfacesStore,
         hooks: MenuHooks,
     ) -> Self {
-        Self {
+        let store = Self {
             surface,
             menu: signal(None),
             menu_catalog: stored(None),
@@ -464,9 +467,44 @@ impl MenuStore {
             tasks: stored(Rc::new(tasks) as Rc<dyn TaskPort>),
             notices: stored(Rc::new(notices) as Rc<dyn NoticePort>),
             hooks: stored(hooks),
+            surfaces,
             #[cfg(test)]
             bind_runs: stored(0),
-        }
+        };
+        let panel = computed(move || surfaces.panel());
+        effect(move || {
+            let panel = panel.get();
+            untracked(|| store.follow_panel(panel));
+        });
+        store
+    }
+
+    /// Shows the Sports panel the list says is open, or clears the one it
+    /// showed once the list no longer has it.
+    fn follow_panel(&self, panel: Option<(Panel, bool)>) {
+        let Some((panel, playing_context)) = panel else {
+            if self.shows_sports() {
+                self.menu.set(None);
+                self.description.set(None);
+            }
+            return;
+        };
+        let Some(rows) = (self.hooks().sports_rows)(&panel) else {
+            // What it is about is gone: there is nothing to show.
+            self.surfaces.close_panel_alone();
+            return;
+        };
+        self.description.set(None);
+        let mut menu = sports_menu(panel, rows);
+        menu.playing_context = playing_context;
+        self.show_menu(menu);
+    }
+
+    fn shows_sports(&self) -> bool {
+        self.menu.with_untracked(|menu| {
+            menu.as_ref()
+                .is_some_and(|menu| matches!(menu.target, Target::Sports(_)))
+        })
     }
 
     fn port(&self) -> Rc<dyn MenuPort> {
@@ -482,6 +520,10 @@ impl MenuStore {
     }
 
     fn show_menu(&self, menu: Menu) {
+        if !matches!(menu.target, Target::Sports(_)) {
+            // Another menu takes the place of the panel.
+            self.surfaces.close_panel_alone();
+        }
         let catalog = self.catalog();
         let source_incarnation = self.channel_scope(&menu.list).and_then(|(source, _)| {
             self.port()
@@ -1195,16 +1237,11 @@ impl MenuStore {
     }
 
     /// Opens a Sports panel (a game, a bye week, a team's or a group's
-    /// options) as the context menu, focused on its first action.
+    /// options) as the context menu, focused on its first action. Returns
+    /// whether it is open: it is not when its rows are gone.
     pub(crate) fn open_sports(&self, panel: Panel, playing_context: bool) -> bool {
-        let Some(rows) = (self.hooks().sports_rows)(&panel) else {
-            return false;
-        };
-        self.description.set(None);
-        let mut menu = sports_menu(panel, rows);
-        menu.playing_context = playing_context;
-        self.show_menu(menu);
-        true
+        self.surfaces.open_panel(panel, playing_context);
+        self.surfaces.panel_untracked().is_some()
     }
 
     /// Subscribes the caller to the open Sports panel's rows, so a change
@@ -1223,6 +1260,7 @@ impl MenuStore {
 
     /// The open Sports panel and whether it came from full-screen video.
     pub(crate) fn sports_panel(&self) -> Option<(Panel, bool)> {
+        self.surfaces.panel()?;
         self.menu.with(|menu| {
             let menu = menu.as_ref()?;
             match &menu.target {
@@ -1264,11 +1302,14 @@ impl MenuStore {
             (hooks.guide_tap)(origin.channel, origin.program_start);
         }
         if sports {
-            (hooks.sports_closed)();
+            self.surfaces.close_panel();
         }
     }
 
+    /// Closes the menu without the viewer having dismissed it: an action
+    /// was taken, or what it showed is gone.
     pub(crate) fn close_silent(&self) {
+        self.surfaces.close_panel_alone();
         self.menu.set(None);
         self.description.set(None);
     }
@@ -2444,7 +2485,7 @@ mod tests {
     }
 
     #[test]
-    fn sports_dismissal_notifies_once_but_silent_closure_does_not() {
+    fn a_dismissed_sports_panel_takes_its_game_but_a_silent_closure_does_not() {
         use nsh_core::element::Root;
 
         let config = nsh_engine::EngineConfig::new(Root::of::<SportsDismissalFixture>());
@@ -2453,53 +2494,176 @@ mod tests {
             .unwrap();
     }
 
+    /// One step runs per pass of the effect, and what a step did is checked
+    /// at the start of the next, once the window's observers have run.
     #[component]
     fn SportsDismissalFixture() -> impl IntoElement {
-        use crate::shell::ports::{LiveNoticePort, LiveTaskPort};
+        use crate::stores::fakes::NoTasks;
         use crate::stores::fakes::menu::{FakeMenuPort, hooks};
+        use crate::stores::surfaces::Surface;
+        use iptv_core::sports::EventKey;
         use iptv_presentation::sports::PanelRows;
         use std::cell::Cell;
 
-        let closed = Rc::new(Cell::new(0));
-        let count = Rc::clone(&closed);
+        struct Quiet;
+        impl NoticePort for Quiet {
+            fn notify(&self, _notice: StoreNotice) {}
+        }
+
         let available = Rc::new(Cell::new(true));
         let has_rows = Rc::clone(&available);
+        let surfaces = SurfacesStore::new();
         let store = MenuStore::new(
             0,
             FakeMenuPort::default(),
-            LiveTaskPort,
-            LiveNoticePort,
+            NoTasks,
+            Quiet,
+            surfaces,
             MenuHooks {
                 sports_rows: Rc::new(move |_| has_rows.get().then(PanelRows::default)),
-                sports_closed: Rc::new(move || count.set(count.get() + 1)),
                 ..hooks()
             },
         );
+        let game = Surface::Game(EventKey("game".into()));
+        let game_panel = {
+            let game = game.clone();
+            move || {
+                surfaces.open(game.clone());
+                surfaces.open_panel_with_game(Panel::Hidden, false);
+            }
+        };
+        let shown = move || store.is_menu_open() && store.sports_panel().is_some();
+        let kept = {
+            let game = game.clone();
+            move || surfaces.contains_untracked(&game)
+        };
+        type Step = (Box<dyn Fn()>, Box<dyn Fn()>);
+        let mut steps: Vec<Step> = Vec::new();
+        let mut step = |act: Box<dyn Fn()>, verify: Box<dyn Fn()>| steps.push((act, verify));
 
-        assert!(store.open_sports(Panel::Hidden, false));
-        store.close_silent();
-        assert_eq!(closed.get(), 0);
+        // An action taken in the panel: the game stays.
+        step(
+            Box::new(game_panel.clone()),
+            Box::new(move || assert!(shown())),
+        );
+        step(
+            Box::new(move || store.close_silent()),
+            Box::new({
+                let kept = kept.clone();
+                move || {
+                    assert!(!store.is_menu_open() && surfaces.panel_untracked().is_none());
+                    assert!(kept(), "an action keeps the game");
+                    surfaces.close_game();
+                }
+            }),
+        );
+        // Dismissed by Back, by closing, and by the menu key: the game goes.
+        let dismissals: [fn(&MenuStore); 3] = [
+            |store| store.back(),
+            |store| store.close(),
+            |store| store.key_menu(Action::ShowMenu),
+        ];
+        for dismiss in dismissals {
+            step(
+                Box::new(game_panel.clone()),
+                Box::new(move || assert!(shown())),
+            );
+            step(
+                Box::new(move || dismiss(&store)),
+                Box::new({
+                    let kept = kept.clone();
+                    move || {
+                        assert!(!store.is_menu_open());
+                        assert!(!kept(), "dismissing the panel leaves the game");
+                    }
+                }),
+            );
+        }
+        // Its rows going away is a dismissal too.
+        step(
+            Box::new(game_panel.clone()),
+            Box::new(move || assert!(shown())),
+        );
+        step(
+            Box::new({
+                let available = Rc::clone(&available);
+                move || {
+                    available.set(false);
+                    store.sync_rows();
+                }
+            }),
+            Box::new({
+                let available = Rc::clone(&available);
+                move || {
+                    assert!(!store.is_menu_open() && !kept());
+                    available.set(true);
+                }
+            }),
+        );
+        // A panel with no game closes alone: the hub it was opened in stays.
+        step(
+            Box::new(move || {
+                surfaces.open(Surface::Sports);
+                store.open_sports(Panel::Hidden, false);
+            }),
+            Box::new(move || assert!(shown())),
+        );
+        step(
+            Box::new(move || store.back()),
+            Box::new(move || {
+                assert!(!store.is_menu_open());
+                assert!(surfaces.contains_untracked(&Surface::Sports));
+            }),
+        );
+        // The list says the panel is closed: the menu follows it.
+        step(
+            Box::new(move || {
+                store.open_sports(Panel::Hidden, false);
+            }),
+            Box::new(move || assert!(shown())),
+        );
+        step(
+            Box::new(move || surfaces.close_panel_alone()),
+            Box::new(move || assert!(!store.is_menu_open())),
+        );
+        // A panel whose rows are gone is not shown, and leaves nothing open.
+        step(
+            Box::new({
+                let available = Rc::clone(&available);
+                move || {
+                    available.set(false);
+                    store.open_sports(Panel::Hidden, false);
+                }
+            }),
+            Box::new(move || {
+                assert!(!store.is_menu_open() && surfaces.panel_untracked().is_none());
+            }),
+        );
 
-        assert!(store.open_sports(Panel::Hidden, false));
-        store.back();
-        assert_eq!(closed.get(), 1);
-
-        assert!(store.open_sports(Panel::Hidden, false));
-        store.close();
-        assert_eq!(closed.get(), 2);
-
-        assert!(store.open_sports(Panel::Hidden, false));
-        store.key_menu(Action::ShowMenu);
-        assert_eq!(closed.get(), 3);
-        assert!(!store.is_menu_open());
-
-        assert!(store.open_sports(Panel::Hidden, false));
-        available.set(false);
-        store.sync_rows();
-        assert!(!store.is_menu_open());
-        store.sync_rows();
-        assert_eq!(closed.get(), 4);
-        text("Sports dismissal checks finished")
+        let done = signal(false);
+        let count = steps.len();
+        let turn = signal(0_usize);
+        effect(move || {
+            let n = turn.get();
+            untracked(|| {
+                if n > 0 {
+                    (steps[n - 1].1)();
+                }
+                if n < count {
+                    (steps[n].0)();
+                    turn.set(n + 1);
+                } else {
+                    done.set(true);
+                }
+            });
+        });
+        view().child(text(move || {
+            if done.get() {
+                "Sports dismissal checks finished"
+            } else {
+                "Sports dismissal checks running"
+            }
+        }))
     }
 
     #[test]

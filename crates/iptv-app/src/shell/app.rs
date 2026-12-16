@@ -665,7 +665,12 @@ fn ready_app(
         playlists,
         main_player,
     );
-    let menu = crate::root::menu::build_menu_store(ui, Rc::clone(&rt), player_store.surface());
+    let menu = crate::root::menu::build_menu_store(
+        ui,
+        Rc::clone(&rt),
+        player_store.surface(),
+        surfaces,
+    );
     effect(move || {
         shared.settings_version();
         untracked(|| {
@@ -990,6 +995,7 @@ fn install_secondary_window_stores(
         .search()
         .map(|s| s.registry())
         .unwrap_or_default();
+    let local_surfaces = crate::stores::surfaces::SurfacesStore::new();
     let local_search = crate::stores::search::SearchStore::new(
         local_player.surface(),
         search_registry,
@@ -997,7 +1003,7 @@ fn install_secondary_window_stores(
         LiveTaskPort,
         LiveNoticePort,
         LiveKeyboardPort,
-        crate::stores::surfaces::SurfacesStore::new(),
+        local_surfaces,
         crate::root::search::hooks(local),
     );
     let local_media =
@@ -1020,7 +1026,8 @@ fn install_secondary_window_stores(
         local_shared,
         Rc::new(crate::shell::ports::picker::LivePickerPort(Rc::clone(&rt))),
     );
-    let local_menu = crate::root::menu::build_menu_store(local, rt, local_player.surface());
+    let local_menu =
+        crate::root::menu::build_menu_store(local, rt, local_player.surface(), local_surfaces);
     let stores = Rc::new(crate::stores::window::SecondaryStores {
         channels_list: local_channels_list,
         chooser: local_chooser,

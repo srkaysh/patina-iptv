@@ -8,20 +8,11 @@
 //! gone) observes the list.
 
 use iptv_core::sports::EventKey;
+use iptv_presentation::sports::Panel;
 use iptv_presentation::surfaces::Routes;
 use nsh_core::prelude::*;
 
-/// A surface that takes part in the list. The rest of the overlays stay on
-/// the derived list in `shell/overlays.rs` until they are moved here.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) enum Surface {
-    Search,
-    Sports,
-    /// A Sports game's panel opened from a search result.
-    Game(EventKey),
-    /// Video playing full screen over Search.
-    Fullscreen,
-}
+pub(crate) use iptv_presentation::surfaces::Surface;
 
 #[derive(Clone, Copy)]
 pub(crate) struct SurfacesStore {
@@ -69,6 +60,56 @@ impl SurfacesStore {
         }
     }
 
+    /// Opens the Sports panel `panel`, or swaps it for the one open.
+    pub(crate) fn open_panel(&self, panel: Panel, playing_context: bool) {
+        self.routes.update(|routes| {
+            let surface = Surface::Panel(panel, playing_context);
+            if !routes.replace_matching(is_panel, surface.clone()) {
+                routes.open(surface);
+            }
+        });
+    }
+
+    /// Opens a Sports panel as part of the game it belongs to: closing
+    /// either closes both.
+    pub(crate) fn open_panel_with_game(&self, panel: Panel, playing_context: bool) {
+        self.routes.update(|routes| {
+            let surface = Surface::Panel(panel, playing_context);
+            if !routes.replace_matching(is_panel, surface.clone()) {
+                routes.open_with(|open| matches!(open, Surface::Game(_)), surface);
+            }
+        });
+    }
+
+    /// Closes the open Sports panel with whatever it was opened together
+    /// with: the viewer dismissed it.
+    pub(crate) fn close_panel(&self) {
+        if self.panel_untracked().is_some() {
+            self.routes.update(|routes| {
+                routes.close_matching(is_panel);
+            });
+        }
+    }
+
+    /// Closes the open Sports panel and nothing else: its action was taken,
+    /// or what it was about is gone.
+    pub(crate) fn close_panel_alone(&self) {
+        if self.panel_untracked().is_some() {
+            self.routes.update(|routes| {
+                routes.close_matching_alone(is_panel);
+            });
+        }
+    }
+
+    /// The open Sports panel, and whether it came from full-screen video.
+    pub(crate) fn panel(&self) -> Option<(Panel, bool)> {
+        self.routes.with(panel_of)
+    }
+
+    pub(crate) fn panel_untracked(&self) -> Option<(Panel, bool)> {
+        self.routes.with_untracked(panel_of)
+    }
+
     pub(crate) fn contains(&self, surface: &Surface) -> bool {
         self.routes.with(|routes| routes.contains(surface))
     }
@@ -101,6 +142,17 @@ impl SurfacesStore {
 fn game_of(routes: &Routes<Surface>) -> Option<EventKey> {
     match routes.find(|surface| matches!(surface, Surface::Game(_))) {
         Some(Surface::Game(event)) => Some(event.clone()),
+        _ => None,
+    }
+}
+
+fn is_panel(surface: &Surface) -> bool {
+    matches!(surface, Surface::Panel(..))
+}
+
+fn panel_of(routes: &Routes<Surface>) -> Option<(Panel, bool)> {
+    match routes.find(is_panel) {
+        Some(Surface::Panel(panel, playing_context)) => Some((panel.clone(), *playing_context)),
         _ => None,
     }
 }

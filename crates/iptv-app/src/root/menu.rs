@@ -24,15 +24,11 @@ pub(crate) fn build_menu_store(
     ui: nsh_core::prelude::Owner,
     rt: Rc<Runtime>,
     surface: usize,
+    surfaces: crate::stores::surfaces::SurfacesStore,
 ) -> MenuStore {
     let catalog = Rc::clone(&rt);
     let hooks = MenuHooks {
         sports_rows: Rc::new(move |panel| crate::root::sports::store(ui)?.panel_rows(panel)),
-        sports_closed: Rc::new(move || {
-            if let Some(store) = crate::root::sports::store(ui) {
-                store.panel_closed();
-            }
-        }),
         sports_choose: Rc::new(move |panel, item| {
             if let iptv_presentation::sports::Panel::CandidatesExhausted(event) = panel {
                 use iptv_presentation::menu::SportsItem;
@@ -220,6 +216,7 @@ pub(crate) fn build_menu_store(
         LiveMenuPort::new(rt),
         LiveTaskPort,
         LiveNoticePort,
+        surfaces,
         hooks,
     )
 }
@@ -262,15 +259,6 @@ pub(crate) fn is_sports_program_details(owner: Owner) -> bool {
         untracked(|| store(owner).and_then(|s| s.sports_panel())),
         Some((Panel::Game { .. }, true))
     )
-}
-
-/// Closes the context menu if it shows a Sports panel.
-pub(crate) fn close_sports(owner: Owner) {
-    if let Some(s) = store(owner)
-        && s.sports_panel().is_some()
-    {
-        s.close_silent();
-    }
 }
 
 pub(crate) fn is_menu_open(owner: Owner) -> bool {

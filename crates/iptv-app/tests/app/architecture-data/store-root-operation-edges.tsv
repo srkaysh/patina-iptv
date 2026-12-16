@@ -714,6 +714,7 @@ root/menu.rs	stores::menu::MenuHooks
 root/menu.rs	stores::menu::MenuOrgAction
 root/menu.rs	stores::menu::MenuRecordingAction
 root/menu.rs	stores::menu::MenuStore
+root/menu.rs	stores::surfaces::SurfacesStore
 root/menu.rs	stores::window::WindowSet
 root/menu.rs	stores::window::WindowSet.custom_groups
 root/menu.rs	stores::window::WindowSet.favorites_editor
@@ -1006,7 +1007,6 @@ root/sports.rs	root::chrome::mode
 root/sports.rs	root::guide::facts
 root/sports.rs	root::guide::focus_now
 root/sports.rs	root::live_tune::play_recent
-root/sports.rs	root::menu::close_sports
 root/sports.rs	root::menu::open_sports
 root/sports.rs	root::play_bar::strip_open
 root/sports.rs	root::player::can_return
@@ -1676,6 +1676,7 @@ stores/menu.rs	stores::ports::NoticePort
 stores/menu.rs	stores::ports::StoreNotice
 stores/menu.rs	stores::ports::TaskPort
 stores/menu.rs	stores::ports::guard_playlist_action
+stores/menu.rs	stores::surfaces::SurfacesStore
 stores/organization.rs	stores::ports::BoxFuture
 stores/organization.rs	stores::ports::KeyboardPort
 stores/organization.rs	stores::ports::NoticePort

@@ -1521,7 +1521,14 @@ static ACTIVATION_RESULTS: Mutex<Vec<ActivationOutcome>> = Mutex::new(Vec::new()
 fn TableFixture() -> impl IntoElement {
     let mut out = Vec::new();
     for case in cases() {
-        let store = MenuStore::new(case.surface, case.port, NoTasks, QuietNotices, case.hooks);
+        let store = MenuStore::new(
+            case.surface,
+            case.port,
+            NoTasks,
+            QuietNotices,
+            crate::stores::surfaces::SurfacesStore::new(),
+            case.hooks,
+        );
         (case.open)(store);
         out.push((case.name, record(store), case.expected));
     }
@@ -1536,6 +1543,7 @@ fn DescriptionFixture() -> impl IntoElement {
         RecordedMenuPort::default(),
         NoTasks,
         QuietNotices,
+        crate::stores::surfaces::SurfacesStore::new(),
         base_hooks(90, ALL, false, false, None, false, false, None),
     );
     main.open_description(Origin {
@@ -1549,6 +1557,7 @@ fn DescriptionFixture() -> impl IntoElement {
         RecordedMenuPort::default(),
         NoTasks,
         QuietNotices,
+        crate::stores::surfaces::SurfacesStore::new(),
         base_hooks(90, ALL, false, false, None, false, false, None),
     );
     secondary.open_description(Origin {
@@ -1637,7 +1646,7 @@ fn ActivationFixture() -> impl IntoElement {
                    item: MenuItem|
      -> ActivationOutcome {
         let log = Rc::clone(&port.log);
-        let store = MenuStore::new(0, port, ReadyTasks, QuietNotices, hooks);
+        let store = MenuStore::new(0, port, ReadyTasks, QuietNotices, crate::stores::surfaces::SurfacesStore::new(), hooks);
         open(store);
         // Clear any open-time setup calls (e.g. Remember(origin)) so we capture
         // only what activating `item` itself fires.
@@ -1917,7 +1926,7 @@ fn ProgramMenuAiringFixture() -> impl IntoElement {
     let mut hooks = recording_hooks(Rc::clone(&log), 150, ALL, false, false, None, false, None);
     hooks.recording_details_can_record =
         Rc::new(|origin, now| (origin.program_start..origin.program_start + 60).contains(&now));
-    let store = MenuStore::new(0, port, ReadyTasks, QuietNotices, hooks);
+    let store = MenuStore::new(0, port, ReadyTasks, QuietNotices, crate::stores::surfaces::SurfacesStore::new(), hooks);
     store.open();
     let remember_calls = || {
         log.borrow()
@@ -2291,7 +2300,7 @@ fn LateMenuReplyFixture() -> impl IntoElement {
         Rc::new(move || source.get())
     };
     hooks.can_open_player_window = Rc::new(|_| true);
-    let store = MenuStore::new(0, port, ReadyTasks, QuietNotices, hooks);
+    let store = MenuStore::new(0, port, ReadyTasks, QuietNotices, crate::stores::surfaces::SurfacesStore::new(), hooks);
 
     // A result produced before the menu opened is delivered to its ordinary
     // catalog observer only after the viewer has opened and focused a row.
@@ -2472,6 +2481,7 @@ fn GroupRenameIncarnationFixture() -> impl IntoElement {
         port,
         ReadyTasks,
         RecordedNotices(Rc::clone(&notices)),
+        crate::stores::surfaces::SurfacesStore::new(),
         hooks,
     );
 

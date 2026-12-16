@@ -205,7 +205,6 @@ root/menu.rs	catalog_changed	command	-
 root/menu.rs	close	command	-
 root/menu.rs	close_description	entry-point	Both windows build panels; an absent or closed window needs its original answer.
 root/menu.rs	close_silent	command	-
-root/menu.rs	close_sports	builder-or-workflow	-
 root/menu.rs	empty_group_settings_available	entry-point	Both windows install guide hooks; guide and layout evaluation use the originating Owner.
 root/menu.rs	has_focused_channel_answer	builder-or-workflow	-
 root/menu.rs	has_group_options	entry-point	Main and secondary both build the channel-list hooks.

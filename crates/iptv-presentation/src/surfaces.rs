@@ -13,6 +13,28 @@
 //! The list holds the order of opening only. What is painted on top of what
 //! stays with the overlay list.
 
+use iptv_core::sports::EventKey;
+
+use crate::sports::Panel;
+
+/// A surface that takes part in the app's list. The rest of the overlays
+/// stay on the derived list in `shell/overlays.rs` until they are moved
+/// here.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Surface {
+    Search,
+    Sports,
+    /// A Sports game's panel opened from a search result.
+    Game(EventKey),
+    /// Video playing full screen over Search.
+    Fullscreen,
+    /// A Sports panel (a game's, a team's, a group's options) shown on the
+    /// context menu, and whether it came from full-screen video. It holds
+    /// the panel the viewer opened; the menu shows it and may move on to
+    /// others from there.
+    Panel(Panel, bool),
+}
+
 /// The open surfaces, bottom to top, each with the group it was opened in.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Routes<S> {
@@ -76,6 +98,44 @@ impl<S: Clone + PartialEq> Routes<S> {
             return Vec::new();
         };
         self.remove_group(group)
+    }
+
+    /// Opens `surface` on top, in the group of the first open surface
+    /// `matching`, so closing either closes both. Opens it alone when none
+    /// matches. Returns whether `surface` joined a group.
+    pub fn open_with(&mut self, matching: impl Fn(&S) -> bool, surface: S) -> bool {
+        let Some(group) = self
+            .entries
+            .iter()
+            .find(|(open, _)| matching(open))
+            .map(|(_, group)| *group)
+        else {
+            self.open(surface);
+            return false;
+        };
+        self.entries.retain(|(open, _)| *open != surface);
+        self.entries.push((surface, group));
+        true
+    }
+
+    /// Closes the first open surface `matching` and nothing else: the
+    /// surfaces it was opened together with stay open. Returns it.
+    pub fn close_matching_alone(&mut self, matching: impl Fn(&S) -> bool) -> Option<S> {
+        let at = self.entries.iter().position(|(open, _)| matching(open))?;
+        Some(self.entries.remove(at).0)
+    }
+
+    /// Replaces the first open surface `matching` with `surface`, in the
+    /// same place and group. Returns whether one was replaced (and so
+    /// whether the routes changed).
+    pub fn replace_matching(&mut self, matching: impl Fn(&S) -> bool, surface: S) -> bool {
+        match self.entries.iter_mut().find(|(open, _)| matching(open)) {
+            Some((open, _)) if *open != surface => {
+                *open = surface;
+                true
+            }
+            _ => false,
+        }
     }
 
     /// Back: closes the top surface with the surfaces it was opened together
@@ -156,6 +216,7 @@ mod tests {
         Settings,
         Search,
         Sports,
+        Game,
         Panel,
     }
     use Surface::*;
@@ -256,6 +317,65 @@ mod tests {
         assert_eq!(open(&routes), [Panel, Search, Sports]);
         assert_eq!(routes.close(&Panel), [Panel]);
         assert_eq!(open(&routes), [Search, Sports]);
+    }
+
+    #[test]
+    fn a_panel_opened_with_a_game_closes_with_it_but_can_close_alone() {
+        let mut routes = Routes::default();
+        routes.open(Search);
+        routes.open(Game);
+        assert!(routes.open_with(|s| *s == Game, Panel));
+        assert_eq!(open(&routes), [Search, Game, Panel]);
+        assert_eq!(
+            routes.close_matching_alone(|s| *s == Panel),
+            Some(Panel),
+            "the panel closes alone"
+        );
+        assert_eq!(open(&routes), [Search, Game]);
+
+        routes.open_with(|s| *s == Game, Panel);
+        assert_eq!(
+            routes.close(&Panel),
+            [Game, Panel],
+            "Back takes the game too"
+        );
+        assert_eq!(open(&routes), [Search]);
+        assert!(routes.is_top(&Search));
+    }
+
+    #[test]
+    fn a_panel_with_no_game_opens_alone() {
+        let mut routes = Routes::default();
+        routes.open(Sports);
+        assert!(!routes.open_with(|s| *s == Game, Panel));
+        assert_eq!(open(&routes), [Sports, Panel]);
+        assert_eq!(routes.back(), [Panel], "Back closes only the panel");
+        assert_eq!(open(&routes), [Sports]);
+    }
+
+    #[test]
+    fn replacing_a_surface_keeps_its_place_and_group() {
+        let mut routes = Routes::default();
+        routes.open(Search);
+        routes.open(Game);
+        routes.open_with(|s| *s == Game, Panel);
+        routes.open(Settings);
+        assert!(routes.replace_matching(|s| *s == Panel, Sports));
+        assert_eq!(open(&routes), [Search, Game, Sports, Settings]);
+        assert!(
+            !routes.replace_matching(|s| *s == Sports, Sports),
+            "same: no change"
+        );
+        assert!(
+            !routes.replace_matching(|s| *s == Panel, Sports),
+            "none to replace"
+        );
+        assert_eq!(
+            routes.close(&Game),
+            [Game, Sports],
+            "still grouped with the game"
+        );
+        assert_eq!(open(&routes), [Search, Settings]);
     }
 
     #[test]

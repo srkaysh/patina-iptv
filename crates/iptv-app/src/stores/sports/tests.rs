@@ -632,14 +632,11 @@ fn showing_scores_uses_the_live_preview_even_when_a_verified_feed_keeps_a_replay
 fn remote_moves_between_groups_controls_and_both_live_viewing_choices() {
     let plays = Rc::new(RefCell::new(Vec::new()));
     let played = Rc::clone(&plays);
-    let panels = Rc::new(RefCell::new(Vec::new()));
-    let shown = Rc::clone(&panels);
     with_store(
         Hooks {
             play: Rc::new(move |option, intent, fullscreen| {
                 played.borrow_mut().push((option, intent, fullscreen))
             }),
-            open_panel: Rc::new(move |panel| shown.borrow_mut().push(panel)),
             ..Hooks::default()
         },
         |store| {
@@ -671,12 +668,15 @@ fn remote_moves_between_groups_controls_and_both_live_viewing_choices() {
             store.key(Action::MoveDown);
             store.key(Action::ShowMenu);
             assert_eq!(
-                *panels.borrow(),
-                [Panel::Game {
-                    event: live.key.clone(),
-                    team: Some(live.participants[0].key.clone()),
-                    channel_page: 0,
-                }],
+                store.surfaces().panel_untracked(),
+                Some((
+                    Panel::Game {
+                        event: live.key.clone(),
+                        team: Some(live.participants[0].key.clone()),
+                        channel_page: 0,
+                    },
+                    false
+                )),
                 "Menu opens the game's panel on the shared context menu"
             );
             assert_eq!(store.pane(), Pane::Grid);
@@ -1358,13 +1358,8 @@ fn a_finished_games_panel_offers_only_replays_and_focuses_the_first_one() {
     use iptv_presentation::menu::SportsItem;
 
     for league in ["nfl", "nba", "ncaaf", "ncaab", "premier-league"] {
-        let panels = Rc::new(RefCell::new(Vec::new()));
-        let shown = Rc::clone(&panels);
         with_store(
-            Hooks {
-                open_panel: Rc::new(move |panel| shown.borrow_mut().push(panel)),
-                ..Hooks::default()
-            },
+            Hooks::default(),
             |store| {
                 let mut done = event("done", -580, EventStatus::Final);
                 done.league = LeagueKey(league.into());
@@ -1417,8 +1412,8 @@ fn a_finished_games_panel_offers_only_replays_and_focuses_the_first_one() {
                 store.activate_focused();
                 assert!(
                     matches!(
-                        panels.borrow().as_slice(),
-                        [Panel::Game { event, .. }] if event == &done.key
+                        store.surfaces().panel_untracked(),
+                        Some((Panel::Game { event, .. }, _)) if event == done.key
                     ),
                     "{league}"
                 );
@@ -1829,13 +1824,8 @@ fn team(key: &str, name: &str) -> Team {
 
 #[test]
 fn a_directory_team_with_no_game_this_week_keeps_a_bye_row_last_that_opens_its_panel() {
-    let panels = Rc::new(RefCell::new(Vec::new()));
-    let shown = Rc::clone(&panels);
     with_store(
-        Hooks {
-            open_panel: Rc::new(move |panel| shown.borrow_mut().push(panel)),
-            ..Hooks::default()
-        },
+        Hooks::default(),
         |store| {
             let league = LeagueKey("nfl".into());
             let mut next = event("next", 4_000, EventStatus::Scheduled);
@@ -1869,7 +1859,10 @@ fn a_directory_team_with_no_game_this_week_keeps_a_bye_row_last_that_opens_its_p
             );
             assert_eq!(store.focus().event, None);
             store.key(Action::Select);
-            assert_eq!(panels.borrow().as_slice(), std::slice::from_ref(&panel));
+            assert_eq!(
+                store.surfaces().panel_untracked(),
+                Some((panel.clone(), false))
+            );
             let options = store.panel_rows(&panel).unwrap();
             assert_eq!(options.title, "Birch");
             assert_eq!(options.rows[0].1.title, "Bye week");

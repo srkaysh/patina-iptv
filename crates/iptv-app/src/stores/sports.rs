@@ -350,10 +350,6 @@ pub(crate) struct Hooks {
     pub watch_cup: Rc<dyn Fn(GuideCupAiring)>,
     /// Current access, or None for an allowed channel in another playlist.
     pub channel_available: Rc<ChannelAvailability>,
-    /// Opens a Sports panel as the context menu.
-    pub open_panel: Rc<dyn Fn(Panel)>,
-    /// Closes a Sports panel the context menu shows.
-    pub close_panel: Rc<dyn Fn()>,
     pub agenda: fn() -> bool,
     pub fixture_directory: BTreeMap<LeagueKey, Vec<Team>>,
     pub organization: Option<BrowsePreferences>,
@@ -399,8 +395,6 @@ impl Default for Hooks {
             watch: Rc::new(|_, _| {}),
             watch_cup: Rc::new(|_| {}),
             channel_available: Rc::new(|_| Some(true)),
-            open_panel: Rc::new(|_| {}),
-            close_panel: Rc::new(|| {}),
             agenda: || false,
             fixture_directory: BTreeMap::new(),
             organization: Some(BrowsePreferences::default()),
@@ -420,6 +414,9 @@ pub(crate) struct FixtureRequests {
 pub(crate) struct SportsStore {
     hooks: Stored<Hooks>,
     surfaces: SurfacesStore,
+    /// The game route as the store last saw it, and whether the hub was
+    /// open then: what tells a game that went from one it closed itself.
+    game_seen: Stored<Option<(EventKey, bool)>>,
     panel: Signal<Pane>,
     focus: Signal<Focus>,
     entry_focus_pending: Stored<bool>,
@@ -469,6 +466,7 @@ impl SportsStore {
         let store = Self {
             hooks: stored(hooks),
             surfaces,
+            game_seen: stored(None),
             panel: signal(Pane::Grid),
             focus: signal(Focus::new(GroupKey::Today, now)),
             entry_focus_pending: stored(false),
@@ -501,6 +499,11 @@ impl SportsStore {
             if store.is_open_untracked() {
                 untracked(|| store.reconcile());
             }
+        });
+        let game = computed(move || surfaces.game());
+        effect(move || {
+            let game = game.get();
+            untracked(|| store.follow_game(game));
         });
         if let Some(changed) = final_cutoff_changed {
             let cutoff = computed(move || {
@@ -586,12 +589,15 @@ impl SportsStore {
 
     fn leave(self) {
         self.cancel_playback();
-        let close_panel = self.hooks.with(|hooks| Rc::clone(&hooks.close_panel));
-        close_panel();
+        // Leaving closes the game as well: nothing is left to follow.
+        self.game_seen.replace(None);
+        batch(|| {
+            self.surfaces.close_panel_alone();
+            self.surfaces.close(&Surface::Sports);
+            self.surfaces.close_game();
+        });
         self.entry_focus_pending.replace(false);
         self.fixture_only.set(false);
-        self.surfaces.close(&Surface::Sports);
-        self.surfaces.close_game();
         self.schedule_day.set(None);
         self.panel.set(Pane::Grid);
         // Per-game reveals end here. The session preference survives.
@@ -1892,12 +1898,22 @@ impl SportsStore {
         if matches!(self.panel.get_untracked(), Pane::StartOver(..)) {
             self.panel.set(Pane::Grid);
         }
-        let open = self.hooks.with(|hooks| Rc::clone(&hooks.open_panel));
-        open(Panel::Game {
+        self.open_panel(Panel::Game {
             event,
             team,
             channel_page: 0,
         });
+    }
+
+    /// Opens a panel on the context menu. One opened in the hub's grid while
+    /// a game from a search is open belongs to that game: dismissing it
+    /// leaves the game.
+    fn open_panel(self, panel: Panel) {
+        if self.pane() == Pane::Grid && self.surfaces.game_untracked().is_some() {
+            self.surfaces.open_panel_with_game(panel, false);
+        } else {
+            self.surfaces.open_panel(panel, false);
+        }
     }
 
     fn open_absence(self) {
@@ -1905,8 +1921,7 @@ impl SportsStore {
             !self.fixture_row_loading(absence) && !self.fixture_row_failed(absence)
         }) {
             self.cancel_playback();
-            let open = self.hooks.with(|hooks| Rc::clone(&hooks.open_panel));
-            open(Panel::Absence(absence));
+            self.open_panel(Panel::Absence(absence));
         }
     }
 
@@ -2573,14 +2588,27 @@ impl SportsStore {
         }
     }
 
-    /// Back closed a game's panel: one opened from a search returns to the
-    /// search, as Back from the hub would.
-    pub(crate) fn panel_closed(self) {
-        if self.is_open_untracked()
-            && self.pane() == Pane::Grid
-            && self.surfaces.game_untracked().is_some()
-        {
-            self.back();
+    /// A game's route went while the store did not close it: the viewer
+    /// dismissed its panel, and the game went with it. Leave as Back from
+    /// the game would.
+    fn follow_game(self, game: Option<EventKey>) {
+        let hub = self.surfaces.contains_untracked(&Surface::Sports);
+        let seen = self
+            .game_seen
+            .replace(game.clone().map(|event| (event, hub)));
+        let Some((_, hub_was_open)) = seen.filter(|_| game.is_none()) else {
+            return;
+        };
+        if !hub_was_open {
+            return;
+        }
+        if hub {
+            if !self.exploring() {
+                self.drop_search_without_library();
+            }
+        } else {
+            // The hub was opened to host the game and went with it.
+            self.close();
         }
     }
 
@@ -2590,6 +2618,7 @@ impl SportsStore {
         let Some(event) = self.surfaces.game_untracked() else {
             return;
         };
+        self.game_seen.replace(None);
         if self.surfaces.below(&Surface::Game(event)) == Some(Surface::Sports) {
             self.close();
         } else {
