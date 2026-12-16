@@ -126,16 +126,22 @@ pub enum Effect {
     Issued(u64),
 }
 
+/// How a retirement ends once the stage is released.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct Ending {
+    /// Restore the parked session after advancing.
+    restore: bool,
+    /// Back displaced by a later tune: the prior channel follows.
+    prior: bool,
+    /// Playback left live: nothing may restore a parked session over it.
+    leave: bool,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Waiting {
     /// Retiring `work`: park its prior session if the reservation was
     /// still ours, advance, then restore if asked.
-    Retire {
-        work: Work,
-        restore: bool,
-        /// Back displaced by a later tune: the prior channel follows.
-        prior: bool,
-    },
+    Retire { work: Work, end: Ending },
     /// Restore the prior session now if the reservation was still ours.
     Now(Stage),
 }
@@ -232,8 +238,7 @@ impl Tune {
     fn retire(
         &mut self,
         matches: impl Fn(&Work) -> bool,
-        restore: bool,
-        prior: bool,
+        end: Ending,
         main_session: Option<u64>,
         out: &mut Vec<Effect>,
     ) -> Option<bool> {
@@ -246,11 +251,7 @@ impl Tune {
         self.pending = None;
         out.push(Effect::CancelStreamResolution);
         if let Some(stage) = work.stage {
-            self.waiting = Some(Waiting::Retire {
-                work,
-                restore,
-                prior,
-            });
+            self.waiting = Some(Waiting::Retire { work, end });
             out.push(Effect::ReleaseStage(stage));
             return Some(true);
         }
@@ -261,21 +262,24 @@ impl Tune {
             // A new choice interrupted the host's only resume.
             self.parked = Some(session);
         }
-        self.finish_retire(work, restore, prior, out);
+        self.finish_retire(work, end, out);
         Some(false)
     }
 
-    fn finish_retire(&mut self, work: Work, restore: bool, prior: bool, out: &mut Vec<Effect>) {
+    fn finish_retire(&mut self, work: Work, end: Ending, out: &mut Vec<Effect>) {
         if work.main {
             self.advance(out);
         } else {
             Self::bump(&mut self.auxiliary);
         }
-        if restore && work.main {
+        if end.restore && work.main {
             self.resume_parked(out);
         }
+        if end.leave {
+            self.parked = None;
+        }
         out.push(Effect::WakeDeferredTilePrompts);
-        if prior {
+        if end.prior {
             self.prior = true;
             out.push(Effect::RestorePriorChannel);
         }
@@ -292,14 +296,14 @@ impl Tune {
                 // Retire the stage while its ticket is still valid. A stage
                 // release carries the advance with it, once answered.
                 let waits = self.surface0
-                    && self.retire(|_| true, false, false, None, &mut out) == Some(true);
+                    && self.retire(|_| true, Ending::default(), None, &mut out) == Some(true);
                 if !waits {
                     self.advance(&mut out);
                 }
             }
             Event::Request => {
                 let waits = self.surface0
-                    && self.retire(|_| true, false, false, None, &mut out) == Some(true);
+                    && self.retire(|_| true, Ending::default(), None, &mut out) == Some(true);
                 if !waits {
                     self.issue(&mut out);
                 }
@@ -312,13 +316,15 @@ impl Tune {
             }
             Event::PendingEnded { why, main_session } => match why {
                 Why::Replaced => {
-                    self.retire(|_| true, false, false, main_session, &mut out);
+                    self.retire(|_| true, Ending::default(), main_session, &mut out);
                 }
                 Why::UserLeft => {
                     self.retire(
                         |w| w.kind == Kind::Select,
-                        true,
-                        false,
+                        Ending {
+                            restore: true,
+                            ..Ending::default()
+                        },
                         main_session,
                         &mut out,
                     );
@@ -352,7 +358,16 @@ impl Tune {
                 if self.continues(ticket) {
                     let restore = !displaced;
                     if self
-                        .retire(|w| w.ticket == ticket, restore, displaced, None, &mut out)
+                        .retire(
+                            |w| w.ticket == ticket,
+                            Ending {
+                                restore,
+                                prior: displaced,
+                                ..Ending::default()
+                            },
+                            None,
+                            &mut out,
+                        )
                         .is_none()
                     {
                         self.advance(&mut out);
@@ -374,24 +389,31 @@ impl Tune {
             }
             Event::SurfaceOwned => self.parked = None,
             Event::OnDemandStarted | Event::SurfaceClosed => {
-                // Today's behavior, pinned before it is judged: the staged
-                // work is not retired, only the generation moves.
-                if self.surface0 {
+                // Playback leaves live: retire the main surface's staged
+                // work with the tune (its inspection and preview resolution
+                // end), advance, and drop the parked resume, which nothing
+                // may restore over the new content.
+                let end = Ending {
+                    leave: true,
+                    ..Ending::default()
+                };
+                let waits =
+                    self.surface0 && self.retire(|_| true, end, None, &mut out) == Some(true);
+                if !waits {
                     self.advance(&mut out);
+                    self.parked = None;
                 }
             }
             Event::StageReleased { revision, released } => match self.waiting {
-                Some(Waiting::Retire {
-                    work,
-                    restore,
-                    prior,
-                }) if work.stage.is_some_and(|s| s.revision == revision) => {
+                Some(Waiting::Retire { work, end })
+                    if work.stage.is_some_and(|s| s.revision == revision) =>
+                {
                     self.waiting = None;
                     if released && let Some(stage) = work.stage {
                         self.parked = Some(stage.prior);
                     }
                     if self.continues(work.ticket) {
-                        self.finish_retire(work, restore, prior, &mut out);
+                        self.finish_retire(work, end, &mut out);
                     } else {
                         // A newer tune already took over: it owns the
                         // generation and the resume.
@@ -770,17 +792,53 @@ mod tests {
     }
 
     #[test]
-    fn on_demand_and_a_closed_surface_today_advance_without_retiring_staged_work() {
-        // Characterization of `playback/player.rs` `leave_selection` and
-        // `close`: the Sports stage and its reservation are not released.
-        // Whether that is a defect is for the real-caller scenarios to say.
+    fn leaving_live_retires_staged_work_drops_the_parked_resume_and_restores_nothing() {
+        // The oracle is `sports_tune`'s `stopping_playback_retires_a_staged_sports_choice`
+        // and `starting_on_demand_playback_retires_a_staged_sports_choice`.
         for event in [Event::OnDemandStarted, Event::SurfaceClosed] {
             let (mut tune, ticket) = staged();
             let effects = tune.step(event);
-            assert!(!effects.iter().any(|e| matches!(e, Effect::ReleaseStage(_))));
-            assert!(tune.pending().is_some(), "the work outlives the start");
+            assert_eq!(
+                effects,
+                [Effect::CancelStreamResolution, Effect::ReleaseStage(STAGE)]
+            );
+            let after = tune.step(released(true));
+            assert!(
+                tune.pending().is_none(),
+                "no pending work outlives the stage"
+            );
+            assert_eq!(
+                tune.parked(),
+                None,
+                "no parked game resumes over the content"
+            );
+            assert_eq!(resumes(&after, STAGE.prior), 0);
             assert!(!tune.is_current(ticket));
         }
+    }
+
+    #[test]
+    fn leaving_live_without_staged_work_only_advances_and_drops_the_parked_resume() {
+        let mut tune = Tune::new(true);
+        let ticket = issued(&tune.step(Event::Request));
+        tune.step(Event::ReopenWhileWaiting {
+            main_session: Some(6),
+        });
+        let effects = tune.step(Event::SurfaceClosed);
+        assert!(!effects.iter().any(|e| matches!(e, Effect::ReleaseStage(_))));
+        assert_eq!(tune.parked(), None);
+        assert!(!tune.is_current(ticket));
+    }
+
+    #[test]
+    fn a_tile_leaving_live_advances_without_touching_the_main_stage() {
+        let mut tune = Tune::new(false);
+        tune.step(Event::ReopenWhileWaiting {
+            main_session: Some(6),
+        });
+        let effects = tune.step(Event::SurfaceClosed);
+        assert!(!effects.contains(&Effect::SupersedeSelection));
+        assert_eq!(tune.parked(), None);
     }
 
     #[test]
