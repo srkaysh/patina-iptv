@@ -352,12 +352,19 @@ mod tests {
 
         // A game opened over it covers it; the query is kept, and it is on
         // top again when the game goes.
+        let keyboard = |store: &SearchStore| {
+            store
+                .read_screen(|s| s.state.keyboard_visible())
+                .unwrap_or_default()
+        };
+        assert!(keyboard(&store));
         surfaces.open(Surface::Game(EventKey("game".into())));
         assert!(!store.is_open());
         assert_eq!(query(&store).as_deref(), Some("Generated"));
         surfaces.close_game();
         assert!(store.is_open());
         assert_eq!(query(&store).as_deref(), Some("Generated"));
+        assert!(!keyboard(&store), "it resumed, as from playback");
 
         // Full-screen video covers it the same way.
         surfaces.open(Surface::Fullscreen);

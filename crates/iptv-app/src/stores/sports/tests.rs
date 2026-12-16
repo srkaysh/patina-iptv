@@ -87,6 +87,26 @@ fn with_store(hooks: Hooks, exercise: impl FnOnce(SportsStore)) {
     owner.dispose();
 }
 
+/// Like [`with_store`], but the store is built and shown before `exercise`
+/// runs, so the store's observers of the open surfaces run as it goes.
+fn with_observing_store(hooks: Hooks, exercise: impl FnOnce(SportsStore)) {
+    let runtime = Runtime::default();
+    let _entered = runtime.enter();
+    let (owner, store) = create_root(|| {
+        let store = SportsStore::new(
+            hooks,
+            crate::stores::surfaces::SurfacesStore::new(),
+            NOW,
+            interval(-600, 7_200),
+            interval(-600, 21_600),
+        );
+        store.show(true);
+        store
+    });
+    exercise(store);
+    owner.dispose();
+}
+
 #[test]
 fn sports_entry_focuses_followed_byes_and_games_as_the_schedule_arrives() {
     with_store(Hooks::default(), |store| {
@@ -759,6 +779,68 @@ fn back_from_a_game_ends_a_search_only_when_no_library_catalog_is_under_it() {
             },
         );
     }
+}
+
+#[test]
+fn dismissing_a_games_panel_leaves_the_game_as_back_from_the_game_does() {
+    use iptv_presentation::sports::Panel;
+
+    // A hub the search was opened from stays; the search ends only when no
+    // library catalog is under it.
+    for (catalog_shown, search_stays) in [(false, false), (true, true)] {
+        with_observing_store(
+            Hooks {
+                library_catalog_shown: Rc::new(move || catalog_shown),
+                ..Hooks::default()
+            },
+            |store| {
+                let surfaces = store.surfaces();
+                surfaces.open(Surface::Search);
+                let game = Surface::Game(EventKey("generated-game".into()));
+                surfaces.open(game.clone());
+                surfaces.open_panel_with_game(Panel::Hidden, false);
+
+                surfaces.close_panel();
+
+                assert!(!surfaces.contains_untracked(&game), "the game went too");
+                assert!(store.is_open(), "the hub the search came from stays");
+                assert_eq!(
+                    surfaces.contains_untracked(&Surface::Search),
+                    search_stays,
+                    "library catalog shown: {catalog_shown}"
+                );
+            },
+        );
+    }
+
+    // A hub opened only to host the game goes with it, and leaves.
+    let cancels = Rc::new(Cell::new(0));
+    let counted = Rc::clone(&cancels);
+    with_observing_store(
+        Hooks {
+            cancel_play: Rc::new(move || counted.set(counted.get() + 1)),
+            ..Hooks::default()
+        },
+        |store| {
+            store.close();
+            let surfaces = store.surfaces();
+            surfaces.open(Surface::Search);
+            let game = Surface::Game(EventKey("generated-game".into()));
+            surfaces.open_together([Surface::Sports, game.clone()]);
+            surfaces.open_panel_with_game(Panel::Hidden, false);
+            assert!(store.is_open());
+            let before = cancels.get();
+
+            surfaces.close_panel();
+
+            assert!(!store.is_open(), "the hosting hub went with the game");
+            assert!(!surfaces.contains_untracked(&game));
+            assert!(
+                cancels.get() > before,
+                "the hub was left, not only dropped from the list"
+            );
+        },
+    );
 }
 
 #[test]
