@@ -585,18 +585,17 @@ fn window_stream_end_check_finds_hand_run_copies() {
 }
 
 /// Functions that close the player windows by hand, as a playlist leaves
-/// playback: only `source_left` (in `playback/player.rs`) does.
+/// playback: only `replaced`, the Replaced branch of `source_left` (in
+/// `playback/player.rs`), does.
 fn hand_run_source_leave(file: &str, source: &str) -> Vec<String> {
-    if file == "playback/player.rs" {
-        return Vec::new();
-    }
     let shipped = shipped(source);
     let tokens = rust_tokens(&shipped);
     fn_items(&tokens)
         .into_iter()
         .filter(|function| {
+            let owner = file == "playback/player.rs" && function.name == "replaced";
             let body = &tokens[function.body.0..function.body.1];
-            body.windows(2).any(|window| window == ["close_all", "("])
+            !owner && body.windows(2).any(|window| window == ["close_all", "("])
         })
         .map(|function| format!("{file}: {}", function.name))
         .collect()
@@ -630,7 +629,12 @@ fn source_leave_check_finds_hand_run_copies() {
         hand_run_source_leave("wiring/runtime_events.rs", copy),
         ["wiring/runtime_events.rs: gone"]
     );
-    assert!(hand_run_source_leave("playback/player.rs", copy).is_empty());
+    let owner = "fn replaced(ui: Owner) { player_windows::close_all(ui); }";
+    assert!(hand_run_source_leave("playback/player.rs", owner).is_empty());
+    assert_eq!(
+        hand_run_source_leave("playback/player.rs", copy),
+        ["playback/player.rs: gone"]
+    );
     let single = "fn close(ui: Owner) { multiview::close(ui); }";
     assert!(hand_run_source_leave("a.rs", single).is_empty());
     let definition = "pub fn close_all(ui: Owner) { windows.clear(); }";
