@@ -974,11 +974,12 @@ fn the_purity_checks_find_what_they_guard() {
 /// A new sender is an edit here, reviewed as a new way to move the parked
 /// session. The player and every other feature report through the handle's
 /// methods (`LiveTuneEpoch::leave`, `choose_live`, ...), never by event.
-const TUNE_EVENT_SENDERS: [(&str, &[&str]); 3] = [
+const TUNE_EVENT_SENDERS: [(&str, &[&str]); 4] = [
     (
         "root/live_tune.rs",
         &[
             "Continue",
+            "DeferReauthorization",
             "NextAuxiliary",
             "OnDemandStarted",
             "PendingEnded",
@@ -993,16 +994,12 @@ const TUNE_EVENT_SENDERS: [(&str, &[&str]); 3] = [
         ],
     ),
     ("root/live_tune/selection.rs", &["Back"]),
+    // The store holds the machine's state and steps it for the owners; it
+    // decides no event itself.
+    ("stores/tune.rs", &[]),
     (
         "root/sports_tune.rs",
-        &[
-            "DeferReauthorization",
-            "Forget",
-            "Hold",
-            "PendingEnded",
-            "Rejected",
-            "Staged",
-        ],
+        &["Forget", "Hold", "PendingEnded", "Rejected", "Staged"],
     ),
 ];
 

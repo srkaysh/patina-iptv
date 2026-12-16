@@ -63,6 +63,63 @@ pub(super) struct RestoreProbe(pub(super) std::rc::Rc<std::cell::Cell<usize>>);
 #[derive(Clone)]
 pub(super) struct RestoreTap(pub(super) std::rc::Rc<dyn Fn()>);
 
+/// A main-surface choice a test holds in the window's tune store, to answer
+/// "does a choice wait?" for the player without a tune owner running. The
+/// machine's events are sent here, in the owner, not by the test.
+#[cfg(test)]
+mod main_choice {
+    use super::*;
+
+    pub(crate) struct MainChoice {
+        store: TuneStore,
+        ticket: u64,
+    }
+
+    impl MainChoice {
+        /// Provides a fresh store for the window and holds a main-surface choice.
+        pub(crate) fn held() -> Self {
+            let epoch = LiveTuneEpoch::new(0);
+            epoch.provide();
+            let store = epoch.store();
+            let ticket = store
+                .step(Event::Request { main_session: None })
+                .into_iter()
+                .flatten()
+                .find_map(|effect| match effect {
+                    Effect::Issued(ticket) => Some(ticket),
+                    _ => None,
+                })
+                .expect("a ticket is issued");
+            let choice = Self { store, ticket };
+            choice.hold();
+            choice
+        }
+
+        pub(crate) fn hold(&self) {
+            self.store.step(Event::Hold(Work {
+                ticket: self.ticket,
+                surface: Some(0),
+                kind: TuneKindWork::Select,
+                stage: None,
+            }));
+        }
+
+        pub(crate) fn forget(&self) {
+            self.store.step(Event::Forget {
+                ticket: self.ticket,
+                surface: Some(0),
+            });
+        }
+
+        pub(crate) fn waits(&self) -> bool {
+            self.store.main_request().is_some()
+        }
+    }
+}
+
+#[cfg(test)]
+pub(crate) use main_choice::MainChoice;
+
 /// What the interpreter needs beyond the owner for some effects.
 #[derive(Clone, Copy, Default)]
 pub(super) struct Link<'a> {

@@ -6,14 +6,13 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use crate::playback::player::{reauthorize, stop, stop_surface};
-use crate::root::live_tune::LiveTuneEpoch;
+use crate::root::live_tune::MainChoice;
 use crate::root::player::TestTuneHooks;
 use crate::stores::fakes::playback_controllers_tests::{
     FixtureStores,
     seeded::{SeedOptions, run_seeded_async},
 };
 use crate::stores::player::PlayerTuneReport;
-use iptv_presentation::playback::tune::{Effect, Event, Kind, Work};
 use iptv_presentation::playback_health::Health;
 use nsh_core::prelude::provide_context;
 
@@ -87,27 +86,8 @@ fn a_displaced_main_transport_reports_only_when_a_choice_waits() {
         Box::pin(async move {
             let fx = FixtureStores::new(Rc::clone(&env.runtime));
             let seen = recording(&fx);
-            let tune = fx.owner.run(|| {
-                let epoch = LiveTuneEpoch::new(0);
-                epoch.provide();
-                epoch.store()
-            });
-            let issued = tune.step(Event::Request { main_session: None });
-            let ticket = issued
-                .into_iter()
-                .flatten()
-                .find_map(|effect| match effect {
-                    Effect::Issued(ticket) => Some(ticket),
-                    _ => None,
-                })
-                .expect("a ticket is issued");
-            tune.step(Event::Hold(Work {
-                ticket,
-                surface: Some(0),
-                kind: Kind::Select,
-                stage: None,
-            }));
-            assert!(tune.main_request().is_some(), "a choice waits");
+            let choice = fx.owner.run(MainChoice::held);
+            assert!(choice.waits(), "a choice waits");
             let mut session = 0;
             fx.player
                 .main()
@@ -122,11 +102,8 @@ fn a_displaced_main_transport_reports_only_when_a_choice_waits() {
             // Nothing waits: no displacement is reported (the restore goes on
             // through the player's own reauthorization).
             seen.borrow_mut().clear();
-            tune.step(Event::Forget {
-                ticket,
-                surface: Some(0),
-            });
-            assert!(tune.main_request().is_none(), "no choice waits");
+            choice.forget();
+            assert!(!choice.waits(), "no choice waits");
             reauthorize(fx.owner, 0, true);
             assert!(
                 seen.borrow()
@@ -140,12 +117,7 @@ fn a_displaced_main_transport_reports_only_when_a_choice_waits() {
             // A tile is never the main transport: it reauthorizes on its own
             // even while a choice waits on the main surface.
             seen.borrow_mut().clear();
-            tune.step(Event::Hold(Work {
-                ticket,
-                surface: Some(0),
-                kind: Kind::Select,
-                stage: None,
-            }));
+            choice.hold();
             reauthorize(fx.owner, 1, true);
             assert!(
                 seen.borrow()
