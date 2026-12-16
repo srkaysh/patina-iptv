@@ -316,11 +316,9 @@ pub(crate) fn start_main(
     request: TuneRequest,
     prepared: Option<PreparedOpen>,
 ) -> Option<u64> {
-    let Some(begun) = crate::playback::player::begin_main(ui, channel, playback, || {
+    let begun = crate::playback::player::begin_main(ui, channel, playback, || {
         crate::root::guide::command(ui, crate::root::guide::GuideCommand::ResetBrowsePlayback);
-    }) else {
-        return None;
-    };
+    })?;
     match request.kind {
         TuneKind::Select(timing) => {
             let history = begun
