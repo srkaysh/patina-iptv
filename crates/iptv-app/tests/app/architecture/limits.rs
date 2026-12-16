@@ -522,6 +522,67 @@ fn shell_leave_check_finds_hand_ordered_steps() {
     assert!(shell_hand_runs_leave_steps("shell/desktop.rs", test_only).is_empty());
 }
 
+/// Functions that end a player window's stream by hand: unpausing and
+/// returning to browsing in one body, outside the owner.
+fn hand_run_window_stream_end(file: &str, source: &str) -> Vec<String> {
+    if file == "playback/player_keys.rs" {
+        return Vec::new();
+    }
+    let shipped = shipped(source);
+    let tokens = rust_tokens(&shipped);
+    fn_items(&tokens)
+        .into_iter()
+        .filter(|function| {
+            let body = &tokens[function.body.0..function.body.1];
+            body.contains(&"ReturnToBrowse")
+                && body
+                    .windows(4)
+                    .any(|window| window[..3] == ["SetPaused", "(", "false"] && window[3] == ")")
+        })
+        .map(|function| format!("{file}: {}", function.name))
+        .collect()
+}
+
+/// A player window whose stream ended returns to its guide through one owner
+/// operation (`playback::player_keys::window_stream_ended`): no other
+/// function unpauses and returns to browsing by hand.
+#[test]
+fn window_stream_end_steps_run_only_in_their_owner() {
+    let (root, files) = app_sources();
+    let found: Vec<String> = files
+        .iter()
+        .flat_map(|file| {
+            hand_run_window_stream_end(
+                &file_name(&root, file),
+                &std::fs::read_to_string(file).unwrap(),
+            )
+        })
+        .collect();
+    assert!(
+        found.is_empty(),
+        "call playback::player_keys::window_stream_ended instead: {found:#?}"
+    );
+}
+
+#[test]
+fn window_stream_end_check_finds_hand_run_copies() {
+    let copy = "fn ended(local: Owner) { command(local, PlayerCommand::SetPaused(false)); \
+        controls.apply_mode(Action::ReturnToBrowse); }";
+    assert_eq!(
+        hand_run_window_stream_end("playback/player_windows.rs", copy),
+        ["playback/player_windows.rs: ended"]
+    );
+    assert!(hand_run_window_stream_end("playback/player_keys.rs", copy).is_empty());
+    let paused = "fn pause(local: Owner) { command(local, PlayerCommand::SetPaused(true)); \
+        apply(Action::ReturnToBrowse); }";
+    assert!(hand_run_window_stream_end("a.rs", paused).is_empty());
+    let apart = "fn resume(local: Owner) { command(local, PlayerCommand::SetPaused(false)); }\n\
+        fn back() { apply(Action::ReturnToBrowse); }";
+    assert!(hand_run_window_stream_end("a.rs", apart).is_empty());
+    let words = "fn n() { log(\"SetPaused(false) ReturnToBrowse\"); }";
+    assert!(hand_run_window_stream_end("a.rs", words).is_empty());
+}
+
 #[test]
 fn stop_to_guide_check_finds_hand_run_copies() {
     let copy = "fn gone(ui: Owner) { command(ui, PlayerCommand::SetPlaying(None)); stop(ui); \

@@ -237,6 +237,25 @@ pub(crate) fn leave_for_background(ui: nsh_core::prelude::Owner) {
     crate::playback::browse_playback::hold(ui);
 }
 
+/// A player window's stream ended (Stop, a refused or locked channel, a
+/// channel gone from the guide): the window leaves compact, drops what its
+/// zap and browse preview were doing, unpauses and returns to its guide with
+/// nothing playing, in one batch after the compact exit. The stream is
+/// already closed here, so this is not [`stop_to_guide`], whose steps close
+/// content; `controls` is the window's own chrome (it may be gone by now).
+pub(crate) fn window_stream_ended(
+    local: nsh_core::prelude::Owner,
+    controls: crate::wiring::playback_chrome::PlaybackChrome,
+) {
+    crate::playback::pip::exit(local, iptv_presentation::pip_window::Exit::BackToApp);
+    nsh_core::prelude::batch(|| {
+        crate::root::player::command(local, crate::root::player::PlayerCommand::CancelPendingZap);
+        crate::root::guide::command(local, crate::root::guide::GuideCommand::ResetBrowsePlayback);
+        crate::root::player::command(local, crate::root::player::PlayerCommand::SetPaused(false));
+        controls.apply_mode(crate::kit::mode::Action::ReturnToBrowse);
+    });
+}
+
 /// Nothing plays, as after the viewer's Stop: also when an episode ends
 /// away from its player (#187).
 pub(crate) fn stopped(ui: nsh_core::prelude::Owner) {
@@ -411,6 +430,10 @@ pub fn press_control(ui: nsh_core::prelude::Owner, control: Control) {
         }
     }
 }
+
+#[path = "player_keys/window_end/tests.rs"]
+#[cfg(test)]
+mod window_end_tests;
 
 #[cfg(test)]
 mod tests {

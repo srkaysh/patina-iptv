@@ -402,6 +402,8 @@ playback/player_keys.rs	root::chrome::ChromeCommand
 playback/player_keys.rs	root::chrome::apply
 playback/player_keys.rs	root::chrome::mode
 playback/player_keys.rs	root::chrome::mode_untracked
+playback/player_keys.rs	root::guide::GuideCommand
+playback/player_keys.rs	root::guide::command
 playback/player_keys.rs	root::guide::focus_channel
 playback/player_keys.rs	root::guide::list_rc
 playback/player_keys.rs	root::live_tune::previous_channel
