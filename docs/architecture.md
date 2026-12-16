@@ -586,7 +586,11 @@ evidence of the kind it cites.
 
 - **Coupling counts are report-only** (project owner, 2026-12-04). No
   merge waits on the direction of a count in the coupling report or the
-  inventories. A consolidated decision is different:
+  inventories. Two limits do block: the trees whose count must stay at
+  zero ([limits](../crates/iptv-app/tests/app/architecture/limits.rs)) and
+  the public function budget for converted stores
+  ([stores](../crates/iptv-app/tests/app/architecture/stores.rs)). A
+  consolidated decision is different:
   [decision checks](../crates/iptv-app/tests/app/architecture/decisions.rs)
   fail when a caller rebuilds a rule its owner now answers, such as a raw
   `channel_block` read. Add one for each decision you consolidate.
