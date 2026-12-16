@@ -578,8 +578,8 @@ fn hand_off_to_channel(ui: Owner) {
     cancel_admission(ui, PublishedChoice::HandOff);
 }
 
-/// What follows leaving the pending Sports choice. Each variant is decided
-/// from facts `leave_pending` reads itself; no caller passes one in.
+/// What follows leaving the pending Sports choice. The caller names the
+/// variant; `leave_pending` reads every fact the variant depends on itself.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Next {
     /// Show the video: the viewer returns from the hub to what is playing.
