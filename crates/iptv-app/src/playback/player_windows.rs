@@ -54,11 +54,9 @@ pub fn can_open(owner: Owner, channel: usize) -> bool {
 /// runtime admits it: the main player, the other windows, recordings and a
 /// cast, a channel already playing sharing its connection.
 fn live_stream_fits(replacing: Option<usize>, channel: usize) -> bool {
-    let owner = crate::wiring::runtime_owner::runtime();
-    crate::wiring::runtime_owner::schedule()
-        .channel_key(channel)
-        .and_then(|key| crate::wiring::data::combined::owner(&owner, &key))
-        .is_none_or(|(source, key)| owner.live_viewing_fits(replacing, source, &key))
+    crate::wiring::viewing::reservation_source(channel).is_none_or(|(source, key)| {
+        crate::wiring::runtime_owner::runtime().live_viewing_fits(replacing, source, &key)
+    })
 }
 
 /// Whether New window can open another window now: on the desktops with
