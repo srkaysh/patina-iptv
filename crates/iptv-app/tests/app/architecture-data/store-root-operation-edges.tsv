@@ -379,7 +379,7 @@ playback/player/resume.rs	root::player::playing_untracked
 playback/player/resume.rs	root::player::try_player
 playback/player/resume.rs	root::shared::now_ms
 playback/player/resume.rs	root::wizard::is_open_untracked
-playback/player/tune_reports_tests.rs	root::live_tune::LiveTuneEpoch
+playback/player/tune_reports_tests.rs	root::live_tune::MainChoice
 playback/player/tune_reports_tests.rs	root::player::TestTuneHooks
 playback/player/tune_reports_tests.rs	stores::fakes::playback_controllers_tests
 playback/player/tune_reports_tests.rs	stores::player::PlayerTuneReport
