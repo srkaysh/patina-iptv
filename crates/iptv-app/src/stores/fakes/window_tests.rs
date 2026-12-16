@@ -1473,6 +1473,12 @@ fn a_sibling_player_window_has_no_sports_when_settings_turn_them_off() {
     sibling_player_window(false);
 }
 
+/// Scores are hidden in this window's listings: the viewer's choice, with the
+/// replay shield (a replay stays hidden in every window).
+fn scores_hidden(window: Owner) -> bool {
+    root::sports_watch::score_privacy(window) != crate::kit::listing_labels::ScorePrivacy::Visible
+}
+
 fn sibling_player_window(sports_on: bool) {
     let _main_window = one_main_window();
     let directory = tempfile::tempdir().unwrap();
@@ -1502,8 +1508,8 @@ fn sibling_player_window(sports_on: bool) {
             "player window follows Settings → Sports"
         );
         // Recently Watched follows the Scores choice in both windows.
-        assert!(root::sports_watch::history_scores_hidden(main));
-        assert!(root::sports_watch::history_scores_hidden(secondary));
+        assert!(scores_hidden(main));
+        assert!(scores_hidden(secondary));
         // A scored programme title in history, read through each window's own
         // listing classifier: hidden while Scores are hidden, shown after.
         let scored = "Generated 2-1 Other";
@@ -1520,9 +1526,9 @@ fn sibling_player_window(sports_on: bool) {
                 scored,
                 "player window: the listing classifier follows Scores"
             );
-            assert!(!root::sports_watch::history_scores_hidden(main));
+            assert!(!scores_hidden(main));
             assert!(
-                !root::sports_watch::history_scores_hidden(secondary),
+                !scores_hidden(secondary),
                 "player window: Recently Watched shows scores when Shown"
             );
         }
