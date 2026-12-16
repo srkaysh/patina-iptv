@@ -701,9 +701,9 @@ fn sports_playback_keeps_provider_scores_out_of_labels_and_announcements() {
 
     step(app.back());
     step(app.wait_for_gone("id:recent-strip", WAIT));
-    if app.screen().matches("id:play-bar-layer").unwrap() {
-        step(app.back());
-    }
+    // Back closes the strip together with the bar; wait for it instead of
+    // pressing a second Back that would leave the video.
+    step(app.wait_for_gone("id:play-bar-layer", WAIT));
     step(app.press_key("left"));
     step(app.wait_for("id:channel-list >> role:row >> text:/Channel 3.*▶/"));
     step(app.wait_for("id:channel-list >> role:row >> text:Channel 2"));
@@ -812,9 +812,9 @@ fn shown_scores_stay_visible_in_live_playback_tiles_announcements_and_toggle_bac
 
     step(app.back());
     step(app.wait_for_gone("id:recent-strip", WAIT));
-    if app.screen().matches("id:play-bar-layer").unwrap() {
-        step(app.back());
-    }
+    // Back closes the strip together with the bar; wait for it instead of
+    // pressing a second Back that would leave the video.
+    step(app.wait_for_gone("id:play-bar-layer", WAIT));
     step(app.press_key("left"));
     step(app.wait_for("id:channel-list >> role:row >> text:/Local Sports 24-17.*▶/"));
     step(app.wait_for("id:channel-list >> role:row >> text:/Thornwick United 2-1/"));
@@ -830,6 +830,7 @@ fn shown_scores_stay_visible_in_live_playback_tiles_announcements_and_toggle_bac
 
     step(app.press_key("i"));
     step(app.wait_for("id:player-card >> text:Red Valley – Summit"));
+    step(app.wait_for("id:player-card >> text:/Channel [0-9]+/"));
     assert!(
         !app.screen()
             .matches("id:player-card >> text:/24[- —]+17/")
@@ -2826,10 +2827,10 @@ fn play_from_the_sports_guide(test: &str, archive: bool, listings: GuideListings
         step(app.press("id:player-retry"));
         wait_open(app, before);
         step(app.wait_for_gone("id:player-retry", WAIT));
-        assert!(!app.screen().matches("id:game-check").unwrap());
         step(app.press_key("i"));
         // A guide-only candidate has no verified Sports channel number.
         step(app.wait_for("id:player-card >> text:/Channel/"));
+        assert!(!app.screen().matches("id:game-check").unwrap());
         assert!(
             !app.screen()
                 .matches("id:player-card >> text:/Local B 2:1/")
