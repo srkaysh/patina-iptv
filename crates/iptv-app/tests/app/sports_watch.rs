@@ -199,7 +199,7 @@ fn a_tablets_back_button_over_a_game_from_the_hub_returns_to_the_hub() {
         step(app.press("id:video"));
     }
     step(app.wait_for("id:play-bar-back"));
-    crate::tablet_journey::back_says(app, "Guide");
+    crate::tablet_journey::back_says(app, "Sports");
     step(app.press("id:play-bar-back"));
     step(app.wait_for("id:sports-screen"));
     assert_eq!(iptv_app::player_opens(0), playing);

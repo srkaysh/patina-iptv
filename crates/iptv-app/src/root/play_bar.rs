@@ -24,12 +24,10 @@ use crate::playback::play_bar::{
 };
 use crate::shell::input::InputOwner;
 use crate::shell::ports::play_bar::LivePlayBarPort;
-use crate::stores::play_bar::{
-    BackDestination, PlayBarCommand, PlayBarHooks, PlayBarStore, StripPick,
-};
+use crate::stores::play_bar::{PlayBarCommand, PlayBarHooks, PlayBarStore, StripPick};
 use crate::stores::window::WindowSet;
 use crate::{Playback, ViewMode};
-pub(crate) use iptv_presentation::play_bar::BackFrom;
+pub(crate) use iptv_presentation::play_bar::{BackFrom, back_destination};
 
 const DESKTOP: bool = crate::host::DESKTOP;
 
@@ -68,21 +66,7 @@ pub(crate) fn build_play_bar_store(owner: Owner, epoch: Instant) -> PlayBarStore
                         )
                     })
                 }),
-                back_destination: Rc::new(move || {
-                    if crate::playback::multiview::detour(owner) {
-                        BackDestination::Multiview
-                    } else if crate::root::player::kind(owner) == crate::PlayingKind::Recording {
-                        BackDestination::Recordings
-                    } else if let Some(kind) = crate::root::vod::returns_to(owner) {
-                        if kind == iptv_core::vod::Kind::Movie {
-                            BackDestination::Movies
-                        } else {
-                            BackDestination::Shows
-                        }
-                    } else {
-                        BackDestination::Guide
-                    }
-                }),
+                back_destination: Rc::new(move || back_destination(back_from(owner))),
                 hide_panels: Rc::new(move || {
                     crate::root::panels::command(owner, crate::root::panels::PanelCommand::Hide)
                 }),

@@ -897,7 +897,6 @@ root/play_bar.rs	root::sports_watch::replay_labels
 root/play_bar.rs	root::sports_watch::replay_playing_here
 root/play_bar.rs	root::sports_watch::score_privacy
 root/play_bar.rs	root::vod::returns_to
-root/play_bar.rs	stores::play_bar::BackDestination
 root/play_bar.rs	stores::play_bar::PlayBarCommand
 root/play_bar.rs	stores::play_bar::PlayBarHooks
 root/play_bar.rs	stores::play_bar::PlayBarStore
