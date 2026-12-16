@@ -278,6 +278,7 @@ fn a_secondary_cannot_resolve_the_main_store_set() {
             assert!(WindowSet::picker(secondary).is_none());
             assert!(matches!(WindowSet::of(main), Some(WindowSet::Main(_))));
         });
+        sibling_window_installs_its_own_binds(main);
         main.dispose();
     });
 }
@@ -306,6 +307,32 @@ fn assert_construction_binds(main: Owner, secondary: Owner) {
         .main(|main| main.recordings)
         .expect("main window recordings store");
     assert!(recordings.is_bound(), "main window started recordings");
+}
+
+/// Production mounts a desktop player window beside the main window, not
+/// inside it (`shell/app.rs`, `player_windows::windows`): nothing the main
+/// root provides is visible from the secondary root by context lookup. The
+/// root is created outside the main root's closure, with the same main window
+/// still live (a second main window in one fixture would trip the process-wide
+/// diagnostics storage and the kit's window facts).
+fn sibling_window_installs_its_own_binds(main: Owner) {
+    let (secondary, ()) = create_root(|| {
+        let secondary = Owner::current();
+        assert!(
+            WindowSet::of(secondary).is_none(),
+            "a sibling root cannot see the main window's stores"
+        );
+        crate::shell::app::install_secondary_for_window_test(secondary, main, |_| {});
+    });
+    assert!(matches!(WindowSet::of(main), Some(WindowSet::Main(_))));
+    assert!(matches!(
+        WindowSet::of(secondary),
+        Some(WindowSet::Secondary(_))
+    ));
+    assert_construction_binds(main, secondary);
+    assert_missing_main_only_features(secondary);
+    secondary.dispose();
+    assert!(WindowSet::of(secondary).is_none());
 }
 
 fn assert_installed_pickers(main: Owner, secondary: Owner) {
