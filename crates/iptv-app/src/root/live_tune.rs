@@ -1903,7 +1903,6 @@ mod tests {
         struct Armed {
             ui: Owner,
             epoch: LiveTuneEpoch,
-            player: crate::playback::player::Player,
             /// The ticket the delay was armed under.
             ticket: u64,
             /// The session that is parked and on screen.
@@ -1971,7 +1970,6 @@ mod tests {
             Armed {
                 ui,
                 epoch,
-                player: fx.player,
                 ticket,
                 session,
                 restores,
