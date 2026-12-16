@@ -11,7 +11,7 @@ use iptv_nav::Action;
 use iptv_presentation::lists::{Entry, ListId};
 use iptv_presentation::menu::{
     GroupMenuEntry, GroupMenuKind, Heading, Menu, MenuItem, Origin, Row, SportsItem, Target,
-    channel_menu, group_offset_menu, group_options, program_menu,
+    channel_menu, group_offset_menu, group_options, program_menu, still_on_program,
 };
 use iptv_presentation::organization::{Mode, Scope};
 use iptv_presentation::sports::{Panel, PanelLine, PanelOutcome, PanelRows, PanelTag};
@@ -653,6 +653,21 @@ impl MenuStore {
             channel: self.menu_channel(target)?,
             program_start: start,
         })
+    }
+
+    /// Reads what the guide has at `origin` now, for [`still_on_program`].
+    fn still_on(
+        &self,
+        schedule: &dyn Schedule,
+        origin: Origin,
+        program: Program,
+        offset: i32,
+    ) -> bool {
+        let now = (
+            origin_program(schedule, origin),
+            (self.hooks().guide_offset)(schedule, origin.channel),
+        );
+        still_on_program((program, offset), now)
     }
 
     fn directly_blocked(&self, list: &ListId, item: MenuItem, channel: Option<usize>) -> bool {
@@ -1557,8 +1572,7 @@ impl MenuStore {
                 program, offset, ..
             } => {
                 let origin = self.program_origin(&menu.target)?;
-                let current = origin_program(&*schedule, origin) == program
-                    && offset == (self.hooks().guide_offset)(&*schedule, origin.channel);
+                let current = self.still_on(&*schedule, origin, program, offset);
                 Some(self.channel_rows(origin, list, current))
             }
         }
@@ -2024,9 +2038,7 @@ impl MenuStore {
                 return;
             };
             let schedule = port.schedule();
-            if origin_program(&*schedule, origin) != *program
-                || (hooks.guide_offset)(&*schedule, origin.channel) != *offset
-            {
+            if !self.still_on(&*schedule, origin, *program, *offset) {
                 self.open_channel_at(origin.channel, origin.program_start, list, playing_context);
                 return;
             }
@@ -2050,8 +2062,7 @@ impl MenuStore {
                 return;
             };
             let schedule = port.schedule();
-            if (hooks.guide_offset)(&*schedule, origin.channel) != offset
-                || origin_program(&*schedule, origin) != program
+            if !self.still_on(&*schedule, origin, program, offset)
                 || !(hooks.recording_action)(MenuRecordingAction::PerformChannel(origin, item))
             {
                 self.open_channel_at(origin.channel, program.start, list, playing_context);
