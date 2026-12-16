@@ -150,7 +150,6 @@ impl FixtureStores {
                 QuietUi,
                 cast::hooks(),
             );
-            player.bind_cast(crate::wiring::cast_playback::CastPlayback::new(ui, cast));
             let player_windows = root::player_windows::build_player_windows_store();
             let vod = VodStore::new(
                 super::vod::FakeVodPort(Rc::new(RefCell::new(super::vod::FakeVodState::default()))),

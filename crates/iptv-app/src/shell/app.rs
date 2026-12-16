@@ -390,7 +390,6 @@ fn ready_app(
         LiveKeyboardPort,
         crate::root::cast::hooks(ui, player_store.facts()),
     );
-    main_player.bind_cast(crate::wiring::cast_playback::CastPlayback::new(ui, cast));
     let updates = crate::stores::updates::UpdatesStore::new(
         crate::shell::ports::updates::LiveUpdatesPort::new(Rc::clone(&rt)),
         LiveTaskPort,

@@ -2516,10 +2516,6 @@ mod eligibility_tests {
                 hooks(),
             );
             let player = crate::playback::player::Player::new();
-            player.bind_cast(crate::wiring::cast_playback::CastPlayback::new(
-                Owner::current(),
-                store,
-            ));
             provide_context(player);
             FixtureStores::default().with(store).provide();
             let evaluations = Rc::new(std::cell::Cell::new(0usize));
@@ -2721,10 +2717,6 @@ mod eligibility_tests {
                         h,
                     );
                     let player = crate::playback::player::Player::new();
-                    player.bind_cast(crate::wiring::cast_playback::CastPlayback::new(
-                        Owner::current(),
-                        store,
-                    ));
                     provide_context(player);
                     FixtureStores::default().with(store).provide();
                     store
