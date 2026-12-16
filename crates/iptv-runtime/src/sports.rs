@@ -1247,16 +1247,18 @@ impl Runtime {
         let schedule = self.schedule();
         let row = self.sports_schedule_row(&*schedule, choice).ok()?;
         let now_minute = iptv_core::guide::now_minute(&*schedule, wall_unix, shown_secs());
-        let program_start = schedule.program_at(row, now_minute).start;
-        // The guide rounds a listing's start down to the minute.
-        let start = unix_of(&*schedule, program_start);
-        (start..start + 60)
-            .contains(&option.airing.start())
-            .then_some(RecordingOccurrence {
-                row,
-                program_start,
-                now_minute,
-            })
+        let program = schedule.program_at(row, now_minute);
+        iptv_core::guide::program_is_airing(
+            &*schedule,
+            program,
+            option.airing.start(),
+            option.airing.end(),
+        )
+        .then_some(RecordingOccurrence {
+            row,
+            program_start: program.start,
+            now_minute,
+        })
     }
 
     /// Capture the original listing before waiting for Sports or parental approval.
@@ -1502,12 +1504,10 @@ impl Runtime {
             return None;
         }
         Self::sports_archive_start(&*schedule, row, proof.airing, now)?;
-        Some(
-            proof
-                .airing
-                .start()
-                .saturating_add(i64::from(schedule.catchup_days(row)) * 86_400),
-        )
+        Some(iptv_core::guide::replay_until(
+            proof.airing.start(),
+            u32::from(schedule.catchup_days(row)),
+        ))
     }
 
     fn sports_approved_row(
@@ -1560,18 +1560,15 @@ impl Runtime {
         airing: Interval,
         now: i64,
     ) -> Option<i32> {
-        let days = i64::from(schedule.catchup_days(row));
-        if days == 0 || now < airing.start() || now.saturating_sub(airing.start()) > days * 86_400 {
+        if !iptv_core::guide::replay_reaches(
+            airing.start(),
+            now,
+            u32::from(schedule.catchup_days(row)),
+        ) {
             return None;
         }
         // The minute is for the UI. Only the exact UTC window may authorize a replay.
-        let start = i32::try_from(
-            airing
-                .start()
-                .checked_sub(schedule.epoch_unix())?
-                .div_euclid(60),
-        )
-        .ok()?;
+        let start = iptv_core::guide::minute_at(schedule, airing.start());
         let (epg, local) = iptv_guide::combined::epg_channel(schedule, row)?;
         let window = iptv_guide::playback::Archive {
             start: airing.start(),

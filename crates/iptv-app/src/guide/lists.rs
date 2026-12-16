@@ -225,7 +225,7 @@ fn project_game_guide(
                                 &*schedule,
                                 schedule.program_at(row, at_minute),
                                 at,
-                                &candidate.option,
+                                candidate.option.airing,
                             )
                     })
         })
@@ -256,14 +256,11 @@ fn same_airing(
     schedule: &dyn Schedule,
     program: iptv_core::guide::Program,
     at: i64,
-    option: &iptv_core::sports::WatchOption,
+    airing: iptv_core::sports::Interval,
 ) -> bool {
-    let start = iptv_core::guide::unix_of(schedule, program.start);
-    let end = iptv_core::guide::unix_of(schedule, program.end);
-    start <= at
-        && at < end
-        && start.abs_diff(option.airing.start()) < 60
-        && end.abs_diff(option.airing.end()) < 60
+    iptv_core::guide::unix_of(schedule, program.start) <= at
+        && at < iptv_core::guide::unix_of(schedule, program.end)
+        && iptv_core::guide::program_is_airing(schedule, program, airing.start(), airing.end())
 }
 
 fn game_list(
@@ -304,7 +301,7 @@ pub(crate) fn game_guide_option(
         .iter()
         .find(|option| {
             runtime.sports_guide_channel(option, &*schedule) == Some(channel)
-                && same_airing(&*schedule, program, guide.at, option)
+                && same_airing(&*schedule, program, guide.at, option.airing)
         })
         .cloned()
 }
@@ -1106,6 +1103,40 @@ fn toggle_playlist(entry: usize) -> bool {
             crate::wiring::data::toggle_playlist(&crate::wiring::runtime_owner::runtime(), group)
         }
         _ => false,
+    }
+}
+
+#[cfg(test)]
+mod airing_tests {
+    use super::*;
+    use iptv_core::guide::{Program, SyntheticSchedule, unix_of};
+    use iptv_core::sports::Interval;
+
+    /// The guide stores a listing's start and end floored to the minute, so a
+    /// program is the airing only when each exact time falls in that minute.
+    #[test]
+    fn a_program_is_the_airing_only_when_the_guide_minute_holds_both_ends() {
+        let schedule = SyntheticSchedule;
+        let program = Program {
+            start: 600,
+            end: 660,
+        };
+        let (from, to) = (unix_of(&schedule, 600), unix_of(&schedule, 660));
+        for (start_shift, end_shift, same) in [
+            (0, 0, true),
+            (59, 59, true),
+            (-1, 0, false),
+            (0, -1, false),
+            (60, 0, false),
+            (0, 60, false),
+        ] {
+            let airing = Interval::new(from + start_shift, to + end_shift).unwrap();
+            assert_eq!(
+                same_airing(&schedule, program, from, airing),
+                same,
+                "start {start_shift:+} s, end {end_shift:+} s"
+            );
+        }
     }
 }
 
