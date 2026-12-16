@@ -6,12 +6,14 @@
 //! commute on their final state, so these tests protect the outcome, not the
 //! order of their steps. Channels, games and the playlist are synthetic.
 //!
-//! 1. The hub's "return to the video" hook: `abandon_unstarted`, then a second
-//!    "can the viewer return?" check, then `sports_tune::fullscreen`.
-//! 2. Turning Sports off: `leave_game_guide`, `abandon`, then `store.close()`.
-//! 3. A pre-kickoff pick that tunes the channel: `hand_off_to_channel`, then
-//!    `live_tune::play_recent`. `watch_now` is private to `root::sports`, so the
-//!    test calls its two steps in the caller's order.
+//! Each caller now leaves the choice through `leave_pending`:
+//! 1. The hub's "return to the video" hook: `Next::ReturnToVideo` (retire the
+//!    unstarted choice, check again that the viewer can return, show the video).
+//! 2. Turning Sports off: `Next::Disabled` (leave the game guide, abandon),
+//!    then `store.close()` in `root::sports`.
+//! 3. A pre-kickoff pick that tunes the channel: `Next::HandOffThenTune`.
+//!    `watch_now` is private to `root::sports`, so the test calls the owner
+//!    with the variant `watch_now` passes.
 
 use std::rc::Rc;
 
@@ -359,11 +361,10 @@ fn a_pre_kickoff_pick_hands_off_then_tunes_without_going_back_to_the_prior_chann
             );
             let session = crate::playback::player::main_session(ui);
 
-            // `watch_now`, before kickoff: its two steps in the caller's order
-            // (private, so not driven through `watch_now`; the pair commutes
-            // here because channel 1 is already playing).
-            hand_off_to_channel(ui);
-            crate::root::live_tune::play_recent(ui, 1);
+            // `watch_now`, before kickoff: the operation it calls (`watch_now`
+            // itself is private; the steps commute here because channel 1 is
+            // already playing).
+            leave_pending(ui, Next::HandOffThenTune(1));
 
             assert_eq!(pending_id(ui), None, "the choice is retired");
             assert_eq!(
@@ -390,8 +391,7 @@ fn a_pre_kickoff_pick_with_nothing_pending_still_tunes_the_channel() {
             let ui = lane.fx.owner;
             assert_eq!(pending_id(ui), None);
 
-            hand_off_to_channel(ui);
-            crate::root::live_tune::play_recent(ui, 1);
+            leave_pending(ui, Next::HandOffThenTune(1));
 
             assert_eq!(crate::root::player::playing_untracked(ui), Some(1));
             lane.fx.dispose();

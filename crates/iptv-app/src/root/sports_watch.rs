@@ -568,8 +568,51 @@ pub(crate) fn abandon_unstarted(ui: Owner) {
 /// channel tune, without restoring `prior_live`, tearing down an already
 /// published preview of that channel, or retiring an in-flight foreground
 /// reauthorization.
-pub(crate) fn hand_off_to_channel(ui: Owner) {
+fn hand_off_to_channel(ui: Owner) {
     cancel_admission(ui, PublishedChoice::HandOff);
+}
+
+/// What follows leaving the pending Sports choice. Each variant is decided
+/// from facts `leave_pending` reads itself; no caller passes one in.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Next {
+    /// Show the video: the viewer returns from the hub to what is playing.
+    ReturnToVideo,
+    /// Sports was turned off. The caller closes the hub afterwards: it owns
+    /// the store, and the order (abandon, then close) is what resumes or
+    /// stops the predecessor correctly.
+    Disabled,
+    /// A pre-kickoff pick: the channel (this row) tunes like any channel.
+    HandOffThenTune(usize),
+}
+
+/// The one operation that leaves the pending Sports choice and runs the next
+/// step. Returns whether the next step ran: `ReturnToVideo` runs only when
+/// there is something to return to, before and after retiring the choice.
+pub(crate) fn leave_pending(ui: Owner, next: Next) -> bool {
+    match next {
+        Next::ReturnToVideo => {
+            if !untracked(|| crate::root::player::can_return(ui)) {
+                return false;
+            }
+            abandon_unstarted(ui);
+            if !untracked(|| crate::root::player::can_return(ui)) {
+                return false;
+            }
+            crate::root::sports_tune::fullscreen(ui);
+            true
+        }
+        Next::Disabled => {
+            crate::guide::lists::leave_game_guide(ui);
+            abandon(ui);
+            true
+        }
+        Next::HandOffThenTune(row) => {
+            hand_off_to_channel(ui);
+            crate::root::live_tune::play_recent(ui, row);
+            true
+        }
+    }
 }
 
 #[derive(Clone, Copy)]
