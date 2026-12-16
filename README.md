@@ -303,9 +303,9 @@ packages are signed. Check hashes and, where available, build provenance first.
   account, no advertising or analytics SDKs, and sends no automatic diagnostics
   or viewing history to the project
   ([privacy policy](https://teng-lin.github.io/patina-iptv/privacy-policy/)).
-- It is open source under [AGPL-3.0](LICENSE). Release files are built by this repository's release workflow, each with
-  a build provenance attestation that `gh attestation verify` checks (see above).
-  Releases up to v0.1.1 and v0.1.4 are
+- It is open source under [AGPL-3.0](LICENSE). Release files are built by this
+  repository's release workflow, each with a build provenance attestation that
+  `gh attestation verify` checks (see above). Releases up to v0.1.1 and v0.1.4 are
   [historical exceptions](docs/release.md#checksums-provenance-and-sbom).
 - Every release has `SHA256SUMS` and software bills of materials (the
   `*.cdx.json` files) for the app and its media runtimes.
@@ -319,7 +319,8 @@ packages are signed. Check hashes and, where available, build provenance first.
 - The macOS and Windows builds are still previews: not signed with an Apple
   Developer ID or a Windows certificate, and not notarized, so the system warns
   you ([how to open them](#opening-the-macos-and-windows-builds)).
-- Full verification steps: [Checksums, provenance and SBOM](docs/release.md#checksums-provenance-and-sbom).
+- Full verification steps:
+  [Checksums, provenance and SBOM](docs/release.md#checksums-provenance-and-sbom).
 
 ## Build from source
 
