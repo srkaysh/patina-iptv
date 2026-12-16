@@ -938,7 +938,7 @@ impl Runtime {
             }
             (_, result) => result?,
         };
-        let target = iptv_core::parental::Target::recording(&request);
+        let target = iptv_core::parental::Target::recording(request);
         self.parental_check(&target)
             .await
             .map_err(|_| Error::unavailable("Unlock this recording with the parental PIN"))?;
