@@ -600,3 +600,34 @@ fn the_tune_machine_names_no_owner_store_or_runtime() {
     .collect();
     assert!(named.is_empty(), "the tune machine names {named:?}");
 }
+
+/// The steps that leave the playing content for an on-demand start run in
+/// `Player::depart_for_on_demand`, in one order. Other files start playback
+/// through `play_recording` and `play_vod` instead of repeating them.
+#[test]
+fn leaving_content_for_on_demand_stays_inside_the_player() {
+    const OWNER: &str = "playback/player.rs";
+    const STEPS: &[&str] = &[
+        "close_recording_playback(",
+        "leave_live_for_on_demand(",
+        "depart_for_on_demand(",
+    ];
+    let (root, files) = app_sources();
+    let mut found = Vec::new();
+    for file in &files {
+        let name = file_name(&root, file);
+        if name == OWNER || name.ends_with("/tests.rs") {
+            continue;
+        }
+        let code = shipped(&code(file));
+        for step in STEPS {
+            if code.contains(step) {
+                found.push(format!("{name}: {step}"));
+            }
+        }
+    }
+    assert!(
+        found.is_empty(),
+        "departure steps run outside `{OWNER}`; start through play_recording or play_vod: {found:#?}"
+    );
+}
