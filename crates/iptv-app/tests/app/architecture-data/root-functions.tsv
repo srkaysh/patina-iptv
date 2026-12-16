@@ -494,12 +494,11 @@ root/sports/reminder_permission.rs	Permission::enable	builder-or-workflow	-
 root/sports/reminder_permission.rs	Permission::new	builder-or-workflow	-
 root/sports/reminder_permission.rs	Permission::saved	builder-or-workflow	-
 root/sports/reminder_permission.rs	Permission::status	builder-or-workflow	-
-root/sports_tune.rs	can_add_to_multiview	builder-or-workflow	-
+root/sports_tune.rs	can_add_to_multiview	forwarder	-
 root/sports_tune.rs	cancel	forwarder	-
 root/sports_tune.rs	defer_main_reauthorization	command	-
 root/sports_tune.rs	drop_work	builder-or-workflow	-
 root/sports_tune.rs	fullscreen	forwarder	-
-root/sports_tune.rs	now	fact	-
 root/sports_tune.rs	playing_action	builder-or-workflow	-
 root/sports_tune.rs	provide	builder-or-workflow	-
 root/sports_tune.rs	retry	builder-or-workflow	-
