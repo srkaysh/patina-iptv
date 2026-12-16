@@ -37,11 +37,6 @@ pub fn observe() {
     });
 }
 
-/// Page fixtures read typography from their own in-memory settings.
-#[cfg(feature = "test-support")]
-#[derive(Clone, Copy)]
-pub(crate) struct FixtureSettings(pub nsh_core::prelude::Signal<Arc<Settings>>);
-
 /// The effective settings of the shell's application owner.
 pub fn get() -> Arc<Settings> {
     crate::wiring::runtime_owner::runtime().settings()

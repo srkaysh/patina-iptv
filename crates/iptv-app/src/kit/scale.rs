@@ -148,10 +148,17 @@ impl Default for Scale {
     }
 }
 
+/// Page fixtures read typography from their own in-memory settings.
+#[cfg(feature = "test-support")]
+#[derive(Clone, Copy)]
+pub(crate) struct FixtureSettings(
+    pub nsh_core::prelude::Signal<std::sync::Arc<iptv_settings::Settings>>,
+);
+
 /// The viewer's text size (Settings → Text size) as a factor of the default.
 pub fn font_factor() -> f32 {
     #[cfg(feature = "test-support")]
-    if let Some(fixture) = use_context::<crate::wiring::settings::FixtureSettings>() {
+    if let Some(fixture) = use_context::<FixtureSettings>() {
         return fixture.0.with(|settings| {
             font_choice_factor(settings.choice(
                 iptv_settings::keys::FONT_SIZE,
