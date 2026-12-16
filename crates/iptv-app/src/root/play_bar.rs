@@ -24,16 +24,29 @@ use crate::playback::play_bar::{
 };
 use crate::shell::input::InputOwner;
 use crate::shell::ports::play_bar::LivePlayBarPort;
-pub(crate) use crate::stores::play_bar::{
+use crate::stores::play_bar::{
     BackDestination, PlayBarCommand, PlayBarHooks, PlayBarStore, StripPick,
 };
 use crate::stores::window::WindowSet;
 use crate::{Playback, ViewMode};
+pub(crate) use iptv_presentation::play_bar::BackFrom;
 
 const DESKTOP: bool = crate::host::DESKTOP;
 
 fn store(owner: Owner) -> Option<PlayBarStore> {
     owner.run(WindowSet::lookup).play_bar()
+}
+
+/// What this window's full-screen video has to go back to, read for
+/// [`back_destination`].
+pub(crate) fn back_from(owner: Owner) -> BackFrom {
+    BackFrom {
+        recording: crate::root::player::try_player(owner)
+            .is_some_and(|player| player.recorded.with(Option::is_some)),
+        title: crate::root::vod::returns_to(owner),
+        tile: crate::playback::multiview::detour(owner),
+        hub: crate::root::sports::preview_waits(owner),
+    }
 }
 
 /// Creates a window's [`PlayBarStore`].

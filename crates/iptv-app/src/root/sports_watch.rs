@@ -996,18 +996,21 @@ pub(super) fn live_game_playing_or_starting(ui: Owner) -> bool {
 /// The game playing when Back should return to the hub: one started from
 /// it, or from over the video after one that was.
 pub(crate) fn returns_to_hub(ui: Owner) -> Option<EventKey> {
-    untracked(|| {
-        let game = on_screen_game(ui)
-            .map(|(_, game)| game)
-            .or_else(|| replay_game(ui).filter(|game| game.from_hub))
-            .or_else(|| {
-                state(ui)?.pending.with(|slot| {
-                    let key = slot.as_ref()?.prior_live.as_ref()?.valid_key(ui)?;
-                    game_on(ui, key)
-                })
-            });
-        game.filter(|game| game.from_hub).map(|game| game.event)
-    })
+    untracked(|| hub_game(ui))
+}
+
+/// [`returns_to_hub`], subscribing to what it reads (the Back label).
+pub(crate) fn hub_game(ui: Owner) -> Option<EventKey> {
+    let game = on_screen_game(ui)
+        .map(|(_, game)| game)
+        .or_else(|| replay_game(ui).filter(|game| game.from_hub))
+        .or_else(|| {
+            state(ui)?.pending.with(|slot| {
+                let key = slot.as_ref()?.prior_live.as_ref()?.valid_key(ui)?;
+                game_on(ui, key)
+            })
+        });
+    game.filter(|game| game.from_hub).map(|game| game.event)
 }
 
 fn remember(ui: Owner, watch: Watch, game: Game) {
