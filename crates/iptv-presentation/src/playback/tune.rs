@@ -1773,6 +1773,24 @@ mod tests {
         assert!(!after.contains(&Effect::RestoreNow(STAGE.prior)));
     }
 
+    /// The case above retires its held work on leaving, which waits for its
+    /// own answer and so replaces the late one. With no work held the late
+    /// release is the only thing waiting, and leaving live must still cancel
+    /// the restore it would answer with.
+    #[test]
+    fn a_late_release_with_no_work_held_restores_nothing_after_leaving_live() {
+        let mut tune = TuneState::new(true);
+        let effects = tune.step(ended(Why::Late(STAGE)));
+        assert_eq!(effects, [Effect::ReleaseStage(STAGE)]);
+        tune.step(Event::OnDemandStarted);
+        let after = tune.step(released(true));
+        assert!(
+            after.is_empty(),
+            "dropped, not resumed or restored: {after:?}"
+        );
+        assert_eq!(tune.parked(), None);
+    }
+
     // --- Mutations the tests review found alive on 11ca1ee1c ---------------
 
     fn position(effects: &[Effect], wanted: Effect) -> usize {
