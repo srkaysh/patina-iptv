@@ -635,6 +635,15 @@ fn a_hub_choice_presents_through_the_playing_panel_then_adds_the_replay_banner()
             let lane = lane(&env);
             let ui = lane.fx.owner;
             playing_channel_zero(&lane, &env);
+            // A replay shows the info panel first, so the banner step is
+            // observable: the playing panel must come before it.
+            lane.fx
+                .player_store
+                .command(PlayerCommand::SetPlayback(Playback::CatchUp {
+                    start: 0,
+                    offset: 0,
+                    window: None,
+                }));
             guide_with_the_play_bar_up(ui);
 
             commit_choice(
