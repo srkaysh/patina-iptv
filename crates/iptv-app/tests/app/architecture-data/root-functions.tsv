@@ -498,7 +498,6 @@ root/sports_tune.rs	can_add_to_multiview	forwarder	-
 root/sports_tune.rs	cancel	forwarder	-
 root/sports_tune.rs	defer_main_reauthorization	command	-
 root/sports_tune.rs	drop_work	builder-or-workflow	-
-root/sports_tune.rs	fullscreen	forwarder	-
 root/sports_tune.rs	playing_action	builder-or-workflow	-
 root/sports_tune.rs	provide	builder-or-workflow	-
 root/sports_tune.rs	retry	builder-or-workflow	-
@@ -520,11 +519,11 @@ root/sports_watch.rs	channel_name	builder-or-workflow	-
 root/sports_watch.rs	confirm	forwarder	-
 root/sports_watch.rs	details_event	builder-or-workflow	-
 root/sports_watch.rs	game_panel_hides_results	builder-or-workflow	-
-root/sports_watch.rs	hand_off_to_channel	forwarder	-
 root/sports_watch.rs	hide	forwarder	-
 root/sports_watch.rs	is_confirmed	builder-or-workflow	-
 root/sports_watch.rs	key	builder-or-workflow	-
 root/sports_watch.rs	kickoff	builder-or-workflow	-
+root/sports_watch.rs	leave_pending	builder-or-workflow	-
 root/sports_watch.rs	live_game_playing_or_starting	builder-or-workflow	-
 root/sports_watch.rs	live_games	builder-or-workflow	-
 root/sports_watch.rs	on_outcome	builder-or-workflow	-

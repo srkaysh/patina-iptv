@@ -1124,7 +1124,6 @@ root/sports_watch.rs	root::sports::verified_live_listing
 root/sports_watch.rs	root::sports::visible
 root/sports_watch.rs	root::sports_tune::SportsPlaybackAction
 root/sports_watch.rs	root::sports_tune::cancel
-root/sports_watch.rs	root::sports_tune::fullscreen
 root/sports_watch.rs	root::sports_tune::select
 root/sports_watch.rs	stores::panels::PanelCommand
 root/sports_watch.rs	stores::sports::ChoiceOrder
