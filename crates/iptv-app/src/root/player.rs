@@ -15,6 +15,14 @@ pub(crate) use crate::stores::player::{
 use crate::stores::window::WindowSet;
 use crate::{Playback, ViewMode};
 
+/// A test's own tune hooks (a recording one), looked up when the hooks run.
+#[cfg(test)]
+#[derive(Clone)]
+pub(crate) struct TestTuneHooks {
+    pub(crate) report: Rc<dyn Fn(PlayerTuneReport)>,
+    pub(crate) waiting: Rc<dyn Fn() -> bool>,
+}
+
 fn build_hooks(owner: Owner) -> PlayerHooks {
     let coord = VideoCoord(owner);
     PlayerHooks {
@@ -66,9 +74,19 @@ fn build_hooks(owner: Owner) -> PlayerHooks {
         surface_pip: Rc::new(move |surface| crate::playback::pip::prop(owner, surface)),
         on_native_event: Rc::new(move |surface, e| coord.on_native_event(surface, e)),
         report_to_tune: Rc::new(move |report| {
+            #[cfg(test)]
+            if let Some(hooks) = owner.run(use_context::<TestTuneHooks>) {
+                return (hooks.report)(report);
+            }
             crate::root::live_tune::on_player_report(owner, report)
         }),
-        main_choice_waiting: Rc::new(move || crate::root::live_tune::main_choice_waiting(owner)),
+        main_choice_waiting: Rc::new(move || {
+            #[cfg(test)]
+            if let Some(hooks) = owner.run(use_context::<TestTuneHooks>) {
+                return (hooks.waiting)();
+            }
+            crate::root::live_tune::main_choice_waiting(owner)
+        }),
     }
 }
 
@@ -213,6 +231,15 @@ pub(crate) fn report_to_tune(owner: Owner, report: PlayerTuneReport) {
     if let Some(store) = store(owner) {
         (store.hooks().report_to_tune)(report);
     }
+}
+
+/// Whether the main surface waits on staged work or a parked resume for the
+/// session on screen: a question the window's tune store answers, so a retry
+/// of that surface must not open over it.
+pub(crate) fn main_choice_staged(owner: Owner) -> bool {
+    owner.run(WindowSet::lookup).tune().is_some_and(|tune| {
+        tune.staged_on_main(untracked(|| crate::playback::player::main_session(owner)))
+    })
 }
 
 /// Whether the main surface waits on a choice.

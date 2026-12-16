@@ -1530,6 +1530,90 @@ mod tests {
         });
     }
 
+    /// The rule for a report that arrives while the tune is mid-sequence: it
+    /// steps the state as it is then, at once, and the effects the earlier
+    /// step had already returned run to their end. Here the viewer leaves
+    /// live (a report) from inside the restore a released stage asked for:
+    /// that restore still runs once, nothing is left parked or pending
+    /// afterwards, and nothing panics on the re-entrant step.
+    #[test]
+    fn a_report_arriving_inside_an_effect_steps_at_once_and_the_earlier_effects_finish() {
+        use crate::root::live_tune::LiveTuneEpoch;
+        use crate::stores::fakes::playback_controllers_tests::{
+            FixtureStores,
+            seeded::{SeedOptions, run_seeded_async},
+        };
+        use crate::stores::player::PlayerTuneReport;
+        use crate::stores::shared::SharedCommand;
+
+        run_seeded_async(SeedOptions::default(), move |env| {
+            Box::pin(async move {
+                let fx = FixtureStores::new(Rc::clone(&env.runtime));
+                let ui = fx.owner;
+                crate::root::shared::apply(ui, SharedCommand::SetLibraryShown(Some(env.source_id)));
+                let epoch = ui.run(|| {
+                    let epoch = LiveTuneEpoch::new(0);
+                    epoch.provide();
+                    provide(ui);
+                    epoch
+                });
+                let probe = crate::root::live_tune::RestoreProbe::default();
+                let sent = Rc::new(std::cell::Cell::new(0));
+                let tap_sent = Rc::clone(&sent);
+                ui.run(|| {
+                    provide_context(probe.clone());
+                    provide_context(crate::root::live_tune::RestoreTap(Rc::new(move || {
+                        tap_sent.set(tap_sent.get() + 1);
+                        crate::root::live_tune::on_player_report(
+                            ui,
+                            PlayerTuneReport::LeftLive { surface: 0 },
+                        );
+                    })));
+                });
+                let mut prior_session = 0;
+                fx.player
+                    .main()
+                    .health
+                    .update(|h| prior_session = h.start(true, 1_000));
+
+                assert!(env.runtime.reserve_viewing(0, env.source_id));
+                let revision = env
+                    .runtime
+                    .viewing_reservation_revision(0)
+                    .expect("stage reservation");
+                let stage = Stage {
+                    surface: 0,
+                    revision,
+                    prior: prior_session,
+                };
+                install_test_pending_select(ui, &epoch, revision, prior_session)
+                    .expect("staged choice");
+                epoch.send(Event::Reopen {
+                    kind: WorkKind::Reauthorize,
+                    main_session: Some(prior_session),
+                    waiting_for_admission: true,
+                    starting: None,
+                });
+                assert!(epoch.has_parked_resume(), "a game is parked to resume");
+                probe.0.set(0);
+
+                // The choice is overtaken: its stage releases, and the
+                // restore that follows is where the viewer leaves live.
+                late(&epoch, &env.runtime, stage);
+
+                assert_eq!(sent.get(), 1, "the report arrived inside the restore");
+                assert_eq!(probe.0.get(), 1, "the restore already decided still ran");
+                assert!(
+                    !epoch.has_parked_resume() && !epoch.has_deferred_reauthorization(),
+                    "nothing stays parked after the report"
+                );
+                assert!(!staged_on_main(ui), "nothing stays staged");
+                assert!(!stage_active(stage, &env.runtime));
+                fx.dispose();
+            })
+        });
+    }
+
     #[test]
     fn stopping_playback_retires_a_staged_sports_choice() {
         leaving_live_retires_a_staged_sports_choice(Leave::Stop);

@@ -356,6 +356,7 @@ playback/player/airing.rs	root::player::try_player
 playback/player/recover.rs	root::chrome::mode
 playback/player/recover.rs	root::player::PlayerCommand
 playback/player/recover.rs	root::player::command
+playback/player/recover.rs	root::player::main_choice_staged
 playback/player/recover.rs	root::player::playback_untracked
 playback/player/recover.rs	root::player::player
 playback/player/recover.rs	root::player::playing_untracked
@@ -364,7 +365,6 @@ playback/player/recover.rs	root::player::surface
 playback/player/recover.rs	root::player::try_player
 playback/player/recover.rs	root::shared::now_ms
 playback/player/recover.rs	root::sports_tune::SportsPlaybackAction
-playback/player/recover.rs	root::sports_tune::staged_on_main
 playback/player/recover.rs	root::sports_watch::From
 playback/player/recover.rs	root::sports_watch::channel_name
 playback/player/recover.rs	root::sports_watch::verified_alternative
@@ -382,6 +382,10 @@ playback/player/resume.rs	root::player::playing_untracked
 playback/player/resume.rs	root::player::try_player
 playback/player/resume.rs	root::shared::now_ms
 playback/player/resume.rs	root::wizard::is_open_untracked
+playback/player/tune_reports_tests.rs	root::live_tune::LiveTuneEpoch
+playback/player/tune_reports_tests.rs	root::player::TestTuneHooks
+playback/player/tune_reports_tests.rs	stores::fakes::playback_controllers_tests
+playback/player/tune_reports_tests.rs	stores::player::PlayerTuneReport
 playback/player/watch_time.rs	root::chrome::mode
 playback/player/watch_time.rs	root::guide::focus
 playback/player/watch_time.rs	root::player::paused
@@ -921,6 +925,7 @@ root/player.rs	stores::player::PlayerStore
 root/player.rs	stores::player::PlayerTuneReport
 root/player.rs	stores::window::WindowSet
 root/player.rs	stores::window::WindowSet.player
+root/player.rs	stores::window::WindowSet.tune
 root/player_windows.rs	stores::player_windows::PlayerWindowsStore
 root/player_windows.rs	stores::player_windows::WindowCommand
 root/player_windows.rs	stores::window::WindowSet

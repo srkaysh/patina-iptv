@@ -354,6 +354,7 @@ root/player.rs	is_on_demand	fact	-
 root/player.rs	kind	builder-or-workflow	-
 root/player.rs	kind_untracked	fact	-
 root/player.rs	layout_rect	builder-or-workflow	-
+root/player.rs	main_choice_staged	builder-or-workflow	-
 root/player.rs	main_choice_waiting	fact	-
 root/player.rs	paused	fact	-
 root/player.rs	paused_untracked	fact	-
@@ -511,7 +512,7 @@ root/sports_tune.rs	provide	builder-or-workflow	-
 root/sports_tune.rs	retry	builder-or-workflow	-
 root/sports_tune.rs	select	builder-or-workflow	-
 root/sports_tune.rs	select_multiview	builder-or-workflow	-
-root/sports_tune.rs	staged_on_main	decision	-
+root/sports_tune.rs	staged_on_main	builder-or-workflow	-
 root/sports_tune.rs	supersede	forwarder	-
 root/sports_tune.rs	wake_deferred_tile_prompts	forwarder	-
 root/sports_watch.rs	Question::button	forwarder	-

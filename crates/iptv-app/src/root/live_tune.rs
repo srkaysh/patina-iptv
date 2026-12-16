@@ -57,6 +57,12 @@ pub(super) struct Sent {
 #[derive(Clone, Default)]
 pub(super) struct RestoreProbe(pub(super) std::rc::Rc<std::cell::Cell<usize>>);
 
+/// A test's own step run inside the restore effect, to make a report arrive
+/// while the interpreter is mid-sequence.
+#[cfg(test)]
+#[derive(Clone)]
+pub(super) struct RestoreTap(pub(super) std::rc::Rc<dyn Fn()>);
+
 /// What the interpreter needs beyond the owner for some effects.
 #[derive(Clone, Copy, Default)]
 pub(super) struct Link<'a> {
@@ -174,6 +180,10 @@ impl LiveTuneEpoch {
                             self.owner.run(use_context::<RestoreProbe>)
                         {
                             count.set(count.get() + 1);
+                        }
+                        #[cfg(test)]
+                        if let Some(RestoreTap(tap)) = self.owner.run(use_context::<RestoreTap>) {
+                            tap();
                         }
                         crate::playback::player::restore_after_sports_stage(self.owner, session);
                     }
@@ -560,7 +570,7 @@ pub(crate) fn on_player_report(ui: nsh_core::prelude::Owner, report: PlayerTuneR
             choice,
             playback,
             kind,
-        } => crate::root::sports_tune::retry(ui, surface, choice, playback, kind),
+        } => crate::root::sports_tune::retry(ui, surface, *choice, playback, kind),
         PlayerTuneReport::MainDisplaced { session } => {
             if let Some(epoch) = LiveTuneEpoch::of(ui) {
                 epoch.send(Event::DeferReauthorization { session });

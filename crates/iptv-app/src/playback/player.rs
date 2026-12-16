@@ -55,6 +55,8 @@ use iptv_runtime::model::{
 mod airing;
 mod recover;
 pub(crate) mod resume;
+#[cfg(test)]
+mod tune_reports_tests;
 pub(crate) mod watch_time;
 
 pub(crate) use airing::has_sports_publication;
@@ -156,7 +158,7 @@ fn reauthorize_airing(ui: Owner, surface: usize, attempt: SportsAttempt) {
         ui,
         PlayerTuneReport::Reopen {
             surface,
-            choice: attempt.choice,
+            choice: Box::new(attempt.choice),
             playback: attempt.playback,
             kind: Reopen::Reauthorize,
         },
@@ -1267,7 +1269,7 @@ fn stop_current(ui: nsh_core::prelude::Owner, handoff: Option<&iptv_core::parent
     let Some(native_player) = crate::root::player::try_player(ui) else {
         return;
     };
-    native_player.stop_selection(ui);
+    native_player.leave_live(ui, 0);
     crate::playback::seek::cancel(ui);
     native_player.resume.set(Resume::Finished);
     native_player.early.set(None);

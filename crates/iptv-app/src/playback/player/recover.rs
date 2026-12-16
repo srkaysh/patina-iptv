@@ -91,7 +91,7 @@ fn run_retry(ui: Owner, stream: Stream, surface: usize, retry: Retry) {
             );
             return;
         }
-        if surface == 0 && crate::root::sports_tune::staged_on_main(ui) {
+        if surface == 0 && crate::root::player::main_choice_staged(ui) {
             return;
         }
         if surface == 0 {
@@ -334,7 +334,7 @@ pub fn retry_surface(
             ui,
             crate::stores::player::PlayerTuneReport::Reopen {
                 surface,
-                choice: attempt.choice,
+                choice: Box::new(attempt.choice),
                 playback: attempt.playback,
                 kind: Reopen::Retry,
             },

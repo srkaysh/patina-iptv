@@ -129,7 +129,7 @@ pub(crate) enum PlayerTuneReport {
     /// `choice` on `surface`; the tune decides how it goes through admission.
     Reopen {
         surface: usize,
-        choice: SportsOption,
+        choice: Box<SportsOption>,
         playback: Playback,
         kind: Reopen,
     },

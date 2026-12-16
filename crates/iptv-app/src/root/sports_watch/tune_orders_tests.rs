@@ -248,23 +248,26 @@ fn gone(tune_continues: bool) -> Seen {
     }
 }
 
-/// `player::stop` (the viewer's Stop, via `stop_current`): the selection
-/// ends first, so Sports hears the outcome while the tune still treats the
-/// game as current; `close` retires the tune afterwards.
+/// `player::stop` (the viewer's Stop, via `stop_current`): Stop leaves live
+/// the one way every exit does (`leave_live`): the tune retires first, so
+/// Sports hears the outcome with the tune already retired. Before the
+/// player's leave orders were one, Stop ended the selection first and
+/// `close` retired the tune afterwards (the opposite of `play_vod`,
+/// tune-pilot F7).
 #[test]
-fn stop_delivers_the_outcome_before_the_tune_is_retired() {
+fn stop_retires_the_tune_before_the_outcome_is_delivered() {
     let (changes, after) = leave_with_a_starting_game(Leave::Stop);
     assert_eq!(
         changes[1..],
-        [gone(true)],
-        "at the outcome the tune is still current, the selection already ended"
+        [gone(false)],
+        "at the outcome the tune is already retired"
     );
-    assert_eq!(after, gone(false), "afterwards the tune is retired");
+    assert_eq!(after, gone(false));
 }
 
 /// `player::play_vod` (`leave_live_for_on_demand` -> `leave_selection`): the
-/// tune is told first, so Sports hears the outcome with the tune retired.
-/// The opposite of Stop's order (tune-pilot F7).
+/// same order as Stop, from a different caller; both leave through
+/// `leave_live`.
 #[test]
 fn playing_on_demand_retires_the_tune_before_the_outcome_is_delivered() {
     let (changes, after) = leave_with_a_starting_game(Leave::PlayVod);
@@ -351,8 +354,7 @@ fn phase_after_a_due_retry(surface: usize, staged: bool) -> String {
             Box::new(move || {})
         },
     );
-    let phase = phase.lock().unwrap().clone();
-    phase
+    phase.lock().unwrap().clone()
 }
 
 /// A staged main choice drops the main surface's due retry: it stays
