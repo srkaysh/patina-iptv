@@ -5,6 +5,7 @@ use std::sync::{
     Arc, LazyLock, OnceLock,
     atomic::{AtomicI64, AtomicUsize, Ordering},
 };
+use std::time::Duration;
 
 use iptv_core::sports::{
     Event, EventKey, EventStatus, FixtureRef, Interval, LeagueKey, Team, TeamKey, VenueRole,
@@ -235,6 +236,12 @@ struct ControlledProvider(SyntheticProvider);
 impl FixtureProvider for ControlledProvider {
     fn leagues(&self) -> Vec<LeagueKey> {
         self.0.leagues()
+    }
+
+    /// The test holds a request until it releases it, and the startup it waits
+    /// through first can outlast the cache's own limit on a loaded runner.
+    fn request_deadline(&self) -> Duration {
+        Duration::from_secs(600)
     }
 
     fn fixtures(
