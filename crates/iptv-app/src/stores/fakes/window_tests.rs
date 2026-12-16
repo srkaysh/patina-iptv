@@ -1617,8 +1617,11 @@ fn sibling_player_window(sports_on: bool) {
                 root::sports::search_matches(secondary, "generated").is_empty(),
                 "player window: Search finds no Sports results"
             );
+            // Search opens a game by pushing a `Game` route that only the main
+            // window's Sports observes; a player window's Search is never
+            // offered Sports results to choose.
             assert!(
-                !root::sports::open_event(secondary, &event.key),
+                !root::sports::search_offered(secondary),
                 "player window: Search never opens the main window's hub"
             );
             assert!(hub.exploring(), "the main hub is left as it was");
