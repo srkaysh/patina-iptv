@@ -5,6 +5,103 @@ All notable changes to Patina IPTV are recorded here. The format follows
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html). While the version
 is below 1.0, a minor release may change behavior.
 
+## [0.2.5-beta.3] - 2026-12-15
+
+The macOS and Windows downloads are preview builds.
+
+### Added
+
+- Linux and Android releases now bundle the opt-in VPN engine so
+  **Settings → VPN** (off by default) is available out of the box. <!-- #988 -->
+- Playlists can now reuse a guide (EPG) source already added to another
+  playlist without re-entering its link, and playlists sharing the same guide
+  URL reuse recent downloads instead of fetching it twice. <!-- #990 -->
+
+### Changed
+
+- Lower memory usage on Linux and desktop playback by capping glibc malloc
+  arenas, trimming heap memory after playlist and guide refreshes, and bounding
+  mpv's demuxer cache. <!-- #987 -->
+
+### Fixed
+
+- Patina now waits for recordings that are starting before installing a Windows
+  or macOS update. <!-- #982 -->
+- Opening Add Playlist during startup now keeps the wizard visible when the
+  last channel becomes available. <!-- #983 -->
+- Fixed the guide data chooser so Back and Escape always close it cleanly
+  (including on Android TV with hardware Escape or after dismissing the
+  on-screen keyboard) and channels can always be switched back to Automatic or
+  No guide data even when guide sources are unavailable or empty. <!-- #989 -->
+- On Android, switching channels or reopening a stream keeps the previous
+  stream's resolution, frame rate, and audio layout from replacing the current
+  details. <!-- #992 -->
+- A refused recording open leaves the current recording's resume position
+  intact. <!-- #996 -->
+- Fixed Android input issues where canceling a held remote button could
+  activate a player control or cause the next Back gesture to be ignored. <!-- #997 #1012 -->
+- Canceling a Sports selection while a channel is still connecting now keeps
+  the channel available. <!-- #1007 -->
+- Wait until the Sports channel question closes before switching the display
+  refresh rate. <!-- #1013 -->
+- Holding a program in the Guide keeps its menu on that program as the timeline
+  moves, and holding a multiview tile while the lineup changes no longer
+  enlarges a different channel. <!-- #1014 #1022 -->
+- Refreshing or scrolling the player channel list, recordings, playlists, or
+  groups while pressing an item no longer sends the action to a different
+  item. <!-- #1025 #1036 -->
+- M3U replay now uses the correct local times when a program or seek crosses a
+  daylight-saving change on native devices. <!-- #1015 -->
+- Sports now shows the full local day when clocks skip or repeat midnight. <!-- #1016 -->
+- Sports advance reminders no longer appear in the app or get sent to the
+  notification host after the game or airing ends. <!-- #1020 -->
+- Search results now appear independently when you type in two windows at
+  once. <!-- #1021 -->
+- Restoring favorite channels to provider order can no longer rearrange
+  favorites in a replacement playlist. <!-- #1032 -->
+- The Sports Hub switch now matches the navigation rail, updates open windows
+  immediately, and remembers your choice after restart. <!-- #1035 -->
+
+<!-- skipped:
+#976 refactor: inject cast playback decisions at window assembly
+#978 refactor: capture window-local playback controls when constructing views
+#980 refactor: centralize guide playback eligibility on Schedule
+#981 refactor: typed SettingsPinScope and SettingsGuard on Runtime
+#984 docs and tests: document workflow ownership and enforce Schedule and Cast boundaries
+#993 refactor: share late startup resume across single and combined playlists
+#994 refactor: consolidate Sports live-tune resume, PriorLive, and cancel order
+#995 tests only: isolate startup and switch tests from scheduled playlist refreshes
+#1002 refactor: centralize manual playlist ordering decision in runtime settings
+#1003 refactor: share live departure for recording and VOD playback
+#1004 refactor: share channel number interruption decision
+#1005 refactor: centralize VOD reply admission checks
+#1006 refactor: share Guide list identity and archive choice checks
+#1008 refactor: move Guide browsing policy into presentation
+#1009 refactor: resolve Sports recording cells from one runtime schedule
+#1010 refactor: select parental protection settings in runtime
+#1011 refactor: move custom group PIN checks into runtime and share parental targets
+#1017 refactor: centralize device sync guide visibility choices in runtime
+#1018 refactor: move secondary-window Search catch-up selection into presentation
+#1019 refactor: move guide assignment presence and current binding into presentation
+#1023 refactor: centralize VOD checkpoint transitions and reporting order
+#1024 refactor: move Sports Search watch labels and precedence into presentation
+#1026 refactor: remove duplicate account-limit write from app event handler
+#1027 refactor: resolve saved Sports notification details in runtime
+#1028 docs: clarify workflow ownership and test stability review requirements
+#1029 refactor: share fixture coverage and bye checks in Sports runtime
+#1030 tests only: keep Sports fixture journeys valid across local midnight
+#1031 tests only: wait for Sports rejection reload before returning to Guide
+#1033 refactor: share Backup Settings action offer rule
+#1034 refactor: centralize effective remote bindings in navigation
+#1037 refactor: share VOD eligibility and reopen policy
+#1038 docs: consolidate architecture guidance and document test stability audit
+#1040 tests only: stabilize native favorites, recording capacity, and tunnel recovery tests
+#1041 tests only: stabilize app transition fixtures against worker completion and fresh UI state
+#1042 docs: record workflow architecture outcomes and test stability lessons
+#1043 tests only: verify native test outcomes across recording, network, and player workers
+#1044 tooling and CI: fail closed in architecture preflight and Android smoke checks
+-->
+
 ## [0.2.5-beta.2] - 2026-12-14
 
 The macOS and Windows downloads are preview builds.
@@ -1625,6 +1722,7 @@ First public release, for Android TV and tablets, Linux and macOS.
 - Packages: a signed Android APK, Linux `.deb`, `.rpm`, pacman package and
   AppImage, and an ad hoc signed macOS disk image.
 
+[0.2.5-beta.3]: https://github.com/teng-lin/patina-iptv/compare/v0.2.5-beta.2...v0.2.5-beta.3
 [0.2.5-beta.2]: https://github.com/teng-lin/patina-iptv/compare/v0.2.5-beta.1...v0.2.5-beta.2
 [0.2.5-beta.1]: https://github.com/teng-lin/patina-iptv/compare/v0.2.4...v0.2.5-beta.1
 [0.2.4]: https://github.com/teng-lin/patina-iptv/compare/v0.2.3...v0.2.4
