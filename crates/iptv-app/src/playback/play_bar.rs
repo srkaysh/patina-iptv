@@ -9,6 +9,7 @@ mod info;
 mod progress;
 mod strip;
 
+use iptv_presentation::cast::{CastButton, DestinationLook};
 use iptv_presentation::play_bar::Control;
 use iptv_presentation::play_bar::layout::{self as order, Arrangement as Layout, Measures};
 use nsh_core::platform::Idiom;
@@ -542,25 +543,22 @@ fn button(
 /// Beside each other (macOS), Cast's chooser or Apple's AirPlay menu open
 /// from its button keeps that button's focused look meanwhile.
 fn destination_open(store: PlayBarStore, control: Control) -> bool {
-    let hooks = store.hooks();
-    match control {
-        Control::Cast if (hooks.cast_airplay_beside_cast)() => (hooks.chooser_is_cast)(),
-        Control::AirPlay => (hooks.cast_picker_open)(),
-        _ => false,
-    }
+    destination(store, control).open
 }
 
 /// Its destination plays the channel: the icon takes the accent color.
 fn destination_active(store: PlayBarStore, control: Control) -> bool {
-    let hooks = store.hooks();
-    match control {
-        Control::AirPlay => (hooks.cast_airplay_in_use)(),
-        // Beside AirPlay, Cast is active for its network receivers only.
-        Control::Cast if (hooks.cast_airplay_beside_cast)() => {
-            (hooks.cast_is_remote)() && !(hooks.cast_airplay_in_use)()
-        }
-        _ => false,
-    }
+    destination(store, control).active
+}
+
+/// Cast decides how its two buttons look.
+fn destination(store: PlayBarStore, control: Control) -> DestinationLook {
+    let button = match control {
+        Control::Cast => CastButton::Cast,
+        Control::AirPlay => CastButton::AirPlay,
+        _ => return DestinationLook::default(),
+    };
+    (store.hooks().cast_destination)(button)
 }
 
 /// The bar's edge a side of the transport packs its groups against.

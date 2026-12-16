@@ -493,7 +493,7 @@ root/backup.rs	stores::window::WindowSet
 root/cast.rs	root::chooser::close
 root/cast.rs	root::chooser::close_if_cast_or_airplay
 root/cast.rs	root::chooser::open
-root/cast.rs	root::chooser::open_kind_untracked
+root/cast.rs	root::chooser::open_kind
 root/cast.rs	root::chooser::show_receivers
 root/cast.rs	root::live_tune::cast_return
 root/cast.rs	root::live_tune::cast_set_paused
@@ -828,12 +828,11 @@ root/pip.rs	stores::pip::PipHooks
 root/pip.rs	stores::pip::PipStore
 root/pip.rs	stores::window::WindowSet
 root/pip.rs	stores::window::WindowSet.pip
-root/play_bar.rs	root::cast::airplay_beside_cast
-root/play_bar.rs	root::cast::airplay_in_use
 root/play_bar.rs	root::cast::airplay_offered
 root/play_bar.rs	root::cast::airplay_overlay
 root/play_bar.rs	root::cast::available
 root/play_bar.rs	root::cast::bump_airplay_menu
+root/play_bar.rs	root::cast::destination
 root/play_bar.rs	root::cast::is_busy
 root/play_bar.rs	root::cast::is_remote
 root/play_bar.rs	root::cast::open

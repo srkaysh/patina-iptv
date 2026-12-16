@@ -58,7 +58,10 @@ impl CastPlayback {
     ) -> Option<bool> {
         let store = self.live();
         let paused = requested.unwrap_or_else(|| {
-            if !untracked(|| store.is_some_and(CastStore::is_remote)) && can_replay() {
+            if !store
+                .is_some_and(|s| s.transport_owner() == Some(LocalPlaybackRestriction::Casting))
+                && can_replay()
+            {
                 return false;
             }
             untracked(|| !store.and_then(pause_override).unwrap_or_else(local_paused))
@@ -68,7 +71,7 @@ impl CastPlayback {
 
     pub(crate) fn stop_if_casting(&self) -> bool {
         if let Some(store) = self.live()
-            && untracked(|| store.is_remote())
+            && store.transport_owner() == Some(LocalPlaybackRestriction::Casting)
         {
             store.stop();
             return true;

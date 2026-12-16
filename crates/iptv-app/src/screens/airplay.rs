@@ -3,6 +3,7 @@
 //! Renders [`CastStore`] state and dispatches [`AirPlayEvent`]s; no `Ui`, no
 //! `WindowSet`, and no direct runtime/settings access.
 
+use iptv_presentation::cast::CastButton;
 use nsh_core::prelude::*;
 use serde_json::json;
 
@@ -31,8 +32,8 @@ pub(crate) fn overlay(store: CastStore, size: f32) -> View {
             .accessibility_state(move || AccessibilityState {
                 busy: store.is_busy(),
                 has_popup: true,
-                expanded: Some(store.picker_open()),
-                selected: store.airplay_in_use(),
+                expanded: Some(store.destination(CastButton::AirPlay).open),
+                selected: store.destination(CastButton::AirPlay).active,
                 ..Default::default()
             })
             .label(move || tr("AirPlay"))

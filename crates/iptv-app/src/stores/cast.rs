@@ -10,7 +10,8 @@ use iptv_core::playback::PlaySource;
 use iptv_guide::playback::{PlaybackContext, Resolution, ResolutionAuthority};
 use iptv_nav::Action;
 use iptv_presentation::cast::{
-    Discovery, Effect, FirewallHelp, LocalPlaybackRestriction, Prompt, State,
+    CastButton, DestinationLook, Discovery, Effect, FirewallHelp, LocalPlaybackRestriction, Prompt,
+    State,
 };
 use iptv_runtime::cast::{
     CastObservation, Destination, ExternalPlaybackAuthorization, PairingPrompt, PairingRequest,
@@ -183,6 +184,7 @@ pub(crate) struct CastHooks {
     pub(crate) handoff_return: Rc<dyn Fn(usize, Option<bool>)>,
     pub(crate) cancel_external_handoff: Rc<dyn Fn()>,
     pub(crate) live_target: Rc<dyn Fn(usize) -> Option<iptv_core::parental::Target>>,
+    /// Whether the chooser shows Cast's receivers (tracked).
     pub(crate) is_cast_chooser_open: Rc<dyn Fn() -> bool>,
     pub(crate) chooser: Rc<dyn Fn(CastChooserAction)>,
 }
@@ -406,17 +408,42 @@ impl CastStore {
         self.port().native_cast_view()
     }
 
-    pub(crate) fn airplay_beside_cast(&self) -> bool {
+    fn airplay_beside_cast(&self) -> bool {
         let port = self.port();
         port.native_cast_available() && port.network_cast_available()
     }
 
-    pub(crate) fn airplay_in_use(&self) -> bool {
+    fn airplay_in_use(&self) -> bool {
         self.remote.get()
             && self
                 .port()
                 .cast_target()
                 .is_some_and(|(target, _)| target == Target::AirPlay)
+    }
+
+    /// How the play bar's Cast or AirPlay button looks. Beside AirPlay
+    /// (macOS), Cast's chooser open from its button keeps the focused look,
+    /// and Cast is lit for its network receivers only. A lone Cast button
+    /// is never marked.
+    pub(crate) fn destination(&self, button: CastButton) -> DestinationLook {
+        match button {
+            CastButton::AirPlay => DestinationLook {
+                open: self.picker_open(),
+                active: self.airplay_in_use(),
+            },
+            CastButton::Cast if self.airplay_beside_cast() => DestinationLook {
+                open: (self.hooks().is_cast_chooser_open)(),
+                active: self.is_remote() && !self.airplay_in_use(),
+            },
+            CastButton::Cast => DestinationLook::default(),
+        }
+    }
+
+    /// Whether Cast answers the transport keys now (untracked): Play/Pause
+    /// while a receiver plays (`Casting`), Stop also while a handoff is
+    /// still pending (`Busy`).
+    pub(crate) fn transport_owner(&self) -> Option<LocalPlaybackRestriction> {
+        untracked(|| self.restriction_now())
     }
 
     pub(crate) fn available(&self) -> bool {
@@ -538,7 +565,7 @@ impl CastStore {
         let mode = self.scan_mode();
         let scans = self.scans.get();
         if scans.mode == mode && self.discovering.get_untracked() {
-            if !(self.hooks().is_cast_chooser_open)() {
+            if !untracked(|| (self.hooks().is_cast_chooser_open)()) {
                 self.publish_receivers(self.shown_receivers.get().1, Discovery::Looking);
             }
             return;
@@ -573,7 +600,7 @@ impl CastStore {
     }
 
     fn showing_receivers(&self) -> bool {
-        (self.hooks().is_cast_chooser_open)() && untracked(|| self.available())
+        untracked(|| (self.hooks().is_cast_chooser_open)()) && untracked(|| self.available())
     }
 
     // Await the actual scan even after invalidation. Dropping the runtime
@@ -581,7 +608,7 @@ impl CastStore {
     async fn run_scans(self) {
         while self.owner.is_live() {
             let scans = self.scans.get();
-            if scans.mode.is_none() || !(self.hooks().is_cast_chooser_open)() {
+            if scans.mode.is_none() || !untracked(|| (self.hooks().is_cast_chooser_open)()) {
                 break;
             }
             if scans.mode != self.scan_mode() {
@@ -1516,7 +1543,7 @@ impl CastStore {
             self.evict_receiver(lost);
         }
         self.interrupted.set(interrupted);
-        if (self.hooks().is_cast_chooser_open)() {
+        if untracked(|| (self.hooks().is_cast_chooser_open)()) {
             let (discovery, receivers) = self.shown_receivers.get();
             self.publish_receivers(receivers, discovery);
         }
@@ -2806,5 +2833,261 @@ mod eligibility_tests {
             assert_ne!(multiview::availability(ui), CAST_OFFER_BLOCKED);
             assert_eq!(session.log.notices.borrow().len(), notices);
         });
+    }
+}
+
+#[cfg(test)]
+mod decision_tests {
+    //! The two questions the rest of the app asks Cast: how the play bar's
+    //! Cast and AirPlay buttons look, and whether a transport key goes to
+    //! Cast. Each state is set on the store and its fake port, with no window.
+
+    use std::cell::Cell;
+
+    use super::*;
+    use crate::stores::fakes::cast::{
+        DeferredTasks, FakeCastPort, RecordingUi, hooks, sample_receiver,
+    };
+    use nsh_core::element::{Runtime, create_root};
+
+    /// What a button shows: its picker open, and its destination playing.
+    #[derive(Debug, PartialEq, Eq)]
+    struct Look {
+        open: bool,
+        active: bool,
+    }
+
+    const IDLE: Look = Look {
+        open: false,
+        active: false,
+    };
+
+    struct Setup {
+        beside: bool,
+        remote: bool,
+        airplay: bool,
+        picker_open: bool,
+        chooser_open: bool,
+    }
+
+    const PLAIN: Setup = Setup {
+        beside: false,
+        remote: false,
+        airplay: false,
+        picker_open: false,
+        chooser_open: false,
+    };
+
+    fn looks(setup: Setup) -> (Look, Look) {
+        let runtime = Runtime::default();
+        let _entered = runtime.enter();
+        let (_root, looks) = create_root(|| {
+            let port = FakeCastPort::default();
+            port.state.native_cast_available.set(setup.beside);
+            port.state.network_cast_available.set(setup.beside);
+            if setup.remote {
+                *port.state.cast_target.borrow_mut() = Some((
+                    if setup.airplay {
+                        Target::AirPlay
+                    } else {
+                        Target::Network(sample_receiver("tv-1", "TV"))
+                    },
+                    "ch-1".to_owned(),
+                ));
+            }
+            let chooser = Rc::new(Cell::new(setup.chooser_open));
+            let mut h = hooks();
+            h.is_cast_chooser_open = Rc::new(move || chooser.get());
+            let ui = RecordingUi::default();
+            let store = CastStore::new(true, port, DeferredTasks::default(), ui.clone(), ui, h);
+            store.state.update(|state| {
+                state.remote = setup.remote;
+                state.picker_open = setup.picker_open;
+            });
+            (button(store, Button::Cast), button(store, Button::AirPlay))
+        });
+        looks
+    }
+
+    #[derive(Clone, Copy)]
+    enum Button {
+        Cast,
+        AirPlay,
+    }
+
+    /// Cast's answer for a play bar button.
+    fn button(store: CastStore, button: Button) -> Look {
+        let look = store.destination(match button {
+            Button::Cast => CastButton::Cast,
+            Button::AirPlay => CastButton::AirPlay,
+        });
+        Look {
+            open: look.open,
+            active: look.active,
+        }
+    }
+
+    #[test]
+    fn idle_lights_neither_button() {
+        assert_eq!(looks(PLAIN), (IDLE, IDLE));
+        assert_eq!(
+            looks(Setup {
+                beside: true,
+                ..PLAIN
+            }),
+            (IDLE, IDLE)
+        );
+    }
+
+    #[test]
+    fn casting_lights_cast_only_beside_airplay() {
+        let remote = Setup {
+            remote: true,
+            ..PLAIN
+        };
+        assert_eq!(
+            looks(remote),
+            (IDLE, IDLE),
+            "a lone Cast button is never lit"
+        );
+        assert_eq!(
+            looks(Setup {
+                beside: true,
+                remote: true,
+                ..PLAIN
+            }),
+            (
+                Look {
+                    open: false,
+                    active: true
+                },
+                IDLE
+            )
+        );
+    }
+
+    #[test]
+    fn airplay_in_use_lights_airplay_not_cast() {
+        let lit = Look {
+            open: false,
+            active: true,
+        };
+        assert_eq!(
+            looks(Setup {
+                remote: true,
+                airplay: true,
+                ..PLAIN
+            }),
+            (IDLE, lit)
+        );
+        assert_eq!(
+            looks(Setup {
+                beside: true,
+                remote: true,
+                airplay: true,
+                ..PLAIN
+            }),
+            (
+                IDLE,
+                Look {
+                    open: false,
+                    active: true
+                }
+            )
+        );
+    }
+
+    #[test]
+    fn airplay_picker_open_marks_airplay() {
+        let open = Look {
+            open: true,
+            active: false,
+        };
+        assert_eq!(
+            looks(Setup {
+                picker_open: true,
+                ..PLAIN
+            }),
+            (IDLE, open)
+        );
+        assert_eq!(
+            looks(Setup {
+                beside: true,
+                picker_open: true,
+                ..PLAIN
+            }),
+            (
+                IDLE,
+                Look {
+                    open: true,
+                    active: false
+                }
+            )
+        );
+    }
+
+    #[test]
+    fn cast_chooser_open_marks_cast_only_beside_airplay() {
+        assert_eq!(
+            looks(Setup {
+                chooser_open: true,
+                ..PLAIN
+            }),
+            (IDLE, IDLE)
+        );
+        assert_eq!(
+            looks(Setup {
+                beside: true,
+                chooser_open: true,
+                ..PLAIN
+            }),
+            (
+                Look {
+                    open: true,
+                    active: false
+                },
+                IDLE
+            )
+        );
+    }
+
+    /// Which transport keys go to Cast: (Play/Pause, Stop).
+    fn keys(remote: bool, busy: bool) -> (bool, bool) {
+        let runtime = Runtime::default();
+        let _entered = runtime.enter();
+        let (_root, keys) = create_root(|| {
+            let ui = RecordingUi::default();
+            let store = CastStore::new(
+                true,
+                FakeCastPort::default(),
+                DeferredTasks::default(),
+                ui.clone(),
+                ui,
+                hooks(),
+            );
+            store.state.update(|state| {
+                state.remote = remote;
+                state.busy = busy;
+            });
+            transport(store)
+        });
+        keys
+    }
+
+    /// Cast's answer for the transport keys.
+    fn transport(store: CastStore) -> (bool, bool) {
+        let owner = store.transport_owner();
+        (
+            owner == Some(LocalPlaybackRestriction::Casting),
+            owner.is_some(),
+        )
+    }
+
+    #[test]
+    fn transport_keys_go_to_cast_while_casting_or_handing_off() {
+        assert_eq!(keys(false, false), (false, false), "idle");
+        assert_eq!(keys(true, false), (true, true), "casting");
+        assert_eq!(keys(false, true), (false, true), "handoff only: Stop alone");
+        assert_eq!(keys(true, true), (true, true), "casting and busy");
     }
 }
