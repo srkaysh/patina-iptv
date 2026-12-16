@@ -18,10 +18,18 @@
 //!   `.release_stage::<..>(`. Receiver types are not known, so name a method
 //!   that is unique enough.
 //!
-//! What it cannot see: a path built by a macro, a path in a string, glob
-//! re-exports of something below a banned path, and a method call whose name
-//! was not listed. A glob import of a banned module's parent counts only when
-//! the banned name is then used bare.
+//! What it cannot see or gets wrong:
+//! - A path built by a macro or written in a string.
+//! - `self`/`super` inside an inline `mod x { .. }` block: they resolve
+//!   against the file's module.
+//! - Type aliases (`type A = Banned;`): name the alias too.
+//! - A method call whose name was not listed, and receiver types: `.name`
+//!   matches any receiver.
+//! - It can over-report: a path whose first segment resolves to nothing
+//!   known is matched by its tail, so a local type with the same name as the
+//!   banned one (`Player::stop`) is flagged. Rename or list a longer path.
+//! - A glob import of a banned module's parent counts only when the banned
+//!   name is then used bare.
 
 use super::*;
 
