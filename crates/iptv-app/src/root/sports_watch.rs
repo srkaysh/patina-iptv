@@ -509,12 +509,18 @@ fn commit(ui: Owner, watch: Watch, id: TuneId, selection: Selection) {
             watch.asking.set(None);
         }
     }
+    // Deliberately not `present_started`: `Direct` is full screen then the
+    // play bar hidden, with no panel, and only this function does that (a
+    // `Started` variant would serve one caller); the replay banner below
+    // depends on the game's fixture start. Pinned by `pending_order` tests.
     match fullscreen {
         Some(Fullscreen::Direct) => {
             enter_fullscreen(ui);
             crate::root::play_bar::hide(ui);
         }
-        Some(Fullscreen::WithPlayingPanel) => crate::root::sports_tune::fullscreen(ui),
+        Some(Fullscreen::WithPlayingPanel) => {
+            crate::root::panels::present_started(ui, crate::root::panels::Started::Watch)
+        }
         None => {}
     }
     if fullscreen.is_some() && replay_banner && !ask {
@@ -568,8 +574,51 @@ pub(crate) fn abandon_unstarted(ui: Owner) {
 /// channel tune, without restoring `prior_live`, tearing down an already
 /// published preview of that channel, or retiring an in-flight foreground
 /// reauthorization.
-pub(crate) fn hand_off_to_channel(ui: Owner) {
+fn hand_off_to_channel(ui: Owner) {
     cancel_admission(ui, PublishedChoice::HandOff);
+}
+
+/// What follows leaving the pending Sports choice. The caller names the
+/// variant; `leave_pending` reads every fact the variant depends on itself.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Next {
+    /// Show the video: the viewer returns from the hub to what is playing.
+    ReturnToVideo,
+    /// Sports was turned off. The caller closes the hub afterwards: it owns
+    /// the store, and the order (abandon, then close) is what resumes or
+    /// stops the predecessor correctly.
+    Disabled,
+    /// A pre-kickoff pick: the channel (this row) tunes like any channel.
+    HandOffThenTune(usize),
+}
+
+/// The one operation that leaves the pending Sports choice and runs the next
+/// step. Returns whether the next step ran: `ReturnToVideo` runs only when
+/// there is something to return to, before and after retiring the choice.
+pub(crate) fn leave_pending(ui: Owner, next: Next) -> bool {
+    match next {
+        Next::ReturnToVideo => {
+            if !untracked(|| crate::root::player::can_return(ui)) {
+                return false;
+            }
+            abandon_unstarted(ui);
+            if !untracked(|| crate::root::player::can_return(ui)) {
+                return false;
+            }
+            crate::root::panels::present_started(ui, crate::root::panels::Started::Watch);
+            true
+        }
+        Next::Disabled => {
+            crate::guide::lists::leave_game_guide(ui);
+            abandon(ui);
+            true
+        }
+        Next::HandOffThenTune(row) => {
+            hand_off_to_channel(ui);
+            crate::root::live_tune::play_recent(ui, row);
+            true
+        }
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -2557,7 +2606,7 @@ mod tests {
                 assert_eq!(crate::root::player::playing_untracked(ui), Some(1));
 
                 // 3. Before Ready, viewer chooses "watch this channel now" (root/sports.rs):
-                // `sports_watch::hand_off_to_channel(ui)` + `play_recent(ui, 1)`.
+                // `leave_pending(ui, Next::HandOffThenTune(1))` = `hand_off_to_channel(ui)` + `play_recent(ui, 1)`.
                 // Must clear `watch.pending` without restoring channel 0 or restarting channel 1.
                 let session_before = crate::playback::player::main_session(ui);
                 hand_off_to_channel(ui);

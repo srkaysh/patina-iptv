@@ -774,12 +774,10 @@ pub(crate) fn install(ui: Owner, runtime: Rc<iptv_runtime::Runtime>) -> Option<S
             watch_now(ui, owner, index, watch_enabled, option, action);
         }),
         fullscreen: Rc::new(move || {
-            if untracked(|| crate::root::player::can_return(ui)) {
-                crate::root::sports_watch::abandon_unstarted(ui);
-                if untracked(|| crate::root::player::can_return(ui)) {
-                    crate::root::sports_tune::fullscreen(ui);
-                }
-            }
+            crate::root::sports_watch::leave_pending(
+                ui,
+                crate::root::sports_watch::Next::ReturnToVideo,
+            );
         }),
         save_organization: Rc::new(move |preferences| {
             let runtime = Rc::clone(&organization_runtime);
@@ -820,8 +818,10 @@ pub(crate) fn install(ui: Owner, runtime: Rc<iptv_runtime::Runtime>) -> Option<S
                     if enabled != preference.enabled.get_untracked() {
                         preference.enabled.set(enabled);
                         if !enabled {
-                            crate::guide::lists::leave_game_guide(ui);
-                            crate::root::sports_watch::abandon(ui);
+                            crate::root::sports_watch::leave_pending(
+                                ui,
+                                crate::root::sports_watch::Next::Disabled,
+                            );
                             if store.is_open() {
                                 store.close();
                             }
@@ -1439,8 +1439,10 @@ fn watch_now(
         // all). The game is not on it yet, so it is not watched as one.
         let runtime = crate::wiring::runtime_owner::runtime();
         if let Some(row) = runtime.sports_option_current_row(&choice) {
-            crate::root::sports_watch::hand_off_to_channel(ui);
-            crate::root::live_tune::play_recent(ui, row);
+            crate::root::sports_watch::leave_pending(
+                ui,
+                crate::root::sports_watch::Next::HandOffThenTune(row),
+            );
         }
         return;
     }
