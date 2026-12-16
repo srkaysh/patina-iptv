@@ -221,22 +221,64 @@ pub(crate) fn stop_playback(ui: nsh_core::prelude::Owner) {
 /// Nothing plays, as after the viewer's Stop: also when an episode ends
 /// away from its player (#187).
 pub(crate) fn stopped(ui: nsh_core::prelude::Owner) {
-    stop_to_guide(ui, crate::playback::player::stop);
+    stop_to_guide(ui, Stop::Local, Multiview::Close, Channel::Keep);
 }
 
 pub(crate) fn stopped_for_external(
     ui: nsh_core::prelude::Owner,
     target: &iptv_core::parental::Target,
 ) {
-    stop_to_guide(ui, |ui| {
-        crate::playback::player::stop_for_handoff(ui, target)
-    });
+    stop_to_guide(ui, Stop::Handoff(target), Multiview::Close, Channel::Keep);
 }
 
-fn stop_to_guide(ui: nsh_core::prelude::Owner, stop: impl FnOnce(nsh_core::prelude::Owner)) {
-    crate::playback::multiview::close(ui);
+/// How [`stop_to_guide`] stops the local player.
+pub(crate) enum Stop<'a> {
+    /// The content closes (the viewer's Stop, a vanished channel).
+    Local,
+    /// The content moves to another player (parental state transfers).
+    Handoff(&'a iptv_core::parental::Target),
+}
+
+/// Whether [`stop_to_guide`] closes multiview.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Multiview {
+    Close,
+    /// The caller already closed it, or found no session to close
+    /// (`player::row_dropped` and `follow_playing` check first).
+    Handled,
+}
+
+/// Whether the main stream forgets its channel after clearing what plays.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Channel {
+    /// The main stream keeps its key (`player::stop_surface`'s rule).
+    Keep,
+    /// The channel left the guide: its key and target go too.
+    Forget,
+}
+
+/// Nothing plays and the Guide shows: multiview closes, the playing row
+/// clears, the player stops, the window returns to browsing. In this
+/// order: `stop_current` never closes multiview itself (`7d44c5ae6`).
+pub(crate) fn stop_to_guide(
+    ui: nsh_core::prelude::Owner,
+    stop: Stop<'_>,
+    multiview: Multiview,
+    channel: Channel,
+) {
+    if multiview == Multiview::Close {
+        crate::playback::multiview::close(ui);
+    }
     crate::root::player::command(ui, crate::root::player::PlayerCommand::SetPlaying(None));
-    stop(ui);
+    if channel == Channel::Forget {
+        let main = crate::root::player::player(ui).main();
+        main.key.set(None);
+        main.channel_target.set(None);
+    }
+    match stop {
+        Stop::Local => crate::playback::player::stop(ui),
+        Stop::Handoff(target) => crate::playback::player::stop_for_handoff(ui, target),
+    }
     crate::root::chrome::apply(
         ui,
         crate::root::chrome::ChromeCommand::ApplyMode(crate::kit::mode::Action::ReturnToBrowse),
