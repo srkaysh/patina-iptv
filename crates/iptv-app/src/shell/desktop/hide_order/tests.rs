@@ -8,9 +8,9 @@
 //! first three, so they pin the order of the Stop's writes and that the
 //! window is marked hidden after them. The cast intent and the hidden flag
 //! are not reactive: they appear in a row only as read when a store changes,
-//! and the number of Stops is checked once after the act. Not pinned: the
-//! order of `pip::exit` against the Stop (the rows are the same either way)
-//! and the autoplay hold (the fixture has no guide store). Generated data
+//! and the number of Stops is checked once after the act. The PiP flag
+//! is reactive, so the PiP exit shows as its own row before the Stop's.
+//! Not pinned: the autoplay hold (the fixture has no guide store). Generated data
 //! only. Every expected row was read from a run of the code at the time,
 //! then checked against `hide_main`, `pip::exit` and `stop_playback`.
 
@@ -24,7 +24,9 @@ use crate::ViewMode;
 use crate::stores::chrome::ChromeCommand;
 use crate::stores::player::PlayerCommand;
 
-type Row = (Option<usize>, bool, ViewMode, u64, bool);
+/// Playing channel, source published, view mode, cast intent, hidden flag,
+/// the window is the compact PiP window.
+type Row = (Option<usize>, bool, ViewMode, u64, bool, bool);
 
 /// The main window playing channel 3 full screen; `in_pip` makes the
 /// window the compact picture-in-picture window first.
@@ -74,6 +76,7 @@ fn harness(in_pip: bool, stops: u64, expected: fn(u64) -> Vec<Row>) -> impl Into
             chrome.mode(),
             observe_runtime.cast_intent(),
             main_hidden(),
+            pip.in_window(),
         ));
     });
     let verified = signal(false);
@@ -122,10 +125,10 @@ fn harness(in_pip: bool, stops: u64, expected: fn(u64) -> Vec<Row>) -> impl Into
 fn HideWhilePlaying() -> impl IntoElement {
     harness(false, 1, |intent| {
         vec![
-            (Some(3), true, ViewMode::Fullscreen, intent, false),
-            (None, true, ViewMode::Fullscreen, intent + 1, false),
-            (None, false, ViewMode::Fullscreen, intent + 1, false),
-            (None, false, ViewMode::Guide, intent + 1, false),
+            (Some(3), true, ViewMode::Fullscreen, intent, false, false),
+            (None, true, ViewMode::Fullscreen, intent + 1, false, false),
+            (None, false, ViewMode::Fullscreen, intent + 1, false, false),
+            (None, false, ViewMode::Guide, intent + 1, false, false),
         ]
     })
 }
@@ -134,10 +137,11 @@ fn HideWhilePlaying() -> impl IntoElement {
 fn HideWhileInPip() -> impl IntoElement {
     harness(true, 2, |intent| {
         vec![
-            (Some(3), true, ViewMode::Fullscreen, intent, false),
-            (None, true, ViewMode::Fullscreen, intent + 1, false),
-            (None, false, ViewMode::Fullscreen, intent + 1, false),
-            (None, false, ViewMode::Guide, intent + 1, false),
+            (Some(3), true, ViewMode::Fullscreen, intent, false, true),
+            (Some(3), true, ViewMode::Fullscreen, intent, false, false),
+            (None, true, ViewMode::Fullscreen, intent + 1, false, false),
+            (None, false, ViewMode::Fullscreen, intent + 1, false, false),
+            (None, false, ViewMode::Guide, intent + 1, false, false),
         ]
     })
 }
@@ -165,6 +169,6 @@ fn closing_the_main_window_while_playing_stops_once_and_marks_it_hidden_after() 
 /// (Close) stops, then `hide_main` stops again. The second Stop is a second
 /// cast intent (`stop_playback` bumps it every time), and no other write.
 #[test]
-fn closing_the_compact_window_while_playing_stops_twice() {
+fn closing_the_compact_window_leaves_pip_then_stops_twice() {
     run(nsh_core::element::Root::of::<HideWhileInPip>());
 }
