@@ -1482,4 +1482,261 @@ mod tests {
             }
         }
     }
+
+    // --- Fixes from the independent review of #1080 -----------------------
+
+    const TILE_STAGE: Stage = Stage {
+        surface: 1,
+        revision: 9,
+        prior: 11,
+    };
+
+    fn count(effects: &[Effect], wanted: impl Fn(&Effect) -> bool) -> usize {
+        effects.iter().filter(|e| wanted(e)).count()
+    }
+
+    fn auxiliary_issued(effects: &[Effect]) -> u64 {
+        effects
+            .iter()
+            .rev()
+            .find_map(|e| match e {
+                Effect::AuxiliaryIssued(ticket) => Some(*ticket),
+                _ => None,
+            })
+            .expect("an auxiliary ticket was issued")
+    }
+
+    fn tile_released() -> Event {
+        Event::StageReleased {
+            revision: TILE_STAGE.revision,
+            released: true,
+        }
+    }
+
+    /// A main tune (generation 1) and a new tile whose auxiliary ticket (2)
+    /// differs from it, with the tile's reservation staged on surface 1.
+    fn staged_tile() -> (TuneState, u64) {
+        let mut tune = TuneState::new(true);
+        tune.step(Event::Request { main_session: None });
+        let ticket = auxiliary_issued(&tune.step(Event::RequestTile { main_session: None }));
+        assert_ne!(ticket, 1, "the two counters must differ for this case");
+        tune.step(Event::Hold(Work {
+            ticket,
+            surface: None,
+            kind: Kind::Select,
+            stage: Some(TILE_STAGE),
+        }));
+        (tune, ticket)
+    }
+
+    #[test]
+    fn a_request_that_retires_a_staged_new_tile_still_issues_its_ticket() {
+        let (mut tune, tile) = staged_tile();
+        let first = tune.step(Event::Request { main_session: None });
+        assert!(first.contains(&Effect::ReleaseStage(TILE_STAGE)));
+        let after = tune.step(tile_released());
+        let ticket = issued(&after);
+        assert!(after.contains(&Effect::RequestSelection(ticket)));
+        assert!(tune.is_current(ticket) && !tune.auxiliary_current(tile));
+        assert_eq!(tune.parked(), None, "a tile's reservation parks nothing");
+    }
+
+    #[test]
+    fn a_tile_request_that_retires_a_staged_new_tile_still_issues_its_ticket() {
+        let (mut tune, tile) = staged_tile();
+        tune.step(Event::RequestTile { main_session: None });
+        let after = tune.step(tile_released());
+        let next = auxiliary_issued(&after);
+        assert!(tune.auxiliary_current(next) && next != tile);
+    }
+
+    #[test]
+    fn watching_a_channel_retires_a_staged_new_tile_and_advances() {
+        let (mut tune, tile) = staged_tile();
+        let before = tune.ticket();
+        tune.step(Event::Watch {
+            already_starting: false,
+            main_session: None,
+        });
+        let after = tune.step(tile_released());
+        assert_eq!(count(&after, |e| *e == Effect::SupersedeSelection), 1);
+        assert!(tune.ticket() != before, "the main generation advanced");
+        assert!(!tune.auxiliary_current(tile));
+    }
+
+    #[test]
+    fn leaving_live_retires_a_staged_new_tile_and_drops_the_parked_resume() {
+        let (mut tune, tile) = staged_tile();
+        tune.step(park(Some(3)));
+        let before = tune.ticket();
+        tune.step(Event::OnDemandStarted);
+        let after = tune.step(tile_released());
+        assert_eq!(count(&after, |e| *e == Effect::SupersedeSelection), 1);
+        assert!(tune.ticket() != before, "the main generation advanced");
+        assert_eq!(tune.parked(), None, "nothing resumes over the new content");
+        assert!(!tune.auxiliary_current(tile));
+    }
+
+    #[test]
+    fn a_viewer_leaving_or_a_replacement_ends_a_staged_new_tile() {
+        for why in [Why::UserLeft, Why::Replaced] {
+            let (mut tune, tile) = staged_tile();
+            tune.step(ended(why));
+            let after = tune.step(tile_released());
+            assert!(
+                !tune.auxiliary_current(tile),
+                "{why:?}: the tile's ticket is stale"
+            );
+            assert!(after.contains(&Effect::WakeDeferredTilePrompts), "{why:?}");
+            assert_eq!(resumes(&after, TILE_STAGE.prior), 0, "{why:?}");
+        }
+    }
+
+    #[test]
+    fn back_ends_the_main_tune_not_a_new_tile_that_shares_its_ticket_number() {
+        let mut tune = TuneState::new(true);
+        tune.step(Event::Request { main_session: None }); // epoch 1, auxiliary 1
+        tune.step(Event::Continue); // epoch 2
+        let main = issued(&tune.step(Event::Request { main_session: None })); // epoch 3, auxiliary 2
+        tune.step(park(Some(9)));
+        let tile = auxiliary_issued(&tune.step(Event::RequestTile { main_session: None }));
+        assert_eq!(tile, main, "the counters meet");
+        tune.step(Event::Hold(Work {
+            ticket: tile,
+            surface: None,
+            kind: Kind::Select,
+            stage: None,
+        }));
+        let effects = tune.step(Event::Back {
+            ticket: main,
+            displaced: false,
+            main_session: None,
+        });
+        assert_eq!(resumes(&effects, 9), 1, "the main tune's Back restores");
+        assert!(effects.contains(&Effect::SupersedeSelection));
+        assert!(!tune.is_current(main));
+        assert!(tune.pending().is_some(), "the tile's work is not Back's");
+    }
+
+    /// Main work held without a stage, for the cases that retire it at once.
+    fn unstaged() -> TuneState {
+        let mut tune = TuneState::new(true);
+        let ticket = issued(&tune.step(Event::Request { main_session: None }));
+        tune.step(Event::Hold(work(ticket, Kind::Select, None)));
+        tune
+    }
+
+    #[test]
+    fn a_choice_that_retires_unstaged_work_follows_up_exactly_once() {
+        let effects = unstaged().step(Event::Request { main_session: None });
+        assert_eq!(
+            count(&effects, |e| matches!(e, Effect::RequestSelection(_))),
+            1
+        );
+        assert_eq!(count(&effects, |e| *e == Effect::SupersedeSelection), 1);
+
+        let effects = unstaged().step(Event::RequestTile { main_session: None });
+        assert_eq!(
+            count(&effects, |e| matches!(e, Effect::AuxiliaryIssued(_))),
+            1
+        );
+
+        let effects = unstaged().step(Event::Watch {
+            already_starting: false,
+            main_session: None,
+        });
+        assert_eq!(count(&effects, |e| *e == Effect::SupersedeSelection), 1);
+        assert_eq!(count(&effects, |e| matches!(e, Effect::Issued(_))), 1);
+
+        let effects = unstaged().step(Event::OnDemandStarted);
+        assert_eq!(count(&effects, |e| *e == Effect::SupersedeSelection), 1);
+        assert_eq!(count(&effects, |e| matches!(e, Effect::Issued(_))), 1);
+    }
+
+    #[test]
+    fn watching_with_nothing_held_supersedes_and_issues_only() {
+        let mut tune = TuneState::new(true);
+        let effects = tune.step(Event::Watch {
+            already_starting: false,
+            main_session: Some(4),
+        });
+        assert_eq!(
+            effects,
+            [Effect::SupersedeSelection, Effect::Issued(tune.ticket())]
+        );
+        assert_eq!(tune.parked(), None);
+    }
+
+    #[test]
+    fn a_prior_channel_refused_at_once_still_stops_the_abandoned_surface() {
+        let mut tune = TuneState::new(true);
+        let ticket = issued(&tune.step(Event::Request { main_session: None }));
+        let back = tune.step(Event::Back {
+            ticket,
+            displaced: true,
+            main_session: None,
+        });
+        assert!(back.contains(&Effect::RestorePriorChannel));
+        // The prior channel's own tune runs inside the effect: it asks for a
+        // ticket and is refused at once.
+        let tried = issued(&tune.step(Event::Request { main_session: None }));
+        tune.step(ended(Why::Refused { ticket: tried }));
+        assert_eq!(
+            tune.step(Event::PriorChannelTried {
+                nothing_replaced: true
+            }),
+            [Effect::StopMainSurface]
+        );
+    }
+
+    #[test]
+    fn a_prior_channel_that_something_replaced_is_not_stopped() {
+        let mut tune = TuneState::new(true);
+        let ticket = issued(&tune.step(Event::Request { main_session: None }));
+        tune.step(Event::Back {
+            ticket,
+            displaced: true,
+            main_session: None,
+        });
+        tune.step(Event::Request { main_session: None });
+        assert!(
+            tune.step(Event::PriorChannelTried {
+                nothing_replaced: false
+            })
+            .is_empty()
+        );
+        assert!(
+            tune.step(Event::PriorChannelTried {
+                nothing_replaced: true
+            })
+            .is_empty(),
+            "the question is asked once"
+        );
+    }
+
+    #[test]
+    fn leaving_live_while_a_release_is_pending_parks_nothing_afterwards() {
+        let (mut tune, _) = staged();
+        tune.step(ended(Why::UserLeft));
+        tune.step(Event::OnDemandStarted);
+        let after = tune.step(released(true));
+        assert_eq!(tune.parked(), None);
+        assert_eq!(resumes(&after, STAGE.prior), 0);
+        assert!(
+            tune.step(Event::ReturnedToCurrent).is_empty(),
+            "nothing resumes over the new content"
+        );
+    }
+
+    #[test]
+    fn a_late_admission_answer_after_leaving_live_restores_nothing() {
+        let (mut tune, _) = staged();
+        tune.step(Event::PendingEnded {
+            why: Why::Late(STAGE),
+            main_session: None,
+        });
+        tune.step(Event::OnDemandStarted);
+        let after = tune.step(released(true));
+        assert!(!after.contains(&Effect::RestoreNow(STAGE.prior)));
+    }
 }
