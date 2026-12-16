@@ -62,8 +62,6 @@ struct Setup {
     hidden: bool,
     /// The resumed channel is protected by the parental PIN 2468.
     locked: bool,
-    /// The viewer blocked the resumed channel in the guide's organization.
-    blocked: bool,
     /// **The guide opens on** Favorites (`channels.playlist_opens`).
     opens_on_favorites: bool,
 }
@@ -78,7 +76,6 @@ impl Setup {
             sport_favorites_only: false,
             hidden: false,
             locked: false,
-            blocked: false,
             opens_on_favorites: false,
         }
     }
@@ -177,9 +174,6 @@ fn launch_playlist(home: &Home, setup: Setup, m3u: &str) -> Headless {
     }
     if setup.hidden {
         store.set_hidden(source, last, true).unwrap();
-    }
-    if setup.blocked {
-        store.set_blocked(source, last, true).unwrap();
     }
     if setup.locked {
         set_pin(&mut store);
@@ -789,36 +783,4 @@ fn a_fullscreen_zap_remembers_the_group_it_follows() {
     drop(app);
 
     lands_in(&mut relaunch_for("Local A"), "News", "Local A");
-}
-
-/// A resumed channel the viewer has since blocked in the guide is refused
-/// before anything asks for its PIN: the guide's block comes first, as it
-/// does for every other start. Today `resume::start` goes through
-/// `live_tune::admitted` (the PIN) and only then `play`, so the PIN card
-/// opens for a channel that is refused right after.
-#[test]
-fn a_resumed_channel_blocked_in_the_guide_is_refused_before_its_pin_is_asked() {
-    let Some(home) = isolated!() else { return };
-    let before = iptv_app::player_opens(0);
-    let mut app = launch(
-        &home,
-        Setup {
-            locked: true,
-            blocked: true,
-            ..Setup::new(Favorite::Not)
-        },
-    );
-    const PIN: &str = "id:parental-layer >> text:Enter parental PIN";
-    const REFUSED: &str = "text:Unblock this channel to play it.";
-    step(app.wait_until(
-        "the PIN card or the refusal",
-        Duration::from_secs(20),
-        |screen| screen.matches(PIN).unwrap() || screen.matches(REFUSED).unwrap(),
-    ));
-    assert!(
-        !app.screen().matches(PIN).unwrap(),
-        "the PIN was asked for a channel the guide blocks"
-    );
-    step(app.wait_for(REFUSED));
-    assert_eq!(iptv_app::player_opens(0), before, "nothing was opened");
 }

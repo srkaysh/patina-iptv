@@ -10,7 +10,7 @@ use nsh_core::prelude::{Owner, batch, untracked};
 use super::{Link, LiveTuneEpoch};
 use crate::{
     Playback,
-    kit::tune_ticket::{TuneGroup, TuneId},
+    kit::tune_ticket::{TuneGroup, TuneId, TuneIntent},
 };
 use iptv_presentation::playback::tune::Event;
 
@@ -192,22 +192,32 @@ pub(crate) fn cancel(ui: Owner, id: TuneId, prior: Option<PriorLive>) {
 }
 
 /// Prefer the remembered game on the previous live channel.
-pub(crate) fn previous_channel(ui: Owner) {
+pub(crate) fn previous_channel(ui: Owner) -> bool {
     let Some(key) = crate::root::player::player(ui).previous_key() else {
-        return;
+        return false;
     };
     let Some(channel) = crate::wiring::runtime_owner::schedule().find_channel(&key) else {
-        return;
+        return false;
     };
-    crate::guide::lists::show_channel(ui, channel);
-    // A game its channel played comes back as a game, through the game's
-    // own path (its banner shows once it plays).
-    if crate::root::sports_watch::previous(ui, &key) {
-        return;
-    }
-    super::tune(ui, channel, Playback::Live, TuneGroup::Current);
-    crate::root::panels::present_started(
+    let started = super::enter_after(
         ui,
-        crate::root::panels::Started::Switch { touched: false },
+        TuneIntent::Channel {
+            channel,
+            playback: Playback::Live,
+            group: TuneGroup::Current,
+        },
+        || {
+            crate::guide::lists::show_channel(ui, channel);
+            // A game its channel played comes back as a game, through the
+            // game's own path (its banner shows once it plays).
+            !crate::root::sports_watch::previous(ui, &key)
+        },
     );
+    if started {
+        crate::root::panels::present_started(
+            ui,
+            crate::root::panels::Started::Switch { touched: false },
+        );
+    }
+    started
 }

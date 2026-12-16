@@ -442,7 +442,10 @@ fn go_live_keeps_the_group_saved_for_the_playing_channel() {
                     offset: 0,
                 }));
             let opens_before = fx.player.starting_selection();
-            crate::playback::player_keys::go_live(ui);
+            crate::playback::tune_entry::request_tune(
+                ui,
+                crate::kit::tune_ticket::TuneIntent::GoLive,
+            );
             assert_ne!(
                 fx.player.starting_selection(),
                 opens_before,

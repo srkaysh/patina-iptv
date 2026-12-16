@@ -58,16 +58,21 @@ fn commit(ui: nsh_core::prelude::Owner, identity: Option<iptv_search::ChannelId>
     {
         return;
     }
-    crate::guide::lists::show_channel(ui, channel);
-    crate::root::live_tune::enter(
+    let started = crate::root::live_tune::enter_after(
         ui,
         TuneIntent::Channel {
             channel,
             playback: crate::Playback::Live,
             group: TuneGroup::Current,
         },
+        || {
+            crate::guide::lists::show_channel(ui, channel);
+            true
+        },
     );
-    crate::root::panels::present_started(ui, crate::root::panels::Started::Watch);
+    if started {
+        crate::root::panels::present_started(ui, crate::root::panels::Started::Watch);
+    }
 }
 fn arm(ui: nsh_core::prelude::Owner) {
     let Some(surface) = crate::root::player::surface(ui) else {

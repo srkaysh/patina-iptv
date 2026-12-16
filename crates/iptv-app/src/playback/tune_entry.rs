@@ -65,6 +65,7 @@ mod tests {
                 }
             ),
             TuneIntent::LastChannel => "last-channel".to_owned(),
+            TuneIntent::GoLive => "go-live".to_owned(),
         });
     }
 
@@ -99,7 +100,7 @@ mod tests {
                         start: 60,
                         offset: 0,
                     }));
-                crate::playback::player_keys::go_live(ui);
+                request_tune(ui, TuneIntent::GoLive);
                 crate::playback::player_keys::apply(
                     ui,
                     RemoteKey::Back,
@@ -111,11 +112,7 @@ mod tests {
 
                 assert_eq!(
                     *seen.borrow(),
-                    [
-                        "tune 4 live continue",
-                        "last-channel",
-                        "tune 9 live current"
-                    ]
+                    ["go-live", "last-channel", "tune 9 live current"]
                 );
             })
         });

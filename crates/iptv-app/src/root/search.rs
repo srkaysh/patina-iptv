@@ -140,16 +140,21 @@ pub(crate) fn hooks(ui: nsh_core::prelude::Owner) -> SearchHooks {
                 return;
             }
             let now = crate::root::guide::focus_now(ui);
-            crate::guide::lists::tap(ui, channel, now);
-            crate::root::live_tune::enter(
+            let started = crate::root::live_tune::enter_after(
                 ui,
                 TuneIntent::Channel {
                     channel,
                     playback,
                     group: TuneGroup::Current,
                 },
+                || {
+                    crate::guide::lists::tap(ui, channel, now);
+                    true
+                },
             );
-            crate::root::panels::present_started(ui, crate::root::panels::Started::Watch);
+            if started {
+                crate::root::panels::present_started(ui, crate::root::panels::Started::Watch);
+            }
         }),
         sports_offered: Rc::new(move || crate::root::sports::search_offered(ui)),
         sports_matches: Rc::new(move |query| crate::root::sports::search_matches(ui, query)),

@@ -86,7 +86,7 @@ fn build_hooks(owner: Owner) -> PlayerHooks {
             if let Some(hooks) = owner.run(use_context::<TestTuneHooks>) {
                 return (hooks.entry)(intent);
             }
-            crate::root::live_tune::enter(owner, intent)
+            crate::root::live_tune::enter(owner, intent);
         }),
     }
 }

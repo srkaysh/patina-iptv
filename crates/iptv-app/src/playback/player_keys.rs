@@ -22,8 +22,10 @@ use iptv_presentation::panels::{Control, Pick, QuickAction};
 use iptv_presentation::zap::{ZapOrigin, zap_from_list};
 use nsh_core::prelude::Owner;
 
-use crate::kit::tune_ticket::{TuneGroup, TuneIntent};
-use crate::{Playback, ViewMode};
+#[cfg(test)]
+use crate::Playback;
+use crate::ViewMode;
+use crate::kit::tune_ticket::TuneIntent;
 
 /// The player's action for `key` after the settings that change it: the
 /// seek keys in a replay, and Up/Down's choice.
@@ -161,7 +163,7 @@ pub(crate) fn apply(
         Action::ShowChannels => crate::root::channels_list::open(ui, ListMode::Overlay),
         Action::ShowChannelsPreview => crate::root::channels_list::open(ui, ListMode::Preview),
         Action::Stop => stop_playback(ui),
-        Action::GoLive => go_live(ui),
+        Action::GoLive => crate::playback::tune_entry::request_tune(ui, TuneIntent::GoLive),
         _ => return false,
     }
     true
@@ -188,18 +190,6 @@ pub(crate) fn play_pause(ui: nsh_core::prelude::Owner, key: RemoteKey, press: Pr
 
 /// Long Back (or Stop): nothing plays (multiview's tiles neither); back to
 /// the guide.
-/// The Go Live key: from catch-up back to the live stream of the playing
-/// channel, asked of the tune owner as an ordinary channel tune.
-pub(crate) fn go_live(ui: Owner) {
-    if let (Some(channel), Playback::CatchUp { .. }) = (
-        crate::root::player::playing_untracked(ui),
-        crate::root::player::playback_untracked(ui),
-    ) {
-        crate::playback::tune_entry::tune_channel(ui, channel, Playback::Live, TuneGroup::Continue);
-        crate::root::panels::present_started(ui, crate::root::panels::Started::InPlace);
-    }
-}
-
 pub(crate) fn stop_playback(ui: nsh_core::prelude::Owner) {
     // A player window stops its own player only. The window leaves
     // compact and shows its guide, holding no stream, as whenever its

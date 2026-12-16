@@ -72,4 +72,6 @@ pub(crate) enum TuneIntent {
     },
     /// Return to the channel before this one.
     LastChannel,
+    /// From catch-up back to the live stream of the playing channel.
+    GoLive,
 }
