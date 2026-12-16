@@ -240,3 +240,94 @@ fn ui_parameter_counter_handles_refs_paths_generics_and_tests() {
     ";
     assert_eq!(ui_parameter_functions(&shipped(source)), 3);
 }
+
+/// Files other than the game guide's own route and Sports that start a
+/// game from a guide listing.
+fn game_listing_routes(file: &str, source: &str) -> bool {
+    if file.starts_with("root/sports") || file == "guide/lists.rs" {
+        return false;
+    }
+    source.contains("watch_guide_listing")
+        && rust_tokens(&shipped(source)).contains(&"watch_guide_listing")
+}
+
+/// A selection in game-guide mode has one route,
+/// `guide::lists::select_game_listing`. Entry points pass what they hand
+/// over instead of calling Sports themselves.
+#[test]
+fn game_guide_selections_take_one_route() {
+    let (root, files) = app_sources();
+    let problems: Vec<String> = files
+        .iter()
+        .map(|file| {
+            (
+                file_name(&root, file),
+                std::fs::read_to_string(file).unwrap(),
+            )
+        })
+        .filter(|(name, source)| game_listing_routes(name, source))
+        .map(|(name, _)| format!("{name} calls watch_guide_listing, use select_game_listing"))
+        .collect();
+    assert!(problems.is_empty(), "{}", problems.join("\n"));
+}
+
+#[test]
+fn game_listing_route_check_finds_direct_callers() {
+    let call =
+        "fn pick(ui: Owner) { crate::root::sports_watch::watch_guide_listing(ui, o, 1, None); }";
+    assert!(game_listing_routes("root/menu.rs", call));
+    assert!(!game_listing_routes("guide/lists.rs", call));
+    assert!(!game_listing_routes("root/sports.rs", call));
+    let test_only = "#[cfg(test)]\nmod tests { fn t() { watch_guide_listing(ui, o, 1, None); } }";
+    assert!(!game_listing_routes("root/menu.rs", test_only));
+}
+
+/// Files other than the input owner and Sports that read whether the
+/// "Is this…?" card is asking, by path or through an imported name.
+fn reads_game_check_from_sports(file: &str, source: &str) -> bool {
+    if file.starts_with("root/sports") || file == "shell/input.rs" || !source.contains("asking") {
+        return false;
+    }
+    let shipped = shipped(source);
+    let tokens = rust_tokens(&shipped);
+    tokens.contains(&"sports_watch")
+        && tokens.iter().enumerate().any(|(i, &token)| {
+            token == "asking"
+                && (i.checked_sub(1).and_then(|j| tokens.get(j)) == Some(&"::")
+                    || tokens.get(i + 1) == Some(&"("))
+        })
+}
+
+/// The Game Check input owner has one reader of Sports' card state:
+/// `InputOwner::game_check`. Other code asks the input owner.
+#[test]
+fn game_check_input_has_one_sports_reader() {
+    let (root, files) = app_sources();
+    let problems: Vec<String> = files
+        .iter()
+        .map(|file| {
+            (
+                file_name(&root, file),
+                std::fs::read_to_string(file).unwrap(),
+            )
+        })
+        .filter(|(name, source)| reads_game_check_from_sports(name, source))
+        .map(|(name, _)| format!("{name} reads sports_watch::asking, use InputOwner::game_check"))
+        .collect();
+    assert!(problems.is_empty(), "{}", problems.join("\n"));
+}
+
+#[test]
+fn game_check_reader_check_finds_paths_and_imports() {
+    let path = "fn shows(ui: Owner) -> bool { crate::root::sports_watch::asking(ui) }";
+    assert!(reads_game_check_from_sports("root/play_bar.rs", path));
+    let imported =
+        "use crate::root::sports_watch::{asking, key};\nfn shows(ui: Owner) -> bool { asking(ui) }";
+    assert!(reads_game_check_from_sports("shell/app.rs", imported));
+    assert!(!reads_game_check_from_sports("shell/input.rs", path));
+    assert!(!reads_game_check_from_sports("root/sports.rs", path));
+    let delegated = "fn shows(ui: Owner) -> bool { InputOwner::game_check(ui) }";
+    assert!(!reads_game_check_from_sports("root/play_bar.rs", delegated));
+    let words = "fn note() { log(\"asking\"); crate::root::sports_watch::key(ui, a); }";
+    assert!(!reads_game_check_from_sports("shell/app.rs", words));
+}
