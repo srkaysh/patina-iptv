@@ -1,5 +1,5 @@
-//! The show pipeline and the organization commit, each run for a playlist
-//! alone and in All playlists.
+//! The show pipeline, the organization commit, and last channel and resume,
+//! each for a playlist alone and in All playlists.
 
 use super::*;
 use crate::imports::{Imported, Streams};
@@ -206,5 +206,91 @@ fn organization_commit_reaches_the_guide_in_both_modes() {
         assert!(blocked(&owner, source, all, "one"));
         assert!(blocked(&owner, source, all, "two"));
         assert_playback(&owner, source, all);
+    });
+}
+
+/// Older versions saved a bare channel key, first in one `last_channel` file
+/// and later in one per playlist, and had no record for All playlists.
+#[test]
+fn files_saved_by_older_versions_resume_in_both_modes() {
+    for name in ["last_channel", "last_channel-"] {
+        run(async |owner| {
+            let source = playlist(&owner).await;
+            owner
+                .services()
+                .call(move |store| store.set_active_source(source))
+                .await
+                .unwrap();
+            let name = match name {
+                "last_channel" => name.to_owned(),
+                per_playlist => format!("{per_playlist}{}", source.0),
+            };
+            std::fs::write(owner.services().directory().join(name), "one").unwrap();
+            let alone = owner.load_last_watched(Some(source)).unwrap();
+            assert_eq!((alone.channel.as_str(), alone.group), ("one", None));
+            let all = crate::commands::combined_resume_key(&owner).await.unwrap();
+            assert_eq!(all, Some(qualified_key(source.0, "one")));
+            for all in [false, true] {
+                let resumed = early_resume(&owner, source, all).await;
+                assert_eq!(resumed, ("one".to_owned(), None));
+            }
+        });
+    }
+}
+
+/// What the early resume of `source` is asked to start, in one mode.
+async fn early_resume(
+    owner: &Rc<Runtime>,
+    source: SourceId,
+    all: bool,
+) -> (String, Option<String>) {
+    let asked = Rc::new(RefCell::new(None));
+    let seen = asked.clone();
+    owner.bind(move |event| {
+        if let RuntimeEvent::EarlyResume {
+            source, last, done, ..
+        } = event
+        {
+            let last = last.expect("a record to resume");
+            *seen.borrow_mut() = Some((source.id, last.channel, last.group));
+            let _ = done.send(false);
+        }
+    });
+    owner.catalog.set_combined(all);
+    if all {
+        opening::resume_combined(owner, schedule_view::generation(owner)).await;
+    } else {
+        let stored = crate::library::load(owner, source).unwrap();
+        opening::begin(owner, &stored).await;
+    }
+    let (id, channel, group) = asked.borrow_mut().take().expect("early resume asked");
+    assert_eq!(id, source);
+    (channel, group)
+}
+
+/// Both modes hand the shell the playlist's own channel key. The group stays
+/// named as the guide about to be shown names it.
+#[test]
+fn a_remembered_tune_resumes_in_both_modes() {
+    both_modes(async |owner, source, all| {
+        let (key, group) = if all {
+            (
+                qualified_key(source.0, "two"),
+                qualified_key(source.0, "news"),
+            )
+        } else {
+            ("two".to_owned(), "news".to_owned())
+        };
+        owner.remember_last_watched(Some(source), &key, Some(&group));
+        // The playlist's own record, whichever mode it was watched in.
+        let own = owner.load_last_watched(Some(source)).unwrap();
+        assert_eq!(
+            (own.channel.as_str(), own.group.as_deref()),
+            ("two", Some("news"))
+        );
+        assert_eq!(
+            early_resume(&owner, source, all).await,
+            ("two".to_owned(), Some(group))
+        );
     });
 }
