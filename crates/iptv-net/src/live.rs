@@ -63,6 +63,8 @@ const NULL_PACKET: [u8; 188] = {
 
 #[derive(Default)]
 struct Buffer {
+    #[cfg(test)]
+    ingest_task: Option<tokio::task::Id>,
     chunks: VecDeque<(u64, Arc<[u8]>)>,
     /// Arrival timestamp per retained chunk sequence, so slow readers measure
     /// provider quiet time from the first subsequent chunk rather than a later
@@ -205,6 +207,10 @@ impl LiveInput {
             partial: false,
         };
         tokio::spawn(async move {
+            #[cfg(test)]
+            {
+                sink.shared.lock().ingest_task = Some(tokio::task::id());
+            }
             let mut state = CaptureState::default();
             let canceled_preparation = async {
                 prepare_cancel.canceled().await;

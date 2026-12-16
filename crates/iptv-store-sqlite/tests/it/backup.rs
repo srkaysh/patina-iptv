@@ -364,16 +364,14 @@ fn rows(db: &Connection, table: &str) -> i64 {
 
 #[test]
 fn snapshot_drops_downloaded_programs_but_keeps_guide_setup_and_reads_as_never_downloaded() {
+    use crate::epg_synth::NOW;
     use iptv_import::{Decision, RefreshPolicy, RefreshReason, Trigger, decide};
     use iptv_store_sqlite::GuideSource;
     let dir = tempfile::tempdir().unwrap();
     let live = dir.path().join("live.sqlite");
     let archive = dir.path().join("archive.sqlite");
-    let now = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap()
-        .as_secs() as i64;
     let mut store = Store::open(&live).unwrap();
+    store.set_clock(|| NOW);
     let id = store.add_source(&m3u_source("Generated playlist")).unwrap();
     store
         .set_guide_sources(
@@ -388,18 +386,18 @@ fn snapshot_drops_downloaded_programs_but_keeps_guide_setup_and_reads_as_never_d
             }],
         )
         .unwrap();
-    stored_guide(&mut store, id, now);
+    stored_guide(&mut store, id, NOW);
     Connection::open(&live)
         .unwrap()
         .execute(
             "INSERT INTO guide_repair_commits (id, source_id, source_incarnation, created_at,
                  expires_at, payload)
              VALUES ('generated-repair', ?1, 'generated', ?2, ?3, '{}')",
-            rusqlite::params![id.0, now, now + 86_400],
+            rusqlite::params![id.0, NOW, NOW + 86_400],
         )
         .unwrap();
     let before = store.epg_guide(id).unwrap().unwrap();
-    assert!(before.replaced_at.is_some_and(|at| at >= now));
+    assert_eq!(before.replaced_at, Some(NOW));
     // A full copy (the live file after a checkpoint) for the size comparison.
     let full = dir.path().join("full.sqlite");
     Connection::open(&live)
@@ -463,7 +461,7 @@ fn snapshot_drops_downloaded_programs_but_keeps_guide_setup_and_reads_as_never_d
                 &state.configs(),
                 7,
                 Some(&state.refresh_state()),
-                now
+                NOW
             ),
             Decision::Keep { .. }
         ));
@@ -476,7 +474,7 @@ fn snapshot_drops_downloaded_programs_but_keeps_guide_setup_and_reads_as_never_d
                 &guide.configs(),
                 7,
                 Some(&guide.refresh_state()),
-                now
+                NOW
             ),
             Decision::Refresh(RefreshReason::NeverFetched)
         );

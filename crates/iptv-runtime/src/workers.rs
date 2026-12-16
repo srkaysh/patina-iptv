@@ -373,30 +373,31 @@ mod tests {
     fn many_sources_share_two_workers() {
         let pool = pool(2, 32);
         let (started, received) = mpsc::channel();
-        let gate = Arc::new((Mutex::new(false), Condvar::new()));
         for source in 0..20 {
             let started = started.clone();
-            let gate = gate.clone();
             assert!(pool.submit(
                 false,
                 Box::new(move || {
-                    started.send(source).unwrap();
-                    let (lock, ready) = &*gate;
-                    let mut released = lock.lock().unwrap();
-                    while !*released {
-                        released = ready.wait(released).unwrap();
+                    // The receiver owns the release. Even unwinding drops every
+                    // sender, including any still queued in the start channel.
+                    let (release, held) = mpsc::channel::<()>();
+                    if started.send((source, release)).is_ok() {
+                        let _ = held.recv();
                     }
                 })
             ));
         }
-        received.recv_timeout(Duration::from_secs(5)).unwrap();
-        received.recv_timeout(Duration::from_secs(5)).unwrap();
-        assert!(received.recv_timeout(Duration::from_millis(100)).is_err());
-        *gate.0.lock().unwrap() = true;
-        gate.1.notify_all();
+        drop(started);
+        let first = received.recv_timeout(Duration::from_secs(5)).unwrap();
+        let second = received.recv_timeout(Duration::from_secs(5)).unwrap();
+        // Both workers have taken their jobs and cannot return before release.
+        let active = pool.shared.state.lock().unwrap().active;
+        let snapshot = (pool.workers, active);
+        drop((first, second));
         for _ in 2..20 {
-            received.recv_timeout(Duration::from_secs(5)).unwrap();
+            drop(received.recv_timeout(Duration::from_secs(5)).unwrap());
         }
+        assert_eq!(snapshot, (2, 2));
     }
 
     #[test]

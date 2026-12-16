@@ -63,7 +63,7 @@ pub enum Cmd {
     Panic,
     /// A response-only command, after consuming every native event and wakeup.
     #[cfg(all(test, target_os = "linux"))]
-    QuietReply,
+    QuietReply(Arc<AtomicBool>),
     /// Test observation of this worker's actual guarded downstream relay.
     #[cfg(all(test, target_os = "linux"))]
     WriteTimeouts(Sender<usize>),
@@ -307,7 +307,13 @@ fn run(
         }
         let cmds = queue.lock().map(|mut q| std::mem::take(&mut *q));
         let mut sent = false;
+        #[cfg(all(test, target_os = "linux"))]
+        let mut quiet_reply = None;
         for cmd in cmds.unwrap_or_default() {
+            #[cfg(all(test, target_os = "linux"))]
+            if let Cmd::QuietReply(marker) = &cmd {
+                quiet_reply = Some(marker.clone());
+            }
             for note in execute(mpv, cmd, bridge, &stats) {
                 sent |= tx.send(note).is_ok();
             }
@@ -411,7 +417,15 @@ fn run(
             }
         }
         if sent {
+            #[cfg(all(test, target_os = "linux"))]
+            if let Some(marker) = &quiet_reply {
+                marker.store(true, Ordering::Relaxed);
+            }
             notify();
+            #[cfg(all(test, target_os = "linux"))]
+            if let Some(marker) = quiet_reply {
+                marker.store(false, Ordering::Relaxed);
+            }
         }
         if measure && bridge.guarded {
             stats.sample(mpv);
@@ -434,7 +448,7 @@ fn execute(mpv: &Mpv, cmd: Cmd, bridge: &mut Bridge, stats: &PlaybackStats) -> V
         #[cfg(all(test, target_os = "linux"))]
         Cmd::Panic => std::panic::resume_unwind(Box::new("synthetic control thread failure")),
         #[cfg(all(test, target_os = "linux"))]
-        Cmd::QuietReply => {
+        Cmd::QuietReply(_) => {
             // Only used with an idle fixture. Consume even a pending command
             // wakeup, so no unrelated native event can publish this reply.
             loop {
@@ -1730,24 +1744,31 @@ mod tests {
     fn response_only_commands_notify_without_another_native_event() {
         let mpv = mpv();
         let (woke_tx, woke) = channel();
+        let replied = Arc::new(AtomicBool::new(false));
+        let observed = replied.clone();
         let worker = Worker::spawn(mpv, 0, move || {
-            let _ = woke_tx.send(());
-        });
-        worker.send(Cmd::QuietReply);
-        let deadline = Instant::now() + Duration::from_secs(10);
-        loop {
-            woke.recv_timeout(deadline.saturating_duration_since(Instant::now()))
-                .expect("response-only command must notify without a second command");
-            // Read only after the callback: directly polling replies would
-            // hide the missing UI notification this regression targets.
-            if worker
-                .notes
-                .try_iter()
-                .any(|note| matches!(note, Note::Width(12_345)))
-            {
-                break;
+            // Only the worker iteration that sent the quiet reply arms this.
+            if observed.load(Ordering::Relaxed) {
+                let _ = woke_tx.send(());
             }
-        }
+        });
+        worker.send(Cmd::QuietReply(replied));
+        woke.recv_timeout(Duration::from_secs(10))
+            .expect("response-only command must notify after producing its reply");
+        // Read only after the callback. Polling the notes directly would hide
+        // the missing UI notification this test targets.
+        let notes: Vec<_> = worker.notes.try_iter().collect();
+        assert!(
+            notes.iter().any(|note| matches!(note, Note::Width(12_345))),
+            "the notification must accompany the quiet reply"
+        );
+        assert!(
+            !matches!(
+                worker.notes.try_recv(),
+                Err(std::sync::mpsc::TryRecvError::Disconnected)
+            ),
+            "the worker stayed alive after its response"
+        );
     }
 
     /// mpv shutting down ends the thread.

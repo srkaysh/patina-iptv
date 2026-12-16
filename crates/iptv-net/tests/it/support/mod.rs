@@ -13,6 +13,13 @@ pub mod synth;
 
 use synth::SimRequest;
 
+/// Keep this socket alive through the request so no listener can claim its port.
+pub fn refused_endpoint() -> tokio::net::TcpSocket {
+    let socket = tokio::net::TcpSocket::new_v4().unwrap();
+    socket.bind(([127, 0, 0, 1], 0).into()).unwrap();
+    socket
+}
+
 /// What the handler answers.
 #[derive(Clone, Debug, Default)]
 pub struct Resp {
