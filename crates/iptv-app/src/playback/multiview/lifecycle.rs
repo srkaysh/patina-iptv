@@ -30,6 +30,8 @@ pub fn follow(ui: nsh_core::prelude::Owner) -> bool {
             .is_allowed()
             .then_some(row)
     });
+    // Before the tiles go: removing the tile a Replace pick targets resets it.
+    let picking = untracked(|| super::picking(ui));
     let Some(retained) = crate::root::multiview::retain_surfaces(ui, resolved) else {
         return false;
     };
@@ -51,7 +53,7 @@ pub fn follow(ui: nsh_core::prelude::Owner) -> bool {
     }
     if !retained.any {
         // As `end` does: a picker left open would have no session to pick for.
-        dismiss_picker(ui, untracked(|| super::picking(ui)));
+        dismiss_picker(ui, picking);
         crate::root::multiview::command(ui, MultiviewCommand::Clear);
         #[cfg(test)]
         tests::observe_refresh(ui);
