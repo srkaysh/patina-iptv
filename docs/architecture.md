@@ -613,6 +613,22 @@ evidence of the kind it cites.
   bar, panels and live tune stay tied to Sports through hooks and the
   tune protocol. Sports answers change during one playback, so a fact
   copied into the player would go stale.
+- **Layers below the coordinating code stay modules of `iptv-app`**
+  (project owner, 2026-12-16). `host/`, `kit/` and `stores/` are kept
+  apart by cutting upward references and by the zero-checks in
+  [the architecture checks](../crates/iptv-app/tests/app/architecture/),
+  not by extracting crates. A trial moved `host/` into its own crate
+  ([#1057](https://github.com/teng-lin/patina-iptv/pull/1057), closed
+  unmerged). It compiled and passed the focused host tests, but it removed
+  no dependency, because `host/` already had no production reference up
+  into the app and two checks enforced that. The compiler would have
+  enforced the same rule, at the cost of 366 items made `pub` (which
+  loses dead-code detection), a `test-helpers` feature because `cfg(test)`
+  does not cross crates, NSH macros that must sit at a crate root, CI path
+  filters and path-keyed inventories that stop covering the moved files.
+  `kit/` still had 20 references up into `wiring/` and `stores/` had one,
+  so neither could move. Revisit only for a measured edit-loop cost or
+  another host that reuses the code.
 
 ## Refactoring scorecard
 
