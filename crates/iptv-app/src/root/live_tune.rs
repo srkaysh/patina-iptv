@@ -31,7 +31,8 @@ use crate::stores::window::WindowSet;
 
 mod selection;
 pub(super) use selection::{
-    PriorLive, cancel, channel_identity, current_channel, played_live_key, ready_replay_key, reuse_guide, start_main, starting,
+    PriorLive, cancel, channel_identity, current_channel, played_live_key, ready_replay_key,
+    reuse_guide, start_main, starting,
 };
 pub(crate) use selection::{notify, previous_channel, previous_key};
 
@@ -209,7 +210,10 @@ impl LiveTuneEpoch {
                 match effect {
                     Effect::SupersedeSelection => {
                         // Ended handlers must only retire the old choice.
-                        notify(self.owner, self.store.select(SelectionStep::Supersede).outcome);
+                        notify(
+                            self.owner,
+                            self.store.select(SelectionStep::Supersede).outcome,
+                        );
                     }
                     Effect::DropWork { slot, ticket } => {
                         crate::root::sports_tune::drop_work(self.owner, slot, ticket);
@@ -252,7 +256,10 @@ impl LiveTuneEpoch {
                     }
                     Effect::RequestSelection(ticket) => {
                         if let Some(id) = self.id(ticket) {
-                            notify(self.owner, self.store.select(SelectionStep::Request(id)).outcome);
+                            notify(
+                                self.owner,
+                                self.store.select(SelectionStep::Request(id)).outcome,
+                            );
                         }
                     }
                     Effect::CancelSelection(ticket) => {
@@ -408,7 +415,10 @@ impl LiveTuneEpoch {
 
     pub(super) fn cancel_selection(self, id: TuneId) {
         if id.is_main() {
-            notify(self.owner, self.store.select(SelectionStep::Cancel(id)).outcome);
+            notify(
+                self.owner,
+                self.store.select(SelectionStep::Cancel(id)).outcome,
+            );
         }
     }
 

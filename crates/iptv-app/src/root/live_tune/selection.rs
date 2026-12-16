@@ -59,7 +59,8 @@ pub(crate) fn current_channel(ui: Owner) -> Option<Identity> {
 pub(crate) fn played_live_key(ui: Owner) -> Option<String> {
     let key = current_key(ui)?;
     let player = crate::root::player::try_player(ui)?;
-    let abandoned = untracked(|| LiveTuneEpoch::of(ui)).and_then(|epoch| epoch.selection().abandoned);
+    let abandoned =
+        untracked(|| LiveTuneEpoch::of(ui)).and_then(|epoch| epoch.selection().abandoned);
     (crate::root::player::playback(ui) == Playback::Live
         && player
             .main()
@@ -73,7 +74,8 @@ pub(crate) fn played_live_key(ui: Owner) -> Option<String> {
 /// player's, read as a tracked value; the start is the tune's.
 pub(crate) fn previous_key(ui: Owner) -> Option<String> {
     let player = crate::root::player::try_player(ui)?;
-    let provisional = untracked(|| LiveTuneEpoch::of(ui)).and_then(|epoch| epoch.selection().provisional);
+    let provisional =
+        untracked(|| LiveTuneEpoch::of(ui)).and_then(|epoch| epoch.selection().provisional);
     player.with_history(|history| {
         let current = history.current();
         if provisional
@@ -177,7 +179,8 @@ pub(crate) fn cancel(ui: Owner, id: TuneId, prior: Option<PriorLive>) {
     // C can still be waiting while the superseded B occupies the surface.
     // In that case Back restores A, just as it would during B's own start.
     let facts = epoch.selection();
-    let displaced = facts.starting == Some(id) || session.is_some_and(|session| facts.abandoned(session));
+    let displaced =
+        facts.starting == Some(id) || session.is_some_and(|session| facts.abandoned(session));
     // The prior channel, asked for by the state when the choice displaced
     // a stream: answers whether nothing replaced the displaced session.
     let try_prior = || {
@@ -266,7 +269,12 @@ pub(super) fn observe(ui: Owner, surface: usize, session: u64, phase: &Phase) {
         return;
     }
     if let Some(epoch) = LiveTuneEpoch::of(ui) {
-        apply(ui, epoch.store.select(SelectionStep::Observe { session, phase }));
+        apply(
+            ui,
+            epoch
+                .store
+                .select(SelectionStep::Observe { session, phase }),
+        );
     }
 }
 
@@ -277,9 +285,11 @@ pub(super) fn continued(ui: Owner, surface: usize, previous: u64, next: u64, kin
         return;
     }
     if let Some(epoch) = LiveTuneEpoch::of(ui) {
-        epoch
-            .store
-            .select(SelectionStep::Rebind { previous, next, kind });
+        epoch.store.select(SelectionStep::Rebind {
+            previous,
+            next,
+            kind,
+        });
     }
     crate::root::sports_watch::rebind_replay(ui, previous, next);
 }

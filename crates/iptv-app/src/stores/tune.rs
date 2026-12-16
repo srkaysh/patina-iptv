@@ -38,7 +38,10 @@ pub(crate) enum SelectionStep<'a> {
     /// The surface left live play; the choice and its binding end.
     Stop,
     /// An already playing session of `session` serves the waiting `id`.
-    Reuse { id: TuneId, session: u64 },
+    Reuse {
+        id: TuneId,
+        session: u64,
+    },
     /// The admitted `id` opens `session`.
     Bind {
         id: TuneId,
@@ -53,7 +56,10 @@ pub(crate) enum SelectionStep<'a> {
         kind: Reopen,
     },
     /// The accepted health phase of `session`.
-    Observe { session: u64, phase: &'a Phase },
+    Observe {
+        session: u64,
+        phase: &'a Phase,
+    },
 }
 
 /// What the main surface's choice answers about itself, read together.
@@ -196,7 +202,9 @@ impl TuneStore {
     }
 }
 
-fn ended(outcome: Option<iptv_presentation::playback::Outcome<TuneId>>) -> Decision<TuneId, LiveHistory> {
+fn ended(
+    outcome: Option<iptv_presentation::playback::Outcome<TuneId>>,
+) -> Decision<TuneId, LiveHistory> {
     Decision {
         outcome,
         history: None,

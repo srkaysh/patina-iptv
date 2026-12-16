@@ -89,11 +89,7 @@ fn a_main_health_update_reports_its_phase_and_a_tiles_does_not() {
                 .update(|health| session = health.start(true, 1_000));
             assert!(seen.borrow().is_empty(), "minting a session is not a phase");
 
-            crate::playback::player::on_state(
-                fx.owner,
-                0,
-                iptv_core::playback::PlayerState::Ready,
-            );
+            crate::playback::player::on_state(fx.owner, 0, iptv_core::playback::PlayerState::Ready);
             let reported = seen.borrow().clone();
             assert_eq!(reported.len(), 1, "{reported:?}");
             assert!(
@@ -106,11 +102,7 @@ fn a_main_health_update_reports_its_phase_and_a_tiles_does_not() {
                 .stream(1)
                 .health
                 .update(|health| _ = health.start(true, 1_000));
-            crate::playback::player::on_state(
-                fx.owner,
-                1,
-                iptv_core::playback::PlayerState::Ready,
-            );
+            crate::playback::player::on_state(fx.owner, 1, iptv_core::playback::PlayerState::Ready);
             assert!(seen.borrow().is_empty(), "{:?}", seen.borrow());
         })
     });

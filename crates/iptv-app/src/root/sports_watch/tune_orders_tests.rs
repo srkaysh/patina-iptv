@@ -177,11 +177,7 @@ fn starting_game(
     let id = started.expect("registered tune id");
     let watch = state(ui).expect("sports watch state");
     assert!(watch.pending.with_untracked(|slot| slot.is_some()));
-    assert_eq!(
-        fx.starting(),
-        Some(id),
-        "the selection is starting it"
-    );
+    assert_eq!(fx.starting(), Some(id), "the selection is starting it");
     assert!(epoch.continues(id), "the tune is current");
     Starting {
         fx,

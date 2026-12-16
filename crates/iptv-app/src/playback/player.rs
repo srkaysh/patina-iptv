@@ -641,7 +641,11 @@ impl Player {
         group: Option<String>,
         keep_group: bool,
     ) {
-        if self.main().key.with_untracked(|shown| shown.as_ref() != Some(&key)) {
+        if self
+            .main()
+            .key
+            .with_untracked(|shown| shown.as_ref() != Some(&key))
+        {
             return;
         }
         let changed = self.remember_live_channel(&key);
