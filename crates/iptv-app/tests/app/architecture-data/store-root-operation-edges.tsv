@@ -1049,6 +1049,7 @@ root/sports.rs	root::sports_watch::details_event
 root/sports.rs	root::sports_watch::hand_off_to_channel
 root/sports.rs	root::sports_watch::is_confirmed
 root/sports.rs	root::sports_watch::playing
+root/sports.rs	root::sports_watch::protected_replay_event
 root/sports.rs	root::sports_watch::provide
 root/sports.rs	root::sports_watch::replay_protects_scores
 root/sports.rs	root::sports_watch::returns_to_hub

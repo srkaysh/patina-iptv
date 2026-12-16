@@ -529,6 +529,7 @@ root/sports_watch.rs	open_hub	builder-or-workflow	-
 root/sports_watch.rs	pick	builder-or-workflow	-
 root/sports_watch.rs	playing	forwarder	-
 root/sports_watch.rs	previous	builder-or-workflow	-
+root/sports_watch.rs	protected_replay_event	builder-or-workflow	-
 root/sports_watch.rs	provide	builder-or-workflow	-
 root/sports_watch.rs	question	builder-or-workflow	-
 root/sports_watch.rs	rebind_replay	command	-
