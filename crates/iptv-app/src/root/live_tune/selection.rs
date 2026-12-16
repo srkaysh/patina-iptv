@@ -198,9 +198,8 @@ pub(crate) fn previous_channel(ui: Owner) {
         return;
     }
     crate::playback::player::play(ui, channel, Playback::Live, TuneGroup::Current);
-    if crate::root::chrome::mode_untracked(ui) == crate::ViewMode::Fullscreen
-        && crate::wiring::settings::flag(iptv_settings::keys::INFO_ON_SWITCH)
-    {
-        crate::root::panels::show_playing(ui);
-    }
+    crate::root::panels::present_started(
+        ui,
+        crate::root::panels::Started::Switch { touched: false },
+    );
 }

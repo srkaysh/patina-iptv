@@ -243,13 +243,7 @@ pub(crate) fn select(
             && crate::root::player::playing_untracked(ui) == Some(channel)
             && crate::root::player::playback_untracked(ui) == playback
         {
-            crate::root::chrome::apply(
-                ui,
-                crate::root::chrome::ChromeCommand::ApplyMode(
-                    crate::kit::mode::Action::EnterFullscreen,
-                ),
-            );
-            crate::root::panels::show_playing(ui);
+            crate::root::panels::present_started(ui, crate::root::panels::Started::Watch);
             if let Some(list) = missing_handler {
                 crate::playback::external_player::missing_handler(ui, list);
             }

@@ -8,6 +8,7 @@ mod media;
 mod multiview;
 mod on_demand;
 mod pip;
+mod present;
 mod recover;
 mod resume;
 pub(crate) mod seeded;

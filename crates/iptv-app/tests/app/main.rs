@@ -87,6 +87,7 @@ mod phone_windows;
 mod pip_control;
 mod play_bar_customization;
 mod pointer;
+mod present_started_callers;
 mod rate_match;
 mod record_now_hosts;
 mod recorder_startup;

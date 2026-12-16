@@ -30,7 +30,7 @@ const PICKER: &str = "id:multiview-picker";
 const MENU: &str = "id:multiview-menu";
 
 /// The tile showing `n`'s channel.
-fn tile(n: usize) -> String {
+pub(crate) fn tile(n: usize) -> String {
     format!("id:multiview-ui >> role:button[/^{}/]", channel(n))
 }
 
@@ -63,7 +63,7 @@ fn badges(app: &Headless, tiles: usize, n: usize) {
 }
 
 /// Picks `n` in the open multiview picker.
-fn pick(app: &mut Headless, n: usize) {
+pub(crate) fn pick(app: &mut Headless, n: usize) {
     let row = format!("{PICKER} >> text:/  {}$/", channel(n));
     step(app.wait_for(&row));
     step(app.press(&row));
