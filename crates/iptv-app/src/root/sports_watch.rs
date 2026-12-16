@@ -2136,7 +2136,13 @@ mod tests {
                     epoch.provide();
                     provide(ui);
                     let t = option.airing;
-                    let store = SportsStore::new(Hooks::default(), now(), t, t);
+                    let store = SportsStore::new(
+                        Hooks::default(),
+                        crate::stores::surfaces::SurfacesStore::new(),
+                        now(),
+                        t,
+                        t,
+                    );
                     crate::root::sports::provide_test_hub(store);
                     store.control(SportsControl::Scores);
                     epoch
@@ -2823,7 +2829,13 @@ mod replay_title_tests {
                 let ui = Owner::current();
                 crate::stores::window::FixtureStores::default().provide();
                 let interval = Interval::new(100, 400).unwrap();
-                let store = SportsStore::new(Hooks::default(), 200, interval, interval);
+                let store = SportsStore::new(
+                    Hooks::default(),
+                    crate::stores::surfaces::SurfacesStore::new(),
+                    200,
+                    interval,
+                    interval,
+                );
                 crate::root::sports::provide_test_hub(store);
                 store.control(SportsControl::Scores);
                 let option = WatchOption {
