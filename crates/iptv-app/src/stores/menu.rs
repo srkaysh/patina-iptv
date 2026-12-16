@@ -439,6 +439,9 @@ pub(crate) struct MenuStore {
     tasks: Stored<Rc<dyn TaskPort>>,
     notices: Stored<Rc<dyn NoticePort>>,
     hooks: Stored<MenuHooks>,
+    /// Times the window's menu bind effect has run.
+    #[cfg(test)]
+    bind_runs: Stored<usize>,
 }
 
 impl MenuStore {
@@ -461,6 +464,8 @@ impl MenuStore {
             tasks: stored(Rc::new(tasks) as Rc<dyn TaskPort>),
             notices: stored(Rc::new(notices) as Rc<dyn NoticePort>),
             hooks: stored(hooks),
+            #[cfg(test)]
+            bind_runs: stored(0),
         }
     }
 
@@ -2392,6 +2397,23 @@ fn external_player_reset_rows() -> Vec<Row> {
 
 fn notify_save_error(port: &dyn MenuPort, error: iptv_runtime::model::SaveError) {
     port.notify_raw(&crate::kit::settings_words::save_error(&error));
+}
+
+/// Test-only reads of what the window's bind steps did. They live in a
+/// `#[cfg(test)]` module so the production public-function counts stay put.
+#[cfg(test)]
+mod bind_probe {
+    use super::*;
+
+    impl MenuStore {
+        pub(crate) fn note_bind_run(&self) {
+            self.bind_runs.with(|runs| *runs += 1);
+        }
+
+        pub(crate) fn bind_runs(&self) -> usize {
+            self.bind_runs.with(|runs| *runs)
+        }
+    }
 }
 
 #[cfg(test)]

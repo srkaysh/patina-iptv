@@ -269,7 +269,7 @@ fn sports_state(ui: Owner) -> Option<State> {
     }
     let player = crate::root::player::try_player(ui)?;
     let main = player.main();
-    if player.cast().restriction().is_some()
+    if super::player::cast_playback(ui).restriction().is_some()
         || player.vod.with(Option::is_some)
         || player.recorded.with(Option::is_some)
         || !main.native_published()

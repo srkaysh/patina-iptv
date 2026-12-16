@@ -139,6 +139,25 @@ pub enum SettingsGuard<'a> {
 }
 
 impl SettingsGuard<'_> {
+    fn evaluate(
+        self,
+        scope: impl FnOnce() -> SettingsPinScope,
+        has_pin: impl FnOnce() -> bool,
+        settings_allowed: impl FnOnce() -> bool,
+    ) -> bool {
+        match self {
+            Self::SettingsArea => {
+                scope() == SettingsPinScope::BlockedContentAndSettings && !settings_allowed()
+            }
+            Self::ConfiguredPin => has_pin() && !settings_allowed(),
+            Self::SettingEdit(key) => {
+                (key.starts_with("parental.")
+                    || scope() == SettingsPinScope::BlockedContentAndSettings)
+                    && (!has_pin() || !settings_allowed())
+            }
+        }
+    }
+
     /// Evaluates this guard against a typed scope, PIN presence, and live
     /// settings grant state.
     pub fn requires_pin(
@@ -147,17 +166,7 @@ impl SettingsGuard<'_> {
         has_pin: bool,
         settings_allowed: bool,
     ) -> bool {
-        match self {
-            Self::SettingsArea => {
-                scope == SettingsPinScope::BlockedContentAndSettings && !settings_allowed
-            }
-            Self::ConfiguredPin => has_pin && !settings_allowed,
-            Self::SettingEdit(key) => {
-                (key.starts_with("parental.")
-                    || scope == SettingsPinScope::BlockedContentAndSettings)
-                    && (!has_pin || !settings_allowed)
-            }
-        }
+        self.evaluate(|| scope, || has_pin, || settings_allowed)
     }
 }
 
@@ -778,20 +787,11 @@ impl Runtime {
     /// Evaluates a typed [`SettingsGuard`] against the live PIN scope,
     /// credential presence, and active settings grant.
     pub fn parental_settings_guard(&self, guard: SettingsGuard<'_>) -> bool {
-        match guard {
-            SettingsGuard::SettingsArea => {
-                self.parental_pin_scope() == SettingsPinScope::BlockedContentAndSettings
-                    && !self.parental_settings_allowed()
-            }
-            SettingsGuard::ConfiguredPin => {
-                self.parental_has_pin() && !self.parental_settings_allowed()
-            }
-            SettingsGuard::SettingEdit(key) => {
-                (key.starts_with("parental.")
-                    || self.parental_pin_scope() == SettingsPinScope::BlockedContentAndSettings)
-                    && (!self.parental_has_pin() || !self.parental_settings_allowed())
-            }
-        }
+        guard.evaluate(
+            || self.parental_pin_scope(),
+            || self.parental_has_pin(),
+            || self.parental_settings_allowed(),
+        )
     }
     pub async fn parental_set_blocked(&self, target: Target, blocked: bool) -> Result<(), Error> {
         self.parental_refresh().await?;
@@ -2470,6 +2470,7 @@ mod source_tests {
         assert!(owner.parental_settings_guard(SettingsGuard::SettingEdit("guide.autoplay")));
         assert!(owner.parental_settings_guard(SettingsGuard::SettingEdit("parental.live_enabled")));
 
+        assert!(owner.flush_files(std::time::Duration::from_secs(2)));
         assert!(owner.drain_services());
 
         // Reopened persisted runtime pre-refresh (!ready) with BlockedContentAndSettings:
@@ -2490,5 +2491,21 @@ mod source_tests {
         assert!(
             reopened.parental_settings_guard(SettingsGuard::SettingEdit("parental.live_enabled"))
         );
+        // Guard evaluation short-circuits before checking the live grant when scope/PIN already decides.
+        assert!(!SettingsGuard::SettingsArea.evaluate(
+            || SettingsPinScope::BlockedContent,
+            || panic!("SettingsArea must not query has_pin"),
+            || panic!("SettingsArea must not query settings_allowed under BlockedContent"),
+        ));
+        assert!(!SettingsGuard::ConfiguredPin.evaluate(
+            || panic!("ConfiguredPin must not query scope"),
+            || false,
+            || panic!("ConfiguredPin must not query settings_allowed without a PIN"),
+        ));
+        assert!(!SettingsGuard::SettingEdit("guide.autoplay").evaluate(
+            || SettingsPinScope::BlockedContent,
+            || panic!("ordinary SettingEdit must not query has_pin under BlockedContent"),
+            || panic!("ordinary SettingEdit must not query settings_allowed under BlockedContent"),
+        ));
     }
 }

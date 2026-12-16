@@ -2884,6 +2884,54 @@ fn guide_group_steps_keep_up_with_the_keys() {
     }
 }
 
+/// #556: a tap on a groups entry acts on the list on screen. A step's owed
+/// preview is dropped, so the tapped group shows and the step's group never
+/// replaces it once the wait would have ended (`guide::lists::forgo_preview`).
+#[test]
+fn a_tap_on_a_group_drops_the_preview_a_step_still_owes() {
+    let Some(home) = tv_isolated!() else { return };
+    let opening = iptv_runtime::boundary_delay::hold_next("stored_opening", "guide_window");
+    let playlist = large_playlist(10, 20);
+    let (mut fixture, _lifetime, _) = tv_with(
+        home,
+        |_| {},
+        |path, source| {
+            let m3u = iptv_providers::m3u::parse_m3u(&playlist);
+            crate::isolated::open_database(path)
+                .unwrap()
+                .replace_catalog(source, &m3u.groups, &m3u.channels.items, &[], &[])
+                .unwrap();
+        },
+    );
+    let app = &mut fixture.app;
+    step(
+        app.wait_outside("startup guide window held", Duration::from_secs(5), || {
+            opening.is_entered()
+        }),
+    );
+    hold(app, RemoteKey::Left, 600, true);
+    step(app.wait_for("id:guide-groups >> text:Favorites"));
+    for _ in 0..10 {
+        if selected(app, "guide-groups >> role:tab[Generated 00]") {
+            break;
+        }
+        step_group_down(app);
+    }
+    step(app.wait_for("id:guide-ui >> text:/Generated 00-000/"));
+    // A step to Generated 01 leaves its list owed: the guide still shows 00.
+    step(app.remote_tap(RemoteKey::Down));
+    assert!(shows(app, "id:guide-ui >> text:/Generated 00-000/"));
+    assert!(!selected(app, "guide-groups >> role:tab[Generated 01]"));
+    // A tap on Generated 05 shows that group, not the owed one.
+    step(app.press("id:guide-groups >> role:tab[Generated 05]"));
+    step(app.wait_for("id:guide-ui >> text:/Generated 05-000/"));
+    assert!(selected(app, "guide-groups >> role:tab[Generated 05]"));
+    // Past the wait the owed step would have fired in, Generated 05 stays.
+    step(app.run_for(Duration::from_millis(600)));
+    assert!(shows(app, "id:guide-ui >> text:/Generated 05-000/"));
+    assert!(!selected(app, "guide-groups >> role:tab[Generated 01]"));
+}
+
 /// #556: a key the player takes first (a zap here) right after a step
 /// through the guide's groups acts on the group the focus is on, not on
 /// the list the guide still shows.

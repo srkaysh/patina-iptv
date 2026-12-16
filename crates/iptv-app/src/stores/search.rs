@@ -217,6 +217,9 @@ pub(crate) struct SearchStore {
     screen: Signal<Option<SearchScreen>>,
     debounce_generation: Stored<u64>,
     deps: Stored<SearchDeps>,
+    /// Times the window's data-changed effect has called `on_data_changed`.
+    #[cfg(test)]
+    data_checks: Stored<usize>,
 }
 
 impl SearchStore {
@@ -233,6 +236,8 @@ impl SearchStore {
             owner: Owner::current(),
             screen: signal(None),
             debounce_generation: stored(0),
+            #[cfg(test)]
+            data_checks: stored(0),
             deps: stored(SearchDeps {
                 surface,
                 registry: registry.clone(),
@@ -627,6 +632,8 @@ impl SearchStore {
 
     /// Refreshes indexes and re-runs the query when guide data changes while open.
     pub(crate) fn on_data_changed(&self) {
+        #[cfg(test)]
+        self.data_checks.with(|checks| *checks += 1);
         if self.owner.is_live() && self.screen.with_untracked(Option::is_some) {
             self.prepare();
             self.search_again();
@@ -852,6 +859,19 @@ impl SearchStore {
             port.format_clock_minute(display_minute(start, epoch), now),
             port.format_clock_minute(display_minute(end, epoch), now)
         )
+    }
+}
+
+/// Test-only reads of what the window's bind steps did. They live in a
+/// `#[cfg(test)]` module so the production public-function counts stay put.
+#[cfg(test)]
+mod bind_probe {
+    use super::*;
+
+    impl SearchStore {
+        pub(crate) fn data_checks(&self) -> usize {
+            self.data_checks.with(|checks| *checks)
+        }
     }
 }
 

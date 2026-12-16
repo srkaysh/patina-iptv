@@ -4,6 +4,14 @@
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 source tools/ci/android-ndk-env.sh
+# boring-sys parses rustfmt-formatted bindgen output (`ERR_LIB_SSL:`) to alias
+# ErrLib; without rustfmt, unformatted `ERR_LIB_SSL :` breaks armv7 and x86_64.
+# Run rustfmt (not `command -v`) because rustup's shim is on PATH even when the
+# component is absent.
+"${RUSTFMT:-rustfmt}" --version >/dev/null 2>&1 || {
+  echo "android-tunnel.sh: rustfmt component is required to build boring-sys" >&2
+  exit 1
+}
 export PATH="$toolchain:$PATH" ANDROID_NDK_ROOT=$ANDROID_NDK_HOME ANDROID_NDK=$ANDROID_NDK_HOME
 export LIBCLANG_PATH="$toolchain/../lib"
 export CARGO_PROFILE_RELEASE_OPT_LEVEL=s CARGO_PROFILE_RELEASE_STRIP=symbols

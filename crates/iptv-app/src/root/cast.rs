@@ -4,6 +4,7 @@ use std::rc::Rc;
 
 use iptv_core::cast::Command;
 use iptv_nav::Action;
+use iptv_presentation::cast::{CastButton, DestinationLook};
 use nsh_core::prelude::*;
 
 use crate::stores::cast::{CastChooserAction, CastHooks, CastStore, PairingAction};
@@ -42,12 +43,9 @@ pub(crate) fn available(owner: Owner) -> bool {
     store(owner).is_some_and(|s| s.available())
 }
 
-pub(crate) fn airplay_beside_cast(owner: Owner) -> bool {
-    store(owner).is_some_and(|s| s.airplay_beside_cast())
-}
-
-pub(crate) fn airplay_in_use(owner: Owner) -> bool {
-    store(owner).is_some_and(|s| s.airplay_in_use())
+/// How the play bar's Cast or AirPlay button looks: Cast decides.
+pub(crate) fn destination(owner: Owner, button: CastButton) -> DestinationLook {
+    store(owner).map_or_else(DestinationLook::default, |s| s.destination(button))
 }
 
 pub(crate) fn airplay_offered(owner: Owner) -> bool {
@@ -211,7 +209,7 @@ pub(crate) fn hooks(
         }),
         live_target: Rc::new(move |channel| crate::root::live_tune::live_target(ui, channel)),
         is_cast_chooser_open: Rc::new(move || {
-            crate::root::chooser::open_kind_untracked(ui) == Some(ChooserKind::Cast)
+            crate::root::chooser::open_kind(ui) == Some(ChooserKind::Cast)
         }),
         chooser: Rc::new(move |action| match action {
             CastChooserAction::ShowReceivers(receivers, discovery) => {

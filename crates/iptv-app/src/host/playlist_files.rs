@@ -100,6 +100,12 @@ pub(crate) async fn choose(runtime: &iptv_runtime::Runtime) -> Option<Chosen> {
         .await;
     let files =
         nsh_core::element::pick_files(nsh_core::picker::FilePickRequest::new(false, 1)).await;
+    // With "queued ... for the store worker" below, this tells whether a
+    // picked file that never showed was never answered or never written.
+    log::info!(
+        "iptv playlist file: the picker answered with {} file(s)",
+        files.len()
+    );
     let file = files.first()?;
     runtime
         .keep_picked_file(&file.name, file.data.bytes())

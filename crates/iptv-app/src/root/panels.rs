@@ -200,6 +200,8 @@ pub(crate) fn bind_offered(owner: Owner) {
             })
             .collect();
         if let (Some(_), Some(panels)) = (surface, store(owner)) {
+            #[cfg(test)]
+            panels.note_offer_run();
             panels.offer_controls(&shown);
         }
     });
