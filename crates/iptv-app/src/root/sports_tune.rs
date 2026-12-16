@@ -106,7 +106,7 @@ impl Drop for PendingWork {
     }
 }
 
-pub(super) fn provide(ui: Owner) {
+pub(crate) fn provide(ui: Owner) {
     provide_context(Pending {
         slots: std::array::from_fn(|_| stored(None)),
         deferred_prompts: stored(Vec::new()),
@@ -292,12 +292,7 @@ fn has_main_request(ui: Owner) -> bool {
 }
 
 pub(crate) fn staged_on_main(ui: Owner) -> bool {
-    ui.is_live()
-        && LiveTuneEpoch::of(ui).is_some_and(|epoch| {
-            epoch
-                .main_request()
-                .is_some_and(|work| epoch.has_deferred_reauthorization() || work.stage.is_some())
-        })
+    ui.is_live() && LiveTuneEpoch::of(ui).is_some_and(|epoch| epoch.staged_on_main())
 }
 
 /// A replacement owns the next open. Before reservation, remember which

@@ -20,7 +20,6 @@ use crate::playback::{
     browse_playback, interruption, multiview, multiview_picker, multiview_view, pip, pip_window,
     play_bar, player, player_panels, player_windows, touch_zap, video,
 };
-use crate::root::live_tune::LiveTuneEpoch;
 use crate::screens::{
     cast_pairing, channels_view, parental_view, recordings_view, search_view, settings_view,
     vod_view,
@@ -267,6 +266,7 @@ fn ready_app(
         main_ui.try_set(None);
     });
     let chrome = crate::root::chrome::build_chrome_store(ui, shared.settings_facts());
+    let tune_store = crate::stores::tune::TuneStore::new(0);
     let (player_store, main_player) = crate::root::player::build_player_store();
     let guide_store = crate::root::guide::build_guide_store(ui);
     let external_player_store = crate::root::external_player::build_external_player_store();
@@ -775,12 +775,13 @@ fn ready_app(
         search,
         settings: settings_store,
         shared,
+        tune: tune_store,
         updates,
         vod,
         wizard,
     });
     WindowSet::Main(Rc::clone(&stores)).provide(ui);
-    bind_window(ui, 0, menu, search);
+    bind_window(ui, menu, search);
     crate::root::sports::install(ui, Rc::clone(&rt));
     effect(move || wizard.refresh_sports_availability());
     let controls = crate::wiring::playback_chrome::PlaybackChrome::new(chrome);
@@ -945,6 +946,7 @@ fn install_secondary_window_stores(
     let local_shared = crate::root::shared::share_from(parent);
     let local_chrome =
         crate::root::chrome::build_chrome_store(local, local_shared.settings_facts());
+    let local_tune = crate::stores::tune::TuneStore::new(surface);
     let (local_player, local_native_player) =
         crate::root::player::build_secondary_player_store(parent, surface);
     let local_guide = crate::root::guide::build_secondary_guide_store(parent, local);
@@ -1032,11 +1034,12 @@ fn install_secondary_window_stores(
         player_windows: local_player_windows,
         search: local_search,
         shared: local_shared,
+        tune: local_tune,
     });
     #[cfg(test)]
     window_test::before_publish(local);
     WindowSet::Secondary(Rc::clone(&stores)).provide(local);
-    bind_window(local, surface, local_menu, local_search);
+    bind_window(local, local_menu, local_search);
     effect(move || {
         if !local_chrome.fullscreen_controls() {
             local_search.on_left_fullscreen();
@@ -1051,12 +1054,11 @@ fn install_secondary_window_stores(
 /// hides its panels and ends the startup wait in that step.
 fn bind_window(
     owner: nsh_core::prelude::Owner,
-    surface: usize,
     menu: crate::stores::menu::MenuStore,
     search: crate::stores::search::SearchStore,
 ) {
     crate::root::menu::bind(owner, menu);
-    LiveTuneEpoch::new(surface).provide();
+    crate::root::sports_tune::provide(owner);
     crate::root::panels::bind_offered(owner);
     effect(move || {
         let _ = crate::root::shared::data_version(owner);

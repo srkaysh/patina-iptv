@@ -153,6 +153,7 @@ fn secondary_fixture(
         player_windows: root::player_windows::build_player_windows_store(),
         search,
         shared,
+        tune: crate::stores::tune::TuneStore::new(1),
     }))
     .provide(owner);
     (chooser, media)
@@ -320,9 +321,11 @@ fn a_secondary_cannot_resolve_the_main_store_set() {
         assert_shared_binds(sibling, "a player window beside the main root");
         nested.dispose();
         assert!(WindowSet::of(nested).is_none());
+        assert!(root::live_tune::LiveTuneEpoch::of(nested).is_none());
         assert!(WindowSet::picker(nested).is_none());
         sibling.dispose();
         assert!(WindowSet::of(sibling).is_none());
+        assert!(root::live_tune::LiveTuneEpoch::of(sibling).is_none());
         assert!(matches!(WindowSet::of(main), Some(WindowSet::Main(_))));
         main.dispose();
         drop(main_window);

@@ -654,10 +654,10 @@ fn tune_state_problems(
 ) -> Vec<String> {
     let mut problems = Vec::new();
     let handle = struct_fields(&shipped(live_tune), "pub(crate) struct LiveTuneEpoch {");
-    let allowed: BTreeSet<String> = ["owner", "state", "surface"].map(String::from).into();
+    let allowed: BTreeSet<String> = ["owner", "store", "surface"].map(String::from).into();
     if handle != allowed {
         problems.push(format!(
-            "LiveTuneEpoch must hold only owner, state and surface; it declares {handle:?}"
+            "LiveTuneEpoch must hold only owner, store and surface; it declares {handle:?}"
         ));
     }
     let pending = struct_fields(&shipped(sports_tune), "struct PendingWork {");
@@ -702,10 +702,10 @@ fn live_tune_facts_exist_once_in_the_tune_state() {
 
 #[test]
 fn tune_state_check_finds_a_counter_a_stage_field_and_a_revived_name() {
-    let handle = "pub(crate) struct LiveTuneEpoch {\n    owner: Owner,\n    state: Stored<TuneState>,\n    surface: usize,\n}\n";
+    let handle = "pub(crate) struct LiveTuneEpoch {\n    owner: Owner,\n    store: TuneStore,\n    surface: usize,\n}\n";
     let pending = "struct PendingWork {\n    control: InspectionControl,\n}\n";
     assert!(tune_state_problems(handle, pending, &[]).is_empty());
-    let counted = "pub(crate) struct LiveTuneEpoch {\n    owner: Owner,\n    state: Stored<TuneState>,\n    epoch: Stored<u64>,\n    surface: usize,\n}\n";
+    let counted = "pub(crate) struct LiveTuneEpoch {\n    owner: Owner,\n    store: TuneStore,\n    epoch: Stored<u64>,\n    surface: usize,\n}\n";
     assert_eq!(tune_state_problems(counted, pending, &[]).len(), 1);
     let staged =
         "struct PendingWork {\n    control: InspectionControl,\n    stage: Option<Stage>,\n}\n";

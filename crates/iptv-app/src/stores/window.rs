@@ -36,6 +36,7 @@ use crate::stores::remote_editor::RemoteEditorStore;
 use crate::stores::search::SearchStore;
 use crate::stores::settings_screen::SettingsStore;
 use crate::stores::shared::SharedStore;
+use crate::stores::tune::TuneStore;
 use crate::stores::updates::UpdatesStore;
 use crate::stores::vod::VodStore;
 use crate::stores::wizard::WizardStore;
@@ -74,6 +75,7 @@ pub(crate) struct MainStores {
     pub(crate) search: SearchStore,
     pub(crate) settings: SettingsStore,
     pub(crate) shared: SharedStore,
+    pub(crate) tune: TuneStore,
     pub(crate) updates: UpdatesStore,
     pub(crate) vod: VodStore,
     pub(crate) wizard: WizardStore,
@@ -152,6 +154,16 @@ macro_rules! shared_stores {
 }
 
 impl WindowLookup {
+    /// The owner the window set was installed on.
+    pub(crate) fn owner(&self) -> Option<Owner> {
+        match self {
+            WindowLookup::Installing => None,
+            WindowLookup::Ready(owner, _) => Some(*owner),
+            #[cfg(test)]
+            WindowLookup::Fixture(owner, _) => Some(*owner),
+        }
+    }
+
     fn project<T: Clone + 'static>(
         self,
         select: impl FnOnce(&WindowSet) -> Option<T>,
@@ -193,6 +205,7 @@ shared_stores!(
     player_windows: PlayerWindowsStore,
     search: SearchStore,
     shared: SharedStore,
+    tune: TuneStore,
 );
 
 /// The stores a focused test explicitly provides. Its context shadows every
