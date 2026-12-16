@@ -144,6 +144,7 @@ root/live_tune.rs	LiveTuneEpoch::continues	builder-or-workflow	-
 root/live_tune.rs	LiveTuneEpoch::has_deferred_reauthorization	forwarder	-
 root/live_tune.rs	LiveTuneEpoch::is_current	builder-or-workflow	-
 root/live_tune.rs	LiveTuneEpoch::is_original	builder-or-workflow	-
+root/live_tune.rs	LiveTuneEpoch::leave	forwarder	-
 root/live_tune.rs	LiveTuneEpoch::new	builder-or-workflow	-
 root/live_tune.rs	LiveTuneEpoch::of	builder-or-workflow	-
 root/live_tune.rs	LiveTuneEpoch::on_switch_cancel	builder-or-workflow	-
