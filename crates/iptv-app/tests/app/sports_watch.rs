@@ -2826,15 +2826,14 @@ fn play_from_the_sports_guide(test: &str, archive: bool, listings: GuideListings
         step(app.wait_for_gone("id:player-retry", WAIT));
         assert!(!app.screen().matches("id:game-check").unwrap());
         step(app.press_key("i"));
-        step(app.wait_for("id:player-card"));
+        // A guide-only candidate has no verified Sports channel number.
+        step(app.wait_for("id:player-card >> text:/Channel/"));
         assert!(
             !app.screen()
                 .matches("id:player-card >> text:/Local B 2:1/")
                 .unwrap(),
             "guide retry exposed the score"
         );
-        // A guide-only candidate has no verified Sports channel number.
-        step(app.wait_for("id:player-card >> text:/Channel/"));
         return;
     }
     wait_open(app, opens);

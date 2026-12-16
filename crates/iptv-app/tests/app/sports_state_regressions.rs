@@ -443,6 +443,12 @@ fn relaunch_with_watched_channels_then_show_scores(
         step(app.wait_for("id:channel-list >> role:row >> text:/Local A.*▶/"));
         step(app.remote_tap(RemoteKey::Left));
         step(app.press("id:channel-list-groups >> role:tab[Recently watched]"));
+        // All channels lists the same scored rows, so wait for the tab first.
+        step(app.wait_until("Recently watched selected", WAIT, |screen| {
+            screen
+                .accessibility_state("id:channel-list-groups >> role:tab[Recently watched]")
+                .is_ok_and(|state| state.selected)
+        }));
         step(app.wait_for("id:channel-list >> role:row >> text:/Thornwick United 2-1/"));
         step(app.wait_for("id:channel-list >> text:/Northport 2-1 Lake City/"));
         step(app.remote_tap(RemoteKey::Left));
@@ -878,14 +884,13 @@ fn check_replay_recovery(home: crate::isolated::Home, scenario: ReplayRecovery) 
             assert_eq!(iptv_app::player_opens(0), before);
             assert!(!app.screen().matches("id:game-check").unwrap());
             step(app.press_key("i"));
-            step(app.wait_for("id:player-card"));
+            step(app.wait_for("id:player-card >> text:/Channel [0-9]+/"));
             assert!(
                 !app.screen()
                     .matches("id:player-card >> text:/Local B 2:1/")
                     .unwrap(),
                 "cancelled replacement leaked replay score"
             );
-            step(app.wait_for("id:player-card >> text:/Channel [0-9]+/"));
             return;
         }
         ReplayRecovery::RetryBeforeReady | ReplayRecovery::Retry => {
@@ -932,20 +937,14 @@ fn check_replay_recovery(home: crate::isolated::Home, scenario: ReplayRecovery) 
     }
     step(app.press_key("enter"));
     step(app.wait_for("id:play-bar-details"));
+    step(app.wait_for("id:play-bar-layer >> text:/Channel [0-9]+/"));
     assert!(
         !app.screen()
             .matches("id:play-bar-layer >> text:/Local B 2:1/")
             .unwrap(),
         "score leaked after recovery"
     );
-    step(app.wait_for("id:play-bar-layer >> text:/Channel [0-9]+/"));
     step(app.press("id:play-bar-details"));
-    assert!(
-        !app.screen()
-            .matches("id:description-layer >> text:/Local B 2:1/")
-            .unwrap(),
-        "unmasked ordinary details"
-    );
     wait_panel_title(app, CURRENT_GAME);
     assert!(
         !app.screen()
