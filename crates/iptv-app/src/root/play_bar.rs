@@ -443,7 +443,7 @@ impl PlayBarCoord {
         // If a replay's Sports panel is unavailable, ordinary programme
         // details could expose an unmasked provider title or channel.
         let program = untracked(|| {
-            if crate::root::sports_watch::replay_protects_scores(self.0) {
+            if crate::root::sports_watch::replay_playing_here(self.0) {
                 return None;
             }
             self.program()
