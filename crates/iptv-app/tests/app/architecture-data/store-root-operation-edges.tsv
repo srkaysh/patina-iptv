@@ -1303,6 +1303,7 @@ shell/app.rs	stores::guide_inspect::GuideInspectHooks
 shell/app.rs	stores::guide_inspect::GuideInspectStore
 shell/app.rs	stores::guide_repair::GuideRepairHooks
 shell/app.rs	stores::guide_repair::GuideRepairStore
+shell/app.rs	stores::menu::MenuStore
 shell/app.rs	stores::organization::OrganizationStore
 shell/app.rs	stores::panels::PanelsStore
 shell/app.rs	stores::parental::ParentalHooks
