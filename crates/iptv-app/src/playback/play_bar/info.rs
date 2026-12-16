@@ -73,12 +73,7 @@ fn program_info(
     let number = (hooks.channel_number)(channel);
     let name = (hooks.channel_name)(channel);
     let (channel_number, display_channel) = if compact && number.is_some() {
-        let name = if privacy.hides_playback() && looks_scored(&name) {
-            String::new()
-        } else {
-            name
-        };
-        (number, name)
+        (number, compact_channel_name(name, privacy))
     } else if channel_label.is_some() {
         (
             None,
@@ -395,4 +390,46 @@ fn badge(
         .font_weight(FontWeight::BOLD)
         .text_color(rgb(WHITE))
         .bg(bg)
+}
+
+/// The compact bar has room for a channel name only when it gives nothing
+/// away: a scored name is blanked whenever scores are hidden.
+fn compact_channel_name(name: String, privacy: crate::kit::listing_labels::ScorePrivacy) -> String {
+    if privacy.hides_playback() && looks_scored(&name) {
+        String::new()
+    } else {
+        name
+    }
+}
+
+#[cfg(test)]
+mod compact_name_tests {
+    use super::compact_channel_name;
+    use crate::kit::listing_labels::ScorePrivacy;
+
+    #[test]
+    fn a_scored_channel_name_is_blanked_whenever_scores_are_hidden() {
+        let scored = "Local Sports 24-17";
+        for hidden in [ScorePrivacy::HiddenHistory, ScorePrivacy::HiddenPlayback] {
+            assert_eq!(
+                compact_channel_name(scored.into(), hidden),
+                "",
+                "{hidden:?}"
+            );
+        }
+        assert_eq!(
+            compact_channel_name(scored.into(), ScorePrivacy::Visible),
+            scored
+        );
+        for privacy in [
+            ScorePrivacy::Visible,
+            ScorePrivacy::HiddenHistory,
+            ScorePrivacy::HiddenPlayback,
+        ] {
+            assert_eq!(
+                compact_channel_name("Local Sports 5".into(), privacy),
+                "Local Sports 5"
+            );
+        }
+    }
 }
