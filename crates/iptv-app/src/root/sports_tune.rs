@@ -295,23 +295,6 @@ pub(crate) fn staged_on_main(ui: Owner) -> bool {
     ui.is_live() && LiveTuneEpoch::of(ui).is_some_and(|epoch| epoch.staged_on_main())
 }
 
-/// A replacement owns the next open. Before reservation, remember which
-/// transport to restore if the viewer cancels or admission fails. Once
-/// reserved, the stage already owns that responsibility.
-pub(crate) fn defer_main_reauthorization(ui: Owner, session: u64) -> bool {
-    if !ui.is_live() {
-        return false;
-    }
-    let Some(epoch) = LiveTuneEpoch::of(ui) else {
-        return false;
-    };
-    let held = epoch.main_request().is_some();
-    if held {
-        epoch.send(Event::DeferReauthorization { session });
-    }
-    held
-}
-
 /// Retry the same selection through fresh airing, access and capacity checks.
 pub(crate) fn retry(
     ui: Owner,
@@ -1322,7 +1305,13 @@ mod tests {
                     .begin(iptv_presentation::playback::LiveHistoryTiming::OnFirstReady)
                     .expect("main tune 1");
                 assert!(install_test_pending(ui, &epoch, tune_1, None));
-                assert!(defer_main_reauthorization(ui, prior_session));
+                assert!(crate::root::player::main_choice_waiting(ui));
+                crate::root::live_tune::on_player_report(
+                    ui,
+                    crate::stores::player::PlayerTuneReport::MainDisplaced {
+                        session: prior_session,
+                    },
+                );
                 assert!(epoch.has_deferred_reauthorization());
                 assert!(staged_on_main(ui));
 
@@ -1540,6 +1529,99 @@ mod tests {
                     0,
                     "{leave:?}: the parked game is dropped, not restored"
                 );
+                fx.dispose();
+            })
+        });
+    }
+
+    /// The rule for a report that arrives while the tune is mid-sequence: it
+    /// steps the state as it is then, at once, and the effects the earlier
+    /// step had already returned run to their end. Here the viewer leaves
+    /// live (a report) from inside the restore a released stage asked for:
+    /// that restore still runs once, nothing is left parked or pending
+    /// afterwards, and nothing panics on the re-entrant step.
+    #[test]
+    fn a_report_arriving_inside_an_effect_steps_at_once_and_the_earlier_effects_finish() {
+        use crate::root::live_tune::LiveTuneEpoch;
+        use crate::stores::fakes::playback_controllers_tests::{
+            FixtureStores,
+            seeded::{SeedOptions, run_seeded_async},
+        };
+        use crate::stores::player::PlayerTuneReport;
+        use crate::stores::shared::SharedCommand;
+
+        run_seeded_async(SeedOptions::default(), move |env| {
+            Box::pin(async move {
+                let fx = FixtureStores::new(Rc::clone(&env.runtime));
+                let ui = fx.owner;
+                crate::root::shared::apply(ui, SharedCommand::SetLibraryShown(Some(env.source_id)));
+                let epoch = ui.run(|| {
+                    let epoch = LiveTuneEpoch::new(0);
+                    epoch.provide();
+                    provide(ui);
+                    epoch
+                });
+                let probe = crate::root::live_tune::RestoreProbe::default();
+                let sent = Rc::new(std::cell::Cell::new(0));
+                let tap_sent = Rc::clone(&sent);
+                let parked_after_report = Rc::new(std::cell::Cell::new(true));
+                let tap_parked = Rc::clone(&parked_after_report);
+                ui.run(|| {
+                    provide_context(probe.clone());
+                    provide_context(crate::root::live_tune::RestoreTap(Rc::new(move || {
+                        tap_sent.set(tap_sent.get() + 1);
+                        crate::root::live_tune::on_player_report(
+                            ui,
+                            PlayerTuneReport::LeftLive { surface: 0 },
+                        );
+                        // At once: the state is already stepped when the
+                        // report returns, before the effect finishes.
+                        tap_parked.set(epoch.has_parked_resume());
+                    })));
+                });
+                let mut prior_session = 0;
+                fx.player
+                    .main()
+                    .health
+                    .update(|h| prior_session = h.start(true, 1_000));
+
+                assert!(env.runtime.reserve_viewing(0, env.source_id));
+                let revision = env
+                    .runtime
+                    .viewing_reservation_revision(0)
+                    .expect("stage reservation");
+                let stage = Stage {
+                    surface: 0,
+                    revision,
+                    prior: prior_session,
+                };
+                install_test_pending_select(ui, &epoch, revision, prior_session)
+                    .expect("staged choice");
+                epoch.send(Event::Reopen {
+                    kind: WorkKind::Reauthorize,
+                    main_session: Some(prior_session),
+                    waiting_for_admission: true,
+                    starting: None,
+                });
+                assert!(epoch.has_parked_resume(), "a game is parked to resume");
+                probe.0.set(0);
+
+                // The choice is overtaken: its stage releases, and the
+                // restore that follows is where the viewer leaves live.
+                late(&epoch, &env.runtime, stage);
+
+                assert_eq!(sent.get(), 1, "the report arrived inside the restore");
+                assert!(
+                    !parked_after_report.get(),
+                    "the report stepped the state before its call returned"
+                );
+                assert_eq!(probe.0.get(), 1, "the restore already decided still ran");
+                assert!(
+                    !epoch.has_parked_resume() && !epoch.has_deferred_reauthorization(),
+                    "nothing stays parked after the report"
+                );
+                assert!(!staged_on_main(ui), "nothing stays staged");
+                assert!(!stage_active(stage, &env.runtime));
                 fx.dispose();
             })
         });

@@ -12,10 +12,13 @@ use iptv_core::playback::PlaySource;
 use iptv_player_mpv::{PipProps, SeekProps, SourceProps};
 use iptv_presentation::browse_playback::Target as ZapTarget;
 use iptv_presentation::interruption::{Interruptions, Response as InterruptionResponse};
+use iptv_presentation::playback::{Outcome, Reopen};
+use iptv_runtime::sports::SportsOption;
 use nsh_core::prelude::*;
 
 #[cfg(feature = "test-support")]
 use crate::cast_handoff_trace::{CastHandoffWrite, record_handoff_write};
+use crate::kit::tune_ticket::TuneId;
 use crate::{Playback, PlayingKind};
 
 /// Runtime data used when saving a window's picture choice.
@@ -111,6 +114,30 @@ impl PlaybackFacts {
     }
 }
 
+/// What the player tells the window's tune. The player never names the tune
+/// owner: it reports, and the owner decides what follows. Reports are
+/// delivered synchronously, in the order the player makes them.
+pub(crate) enum PlayerTuneReport {
+    /// The selection moved or ended; Sports and the deferred tile prompts
+    /// hear the outcome (`None`: nothing for Sports to learn).
+    Outcome(Option<Outcome<TuneId>>),
+    /// `surface` left live play (a stop, an on-demand start, the surface
+    /// closing): the staged choice retires with the tune and nothing
+    /// restores over the new content.
+    LeftLive { surface: usize },
+    /// A restored transport or an explicit Try again reopens the airing
+    /// `choice` on `surface`; the tune decides how it goes through admission.
+    Reopen {
+        surface: usize,
+        choice: Box<SportsOption>,
+        playback: Playback,
+        kind: Reopen,
+    },
+    /// The main transport (session `session`) was displaced while a choice
+    /// waits; its restore waits for that choice's stage.
+    MainDisplaced { session: u64 },
+}
+
 /// Cross-owner hooks for [`PlayerStore`] video surfaces.
 #[derive(Clone)]
 #[allow(clippy::type_complexity)]
@@ -128,6 +155,8 @@ pub(crate) struct PlayerHooks {
     pub(crate) surface_audio_delay: Rc<dyn Fn(usize) -> i32>,
     pub(crate) surface_pip: Rc<dyn Fn(usize) -> Option<PipProps>>,
     pub(crate) on_native_event: Rc<dyn Fn(usize, &NativeEvent)>,
+    /// The player's reports to the window's tune.
+    pub(crate) report_to_tune: Rc<dyn Fn(PlayerTuneReport)>,
 }
 
 /// Typed state transitions for [`PlayerStore`].
@@ -421,6 +450,7 @@ mod tests {
                 surface_audio_delay: Rc::new(|_| 0),
                 surface_pip: Rc::new(|_| None),
                 on_native_event: Rc::new(|_, _| {}),
+                report_to_tune: Rc::new(|_| {}),
             },
         )
     }

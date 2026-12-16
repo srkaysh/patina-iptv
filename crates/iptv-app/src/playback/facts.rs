@@ -38,6 +38,7 @@ mod tests {
                     surface_audio_delay: Rc::new(|_| 0),
                     surface_pip: Rc::new(|_| None),
                     on_native_event: Rc::new(|_, _| {}),
+                    report_to_tune: Rc::new(|_| {}),
                 },
             );
             let facts = store.facts();

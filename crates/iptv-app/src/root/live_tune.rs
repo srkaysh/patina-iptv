@@ -24,6 +24,7 @@ use nsh_core::prelude::{Owner, set_interval};
 
 use crate::Playback;
 use crate::kit::tune_ticket::{TuneGroup, TuneId, TuneKind, TuneRequest};
+use crate::stores::player::PlayerTuneReport;
 use crate::stores::tune::TuneStore;
 use crate::stores::window::WindowSet;
 
@@ -55,6 +56,12 @@ pub(super) struct Sent {
 #[cfg(test)]
 #[derive(Clone, Default)]
 pub(super) struct RestoreProbe(pub(super) std::rc::Rc<std::cell::Cell<usize>>);
+
+/// A test's own step run inside the restore effect, to make a report arrive
+/// while the interpreter is mid-sequence.
+#[cfg(test)]
+#[derive(Clone)]
+pub(super) struct RestoreTap(pub(super) std::rc::Rc<dyn Fn()>);
 
 /// What the interpreter needs beyond the owner for some effects.
 #[derive(Clone, Copy, Default)]
@@ -173,6 +180,10 @@ impl LiveTuneEpoch {
                             self.owner.run(use_context::<RestoreProbe>)
                         {
                             count.set(count.get() + 1);
+                        }
+                        #[cfg(test)]
+                        if let Some(RestoreTap(tap)) = self.owner.run(use_context::<RestoreTap>) {
+                            tap();
                         }
                         crate::playback::player::restore_after_sports_stage(self.owner, session);
                     }
@@ -534,6 +545,36 @@ pub(crate) fn watch_focused(ui: nsh_core::prelude::Owner) {
                 program_start: program.start,
             };
             crate::root::menu::open_description(ui, origin);
+        }
+    }
+}
+
+/// What the player reports to the window's tune, carried out in the order the
+/// player made the reports. A report is a new event for the tune state: it
+/// steps the state as it is when the report arrives, and the effects an
+/// earlier, still-running step returned run to their end, each checking its
+/// own ticket (`drop_work`, `StageReleased`) instead of assuming the state it
+/// was decided in.
+pub(crate) fn on_player_report(ui: nsh_core::prelude::Owner, report: PlayerTuneReport) {
+    match report {
+        PlayerTuneReport::Outcome(outcome) => notify(ui, outcome),
+        PlayerTuneReport::LeftLive { surface } => {
+            if let Some(epoch) = LiveTuneEpoch::of(ui)
+                && epoch.surface == surface
+            {
+                epoch.leave();
+            }
+        }
+        PlayerTuneReport::Reopen {
+            surface,
+            choice,
+            playback,
+            kind,
+        } => crate::root::sports_tune::retry(ui, surface, *choice, playback, kind),
+        PlayerTuneReport::MainDisplaced { session } => {
+            if let Some(epoch) = LiveTuneEpoch::of(ui) {
+                epoch.send(Event::DeferReauthorization { session });
+            }
         }
     }
 }

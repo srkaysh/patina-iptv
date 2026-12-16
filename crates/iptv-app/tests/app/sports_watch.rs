@@ -37,6 +37,8 @@ mod present_started;
 mod regressions;
 #[path = "sports_tune_lifecycle.rs"]
 mod tune_lifecycle;
+#[path = "tune_sequences_sports.rs"]
+mod tune_sequences_sports;
 
 /// Both generated games live now: Northport – Lake City on Local B, and
 /// Red Valley – Summit on Local C. Without `verified`, Local C's listing

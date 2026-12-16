@@ -2082,6 +2082,9 @@ pub(crate) fn open_hub(ui: Owner) {
 }
 
 #[cfg(test)]
+mod tune_orders_tests;
+
+#[cfg(test)]
 mod tests {
     use std::rc::Rc;
 
