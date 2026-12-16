@@ -295,23 +295,6 @@ pub(crate) fn staged_on_main(ui: Owner) -> bool {
     ui.is_live() && LiveTuneEpoch::of(ui).is_some_and(|epoch| epoch.staged_on_main())
 }
 
-/// A replacement owns the next open. Before reservation, remember which
-/// transport to restore if the viewer cancels or admission fails. Once
-/// reserved, the stage already owns that responsibility.
-pub(crate) fn defer_main_reauthorization(ui: Owner, session: u64) -> bool {
-    if !ui.is_live() {
-        return false;
-    }
-    let Some(epoch) = LiveTuneEpoch::of(ui) else {
-        return false;
-    };
-    let held = epoch.main_request().is_some();
-    if held {
-        epoch.send(Event::DeferReauthorization { session });
-    }
-    held
-}
-
 /// Retry the same selection through fresh airing, access and capacity checks.
 pub(crate) fn retry(
     ui: Owner,
@@ -1318,7 +1301,13 @@ mod tests {
                     .begin(iptv_presentation::playback::LiveHistoryTiming::OnFirstReady)
                     .expect("main tune 1");
                 assert!(install_test_pending(ui, &epoch, tune_1, None));
-                assert!(defer_main_reauthorization(ui, prior_session));
+                assert!(crate::root::live_tune::main_choice_waiting(ui));
+                crate::root::live_tune::on_player_report(
+                    ui,
+                    crate::stores::player::PlayerTuneReport::MainDisplaced {
+                        session: prior_session,
+                    },
+                );
                 assert!(epoch.has_deferred_reauthorization());
                 assert!(staged_on_main(ui));
 

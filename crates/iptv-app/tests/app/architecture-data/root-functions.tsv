@@ -167,6 +167,8 @@ root/live_tune.rs	cast_return	builder-or-workflow	-
 root/live_tune.rs	cast_set_paused	builder-or-workflow	-
 root/live_tune.rs	cast_stop_local	builder-or-workflow	-
 root/live_tune.rs	enforce	builder-or-workflow	-
+root/live_tune.rs	main_choice_waiting	builder-or-workflow	-
+root/live_tune.rs	on_player_report	forwarder	-
 root/live_tune.rs	play_recent	builder-or-workflow	-
 root/live_tune.rs	retire	builder-or-workflow	-
 root/live_tune.rs	stage_active	builder-or-workflow	-
@@ -352,6 +354,7 @@ root/player.rs	is_on_demand	fact	-
 root/player.rs	kind	builder-or-workflow	-
 root/player.rs	kind_untracked	fact	-
 root/player.rs	layout_rect	builder-or-workflow	-
+root/player.rs	main_choice_waiting	fact	-
 root/player.rs	paused	fact	-
 root/player.rs	paused_untracked	fact	-
 root/player.rs	pending_zap	fact	-
@@ -362,6 +365,7 @@ root/player.rs	player	builder-or-workflow	-
 root/player.rs	playing	fact	-
 root/player.rs	playing_untracked	fact	-
 root/player.rs	report_interruption	command	-
+root/player.rs	report_to_tune	command	-
 root/player.rs	seek_target	fact	-
 root/player.rs	seek_target_untracked	fact	-
 root/player.rs	set_surface_channel	command	-
@@ -500,7 +504,6 @@ root/sports/reminder_permission.rs	Permission::saved	builder-or-workflow	-
 root/sports/reminder_permission.rs	Permission::status	builder-or-workflow	-
 root/sports_tune.rs	can_add_to_multiview	forwarder	-
 root/sports_tune.rs	cancel	forwarder	-
-root/sports_tune.rs	defer_main_reauthorization	command	-
 root/sports_tune.rs	drop_work	builder-or-workflow	-
 root/sports_tune.rs	fullscreen	forwarder	-
 root/sports_tune.rs	playing_action	builder-or-workflow	-

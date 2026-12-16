@@ -24,6 +24,7 @@ use nsh_core::prelude::{Owner, set_interval};
 
 use crate::Playback;
 use crate::kit::tune_ticket::{TuneGroup, TuneId, TuneKind, TuneRequest};
+use crate::stores::player::PlayerTuneReport;
 use crate::stores::tune::TuneStore;
 use crate::stores::window::WindowSet;
 
@@ -536,6 +537,42 @@ pub(crate) fn watch_focused(ui: nsh_core::prelude::Owner) {
             crate::root::menu::open_description(ui, origin);
         }
     }
+}
+
+/// What the player reports to the window's tune, carried out in the order the
+/// player made the reports. A report is a new event for the tune state: it
+/// steps the state as it is when the report arrives, and the effects an
+/// earlier, still-running step returned run to their end, each checking its
+/// own ticket (`drop_work`, `StageReleased`) instead of assuming the state it
+/// was decided in.
+pub(crate) fn on_player_report(ui: nsh_core::prelude::Owner, report: PlayerTuneReport) {
+    match report {
+        PlayerTuneReport::Outcome(outcome) => notify(ui, outcome),
+        PlayerTuneReport::LeftLive { surface } => {
+            if let Some(epoch) = LiveTuneEpoch::of(ui)
+                && epoch.surface == surface
+            {
+                epoch.leave();
+            }
+        }
+        PlayerTuneReport::Reopen {
+            surface,
+            choice,
+            playback,
+            kind,
+        } => crate::root::sports_tune::retry(ui, surface, choice, playback, kind),
+        PlayerTuneReport::MainDisplaced { session } => {
+            if let Some(epoch) = LiveTuneEpoch::of(ui) {
+                epoch.send(Event::DeferReauthorization { session });
+            }
+        }
+    }
+}
+
+/// Whether the main surface waits on a choice: a displaced transport's
+/// restore then waits for it.
+pub(crate) fn main_choice_waiting(ui: nsh_core::prelude::Owner) -> bool {
+    ui.is_live() && LiveTuneEpoch::of(ui).is_some_and(|epoch| epoch.main_request().is_some())
 }
 
 /// Starts `channel` live or from the archive, coordinating cast guards,

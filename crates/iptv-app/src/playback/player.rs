@@ -42,6 +42,7 @@ use crate::Playback;
 use crate::kit::tune_ticket::{TuneGroup, TuneId, TuneKind, TuneRequest};
 use crate::playback::seek;
 use crate::root::live_tune::admit_tile;
+use crate::stores::player::PlayerTuneReport;
 use crate::wiring::cast_playback::CastPlayback;
 use crate::wiring::runtime_owner::runtime;
 use crate::wiring::viewing::live_target;
@@ -151,12 +152,14 @@ pub(crate) fn restore_after_sports_stage(ui: Owner, previous: u64) {
 // Restoring a displaced transport must not earn the history entry
 // reserved for an explicit Try again on a superseded channel.
 fn reauthorize_airing(ui: Owner, surface: usize, attempt: SportsAttempt) {
-    crate::root::sports_tune::retry(
+    crate::root::player::report_to_tune(
         ui,
-        surface,
-        attempt.choice,
-        attempt.playback,
-        Reopen::Reauthorize,
+        PlayerTuneReport::Reopen {
+            surface,
+            choice: attempt.choice,
+            playback: attempt.playback,
+            kind: Reopen::Reauthorize,
+        },
     );
 }
 
@@ -550,7 +553,7 @@ impl Player {
 
     fn stop_selection(self, ui: Owner) {
         let outcome = self.selection.with(Selection::stop);
-        crate::root::live_tune::notify(ui, outcome);
+        crate::root::player::report_to_tune(ui, PlayerTuneReport::Outcome(outcome));
     }
 
     pub(crate) fn reuse_selection(self, ui: Owner, id: TuneId, admitted: impl FnOnce()) -> bool {
@@ -589,7 +592,7 @@ impl Player {
         {
             self.record_live_history(ui, history);
         }
-        crate::root::live_tune::notify(ui, decision.outcome);
+        crate::root::player::report_to_tune(ui, PlayerTuneReport::Outcome(decision.outcome));
     }
 
     // Health accepts or rejects the event first, including failures from
@@ -620,12 +623,18 @@ impl Player {
     // Invalidate pre-admission work too. An old PIN or evidence reply
     // must not start a channel over a recording or a different playlist.
     fn leave_selection(self, ui: Owner) {
-        if let Some(epoch) = crate::root::live_tune::LiveTuneEpoch::of(ui)
-            && epoch.surface == 0
-        {
-            epoch.leave();
+        self.leave_live(ui, 0);
+    }
+
+    /// `surface` leaves live play. One order for every way out: the tune
+    /// retires first (its staged choice and parked resume go with it), then
+    /// the main selection ends and its outcome is delivered, so nothing the
+    /// outcome triggers can restore over the content being left.
+    fn leave_live(self, ui: Owner, surface: usize) {
+        crate::root::player::report_to_tune(ui, PlayerTuneReport::LeftLive { surface });
+        if surface == 0 {
+            self.stop_selection(ui);
         }
-        self.stop_selection(ui);
     }
 
     /// Leaves the current content (live, a replay, another movie or
@@ -1409,14 +1418,9 @@ fn close(owner: Owner, player: Player, surface: usize) {
     if !owner.is_live() {
         return;
     }
+    player.leave_live(owner, surface);
     if surface == 0 {
-        player.stop_selection(owner);
         player.finish_startup();
-    }
-    if let Some(epoch) = crate::root::live_tune::LiveTuneEpoch::of(owner)
-        && epoch.surface == surface
-    {
-        epoch.leave();
     }
     release_viewing(surface);
     cancel_resolve(surface);
@@ -1450,7 +1454,11 @@ pub(crate) fn reauthorize(ui: nsh_core::prelude::Owner, surface: usize, allowed:
         return;
     }
     let previous = stream.health.with_untracked(Health::session);
-    if surface == 0 && crate::root::sports_tune::defer_main_reauthorization(ui, previous) {
+    if surface == 0 && crate::root::player::main_choice_waiting(ui) {
+        crate::root::player::report_to_tune(
+            ui,
+            PlayerTuneReport::MainDisplaced { session: previous },
+        );
         return;
     }
     if let Some(attempt) = airing::attempt(ui, stream, previous) {

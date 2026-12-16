@@ -9,7 +9,9 @@ use iptv_presentation::interruption::Response as InterruptionResponse;
 use nsh_core::prelude::*;
 
 use crate::playback::player::Player;
-pub(crate) use crate::stores::player::{PlaybackFacts, PlayerCommand, PlayerHooks, PlayerStore};
+pub(crate) use crate::stores::player::{
+    PlaybackFacts, PlayerCommand, PlayerHooks, PlayerStore, PlayerTuneReport,
+};
 use crate::stores::window::WindowSet;
 use crate::{Playback, ViewMode};
 
@@ -63,6 +65,10 @@ fn build_hooks(owner: Owner) -> PlayerHooks {
         }),
         surface_pip: Rc::new(move |surface| crate::playback::pip::prop(owner, surface)),
         on_native_event: Rc::new(move |surface, e| coord.on_native_event(surface, e)),
+        report_to_tune: Rc::new(move |report| {
+            crate::root::live_tune::on_player_report(owner, report)
+        }),
+        main_choice_waiting: Rc::new(move || crate::root::live_tune::main_choice_waiting(owner)),
     }
 }
 
@@ -199,6 +205,19 @@ pub(crate) fn report_interruption(
     playing: bool,
 ) -> Option<InterruptionResponse> {
     store(owner).and_then(|s| s.report_interruption(interruption, stream_id, playing))
+}
+
+/// Tells the window's tune what the player did; it is dropped when the
+/// window has no player store.
+pub(crate) fn report_to_tune(owner: Owner, report: PlayerTuneReport) {
+    if let Some(store) = store(owner) {
+        (store.hooks().report_to_tune)(report);
+    }
+}
+
+/// Whether the main surface waits on a choice.
+pub(crate) fn main_choice_waiting(owner: Owner) -> bool {
+    store(owner).is_some_and(|store| (store.hooks().main_choice_waiting)())
 }
 
 pub(crate) fn command(owner: Owner, cmd: PlayerCommand) {

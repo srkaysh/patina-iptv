@@ -330,12 +330,14 @@ pub fn retry_surface(
             );
             return;
         }
-        crate::root::sports_tune::retry(
+        crate::root::player::report_to_tune(
             ui,
-            surface,
-            attempt.choice,
-            attempt.playback,
-            Reopen::Retry,
+            crate::stores::player::PlayerTuneReport::Reopen {
+                surface,
+                choice: attempt.choice,
+                playback: attempt.playback,
+                kind: Reopen::Retry,
+            },
         );
         return;
     }
