@@ -31,6 +31,8 @@ macro_rules! sports_home {
 const OTHER_GAME: &str = "Red Valley – Summit";
 const OTHER_GUIDE_TITLE: &str = "Red Valley vs Summit";
 
+#[path = "sports_lineup.rs"]
+mod lineup;
 #[path = "present_started_sports.rs"]
 mod present_started;
 #[path = "sports_state_regressions.rs"]
