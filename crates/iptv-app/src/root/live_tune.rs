@@ -1872,4 +1872,312 @@ mod tests {
         sub_owner.dispose();
         main_owner.dispose();
     }
+    /// `LiveTuneEpoch::on_switch_cancel` as `browse_playback::arm` uses it: a
+    /// switch delay is armed while a resume is parked, something clears the
+    /// delay (a menu opening takes the focus off the channel), and the timer
+    /// finds the delay gone. Each test names the order it pins, so a rewrite
+    /// that carries the same facts as data instead of a closure has to keep it.
+    mod switch_cancel {
+        use super::*;
+        use crate::playback::browse_playback::tests::catalog;
+        use crate::root::guide::GuideCommand;
+        use crate::stores::fakes::playback_controllers_tests::{FixtureStores, run_headless_timer};
+        use iptv_presentation::browse_playback::{Policy, Surface, Target as BrowseTarget};
+        use std::sync::{Arc, Mutex};
+        use std::time::Duration;
+
+        const DELAY_MS: u64 = 750;
+        /// The tests' own observation, taken after the delay's timer.
+        const OBSERVE_MS: u64 = DELAY_MS + 100;
+
+        /// What was true after the delay's timer ran.
+        #[derive(Clone, Copy, Debug)]
+        struct Seen {
+            restores: usize,
+            still_parked: bool,
+            delay_pending: bool,
+        }
+
+        type Observed = Arc<Mutex<Option<Seen>>>;
+
+        struct Armed {
+            ui: Owner,
+            epoch: LiveTuneEpoch,
+            player: crate::playback::player::Player,
+            /// The ticket the delay was armed under.
+            ticket: u64,
+            /// The session that is parked and on screen.
+            session: u64,
+            restores: Rc<Cell<usize>>,
+        }
+
+        /// A window with a main session on screen, its choice's resume parked
+        /// (the host deferred the reauthorization), no admission waiting, and a
+        /// switch delay running on a channel: the state `arm` finds.
+        fn parked_with_delay_running(fx: &FixtureStores) -> Armed {
+            let ui = fx.owner;
+            let epoch = ui.run(|| {
+                let epoch = LiveTuneEpoch::new(0);
+                epoch.provide();
+                epoch
+            });
+            let restores = Rc::new(Cell::new(0));
+            ui.run(|| {
+                nsh_core::prelude::provide_context(RestoreProbe(Rc::clone(&restores)));
+            });
+            let mut session = 0;
+            fx.player
+                .main()
+                .health
+                .update(|health| session = health.start(true, 1_000));
+            let tune = epoch.begin(LiveHistoryTiming::OnFirstReady).unwrap();
+            let ticket = tune.id.origin.get();
+            epoch.send(Event::Hold(Work {
+                ticket,
+                surface: tune.id.surface,
+                kind: TuneKindWork::Select,
+                stage: None,
+            }));
+            epoch.send(Event::DeferReauthorization { session });
+            // The choice is admitted and on screen: nothing waits for admission.
+            fx.player.supersede_selection();
+            assert!(epoch.has_parked_resume() && epoch.has_deferred_reauthorization());
+            assert!(epoch.is_current(ticket) && !epoch.waiting_for_admission());
+
+            let channel = capture_live(&catalog(7, "first", false), 0).unwrap();
+            let target = BrowseTarget {
+                channel,
+                source: Some(7),
+                surface: Surface::Overlay,
+            };
+            let policy = Policy {
+                autoplay: true,
+                delay_ms: DELAY_MS,
+                fullscreen_ms: 0,
+                stay: true,
+            };
+            let now = crate::root::shared::now_ms(ui);
+            crate::root::guide::command(
+                ui,
+                GuideCommand::BrowseFocus {
+                    target: Some(target),
+                    policy,
+                    now_ms: now,
+                    playing_live_key: None,
+                },
+            );
+            crate::root::guide::command(ui, GuideCommand::BrowseSelect(now));
+            assert!(crate::root::guide::browse_playback_untracked(ui).tune_pending());
+            Armed {
+                ui,
+                epoch,
+                player: fx.player,
+                ticket,
+                session,
+                restores,
+            }
+        }
+
+        /// Arms the timer as the guide does on any activity.
+        fn arm(armed: &Armed) {
+            crate::playback::browse_playback::activity(armed.ui);
+            assert_eq!(
+                crate::root::guide::browse_deadline_untracked(armed.ui),
+                Some(crate::root::shared::now_ms(armed.ui) + DELAY_MS)
+            );
+        }
+
+        /// A menu opening takes the focus off the channel: the preview delay
+        /// goes without a Tune effect.
+        fn menu_clears_the_delay(armed: &Armed) {
+            let ui = armed.ui;
+            crate::root::guide::command(
+                ui,
+                GuideCommand::BrowseFocus {
+                    target: None,
+                    policy: Policy::default(),
+                    now_ms: crate::root::shared::now_ms(ui),
+                    playing_live_key: None,
+                },
+            );
+            assert!(!crate::root::guide::browse_playback_untracked(ui).tune_pending());
+            assert_eq!(crate::root::guide::browse_deadline_untracked(ui), None);
+        }
+
+        /// Observes after the delay's own timer (the later alarm of the same
+        /// manual clock, so it runs after it).
+        fn observe_after_the_timer(armed: &Armed) -> Observed {
+            let seen: Observed = Arc::default();
+            let out = Arc::clone(&seen);
+            let (ui, epoch, restores) = (armed.ui, armed.epoch, Rc::clone(&armed.restores));
+            ui.run(|| {
+                drop(nsh_core::prelude::set_timeout(
+                    Duration::from_millis(OBSERVE_MS),
+                    move || {
+                        *out.lock().unwrap() = Some(Seen {
+                            restores: restores.get(),
+                            still_parked: epoch.has_parked_resume(),
+                            delay_pending: crate::root::guide::browse_playback_untracked(ui)
+                                .tune_pending(),
+                        });
+                    },
+                ));
+            });
+            seen
+        }
+
+        /// `restores`: how many times the parked resume was carried out.
+        /// `still_parked`: whether a resume is parked afterwards, when the
+        /// test claims it (a restore reopens the session, which parks it
+        /// again for its own admission, so a released resume claims nothing).
+        fn run(
+            restores: usize,
+            still_parked: Option<bool>,
+            why: &'static str,
+            scenario: impl FnOnce(&FixtureStores) -> Observed + Send + 'static,
+        ) {
+            run_headless_timer(Duration::from_millis(OBSERVE_MS + 100), move |runtime| {
+                let fx = FixtureStores::new(runtime);
+                let seen = scenario(&fx);
+                Box::new(move || {
+                    let seen = seen.lock().unwrap().expect("the observation timer ran");
+                    assert_eq!(seen.restores, restores, "{why}");
+                    if let Some(parked) = still_parked {
+                        assert_eq!(seen.still_parked, parked, "{why}: parked afterwards");
+                    }
+                    assert!(!seen.delay_pending, "{why}: the delay stayed cleared");
+                })
+            });
+        }
+
+        /// ORDER: the timer finds the delay gone (the menu cleared it after
+        /// the closure was made at arm time), checks the delay after its own
+        /// revalidation, and only then releases the parked resume, once, for
+        /// the session that is on screen.
+        #[test]
+        fn a_delay_cleared_by_a_menu_releases_the_parked_resume_once_when_its_timer_fires() {
+            run(
+                1,
+                None,
+                "the cancelled delay resumes the parked session",
+                |fx| {
+                    let armed = parked_with_delay_running(fx);
+                    arm(&armed);
+                    menu_clears_the_delay(&armed);
+                    assert_eq!(armed.restores.get(), 0, "not before the timer");
+                    assert!(armed.epoch.has_parked_resume(), "still parked until then");
+                    observe_after_the_timer(&armed)
+                },
+            );
+        }
+
+        /// ORDER: the closure carries the ticket read when the delay was
+        /// armed; a newer choice that replaced the tune in between has
+        /// advanced the generation, so the timer's release is refused (the
+        /// resume stays parked for the choice that now owns it). The resume
+        /// is still parked on the session on screen, so only the ticket
+        /// refuses it.
+        #[test]
+        fn a_delay_cleared_after_a_replacement_leaves_the_parked_resume_to_the_newer_choice() {
+            run(
+                0,
+                Some(true),
+                "a stale ticket does not release the resume",
+                |fx| {
+                    let armed = parked_with_delay_running(fx);
+                    arm(&armed);
+                    assert_eq!(armed.epoch.advance(), armed.ticket + 1);
+                    assert!(!armed.epoch.is_current(armed.ticket), "the ticket is stale");
+                    assert!(
+                        armed.epoch.has_parked_resume()
+                            && armed.epoch.has_deferred_reauthorization(),
+                        "the session on screen is still the parked one"
+                    );
+                    menu_clears_the_delay(&armed);
+                    observe_after_the_timer(&armed)
+                },
+            );
+        }
+
+        /// ORDER, at the timer: admission that began after the delay was armed
+        /// is read when the timer fires (not when the closure was made), and
+        /// it owns the outcome, so nothing is released.
+        #[test]
+        fn a_delay_cleared_while_admission_waits_by_the_timer_leaves_the_outcome_to_admission() {
+            run(
+                0,
+                Some(true),
+                "admission waiting at the timer owns the outcome",
+                |fx| {
+                    let armed = parked_with_delay_running(fx);
+                    arm(&armed);
+                    menu_clears_the_delay(&armed);
+                    // The same choice's admission starts waiting again (a PIN or a
+                    // capacity wait): same ticket, so only the flag refuses it.
+                    let id = armed
+                        .epoch
+                        .work_id(armed.epoch.main_request().unwrap())
+                        .unwrap();
+                    armed.player.request_selection(id);
+                    assert!(armed.epoch.is_current(armed.ticket));
+                    assert!(armed.epoch.waiting_for_admission());
+                    observe_after_the_timer(&armed)
+                },
+            );
+        }
+
+        /// ORDER, at arm time: admission already waiting when the delay is
+        /// armed means no closure is made at all; admission finishing before
+        /// the timer does not bring one back, so nothing is released.
+        #[test]
+        fn a_delay_armed_while_admission_waits_never_releases_the_parked_resume() {
+            run(
+                0,
+                Some(true),
+                "no closure is made while admission waits",
+                |fx| {
+                    let armed = parked_with_delay_running(fx);
+                    let id = armed
+                        .epoch
+                        .work_id(armed.epoch.main_request().unwrap())
+                        .unwrap();
+                    armed.player.request_selection(id);
+                    assert!(armed.epoch.on_switch_cancel().is_none());
+                    arm(&armed);
+                    menu_clears_the_delay(&armed);
+                    // Admission completes before the timer fires.
+                    armed.player.supersede_selection();
+                    assert!(!armed.epoch.waiting_for_admission());
+                    assert!(armed.epoch.on_switch_cancel().is_some(), "now it would");
+                    observe_after_the_timer(&armed)
+                },
+            );
+        }
+
+        /// ORDER, at the timer: the session that is on screen is read when
+        /// the timer fires; if another session took the surface since, the
+        /// parked one is not released over it.
+        #[test]
+        fn a_delay_cleared_after_another_session_took_the_screen_releases_nothing() {
+            run(
+                0,
+                Some(true),
+                "the parked session is no longer the one on screen",
+                |fx| {
+                    let armed = parked_with_delay_running(fx);
+                    arm(&armed);
+                    menu_clears_the_delay(&armed);
+                    let mut next = 0;
+                    fx.player
+                        .main()
+                        .health
+                        .update(|health| next = health.start(true, 2_000));
+                    assert_ne!(next, armed.session);
+                    assert!(armed.epoch.is_current(armed.ticket));
+                    assert!(!armed.epoch.has_deferred_reauthorization());
+                    observe_after_the_timer(&armed)
+                },
+            );
+        }
+    }
 }
