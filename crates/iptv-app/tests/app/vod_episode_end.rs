@@ -50,6 +50,9 @@ enum Lock {
 }
 
 const PIN: &str = "id:parental-layer >> text:Enter parental PIN";
+/// The control strip's button and the compact window's video (`pip.rs`).
+const PIP: &str = "text:Picture in picture";
+const COMPACT: &str = "id:pip-video";
 const READY: &str = "text:Ready for the next episode";
 const FIRST: &str = "label:/^1 · Generated First/";
 const SECOND: &str = "label:/^2 · Generated Second/";
@@ -781,4 +784,60 @@ fn up_and_down_during_vod_open_controls_instead_of_switching_to_live_tv() {
     lifetime.never("any key switched away from VOD", |l| {
         l.sources.iter().any(|url| !episode_url(url))
     });
+}
+
+/// Menu over the full-screen episode, then its Picture in picture button:
+/// the main window turns into the compact window on the same player.
+fn enter_pip(run: &mut Run) {
+    step(run.app.press_key("m"));
+    step(run.app.wait_for(PIP));
+    step(run.app.press(PIP));
+    step(run.app.wait_for(COMPACT));
+    assert!(iptv_app::player_has_source(0), "playing on in the window");
+}
+
+#[test]
+fn an_episode_plays_in_picture_in_picture_with_no_channel_buttons() {
+    let Some(home) = isolated!() else { return };
+    let mut run = watch(home, At::FullScreen, true, Lock::None);
+    let opens = iptv_app::player_opens(0);
+    enter_pip(&mut run);
+    assert_eq!(iptv_app::player_opens(0), opens, "no second stream");
+    step(run.app.hover(COMPACT));
+    step(run.app.wait_for("id:pip-back"));
+    assert!(run.app.screen().matches("id:pip-play").unwrap());
+    assert!(
+        !run.app.screen().matches("id:pip-previous").unwrap()
+            && !run.app.screen().matches("id:pip-next").unwrap(),
+        "an episode has no channel to change"
+    );
+}
+
+#[test]
+fn an_episode_ending_in_picture_in_picture_goes_on_with_the_next_one_there() {
+    let Some(home) = isolated!() else { return };
+    let mut run = watch(home, At::FullScreen, true, Lock::None);
+    enter_pip(&mut run);
+    end(&mut run);
+    plays(&mut run.app, &run.props, "102");
+    assert!(
+        run.app.screen().matches(COMPACT).unwrap(),
+        "the window stays for the next episode"
+    );
+}
+
+#[test]
+fn an_episode_ending_in_picture_in_picture_without_autoplay_returns_to_the_app() {
+    let Some(home) = isolated!() else { return };
+    let mut run = watch(home, At::FullScreen, false, Lock::None);
+    enter_pip(&mut run);
+    let opens = iptv_app::player_opens(0);
+    end(&mut run);
+    step(run.app.wait_for("id:vod-screen"));
+    assert!(
+        !run.app.screen().matches(COMPACT).unwrap(),
+        "nothing plays: the window is the app again, on the series' details"
+    );
+    assert!(is_selected(&run.app, SECOND), "the next episode chosen");
+    assert_eq!(iptv_app::player_opens(0), opens, "nothing more plays");
 }
