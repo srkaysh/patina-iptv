@@ -42,6 +42,9 @@ for the Yorktown image),
 Patina provides no channels or content. You add the playlist or account
 your IPTV provider gave you.
 
+On Android TV and Fire TV, install it with the Downloader code **8871993**
+([steps](#android-tv-and-fire-tv-with-downloader)).
+
 ### Why "Patina"
 
 A patina is the finish that metal earns with age and handling, like the
@@ -234,6 +237,21 @@ including the [desktop keyboard](docs/interaction.md#desktop-keyboard) and
 
 ## Install
 
+### Android TV and Fire TV with Downloader
+
+Typing a long link with a remote is the hard part, so Downloader has a short code.
+
+1. Install **Downloader** from your TV's app store.
+2. Open it and enter the code **8871993**. It downloads the latest stable
+   release's `Patina-android.apk` from
+   `https://github.com/teng-lin/patina-iptv/releases/latest/download/Patina-android.apk`.
+3. When the TV asks, allow installs from Downloader, then install Patina.
+
+The code installs the latest stable release. For betas, switch to the Beta
+channel in **Settings → General → Update channel** after installing.
+
+### Other platforms
+
 Release builds are published on
 [GitHub Releases](https://github.com/teng-lin/patina-iptv/releases):
 
@@ -279,6 +297,31 @@ packages are signed. Check hashes and, where available, build provenance first.
   `xattr -dr com.apple.quarantine /Applications/Patina.app`.
 - **Windows (SmartScreen):** when "Windows protected your PC" appears, choose
   **More info**, then **Run anyway**.
+
+## Trust and security
+
+- Patina is a player: it provides no channels or content. It has no Patina
+  account, no advertising or analytics SDKs, and sends no automatic diagnostics
+  or viewing history to the project
+  ([privacy policy](https://teng-lin.github.io/patina-iptv/privacy-policy/)).
+- It is open source under [AGPL-3.0](LICENSE). Release files are built by this
+  repository's release workflow, each with a build provenance attestation that
+  `gh attestation verify` checks (see above). Releases up to v0.1.1 and v0.1.4 are
+  [historical exceptions](docs/release.md#checksums-provenance-and-sbom).
+- Every release has `SHA256SUMS` and software bills of materials (the
+  `*.cdx.json` files) for the app and its media runtimes.
+- In-app updates are checked against a signed manifest (`update.json` and
+  `update.json.minisig`); see
+  [Signed update manifest](docs/release.md#signed-update-manifest).
+- Playlist logins stay on your device, in a catalog encrypted with SQLCipher
+  on desktop, iPad and Android, and go only to the provider you configured.
+  [The security model](docs/security.md) lists the exceptions, such as the
+  Linux file key and browser TVs.
+- The macOS and Windows builds are still previews: not signed with an Apple
+  Developer ID or a Windows certificate, and not notarized, so the system warns
+  you ([how to open them](#opening-the-macos-and-windows-builds)).
+- Full verification steps:
+  [Checksums, provenance and SBOM](docs/release.md#checksums-provenance-and-sbom).
 
 ## Build from source
 

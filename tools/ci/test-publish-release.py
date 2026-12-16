@@ -11,6 +11,15 @@ import tempfile
 import unittest
 
 SCRIPT = Path(__file__).with_name("publish-release.py")
+
+
+def install_notes():
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location("publish_release", SCRIPT)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module.INSTALL_NOTES
 TAG = "v9.8.7"
 
 # A stand-in for the GitHub CLI: one release whose state lives in a file, and a
@@ -374,9 +383,19 @@ class SigningNotes(unittest.TestCase):
         self.assertIn("Windows installer", text)
         self.assertNotIn("macOS", text)
 
-    def test_signed_everywhere_adds_nothing(self):
+    def test_signed_everywhere_adds_only_the_install_steps(self):
         result, text = self.notes(macos="signed", windows="signed")
-        self.assertEqual((result.returncode, text), (0, ""))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(text, install_notes())
+        self.assertNotIn("Preview builds", text)
+
+    def test_every_release_repeats_the_downloader_code_and_link(self):
+        for states in ({"macos": "signed", "windows": "signed"}, {"macos": "unsigned", "windows": "unsigned"}):
+            self.setUp()
+            _, text = self.notes(**states)
+            self.assertIn("8871993", text)
+            self.assertIn("releases/latest/download/Patina-android.apk", text)
+            self.assertTrue(text.startswith("## Install on Android TV and Fire TV"))
 
     def test_a_missing_or_unknown_record_fails(self):
         result, _ = self.notes(macos="signed")
