@@ -197,16 +197,11 @@ fn league_agenda(app: &mut Headless) {
     step(app.press("id:sports-agenda-groups >> role:tab[Premier League]"));
 }
 
-/// The guide is always mounted; full screen and the hub hide it with zero
-/// opacity, so only its opacity says it is showing again.
-fn wait_for_guide(app: &mut Headless) {
-    step(app.wait_until("the guide shows again", WAIT, |screen| {
-        screen
-            .view_style("id:guide-ui")
-            .ok()
-            .flatten()
-            .is_some_and(|style| style.effective_opacity > 0.0)
-    }));
+/// The first Back from a replay in full screen only dismisses the player
+/// banner (the video still fills the window); the second Back leaves for
+/// the hub. The banner going is the observable change between the two.
+fn wait_for_banner_dismissed(app: &mut Headless) {
+    step(app.wait_for_gone("id:player-banner", WAIT));
 }
 
 fn choose_game(app: &mut Headless, game: &str) {
@@ -631,9 +626,8 @@ fn premier_league_final_panel_reveals_the_draw_once_and_plays_an_archive() {
             .unwrap()
     );
     step(app.back());
-    // The first Back leaves full screen for the guide, the replay still
-    // playing in the preview; the second reaches the hub.
-    wait_for_guide(app);
+    // The first Back dismisses the banner; the second leaves full screen.
+    wait_for_banner_dismissed(app);
     step(app.back());
     step(app.wait_for("id:sports-agenda-events"));
     league_agenda(app);
@@ -982,9 +976,8 @@ fn premier_league_search_follows_show_scores() {
     wait_open(app, before);
     step(app.wait_for("id:player-banner >> text:/Watching from kick-off.*scores hidden/"));
     step(app.back());
-    // The first Back leaves full screen for the guide, the replay still
-    // playing in the preview; the second reaches the hub.
-    wait_for_guide(app);
+    // The first Back dismisses the banner; the second leaves full screen.
+    wait_for_banner_dismissed(app);
     step(app.back());
     step(app.wait_for("id:sports-screen"));
     step(app.wait_for("role:button[Hide scores]"));
@@ -1032,9 +1025,8 @@ fn back_to_the_hub_and_search_keep_the_replayed_games_score_hidden() {
     wait_open(app, before);
     step(app.wait_for("id:player-banner >> text:/Watching from kick-off.*scores hidden/"));
     step(app.back());
-    // The first Back leaves full screen for the guide, the replay still
-    // playing in the preview; the second reaches the hub.
-    wait_for_guide(app);
+    // The first Back dismisses the banner; the second leaves full screen.
+    wait_for_banner_dismissed(app);
     step(app.back());
     step(app.wait_for("id:sports-screen"));
     step(app.wait_for("role:button[Hide scores]"));
