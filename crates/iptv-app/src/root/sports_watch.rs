@@ -41,6 +41,9 @@ mod pending_order_tests;
 #[cfg(test)]
 mod selection_orders_tests;
 
+#[cfg(test)]
+mod airing_orders_tests;
+
 /// How long an answer outlasts the game's listing: room for overtime.
 const OVERTIME_SECONDS: i64 = 3 * 60 * 60;
 /// The channels whose game the window remembers, newest last.
