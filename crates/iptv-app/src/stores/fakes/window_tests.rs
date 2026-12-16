@@ -1602,16 +1602,19 @@ fn a_player_window_follows_settings_sports_off_and_on_again(done: Signal<bool>) 
     });
     ports.sports_default = || true;
     let runtime = Rc::new(iptv_runtime::Runtime::new(ports));
-    let (main, secondary) = crate::wiring::runtime_owner::with_runtime(runtime.clone(), || {
-        let (main, ()) = create_root(crate::shell::app::install_main_for_window_test);
-        let (secondary, ()) = create_root(|| {
-            let secondary = Owner::current();
-            crate::shell::app::install_secondary_for_window_test(secondary, main, 1, |_| {});
-        });
-        runtime.bind(move |event| {
-            crate::wiring::runtime_events::apply(main, event);
-        });
-        (main, secondary)
+    // The windows' effects run after this function returns, in the engine's
+    // next round: the runtime stays bound, and its directory alive, until the
+    // fixture owner is disposed. A scoped `with_runtime` would end first, and
+    // the effects would build a runtime of their own on the host's data directory.
+    crate::wiring::runtime_owner::bind_test_runtime(runtime.clone());
+    cleanup(move || drop(directory));
+    let (main, ()) = create_root(crate::shell::app::install_main_for_window_test);
+    let (secondary, ()) = create_root(|| {
+        let secondary = Owner::current();
+        crate::shell::app::install_secondary_for_window_test(secondary, main, 1, |_| {});
+    });
+    runtime.bind(move |event| {
+        crate::wiring::runtime_events::apply(main, event);
     });
     let key = iptv_settings::keys::SPORTS_ENABLED;
     let step = Rc::new(Cell::new(0u8));
@@ -1652,6 +1655,5 @@ fn a_player_window_follows_settings_sports_off_and_on_again(done: Signal<bool>) 
                 }
             });
         });
-        let _directory = &directory;
     });
 }
