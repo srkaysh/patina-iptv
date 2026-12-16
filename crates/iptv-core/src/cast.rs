@@ -99,3 +99,24 @@ pub enum RemoteState {
     Loading,
     Ended,
 }
+
+#[cfg(test)]
+mod tests {
+    use super::{Command, Controls};
+
+    #[test]
+    fn controls_supports_matches_each_command() {
+        for command in [
+            Command::Play,
+            Command::Pause,
+            Command::Volume(50),
+            Command::StepVolume(-5),
+            Command::ToggleMute,
+        ] {
+            assert!(Controls::ALL.supports(command));
+            assert!(!Controls::NONE.supports(command));
+        }
+        assert!(Controls::ALL.supports(Command::Stop));
+        assert!(Controls::NONE.supports(Command::Stop));
+    }
+}

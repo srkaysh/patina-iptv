@@ -13,11 +13,42 @@ pub mod synth;
 
 use synth::SimRequest;
 
-/// Keep this socket alive through the request so no listener can claim its port.
-pub fn refused_endpoint() -> tokio::net::TcpSocket {
-    let socket = tokio::net::TcpSocket::new_v4().unwrap();
-    socket.bind(([127, 0, 0, 1], 0).into()).unwrap();
-    socket
+/// A loopback TCP port that refuses connections.
+///
+/// On Linux and Windows, keeping a bound non-listening `TcpSocket` alive
+/// reserves the port while returning `ECONNREFUSED`. On macOS (XNU), a bound
+/// non-listening TCP socket drops incoming SYNs and times out instead of
+/// sending RST, so bind and drop a listener to obtain a closed ephemeral port.
+pub struct RefusedEndpoint {
+    addr: SocketAddr,
+    #[cfg(not(target_os = "macos"))]
+    _socket: tokio::net::TcpSocket,
+}
+
+impl RefusedEndpoint {
+    pub fn local_addr(&self) -> std::io::Result<SocketAddr> {
+        Ok(self.addr)
+    }
+}
+
+pub fn refused_endpoint() -> RefusedEndpoint {
+    #[cfg(target_os = "macos")]
+    {
+        let closed = std::net::TcpListener::bind(([127, 0, 0, 1], 0)).unwrap();
+        let addr = closed.local_addr().unwrap();
+        drop(closed);
+        RefusedEndpoint { addr }
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let socket = tokio::net::TcpSocket::new_v4().unwrap();
+        socket.bind(([127, 0, 0, 1], 0).into()).unwrap();
+        let addr = socket.local_addr().unwrap();
+        RefusedEndpoint {
+            addr,
+            _socket: socket,
+        }
+    }
 }
 
 /// What the handler answers.

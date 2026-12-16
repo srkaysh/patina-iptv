@@ -5,6 +5,7 @@ set -euo pipefail
 cd "$(dirname "$0")/../.."
 source tools/ci/android-ndk-env.sh
 export PATH="$toolchain:$PATH" ANDROID_NDK_ROOT=$ANDROID_NDK_HOME ANDROID_NDK=$ANDROID_NDK_HOME
+export LIBCLANG_PATH="$toolchain/../lib"
 export CARGO_PROFILE_RELEASE_OPT_LEVEL=s CARGO_PROFILE_RELEASE_STRIP=symbols
 export CARGO_PROFILE_RELEASE_LTO=false
 export CMAKE="$PWD/tools/ci/tunnel-cmake.sh"

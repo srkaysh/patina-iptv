@@ -99,3 +99,36 @@ impl Write for DecodeBuffer {
         Ok(())
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use std::io::Write;
+
+    use super::{DecodeBuffer, ImportLimits, LimitExceeded, LimitKind};
+
+    #[test]
+    fn limit_exceeded_formats_and_checks_bounds() {
+        assert_eq!(LimitExceeded::check(LimitKind::Items, 5, 5), Ok(()));
+        let err = LimitExceeded::check(LimitKind::InputBytes, 11, 10).unwrap_err();
+        assert_eq!(err.to_string(), "import InputBytes limit exceeded (10)");
+        let defaults = ImportLimits::default();
+        assert!(defaults.input_bytes > 0 && defaults.decoded_bytes > 0);
+    }
+
+    #[test]
+    fn decode_buffer_flushes_and_rejects_overflow() {
+        let mut buf = DecodeBuffer::new(4);
+        assert_eq!(buf.write(b"abc").unwrap(), 3);
+        buf.flush().unwrap();
+        assert_eq!(buf.limit_error(), None);
+        assert!(buf.write(b"de").is_err());
+        assert_eq!(
+            buf.limit_error(),
+            Some(LimitExceeded {
+                kind: LimitKind::DecodedBytes,
+                maximum: 4,
+            })
+        );
+        assert_eq!(buf.take(), b"abc");
+    }
+}
