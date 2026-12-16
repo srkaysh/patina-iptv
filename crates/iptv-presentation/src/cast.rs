@@ -10,6 +10,21 @@ pub enum LocalPlaybackRestriction {
     Busy,
 }
 
+/// A play bar button that sends playback to another screen.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CastButton {
+    Cast,
+    AirPlay,
+}
+
+/// How a destination button looks: its picker open from it, and its
+/// destination playing the channel.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct DestinationLook {
+    pub open: bool,
+    pub active: bool,
+}
+
 /// Pure, side-effect-free local-playback eligibility decision over the
 /// authoritative cast state flags (`remote`, `busy`).
 pub const fn local_playback_restriction(

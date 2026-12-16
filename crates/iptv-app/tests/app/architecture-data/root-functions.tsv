@@ -3,8 +3,6 @@ root/backup.rs	offered	builder-or-workflow	-
 root/backup.rs	pickers	builder-or-workflow	-
 root/backup.rs	probe_pickers	entry-point	Main Settings::open can resume through a parental callback; probe hands off to host document work.
 root/backup.rs	request_restore	entry-point	Main Settings::run may resume after the PIN; restore also begins host work.
-root/cast.rs	airplay_beside_cast	entry-point	Both windows build and bind the play bar, and closed windows can deliver late events.
-root/cast.rs	airplay_in_use	entry-point	Both windows build and bind the play bar, and closed windows can deliver late events.
 root/cast.rs	airplay_offered	entry-point	Both windows build and bind the play bar, and closed windows can deliver late events.
 root/cast.rs	airplay_overlay	builder-or-workflow	-
 root/cast.rs	airplay_picker	builder-or-workflow	-
@@ -13,6 +11,7 @@ root/cast.rs	available	entry-point	Both windows build and bind the play bar, and
 root/cast.rs	bump_airplay_menu	entry-point	Both windows build and bind the play bar, and closed windows can deliver late events.
 root/cast.rs	change	entry-point	The root workflow is invoked with a live or retired window Owner. Retain its centrally defined absence answer.
 root/cast.rs	close_pairing	entry-point	-
+root/cast.rs	destination	forwarder	-
 root/cast.rs	destination_selected	entry-point	The root workflow is invoked with a live or retired window Owner. Retain its centrally defined absence answer.
 root/cast.rs	hooks	builder-or-workflow	-
 root/cast.rs	is_busy	forwarder	-
@@ -26,7 +25,7 @@ root/cast.rs	picker_open	entry-point	Both windows build and bind the play bar, a
 root/cast.rs	refuse_local_playback	forwarder	-
 root/cast.rs	select_airplay	entry-point	Both windows build and bind the play bar, and closed windows can deliver late events.
 root/cast.rs	show_airplay_setup	entry-point	Settings::apply_effect retains save_and_notify across the PIN gate; save_and_notify calls this hook.
-root/cast.rs	store	builder-or-workflow	-
+root/cast.rs	store	fact	-
 root/cast.rs	supports	entry-point	Both windows build and bind the play bar, and closed windows can deliver late events.
 root/cast.rs	volume	entry-point	The root workflow is invoked with a live or retired window Owner. Retain its centrally defined absence answer.
 root/channels_list.rs	back	entry-point	-

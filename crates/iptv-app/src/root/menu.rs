@@ -88,14 +88,10 @@ pub(crate) fn build_menu_store(
         }),
         open_player_window: Rc::new(move |ch| crate::playback::player_windows::open(ui, ch)),
         select_archive: Rc::new(move |list, ch, program, playing_context| {
-            if !playing_context
-                && crate::root::guide::store(ui)
-                    .is_some_and(|guide| untracked(|| guide.facts().game_guide).is_some())
+            let entry = crate::guide::lists::GameListingEntry::MenuArchive { playing_context };
+            if crate::guide::lists::select_game_listing(ui, entry, ch, program)
+                == crate::guide::lists::GameListingRoute::Ordinary
             {
-                if let Some(option) = crate::guide::lists::game_guide_option(ui, ch, program) {
-                    crate::root::sports_watch::watch_guide_listing(ui, option, ch, Some(program));
-                }
-            } else {
                 crate::playback::archive_playback::select(ui, list, ch, program, playing_context);
             }
         }),
@@ -242,6 +238,8 @@ pub(crate) fn bind(owner: Owner, store: MenuStore) {
         crate::root::recordings::subscribe(owner);
         store.track_sports();
         untracked(|| {
+            #[cfg(test)]
+            store.note_bind_run();
             store.on_external_changed();
             store.sync_rows();
         });

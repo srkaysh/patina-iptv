@@ -19,6 +19,12 @@ pub(crate) fn pause_override(store: &CastStore) -> Option<bool> {
 pub(crate) struct CastPlayback(Option<(Owner, CastStore)>);
 
 impl CastPlayback {
+    /// Whether this handle reaches a cast store at all.
+    #[cfg(test)]
+    pub(crate) fn is_bound(&self) -> bool {
+        self.0.is_some()
+    }
+
     pub(crate) fn new(owner: Owner, store: CastStore) -> Self {
         Self(Some((owner, store)))
     }
@@ -58,7 +64,10 @@ impl CastPlayback {
     ) -> Option<bool> {
         let store = self.live();
         let paused = requested.unwrap_or_else(|| {
-            if !untracked(|| store.is_some_and(CastStore::is_remote)) && can_replay() {
+            if !store
+                .is_some_and(|s| s.transport_owner() == Some(LocalPlaybackRestriction::Casting))
+                && can_replay()
+            {
                 return false;
             }
             untracked(|| !store.and_then(pause_override).unwrap_or_else(local_paused))
@@ -68,7 +77,7 @@ impl CastPlayback {
 
     pub(crate) fn stop_if_casting(&self) -> bool {
         if let Some(store) = self.live()
-            && untracked(|| store.is_remote())
+            && store.transport_owner() == Some(LocalPlaybackRestriction::Casting)
         {
             store.stop();
             return true;

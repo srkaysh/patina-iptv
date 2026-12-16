@@ -210,6 +210,11 @@ parent's set until the secondary set is ready. A lookup must never fall
 through to the parent's stores. Share handles explicitly. A search in one
 window must not cancel a debounce in another.
 
+The window store test in `stores/fakes/window_tests.rs` builds the
+secondary root inside the main one. Production mounts a desktop player
+window beside the main window. A context the main window provides resolves
+in that test but not in a real player window.
+
 Keep `root/` entry points that check the window's role, availability or
 liveness. Decide in one place what a missing store means. Remove a forwarder
 only if its callers can use the owner directly without taking on those checks.
@@ -574,6 +579,60 @@ choice between cancellation and restoration.
 | Business rules embedded in the UI | A policy change requires a mounted screen to test. | Supply explicit data and time to the owner. Keep a separate test of the actual screen and subscription. |
 | Incomplete lifecycle handling | Canceled work still publishes an effect. | Cancel before and after acceptance. Verify which effects must stop and which accepted writes must drain. |
 
+### Standing decisions
+
+These answer proposals that keep returning. Reopen one only with new
+evidence of the kind it cites.
+
+- **Coupling counts are report-only** (project owner, 2026-12-04). No
+  merge waits on the direction of a count in the coupling report or the
+  inventories. Two limits do block: the trees whose count must stay at
+  zero ([limits](../crates/iptv-app/tests/app/architecture/limits.rs)) and
+  the public function budget for converted stores
+  ([stores](../crates/iptv-app/tests/app/architecture/stores.rs)). A
+  consolidated decision is different:
+  [decision checks](../crates/iptv-app/tests/app/architecture/decisions.rs)
+  fail when a caller rebuilds a rule its owner now answers, such as a raw
+  `channel_block` read. Add one for each decision you consolidate.
+- **Explicit handles for playback controllers stop at three** (project
+  owner, 2026-12-05). Media and pacing take the native stream, and the
+  picker holds its window's stores
+  ([#652](https://github.com/teng-lin/patina-iptv/pull/652)). Seek, browse
+  and keys keep their lookups. Converting all of them
+  ([#651](https://github.com/teng-lin/patina-iptv/pull/651)) removed no
+  dependency and added nine public `root/` functions and 654 lines. Callers
+  hold only their window, so 37 of 53 call sites needed a named operation.
+  `root/` is the window boundary. A secondary window omits some stores.
+- **The context menu stays a hub** (project owner, 2026-12-05). Letting
+  Recordings and Favorites register their own items added 185 shipped
+  lines and removed no recorded dependency
+  ([#654](https://github.com/teng-lin/patina-iptv/pull/654)).
+- **Some coupling stays by design** (reviews, 2026-12-15). Shared data
+  subscriptions fan out to many readers, and removing the reads removes
+  live updates. Rechecks after a wait stay, as in #969 above. The play
+  bar, panels and live tune stay tied to Sports through hooks and the
+  tune protocol. Sports answers change during one playback, so a fact
+  copied into the player would go stale.
+- **Layers below the coordinating code stay modules of `iptv-app`**
+  (project owner, 2026-12-16). `host/`, `kit/` and `stores/` are kept
+  apart by cutting upward references and by the zero-checks in
+  [the architecture checks](../crates/iptv-app/tests/app/architecture/),
+  not by extracting crates. A trial moved `host/` into its own crate
+  ([#1057](https://github.com/teng-lin/patina-iptv/pull/1057), closed
+  unmerged). It compiled and passed the focused host tests, but it removed
+  no dependency, because `host/` already had no production reference up
+  into the app and two checks enforced that. The compiler would have
+  enforced the same rule, at the cost of 366 items made `pub` (which
+  loses dead-code detection), a `test-helpers` feature because `cfg(test)`
+  does not cross crates, NSH macros that must sit at a crate root, CI path
+  filters and path-keyed inventories that stop covering the moved files.
+  On 2026-12-16, with the open cuts applied, `kit/` still named `wiring/`
+  on 20 lines ([#1052](https://github.com/teng-lin/patina-iptv/pull/1052))
+  and `stores/` kept one upward reference, `stores/window.rs:7`
+  ([#1049](https://github.com/teng-lin/patina-iptv/pull/1049)), so neither
+  could move. Revisit only for a measured edit-loop cost or another host
+  that reuses the code.
+
 ## Refactoring scorecard
 
 Start with one product question and the entry points that answer it.
@@ -596,6 +655,7 @@ An authorization regression rules out adoption regardless of the call count.
 2. Replay the same small policy change on both designs. Verify its effect.
    Change a local detail such as the PiP explanation as a control. It
    should stay local. Remove both temporary edits.
+   Someone other than the implementer chooses both changes before coding.
 3. Test the actual owner without a window where possible. Deliberately
    change its answer to confirm the intended test fails. Exercise the
    real subscription and action through a separate integration test.

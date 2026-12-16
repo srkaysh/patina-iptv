@@ -240,3 +240,205 @@ fn ui_parameter_counter_handles_refs_paths_generics_and_tests() {
     ";
     assert_eq!(ui_parameter_functions(&shipped(source)), 3);
 }
+
+/// Functions of `guide/lists.rs` that drop an owed groups-column preview and
+/// then take a tap step themselves, other than `tap_list` which owns the order.
+fn taps_that_order_themselves(source: &str) -> Vec<String> {
+    shipped(source)
+        .split("\n}\n")
+        .filter(|body| body.contains("forgo_preview(") && body.contains("FocusStep::Tap"))
+        .filter(|body| !body.contains("fn tap_list("))
+        .map(|body| {
+            body.lines()
+                .find(|l| l.contains("fn "))
+                .unwrap_or("")
+                .trim()
+                .to_owned()
+        })
+        .collect()
+}
+
+/// A tap in the guide drops a step's owed preview and takes its step through
+/// `guide::lists::tap_list`; callers do not order the two themselves.
+#[test]
+fn guide_taps_order_forgo_and_step_in_one_place() {
+    let (root, files) = app_sources();
+    let lists = files
+        .iter()
+        .find(|file| file_name(&root, file) == "guide/lists.rs")
+        .unwrap();
+    let source = std::fs::read_to_string(lists).unwrap();
+    let problems = taps_that_order_themselves(&source);
+    assert!(
+        problems.is_empty(),
+        "forgo_preview and a tap step together outside `tap_list`: {problems:?}"
+    );
+    assert!(
+        source.contains("fn tap_list("),
+        "guide::lists::tap_list is gone"
+    );
+}
+
+#[test]
+fn tap_order_check_finds_a_caller_that_orders_itself() {
+    let own = "fn tap_rail(ui: Owner, i: usize) {\n    forgo_preview(ui);\n    step(ui, FocusStep::TapRail(i));\n}\n";
+    assert_eq!(taps_that_order_themselves(own).len(), 1);
+    let owner = "fn tap_list(ui: Owner, s: FocusStep) {\n    forgo_preview(ui);\n    step(ui, FocusStep::TapRail(0));\n}\n";
+    assert!(taps_that_order_themselves(owner).is_empty());
+}
+
+/// Files other than the game guide's own route and Sports that start a
+/// game from a guide listing.
+fn game_listing_routes(file: &str, source: &str) -> bool {
+    if file.starts_with("root/sports") || file == "guide/lists.rs" {
+        return false;
+    }
+    source.contains("watch_guide_listing")
+        && rust_tokens(&shipped(source)).contains(&"watch_guide_listing")
+}
+
+/// A selection in game-guide mode has one route,
+/// `guide::lists::select_game_listing`. Entry points pass what they hand
+/// over instead of calling Sports themselves.
+#[test]
+fn game_guide_selections_take_one_route() {
+    let (root, files) = app_sources();
+    let problems: Vec<String> = files
+        .iter()
+        .map(|file| {
+            (
+                file_name(&root, file),
+                std::fs::read_to_string(file).unwrap(),
+            )
+        })
+        .filter(|(name, source)| game_listing_routes(name, source))
+        .map(|(name, _)| format!("{name} calls watch_guide_listing, use select_game_listing"))
+        .collect();
+    assert!(problems.is_empty(), "{}", problems.join("\n"));
+}
+
+#[test]
+fn game_listing_route_check_finds_direct_callers() {
+    let call =
+        "fn pick(ui: Owner) { crate::root::sports_watch::watch_guide_listing(ui, o, 1, None); }";
+    assert!(game_listing_routes("root/menu.rs", call));
+    assert!(!game_listing_routes("guide/lists.rs", call));
+    assert!(!game_listing_routes("root/sports.rs", call));
+    let test_only = "#[cfg(test)]\nmod tests { fn t() { watch_guide_listing(ui, o, 1, None); } }";
+    assert!(!game_listing_routes("root/menu.rs", test_only));
+}
+
+/// Files other than the input owner and Sports that read whether the
+/// "Is this…?" card is asking, by path or through an imported name.
+fn reads_game_check_from_sports(file: &str, source: &str) -> bool {
+    if file.starts_with("root/sports") || file == "shell/input.rs" || !source.contains("asking") {
+        return false;
+    }
+    let shipped = shipped(source);
+    let tokens = rust_tokens(&shipped);
+    tokens.contains(&"sports_watch")
+        && tokens.iter().enumerate().any(|(i, &token)| {
+            token == "asking"
+                && (i.checked_sub(1).and_then(|j| tokens.get(j)) == Some(&"::")
+                    || tokens.get(i + 1) == Some(&"("))
+        })
+}
+
+/// The Game Check input owner has one reader of Sports' card state:
+/// `InputOwner::game_check`. Other code asks the input owner.
+#[test]
+fn game_check_input_has_one_sports_reader() {
+    let (root, files) = app_sources();
+    let problems: Vec<String> = files
+        .iter()
+        .map(|file| {
+            (
+                file_name(&root, file),
+                std::fs::read_to_string(file).unwrap(),
+            )
+        })
+        .filter(|(name, source)| reads_game_check_from_sports(name, source))
+        .map(|(name, _)| format!("{name} reads sports_watch::asking, use InputOwner::game_check"))
+        .collect();
+    assert!(problems.is_empty(), "{}", problems.join("\n"));
+}
+
+#[test]
+fn game_check_reader_check_finds_paths_and_imports() {
+    let path = "fn shows(ui: Owner) -> bool { crate::root::sports_watch::asking(ui) }";
+    assert!(reads_game_check_from_sports("root/play_bar.rs", path));
+    let imported =
+        "use crate::root::sports_watch::{asking, key};\nfn shows(ui: Owner) -> bool { asking(ui) }";
+    assert!(reads_game_check_from_sports("shell/app.rs", imported));
+    assert!(!reads_game_check_from_sports("shell/input.rs", path));
+    assert!(!reads_game_check_from_sports("root/sports.rs", path));
+    let delegated = "fn shows(ui: Owner) -> bool { InputOwner::game_check(ui) }";
+    assert!(!reads_game_check_from_sports("root/play_bar.rs", delegated));
+    let words = "fn note() { log(\"asking\"); crate::root::sports_watch::key(ui, a); }";
+    assert!(!reads_game_check_from_sports("shell/app.rs", words));
+}
+
+/// Functions that clear what plays and return to browsing by hand:
+/// `SetPlaying(None)` and `ReturnToBrowse` in one body.
+fn hand_run_stop_to_guide(file: &str, source: &str) -> Vec<String> {
+    if file == "playback/player_keys.rs" {
+        return Vec::new();
+    }
+    let shipped = shipped(source);
+    let tokens = rust_tokens(&shipped);
+    fn_items(&tokens)
+        .into_iter()
+        .filter(|function| {
+            let body = &tokens[function.body.0..function.body.1];
+            body.contains(&"ReturnToBrowse")
+                && body.windows(4).any(|window| {
+                    window[..3] == ["SetPlaying", "(", "None"] && matches!(window[3], ")" | ",")
+                })
+        })
+        .map(|function| format!("{file}: {}", function.name))
+        .collect()
+}
+
+/// Stop-and-return-to-the-Guide runs through one owner operation
+/// (`playback::player_keys::stop_to_guide`): no other function clears what
+/// plays and returns to browsing by hand, where a copy can drop a step
+/// (multiview close, `7d44c5ae6`).
+#[test]
+fn stop_to_guide_steps_run_only_in_their_owner() {
+    let (root, files) = app_sources();
+    let found: Vec<String> = files
+        .iter()
+        .flat_map(|file| {
+            hand_run_stop_to_guide(
+                &file_name(&root, file),
+                &std::fs::read_to_string(file).unwrap(),
+            )
+        })
+        .collect();
+    assert!(
+        found.is_empty(),
+        "call playback::player_keys::stop_to_guide instead: {found:#?}"
+    );
+}
+
+#[test]
+fn stop_to_guide_check_finds_hand_run_copies() {
+    let copy = "fn gone(ui: Owner) { command(ui, PlayerCommand::SetPlaying(None)); stop(ui); \
+        apply(ui, ChromeCommand::ApplyMode(Action::ReturnToBrowse)); }";
+    assert_eq!(
+        hand_run_stop_to_guide("playback/player.rs", copy),
+        ["playback/player.rs: gone"]
+    );
+    assert!(hand_run_stop_to_guide("playback/player_keys.rs", copy).is_empty());
+    let wrapped = "impl Player {\n    pub(super) async fn leave(&self) {\n        command(\n            ui,\n            \
+        PlayerCommand::SetPlaying(\n                None,\n            ),\n        );\n        \
+        apply(ReturnToBrowse);\n    }\n}";
+    assert_eq!(hand_run_stop_to_guide("a.rs", wrapped), ["a.rs: leave"]);
+    let apart = "fn clear(ui: Owner) { command(ui, SetPlaying(None)); }\n\
+        pub(crate) fn back(ui: Owner) { apply(ReturnToBrowse); }";
+    assert!(hand_run_stop_to_guide("a.rs", apart).is_empty());
+    let words = "fn note() { log(\"SetPlaying(None) ReturnToBrowse\"); /* SetPlaying(None) ReturnToBrowse */ }";
+    assert!(hand_run_stop_to_guide("a.rs", words).is_empty());
+    let test_only = "#[cfg(test)]\nmod tests { fn t() { SetPlaying(None); ReturnToBrowse; } }";
+    assert!(hand_run_stop_to_guide("a.rs", test_only).is_empty());
+}

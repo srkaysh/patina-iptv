@@ -58,6 +58,7 @@ guide/lists.rs	root::shared::library_version
 guide/lists.rs	root::sports::offered
 guide/lists.rs	root::sports::open
 guide/lists.rs	root::sports::return_from_game_guide
+guide/lists.rs	root::sports_watch::watch_guide_listing
 guide/lists.rs	root::vod::open
 guide/lists.rs	root::vod::open_shelf
 guide/lists.rs	stores::guide::GameGuide
@@ -318,6 +319,7 @@ playback/play_bar/progress.rs	stores::play_bar::PlayBarCommand
 playback/play_bar/progress.rs	stores::play_bar::PlayBarStore
 playback/play_bar/strip.rs	stores::play_bar::PlayBarCommand
 playback/play_bar/strip.rs	stores::play_bar::PlayBarStore
+playback/player.rs	root::cast::store
 playback/player.rs	root::chrome::ChromeCommand
 playback/player.rs	root::chrome::apply
 playback/player.rs	root::chrome::mode_untracked
@@ -415,6 +417,7 @@ playback/player_keys.rs	root::player::PlayerCommand
 playback/player_keys.rs	root::player::command
 playback/player_keys.rs	root::player::pending_zap_untracked
 playback/player_keys.rs	root::player::playback_untracked
+playback/player_keys.rs	root::player::player
 playback/player_keys.rs	root::player::playing
 playback/player_keys.rs	root::player::surface
 playback/player_keys.rs	root::recordings::open
@@ -495,7 +498,7 @@ root/backup.rs	stores::window::WindowSet
 root/cast.rs	root::chooser::close
 root/cast.rs	root::chooser::close_if_cast_or_airplay
 root/cast.rs	root::chooser::open
-root/cast.rs	root::chooser::open_kind_untracked
+root/cast.rs	root::chooser::open_kind
 root/cast.rs	root::chooser::show_receivers
 root/cast.rs	root::live_tune::cast_return
 root/cast.rs	root::live_tune::cast_set_paused
@@ -630,7 +633,6 @@ root/live_tune.rs	root::guide::GuideCommand
 root/live_tune.rs	root::guide::command
 root/live_tune.rs	root::guide::focus
 root/live_tune.rs	root::guide::list_id_untracked
-root/live_tune.rs	root::guide::store
 root/live_tune.rs	root::menu::open_description
 root/live_tune.rs	root::multiview::awaiting_pin
 root/live_tune.rs	root::multiview::restore_tile
@@ -651,7 +653,6 @@ root/live_tune.rs	root::player_windows::take_rollback
 root/live_tune.rs	root::shared::library_shown_untracked
 root/live_tune.rs	root::sports_tune::provide
 root/live_tune.rs	root::sports_tune::supersede
-root/live_tune.rs	root::sports_watch::watch_guide_listing
 root/live_tune.rs	stores::window::WindowSet
 root/live_tune.rs	stores::window::WindowSet.parental
 root/live_tune.rs	stores::window::WindowSet.vod
@@ -680,7 +681,6 @@ root/menu.rs	root::guide::facts
 root/menu.rs	root::guide::focus
 root/menu.rs	root::guide::focus_now
 root/menu.rs	root::guide::list_rc
-root/menu.rs	root::guide::store
 root/menu.rs	root::live_tune::live_target
 root/menu.rs	root::multiview::subscribe
 root/menu.rs	root::organization::open
@@ -713,7 +713,6 @@ root/menu.rs	root::shared::settings_version
 root/menu.rs	root::shared::with_favorites
 root/menu.rs	root::sports::store
 root/menu.rs	root::sports_watch::stop_rejected_candidate
-root/menu.rs	root::sports_watch::watch_guide_listing
 root/menu.rs	stores::menu::MenuActivation
 root/menu.rs	stores::menu::MenuHooks
 root/menu.rs	stores::menu::MenuOrgAction
@@ -832,12 +831,11 @@ root/pip.rs	stores::pip::PipHooks
 root/pip.rs	stores::pip::PipStore
 root/pip.rs	stores::window::WindowSet
 root/pip.rs	stores::window::WindowSet.pip
-root/play_bar.rs	root::cast::airplay_beside_cast
-root/play_bar.rs	root::cast::airplay_in_use
 root/play_bar.rs	root::cast::airplay_offered
 root/play_bar.rs	root::cast::airplay_overlay
 root/play_bar.rs	root::cast::available
 root/play_bar.rs	root::cast::bump_airplay_menu
+root/play_bar.rs	root::cast::destination
 root/play_bar.rs	root::cast::is_busy
 root/play_bar.rs	root::cast::is_remote
 root/play_bar.rs	root::cast::open
@@ -886,7 +884,6 @@ root/play_bar.rs	root::shared::favorites_contains
 root/play_bar.rs	root::shared::guide_data
 root/play_bar.rs	root::shared::list_version
 root/play_bar.rs	root::sports::open_game_panel
-root/play_bar.rs	root::sports_watch::asking
 root/play_bar.rs	root::sports_watch::details_event
 root/play_bar.rs	root::sports_watch::live_games
 root/play_bar.rs	root::sports_watch::on_screen
@@ -1291,7 +1288,6 @@ shell/app.rs	root::sports::open
 shell/app.rs	root::sports::store
 shell/app.rs	root::sports::visible
 shell/app.rs	root::sports::watch_notice_allowed
-shell/app.rs	root::sports_watch::asking
 shell/app.rs	root::updates::hooks
 shell/app.rs	root::vod::source_vods
 shell/app.rs	root::vod::where_watched
@@ -1312,6 +1308,7 @@ shell/app.rs	stores::guide_inspect::GuideInspectHooks
 shell/app.rs	stores::guide_inspect::GuideInspectStore
 shell/app.rs	stores::guide_repair::GuideRepairHooks
 shell/app.rs	stores::guide_repair::GuideRepairStore
+shell/app.rs	stores::menu::MenuStore
 shell/app.rs	stores::organization::OrganizationStore
 shell/app.rs	stores::panels::PanelsStore
 shell/app.rs	stores::parental::ParentalHooks

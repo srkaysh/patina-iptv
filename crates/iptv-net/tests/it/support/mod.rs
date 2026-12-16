@@ -13,19 +13,30 @@ pub mod synth;
 
 use synth::SimRequest;
 
-/// A loopback TCP port that refuses connections.
+/// A loopback TCP endpoint that refuses connections without racing parallel
+/// `127.0.0.1:0` listeners.
 ///
 /// On Linux and Windows, keeping a bound non-listening `TcpSocket` alive
-/// reserves the port while returning `ECONNREFUSED`. On macOS (XNU), a bound
-/// non-listening TCP socket drops incoming SYNs and times out instead of
-/// sending RST, so bind and drop a listener to obtain a closed ephemeral port.
+/// reserves the ephemeral port while returning `ECONNREFUSED`. On macOS (XNU),
+/// a bound non-listening TCP socket drops incoming SYNs and times out instead
+/// of sending RST, and binding/dropping an ephemeral listener races parallel
+/// fixtures; connecting to `127.0.0.1:0` fails immediately without ever being
+/// claimable by a listener.
 pub struct RefusedEndpoint {
     addr: SocketAddr,
     #[cfg(not(target_os = "macos"))]
-    _socket: tokio::net::TcpSocket,
+    _socket: Option<tokio::net::TcpSocket>,
 }
 
 impl RefusedEndpoint {
+    pub fn unassigned_loopback() -> Self {
+        Self {
+            addr: SocketAddr::from(([127, 0, 0, 1], 0)),
+            #[cfg(not(target_os = "macos"))]
+            _socket: None,
+        }
+    }
+
     pub fn local_addr(&self) -> std::io::Result<SocketAddr> {
         Ok(self.addr)
     }
@@ -34,10 +45,7 @@ impl RefusedEndpoint {
 pub fn refused_endpoint() -> RefusedEndpoint {
     #[cfg(target_os = "macos")]
     {
-        let closed = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let addr = closed.local_addr().unwrap();
-        drop(closed);
-        RefusedEndpoint { addr }
+        RefusedEndpoint::unassigned_loopback()
     }
     #[cfg(not(target_os = "macos"))]
     {
@@ -46,7 +54,7 @@ pub fn refused_endpoint() -> RefusedEndpoint {
         let addr = socket.local_addr().unwrap();
         RefusedEndpoint {
             addr,
-            _socket: socket,
+            _socket: Some(socket),
         }
     }
 }

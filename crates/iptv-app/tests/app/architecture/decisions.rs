@@ -213,3 +213,94 @@ fn decision_checks_distinguish_delegation_from_raw_reads() {
     "#;
     assert!(violations(consumer, delegated).is_empty());
 }
+
+/// Cast's raw facts a file must not read: Cast answers through
+/// `CastStore::destination` (the play bar's Cast and AirPlay buttons) and
+/// `CastStore::transport_owner` (who answers the transport keys).
+fn raw_cast_reads(file: &str, source: &str) -> Vec<String> {
+    // Names the play bar once used for its five Cast hooks. Each is unique to
+    // Cast, so any use is flagged: a field declaration, an initializer or a
+    // read through `hooks.`.
+    const REMOVED_HOOKS: &[&str] = &[
+        "cast_airplay_beside_cast",
+        "cast_airplay_in_use",
+        "cast_is_remote",
+        "cast_picker_open",
+        "chooser_is_cast",
+    ];
+    let (raw, hooks): (&[&str], &[&str]) = if file == "shell/input/player_actions.rs" {
+        (&["is_remote", "is_busy"], &[])
+    } else if file == "playback/play_bar.rs"
+        || file.starts_with("playback/play_bar/")
+        || file == "stores/play_bar.rs"
+    {
+        (
+            &[
+                "airplay_beside_cast",
+                "airplay_in_use",
+                "is_remote",
+                "picker_open",
+            ],
+            REMOVED_HOOKS,
+        )
+    } else if file == "root/play_bar.rs" {
+        // Root still asks `is_remote` for which controls are offered and their
+        // ranking, and `picker_open` to hold the bar under a popup.
+        (&["airplay_beside_cast", "airplay_in_use"], REMOVED_HOOKS)
+    } else {
+        return Vec::new();
+    };
+    let production = shipped(source);
+    let tokens = rust_tokens(&production);
+    tokens
+        .iter()
+        .enumerate()
+        .filter(|(i, name)| {
+            hooks.contains(name)
+                || (raw.contains(name)
+                    && i.checked_sub(1)
+                        .is_some_and(|j| matches!(tokens[j], "." | "::")))
+        })
+        .map(|(_, name)| format!("{file} reads Cast's {name}, ask CastStore instead"))
+        .collect()
+}
+
+#[test]
+fn cast_answers_its_button_and_transport_questions() {
+    let (root, files) = app_sources();
+    let mut problems = Vec::new();
+    for file in files {
+        let source = std::fs::read_to_string(&file).unwrap();
+        problems.extend(raw_cast_reads(&file_name(&root, &file), &source));
+    }
+    assert!(problems.is_empty(), "{}", problems.join("\n"));
+}
+
+#[test]
+fn raw_cast_reads_flag_the_facts_and_pass_the_decision() {
+    let raw = "fn lit(store: CastStore) -> bool { store.is_remote() && !store.airplay_in_use() }";
+    assert_eq!(raw_cast_reads("playback/play_bar.rs", raw).len(), 2);
+    assert_eq!(
+        raw_cast_reads(
+            "shell/input/player_actions.rs",
+            "fn s(c: CastStore) -> bool { c.is_busy() }"
+        )
+        .len(),
+        1
+    );
+    let asked = "fn lit(store: CastStore) -> bool { store.destination(CastButton::Cast).active }";
+    assert!(raw_cast_reads("playback/play_bar.rs", asked).is_empty());
+    assert!(raw_cast_reads("stores/cast.rs", raw).is_empty());
+    // The hook shapes the play bar had before Cast answered: a read through
+    // `hooks.`, a field declaration and an initializer.
+    let hook_read = "fn lit(hooks: &PlayBarHooks) -> bool { (hooks.cast_is_remote)() }";
+    assert_eq!(raw_cast_reads("playback/play_bar.rs", hook_read).len(), 1);
+    let declared =
+        "pub(crate) struct PlayBarHooks { pub(crate) cast_picker_open: Rc<dyn Fn() -> bool> }";
+    assert_eq!(raw_cast_reads("stores/play_bar.rs", declared).len(), 1);
+    let initialized = "fn hooks() { PlayBarHooks { chooser_is_cast: Rc::new(|| false) } }";
+    assert_eq!(raw_cast_reads("root/play_bar.rs", initialized).len(), 1);
+    // Root may still ask which controls are offered.
+    let offered = "fn offered(owner: Owner) -> bool { crate::root::cast::is_remote(owner) }";
+    assert!(raw_cast_reads("root/play_bar.rs", offered).is_empty());
+}

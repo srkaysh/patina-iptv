@@ -156,6 +156,9 @@ pub(crate) struct PanelsStore {
     channel_number: Signal<ChannelNumber<ChannelId>>,
     port: Stored<Rc<dyn PanelsPort>>,
     hooks: Stored<PanelsHooks>,
+    /// Times the window's offered-controls effect has reached this store.
+    #[cfg(test)]
+    offer_runs: Stored<usize>,
 }
 
 impl PanelsStore {
@@ -166,6 +169,8 @@ impl PanelsStore {
             channel_number: signal(ChannelNumber::default()),
             port: stored(Rc::new(port) as Rc<dyn PanelsPort>),
             hooks: stored(hooks),
+            #[cfg(test)]
+            offer_runs: stored(0),
         }
     }
 
@@ -346,6 +351,23 @@ impl PanelsStore {
         let mut target = None;
         self.channel_number.update(|entry| target = entry.take());
         target
+    }
+}
+
+/// Test-only reads of what the window's bind steps did. They live in a
+/// `#[cfg(test)]` module so the production public-function counts stay put.
+#[cfg(test)]
+mod bind_probe {
+    use super::*;
+
+    impl PanelsStore {
+        pub(crate) fn note_offer_run(&self) {
+            self.offer_runs.with(|runs| *runs += 1);
+        }
+
+        pub(crate) fn offer_runs(&self) -> usize {
+            self.offer_runs.with(|runs| *runs)
+        }
     }
 }
 
