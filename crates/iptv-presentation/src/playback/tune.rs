@@ -2,7 +2,7 @@
 //!
 //! One window's tune state: the generation counters that retire stale
 //! tickets, the session parked so a refusal or cancel can restore it, and
-//! the Sports work holding a staged reservation. [`Tune::step`] takes an
+//! the Sports work holding a staged reservation. [`TuneState::step`] takes an
 //! [`Event`] and returns the [`Effect`]s the caller carries out, in order.
 //! It reads no store, runtime, clock or owner: facts arrive as event
 //! fields, and an effect's answer comes back as another event.
@@ -73,8 +73,39 @@ pub enum Event {
     Request,
     /// Sports holds work waiting on admission.
     Hold(Work),
-    /// That work is no longer held.
-    Forget(u64),
+    /// A staged reservation was installed for the held work. The stage now
+    /// owns restoring the prior session.
+    Staged { ticket: u64, stage: Stage },
+    /// That work finished (admitted or ended elsewhere): the machine forgets
+    /// it. `slot0`: it used the main slot, so waiting tile prompts wake.
+    Forget { ticket: u64, slot0: bool },
+    /// Admission of the work was rejected. `current`: it was still the
+    /// viewer's choice, so its stage releases or its parked session resumes.
+    Rejected {
+        ticket: u64,
+        current: bool,
+        slot0: bool,
+    },
+    /// A choice was withdrawn before any work was held (a retired tile, a
+    /// choice whose channel vanished while a connection closed).
+    Withdrawn { auxiliary: bool },
+    /// A tune continues after a wait (a guide page, a capacity wait): a
+    /// new generation, the same origin.
+    Continue,
+    /// A tile is requested: a new auxiliary generation.
+    NextAuxiliary,
+    /// A transport refresh on the main surface wants a ticket.
+    /// `starting`: the ticket the player is still starting, if any.
+    Reopen {
+        kind: Kind,
+        main_session: Option<u64>,
+        waiting_for_admission: bool,
+        starting: Option<u64>,
+    },
+    /// A replacement owns the next open: remember which transport to
+    /// restore if the viewer cancels or admission fails, unless the stage
+    /// already owns that.
+    DeferReauthorization { session: u64 },
     /// Pending work ended for `why`; `main_session` is the session on the
     /// main surface, if any.
     PendingEnded { why: Why, main_session: Option<u64> },
@@ -116,7 +147,7 @@ pub enum Effect {
     ResumeParked(u64),
     /// Restore a session now (a late admission).
     RestoreNow(u64),
-    /// Tune the channel playing before the choice, if it is still allowed;
+    /// TuneState the channel playing before the choice, if it is still allowed;
     /// otherwise answer [`Event::PriorChannelUnavailable`].
     RestorePriorChannel,
     /// Stop the main surface: nothing may play there.
@@ -124,6 +155,14 @@ pub enum Effect {
     WakeDeferredTilePrompts,
     /// The generation a new tune carries.
     Issued(u64),
+    /// The generation a tile's tune carries.
+    AuxiliaryIssued(u64),
+    /// A refresh may proceed under this ticket.
+    Reopened(u64),
+    /// Tell the player a selection was requested (main surface).
+    RequestSelection(u64),
+    /// Tell the player the selection was cancelled.
+    CancelSelection(u64),
 }
 
 /// How a retirement ends once the stage is released.
@@ -147,7 +186,7 @@ enum Waiting {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Tune {
+pub struct TuneState {
     /// The main surface also retires the player's provisional selection.
     surface0: bool,
     epoch: u64,
@@ -162,7 +201,7 @@ pub struct Tune {
     prior: bool,
 }
 
-impl Tune {
+impl TuneState {
     pub fn new(surface0: bool) -> Self {
         Self {
             surface0,
@@ -193,6 +232,17 @@ impl Tune {
         } else {
             work.ticket != 0 && self.auxiliary == work.ticket
         }
+    }
+
+    /// Whether the auxiliary (tile) generation is `ticket`.
+    pub fn auxiliary_current(&self, ticket: u64) -> bool {
+        ticket != 0 && self.auxiliary == ticket
+    }
+
+    /// The main surface's pending work, if it is still the viewer's choice.
+    pub fn main_request(&self) -> Option<Work> {
+        self.pending
+            .filter(|work| work.main && self.is_original(work))
     }
 
     /// The parked session, if one waits to be restored.
@@ -305,13 +355,95 @@ impl Tune {
                 let waits = self.surface0
                     && self.retire(|_| true, Ending::default(), None, &mut out) == Some(true);
                 if !waits {
-                    self.issue(&mut out);
+                    let ticket = self.issue(&mut out);
+                    if self.surface0 {
+                        out.push(Effect::RequestSelection(ticket));
+                    }
                 }
             }
             Event::Hold(work) => self.pending = Some(work),
-            Event::Forget(ticket) => {
+            Event::Staged { ticket, stage } => {
+                if let Some(work) = self.pending.as_mut().filter(|w| w.ticket == ticket) {
+                    work.stage = Some(stage);
+                    // The reservation now owns restoration of this session.
+                    self.parked = None;
+                }
+            }
+            Event::Forget { ticket, slot0 } => {
                 if self.pending.is_some_and(|work| work.ticket == ticket) {
                     self.pending = None;
+                    if slot0 {
+                        out.push(Effect::WakeDeferredTilePrompts);
+                    }
+                }
+            }
+            Event::Rejected {
+                ticket,
+                current,
+                slot0,
+            } => {
+                let taken = self.pending.filter(|work| work.ticket == ticket);
+                if taken.is_some() {
+                    self.pending = None;
+                    if slot0 {
+                        out.push(Effect::WakeDeferredTilePrompts);
+                    }
+                }
+                if current {
+                    out.push(Effect::CancelSelection(ticket));
+                    if let Some(work) = taken {
+                        if let Some(stage) = work.stage {
+                            self.waiting = Some(Waiting::Now(stage));
+                            out.push(Effect::ReleaseStage(stage));
+                        } else if work.main {
+                            self.resume_parked(&mut out);
+                        }
+                    }
+                }
+            }
+            Event::Withdrawn { auxiliary } => {
+                if auxiliary {
+                    Self::bump(&mut self.auxiliary);
+                } else {
+                    self.advance(&mut out);
+                }
+            }
+            Event::Continue => {
+                let ticket = Self::bump(&mut self.epoch);
+                out.push(Effect::Issued(ticket));
+            }
+            Event::NextAuxiliary => {
+                let ticket = Self::bump(&mut self.auxiliary);
+                out.push(Effect::AuxiliaryIssued(ticket));
+            }
+            Event::Reopen {
+                kind,
+                main_session,
+                waiting_for_admission,
+                starting,
+            } => {
+                if waiting_for_admission {
+                    if kind == Kind::Reauthorize
+                        && let Some(session) = main_session
+                    {
+                        self.parked = Some(session);
+                    }
+                } else if let Some(ticket) = starting {
+                    // A transport refresh must not displace the viewer's
+                    // next choice: keep the original ticket if still starting.
+                    if self.continues(ticket) && self.is_current(ticket) {
+                        out.push(Effect::Reopened(ticket));
+                    }
+                } else {
+                    let ticket = self.issue(&mut out);
+                    out.push(Effect::Reopened(ticket));
+                }
+            }
+            Event::DeferReauthorization { session } => {
+                if let Some(work) = self.main_request()
+                    && work.stage.is_none()
+                {
+                    self.parked = Some(session);
                 }
             }
             Event::PendingEnded { why, main_session } => match why {
@@ -467,8 +599,8 @@ mod tests {
     }
 
     /// A main-surface tune with one issued ticket and staged Sports work.
-    fn staged() -> (Tune, u64) {
-        let mut tune = Tune::new(true);
+    fn staged() -> (TuneState, u64) {
+        let mut tune = TuneState::new(true);
         let ticket = issued(&tune.step(Event::Request));
         tune.step(Event::Hold(work(ticket, Kind::Select, Some(STAGE))));
         (tune, ticket)
@@ -497,7 +629,7 @@ mod tests {
 
     #[test]
     fn watching_issues_a_current_ticket_and_supersedes_a_provisional_start() {
-        let mut tune = Tune::new(true);
+        let mut tune = TuneState::new(true);
         let effects = tune.step(Event::Watch {
             already_starting: false,
         });
@@ -511,7 +643,7 @@ mod tests {
 
     #[test]
     fn a_tile_never_supersedes_the_main_selection() {
-        let mut tune = Tune::new(false);
+        let mut tune = TuneState::new(false);
         let effects = tune.step(Event::Watch {
             already_starting: false,
         });
@@ -520,7 +652,7 @@ mod tests {
 
     #[test]
     fn watching_the_channel_already_starting_keeps_its_choice() {
-        let mut tune = Tune::new(true);
+        let mut tune = TuneState::new(true);
         let ticket = issued(&tune.step(Event::Request));
         assert!(
             tune.step(Event::Watch {
@@ -619,7 +751,7 @@ mod tests {
 
     #[test]
     fn a_stale_retirement_ends_nothing() {
-        let mut tune = Tune::new(true);
+        let mut tune = TuneState::new(true);
         let old = issued(&tune.step(Event::Request));
         tune.step(Event::Request); // a newer choice
         tune.step(Event::Hold(work(old, Kind::Select, Some(STAGE))));
@@ -630,7 +762,7 @@ mod tests {
 
     #[test]
     fn a_leaving_viewer_ends_only_a_choice_not_a_refresh() {
-        let mut tune = Tune::new(true);
+        let mut tune = TuneState::new(true);
         let ticket = issued(&tune.step(Event::Request));
         tune.step(Event::Hold(work(ticket, Kind::Retry, None)));
         assert!(tune.step(ended(Why::UserLeft)).is_empty());
@@ -639,7 +771,7 @@ mod tests {
 
     #[test]
     fn an_interrupted_reauthorization_parks_the_session_on_screen() {
-        let mut tune = Tune::new(true);
+        let mut tune = TuneState::new(true);
         let ticket = issued(&tune.step(Event::Request));
         tune.step(Event::Hold(work(ticket, Kind::Reauthorize, None)));
         tune.step(Event::PendingEnded {
@@ -652,7 +784,7 @@ mod tests {
     #[test]
     fn back_restores_unless_a_later_tune_displaced_it() {
         for (displaced, restores) in [(false, 1), (true, 0)] {
-            let mut tune = Tune::new(true);
+            let mut tune = TuneState::new(true);
             let ticket = issued(&tune.step(Event::Request));
             tune.step(Event::ReopenWhileWaiting {
                 main_session: Some(3),
@@ -670,7 +802,7 @@ mod tests {
 
     #[test]
     fn a_displaced_back_that_finds_no_prior_channel_stops_the_surface() {
-        let mut tune = Tune::new(true);
+        let mut tune = TuneState::new(true);
         let ticket = issued(&tune.step(Event::Request));
         tune.step(Event::Back {
             ticket,
@@ -688,7 +820,7 @@ mod tests {
 
     #[test]
     fn a_new_tune_cancels_the_wait_for_the_prior_channel() {
-        let mut tune = Tune::new(true);
+        let mut tune = TuneState::new(true);
         let ticket = issued(&tune.step(Event::Request));
         tune.step(Event::Back {
             ticket,
@@ -700,7 +832,7 @@ mod tests {
 
     #[test]
     fn back_on_a_replaced_tune_does_nothing() {
-        let mut tune = Tune::new(true);
+        let mut tune = TuneState::new(true);
         let old = issued(&tune.step(Event::Request));
         tune.step(Event::ReopenWhileWaiting {
             main_session: Some(3),
@@ -730,7 +862,7 @@ mod tests {
 
     #[test]
     fn a_refusal_restores_only_for_the_tune_it_belongs_to() {
-        let mut tune = Tune::new(true);
+        let mut tune = TuneState::new(true);
         let old = issued(&tune.step(Event::Request));
         let new = issued(&tune.step(Event::Request));
         tune.step(Event::ReopenWhileWaiting {
@@ -756,7 +888,7 @@ mod tests {
                 main_session: None,
             }
         }
-        let mut tune = Tune::new(true);
+        let mut tune = TuneState::new(true);
         let ticket = issued(&tune.step(Event::Request));
         tune.step(Event::ReopenWhileWaiting {
             main_session: Some(2),
@@ -773,7 +905,7 @@ mod tests {
     #[test]
     fn a_late_admission_restores_now_only_if_the_reservation_was_ours() {
         for (answer, restores) in [(true, true), (false, false)] {
-            let mut tune = Tune::new(true);
+            let mut tune = TuneState::new(true);
             let effects = tune.step(ended(Why::Late(STAGE)));
             assert_eq!(effects, [Effect::ReleaseStage(STAGE)]);
             let after = tune.step(released(answer));
@@ -783,7 +915,7 @@ mod tests {
 
     #[test]
     fn a_surface_taken_over_clears_the_parked_session() {
-        let mut tune = Tune::new(true);
+        let mut tune = TuneState::new(true);
         tune.step(Event::ReopenWhileWaiting {
             main_session: Some(4),
         });
@@ -819,7 +951,7 @@ mod tests {
 
     #[test]
     fn leaving_live_without_staged_work_only_advances_and_drops_the_parked_resume() {
-        let mut tune = Tune::new(true);
+        let mut tune = TuneState::new(true);
         let ticket = issued(&tune.step(Event::Request));
         tune.step(Event::ReopenWhileWaiting {
             main_session: Some(6),
@@ -832,7 +964,7 @@ mod tests {
 
     #[test]
     fn a_tile_leaving_live_advances_without_touching_the_main_stage() {
-        let mut tune = Tune::new(false);
+        let mut tune = TuneState::new(false);
         tune.step(Event::ReopenWhileWaiting {
             main_session: Some(6),
         });
@@ -843,7 +975,7 @@ mod tests {
 
     #[test]
     fn a_retired_tile_moves_only_the_auxiliary_generation() {
-        let mut tune = Tune::new(true);
+        let mut tune = TuneState::new(true);
         let main = issued(&tune.step(Event::Request));
         // The auxiliary counter stands at 1 after that one issue.
         tune.step(Event::Hold(Work {
@@ -856,5 +988,206 @@ mod tests {
         assert!(effects.contains(&Effect::WakeDeferredTilePrompts));
         assert!(tune.is_current(main), "the main generation is untouched");
         assert!(tune.pending().is_none());
+    }
+
+    #[test]
+    fn a_staged_reservation_owns_restoration_so_nothing_stays_parked() {
+        let mut tune = TuneState::new(true);
+        let ticket = issued(&tune.step(Event::Request));
+        tune.step(Event::Hold(work(ticket, Kind::Select, None)));
+        tune.step(Event::ReopenWhileWaiting {
+            main_session: Some(4),
+        });
+        tune.step(Event::Staged {
+            ticket,
+            stage: STAGE,
+        });
+        assert_eq!(tune.parked(), None);
+        assert_eq!(tune.pending().and_then(|w| w.stage), Some(STAGE));
+        // A stage for other work installs nothing.
+        let mut other = TuneState::new(true);
+        other.step(Event::Staged {
+            ticket: 9,
+            stage: STAGE,
+        });
+        assert!(other.pending().is_none());
+    }
+
+    #[test]
+    fn finishing_work_forgets_it_and_wakes_prompts_only_for_the_main_slot() {
+        for (slot0, wakes) in [(true, true), (false, false)] {
+            let mut tune = TuneState::new(true);
+            let ticket = issued(&tune.step(Event::Request));
+            tune.step(Event::Hold(work(ticket, Kind::Select, None)));
+            let effects = tune.step(Event::Forget { ticket, slot0 });
+            assert!(tune.pending().is_none());
+            assert_eq!(effects.contains(&Effect::WakeDeferredTilePrompts), wakes);
+        }
+        // Another ticket's finish leaves held work alone.
+        let mut tune = TuneState::new(true);
+        let ticket = issued(&tune.step(Event::Request));
+        tune.step(Event::Hold(work(ticket, Kind::Select, None)));
+        tune.step(Event::Forget {
+            ticket: ticket + 1,
+            slot0: true,
+        });
+        assert!(tune.pending().is_some());
+    }
+
+    #[test]
+    fn a_rejected_current_choice_with_a_stage_restores_the_prior_session_now() {
+        let (mut tune, ticket) = staged();
+        let effects = tune.step(Event::Rejected {
+            ticket,
+            current: true,
+            slot0: true,
+        });
+        assert_eq!(
+            effects,
+            [
+                Effect::WakeDeferredTilePrompts,
+                Effect::CancelSelection(ticket),
+                Effect::ReleaseStage(STAGE)
+            ]
+        );
+        let after = tune.step(released(true));
+        assert!(after.contains(&Effect::RestoreNow(STAGE.prior)));
+        assert!(tune.pending().is_none());
+    }
+
+    #[test]
+    fn a_rejected_current_choice_without_a_stage_resumes_the_parked_session() {
+        let mut tune = TuneState::new(true);
+        let ticket = issued(&tune.step(Event::Request));
+        tune.step(Event::Hold(work(ticket, Kind::Select, None)));
+        tune.step(Event::ReopenWhileWaiting {
+            main_session: Some(8),
+        });
+        let effects = tune.step(Event::Rejected {
+            ticket,
+            current: true,
+            slot0: true,
+        });
+        assert_eq!(resumes(&effects, 8), 1);
+    }
+
+    #[test]
+    fn a_rejected_choice_that_is_no_longer_current_only_forgets_its_work() {
+        let (mut tune, ticket) = staged();
+        let effects = tune.step(Event::Rejected {
+            ticket,
+            current: false,
+            slot0: true,
+        });
+        assert_eq!(effects, [Effect::WakeDeferredTilePrompts]);
+        assert!(tune.pending().is_none());
+        assert!(tune.step(released(true)).is_empty(), "nothing waits");
+    }
+
+    #[test]
+    fn a_withdrawn_choice_moves_only_the_generation_it_names() {
+        let mut tune = TuneState::new(true);
+        let main = issued(&tune.step(Event::Request));
+        let effects = tune.step(Event::Withdrawn { auxiliary: true });
+        assert!(effects.is_empty());
+        assert!(tune.is_current(main), "the main generation is untouched");
+        let effects = tune.step(Event::Withdrawn { auxiliary: false });
+        assert_eq!(effects.first(), Some(&Effect::SupersedeSelection));
+        assert!(!tune.is_current(main));
+    }
+
+    #[test]
+    fn continuing_a_tune_after_a_wait_keeps_its_origin() {
+        let mut tune = TuneState::new(true);
+        let origin = issued(&tune.step(Event::Request));
+        let next = issued(&tune.step(Event::Continue));
+        assert_ne!(next, origin);
+        assert!(tune.is_current(next) && tune.continues(origin));
+        assert!(!tune.is_current(origin), "the earlier ticket is stale");
+    }
+
+    #[test]
+    fn a_tile_request_issues_an_auxiliary_generation_only() {
+        let mut tune = TuneState::new(true);
+        let main = issued(&tune.step(Event::Request));
+        let effects = tune.step(Event::NextAuxiliary);
+        let [Effect::AuxiliaryIssued(ticket)] = effects[..] else {
+            panic!("one auxiliary ticket: {effects:?}");
+        };
+        assert!(tune.auxiliary_current(ticket));
+        assert!(tune.is_current(main));
+    }
+
+    #[test]
+    fn a_refresh_keeps_the_ticket_still_starting_and_never_displaces_a_newer_choice() {
+        let reopen = |starting, waiting| Event::Reopen {
+            kind: Kind::Reauthorize,
+            main_session: Some(2),
+            waiting_for_admission: waiting,
+            starting,
+        };
+        let mut tune = TuneState::new(true);
+        let old = issued(&tune.step(Event::Request));
+        let new = issued(&tune.step(Event::Request));
+        // The ticket the player still starts is not the original any more.
+        assert!(tune.step(reopen(Some(old), false)).is_empty());
+        assert_eq!(tune.step(reopen(Some(new), false)), [Effect::Reopened(new)]);
+        // Nothing starting: the refresh takes a fresh ticket.
+        let effects = tune.step(reopen(None, false));
+        let fresh = issued(&effects);
+        assert_eq!(effects.last(), Some(&Effect::Reopened(fresh)));
+        assert!(tune.is_current(fresh));
+    }
+
+    #[test]
+    fn a_refresh_while_admission_waits_parks_the_session_and_gets_no_ticket() {
+        let mut tune = TuneState::new(true);
+        let effects = tune.step(Event::Reopen {
+            kind: Kind::Reauthorize,
+            main_session: Some(2),
+            waiting_for_admission: true,
+            starting: None,
+        });
+        assert!(effects.is_empty());
+        assert_eq!(tune.parked(), Some(2));
+        // A retry refresh parks nothing.
+        let mut other = TuneState::new(true);
+        other.step(Event::Reopen {
+            kind: Kind::Retry,
+            main_session: Some(2),
+            waiting_for_admission: true,
+            starting: None,
+        });
+        assert_eq!(other.parked(), None);
+    }
+
+    #[test]
+    fn deferring_a_reauthorization_parks_only_before_a_reservation() {
+        let mut tune = TuneState::new(true);
+        let ticket = issued(&tune.step(Event::Request));
+        tune.step(Event::Hold(work(ticket, Kind::Reauthorize, None)));
+        tune.step(Event::DeferReauthorization { session: 3 });
+        assert_eq!(tune.parked(), Some(3));
+        let (mut staged_tune, _) = staged();
+        staged_tune.step(Event::DeferReauthorization { session: 3 });
+        assert_eq!(staged_tune.parked(), None, "the stage already owns it");
+        // Without a main request there is nothing to defer.
+        let mut idle = TuneState::new(true);
+        idle.step(Event::DeferReauthorization { session: 3 });
+        assert_eq!(idle.parked(), None);
+    }
+
+    #[test]
+    fn a_main_request_asks_the_player_to_select_and_a_tile_does_not() {
+        let mut main = TuneState::new(true);
+        let effects = main.step(Event::Request);
+        assert!(effects.contains(&Effect::RequestSelection(issued(&effects))));
+        let mut tile = TuneState::new(false);
+        let effects = tile.step(Event::Request);
+        assert!(
+            !effects
+                .iter()
+                .any(|e| matches!(e, Effect::RequestSelection(_)))
+        );
     }
 }
