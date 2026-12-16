@@ -3161,6 +3161,23 @@ mod pending_intent_tests {
     }
 
     #[test]
+    fn replacing_a_request_that_a_stop_waits_on_hands_the_new_ticket_to_the_stop() {
+        fixture(|store, port| {
+            interrupt(store, port);
+            let current = port.cast_intent();
+            store
+                .state
+                .update(|state| state.stop_pending = Some(current));
+            store.cancel_replacement();
+            assert_eq!(
+                store.state.with_untracked(|state| state.stop_pending),
+                Some(current + 1),
+                "the stop keeps waiting, now on the new ticket"
+            );
+        });
+    }
+
+    #[test]
     fn replacing_a_pending_request_retires_the_whole_one_and_clears_the_interruption() {
         fixture(|store, port| {
             interrupt(store, port);
@@ -3185,6 +3202,10 @@ mod pending_intent_tests {
         remote: bool,
     ) -> ((u64, Vec<StreamPurpose>, usize), u64, Option<u64>) {
         fixture(|store, port| {
+            // A ticket other than the port's first, so a kept ticket cannot
+            // be mistaken for a default.
+            port.next_cast_intent();
+            port.next_cast_intent();
             store.state.update(|state| {
                 state.busy = true;
                 state.remote = remote;
