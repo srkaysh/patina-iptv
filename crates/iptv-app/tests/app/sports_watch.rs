@@ -2031,6 +2031,33 @@ fn a_third_info_press_closes_sports_program_details() {
     step(app.wait_for_gone("id:menu-title", WAIT));
 }
 
+/// The game's panel over full-screen video is not a hub: Escape and the
+/// info key close it, no hub appears under it, and it opens again.
+#[test]
+fn a_game_panel_over_playback_closes_by_escape_and_by_the_info_key_and_opens_again() {
+    let Some(home) = sports_home!() else { return };
+    let server = streams();
+    let mut fixture = launch(&server, home, true, &[]);
+    let app = &mut fixture.app;
+    watch_from_the_hub(app);
+    step(app.press_key("i"));
+    wait_text(app, "player-card-game", "Live · On your channels");
+    for closing in ["Escape", "the info key", "Escape again"] {
+        step(app.press_key("i"));
+        wait_text(app, "menu-title", CURRENT_GAME);
+        step(app.press_key(if closing == "the info key" {
+            "i"
+        } else {
+            "escape"
+        }));
+        step(app.wait_for_gone("id:menu-title", WAIT));
+        assert!(
+            !app.screen().matches("id:sports-screen").unwrap(),
+            "after {closing}: no hub is left behind the video"
+        );
+    }
+}
+
 #[test]
 fn a_remapped_key_toggles_sports_program_details() {
     use crate::AppHeadlessExt;
