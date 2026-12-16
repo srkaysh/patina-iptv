@@ -1560,6 +1560,8 @@ mod tests {
                 let probe = crate::root::live_tune::RestoreProbe::default();
                 let sent = Rc::new(std::cell::Cell::new(0));
                 let tap_sent = Rc::clone(&sent);
+                let parked_after_report = Rc::new(std::cell::Cell::new(true));
+                let tap_parked = Rc::clone(&parked_after_report);
                 ui.run(|| {
                     provide_context(probe.clone());
                     provide_context(crate::root::live_tune::RestoreTap(Rc::new(move || {
@@ -1568,6 +1570,9 @@ mod tests {
                             ui,
                             PlayerTuneReport::LeftLive { surface: 0 },
                         );
+                        // At once: the state is already stepped when the
+                        // report returns, before the effect finishes.
+                        tap_parked.set(epoch.has_parked_resume());
                     })));
                 });
                 let mut prior_session = 0;
@@ -1602,6 +1607,10 @@ mod tests {
                 late(&epoch, &env.runtime, stage);
 
                 assert_eq!(sent.get(), 1, "the report arrived inside the restore");
+                assert!(
+                    !parked_after_report.get(),
+                    "the report stepped the state before its call returned"
+                );
                 assert_eq!(probe.0.get(), 1, "the restore already decided still ran");
                 assert!(
                     !epoch.has_parked_resume() && !epoch.has_deferred_reauthorization(),

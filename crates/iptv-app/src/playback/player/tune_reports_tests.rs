@@ -13,6 +13,7 @@ use crate::stores::fakes::playback_controllers_tests::{
     seeded::{SeedOptions, run_seeded_async},
 };
 use crate::stores::player::PlayerTuneReport;
+use iptv_presentation::playback_health::Health;
 use nsh_core::prelude::provide_context;
 
 type Seen = Rc<RefCell<Vec<String>>>;
@@ -67,14 +68,13 @@ fn stop_and_a_closing_tile_report_in_one_order_without_a_tune_owner() {
                 Some("left-live 0"),
                 "the tune is told before the selection's outcome: {stopped:?}"
             );
-            assert!(
-                stopped
-                    .iter()
-                    .all(|r| r == "left-live 0" || r == "outcome none"),
-                "stop reports only leaving live and its outcome: {stopped:?}"
+            // Stop leaves live at its start and again when it closes the
+            // surface; each leave tells the tune, then delivers the outcome.
+            assert_eq!(
+                stopped,
+                ["left-live 0", "outcome none", "left-live 0", "outcome none"],
+                "stop reports leaving live, then the outcome, once per leave"
             );
-            let outcome_at = stopped.iter().position(|r| r.starts_with("outcome"));
-            assert!(outcome_at.is_some_and(|at| at > 0), "{stopped:?}");
 
             seen.borrow_mut().clear();
             stop_surface(fx.owner, 1);
@@ -101,12 +101,28 @@ fn a_displaced_main_transport_reports_only_when_a_choice_waits() {
 
             reauthorize(fx.owner, 0, true);
             assert_eq!(*seen.borrow(), [format!("main-displaced {session}")]);
+            let main_session = || fx.player.main().health.with_untracked(Health::session);
+            assert_eq!(main_session(), session, "a displaced transport stays put");
 
             // Nothing waits: no displacement is reported (the restore goes on
             // through the player's own reauthorization).
             seen.borrow_mut().clear();
             waiting.set(false);
             reauthorize(fx.owner, 0, true);
+            assert!(
+                seen.borrow()
+                    .iter()
+                    .all(|r| !r.starts_with("main-displaced")),
+                "{:?}",
+                seen.borrow()
+            );
+            assert_ne!(main_session(), session, "the restore went on");
+
+            // A tile is never the main transport: it reauthorizes on its own
+            // even while a choice waits on the main surface.
+            seen.borrow_mut().clear();
+            waiting.set(true);
+            reauthorize(fx.owner, 1, true);
             assert!(
                 seen.borrow()
                     .iter()
