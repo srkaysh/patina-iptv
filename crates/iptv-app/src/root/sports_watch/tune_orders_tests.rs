@@ -264,3 +264,88 @@ fn closing_a_tile_leaves_the_main_games_tune_and_selection_alone() {
         }
     );
 }
+
+/// The phase a surface ends in after its retry came due, with the main
+/// surface holding a staged Sports choice or not (`recover.rs` `run_retry`).
+/// `h.due` moves the surface to `Resolving` before the staged check, so a
+/// main retry that the stage drops stays there, and one that goes on to open
+/// (here: a channel that does not exist) ends `Failed`.
+fn phase_after_a_due_retry(surface: usize, staged: bool) -> String {
+    use iptv_presentation::playback_health::Phase;
+
+    let phase = Arc::new(Mutex::new(String::new()));
+    let out = Arc::clone(&phase);
+    crate::stores::fakes::playback_controllers_tests::run_headless_timer(
+        std::time::Duration::from_secs(15),
+        move |rt| {
+            let fx = FixtureStores::new(rt);
+            let ui = fx.owner;
+            let epoch = ui.run(|| {
+                let epoch = LiveTuneEpoch::new(0);
+                epoch.provide();
+                crate::root::sports_tune::provide(ui);
+                epoch
+            });
+            fx.player_store
+                .command(PlayerCommand::SetPlayback(Playback::Live));
+            fx.player_store.command(PlayerCommand::SetPlaying(Some(0)));
+            let now = crate::root::shared::now_ms(ui);
+            let mut main_session = 0;
+            fx.player
+                .main()
+                .health
+                .update(|h| main_session = h.start(true, now));
+            if surface != 0 {
+                fx.player.stream(surface).health.update(|h| {
+                    h.start(true, now);
+                });
+            }
+            if staged {
+                crate::root::sports_tune::install_test_pending_select(ui, &epoch, 1, main_session)
+                    .expect("staged choice");
+                assert!(crate::root::sports_tune::staged_on_main(ui));
+            }
+            crate::playback::player::on_error(
+                ui,
+                surface,
+                "ERROR_CODE_IO_NETWORK_CONNECTION_FAILED",
+                Some(503),
+            );
+            let stream = fx.player.stream(surface);
+            assert!(
+                stream
+                    .health
+                    .with_untracked(|h| matches!(h.phase(), Phase::Retrying { .. })),
+                "the error arms a retry"
+            );
+            drop(set_timeout(std::time::Duration::from_secs(14), move || {
+                *out.lock().unwrap() = stream.health.with_untracked(|h| format!("{:?}", h.phase()));
+            }));
+            Box::new(move || {})
+        },
+    );
+    let phase = phase.lock().unwrap().clone();
+    phase
+}
+
+/// A staged main choice drops the main surface's due retry: it stays
+/// `Resolving`, opening nothing (`recover.rs:94`).
+#[test]
+fn a_staged_main_choice_drops_the_main_surfaces_due_retry() {
+    assert_eq!(phase_after_a_due_retry(0, true), "Resolving");
+}
+
+/// Control: without the stage the same retry goes on to open (and here
+/// fails, the fixture having no channel).
+#[test]
+fn a_due_main_retry_opens_when_nothing_is_staged() {
+    assert!(phase_after_a_due_retry(0, false).starts_with("Failed("));
+}
+
+/// The stage is the main surface's: a tile's due retry is not dropped.
+#[test]
+fn a_staged_main_choice_does_not_drop_a_tiles_due_retry() {
+    let phase = phase_after_a_due_retry(1, true);
+    assert_ne!(phase, "Resolving", "the tile's retry went on to open");
+    assert!(!phase.starts_with("Retrying"), "and left Retrying: {phase}");
+}
