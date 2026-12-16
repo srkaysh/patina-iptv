@@ -2,8 +2,8 @@
 
 use nsh_core::prelude::*;
 
-use crate::guide::clock::{next_tick, now_minute};
 use crate::host::reload_time_zone;
+use crate::wiring::schedule_clock::{next_tick, now_minute};
 
 /// Moves the guide's now when the minute changed.
 pub fn tick(ui: nsh_core::prelude::Owner) {

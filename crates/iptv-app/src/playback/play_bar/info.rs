@@ -6,7 +6,6 @@ use iptv_presentation::tracks::fps_label;
 use nsh_core::platform::Idiom;
 use nsh_core::prelude::*;
 
-use crate::kit::clock::clock;
 use crate::kit::fonts::{
     OSD_BADGE, OSD_COMPACT_DETAIL, OSD_COMPACT_TITLE, OSD_COMPACT_TV_TITLE, OSD_DETAIL, SANS,
     fit_text_size, unscaled_text_width,
@@ -15,6 +14,7 @@ use crate::kit::i18n::tr;
 use crate::kit::scale::font_px;
 use crate::stores::play_bar::PlayBarStore;
 use crate::theme::{RADIUS, RESTING_ALPHA, TEXT_SECONDARY_ALPHA};
+use crate::wiring::schedule_clock::clock;
 use crate::{Playback, tint};
 use iptv_presentation::sports::{
     looks_scored,

@@ -96,7 +96,8 @@ pub use wiring::runtime_owner::schedule;
 
 /// The app's guide clock and its UI tick.
 pub mod time {
-    pub use crate::guide::clock::{clock, date_only, label, now_minute, time_only, wall_unix};
+    pub use crate::guide::clock::{date_only, label, time_only, wall_unix};
+    pub use crate::wiring::schedule_clock::{clock, now_minute};
     pub use crate::guide::guide_clock::{start, tick};
 }
 

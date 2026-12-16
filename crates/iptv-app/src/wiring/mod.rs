@@ -17,6 +17,7 @@ pub(crate) mod playback_chrome;
 pub(crate) mod runtime_events;
 pub(crate) mod runtime_owner;
 pub(crate) mod runtime_wiring;
+pub(crate) mod schedule_clock;
 pub(crate) mod settings;
 pub(crate) mod settings_offer;
 pub(crate) mod settings_wiring;

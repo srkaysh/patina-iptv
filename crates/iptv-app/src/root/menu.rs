@@ -62,7 +62,7 @@ pub(crate) fn build_menu_store(
         guide_contains_channel: Rc::new(move |ch| {
             crate::root::guide::list_rc(ui).row_of(ch).is_some()
         }),
-        now_minute: Rc::new(crate::guide::clock::now_minute),
+        now_minute: Rc::new(crate::wiring::schedule_clock::now_minute),
         program_description: Rc::new(crate::guide::header::program_description),
         guide_offset: Rc::new(crate::playback::player::guide_offset),
         allow_guide_channel: Rc::new(crate::playback::player::allow_guide_channel),
