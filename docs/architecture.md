@@ -590,8 +590,9 @@ evidence of the kind it cites.
   [decision checks](../crates/iptv-app/tests/app/architecture/decisions.rs)
   fail when a caller rebuilds a rule its owner now answers, such as a raw
   `channel_block` read. Add one for each decision you consolidate.
-- **Held stores for playback controllers stop at three** (project owner,
-  2026-12-05). Media, pacing and picker take their stores
+- **Explicit handles for playback controllers stop at three** (project
+  owner, 2026-12-05). Media and pacing take the native stream, and the
+  picker holds its window's stores
   ([#652](https://github.com/teng-lin/patina-iptv/pull/652)). Seek, browse
   and keys keep their lookups. Converting all of them
   ([#651](https://github.com/teng-lin/patina-iptv/pull/651)) removed no
