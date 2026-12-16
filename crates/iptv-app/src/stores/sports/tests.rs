@@ -609,7 +609,7 @@ fn showing_scores_uses_the_live_preview_even_when_a_verified_feed_keeps_a_replay
             assert_eq!(store.hub_header().hint, Some(HubHint::WatchOrReplay));
 
             store.control(SportsControl::Scores);
-            assert_eq!(store.scores(), Scores::Visible);
+            assert_eq!(store.scores(None), Scores::Visible);
             assert_eq!(store.hub_header().hint, Some(HubHint::Preview));
             store.activate_focused();
             assert_eq!(store.pane(), Pane::Grid);
@@ -715,7 +715,7 @@ fn remote_moves_between_groups_controls_and_both_live_viewing_choices() {
                 ]
             );
             store.control(SportsControl::Scores);
-            assert_eq!(store.scores(), Scores::Visible);
+            assert_eq!(store.scores(None), Scores::Visible);
         },
     );
 }
@@ -1598,12 +1598,12 @@ fn showing_one_score_reveals_that_game_only_until_the_viewer_leaves_sports() {
         store.close();
         store.show(true);
         assert_eq!(
-            store.scores(),
+            store.scores(None),
             Scores::Visible,
             "global Show scores persists for the session"
         );
         store.control(SportsControl::Scores);
-        assert_eq!(store.scores(), Scores::Hidden);
+        assert_eq!(store.scores(None), Scores::Hidden);
         assert_eq!(
             store.scores_for(&first.key),
             Scores::Hidden,

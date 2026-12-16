@@ -182,6 +182,9 @@ pub(crate) struct HubHeader {
     pub candidate_count: usize,
     pub hint: Option<HubHint>,
     pub next_schedule: Option<(LeagueKey, Event)>,
+    /// A Sports replay plays in the preview, so its caption must not name
+    /// the channel (the name can carry the score).
+    pub preview_shielded: bool,
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -732,13 +735,16 @@ impl SportsStore {
         self.now.get()
     }
 
-    pub(crate) fn scores(self) -> Scores {
-        self.scores.get()
+    /// The session's Show scores choice (`None`), or whether one game's score
+    /// shows (`Some`): that choice, withheld for the game a Sports replay is
+    /// playing and while playback hides results.
+    pub(crate) fn scores(self, event: Option<&EventKey>) -> Scores {
+        event.map_or_else(|| self.scores.get(), |event| self.scores_for(event))
     }
 
     /// Whether a Sports replay is playing this game. Its score stays hidden
     /// wherever it shows, including in the hub after Back and in Search.
-    pub(crate) fn replay_shields(self, event: &EventKey) -> bool {
+    fn replay_shields(self, event: &EventKey) -> bool {
         let Some(replay) = self.hooks.with(|hooks| (hooks.replay_event)()) else {
             return false;
         };
@@ -747,7 +753,7 @@ impl SportsStore {
     }
 
     /// Whether this game's score shows: every score, or this one alone.
-    pub(crate) fn scores_for(self, event: &EventKey) -> Scores {
+    fn scores_for(self, event: &EventKey) -> Scores {
         // The same game panel opens from the hub and over playback.
         // Only playback shields the replay, without changing the hub preference.
         if self.hooks.with(|hooks| (hooks.hide_playback_results)()) || self.replay_shields(event) {
@@ -1762,6 +1768,7 @@ impl SportsStore {
             channel: channels.and_then(|channels| channels.first),
             hint,
             next_schedule: self.next_schedule_day(),
+            preview_shielded: self.hooks.with(|hooks| (hooks.replay_event)()).is_some(),
         }
     }
 
@@ -2338,7 +2345,7 @@ impl SportsStore {
         // Showing the score is always last.
         if event.as_ref().is_some_and(|event| {
             matches!(event.status, EventStatus::Live | EventStatus::Final)
-                && self.scores() == Scores::Hidden
+                && self.scores(None) == Scores::Hidden
                 && !self.hooks.with(|hooks| (hooks.hide_playback_results)())
                 && !self.replay_shields(key)
         }) {
@@ -2507,7 +2514,7 @@ impl SportsStore {
 
     /// The same decision used by OK and its hint in the hub.
     fn offers_watch_question(self, choice: &Choice) -> bool {
-        if !choice.start_over || self.scores() != Scores::Hidden {
+        if !choice.start_over || self.scores(None) != Scores::Hidden {
             return false;
         }
         let kickoff = self

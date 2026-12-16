@@ -873,7 +873,8 @@ pub(crate) fn surface_score_privacy(
 }
 
 /// The game panel over playback shields a protected replay's results. The
-/// hub itself follows the session choice, even while a replay previews.
+/// hub follows the session choice too, except for the game a replay is
+/// playing, which stays hidden there (`SportsStore::scores`).
 pub(crate) fn game_panel_hides_results(ui: Owner) -> bool {
     !crate::root::sports::visible(ui) && replay_protects_scores(ui)
 }
@@ -883,7 +884,7 @@ pub(crate) fn game_panel_hides_results(ui: Owner) -> bool {
 fn live_score_privacy(ui: Owner) -> crate::kit::listing_labels::ScorePrivacy {
     use crate::kit::listing_labels::ScorePrivacy;
     let hidden = crate::root::sports::store(ui)
-        .is_none_or(|store| store.scores() == iptv_presentation::sports::Scores::Hidden);
+        .is_none_or(|store| store.scores(None) == iptv_presentation::sports::Scores::Hidden);
     if !hidden {
         return ScorePrivacy::Visible;
     }

@@ -74,9 +74,9 @@ pub(crate) fn channel_label(name: &str, number: Option<u32>, privacy: ScorePriva
 }
 
 /// The play bar's compact channel name beside its number: blank rather
-/// than a scored provider name while playback is protected.
+/// than a scored provider name whenever scores are hidden.
 pub(crate) fn compact_channel_name(name: String, privacy: ScorePrivacy) -> String {
-    if privacy.hides_playback() && looks_scored(&name) {
+    if privacy.hides_history() && looks_scored(&name) {
         String::new()
     } else {
         name
@@ -355,16 +355,22 @@ mod tests {
     }
 
     #[test]
-    fn the_compact_play_bar_name_follows_playback_privacy() {
+    fn the_compact_play_bar_name_is_blank_whenever_scores_are_hidden() {
         with_sports_scores(|| {
-            for privacy in [ScorePrivacy::Visible, ScorePrivacy::HiddenHistory] {
-                assert_eq!(compact_channel_name(SCORED.into(), privacy), SCORED);
-            }
-            assert!(compact_channel_name(SCORED.into(), ScorePrivacy::HiddenPlayback).is_empty());
             assert_eq!(
-                compact_channel_name(PLAIN.into(), ScorePrivacy::HiddenPlayback),
-                PLAIN
+                compact_channel_name(SCORED.into(), ScorePrivacy::Visible),
+                SCORED
             );
+            for privacy in [ScorePrivacy::HiddenHistory, ScorePrivacy::HiddenPlayback] {
+                assert!(compact_channel_name(SCORED.into(), privacy).is_empty());
+            }
+            for privacy in [
+                ScorePrivacy::Visible,
+                ScorePrivacy::HiddenHistory,
+                ScorePrivacy::HiddenPlayback,
+            ] {
+                assert_eq!(compact_channel_name(PLAIN.into(), privacy), PLAIN);
+            }
         });
     }
 
