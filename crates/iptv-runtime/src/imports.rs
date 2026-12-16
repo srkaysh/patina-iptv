@@ -1740,10 +1740,23 @@ pub(crate) async fn keep_picked_file(
     let path = crate::picked_files::new_document_path(services, name)
         .map_err(|_| std::io::Error::other("cannot create document identity"))?;
     let bytes = bytes.to_vec();
+    // Windows CI has shown a picked file that never finished. These lines say
+    // whether the store worker started the write and how long it took. They
+    // carry sizes and times only, no file name or path.
+    let size = bytes.len();
+    let queued = crate::time::Instant::now();
+    log::info!("iptv picked file: queued {size} bytes for the store worker");
     services
         .call(move |store| {
+            let waited = queued.elapsed();
+            let started = crate::time::Instant::now();
             super::private_files::create_document_dir(path.parent().unwrap_or(&path))?;
             super::private_files::write_atomic(store, &path, &mut bytes.as_slice())?;
+            log::info!(
+                "iptv picked file: kept {size} bytes after {} ms in the queue, written in {} ms",
+                waited.as_millis(),
+                started.elapsed().as_millis()
+            );
             Ok(path.to_string_lossy().into_owned())
         })
         .await
