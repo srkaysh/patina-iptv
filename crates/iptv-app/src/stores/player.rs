@@ -375,4 +375,84 @@ mod tests {
         });
         owner.dispose();
     }
+
+    fn classification_store(
+        vod: Signal<Option<(iptv_core::vod::Playing, PlaySource)>>,
+        recorded: Signal<Option<(iptv_core::recording::Job, PlaySource)>>,
+    ) -> PlayerStore {
+        PlayerStore::new(
+            0,
+            signal(None),
+            signal(None),
+            signal(None),
+            signal(None),
+            vod,
+            recorded,
+            PlayerHooks {
+                surface_rect: Rc::new(|_| (0.0, 0.0, 0.0, 0.0)),
+                source_prop: Rc::new(|_| None),
+                surface_paused: Rc::new(|_| false),
+                surface_seek: Rc::new(|_| None),
+                picture_size: Rc::new(|_| String::new()),
+                video_track: Rc::new(|_| String::new()),
+                audio_track: Rc::new(|_| String::new()),
+                text_track: Rc::new(|_| String::new()),
+                surface_volume: Rc::new(|_| 100),
+                surface_muted: Rc::new(|_| false),
+                surface_audio_delay: Rc::new(|_| 0),
+                surface_pip: Rc::new(|_| None),
+                on_native_event: Rc::new(|_, _| {}),
+            },
+        )
+    }
+
+    /// The answers consumers derive for each kind of playback: nothing,
+    /// live, catch-up, VOD and a recording. Starting VOD or a recording
+    /// clears the channel and resets playback to Live (`leave_live_for_on_demand`).
+    #[test]
+    fn classifies_each_kind_of_playback() {
+        use crate::stores::fakes::playback_controllers_tests::{sample_job, sample_vod};
+        let rt = nsh_core::element::Runtime::default();
+        let _entered = rt.enter();
+        let (owner, ()) = nsh_core::element::create_root(|| {
+            let vod = signal(None);
+            let recorded = signal(None);
+            let store = classification_store(vod, recorded);
+            let facts = store.facts();
+            // (has playback, on demand, replay, plain live with a channel)
+            let answers = || {
+                let replay = store
+                    .playback_untracked()
+                    .is_replay(|| facts.is_on_demand());
+                (
+                    facts.has_active_playback(),
+                    facts.is_on_demand(),
+                    replay,
+                    !replay && facts.playing_channel().is_some(),
+                )
+            };
+
+            assert_eq!(answers(), (false, false, false, false), "nothing");
+
+            store.command(PlayerCommand::SetPlaying(Some(4)));
+            assert_eq!(answers(), (true, false, false, true), "live");
+
+            store.command(PlayerCommand::SetPlayback(Playback::CatchUp {
+                start: 600,
+                offset: 0,
+                window: None,
+            }));
+            assert_eq!(answers(), (true, false, true, false), "catch-up");
+
+            store.command(PlayerCommand::SetPlaying(None));
+            store.command(PlayerCommand::SetPlayback(Playback::Live));
+            vod.set(Some(sample_vod("Generated movie")));
+            assert_eq!(answers(), (true, true, true, false), "VOD");
+
+            vod.set(None);
+            recorded.set(Some(sample_job("Generated recording")));
+            assert_eq!(answers(), (true, true, true, false), "recording");
+        });
+        owner.dispose();
+    }
 }
