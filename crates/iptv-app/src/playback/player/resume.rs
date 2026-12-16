@@ -79,6 +79,9 @@ impl super::Player {
     }
 }
 
+#[cfg(test)]
+mod tests;
+
 impl super::Player {
     fn begin_early(self, channel: Early) {
         self.resume.set(super::Resume::Finished);
