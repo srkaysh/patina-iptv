@@ -23,6 +23,9 @@ const LEAGUE_NAME: &str = "Premier League";
 const MINUTE: i64 = 60;
 const DAY_MINUTES: i64 = 24 * 60;
 const CHANNEL_COUNT: usize = 300;
+/// How long the cache lets the controlled provider hold a request. The test
+/// ends it by releasing or canceling it, so this only has to outlast the test.
+const HELD_REQUEST_LIMIT: Duration = Duration::from_secs(600);
 
 /// Selects matching fixture records, guide airings and archive capabilities.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -241,7 +244,7 @@ impl FixtureProvider for ControlledProvider {
     /// The test holds a request until it releases it, and the startup it waits
     /// through first can outlast the cache's own limit on a loaded runner.
     fn request_deadline(&self) -> Duration {
-        Duration::from_secs(600)
+        HELD_REQUEST_LIMIT
     }
 
     fn fixtures(

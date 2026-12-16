@@ -773,25 +773,30 @@ impl FixtureProvider for Held {
 #[test]
 fn a_held_request_ends_at_the_deadline_its_provider_names() {
     let (_directory, owner, executor) = runtime();
-    let default = Held(cache::DEADLINE);
+    let (started, _unread) = std::sync::mpsc::channel();
     assert_eq!(
         FixtureProvider::request_deadline(&Paused {
             calls: Arc::new(AtomicUsize::new(0)),
-            started: std::sync::mpsc::channel().0,
+            started,
         }),
-        default.0,
+        cache::DEADLINE,
         "a provider that names no deadline keeps the cache's own"
     );
-    allow(&owner, Held(Duration::from_millis(50)));
+    let named = Duration::from_millis(50);
+    allow(&owner, Held(named));
     let started = std::time::Instant::now();
     assert_eq!(
         executor.block_on(owner.refresh_sports_fixtures(window(), NOW)),
         Err(FixtureError::Transport)
     );
+    let waited = started.elapsed();
     assert!(
-        started.elapsed() < cache::DEADLINE,
-        "the request waited for the cache's deadline instead of the provider's: {:?}",
-        started.elapsed()
+        waited >= named,
+        "the request ended before the deadline its provider names: {waited:?}"
+    );
+    assert!(
+        waited < cache::DEADLINE / 2,
+        "the request waited for the cache's deadline instead of the provider's: {waited:?}"
     );
 }
 
