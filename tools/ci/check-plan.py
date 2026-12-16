@@ -290,6 +290,15 @@ def plan(root=ROOT, release=False, tier="full", host="linux", test_threads=None,
     return steps
 
 
+def architecture_step(package, harness, *suites):
+    # Cargo exits successfully when a filter selects nothing. Require evidence
+    # for each suite, even when two filters share the app executable.
+    check = step(f"{package}-architecture", "cargo", "test", "--locked", "-p", package,
+                 "--features", "test-support", "--test", harness, "--", "--format=pretty", "--color=never", *suites)
+    check["required_suites"] = suites
+    return check
+
+
 def format_plan(root=ROOT):
     # --all would also format the separate NSH path dependency checkout.
     return [step("workspace-format", "cargo", "fmt", *package_args(workspace_crates(root)), "--check")]
@@ -509,15 +518,22 @@ def record_harnesses(argv, options, output, root, collector=None):
     return status
 
 
-def stream_command(argv, options, collector):
+def stream_command(argv, options, collector, required_suites=()):
     """Stream a test command live while collecting failing tests and panics."""
+    missing = set(required_suites)
     with subprocess.Popen(argv, cwd=options["cwd"], env=options.get("env"),
                           stdout=subprocess.PIPE, text=True,
                           encoding="utf-8", errors="replace") as process:
         for line in process.stdout:
             _write_stream_line(line)
             collector.feed(line)
-        return process.wait()
+            if missing and (match := re.fullmatch(r"test (\w+::)\S+ \.\.\. ok", line.rstrip())):
+                missing.discard(match.group(1))
+        status = process.wait()
+    if not status and missing:
+        print(f"No passing tests for {', '.join(sorted(missing))}", file=sys.stderr)
+        return 1
+    return status
 
 
 def run(steps, root=ROOT, runner=subprocess.run, harness_output=None, failure_summary=None, step_summary=None):
@@ -537,7 +553,7 @@ def run(steps, root=ROOT, runner=subprocess.run, harness_output=None, failure_su
             if harness_output and check["name"] in HARNESS_STEPS:
                 status = record_harnesses(check["argv"], options, harness_output, root, collector=collector)
             elif runner is subprocess.run and is_test_step(check["argv"]):
-                status = stream_command(check["argv"], options, collector)
+                status = stream_command(check["argv"], options, collector, check.get("required_suites", ()))
             else:
                 status = runner(check["argv"], **options).returncode
         except (OSError, ValueError) as error:
@@ -589,6 +605,7 @@ def main(argv=None):
                             help="also run the application harnesses in the macOS native tier")
     actions.add_parser("wayland-cadence", help="measure native video on a visible 60 Hz Wayland display")
     actions.add_parser("format", help="check formatting of workspace packages only")
+    actions.add_parser("architecture", help="check runtime shell boundaries, app architecture and catalog")
     inventory = actions.add_parser("inventory", help="print the shared crate inventory")
     inventory.add_argument("--kind", choices=("workspace", "libraries", "portable"), default="workspace")
     inventory.add_argument("--cargo-args", action="store_true")
@@ -614,6 +631,12 @@ def main(argv=None):
         return run([step("wayland-cadence", "cargo", "test", "--locked", "-p", "iptv-app",
                          "--features", "test-support", "--test", "native_player", WAYLAND_CADENCE,
                          "--", "--ignored", "--exact", "--nocapture")])
+    elif options.action == "architecture":
+        # The runtime scans app sources, including code gated by test-support.
+        return run([
+            architecture_step("iptv-runtime", "it", "shell_boundary::"),
+            architecture_step("iptv-app", "app", "architecture::", "catalog_lint::"),
+        ])
     elif options.action == "format":
         failure_summary = Path(path) if (path := os.environ.get("IPTV_CI_FAILURE_SUMMARY")) else None
         return run(format_plan(), failure_summary=failure_summary)

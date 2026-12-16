@@ -51,10 +51,13 @@ cargo clippy --locked --workspace --all-targets --features iptv-runtime/test-sup
 RUSTDOCFLAGS="-D warnings" cargo doc --locked --workspace --no-deps
 cargo test --locked -p iptv-core -p iptv-presentation
 cargo check --locked -p iptv-core -p iptv-presentation --target wasm32-unknown-unknown
-cargo test --locked -p iptv-app --features test-support --test app -- architecture:: catalog_lint::
+python3 tools/ci/check-plan.py architecture
 ```
 
-After editing app sources or app tests, rerun the last command. See
+After editing app sources or app tests, rerun the architecture command.
+It checks [runtime shell boundaries, app architecture and the catalog](docs/architecture.md#verification-before-review),
+including test-support code. On Windows, use `python` in place of `python3`
+and put the bootstrapped `target/mpv` directory on `PATH`. See
 [AGENTS.md](AGENTS.md#pull-requests--verification) for additional checks
 when changing the hosts, dependencies, tooling or CI.
 

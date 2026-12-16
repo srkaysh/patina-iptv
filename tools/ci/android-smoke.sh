@@ -158,6 +158,18 @@ fail() {
 # the first match can fail the producer, which would read as no match.
 # The app's log since the last mark (`nsh` tag: the Rust app and the host).
 applog() { adb logcat -d -s nsh:I | tr -d '\r'; }
+# Do not interpret a failed log read as absence or permission to resend input.
+checked_log_match() {
+  local -a result
+  if applog | grep "$@" >/dev/null; then
+    return 0
+  else
+    result=("${PIPESTATUS[@]}")
+  fi
+  (( result[0] == 0 )) || fail "cannot sample app log during $phase (status ${result[0]})"
+  (( result[1] == 1 )) || fail "cannot search app log during $phase (status ${result[1]})"
+  return 1
+}
 # Keeps the logs so far ($out) and starts afresh.
 mark() {
   applog >> "$out/app.log"
@@ -386,7 +398,7 @@ mark
 for attempt in 1 2 3 4; do
   keys KEYCODE_DPAD_CENTER
   for _ in $(seq 1 10); do
-    applog | grep -E 'key=ok .*ctx=Editor' >/dev/null && break 2
+    checked_log_match -E 'key=ok .*ctx=Editor' && break 2
     pause 0.5
   done
   echo "  no response to Add playlist (attempt $attempt)"
@@ -496,7 +508,7 @@ if [ "$is_tv" = true ]; then
   ui_wait 'Guide context closes after Menu' ui_context_closed
   # Menu is queued after OK Up; its acknowledged close orders this log check
   # after the release, rather than merely after the earlier hold timer.
-  if applog | grep -E 'key=ok .*phase=Up .*action=Some\(Select\)' >/dev/null; then
+  if checked_log_match -E 'key=ok .*phase=Up .*action=Some\(Select\)'; then
     fail "Guide Long OK also performed a short OK action on release"
   fi
   mark
@@ -580,7 +592,7 @@ mark
 keys KEYCODE_DPAD_CENTER
 expect 'key=ok .*ctx=Guide action=Some\(Select\).*mode=Fullscreen' 10
 pause 3
-if applog | grep -F 'iptv player 0 open:' >/dev/null; then
+if checked_log_match -F 'iptv player 0 open:'; then
   fail "opening the active channel full screen reopened the stream"
 fi
 shot 05-fullscreen
@@ -607,7 +619,7 @@ if [ "$is_tv" = true ]; then
   expect 'key=right .*ctx=Controls .*action=Some\(MoveRight\)' 10
   expect 'key=back .*ctx=Controls' 10
   pause 0.2
-  if applog | grep -E 'key=ok .*phase=Up .*action=Some\((Select|ShowPanels)\)|iptv recent strip: (guide|channel|clear)' >/dev/null; then
+  if checked_log_match -E 'key=ok .*phase=Up .*action=Some\((Select|ShowPanels)\)|iptv recent strip: (guide|channel|clear)'; then
     fail "long OK also performed a short OK action on release"
   fi
   mark
@@ -664,7 +676,7 @@ keys KEYCODE_BACK                                   # leaves multiview
 expect 'iptv multiview: leaving to surface' 10
 expect 'iptv player 0 state: ready' 30
 # Leaving to another tile reopens that tile's channel on surface 0.
-if ! applog | grep -E 'iptv multiview: leaving to surface 0$' >/dev/null; then
+if ! checked_log_match -E 'iptv multiview: leaving to surface 0$'; then
   expect_render 0
 fi
 # Back leaves full screen (a first one may only hide the channel banner;
@@ -672,7 +684,7 @@ fi
 for _ in 1 2 3 4; do
   keys KEYCODE_BACK
   pause 2
-  applog | grep 'iptv panels hidden: left full screen' >/dev/null && break
+  checked_log_match 'iptv panels hidden: left full screen' && break
 done
 expect 'iptv panels hidden: left full screen' 1
 keys KEYCODE_DPAD_DOWN
@@ -727,7 +739,7 @@ expect "iptv playlists: refresh $source_id([^0-9]|$)" 10
 expect 'iptv data: refreshed ImportCounts' 180
 assert_resume "$before_refresh" "playback refresh"
 # A refresh keeps the persistent player running; it need not emit ready again.
-if applog | grep -E 'iptv player 0 (open:|error)' >/dev/null; then
+if checked_log_match -E 'iptv player 0 (open:|error)'; then
   fail "refresh reopened or failed the playing stream"
 fi
 # Refresh ends the playlist's sheet. Back leaves the rows, then closes the
