@@ -21,7 +21,8 @@
   "pip": {
     "auto": true,
     "enter": 3,
-    "window": true
+    "window": true,
+    "channels": false
   },
   "seek": {
     "token": 37,
