@@ -167,11 +167,13 @@ root/live_tune.rs	cast_return	builder-or-workflow	-
 root/live_tune.rs	cast_set_paused	builder-or-workflow	-
 root/live_tune.rs	cast_stop_local	builder-or-workflow	-
 root/live_tune.rs	enforce	builder-or-workflow	-
+root/live_tune.rs	enter	forwarder	-
+root/live_tune.rs	enter_after	builder-or-workflow	-
 root/live_tune.rs	on_player_report	forwarder	-
 root/live_tune.rs	play_recent	builder-or-workflow	-
 root/live_tune.rs	retire	builder-or-workflow	-
 root/live_tune.rs	stage_active	builder-or-workflow	-
-root/live_tune.rs	tune	command	-
+root/live_tune.rs	tune	forwarder	-
 root/live_tune.rs	tune_registered	builder-or-workflow	-
 root/live_tune.rs	tune_scoped	builder-or-workflow	-
 root/live_tune.rs	tune_with_grant	command	-
@@ -369,6 +371,7 @@ root/player.rs	report_to_tune	command	-
 root/player.rs	seek_target	fact	-
 root/player.rs	seek_target_untracked	fact	-
 root/player.rs	set_surface_channel	command	-
+root/player.rs	start_tune	command	-
 root/player.rs	surface	fact	-
 root/player.rs	touch_zapped_untracked	fact	-
 root/player.rs	try_player	builder-or-workflow	-

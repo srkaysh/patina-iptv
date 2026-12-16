@@ -83,7 +83,6 @@ mod tests {
                 ui.run(|| {
                     provide_context(TestTuneHooks {
                         report: Rc::new(|_| {}),
-                        waiting: Rc::new(|| false),
                         entry: Rc::new(move |intent| record(&intent, &sink)),
                     });
                 });

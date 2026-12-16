@@ -324,12 +324,9 @@ playback/player.rs	root::guide::GuideCommand
 playback/player.rs	root::guide::command
 playback/player.rs	root::live_tune::PlayAdmission
 playback/player.rs	root::live_tune::admit_tile
-playback/player.rs	root::live_tune::tune
 playback/player.rs	root::live_tune::tune_with_grant
 playback/player.rs	root::multiview::MultiviewCommand
 playback/player.rs	root::multiview::command
-playback/player.rs	root::panels::Started
-playback/player.rs	root::panels::present_started
 playback/player.rs	root::player::PlayerCommand
 playback/player.rs	root::player::command
 playback/player.rs	root::player::main_choice_waiting
@@ -404,7 +401,6 @@ playback/player_keys.rs	root::guide::GuideCommand
 playback/player_keys.rs	root::guide::command
 playback/player_keys.rs	root::guide::focus_channel
 playback/player_keys.rs	root::guide::list_rc
-playback/player_keys.rs	root::live_tune::previous_channel
 playback/player_keys.rs	root::panels::PanelCommand
 playback/player_keys.rs	root::panels::captures_input
 playback/player_keys.rs	root::panels::command
@@ -487,6 +483,7 @@ playback/seek.rs	root::player::try_player
 playback/seek.rs	root::shared::now_ms
 playback/seek.rs	root::sports_watch::seek_replay
 playback/touch_zap.rs	stores::panels::PanelsStore
+playback/tune_entry.rs	root::player::start_tune
 playback/video.rs	stores::player::PlayerStore
 root/backup.rs	stores::backup::BackupStore
 root/backup.rs	stores::backup::Pickers
@@ -642,6 +639,7 @@ root/live_tune.rs	root::player::PlayerCommand
 root/live_tune.rs	root::player::command
 root/live_tune.rs	root::player::facts
 root/live_tune.rs	root::player::playback
+root/live_tune.rs	root::player::playback_untracked
 root/live_tune.rs	root::player::playing
 root/live_tune.rs	root::player::playing_untracked
 root/live_tune.rs	root::player::surface
@@ -910,6 +908,7 @@ root/player.rs	root::cast::store
 root/player.rs	root::channels_list::preview_rect
 root/player.rs	root::chrome::mode
 root/player.rs	root::guide::preview_rect
+root/player.rs	root::live_tune::enter
 root/player.rs	root::live_tune::on_player_report
 root/player.rs	root::media::delay_ms
 root/player.rs	root::media::is_local_muted
@@ -964,6 +963,7 @@ root/search.rs	root::chrome::ChromeCommand
 root/search.rs	root::chrome::apply
 root/search.rs	root::chrome::mode_untracked
 root/search.rs	root::guide::focus_now
+root/search.rs	root::live_tune::enter_after
 root/search.rs	root::live_tune::tune_scoped
 root/search.rs	root::menu::open_description
 root/search.rs	root::panels::Started
@@ -1530,6 +1530,7 @@ shell/input/modal_actions.rs	stores::window::WindowSet.remote_editor
 shell/input/modal_actions.rs	stores::window::WindowSet.vod
 shell/input/modal_actions.rs	stores::window::WindowSet.wizard
 shell/input/number.rs	root::guide::list_rc_untracked
+shell/input/number.rs	root::live_tune::enter_after
 shell/input/number.rs	root::panels::Started
 shell/input/number.rs	root::panels::backspace_digit
 shell/input/number.rs	root::panels::channel_number_active
