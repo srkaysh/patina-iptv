@@ -246,6 +246,20 @@ impl<'a> Trial<'a> {
 }
 
 #[test]
+fn cancel_pending_cast_retires_the_intent_and_returns_the_new_ticket() {
+    let owner = owner();
+    let earlier = owner.next_cast_intent();
+    let ticket = owner.cancel_pending_cast();
+    assert_eq!(ticket, earlier + 1, "one new ticket");
+    assert!(owner.cast_intent_current(ticket));
+    assert!(
+        !owner.cast_intent_current(earlier),
+        "the earlier request is retired"
+    );
+    assert!(owner.drain_services());
+}
+
+#[test]
 fn cancel_during_allow_keeps_the_claim_until_relay_shutdown() {
     let owner = owner();
     let mut trial = Trial::begin(&owner);

@@ -206,9 +206,7 @@ pub(crate) fn stop_playback(ui: nsh_core::prelude::Owner) {
         return;
     }
     let owner = crate::wiring::runtime_owner::runtime();
-    owner.next_cast_intent();
-    owner.cancel_stream_resolution(iptv_runtime::model::StreamPurpose::Cast);
-    owner.cancel_pending_native_cast();
+    owner.cancel_pending_cast();
     if super::player::cast_playback(ui).stop_if_casting() {
         return;
     }

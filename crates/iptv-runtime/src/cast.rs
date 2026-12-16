@@ -161,6 +161,15 @@ impl Runtime {
         }
         next
     }
+    /// Drops a pending cast request: a new intent ticket (a late worker then
+    /// finds its own retired), the Cast stream resolution, and the native
+    /// cast in flight. Returns the new ticket.
+    pub fn cancel_pending_cast(&self) -> u64 {
+        let ticket = self.next_cast_intent();
+        self.cancel_stream_resolution(crate::model::StreamPurpose::Cast);
+        self.cancel_pending_native_cast();
+        ticket
+    }
     pub fn cast_intent(&self) -> u64 {
         self.cast
             .generation

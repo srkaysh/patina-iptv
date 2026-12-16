@@ -95,6 +95,9 @@ pub(crate) trait CastPort {
     fn cast_intent_current(&self, ticket: u64) -> bool;
     fn cancel_stream_resolution(&self, purpose: StreamPurpose);
     fn cancel_pending_native_cast(&self);
+    /// Drops a pending cast request: `next_cast_intent`, then the Cast
+    /// `cancel_stream_resolution`, then `cancel_pending_native_cast`.
+    fn cancel_pending_cast(&self) -> u64;
     fn airplay_firewall_notice(&self) -> bool;
     fn airplay_firewall_acknowledged(&self) -> bool;
     fn acknowledge_airplay_firewall(&self);
@@ -714,10 +717,7 @@ impl CastStore {
 
     pub(crate) fn local_action(&self, action: LocalAction) {
         if matches!(action, LocalAction::Cancel) && untracked(|| self.interrupted()) {
-            let port = self.port();
-            port.next_cast_intent();
-            port.cancel_stream_resolution(StreamPurpose::Cast);
-            port.cancel_pending_native_cast();
+            self.port().cancel_pending_cast();
         } else {
             self.play_here();
         }
@@ -1134,9 +1134,7 @@ impl CastStore {
     fn cancel_replacement(&self) {
         let port = self.port();
         let stop_requested = self.pending_stop_current();
-        let ticket = port.next_cast_intent();
-        port.cancel_stream_resolution(StreamPurpose::Cast);
-        port.cancel_pending_native_cast();
+        let ticket = port.cancel_pending_cast();
         self.pending_local_target.replace(None);
         self.state.update(|state| {
             state.stop_pending = stop_requested.then_some(ticket);
