@@ -97,8 +97,7 @@ pub(crate) fn watch_notice_allowed(ui: Owner) -> bool {
 
 fn live_banner_channel(ui: Owner) -> Option<usize> {
     if crate::root::chrome::mode(ui) != crate::ViewMode::Fullscreen
-        || crate::root::player::playback(ui) != crate::Playback::Live
-        || crate::playback::on_demand::active(ui)
+        || crate::playback::on_demand::replay_controls(ui)
     {
         return None;
     }
