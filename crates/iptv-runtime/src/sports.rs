@@ -227,6 +227,15 @@ pub struct SportsGuideOption {
 }
 
 impl SportsSnapshot {
+    /// A snapshot whose Search finds `event` by `words`, without building the
+    /// directory the runtime derives them from.
+    #[cfg(feature = "test-support")]
+    pub fn with_searchable_event(mut self, event: Event, words: Vec<String>) -> Self {
+        self.search.insert(event.key.clone(), words);
+        self.events.push(event);
+        self
+    }
+
     /// Unique team feeds in the eligible lineup. Multiple editions require a viewer choice.
     pub fn detected_team_channels(&self) -> BTreeMap<TeamKey, iptv_core::live::Identity> {
         let mut unique = BTreeMap::new();

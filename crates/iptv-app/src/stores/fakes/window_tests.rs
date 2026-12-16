@@ -1501,13 +1501,25 @@ fn sibling_player_window(sports_on: bool) {
             sports_on,
             "player window follows Settings → Sports"
         );
-        // The hub stays the main window's: the player window has none.
-        assert!(!root::sports::visible(secondary));
         // Recently Watched follows the Scores choice in both windows.
         assert!(root::sports_watch::history_scores_hidden(main));
         assert!(root::sports_watch::history_scores_hidden(secondary));
+        // A scored programme title in history, read through each window's own
+        // listing classifier: hidden while Scores are hidden, shown after.
+        let scored = "Generated 2-1 Other";
+        let history_title = |window: Owner| {
+            window.run(|| crate::kit::listing_labels::history_title(scored.to_owned(), true))
+        };
+        assert_eq!(history_title(main), "");
+        assert_eq!(history_title(secondary), "");
         if let Some(hub) = root::sports::store(main) {
             hub.control(crate::stores::sports::SportsControl::Scores);
+            assert_eq!(history_title(main), scored);
+            assert_eq!(
+                history_title(secondary),
+                scored,
+                "player window: the listing classifier follows Scores"
+            );
             assert!(!root::sports_watch::history_scores_hidden(main));
             assert!(
                 !root::sports_watch::history_scores_hidden(secondary),
@@ -1519,6 +1531,19 @@ fn sibling_player_window(sports_on: bool) {
         if let Some(hub) = root::sports::store(main) {
             hub.show(false);
             assert!(hub.is_open());
+            // The main window shows the hub; the player window, sharing the
+            // store, never counts it as its own.
+            assert_eq!(root::player::surface(main), Some(0));
+            assert_eq!(root::chrome::mode(secondary), crate::ViewMode::Guide);
+            assert!(root::sports::visible(main), "the main window shows its hub");
+            assert!(
+                !root::sports::visible(secondary),
+                "player window: the main window's hub is not its own"
+            );
+            assert!(
+                root::sports::restore_preview(main),
+                "Back in main follows its hub"
+            );
             assert!(
                 !root::sports::restore_preview(secondary),
                 "player window: Back does not follow the main window's open hub"
@@ -1535,10 +1560,6 @@ fn sibling_player_window(sports_on: bool) {
                 !root::sports::search_offered(secondary),
                 "player window: Search offers no Sports while the main hub explores"
             );
-            assert!(
-                root::sports::search_matches(secondary, "").is_empty(),
-                "player window: Search finds no Sports results"
-            );
             let event = iptv_core::sports::Event {
                 key: iptv_core::sports::EventKey("generated-event".to_owned()),
                 league: iptv_core::sports::LeagueKey("generated-league".to_owned()),
@@ -1552,6 +1573,24 @@ fn sibling_player_window(sports_on: bool) {
                 ..Default::default()
             }));
             assert!(hub.event(&event.key).is_some(), "the hub holds the event");
+            assert!(
+                root::sports::search_offered(main),
+                "the main window offers Search Sports"
+            );
+            root::sports::set_search_index_for_test(
+                main,
+                iptv_runtime::sports::SportsSnapshot::default()
+                    .with_searchable_event(event.clone(), vec!["generated".to_owned()]),
+            );
+            assert_eq!(
+                root::sports::search_matches(main, "generated").len(),
+                1,
+                "the main window finds the event in the shared index"
+            );
+            assert!(
+                root::sports::search_matches(secondary, "generated").is_empty(),
+                "player window: Search finds no Sports results"
+            );
             assert!(
                 !root::sports::open_event(secondary, &event.key),
                 "player window: Search never opens the main window's hub"

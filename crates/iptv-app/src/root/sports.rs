@@ -312,6 +312,15 @@ pub(crate) fn open_reminder(ui: Owner, snapshot: SportsSnapshot, event: &EventKe
     store.open_event(event, OpenEventFrom::Reminder);
 }
 
+/// Fills the Search index the windows share, as a published snapshot does.
+#[cfg(test)]
+pub(crate) fn set_search_index_for_test(ui: Owner, snapshot: SportsSnapshot) {
+    let SearchIndex(index) = ui
+        .run(use_context::<SearchIndex>)
+        .expect("a window with Sports has a search index");
+    index.set(Some(Rc::new(snapshot)));
+}
+
 pub(crate) fn search_matches(ui: Owner, query: &str) -> Vec<SportsHit> {
     if crate::root::player::surface(ui) != Some(0) {
         return Vec::new();
