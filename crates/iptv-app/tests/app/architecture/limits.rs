@@ -332,34 +332,67 @@ fn game_check_reader_check_finds_paths_and_imports() {
     assert!(!reads_game_check_from_sports("shell/app.rs", words));
 }
 
+/// Functions that clear what plays and return to browsing by hand:
+/// `SetPlaying(None)` and `ReturnToBrowse` in one body.
+fn hand_run_stop_to_guide(file: &str, source: &str) -> Vec<String> {
+    if file == "playback/player_keys.rs" {
+        return Vec::new();
+    }
+    let shipped = shipped(source);
+    let tokens = rust_tokens(&shipped);
+    fn_items(&tokens)
+        .into_iter()
+        .filter(|function| {
+            let body = &tokens[function.body.0..function.body.1];
+            body.contains(&"ReturnToBrowse")
+                && body.windows(4).any(|window| {
+                    window[..3] == ["SetPlaying", "(", "None"] && matches!(window[3], ")" | ",")
+                })
+        })
+        .map(|function| format!("{file}: {}", function.name))
+        .collect()
+}
+
 /// Stop-and-return-to-the-Guide runs through one owner operation
-/// (`playback::player_keys::stop_to_guide`): no other top-level function
-/// clears what plays and returns to browsing by hand, where a copy can
-/// drop a step (multiview close, `7d44c5ae6`).
+/// (`playback::player_keys::stop_to_guide`): no other function clears what
+/// plays and returns to browsing by hand, where a copy can drop a step
+/// (multiview close, `7d44c5ae6`).
 #[test]
 fn stop_to_guide_steps_run_only_in_their_owner() {
     let (root, files) = app_sources();
-    let mut found = Vec::new();
-    for file in &files {
-        let name = file_name(&root, file);
-        if name == "playback/player_keys.rs" {
-            continue;
-        }
-        let source = shipped(&code(file));
-        for item in source
-            .split("\nfn ")
-            .flat_map(|part| part.split("\npub fn "))
-        {
-            for function in item.split("\npub(crate) fn ") {
-                if function.contains("SetPlaying(None)") && function.contains("ReturnToBrowse") {
-                    let head = function.split('(').next().unwrap_or_default().trim();
-                    found.push(format!("{name}: {head}"));
-                }
-            }
-        }
-    }
+    let found: Vec<String> = files
+        .iter()
+        .flat_map(|file| {
+            hand_run_stop_to_guide(
+                &file_name(&root, file),
+                &std::fs::read_to_string(file).unwrap(),
+            )
+        })
+        .collect();
     assert!(
         found.is_empty(),
         "call playback::player_keys::stop_to_guide instead: {found:#?}"
     );
+}
+
+#[test]
+fn stop_to_guide_check_finds_hand_run_copies() {
+    let copy = "fn gone(ui: Owner) { command(ui, PlayerCommand::SetPlaying(None)); stop(ui); \
+        apply(ui, ChromeCommand::ApplyMode(Action::ReturnToBrowse)); }";
+    assert_eq!(
+        hand_run_stop_to_guide("playback/player.rs", copy),
+        ["playback/player.rs: gone"]
+    );
+    assert!(hand_run_stop_to_guide("playback/player_keys.rs", copy).is_empty());
+    let wrapped = "impl Player {\n    pub(super) async fn leave(&self) {\n        command(\n            ui,\n            \
+        PlayerCommand::SetPlaying(\n                None,\n            ),\n        );\n        \
+        apply(ReturnToBrowse);\n    }\n}";
+    assert_eq!(hand_run_stop_to_guide("a.rs", wrapped), ["a.rs: leave"]);
+    let apart = "fn clear(ui: Owner) { command(ui, SetPlaying(None)); }\n\
+        pub(crate) fn back(ui: Owner) { apply(ReturnToBrowse); }";
+    assert!(hand_run_stop_to_guide("a.rs", apart).is_empty());
+    let words = "fn note() { log(\"SetPlaying(None) ReturnToBrowse\"); /* SetPlaying(None) ReturnToBrowse */ }";
+    assert!(hand_run_stop_to_guide("a.rs", words).is_empty());
+    let test_only = "#[cfg(test)]\nmod tests { fn t() { SetPlaying(None); ReturnToBrowse; } }";
+    assert!(hand_run_stop_to_guide("a.rs", test_only).is_empty());
 }
