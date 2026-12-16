@@ -14,6 +14,10 @@ use crate::{
 };
 use iptv_presentation::playback::tune::Event;
 
+/// The one trigger for what follows an outcome (the Sports follow-up and the
+/// deferred tile prompts). Every outcome reaches it here: the tune's own
+/// steps and the player's report. Nothing else calls `on_outcome`, so moving
+/// the selection out of the player moves only its callers.
 /// The holder has already consumed this transition. Deliver it directly
 /// after releasing its borrow, including when admission finishes inline.
 pub(crate) fn notify(ui: Owner, outcome: Option<Outcome<TuneId>>) {
