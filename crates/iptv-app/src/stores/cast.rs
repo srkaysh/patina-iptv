@@ -3174,4 +3174,56 @@ mod pending_intent_tests {
             assert!(!store.interrupted(), "the interruption goes with it");
         });
     }
+
+    /// `play_here` while a cast is connecting is not the retirement above:
+    /// the viewer hands playback back to this device, and the local start
+    /// must wait for the remote session's stop. On a remote receiver it
+    /// keeps the current ticket (the stop is its own request) and leaves the
+    /// native cast alone; on a local receiver it takes a new one and drops
+    /// the native cast. Both cancel the Cast resolution first.
+    fn play_here_while_connecting(
+        remote: bool,
+    ) -> ((u64, Vec<StreamPurpose>, usize), u64, Option<u64>) {
+        fixture(|store, port| {
+            store.state.update(|state| {
+                state.busy = true;
+                state.remote = remote;
+            });
+            let before = effects(port);
+            store.local_action(LocalAction::PlayHere);
+            let after = effects(port);
+            let pending = store.state.with_untracked(|state| state.local_pending);
+            (after, before.0, pending)
+        })
+    }
+
+    #[test]
+    fn play_here_on_a_remote_receiver_keeps_the_ticket_and_skips_the_native_cast() {
+        let (after, ticket, pending) = play_here_while_connecting(true);
+        assert_eq!(
+            after,
+            (ticket, vec![StreamPurpose::Cast], 0),
+            "resolution cancelled, ticket kept, no native cancel"
+        );
+        assert_eq!(
+            pending,
+            Some(ticket),
+            "the local start waits on that ticket"
+        );
+    }
+
+    #[test]
+    fn play_here_on_a_local_receiver_takes_a_new_ticket_and_cancels_the_native_cast() {
+        let (after, ticket, pending) = play_here_while_connecting(false);
+        assert_eq!(
+            after,
+            (ticket + 1, vec![StreamPurpose::Cast], 1),
+            "resolution cancelled, a new ticket, one native cancel"
+        );
+        assert_eq!(
+            pending,
+            Some(ticket + 1),
+            "the local start waits on the new ticket"
+        );
+    }
 }

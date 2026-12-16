@@ -306,8 +306,18 @@ fn raw_cast_reads_flag_the_facts_and_pass_the_decision() {
 }
 
 /// The functions that may take a new cast intent and cancel the native cast
-/// themselves: the one that keeps the current ticket on a remote cast, and
-/// the fake that stands in for the runtime's own operation.
+/// themselves: `play_here`, and the fake that stands in for the runtime's own
+/// operation.
+///
+/// `play_here` is a different operation: it hands playback back to this
+/// device while a cast is connecting. It cancels the Cast resolution first
+/// and, on a remote receiver, keeps the current ticket (`cast_intent()`)
+/// instead of taking a new one, because the local start must wait for the
+/// remote session's stop; only on a local receiver does it take a new ticket
+/// and cancel the native cast. Its order on both branches is pinned by
+/// `play_here_on_a_remote_receiver_keeps_the_ticket_and_skips_the_native_cast`
+/// and `play_here_on_a_local_receiver_takes_a_new_ticket_and_cancels_the_native_cast`
+/// (`stores/cast.rs`).
 fn pending_cast_steps_allowed(file: &str, caller: &str) -> bool {
     matches!(
         (file, caller),
