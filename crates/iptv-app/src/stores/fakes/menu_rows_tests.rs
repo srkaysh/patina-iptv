@@ -2573,3 +2573,99 @@ fn group_rename_and_reset_forward_menu_open_incarnation_and_fail_closed_when_mis
     app.wait_for("text:Group rename incarnation checked")
         .unwrap();
 }
+
+/// Whether a channel menu is still on the program it opened on, read three
+/// ways: by its rows, by More options and by Record now.
+#[component]
+fn ChannelMenuAiringFixture() -> impl IntoElement {
+    // (what changed after the menu opened, the reply, the guide offset)
+    let changes = [
+        ("nothing", CatalogReply::Pending, 0),
+        ("program", CatalogReply::ProgramReplaced, 0),
+        ("offset", CatalogReply::Pending, 30),
+    ];
+    for (changed, reply, moved) in changes {
+        let open = || {
+            let port = RecordedMenuPort::default();
+            let (log, seen) = (Rc::clone(&port.log), Rc::clone(&port.reply));
+            let offset = Rc::new(Cell::new(0));
+            let read = Rc::clone(&offset);
+            let mut hooks = recording_hooks(
+                Rc::clone(&log),
+                90,
+                ALL,
+                false,
+                false,
+                Some(MenuItem::RecordNow),
+                false,
+                None,
+            );
+            hooks.guide_offset = Rc::new(move |_, _| read.get());
+            let store = MenuStore::new(
+                0,
+                port,
+                ReadyTasks,
+                QuietNotices,
+                crate::stores::surfaces::SurfacesStore::new(),
+                hooks,
+            );
+            store.open_channel(0);
+            seen.set(reply);
+            offset.set(moved);
+            log.borrow_mut().clear();
+            (store, log)
+        };
+        let has = |store: MenuStore, item: MenuItem| {
+            record(store).rows.iter().any(|row| row.item == Some(item))
+        };
+        let same = changed == "nothing";
+
+        // The rows, when they are next read: Record now is offered and More
+        // options enabled only for the program the menu opened on.
+        let (store, _) = open();
+        store.sync_rows();
+        assert_eq!(has(store, MenuItem::RecordNow), same, "rows, {changed}");
+        let more = record(store)
+            .rows
+            .iter()
+            .any(|row| row.item == Some(MenuItem::ProgramActions) && row.enabled);
+        assert_eq!(more, same, "rows, {changed}");
+
+        // More options: the program's menu, else the channel menu again.
+        let (store, _) = open();
+        store.perform(
+            MenuItem::ProgramActions,
+            crate::stores::menu::MenuActivation::SELECT,
+        );
+        assert!(store.is_menu_open(), "More options, {changed}");
+        assert_eq!(
+            has(store, MenuItem::ProgramActions),
+            !same,
+            "More options, {changed}"
+        );
+
+        // Record now: recorded, else nothing is and the menu reopens.
+        let (store, log) = open();
+        store.perform(
+            MenuItem::RecordNow,
+            crate::stores::menu::MenuActivation::SELECT,
+        );
+        let recorded = log
+            .borrow()
+            .iter()
+            .any(|call| call.contains("PerformChannel"));
+        assert_eq!(recorded, same, "Record now, {changed}: {:?}", log.borrow());
+        assert_eq!(store.is_menu_open(), !same, "Record now, {changed}");
+    }
+    text("Channel menu airing verified")
+}
+
+#[test]
+fn a_channel_menu_acts_only_on_the_program_it_opened_on() {
+    let root = Root::new::<ChannelMenuAiringFixture>(|| ());
+    let mut app = crate::test_support::headless::Headless::start_controlled(
+        nsh_engine::EngineConfig::new(root),
+    )
+    .unwrap();
+    app.wait_for("text:Channel menu airing verified").unwrap();
+}
