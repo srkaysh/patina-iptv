@@ -1166,6 +1166,10 @@ pub(super) fn install_test_pending_reopen(
 }
 
 #[cfg(test)]
+#[path = "sports_tune/parked/tests.rs"]
+mod parked_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
