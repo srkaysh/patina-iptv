@@ -634,7 +634,7 @@ impl Player {
         if let Some(epoch) = crate::root::live_tune::LiveTuneEpoch::of(ui)
             && epoch.surface == 0
         {
-            epoch.advance();
+            epoch.leave();
         }
         self.stop_selection(ui);
     }
@@ -1387,7 +1387,7 @@ fn close(owner: Owner, player: Player, surface: usize) {
     if let Some(epoch) = crate::root::live_tune::LiveTuneEpoch::of(owner)
         && epoch.surface == surface
     {
-        epoch.advance();
+        epoch.leave();
     }
     release_viewing(surface);
     cancel_resolve(surface);

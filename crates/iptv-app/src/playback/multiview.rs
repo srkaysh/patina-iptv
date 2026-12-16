@@ -380,12 +380,18 @@ fn end(ui: nsh_core::prelude::Owner) {
     if untracked(|| picking(ui)) {
         lifecycle::dismiss_picker(ui, true);
     }
+    #[cfg(test)]
+    lifecycle::observe_end(ui);
     // Only the tiles' surfaces: the player windows' play on.
     let tiles = crate::root::multiview::tile_surfaces_untracked(ui);
     for surface in tiles.into_iter().filter(|s| *s != 0) {
         crate::playback::player::stop_surface(ui, surface);
     }
+    #[cfg(test)]
+    lifecycle::observe_end(ui);
     crate::root::multiview::command(ui, MultiviewCommand::Clear);
+    #[cfg(test)]
+    lifecycle::observe_end(ui);
 }
 
 /// The remote while the grid owns it (`input.rs`).

@@ -244,17 +244,19 @@ fn ui_parameter_counter_handles_refs_paths_generics_and_tests() {
 /// Functions of `guide/lists.rs` that drop an owed groups-column preview and
 /// then take a tap step themselves, other than `tap_list` which owns the order.
 fn taps_that_order_themselves(source: &str) -> Vec<String> {
-    shipped(source)
-        .split("\n}\n")
-        .filter(|body| body.contains("forgo_preview(") && body.contains("FocusStep::Tap"))
-        .filter(|body| !body.contains("fn tap_list("))
-        .map(|body| {
-            body.lines()
-                .find(|l| l.contains("fn "))
-                .unwrap_or("")
-                .trim()
-                .to_owned()
+    let shipped = shipped(source);
+    let tokens = rust_tokens(&shipped);
+    fn_items(&tokens)
+        .into_iter()
+        .filter(|function| function.name != "tap_list")
+        .filter(|function| {
+            let body = &tokens[function.body.0..function.body.1];
+            body.windows(2).any(|pair| pair == ["forgo_preview", "("])
+                && body.windows(3).any(|triple| {
+                    triple[0] == "FocusStep" && triple[1] == "::" && triple[2].starts_with("Tap")
+                })
         })
+        .map(|function| function.name.to_owned())
         .collect()
 }
 
@@ -282,9 +284,21 @@ fn guide_taps_order_forgo_and_step_in_one_place() {
 #[test]
 fn tap_order_check_finds_a_caller_that_orders_itself() {
     let own = "fn tap_rail(ui: Owner, i: usize) {\n    forgo_preview(ui);\n    step(ui, FocusStep::TapRail(i));\n}\n";
-    assert_eq!(taps_that_order_themselves(own).len(), 1);
+    assert_eq!(taps_that_order_themselves(own), ["tap_rail"]);
     let owner = "fn tap_list(ui: Owner, s: FocusStep) {\n    forgo_preview(ui);\n    step(ui, FocusStep::TapRail(0));\n}\n";
     assert!(taps_that_order_themselves(owner).is_empty());
+    let method = "impl Lists {\n    fn tap_row(&self, ui: Owner) {\n        forgo_preview(ui);\n        \
+        step(ui, FocusStep::TapEntry(1));\n    }\n}\nfn other(ui: Owner) { log(ui); }\n";
+    assert_eq!(taps_that_order_themselves(method), ["tap_row"]);
+    let wrapped = "fn tap_wrapped(ui: Owner) {\n    forgo_preview(\n        ui,\n    );\n    step(\n        ui,\n        \
+        FocusStep::\n            TapRail(2),\n    );\n}\n";
+    assert_eq!(taps_that_order_themselves(wrapped), ["tap_wrapped"]);
+    let apart = "fn drop_it(ui: Owner) { forgo_preview(ui); }\nfn tap_only(ui: Owner) { step(ui, FocusStep::TapRail(0)); }\n";
+    assert!(taps_that_order_themselves(apart).is_empty());
+    let words = "fn note() { log(\"forgo_preview( FocusStep::TapRail\"); /* forgo_preview(ui); FocusStep::TapRail */ }";
+    assert!(taps_that_order_themselves(words).is_empty());
+    let test_only = "#[cfg(test)]\nmod tests { fn t(ui: Owner) { forgo_preview(ui); step(ui, FocusStep::TapRail(0)); } }";
+    assert!(taps_that_order_themselves(test_only).is_empty());
 }
 
 /// Files other than the game guide's own route and Sports that start a
