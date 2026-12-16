@@ -51,8 +51,8 @@ use iptv_presentation::multiview::{Key, Limits, Outcome};
 use iptv_runtime::model::LiveViewingCapacity;
 use nsh_core::prelude::*;
 
-use crate::root::multiview::{MultiviewCommand, MultiviewStep, State};
 use crate::Playback;
+use crate::root::multiview::{MultiviewCommand, MultiviewStep, State};
 
 pub use lifecycle::{bind, follow};
 pub use pointer::{

@@ -438,7 +438,8 @@ pub(crate) enum Started {
     /// to live, a resumed early stream adopted, multiview left): what is
     /// playing shows when the video is full screen.
     InPlace,
-    /// A channel switch while watching: what is playing shows over
+    /// Playback changed while watching (a channel switch, or a remembered
+    /// game recognized on the channel): what is playing shows over
     /// full-screen video when the viewer wants it on every switch, or after
     /// a touch (`touched`) while the play bar is not up.
     Switch { touched: bool },
