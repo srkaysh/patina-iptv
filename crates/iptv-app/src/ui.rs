@@ -33,14 +33,6 @@ pub enum Playback {
     },
 }
 
-impl Playback {
-    /// Catch-up, recordings and VOD use replay controls. The native player
-    /// decides separately whether a particular stream can seek.
-    pub(crate) fn is_replay(self, on_demand: impl FnOnce() -> bool) -> bool {
-        matches!(self, Self::CatchUp { .. }) || on_demand()
-    }
-}
-
 /// Keys handled and handler time, for the status line and logcat.
 #[derive(Clone, Copy, PartialEq, Default)]
 pub struct Stats {

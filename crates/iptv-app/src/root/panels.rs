@@ -14,12 +14,12 @@ use iptv_settings::keys;
 use nsh_core::prelude::*;
 use nsh_core::time::Instant;
 
+use crate::ViewMode;
 use crate::shell::ports::panels::LivePanelsPort;
 pub(crate) use crate::stores::panels::{
     MainHealthFact, PanelCommand, PanelsHooks, PanelsStore, SwipePreview,
 };
 use crate::stores::window::WindowSet;
-use crate::{Playback, ViewMode};
 
 fn store(owner: Owner) -> Option<PanelsStore> {
     owner.run(WindowSet::lookup).panels()
@@ -35,8 +35,7 @@ pub(crate) fn build_panels_store(epoch: Instant) -> PanelsStore {
             keys_shown: Rc::new(move || crate::root::chrome::keys_shown(owner)),
             live_games_hold: Rc::new(move || {
                 crate::root::shared::settings_version(owner);
-                crate::root::player::playback(owner) == Playback::Live
-                    && crate::root::player::playing(owner).is_some()
+                crate::root::player::kind(owner).live_channel().is_some()
                     && crate::shell::keymap::strip_offered()
                     && crate::shell::keymap::keymap().resolve(
                         crate::shell::input::context(&owner),
@@ -79,11 +78,8 @@ pub(crate) fn build_panels_store(epoch: Instant) -> PanelsStore {
                 crate::root::player::playing(owner)
                     .is_some_and(|ch| crate::root::shared::favorites_contains(owner, ch))
             }),
-            on_demand_active: Rc::new(move || crate::playback::on_demand::active(owner)),
+            playing_kind: Rc::new(move || crate::root::player::kind(owner)),
             on_demand_title: Rc::new(move || crate::playback::on_demand::title(owner)),
-            vod_active: Rc::new(move || {
-                crate::root::player::try_player(owner).is_some_and(|p| p.vod.with(Option::is_some))
-            }),
             vod_title: Rc::new(move || crate::playback::on_demand::vod_title(owner)),
             recorded_info: Rc::new(move || {
                 crate::root::player::try_player(owner).and_then(|p| {
@@ -423,6 +419,7 @@ mod tests {
     use nsh_core::element::{Root, create_root};
 
     use super::*;
+    use crate::Playback;
     use crate::{test_support::headless::Headless, wiring::runtime_owner};
 
     #[component]

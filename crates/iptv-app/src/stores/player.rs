@@ -23,6 +23,59 @@ pub(crate) trait PicturePickerPort {
     fn channel_identity_json(&self, key: &str) -> Option<String>;
 }
 
+/// What the window is playing, classified once for every consumer.
+///
+/// Starting VOD or a recording clears the channel and resets [`Playback`]
+/// to Live, so the kinds do not overlap in practice; the order below only
+/// settles inconsistent inputs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum PlayingKind {
+    Nothing,
+    Live { channel: usize },
+    CatchUp,
+    Vod,
+    Recording,
+}
+
+impl PlayingKind {
+    pub(crate) fn classify(
+        playing: Option<usize>,
+        playback: Playback,
+        vod: bool,
+        recorded: bool,
+    ) -> Self {
+        if recorded {
+            Self::Recording
+        } else if vod {
+            Self::Vod
+        } else if matches!(playback, Playback::CatchUp { .. }) {
+            Self::CatchUp
+        } else if let Some(channel) = playing {
+            Self::Live { channel }
+        } else {
+            Self::Nothing
+        }
+    }
+
+    /// Catch-up, recordings and VOD use replay controls. The native player
+    /// decides separately whether a particular stream can seek.
+    pub(crate) fn is_replay(self) -> bool {
+        matches!(self, Self::CatchUp | Self::Vod | Self::Recording)
+    }
+
+    pub(crate) fn is_on_demand(self) -> bool {
+        matches!(self, Self::Vod | Self::Recording)
+    }
+
+    /// The channel playing live here: not a replay, recording, movie or episode.
+    pub(crate) fn live_channel(self) -> Option<usize> {
+        match self {
+            Self::Live { channel } => Some(channel),
+            _ => None,
+        }
+    }
+}
+
 /// Read-only projection of one window's playback state.
 #[derive(Clone, Copy)]
 pub(crate) struct PlaybackFacts {
@@ -83,8 +136,31 @@ impl PlaybackFacts {
             && self.playback.get() == Playback::Live
     }
 
+    /// Tracks only the on-demand signals, so effects that ask this do not
+    /// rerun on channel or catch-up changes.
     pub(crate) fn is_on_demand(self) -> bool {
         self.recorded.with(Option::is_some) || self.vod.with(Option::is_some)
+    }
+
+    /// The one classification of the current playback (tracked).
+    pub(crate) fn kind(self) -> PlayingKind {
+        PlayingKind::classify(
+            self.playing.get(),
+            self.playback.get(),
+            self.vod.with(Option::is_some),
+            self.recorded.with(Option::is_some),
+        )
+    }
+
+    /// Replay controls apply: catch-up, a recording or VOD. Reads only the
+    /// signals the old rule read (playback, then vod and recorded), so
+    /// effects asking this do not rerun when the playing channel changes.
+    pub(crate) fn is_replay(self) -> bool {
+        matches!(self.playback.get(), Playback::CatchUp { .. }) || self.is_on_demand()
+    }
+
+    pub(crate) fn kind_untracked(self) -> PlayingKind {
+        untracked(|| self.kind())
     }
 
     pub(crate) fn has_active_playback(self) -> bool {
@@ -421,14 +497,13 @@ mod tests {
             let facts = store.facts();
             // (has playback, on demand, replay, plain live with a channel)
             let answers = || {
-                let replay = store
-                    .playback_untracked()
-                    .is_replay(|| facts.is_on_demand());
+                let kind = facts.kind_untracked();
+                assert_eq!(kind.is_on_demand(), facts.is_on_demand());
                 (
                     facts.has_active_playback(),
-                    facts.is_on_demand(),
-                    replay,
-                    !replay && facts.playing_channel().is_some(),
+                    kind.is_on_demand(),
+                    kind.is_replay(),
+                    kind.live_channel().is_some(),
                 )
             };
 
@@ -436,6 +511,7 @@ mod tests {
 
             store.command(PlayerCommand::SetPlaying(Some(4)));
             assert_eq!(answers(), (true, false, false, true), "live");
+            assert_eq!(facts.kind_untracked(), PlayingKind::Live { channel: 4 });
 
             store.command(PlayerCommand::SetPlayback(Playback::CatchUp {
                 start: 600,
@@ -452,7 +528,51 @@ mod tests {
             vod.set(None);
             recorded.set(Some(sample_job("Generated recording")));
             assert_eq!(answers(), (true, true, true, false), "recording");
+            assert_eq!(facts.kind_untracked(), PlayingKind::Recording);
         });
         owner.dispose();
+    }
+
+    /// Inconsistent inputs settle in one order: recording, VOD, catch-up,
+    /// then the playing channel.
+    #[test]
+    fn classify_orders_overlapping_inputs() {
+        let catch_up = Playback::CatchUp {
+            start: 600,
+            offset: 0,
+            window: None,
+        };
+        let classify = PlayingKind::classify;
+        assert_eq!(
+            classify(None, Playback::Live, false, false),
+            PlayingKind::Nothing
+        );
+        assert_eq!(
+            classify(Some(2), Playback::Live, false, false),
+            PlayingKind::Live { channel: 2 }
+        );
+        assert_eq!(classify(None, catch_up, false, false), PlayingKind::CatchUp);
+        assert_eq!(
+            classify(Some(2), catch_up, false, false),
+            PlayingKind::CatchUp
+        );
+        assert_eq!(classify(Some(2), catch_up, true, false), PlayingKind::Vod);
+        assert_eq!(
+            classify(Some(2), catch_up, true, true),
+            PlayingKind::Recording
+        );
+        for kind in [
+            PlayingKind::CatchUp,
+            PlayingKind::Vod,
+            PlayingKind::Recording,
+        ] {
+            assert!(
+                kind.is_replay() && kind.live_channel().is_none(),
+                "{kind:?}"
+            );
+        }
+        assert!(!PlayingKind::Nothing.is_replay());
+        assert!(PlayingKind::Vod.is_on_demand() && PlayingKind::Recording.is_on_demand());
+        assert!(!PlayingKind::CatchUp.is_on_demand());
     }
 }

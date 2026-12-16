@@ -15,7 +15,7 @@ use crate::kit::i18n::tr;
 use crate::kit::scale::font_px;
 use crate::stores::play_bar::PlayBarStore;
 use crate::theme::{RADIUS, RESTING_ALPHA, TEXT_SECONDARY_ALPHA};
-use crate::{Playback, tint};
+use crate::tint;
 use iptv_presentation::sports::{
     looks_scored,
     watching::{GameOnScreen, Sure},
@@ -45,7 +45,8 @@ fn program_info(
     compact: bool,
 ) -> Option<ProgramInfo> {
     let hooks = store.hooks();
-    if (hooks.on_demand_active)() || (hooks.playing_channel)().is_none() {
+    let kind = (hooks.playing_kind)();
+    if kind.is_on_demand() || (hooks.playing_channel)().is_none() {
         return None;
     }
     let (channel, program) = progress::program(store);
@@ -55,7 +56,7 @@ fn program_info(
     let channel_label = game
         .map(|game| game.channel.as_str())
         .or_else(|| replay.as_ref().map(|replay| replay.channel.as_str()));
-    let next = if (hooks.playback_kind)() == Playback::Live {
+    let next = if kind.live_channel().is_some() {
         let next = catalog.program_at(channel, program.end);
         match catalog.listing(channel, next) {
             Some(Listing::Title(title) | Listing::Live(title))
@@ -136,8 +137,9 @@ pub(super) fn header(store: PlayBarStore) -> impl IntoElement {
     let stream_fps = hooks.stream_fps.clone();
     let fps = computed(move || fps_label(stream_fps()));
     let is_paused_live = hooks.is_paused.clone();
-    let playback_kind = hooks.playback_kind.clone();
-    let live = move || !is_paused_live() && playback_kind() == Playback::Live;
+    let playing_kind = hooks.playing_kind.clone();
+    // Shown only beside a program, which on-demand playback never has.
+    let live = move || !is_paused_live() && playing_kind().live_channel().is_some();
     let is_paused_badge = hooks.is_paused.clone();
     let show_paused_verification = {
         let is_paused_badge = is_paused_badge.clone();
@@ -162,7 +164,7 @@ pub(super) fn header(store: PlayBarStore) -> impl IntoElement {
             .is_some_and(|title| !title.trim().is_empty())
     };
     let on_demand_title_b = hooks.on_demand_title.clone();
-    let on_demand_active = hooks.on_demand_active.clone();
+    let on_demand_kind = hooks.playing_kind.clone();
     let playing_channel = hooks.playing_channel.clone();
     let channel_name = hooks.channel_name.clone();
     let score_privacy = hooks.score_privacy.clone();
@@ -182,7 +184,7 @@ pub(super) fn header(store: PlayBarStore) -> impl IntoElement {
             .or_else(|| program.with(|p| p.as_ref().map(|p| p.title.clone())))
             .filter(|title| !title.trim().is_empty())
             .or_else(|| {
-                (!on_demand_active() && program.with(Option::is_none))
+                (!on_demand_kind().is_on_demand() && program.with(Option::is_none))
                     .then(|| {
                         playing_channel().map(|ch| {
                             crate::kit::listing_labels::channel_label(

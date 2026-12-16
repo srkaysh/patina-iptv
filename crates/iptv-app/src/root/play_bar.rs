@@ -58,8 +58,8 @@ pub(crate) fn build_play_bar_store(owner: Owner, epoch: Instant) -> PlayBarStore
                 back_destination: Rc::new(move || {
                     if crate::playback::multiview::detour(owner) {
                         BackDestination::Multiview
-                    } else if crate::root::player::try_player(owner)
-                        .is_some_and(|p| p.recorded.with(Option::is_some))
+                    } else if crate::root::player::kind(owner)
+                        == crate::stores::player::PlayingKind::Recording
                     {
                         BackDestination::Recordings
                     } else if let Some(kind) = crate::root::vod::returns_to(owner) {
@@ -127,7 +127,7 @@ pub(crate) fn build_play_bar_store(owner: Owner, epoch: Instant) -> PlayBarStore
                         .is_some_and(|ch| crate::root::shared::favorites_contains(owner, ch))
                 }),
                 play_again: Rc::new(move || coord.play_again()),
-                on_demand_active: Rc::new(move || crate::playback::on_demand::active(owner)),
+                playing_kind: Rc::new(move || crate::root::player::kind(owner)),
                 on_demand_seekable: Rc::new(move || crate::playback::on_demand::seekable(owner)),
                 on_demand_title: Rc::new(move || crate::playback::on_demand::title(owner)),
                 playing_channel: Rc::new(move || crate::root::player::playing(owner)),

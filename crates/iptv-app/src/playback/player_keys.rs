@@ -20,7 +20,7 @@ use iptv_nav::{
 use iptv_presentation::channel_list::ListMode;
 use iptv_presentation::panels::{Control, Pick, QuickAction};
 use iptv_presentation::zap::{ZapOrigin, zap_from_list};
-use nsh_core::prelude::{Owner, untracked};
+use nsh_core::prelude::Owner;
 
 #[cfg(test)]
 use crate::Playback;
@@ -37,8 +37,9 @@ pub(crate) fn remap(
     if !matches!(ctx, Context::Player | Context::Controls) {
         return action;
     }
-    let on_demand = untracked(|| crate::playback::on_demand::active(*ui));
-    let replay = crate::root::player::playback_untracked(*ui).is_replay(|| on_demand);
+    let kind = crate::root::player::kind_untracked(*ui);
+    let on_demand = kind.is_on_demand();
+    let replay = kind.is_replay();
     let action = if replay && ctx == Context::Player {
         seek_key(seek_scheme(), key, action)
     } else {
@@ -57,7 +58,7 @@ pub(crate) fn remap(
 /// Whether `key` seeks now (in a replay, under the panels' Player context):
 /// it then has no long press, so holding it repeats the step.
 pub(crate) fn seeks(owner: Owner, ctx: Context, key: RemoteKey) -> bool {
-    let replay = untracked(|| crate::playback::on_demand::replay_controls(owner));
+    let replay = crate::root::player::kind_untracked(owner).is_replay();
     replay && ctx == Context::Player && seek_arrows(seek_scheme()).contains(&key)
 }
 
@@ -68,7 +69,7 @@ fn seek_scheme() -> &'static str {
 /// Seeking in a replay: whether OK plays and pauses (the arrows seek, as
 /// in a media player) instead of showing the card.
 fn ok_pauses(owner: Owner) -> bool {
-    let replay = untracked(|| crate::playback::on_demand::replay_controls(owner));
+    let replay = crate::root::player::kind_untracked(owner).is_replay();
     replay && !seek_arrows(seek_scheme()).is_empty()
 }
 

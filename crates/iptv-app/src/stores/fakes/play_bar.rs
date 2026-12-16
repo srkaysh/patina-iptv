@@ -76,7 +76,7 @@ pub(crate) fn hooks() -> PlayBarHooks {
         set_volume: Rc::new(|_| {}),
         is_favorite: Rc::new(|| false),
         play_again: Rc::new(|| false),
-        on_demand_active: Rc::new(|| false),
+        playing_kind: Rc::new(|| crate::stores::player::PlayingKind::Live { channel: 0 }),
         on_demand_seekable: Rc::new(|| false),
         on_demand_title: Rc::new(|| None),
         playing_channel: Rc::new(|| Some(0)),
@@ -378,25 +378,18 @@ mod tests {
             (vec![6], true),
             "blocked channels are left out, as zapping skips them"
         );
+        use crate::stores::player::PlayingKind;
         for not_live in [
-            PlayBarHooks {
-                playback_kind: Rc::new(|| Playback::CatchUp {
-                    window: None,
-                    start: 0,
-                    offset: 0,
-                }),
-                ..hooks()
-            },
-            PlayBarHooks {
-                on_demand_active: Rc::new(|| true),
-                ..hooks()
-            },
-            PlayBarHooks {
-                playing_channel: Rc::new(|| None),
-                ..hooks()
-            },
+            PlayingKind::CatchUp,
+            PlayingKind::Vod,
+            PlayingKind::Recording,
+            PlayingKind::Nothing,
         ] {
-            assert_eq!(row(not_live), (Vec::new(), false));
+            let hooks = PlayBarHooks {
+                playing_kind: Rc::new(move || not_live),
+                ..hooks()
+            };
+            assert_eq!(row(hooks), (Vec::new(), false), "{not_live:?}");
         }
     }
 

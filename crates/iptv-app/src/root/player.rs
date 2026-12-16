@@ -142,6 +142,21 @@ pub(crate) fn playing_untracked(owner: Owner) -> Option<usize> {
     store(owner).and_then(|s| s.playing_untracked())
 }
 
+/// The one classification of this window's playback (`Nothing` without a player).
+pub(crate) fn kind(owner: Owner) -> crate::stores::player::PlayingKind {
+    facts(owner).map_or(
+        crate::stores::player::PlayingKind::Nothing,
+        PlaybackFacts::kind,
+    )
+}
+
+pub(crate) fn kind_untracked(owner: Owner) -> crate::stores::player::PlayingKind {
+    facts(owner).map_or(
+        crate::stores::player::PlayingKind::Nothing,
+        PlaybackFacts::kind_untracked,
+    )
+}
+
 pub(crate) fn playback(owner: Owner) -> Playback {
     store(owner).map_or(Playback::Live, |s| s.playback())
 }

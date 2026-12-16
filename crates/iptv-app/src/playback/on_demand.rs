@@ -1,13 +1,14 @@
 //! Native on-demand transport; seeking keeps the same player and stream open.
 use nsh_core::prelude::Owner;
 
+/// VOD or a recording plays here; the player store owns the answer.
 pub fn active(owner: Owner) -> bool {
-    let p = crate::root::player::player(owner);
-    p.recorded.with(Option::is_some) || p.vod.with(Option::is_some)
+    crate::root::player::facts(owner)
+        .is_some_and(crate::stores::player::PlaybackFacts::is_on_demand)
 }
 
 pub(crate) fn replay_controls(owner: Owner) -> bool {
-    crate::root::player::playback(owner).is_replay(|| active(owner))
+    crate::root::player::facts(owner).is_some_and(crate::stores::player::PlaybackFacts::is_replay)
 }
 
 pub fn seekable(owner: Owner) -> bool {

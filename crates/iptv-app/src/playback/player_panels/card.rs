@@ -92,7 +92,7 @@ fn progress(store: PanelsStore) -> f32 {
 /// The one time line's kind now.
 fn line_kind(store: PanelsStore) -> Line {
     let hooks = store.hooks();
-    let replay = (hooks.playback_kind)().is_replay(|| (hooks.on_demand_active)());
+    let replay = (hooks.playing_kind)().is_replay();
     store
         .panels_snapshot()
         .line(replay)
@@ -226,16 +226,16 @@ pub(super) fn info_card(
     let catalog_next = hooks.catalog.clone();
     let stream_format = hooks.stream_format.clone();
     let format = move || stream_format();
-    let on_demand_logo = hooks.on_demand_active.clone();
+    let on_demand_logo = hooks.playing_kind.clone();
     let recorded_title = hooks.recorded_info.clone();
-    let on_demand_next = hooks.on_demand_active.clone();
+    let on_demand_next = hooks.playing_kind.clone();
     let game_title = move || panel_game(store);
     let game_line = computed(game_title);
     let replay = computed(move || panel_replay(store));
     let replay_kickoff = hooks.replay_kickoff.clone();
     let replay_kickoff = computed(move || replay_kickoff());
     let next = computed(move || {
-        if on_demand_next() {
+        if on_demand_next().is_on_demand() {
             return None;
         }
         let p = catalog_next().program_at(channel(), now().end);
@@ -267,7 +267,7 @@ pub(super) fn info_card(
         ))
     });
     let logo_url = computed(move || {
-        if on_demand_logo() {
+        if on_demand_logo().is_on_demand() {
             None
         } else {
             logo(store, channel())
@@ -883,7 +883,14 @@ mod tests {
                 },
                 PanelsHooks {
                     playback_kind: Rc::new(move || playback_kind.get()),
-                    on_demand_active: Rc::new(move || on_demand.get()),
+                    playing_kind: Rc::new(move || {
+                        crate::stores::player::PlayingKind::classify(
+                            playing_channel.get(),
+                            playback_kind.get(),
+                            on_demand.get(),
+                            false,
+                        )
+                    }),
                     playing_channel: Rc::new(move || playing_channel.get()),
                     ..hooks()
                 },

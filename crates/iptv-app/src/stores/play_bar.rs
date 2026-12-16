@@ -111,11 +111,14 @@ pub(crate) struct PlayBarHooks {
     pub(crate) set_volume: Rc<dyn Fn(i32)>,
     pub(crate) is_favorite: Rc<dyn Fn() -> bool>,
     pub(crate) play_again: Rc<dyn Fn() -> bool>,
-    pub(crate) on_demand_active: Rc<dyn Fn() -> bool>,
+    /// The player store's classification of what plays (see [`crate::stores::player::PlayingKind`]).
+    pub(crate) playing_kind: Rc<dyn Fn() -> crate::stores::player::PlayingKind>,
     pub(crate) on_demand_seekable: Rc<dyn Fn() -> bool>,
     pub(crate) on_demand_title: Rc<dyn Fn() -> Option<String>>,
     pub(crate) playing_channel: Rc<dyn Fn() -> Option<usize>>,
     pub(crate) pending_channel: Rc<dyn Fn() -> Option<usize>>,
+    /// Where the playback sits in the guide (catch-up start and offset), for
+    /// locating the program. Classify with `playing_kind`, not this.
     pub(crate) playback_kind: Rc<dyn Fn() -> Playback>,
     pub(crate) is_paused: Rc<dyn Fn() -> bool>,
     pub(crate) video_size: Rc<dyn Fn() -> Option<(u32, u32)>>,
@@ -149,7 +152,7 @@ pub(crate) struct PlayBarHooks {
 
 impl PlayBarHooks {
     fn replay_controls(&self) -> bool {
-        (self.playback_kind)().is_replay(|| (self.on_demand_active)())
+        (self.playing_kind)().is_replay()
     }
 }
 
@@ -179,7 +182,7 @@ impl PlayBarStore {
     /// recording, a movie or an episode.
     pub(crate) fn strip_offered_untracked(self) -> bool {
         let hooks = self.hooks();
-        untracked(|| !hooks.replay_controls() && (hooks.playing_channel)().is_some())
+        untracked(|| (hooks.playing_kind)().live_channel().is_some())
     }
 
     /// The strip's channels with their keys, in order: none but while a
@@ -200,10 +203,7 @@ impl PlayBarStore {
     fn strip_list(self) -> (Vec<(usize, String)>, bool) {
         let hooks = self.hooks();
         (hooks.guide_data)();
-        if hooks.replay_controls() {
-            return (Vec::new(), false);
-        }
-        let Some(playing) = (hooks.playing_channel)() else {
+        let Some(playing) = (hooks.playing_kind)().live_channel() else {
             return (Vec::new(), false);
         };
         let catalog = (hooks.catalog)();
@@ -560,7 +560,7 @@ mod tests {
             set_volume: Rc::new(|_| {}),
             is_favorite: Rc::new(|| false),
             play_again: Rc::new(|| false),
-            on_demand_active: Rc::new(|| false),
+            playing_kind: Rc::new(|| crate::stores::player::PlayingKind::Nothing),
             on_demand_seekable: Rc::new(|| false),
             on_demand_title: Rc::new(|| None),
             playing_channel: Rc::new(|| None),
@@ -729,7 +729,14 @@ mod tests {
 
             let mut hooks = noop_hooks();
             hooks.playback_kind = Rc::new(move || playback_kind.get());
-            hooks.on_demand_active = Rc::new(move || on_demand.get());
+            hooks.playing_kind = Rc::new(move || {
+                crate::stores::player::PlayingKind::classify(
+                    playing_channel.get(),
+                    playback_kind.get(),
+                    on_demand.get(),
+                    false,
+                )
+            });
             hooks.playing_channel = Rc::new(move || playing_channel.get());
             hooks.catalog = Rc::new(|| Rc::new(SyntheticSchedule) as Rc<dyn Schedule>);
             hooks.recent_channels = Rc::new(|| vec![1, 2, 3]);
