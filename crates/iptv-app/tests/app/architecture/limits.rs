@@ -408,12 +408,11 @@ fn hand_run_stop_to_guide(file: &str, source: &str) -> Vec<String> {
             body.contains(&"ReturnToBrowse")
                 && (body.windows(4).any(|window| {
                     window[..3] == ["SetPlaying", "(", "None"] && matches!(window[3], ")" | ",")
-                }) || body.windows(6).any(|window| {
-                    window[0] == "stop_surface"
-                        && window[1] == "("
-                        && window[3] == ","
-                        && window[4] == "0"
-                        && window[5] == ")"
+                }) || body.iter().enumerate().any(|(i, &token)| {
+                    token == "stop_surface" && body.get(i + 1) == Some(&"(") && {
+                        let args = call_arguments(body, i + 1);
+                        args.len() == 2 && body[args[1].0..args[1].1] == ["0"]
+                    }
                 }))
         })
         .map(|function| format!("{file}: {}", function.name))
@@ -459,6 +458,18 @@ fn stop_to_guide_check_finds_hand_run_copies() {
         apply(ui, ApplyMode(Action::ReturnToBrowse)); }";
     assert_eq!(
         hand_run_stop_to_guide("playback/player.rs", through_stop_surface),
+        ["playback/player.rs: leave"]
+    );
+    let wrapped_stop_surface = "fn leave(ui: Owner) {\n    stop_surface(\n        ui,\n        0,\n    );\n    \
+        apply(ReturnToBrowse);\n}";
+    assert_eq!(
+        hand_run_stop_to_guide("playback/player.rs", wrapped_stop_surface),
+        ["playback/player.rs: leave"]
+    );
+    let long_owner = "fn leave(&self) { stop_surface(Owner::current(), 0); \
+        apply(ReturnToBrowse); }";
+    assert_eq!(
+        hand_run_stop_to_guide("playback/player.rs", long_owner),
         ["playback/player.rs: leave"]
     );
     let other_surface = "fn leave(ui: Owner) { stop_surface(ui, surface); \
