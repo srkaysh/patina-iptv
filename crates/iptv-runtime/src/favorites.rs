@@ -3162,6 +3162,51 @@ mod store_tests {
             .unwrap()
     }
 
+    /// One preparation serves a playlist alone and All playlists: each
+    /// installs its own view, and history cleared meanwhile empties the
+    /// recent channels of a playlist alone but leaves those of All playlists.
+    #[test]
+    fn preparation_installs_a_playlist_alone_and_all_playlists() {
+        run(async |owner| {
+            let alpha = playlist(&owner, "Alpha", &["a1"]).await;
+            let beta = playlist(&owner, "Beta", &["b1"]).await;
+            show_combined(&owner, &[alpha, beta], &[(alpha, "a1"), (beta, "b1")]);
+            assert!(ensure_loaded(&owner).await);
+            played(&owner, &qualified_key(alpha.0, "a1"));
+            played(&owner, &qualified_key(beta.0, "b1"));
+            assert!(flush(&owner).await);
+            let view = || {
+                owner.organization.favorites().with(|state| {
+                    let state = state.borrow();
+                    let mut recent = state.recent.keys().to_vec();
+                    recent.sort();
+                    (state.source, state.combined_sources.clone(), recent)
+                })
+            };
+            let revise = || {
+                owner
+                    .organization
+                    .favorites()
+                    .with(|state| state.borrow_mut().history_revision += 1);
+            };
+
+            prepare_source(&owner, Some(alpha)).await.unwrap()();
+            assert_eq!(view(), (Some(alpha), vec![], vec!["a1".to_owned()]));
+            prepare_combined(&owner).await.unwrap()();
+            let both = vec![qualified_key(alpha.0, "a1"), qualified_key(beta.0, "b1")];
+            assert_eq!(view(), (None, vec![alpha, beta], both.clone()));
+
+            let install = prepare_source(&owner, Some(beta)).await.unwrap();
+            revise();
+            install();
+            assert_eq!(view(), (Some(beta), vec![], vec![]));
+            let install = prepare_combined(&owner).await.unwrap();
+            revise();
+            install();
+            assert_eq!(view(), (None, vec![alpha, beta], vec![]));
+        });
+    }
+
     /// Stars, unstars, single moves and overlapping saves of two views:
     /// memory and store apply the same edits in the same order and agree.
     #[test]
