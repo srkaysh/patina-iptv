@@ -260,6 +260,10 @@ impl DesktopClose {
     }
 }
 
+#[path = "desktop/hide_order/tests.rs"]
+#[cfg(test)]
+mod hide_order_tests;
+
 /// Whether closing hid the main window, and it has not shown since. Not
 /// when it is only minimized or hidden with the app (macOS's Hide).
 pub(crate) fn main_hidden() -> bool {
