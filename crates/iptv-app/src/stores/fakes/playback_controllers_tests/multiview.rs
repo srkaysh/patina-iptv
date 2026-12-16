@@ -381,6 +381,57 @@ fn multiview_lifecycle_bind_leaves_on_guide_mode_and_follow_remaps() {
     });
 }
 
+/// A Replace pick on a tile whose channel leaves the guide, with the channel
+/// list open to pick (the picker's own screen closed, the pick kept): `follow`
+/// ends the session, and the list must not outlive it, not even until the
+/// return to browse closes it. `Multiview::remove` resets that pick, so
+/// `follow` has to read `picking` before it drops tiles.
+#[test]
+fn multiview_follow_closes_the_channel_list_picking_for_a_removed_tile() {
+    with_fixture(|fx| {
+        let ui = fx.owner;
+        prime_playing_fullscreen(&fx, 0);
+        multiview::open(ui);
+        assert!(multiview::picked(ui, 1));
+        multiview::key(ui, Action::ShowMenu);
+        let replace = root::multiview::state_untracked(ui)
+            .and_then(|m| match m.dialog() {
+                Some(iptv_presentation::multiview::Dialog::Options { items, .. }) => items
+                    .iter()
+                    .position(|a| *a == iptv_presentation::multiview::TileAction::Replace),
+                _ => None,
+            })
+            .expect("the tile's menu offers Replace");
+        multiview::choose(ui, replace);
+        assert!(multiview::picking(ui), "Replace starts a pick");
+        root::multiview::picker_command(ui, root::multiview::PickerCommand::CloseOnly);
+        root::channels_list::open(ui, ListMode::Overlay);
+        assert!(
+            root::channels_list::is_open(ui) && multiview::picking(ui),
+            "the list is open to pick"
+        );
+
+        let trace = record_effect(ui, move || {
+            (root::channels_list::is_open(ui), multiview::session(ui))
+        });
+        trace.borrow_mut().clear();
+
+        // Neither tile's channel is in the guide any more.
+        fx.player.stream(0).key.set(Some("missing tile 0".into()));
+        fx.player.stream(1).key.set(Some("missing tile 1".into()));
+        assert!(multiview::follow(ui));
+
+        assert!(!multiview::session(ui), "the session ended");
+        assert!(!root::channels_list::is_open(ui));
+        assert!(
+            !trace.borrow().contains(&(true, false)),
+            "the channel list picking for the removed tile outlived the session: {:?}",
+            trace.borrow()
+        );
+        fx.dispose();
+    });
+}
+
 #[test]
 fn multiview_hint_timer_dismisses_hint_and_ignores_disposed_window() {
     // 1. Live window: hint dismisses after HINT_MS (5000 ms).
