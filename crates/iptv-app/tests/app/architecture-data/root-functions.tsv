@@ -160,7 +160,6 @@ root/live_tune.rs	LiveTuneEpoch::send_with	builder-or-workflow	-
 root/live_tune.rs	LiveTuneEpoch::staged_on_main	builder-or-workflow	-
 root/live_tune.rs	LiveTuneEpoch::waiting_for_admission	builder-or-workflow	-
 root/live_tune.rs	LiveTuneEpoch::work_id	builder-or-workflow	-
-root/live_tune.rs	admit_tile	command	-
 root/live_tune.rs	admitted	builder-or-workflow	-
 root/live_tune.rs	bind	command	-
 root/live_tune.rs	cast_return	builder-or-workflow	-
@@ -178,7 +177,7 @@ root/live_tune.rs	switch_delay_ticket	fact	-
 root/live_tune.rs	tune	forwarder	-
 root/live_tune.rs	tune_registered	builder-or-workflow	-
 root/live_tune.rs	tune_scoped	builder-or-workflow	-
-root/live_tune.rs	tune_with_grant	command	-
+root/live_tune.rs	tune_with_grant	forwarder	-
 root/live_tune/selection.rs	PriorLive::capture	builder-or-workflow	-
 root/live_tune/selection.rs	PriorLive::valid_key	forwarder	-
 root/live_tune/selection.rs	apply	builder-or-workflow	-
@@ -196,6 +195,7 @@ root/live_tune/selection.rs	reuse_guide	builder-or-workflow	-
 root/live_tune/selection.rs	start_main	builder-or-workflow	-
 root/live_tune/selection.rs	starting	builder-or-workflow	-
 root/live_tune/selection.rs	stop	forwarder	-
+root/live_tune/tile.rs	tune_surface	builder-or-workflow	-
 root/media.rs	audible_volume	builder-or-workflow	-
 root/media.rs	build_media_store	builder-or-workflow	-
 root/media.rs	delay_ms	builder-or-workflow	-
@@ -380,7 +380,7 @@ root/player.rs	start_tune	command	-
 root/player.rs	surface	fact	-
 root/player.rs	touch_zapped_untracked	fact	-
 root/player.rs	try_player	builder-or-workflow	-
-root/player_windows.rs	admit_auxiliary	command	-
+root/player_windows.rs	admit_auxiliary	forwarder	-
 root/player_windows.rs	any_open	fact	-
 root/player_windows.rs	audible	fact	-
 root/player_windows.rs	audible_untracked	fact	-
