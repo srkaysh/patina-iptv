@@ -212,17 +212,11 @@ impl SettingsPort for LiveSettingsPort {
     }
 
     fn text_factor(&self) -> f32 {
-        let factor = match self
+        let choice = self
             .runtime
             .settings()
-            .choice(keys::FONT_SIZE, &Target::Global)
-        {
-            "small" => 0.9,
-            "large" => 1.15,
-            "extra_large" => 1.3,
-            _ => 1.0,
-        };
-        factor * font_scale()
+            .choice(keys::FONT_SIZE, &Target::Global);
+        crate::kit::scale::font_choice_factor(choice) * font_scale()
     }
 
     fn notify_raw(&self, message: &str) {

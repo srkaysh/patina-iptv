@@ -219,6 +219,26 @@ mod tests {
         (a - b).abs() < 1e-4
     }
 
+    /// The one text-size rule: the Settings choice names a factor, and an
+    /// unknown or missing choice is the default size.
+    #[test]
+    fn every_text_size_choice_has_one_factor() {
+        for (choice, factor) in [
+            ("small", 0.9),
+            ("default", 1.0),
+            ("large", 1.15),
+            ("extra_large", 1.3),
+            ("", 1.0),
+            ("unknown", 1.0),
+        ] {
+            assert!(
+                close(font_choice_factor(choice), factor),
+                "{choice:?} -> {}",
+                font_choice_factor(choice)
+            );
+        }
+    }
+
     #[test]
     fn full_screen_desktops_show_the_full_sizes() {
         assert_eq!(scale_for(1920.0, 1080.0, true), 1.0);
