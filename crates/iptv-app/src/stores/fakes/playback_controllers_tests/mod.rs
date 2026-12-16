@@ -13,6 +13,7 @@ mod present;
 mod recover;
 mod resume;
 pub(crate) mod seeded;
+mod tile;
 mod watch_time;
 
 use std::any::Any;
