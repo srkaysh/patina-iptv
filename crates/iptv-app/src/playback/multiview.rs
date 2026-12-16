@@ -52,7 +52,7 @@ use iptv_runtime::model::LiveViewingCapacity;
 use nsh_core::prelude::*;
 
 use crate::root::multiview::{MultiviewCommand, MultiviewStep, State};
-use crate::{Playback, ViewMode};
+use crate::Playback;
 
 pub use lifecycle::{bind, follow};
 pub use pointer::{
@@ -585,9 +585,7 @@ fn leave(ui: nsh_core::prelude::Owner, channel: usize, surface: usize) {
         crate::guide::lists::show_channel(ui, channel);
         crate::playback::player::play(ui, channel, Playback::Live, TuneGroup::Current);
     }
-    if crate::root::chrome::mode_untracked(ui) == ViewMode::Fullscreen
-        && crate::root::chrome::keys_shown(ui)
-    {
-        crate::root::panels::show_playing(ui);
+    if crate::root::chrome::keys_shown(ui) {
+        crate::root::panels::present_started(ui, crate::root::panels::Started::InPlace);
     }
 }

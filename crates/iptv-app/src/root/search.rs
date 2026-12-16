@@ -130,7 +130,10 @@ pub(crate) fn hooks(ui: nsh_core::prelude::Owner) -> SearchHooks {
                                 admitted,
                                 crate::root::guide::focus_now(ui),
                             );
-                            show_playback(ui);
+                            crate::root::panels::present_started(
+                                ui,
+                                crate::root::panels::Started::Watch,
+                            );
                         },
                     );
                 }
@@ -139,7 +142,7 @@ pub(crate) fn hooks(ui: nsh_core::prelude::Owner) -> SearchHooks {
             let now = crate::root::guide::focus_now(ui);
             crate::guide::lists::tap(ui, channel, now);
             crate::playback::player::play(ui, channel, playback, TuneGroup::Current);
-            show_playback(ui);
+            crate::root::panels::present_started(ui, crate::root::panels::Started::Watch);
         }),
         sports_offered: Rc::new(move || crate::root::sports::search_offered(ui)),
         sports_matches: Rc::new(move |query| crate::root::sports::search_matches(ui, query)),
@@ -148,12 +151,4 @@ pub(crate) fn hooks(ui: nsh_core::prelude::Owner) -> SearchHooks {
             crate::root::menu::open_description(ui, origin);
         }),
     }
-}
-
-fn show_playback(ui: Owner) {
-    crate::root::chrome::apply(
-        ui,
-        crate::root::chrome::ChromeCommand::ApplyMode(crate::kit::mode::Action::EnterFullscreen),
-    );
-    crate::root::panels::show_playing(ui);
 }

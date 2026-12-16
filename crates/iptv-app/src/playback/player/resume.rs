@@ -21,7 +21,7 @@ use iptv_providers::id::ContentId;
 use iptv_runtime::model::LastWatched;
 use nsh_core::prelude::Owner;
 
-use crate::{Playback, ViewMode};
+use crate::Playback;
 
 /// The stream surface 0 plays before the guide arrived.
 #[derive(Clone, Debug, PartialEq)]
@@ -110,13 +110,7 @@ pub(crate) fn start(ui: Owner, focus: GuideFocus, resolve: impl FnOnce() -> Opti
                 crate::guide::lists::resumed(ui, channel, group.as_deref())
             }
         }
-        crate::root::chrome::apply(
-            ui,
-            crate::root::chrome::ChromeCommand::ApplyMode(
-                crate::kit::mode::Action::EnterFullscreen,
-            ),
-        );
-        crate::root::panels::show_playing(ui);
+        crate::root::panels::present_started(ui, crate::root::panels::Started::Watch);
     });
 }
 
@@ -283,8 +277,6 @@ pub fn adopt(ui: nsh_core::prelude::Owner) -> bool {
         // the guide has it.
         crate::playback::player::play(ui, channel, Playback::Live, TuneGroup::Saved(early.group));
     }
-    if crate::root::chrome::mode_untracked(ui) == ViewMode::Fullscreen {
-        crate::root::panels::show_playing(ui);
-    }
+    crate::root::panels::present_started(ui, crate::root::panels::Started::InPlace);
     true
 }

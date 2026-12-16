@@ -472,13 +472,7 @@ pub(crate) fn watch_focused(ui: nsh_core::prelude::Owner) {
         crate::guide::ProgramSelection::AlreadyLive
             if crate::playback::external_player::maybe_open(ui, channel, None) => {}
         crate::guide::ProgramSelection::AlreadyLive => {
-            crate::root::chrome::apply(
-                ui,
-                crate::root::chrome::ChromeCommand::ApplyMode(
-                    crate::kit::mode::Action::EnterFullscreen,
-                ),
-            );
-            crate::root::panels::show_playing(ui);
+            crate::root::panels::present_started(ui, crate::root::panels::Started::Watch);
         }
         crate::guide::ProgramSelection::Live => {
             crate::playback::browse_playback::select(ui, channel)

@@ -42,7 +42,7 @@ use crate::playback::seek;
 use crate::root::live_tune::{TuneId, TuneKind, TuneRequest, admit_tile, live_target};
 use crate::wiring::cast_playback::CastPlayback;
 use crate::wiring::runtime_owner::runtime;
-use crate::{Playback, ViewMode};
+use crate::Playback;
 use iptv_core::guide::Schedule;
 use iptv_runtime::Runtime;
 use iptv_runtime::model::{
@@ -2415,9 +2415,7 @@ pub fn go_live(ui: nsh_core::prelude::Owner) {
         crate::root::player::playback_untracked(ui),
     ) {
         crate::playback::player::play(ui, channel, Playback::Live, TuneGroup::Continue);
-        if crate::root::chrome::mode_untracked(ui) == ViewMode::Fullscreen {
-            crate::root::panels::show_playing(ui);
-        }
+        crate::root::panels::present_started(ui, crate::root::panels::Started::InPlace);
     }
 }
 

@@ -6,7 +6,6 @@ use iptv_guide::combined::{capture_live, resolve_live};
 use iptv_nav::Context;
 use iptv_presentation::browse_playback::{Effect, Policy, Surface, Target};
 use iptv_presentation::channel_list::ListPane;
-use iptv_settings::keys;
 use nsh_core::prelude::*;
 use std::time::Duration;
 
@@ -234,12 +233,10 @@ fn run(ui: Owner, selected: Option<usize>) {
                     crate::guide::lists::show_channel(ui, channel);
                     let list = crate::root::guide::list_rc_untracked(ui);
                     crate::root::channels_list::follow(ui, channel, &list);
-                    if crate::root::chrome::mode_untracked(ui) == ViewMode::Fullscreen
-                        && (crate::wiring::settings::flag(keys::INFO_ON_SWITCH)
-                            || (touched && !untracked(|| crate::root::play_bar::shows(ui))))
-                    {
-                        crate::root::panels::show_playing(ui);
-                    }
+                    crate::root::panels::present_started(
+                        ui,
+                        crate::root::panels::Started::Switch { touched },
+                    );
                 } else if fullscreen {
                     full(ui);
                 } else if playing_live(ui, channel) {
@@ -283,11 +280,7 @@ fn full(ui: nsh_core::prelude::Owner) {
     if crate::root::channels_list::is_open(ui) {
         crate::root::channels_list::close(ui);
     }
-    crate::root::chrome::apply(
-        ui,
-        crate::root::chrome::ChromeCommand::ApplyMode(crate::kit::mode::Action::EnterFullscreen),
-    );
-    crate::root::panels::show_playing(ui);
+    crate::root::panels::present_started(ui, crate::root::panels::Started::Watch);
 }
 fn arm(ui: nsh_core::prelude::Owner) {
     if let Some(at) = crate::root::guide::browse_deadline_untracked(ui) {
