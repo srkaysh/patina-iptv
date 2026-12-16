@@ -30,6 +30,7 @@ use nsh_core::prelude::*;
 
 use crate::kit::listing_labels::ProgrammeTeams;
 use crate::stores::ports::BoxFuture;
+use crate::stores::surfaces::{Surface, SurfacesStore};
 
 // Maximum time a followed team's final stays in Today after the fixture ends.
 const FINAL_RETENTION_SECONDS: i64 = 24 * 60 * 60;
@@ -273,7 +274,7 @@ pub(crate) const REMINDER_LEAD_MINUTES: u32 = 10;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum OpenEventFrom {
-    Search(SearchOrigin),
+    Search,
     Reminder,
     Agenda(AgendaAction),
 }
@@ -282,12 +283,6 @@ pub(crate) enum OpenEventFrom {
 pub(crate) enum AgendaAction {
     Play,
     Details,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum SearchOrigin {
-    Library,
-    Sports,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -333,8 +328,9 @@ pub(crate) struct Hooks {
     pub enable_reminder_notifications: Rc<dyn Fn()>,
     pub edit_reminder: Rc<dyn Fn(ReminderEdit)>,
     pub cancel_play: Rc<dyn Fn()>,
-    pub open_search: Rc<dyn Fn()>,
-    pub return_search: Rc<dyn Fn()>,
+    /// Whether the library catalog is shown, so a search opened over it has
+    /// something to return to.
+    pub library_catalog_shown: Rc<dyn Fn() -> bool>,
     pub rail_items: Rc<dyn Fn() -> Vec<RailItem>>,
     pub open_destination: Rc<dyn Fn(RailItem)>,
     pub return_rail: Rc<dyn Fn()>,
@@ -387,8 +383,7 @@ impl Default for Hooks {
             enable_reminder_notifications: Rc::new(|| {}),
             edit_reminder: Rc::new(|_| {}),
             cancel_play: Rc::new(|| {}),
-            open_search: Rc::new(|| {}),
-            return_search: Rc::new(|| {}),
+            library_catalog_shown: Rc::new(|| false),
             rail_items: Rc::new(|| vec![RailItem::Tv, RailItem::Sports]),
             open_destination: Rc::new(|_| {}),
             return_rail: Rc::new(|| {}),
@@ -424,7 +419,7 @@ pub(crate) struct FixtureRequests {
 #[derive(Clone, Copy)]
 pub(crate) struct SportsStore {
     hooks: Stored<Hooks>,
-    open: Signal<bool>,
+    surfaces: SurfacesStore,
     panel: Signal<Pane>,
     focus: Signal<Focus>,
     entry_focus_pending: Stored<bool>,
@@ -453,11 +448,16 @@ pub(crate) struct SportsStore {
     fixture_supported: Signal<bool>,
     fixture_requests: Signal<FixtureRequests>,
     fixture_enabled: Signal<bool>,
-    search_origin: Signal<Option<SearchOrigin>>,
 }
 
 impl SportsStore {
-    pub(crate) fn new(mut hooks: Hooks, now: i64, today: Interval, window: Interval) -> Self {
+    pub(crate) fn new(
+        mut hooks: Hooks,
+        surfaces: SurfacesStore,
+        now: i64,
+        today: Interval,
+        window: Interval,
+    ) -> Self {
         let final_cutoff_changed = hooks.final_cutoff_changed.take();
         let organization_loaded = stored(hooks.organization.is_some());
         let organization = signal(hooks.organization.clone().map(Rc::new));
@@ -468,7 +468,7 @@ impl SportsStore {
         };
         let store = Self {
             hooks: stored(hooks),
-            open: signal(false),
+            surfaces,
             panel: signal(Pane::Grid),
             focus: signal(Focus::new(GroupKey::Today, now)),
             entry_focus_pending: stored(false),
@@ -495,11 +495,10 @@ impl SportsStore {
             fixture_supported: signal(false),
             fixture_requests: signal(FixtureRequests::default()),
             fixture_enabled: signal(false),
-            search_origin: signal(None),
         };
         effect(move || {
             let _ = agenda.get();
-            if store.open.get_untracked() {
+            if store.is_open_untracked() {
                 untracked(|| store.reconcile());
             }
         });
@@ -518,7 +517,7 @@ impl SportsStore {
 
     /// Opens the hub, optionally starting at a followed team once its row is available.
     pub(crate) fn show(self, focus_followed: bool) {
-        if !self.open.get_untracked() {
+        if !self.is_open_untracked() {
             batch(|| {
                 if focus_followed {
                     // A fresh visit starts at Now. Returns from a game keep their destination.
@@ -529,7 +528,7 @@ impl SportsStore {
                 self.entry_focus_pending.replace(focus_followed);
                 self.panel.set(Pane::Grid);
                 self.reconcile();
-                self.open.set(true);
+                self.surfaces.open(Surface::Sports);
             });
         }
     }
@@ -556,8 +555,16 @@ impl SportsStore {
     }
 
     pub(crate) fn close(self) {
+        self.drop_search_without_library();
         self.leave();
-        self.hooks.with(|hooks| (hooks.return_search)());
+    }
+
+    /// A search under Sports returns when Sports goes, unless the library it
+    /// was opened over is not shown: then it goes too.
+    fn drop_search_without_library(self) {
+        if !self.hooks.with(|hooks| (hooks.library_catalog_shown)()) {
+            self.surfaces.close(&Surface::Search);
+        }
     }
 
     fn exit_browse(self) {
@@ -581,10 +588,10 @@ impl SportsStore {
         self.cancel_playback();
         let close_panel = self.hooks.with(|hooks| Rc::clone(&hooks.close_panel));
         close_panel();
-        self.open.set(false);
         self.entry_focus_pending.replace(false);
         self.fixture_only.set(false);
-        self.search_origin.set(None);
+        self.surfaces.close(&Surface::Sports);
+        self.surfaces.close_game();
         self.schedule_day.set(None);
         self.panel.set(Pane::Grid);
         // Per-game reveals end here. The session preference survives.
@@ -593,7 +600,16 @@ impl SportsStore {
     }
 
     pub(crate) fn is_open(self) -> bool {
-        self.open.get()
+        self.surfaces.contains(&Surface::Sports)
+    }
+
+    #[cfg(test)]
+    fn surfaces(self) -> SurfacesStore {
+        self.surfaces
+    }
+
+    fn is_open_untracked(self) -> bool {
+        self.surfaces.contains_untracked(&Surface::Sports)
     }
 
     pub(crate) fn exploring(self) -> bool {
@@ -868,7 +884,7 @@ impl SportsStore {
             self.snapshot
                 .with(|snapshot| self.retained_finals(snapshot).get(team) == Some(&key))
         };
-        let kept_final = self.open.get_untracked() && retains_focus();
+        let kept_final = self.is_open_untracked() && retains_focus();
         batch(|| {
             self.now.set(now);
             self.today.set(today);
@@ -1321,11 +1337,6 @@ impl SportsStore {
         {
             return false;
         }
-        match source {
-            OpenEventFrom::Search(origin) => self.search_origin.set(Some(origin)),
-            OpenEventFrom::Reminder => self.search_origin.set(None),
-            OpenEventFrom::Agenda(_) => {}
-        }
         if source == OpenEventFrom::Agenda(AgendaAction::Play) {
             self.activate_focused();
         } else {
@@ -1617,7 +1628,7 @@ impl SportsStore {
                 self.focus_group(group, &events, self.now.get_untracked(), false);
                 self.request_pan(None);
             }),
-            SportsControl::Search => self.hooks.with(|hooks| (hooks.open_search)()),
+            SportsControl::Search => self.surfaces.open(Surface::Search),
             SportsControl::Scores => self.scores.update(|scores| {
                 *scores = match scores {
                     Scores::Hidden => Scores::Visible,
@@ -1873,7 +1884,7 @@ impl SportsStore {
     }
 
     fn open_details(self, event: EventKey, failed: bool, team: Option<TeamKey>) {
-        if !self.open.get_untracked() {
+        if !self.is_open_untracked() {
             return;
         }
         self.cancel_playback();
@@ -1944,7 +1955,7 @@ impl SportsStore {
 
     fn fixture_row_awaiting_entry(self, absence: &Absence) -> bool {
         self.fixture_row_loading(absence)
-            || (!self.open.get_untracked()
+            || (!self.is_open_untracked()
                 && self.fixture_enabled()
                 && self.fixture_row_uncertified(absence))
     }
@@ -2553,13 +2564,8 @@ impl SportsStore {
 
     pub(crate) fn back(self) {
         self.cancel_playback();
-        let search_origin = self.search_origin.get_untracked();
         match self.pane() {
-            Pane::Grid if search_origin == Some(SearchOrigin::Library) => self.close(),
-            Pane::Grid if search_origin == Some(SearchOrigin::Sports) => {
-                self.search_origin.set(None);
-                self.hooks.with(|hooks| (hooks.return_search)());
-            }
+            Pane::Grid if self.surfaces.game_untracked().is_some() => self.leave_game(),
             Pane::Grid | Pane::Controls(_) | Pane::Groups | Pane::Rail(_) => self.exit_browse(),
             Pane::ClubGuide | Pane::StartOver(_, _, false, _) => self.panel.set(Pane::Grid),
             Pane::StartOver(option, _, true, _) => self.show_details(option.event.clone(), false),
@@ -2570,11 +2576,27 @@ impl SportsStore {
     /// Back closed a game's panel: one opened from a search returns to the
     /// search, as Back from the hub would.
     pub(crate) fn panel_closed(self) {
-        if self.open.get_untracked()
+        if self.is_open_untracked()
             && self.pane() == Pane::Grid
-            && self.search_origin.get_untracked().is_some()
+            && self.surfaces.game_untracked().is_some()
         {
             self.back();
+        }
+    }
+
+    /// Back from a game opened from a search. A hub opened only to host the
+    /// game goes with it; one the search was opened from stays.
+    fn leave_game(self) {
+        let Some(event) = self.surfaces.game_untracked() else {
+            return;
+        };
+        if self.surfaces.below(&Surface::Game(event)) == Some(Surface::Sports) {
+            self.close();
+        } else {
+            if !self.exploring() {
+                self.drop_search_without_library();
+            }
+            self.surfaces.close_game();
         }
     }
 

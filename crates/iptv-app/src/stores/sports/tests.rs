@@ -5,6 +5,7 @@ use super::{
     schedule_team_key,
 };
 use crate::stores::ports::BoxFuture;
+use crate::stores::surfaces::Surface;
 use iptv_core::{
     live::Identity,
     sports::{
@@ -73,7 +74,13 @@ fn with_store(hooks: Hooks, exercise: impl FnOnce(SportsStore)) {
     let runtime = Runtime::default();
     let _entered = runtime.enter();
     let (owner, ()) = create_root(|| {
-        let store = SportsStore::new(hooks, NOW, interval(-600, 7_200), interval(-600, 21_600));
+        let store = SportsStore::new(
+            hooks,
+            crate::stores::surfaces::SurfacesStore::new(),
+            NOW,
+            interval(-600, 7_200),
+            interval(-600, 21_600),
+        );
         store.show(true);
         exercise(store);
     });
@@ -625,8 +632,6 @@ fn showing_scores_uses_the_live_preview_even_when_a_verified_feed_keeps_a_replay
 fn remote_moves_between_groups_controls_and_both_live_viewing_choices() {
     let plays = Rc::new(RefCell::new(Vec::new()));
     let played = Rc::clone(&plays);
-    let searches = Rc::new(Cell::new(0));
-    let opened = Rc::clone(&searches);
     let panels = Rc::new(RefCell::new(Vec::new()));
     let shown = Rc::clone(&panels);
     with_store(
@@ -634,7 +639,6 @@ fn remote_moves_between_groups_controls_and_both_live_viewing_choices() {
             play: Rc::new(move |option, intent, fullscreen| {
                 played.borrow_mut().push((option, intent, fullscreen))
             }),
-            open_search: Rc::new(move || opened.set(opened.get() + 1)),
             open_panel: Rc::new(move |panel| shown.borrow_mut().push(panel)),
             ..Hooks::default()
         },
@@ -660,7 +664,10 @@ fn remote_moves_between_groups_controls_and_both_live_viewing_choices() {
             store.key(Action::MoveRight);
             assert_eq!(store.pane(), Pane::Controls(SportsControl::Search));
             store.key(Action::Select);
-            assert_eq!(searches.get(), 1);
+            assert!(
+                store.surfaces().contains_untracked(&Surface::Search),
+                "the Search control opens Search over the hub"
+            );
             store.key(Action::MoveDown);
             store.key(Action::ShowMenu);
             assert_eq!(

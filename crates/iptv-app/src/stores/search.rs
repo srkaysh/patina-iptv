@@ -8,7 +8,6 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use crate::Playback;
-use iptv_core::sports::EventKey;
 use iptv_epg::UnixTime;
 use iptv_nav::Action;
 use iptv_presentation::menu::Origin;
@@ -20,6 +19,7 @@ use iptv_search::{ChannelHit, ChannelId, ProgramHit, ProgramIndex, SearchHistory
 use nsh_core::prelude::*;
 
 use crate::stores::ports::{BoxFuture, KeyboardPort, NoticePort, StoreNotice, TaskPort};
+use crate::stores::surfaces::{Surface, SurfacesStore};
 
 /// Typing pause before a search runs.
 const DEBOUNCE: Duration = Duration::from_millis(200);
@@ -42,8 +42,6 @@ pub(crate) struct SearchScreen {
     // snapshot. One clear invalidates pending edits in every window.
     history_epoch: (u64, u64),
     edits: SearchHistory,
-    /// The screen returns to the active result after leaving its destination.
-    suspended: Option<Suspension>,
     replay: Option<Rc<()>>,
     pub(crate) programs: ProgramSearch,
     /// Picking a channel for multiview (Search and add).
@@ -54,12 +52,6 @@ pub(crate) struct SearchScreen {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum SearchScope {
     Library,
-    Sports,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Suspension {
-    Fullscreen,
     Sports,
 }
 
@@ -197,7 +189,6 @@ pub(crate) struct SearchHooks {
     pub(crate) open_description: Rc<dyn Fn(Origin)>,
     pub(crate) sports_offered: Rc<dyn Fn() -> bool>,
     pub(crate) sports_matches: Rc<dyn Fn(&str) -> Vec<SportsHit>>,
-    pub(crate) open_sports_event: Rc<dyn Fn(&EventKey) -> bool>,
 }
 
 struct SearchDeps {
@@ -207,6 +198,7 @@ struct SearchDeps {
     tasks: Rc<dyn TaskPort>,
     notices: Rc<dyn NoticePort>,
     keyboard: Rc<dyn KeyboardPort>,
+    surfaces: SurfacesStore,
     hooks: SearchHooks,
 }
 
@@ -216,6 +208,9 @@ pub(crate) struct SearchStore {
     owner: Owner,
     screen: Signal<Option<SearchScreen>>,
     debounce_generation: Stored<u64>,
+    /// Whether the screen is open under another surface, so that being on
+    /// top again is a return to resume, not a first opening.
+    covered: Stored<bool>,
     deps: Stored<SearchDeps>,
     /// Times the window's data-changed effect has called `on_data_changed`.
     #[cfg(test)]
@@ -230,12 +225,14 @@ impl SearchStore {
         tasks: impl TaskPort + 'static,
         notices: impl NoticePort + 'static,
         keyboard: impl KeyboardPort + 'static,
+        surfaces: SurfacesStore,
         hooks: SearchHooks,
     ) -> Self {
         let store = Self {
             owner: Owner::current(),
             screen: signal(None),
             debounce_generation: stored(0),
+            covered: stored(false),
             #[cfg(test)]
             data_checks: stored(0),
             deps: stored(SearchDeps {
@@ -245,10 +242,12 @@ impl SearchStore {
                 tasks: Rc::new(tasks),
                 notices: Rc::new(notices),
                 keyboard: Rc::new(keyboard),
+                surfaces,
                 hooks,
             }),
         };
         registry.register(surface, store);
+        effect(move || store.observe_surfaces());
         let cleanup_port = store.port();
         let cleanup_registry = registry;
         cleanup(move || {
@@ -274,6 +273,51 @@ impl SearchStore {
 
     fn keyboard(&self) -> Rc<dyn KeyboardPort> {
         self.deps.with(|d| Rc::clone(&d.keyboard))
+    }
+
+    fn surfaces(&self) -> SurfacesStore {
+        self.deps.with(|d| d.surfaces)
+    }
+
+    /// The screen follows its place in the open surfaces: opened by a push
+    /// (from the Sports hub), closed when removed, and back where it was when
+    /// what covered it is gone.
+    fn observe_surfaces(&self) {
+        let surfaces = self.surfaces();
+        let listed = surfaces.contains(&Surface::Search);
+        let on_top = surfaces.is_top(&Surface::Search);
+        let from_sports = surfaces.below(&Surface::Search) == Some(Surface::Sports);
+        untracked(|| {
+            if !self.owner.is_live() {
+                return;
+            }
+            let mounted = self.screen.with_untracked(Option::is_some);
+            match (mounted, listed) {
+                (false, true) => {
+                    self.covered.replace(false);
+                    self.open_scoped(if from_sports {
+                        SearchScope::Sports
+                    } else {
+                        SearchScope::Library
+                    });
+                }
+                (true, false) => {
+                    self.covered.replace(false);
+                    self.close();
+                }
+                (true, true) if !on_top => {
+                    self.covered.replace(true);
+                }
+                (true, true) => {
+                    if self.covered.replace(false) {
+                        self.resume();
+                    }
+                }
+                (false, false) => {
+                    self.covered.replace(false);
+                }
+            }
+        });
     }
 
     fn hooks(&self) -> SearchHooks {
@@ -487,11 +531,6 @@ impl SearchStore {
         self.open_scoped(SearchScope::Library);
     }
 
-    /// Sports-origin Search uses only normalized fixture results.
-    pub(crate) fn open_sports(&self) {
-        self.open_scoped(SearchScope::Sports);
-    }
-
     fn open_scoped(&self, scope: SearchScope) {
         if self
             .screen
@@ -499,35 +538,33 @@ impl SearchStore {
         {
             self.close();
         }
-        let suspended = self
-            .screen
-            .with_untracked(|s| s.as_ref().map(|s| s.suspended));
-        match suspended {
-            Some(Some(_)) => self.resume(),
-            Some(None) => {}
-            None => {
-                let history = if untracked(|| self.show_history()) {
-                    self.load_history()
+        let mounted = self.screen.with_untracked(Option::is_some);
+        if mounted {
+            // Back on top: the observer resumes it if it was covered.
+            self.surfaces().close(&Surface::Fullscreen);
+            self.surfaces().open(Surface::Search);
+        } else {
+            let history = if untracked(|| self.show_history()) {
+                self.load_history()
+            } else {
+                SearchHistory::default()
+            };
+            let state = SearchState::new(history);
+            self.screen.set(Some(SearchScreen {
+                history_epoch: self.port().search_history_epoch(),
+                edits: SearchHistory::default(),
+                state: if scope == SearchScope::Library {
+                    state.with_filter()
                 } else {
-                    SearchHistory::default()
-                };
-                let state = SearchState::new(history);
-                self.screen.set(Some(SearchScreen {
-                    history_epoch: self.port().search_history_epoch(),
-                    edits: SearchHistory::default(),
-                    state: if scope == SearchScope::Library {
-                        state.with_filter()
-                    } else {
-                        state
-                    },
-                    suspended: None,
-                    replay: None,
-                    programs: ProgramSearch::Building,
-                    pick: false,
-                    scope,
-                }));
-                self.prepare();
-            }
+                    state
+                },
+                replay: None,
+                programs: ProgramSearch::Building,
+                pick: false,
+                scope,
+            }));
+            self.surfaces().open(Surface::Search);
+            self.prepare();
         }
         (self.hooks().return_to_browse)();
     }
@@ -547,12 +584,12 @@ impl SearchStore {
             history_epoch: self.port().search_history_epoch(),
             edits: SearchHistory::default(),
             state: SearchState::new(history),
-            suspended: None,
             replay: None,
             programs: ProgramSearch::Building,
             pick: true,
             scope: SearchScope::Library,
         }));
+        self.surfaces().open(Surface::Search);
         self.prepare();
     }
 
@@ -566,13 +603,15 @@ impl SearchStore {
         self.invalidate_debounce();
         self.save_history();
         self.screen.set(None);
+        // The screen first: the observer reopens a listed one with no screen.
+        self.surfaces().close(&Surface::Search);
+        self.surfaces().close(&Surface::Fullscreen);
         self.release_unless_open();
         self.keyboard().dismiss_keyboard();
     }
 
     pub(crate) fn is_open(&self) -> bool {
-        self.screen
-            .with(|s| s.as_ref().is_some_and(|s| s.suspended.is_none()))
+        self.screen.with(Option::is_some) && self.surfaces().is_top(&Surface::Search)
     }
 
     pub(crate) fn picking(&self) -> bool {
@@ -599,30 +638,13 @@ impl SearchStore {
     }
 
     pub(crate) fn replay_admitted(&self) {
-        self.set_suspension(Suspension::Fullscreen);
+        self.cover_with_fullscreen();
     }
 
-    /// Resumes a suspended search screen when playback leaves fullscreen.
+    /// Resumes a covered search screen when playback leaves fullscreen.
     pub(crate) fn on_left_fullscreen(&self) {
-        if self.owner.is_live()
-            && self.screen.with_untracked(|s| {
-                s.as_ref()
-                    .is_some_and(|s| s.suspended == Some(Suspension::Fullscreen))
-            })
-        {
-            self.resume();
-        }
-    }
-
-    /// Returns to the same query and result when the Sports destination closes.
-    pub(crate) fn on_left_sports(&self) {
-        if self.owner.is_live()
-            && self.screen.with_untracked(|s| {
-                s.as_ref()
-                    .is_some_and(|s| s.suspended == Some(Suspension::Sports))
-            })
-        {
-            self.resume();
+        if self.owner.is_live() {
+            self.surfaces().close(&Surface::Fullscreen);
         }
     }
 
@@ -676,7 +698,6 @@ impl SearchStore {
         let mut effect = SearchEffect::None;
         self.screen.update(|s| {
             if let Some(s) = s {
-                s.suspended = None;
                 effect = s.state.resume();
             }
         });
@@ -689,11 +710,12 @@ impl SearchStore {
     fn choose(&self, id: ResultId) {
         if let ResultId::Sports(event) = &id {
             if untracked(|| self.sports_offered()) {
-                self.suspend(Suspension::Sports);
+                self.forget_replay();
+                self.save_history();
                 self.keyboard().dismiss_keyboard();
-                if !(self.hooks().open_sports_event)(event) {
-                    self.resume();
-                }
+                // Sports opens the game, or closes this route and the screen
+                // resumes where it was.
+                self.surfaces().open(Surface::Game(event.clone()));
             }
             return;
         }
@@ -761,20 +783,19 @@ impl SearchStore {
         self.save_history();
         (self.hooks().watch)(channel, playback);
         if playback == Playback::Live {
-            self.set_suspension(Suspension::Fullscreen);
+            self.cover_with_fullscreen();
         }
     }
 
-    fn suspend(&self, destination: Suspension) {
-        self.save_history();
-        self.set_suspension(destination);
+    fn cover_with_fullscreen(&self) {
+        self.forget_replay();
+        self.surfaces().open(Surface::Fullscreen);
     }
 
-    fn set_suspension(&self, destination: Suspension) {
+    fn forget_replay(&self) {
         self.screen.update(|s| {
             if let Some(s) = s {
                 s.replay = None;
-                s.suspended = Some(destination);
             }
         });
     }

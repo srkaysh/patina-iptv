@@ -136,6 +136,7 @@ impl FixtureStores {
                 NoTasks,
                 QuietUi,
                 QuietUi,
+                crate::stores::surfaces::SurfacesStore::new(),
                 search::hooks(),
             );
             let guide = GuideStore::new(

@@ -373,6 +373,7 @@ fn ready_app(
         LiveNoticePort,
         crate::root::recordings::hooks(ui, main_player),
     );
+    let surfaces = crate::stores::surfaces::SurfacesStore::new();
     let search = crate::stores::search::SearchStore::new(
         player_store.surface(),
         crate::stores::search::SearchRegistry::new(),
@@ -380,6 +381,7 @@ fn ready_app(
         LiveTaskPort,
         LiveNoticePort,
         LiveKeyboardPort,
+        surfaces,
         crate::root::search::hooks(ui),
     );
     let cast = crate::stores::cast::CastStore::new(
@@ -775,6 +777,7 @@ fn ready_app(
         search,
         settings: settings_store,
         shared,
+        surfaces,
         tune: tune_store,
         updates,
         vod,
@@ -994,6 +997,7 @@ fn install_secondary_window_stores(
         LiveTaskPort,
         LiveNoticePort,
         LiveKeyboardPort,
+        crate::stores::surfaces::SurfacesStore::new(),
         crate::root::search::hooks(local),
     );
     let local_media =

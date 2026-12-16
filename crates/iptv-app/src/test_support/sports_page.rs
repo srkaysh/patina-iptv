@@ -92,7 +92,7 @@ pub(super) fn mount(kit: Kit, touch: TouchHook, state: super::State) -> impl Int
             .then(|| Rc::new(|team, _| signal(generated_logo(&team))) as Rc<_>),
         ..Hooks::default()
     };
-    let store = SportsStore::new(hooks, NOW, today, window);
+    let store = SportsStore::new(hooks, crate::stores::surfaces::SurfacesStore::new(), NOW, today, window);
     sports.replace(Some(store));
     let standard = [
         (

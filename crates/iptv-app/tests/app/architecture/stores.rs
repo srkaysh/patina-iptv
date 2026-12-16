@@ -184,7 +184,9 @@ fn sibling_feature_imports(
         let exact_file = format!("{tree}/{target_module}.rs");
         let dir_prefix = format!("{tree}/{target_module}/");
         let is_self = (tree == "stores"
-            && (target_module == store_name || target_module == "ports"))
+            && (target_module == store_name
+                || target_module == "ports"
+                || target_module == "surfaces"))
             || own_files
                 .iter()
                 .any(|own| own == &exact_file || own.starts_with(&dir_prefix));

@@ -962,7 +962,6 @@ root/search.rs	root::panels::present_started
 root/search.rs	root::player::playing
 root/search.rs	root::shared::data_version
 root/search.rs	root::shared::favorites
-root/search.rs	root::sports::open_event
 root/search.rs	root::sports::search_matches
 root/search.rs	root::sports::search_offered
 root/search.rs	stores::ports::BoxFuture
@@ -1016,12 +1015,8 @@ root/sports.rs	root::player::surface
 root/sports.rs	root::player::try_player
 root/sports.rs	root::recordings::record_sports
 root/sports.rs	root::recordings::sports_recordable
-root/sports.rs	root::search::close
-root/sports.rs	root::search::is_open
-root/sports.rs	root::search::open_sports
 root/sports.rs	root::search::picking
 root/sports.rs	root::search::refresh_sports
-root/sports.rs	root::search::return_from_sports
 root/sports.rs	root::settings_screen::is_open
 root/sports.rs	root::settings_screen::open_sports
 root/sports.rs	root::shared::data_version
@@ -1061,11 +1056,13 @@ root/sports.rs	stores::sports::Pane
 root/sports.rs	stores::sports::PlaybackIntent
 root/sports.rs	stores::sports::REMINDER_LEAD_MINUTES
 root/sports.rs	stores::sports::ReminderEdit
-root/sports.rs	stores::sports::SearchOrigin
 root/sports.rs	stores::sports::Snapshot
 root/sports.rs	stores::sports::SportsStore
+root/sports.rs	stores::surfaces::Surface
+root/sports.rs	stores::surfaces::SurfacesStore
 root/sports.rs	stores::window::WindowSet
 root/sports.rs	stores::window::WindowSet.menu
+root/sports.rs	stores::window::WindowSet.surfaces
 root/sports.rs	stores::window::WindowSet.wizard
 root/sports_tune.rs	root::cast::is_busy
 root/sports_tune.rs	root::cast::refuse_local_playback
@@ -1317,6 +1314,7 @@ shell/app.rs	stores::playlists::PlaylistsStore
 shell/app.rs	stores::recordings::RecordingsStore
 shell/app.rs	stores::search::SearchRegistry
 shell/app.rs	stores::search::SearchStore
+shell/app.rs	stores::surfaces::SurfacesStore
 shell/app.rs	stores::tune::TuneStore
 shell/app.rs	stores::updates::UpdatesStore
 shell/app.rs	stores::vod::VodHooks
@@ -1700,6 +1698,8 @@ stores/search.rs	stores::ports::KeyboardPort
 stores/search.rs	stores::ports::NoticePort
 stores/search.rs	stores::ports::StoreNotice
 stores/search.rs	stores::ports::TaskPort
+stores/search.rs	stores::surfaces::Surface
+stores/search.rs	stores::surfaces::SurfacesStore
 stores/settings_screen.rs	stores::ports::BoxFuture
 stores/settings_screen.rs	stores::ports::KeyboardPort
 stores/settings_screen.rs	stores::ports::NoticePort
@@ -1707,6 +1707,8 @@ stores/settings_screen.rs	stores::ports::StoreNotice
 stores/settings_screen.rs	stores::ports::TaskPort
 stores/settings_screen.rs	stores::ports::guard_playlist_action
 stores/sports.rs	stores::ports::BoxFuture
+stores/sports.rs	stores::surfaces::Surface
+stores/sports.rs	stores::surfaces::SurfacesStore
 stores/updates.rs	stores::ports::BoxFuture
 stores/updates.rs	stores::ports::NoticePort
 stores/updates.rs	stores::ports::StoreNotice
@@ -1744,6 +1746,7 @@ stores/window.rs	stores::remote_editor::RemoteEditorStore
 stores/window.rs	stores::search::SearchStore
 stores/window.rs	stores::settings_screen::SettingsStore
 stores/window.rs	stores::shared::SharedStore
+stores/window.rs	stores::surfaces::SurfacesStore
 stores/window.rs	stores::tune::TuneStore
 stores/window.rs	stores::updates::UpdatesStore
 stores/window.rs	stores::vod::VodStore

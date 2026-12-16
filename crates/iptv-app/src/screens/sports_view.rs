@@ -1021,7 +1021,7 @@ mod tests {
         let _entered = runtime.enter();
         let (owner, ()) = create_root(|| {
             let window = Interval::new(0, 7_200).unwrap();
-            let store = SportsStore::new(Hooks::default(), 3_600, window, window);
+            let store = SportsStore::new(Hooks::default(), crate::stores::surfaces::SurfacesStore::new(), 3_600, window, window);
             assert!(!has_timeline_content(store));
 
             let team = Team {

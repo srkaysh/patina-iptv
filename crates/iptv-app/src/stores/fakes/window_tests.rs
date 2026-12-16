@@ -75,6 +75,7 @@ fn modal_stores(
         ReadyTasks,
         NoUi,
         NoUi,
+        crate::stores::surfaces::SurfacesStore::new(),
         search::hooks(),
     );
     (chooser, menu, search)
@@ -1148,6 +1149,7 @@ mod history_order {
                     tasks.clone(),
                     failures.clone(),
                     NoUi,
+                    crate::stores::surfaces::SurfacesStore::new(),
                     hooks,
                 );
                 FixtureStores::default().with(store).provide();
