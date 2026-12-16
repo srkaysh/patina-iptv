@@ -408,10 +408,20 @@ fn stop_ends_a_starting_choice_once_and_a_started_one_never() {
             play_ready(&fx, 0);
             let id = start_game(&env, &fx, 1, "game-stop");
             assert_eq!(fx.starting(), Some(id));
+            assert_eq!(
+                fx.previous_key(),
+                Some(k0.clone()),
+                "while the game's start is provisional Last Channel targets the committed channel"
+            );
             let trace = rows(&env, &fx);
             let before = trace.borrow().len();
 
             crate::playback::player::stop(fx.owner);
+            assert_eq!(
+                fx.previous_key(),
+                None,
+                "Stop drops the provisional start with its binding, not only its choice"
+            );
             let after_stop = trace.borrow()[before..].to_vec();
             assert_eq!(
                 after_stop.iter().filter(|row| !row.pending).count(),
@@ -499,6 +509,32 @@ fn reusing_the_playing_session_admits_the_choice_before_it_completes() {
                 "then completed, its game taken: {seen:?}"
             );
             assert_eq!(saved(&env), Some(k0));
+            fx.dispose();
+        })
+    });
+}
+
+/// Last Channel's target is a tracked read of the viewing history: an effect
+/// that reads nothing else hears each change of it. (Every other row of these
+/// tests also reads the pending choice, which changes at the same moments, so
+/// none of them would notice if the move made the read untracked. Added in 5b.)
+#[test]
+fn last_channels_target_is_a_tracked_read_of_the_history() {
+    run_seeded_async(SeedOptions::default(), |env| {
+        Box::pin(async move {
+            let (fx, _epoch) = rig(&env);
+            let owner = fx.owner;
+            let seen = record_effect(owner, move || crate::root::live_tune::previous_key(owner));
+            let first = seen.borrow().len();
+            play_ready(&fx, 0);
+            let after_first = seen.borrow().len();
+            assert!(
+                after_first > first,
+                "the effect is told the history changed: {first} -> {after_first}"
+            );
+            play_ready(&fx, 1);
+            assert!(seen.borrow().len() > after_first);
+            assert_eq!(seen.borrow().last().cloned().flatten(), Some(key(&env, 0)));
             fx.dispose();
         })
     });
