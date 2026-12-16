@@ -156,3 +156,61 @@ fn panel_of(routes: &Routes<Surface>) -> Option<(Panel, bool)> {
         _ => None,
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use nsh_core::element::{Runtime, create_root};
+
+    fn game() -> Surface {
+        Surface::Game(EventKey("game".into()))
+    }
+
+    fn with_store(exercise: impl FnOnce(SurfacesStore)) {
+        let runtime = Runtime::default();
+        let _entered = runtime.enter();
+        let (owner, ()) = create_root(|| exercise(SurfacesStore::new()));
+        owner.dispose();
+    }
+
+    #[test]
+    fn a_games_panel_goes_with_its_game_but_the_game_outlives_a_panel_that_closes_alone() {
+        with_store(|surfaces| {
+            surfaces.open(Surface::Search);
+            surfaces.open(game());
+            surfaces.open_panel_with_game(Panel::Hidden, false);
+            surfaces.close_panel_alone();
+            assert!(surfaces.contains_untracked(&game()), "the action kept it");
+
+            surfaces.open_panel_with_game(Panel::Hidden, false);
+            surfaces.close_game();
+            assert!(
+                surfaces.panel_untracked().is_none(),
+                "closing the game leaves no panel open"
+            );
+            assert!(surfaces.is_top(&Surface::Search));
+
+            surfaces.open(game());
+            surfaces.open_panel_with_game(Panel::Hidden, false);
+            surfaces.close_panel();
+            assert!(!surfaces.contains_untracked(&game()), "dismissed with it");
+            assert!(surfaces.is_top(&Surface::Search));
+        });
+    }
+
+    #[test]
+    fn a_second_panel_takes_the_place_of_the_first_and_keeps_its_game() {
+        with_store(|surfaces| {
+            surfaces.open(game());
+            surfaces.open_panel_with_game(Panel::Hidden, false);
+            let team = Panel::Group(iptv_presentation::sports::GroupKey::Today);
+            surfaces.open_panel(team.clone(), true);
+            assert_eq!(surfaces.panel_untracked(), Some((team, true)));
+            surfaces.close_panel();
+            assert!(
+                !surfaces.contains_untracked(&game()),
+                "still its game's panel"
+            );
+        });
+    }
+}
