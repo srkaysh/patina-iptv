@@ -1132,6 +1132,9 @@ root/sports_watch.rs	root::sports_tune::select
 root/sports_watch.rs	stores::panels::PanelCommand
 root/sports_watch.rs	stores::sports::ChoiceOrder
 root/sports_watch/tune_orders_tests.rs	root::live_tune::LiveTuneEpoch
+root/sports_watch/tune_orders_tests.rs	root::live_tune::TuneId
+root/sports_watch/tune_orders_tests.rs	root::live_tune::current_channel
+root/sports_watch/tune_orders_tests.rs	root::live_tune::notify
 root/sports_watch/tune_orders_tests.rs	root::live_tune::previous_channel
 root/sports_watch/tune_orders_tests.rs	root::live_tune::tune_registered
 root/sports_watch/tune_orders_tests.rs	root::player::PlayerCommand

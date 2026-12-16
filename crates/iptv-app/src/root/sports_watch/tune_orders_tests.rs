@@ -16,7 +16,6 @@ use std::{
 };
 
 use iptv_presentation::playback::LiveHistoryTiming;
-use nsh_core::prelude::*;
 
 use super::*;
 use crate::root::live_tune::LiveTuneEpoch;
@@ -113,6 +112,85 @@ enum Leave {
     Tile,
 }
 
+/// What `starting_game` sets up.
+struct Starting {
+    fx: FixtureStores,
+    epoch: LiveTuneEpoch,
+    id: crate::root::live_tune::TuneId,
+    watch: Watch,
+}
+
+/// A Sports game is starting on the main surface (the player's selection is
+/// starting it, its game pending in the watch), over channel 0 that played.
+fn starting_game(
+    env: &crate::stores::fakes::playback_controllers_tests::seeded::SeededEnv,
+) -> Starting {
+    let fx = FixtureStores::new(Rc::clone(&env.runtime));
+    let ui = fx.owner;
+    crate::root::shared::apply(ui, SharedCommand::SetLibraryShown(Some(env.source_id)));
+    let epoch = ui.run(|| {
+        let epoch = LiveTuneEpoch::new(0);
+        epoch.provide();
+        crate::root::sports_tune::provide(ui);
+        provide(ui);
+        epoch
+    });
+    let schedule = env.runtime.schedule();
+    let ch0_key = schedule.channel_key(0).expect("seeded channel 0 key");
+    let ch1_id =
+        iptv_guide::combined::live_identity(&*schedule, 1).expect("seeded channel 1 identity");
+    drop(schedule);
+
+    // Channel 0 plays and is ready.
+    fx.player_store.command(PlayerCommand::SetPlaying(Some(0)));
+    fx.player_store
+        .command(PlayerCommand::SetPlayback(Playback::Live));
+    fx.player.main().key.set(Some(ch0_key));
+    fx.player.main().health.update(|h| {
+        h.start(true, 1_000);
+        h.resolved(1_001);
+        h.on_state(iptv_core::playback::PlayerState::Ready, 1_002);
+    });
+
+    // A game on channel 1 starts, registered before dispatch.
+    let register = registration(
+        ui,
+        Selection {
+            game: sample_game("game-starting", ch1_id),
+            ask: false,
+            overlap: false,
+            fullscreen: None,
+            replay: false,
+        },
+    );
+    let mut started = None;
+    crate::root::live_tune::tune_registered(
+        ui,
+        1,
+        Playback::Live,
+        LiveHistoryTiming::OnFirstReady,
+        |id| {
+            started = Some(id);
+            register(id);
+        },
+    );
+    let id = started.expect("registered tune id");
+    let watch = state(ui).expect("sports watch state");
+    assert!(watch.pending.with_untracked(|slot| slot.is_some()));
+    assert_eq!(
+        fx.player.starting_selection(),
+        Some(id),
+        "the selection is starting it"
+    );
+    assert!(epoch.continues(id), "the tune is current");
+    Starting {
+        fx,
+        epoch,
+        id,
+        watch,
+    }
+}
+
 /// A Sports game is starting on the main surface (the player's selection is
 /// starting it, its game pending in the watch), over a channel that played.
 /// Leaves live the given way and returns what the tap saw, in order, from the
@@ -122,64 +200,13 @@ fn leave_with_a_starting_game(leave: Leave) -> (Vec<Seen>, Seen) {
     let out = Arc::clone(&seen);
     run_seeded_async(SeedOptions::default(), move |env| {
         Box::pin(async move {
-            let fx = FixtureStores::new(Rc::clone(&env.runtime));
+            let Starting {
+                fx,
+                epoch,
+                id,
+                watch,
+            } = starting_game(&env);
             let ui = fx.owner;
-            crate::root::shared::apply(ui, SharedCommand::SetLibraryShown(Some(env.source_id)));
-            let epoch = ui.run(|| {
-                let epoch = LiveTuneEpoch::new(0);
-                epoch.provide();
-                crate::root::sports_tune::provide(ui);
-                provide(ui);
-                epoch
-            });
-            let schedule = env.runtime.schedule();
-            let ch0_key = schedule.channel_key(0).expect("seeded channel 0 key");
-            let ch1_id = iptv_guide::combined::live_identity(&*schedule, 1)
-                .expect("seeded channel 1 identity");
-            drop(schedule);
-
-            // Channel 0 plays and is ready.
-            fx.player_store.command(PlayerCommand::SetPlaying(Some(0)));
-            fx.player_store
-                .command(PlayerCommand::SetPlayback(Playback::Live));
-            fx.player.main().key.set(Some(ch0_key));
-            fx.player.main().health.update(|h| {
-                h.start(true, 1_000);
-                h.resolved(1_001);
-                h.on_state(iptv_core::playback::PlayerState::Ready, 1_002);
-            });
-
-            // A game on channel 1 starts, registered before dispatch.
-            let register = registration(
-                ui,
-                Selection {
-                    game: sample_game("game-starting", ch1_id),
-                    ask: false,
-                    overlap: false,
-                    fullscreen: None,
-                    replay: false,
-                },
-            );
-            let mut started = None;
-            crate::root::live_tune::tune_registered(
-                ui,
-                1,
-                Playback::Live,
-                LiveHistoryTiming::OnFirstReady,
-                |id| {
-                    started = Some(id);
-                    register(id);
-                },
-            );
-            let id = started.expect("registered tune id");
-            let watch = state(ui).expect("sports watch state");
-            assert!(watch.pending.with_untracked(|slot| slot.is_some()));
-            assert_eq!(
-                fx.player.starting_selection(),
-                Some(id),
-                "the selection is starting it"
-            );
-            assert!(epoch.continues(id), "the tune is current");
 
             // The tap: runs once now (pending still set), then at each change.
             let player = fx.player;
@@ -504,6 +531,92 @@ fn last_channel_returns_to_the_previous_channel_and_records_it() {
                 after.group.is_some(),
                 "with the group `show_channel` opened the list on"
             );
+            fx.dispose();
+        })
+    });
+}
+
+/// What `notify`'s wrapper (`untracked(|| batch(..))`, `live_tune/selection.rs`)
+/// guarantees, observed with a subscriber:
+///
+/// * **batch**: delivering a started outcome writes more than one signal of
+///   the watch (the pending choice is taken, then the channel's games are
+///   rewritten); a subscriber of both runs once, not once per write.
+/// * **untracked**: what the delivery reads (the playback, the playing
+///   channel) does not subscribe an effect that happens to deliver it.
+/// * **wake after the outcome**: unobservable. `wake_deferred_tile_prompts`
+///   only reads the queue and detaches a task (`spawn_in_app`); the task
+///   runs after the synchronous delivery whichever order the two calls
+///   have, so no state or call a test can see differs. What it guarantees
+///   is covered indirectly: the task sees the post-outcome state.
+#[test]
+fn a_started_outcome_reaches_a_subscriber_of_the_watch_as_one_change() {
+    use iptv_presentation::playback::Outcome;
+
+    run_seeded_async(SeedOptions::default(), |env| {
+        Box::pin(async move {
+            let Starting { fx, id, watch, .. } = starting_game(&env);
+            let ui = fx.owner;
+            assert!(
+                crate::root::live_tune::current_channel(ui).is_some(),
+                "a channel is playing, so the outcome is delivered, not dropped"
+            );
+            let pending = record_effect(ui, move || watch.pending.with(|slot| slot.is_some()));
+            let games = record_effect(ui, move || watch.games.with(|games| games.len()));
+            let both = record_effect(ui, move || {
+                (
+                    watch.pending.with(|slot| slot.is_some()),
+                    watch.games.with(|games| games.len()),
+                )
+            });
+
+            crate::root::live_tune::notify(ui, Some(Outcome::Started(id)));
+
+            assert_eq!(
+                *pending.borrow(),
+                [true, false],
+                "the pending choice was taken"
+            );
+            assert_eq!(games.borrow().len(), 2, "and the games were rewritten");
+            assert_eq!(
+                both.borrow().len(),
+                2,
+                "a subscriber of both saw one change, not one per write: {:?}",
+                both.borrow()
+            );
+            fx.dispose();
+        })
+    });
+}
+
+#[test]
+fn delivering_an_outcome_inside_an_effect_does_not_subscribe_it() {
+    use iptv_presentation::playback::Outcome;
+    use std::cell::Cell;
+
+    run_seeded_async(SeedOptions::default(), |env| {
+        Box::pin(async move {
+            let Starting { fx, id, .. } = starting_game(&env);
+            let ui = fx.owner;
+            let runs = Rc::new(Cell::new(0));
+            let counted = Rc::clone(&runs);
+            ui.run(move || {
+                effect(move || {
+                    counted.set(counted.get() + 1);
+                    crate::root::live_tune::notify(ui, Some(Outcome::Started(id)));
+                });
+            });
+            assert_eq!(runs.get(), 1, "the effect ran once");
+
+            // What the delivery reads: the playback and the playing channel.
+            fx.player_store
+                .command(PlayerCommand::SetPlayback(Playback::CatchUp {
+                    window: None,
+                    start: 60,
+                    offset: 0,
+                }));
+            fx.player_store.command(PlayerCommand::SetPlaying(Some(1)));
+            assert_eq!(runs.get(), 1, "changing them did not re-run it");
             fx.dispose();
         })
     });
