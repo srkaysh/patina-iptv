@@ -19,9 +19,6 @@
 use std::sync::Arc;
 
 use iptv_settings::Settings;
-use iptv_settings::keys;
-
-use nsh_core::prelude::font_scale;
 
 use crate::kit::facts::SettingsFacts;
 
@@ -44,34 +41,6 @@ pub fn observe() {
 #[cfg(feature = "test-support")]
 #[derive(Clone, Copy)]
 pub(crate) struct FixtureSettings(pub nsh_core::prelude::Signal<Arc<Settings>>);
-
-pub fn font_factor() -> f32 {
-    #[cfg(feature = "test-support")]
-    if let Some(fixture) = nsh_core::prelude::use_context::<FixtureSettings>() {
-        return fixture.0.with(|settings| {
-            font_choice_factor(settings.choice(keys::FONT_SIZE, &iptv_settings::Target::Global))
-        });
-    }
-    observe();
-    font_choice_factor(choice(keys::FONT_SIZE))
-}
-
-pub(crate) fn font_choice_factor(choice: &str) -> f32 {
-    match choice {
-        "small" => 0.9,
-        "large" => 1.15,
-        "extra_large" => 1.3,
-        _ => 1.0,
-    }
-}
-
-/// How much larger than the default the text draws (reactive): the app's
-/// own text size times the system's (Android's font scale, iOS Dynamic
-/// Type), which the platform applies to every text. The layout classes
-/// and the guide header measure their room in it.
-pub fn text_factor() -> f32 {
-    font_factor() * font_scale()
-}
 
 /// The effective settings of the shell's application owner.
 pub fn get() -> Arc<Settings> {

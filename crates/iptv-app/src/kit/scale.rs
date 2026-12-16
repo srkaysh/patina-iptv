@@ -122,12 +122,12 @@ impl Scale {
     /// Modal/card height scaled with the user's text factor when enlarged.
     /// (Unscaled boxes: [`text_room`].)
     pub(crate) fn text_scaled(self, size: f32) -> f32 {
-        self.of(size) * crate::wiring::settings::text_factor().max(1.0)
+        self.of(size) * text_factor().max(1.0)
     }
 
     /// Effective text scale factor (including Small text < 1.0) for layout class checks.
     pub(crate) fn text_factor_unit(self) -> f32 {
-        self.of(1.0) * crate::wiring::settings::text_factor()
+        self.of(1.0) * text_factor()
     }
 
     /// [`Self::of`] in whole px, for row pitches and boxes (rows the same
@@ -148,22 +148,56 @@ impl Default for Scale {
     }
 }
 
+/// The viewer's text size (Settings → Text size) as a factor of the default.
+pub fn font_factor() -> f32 {
+    #[cfg(feature = "test-support")]
+    if let Some(fixture) = use_context::<crate::wiring::settings::FixtureSettings>() {
+        return fixture.0.with(|settings| {
+            font_choice_factor(settings.choice(
+                iptv_settings::keys::FONT_SIZE,
+                &iptv_settings::Target::Global,
+            ))
+        });
+    }
+    crate::wiring::settings::observe();
+    font_choice_factor(crate::wiring::settings::choice(
+        iptv_settings::keys::FONT_SIZE,
+    ))
+}
+
+pub(crate) fn font_choice_factor(choice: &str) -> f32 {
+    match choice {
+        "small" => 0.9,
+        "large" => 1.15,
+        "extra_large" => 1.3,
+        _ => 1.0,
+    }
+}
+
+/// How much larger than the default the text draws (reactive): the app's
+/// own text size times the system's (Android's font scale, iOS Dynamic
+/// Type), which the platform applies to every text. The layout classes
+/// and the guide header measure their room in it.
+pub fn text_factor() -> f32 {
+    font_factor() * font_scale()
+}
+
 /// Text size for controls whose geometry does not follow the guide scale.
 pub(crate) fn font_px(size: f32) -> Points {
-    px(size * crate::wiring::settings::font_factor())
+    px(size * font_factor())
 }
 
 /// `size` (points) grown with the text factor while text draws larger
 /// than by default (the app's text size, the system's font scale): the
 /// room a fixed box keeps for its lines (reactive).
 pub(crate) fn text_room(size: f32) -> f32 {
-    size * crate::wiring::settings::text_factor().max(1.0)
+    size * text_factor().max(1.0)
 }
 
 /// Keep hints at body size on TV after applying the guide scale.
 pub(crate) fn tv_hint_size(size: Points) -> Points {
     if tv() {
-        let body = crate::kit::fonts::HEADER_BODY * crate::wiring::settings::font_factor();
+        let body = crate::kit::fonts::HEADER_BODY * font_factor();
         px(size.0.max(body))
     } else {
         size
