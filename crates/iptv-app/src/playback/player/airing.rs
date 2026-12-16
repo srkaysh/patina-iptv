@@ -71,6 +71,25 @@ impl AiringPlayback {
     }
 }
 
+/// The Sports caller's record of the game it just opened on `surface`'s
+/// `session` (the session the open returned). A surface that has moved on to
+/// another session since keeps none.
+pub(crate) fn record_sports_attempt(
+    ui: Owner,
+    surface: usize,
+    session: u64,
+    choice: SportsOption,
+    playback: Playback,
+) {
+    if let Some(player) = crate::root::player::try_player(ui) {
+        player.stream(surface).airing.with(|state| {
+            if state.session == session {
+                state.set_event(SportsAttempt::new(choice, playback));
+            }
+        });
+    }
+}
+
 /// Whether this surface's current publication came from a Sports selection.
 pub(crate) fn has_sports_publication(ui: Owner, surface: usize) -> bool {
     crate::root::player::try_player(ui).is_some_and(|player| {

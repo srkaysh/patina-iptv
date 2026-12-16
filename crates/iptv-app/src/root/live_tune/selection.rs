@@ -11,7 +11,7 @@ use super::{Link, LiveTuneEpoch};
 use crate::{
     Playback,
     kit::tune_ticket::{TuneGroup, TuneId, TuneIntent, TuneKind, TuneRequest},
-    playback::player::PreparedSports,
+    playback::player::PreparedOpen,
     stores::tune::{LiveHistory, SelectionStep},
 };
 use iptv_presentation::playback::tune::Event;
@@ -306,19 +306,20 @@ pub(super) fn stop(ui: Owner, surface: usize) {
 
 /// Starts the main surface: the player mints the session, the choice binds to
 /// it, the player opens it. The bind stays between the two, so a start that
-/// fails while it opens still ends the choice it was bound to.
+/// fails while it opens still ends the choice it was bound to. The session it
+/// opened, `None` when the window has no player.
 pub(crate) fn start_main(
     ui: Owner,
     channel: usize,
     playback: Playback,
     group: TuneGroup,
     request: TuneRequest,
-    prepared: Option<PreparedSports>,
-) {
+    prepared: Option<PreparedOpen>,
+) -> Option<u64> {
     let Some(begun) = crate::playback::player::begin_main(ui, channel, playback, || {
         crate::root::guide::command(ui, crate::root::guide::GuideCommand::ResetBrowsePlayback);
     }) else {
-        return;
+        return None;
     };
     match request.kind {
         TuneKind::Select(timing) => {
@@ -342,7 +343,9 @@ pub(crate) fn start_main(
         }
         TuneKind::Reopen(kind) => continued(ui, 0, begun.previous, begun.session, kind),
     }
+    let session = begun.session;
     crate::playback::player::open_main(ui, begun, prepared);
+    Some(session)
 }
 
 fn live_history(ui: Owner, channel: usize, group: TuneGroup, key: String) -> LiveHistory {

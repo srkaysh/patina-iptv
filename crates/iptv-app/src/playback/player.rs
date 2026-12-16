@@ -60,7 +60,8 @@ pub(crate) mod watch_time;
 pub(crate) use airing::has_sports_publication;
 use airing::{AiringPlayback, OpenIdentity, SportsAttempt};
 pub(crate) use airing::{
-    can_reuse_sports, mark_sports_event, sports_event_playing, sports_replay_kickoff,
+    can_reuse_sports, mark_sports_event, record_sports_attempt, sports_event_playing,
+    sports_replay_kickoff,
 };
 pub(crate) use recover::sports_retry_channel;
 use recover::{fail, watch_stall};
@@ -159,24 +160,24 @@ fn reauthorize_airing(ui: Owner, surface: usize, attempt: SportsAttempt) {
     );
 }
 
-/// The verified airing and the transport already prepared for its commit.
-pub(crate) struct PreparedSports {
-    pub(crate) choice: iptv_runtime::sports::SportsOption,
+/// A transport someone else prepared for the viewer's choice: the source to
+/// publish and the identity it was resolved with. The player never learns
+/// whose choice it is.
+pub(crate) struct PreparedOpen {
     pub(crate) source: PlaySource,
     pub(crate) input: PlaySource,
     pub(crate) authority: iptv_guide::playback::ResolutionAuthority,
 }
 
-/// Starts a freshly admitted Sports tile without touching the main player.
-pub(crate) fn start_sports_tile(
+/// Starts a freshly admitted, already prepared tile without touching the
+/// main player. The session it opened, for the caller's own record of it.
+pub(crate) fn start_tile_prepared(
     ui: Owner,
     surface: usize,
     channel: usize,
-    prepared: PreparedSports,
-) {
-    let Some(player) = crate::root::player::try_player(ui) else {
-        return;
-    };
+    prepared: PreparedOpen,
+) -> Option<u64> {
+    let player = crate::root::player::try_player(ui)?;
     let stream = player.stream(surface);
     let now = crate::root::shared::now_ms(ui);
     let mut session = 0;
@@ -190,7 +191,8 @@ pub(crate) fn start_sports_tile(
         .channel_target
         .set(iptv_guide::combined::capture_live(&*schedule, channel));
     stream.airing.with(|airing| airing.start(session));
-    commit_sports_source(ui, player, surface, session, Playback::Live, prepared);
+    commit_prepared_source(ui, player, surface, session, prepared);
+    Some(session)
 }
 
 /// A start of the main surface that has minted its session and not yet
@@ -255,12 +257,12 @@ pub(crate) fn begin_main(
     Some(mint_session(owner, player, channel))
 }
 
-/// Opens the stream of a [`begin_main`] start: a prepared Sports source
-/// commits, anything else resolves.
-pub(crate) fn open_main(owner: Owner, begun: Begun, prepared: Option<PreparedSports>) {
+/// Opens the stream of a [`begin_main`] start: a prepared source commits,
+/// anything else resolves.
+pub(crate) fn open_main(owner: Owner, begun: Begun, prepared: Option<PreparedOpen>) {
     let player = crate::root::player::player(owner);
     if let Some(prepared) = prepared {
-        commit_sports_source(owner, player, 0, begun.session, begun.playback, prepared);
+        commit_prepared_source(owner, player, 0, begun.session, prepared);
     } else {
         open(owner, 0, begun.session, Default::default(), None);
     }
@@ -942,19 +944,15 @@ fn mint_session(owner: Owner, player: Player, channel: usize) -> Begun {
     }
 }
 
-fn commit_sports_source(
+fn commit_prepared_source(
     ui: Owner,
     player: Player,
     surface: usize,
     session: u64,
-    playback: Playback,
-    prepared: PreparedSports,
+    prepared: PreparedOpen,
 ) {
     let stream = player.stream(surface);
     let identity = OpenIdentity::new(prepared.authority, prepared.input);
-    stream.airing.with(|airing| {
-        airing.set_event(SportsAttempt::new(prepared.choice, playback));
-    });
     stream
         .viewing_owner
         .with(|slot| *slot.borrow_mut() = Some(runtime()));

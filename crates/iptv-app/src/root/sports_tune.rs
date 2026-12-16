@@ -20,7 +20,7 @@ use nsh_core::prelude::{
 use crate::{
     Playback,
     kit::tune_ticket::{TuneId, TuneKind, TuneRequest},
-    playback::player::{self, PreparedSports},
+    playback::player::{self, PreparedOpen},
     root::live_tune::{Link, LiveTuneEpoch, Stage, stage_active},
     stores::window::WindowSet,
     wiring::{schedule_clock::now, viewing::live_target},
@@ -1027,8 +1027,7 @@ fn prepare(
             request.reject();
             return;
         }
-        let prepared = PreparedSports {
-            choice: request.choice.clone(),
+        let prepared = PreparedOpen {
             source,
             input,
             authority: prepared.authority,
@@ -1054,7 +1053,7 @@ fn prepare(
                 #[cfg(feature = "test-support")]
                 crate::test_support::playback::record_tune_request(stage.surface);
                 if stage.surface == 0 {
-                    crate::root::live_tune::start_main(
+                    let opened = crate::root::live_tune::start_main(
                         ui,
                         channel,
                         current,
@@ -1062,13 +1061,32 @@ fn prepare(
                         request.tune,
                         Some(prepared),
                     );
+                    if let Some(session) = opened {
+                        player::record_sports_attempt(
+                            ui,
+                            0,
+                            session,
+                            request.choice.clone(),
+                            current,
+                        );
+                    }
                     crate::root::sports_watch::admitted(
                         ui,
                         &request.choice.option,
                         request.tune.id,
                     );
                 } else {
-                    player::start_sports_tile(ui, stage.surface, channel, prepared);
+                    if let Some(session) =
+                        player::start_tile_prepared(ui, stage.surface, channel, prepared)
+                    {
+                        player::record_sports_attempt(
+                            ui,
+                            stage.surface,
+                            session,
+                            request.choice.clone(),
+                            Playback::Live,
+                        );
+                    }
                 }
                 true
             })

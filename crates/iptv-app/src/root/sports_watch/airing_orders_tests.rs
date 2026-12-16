@@ -36,14 +36,25 @@ struct Prepared {
 /// Starts a prepared Sports tile on `surface`, as the Sports caller does:
 /// inside the batch that also finishes its request.
 fn start_tile(ui: Owner, surface: usize, channel: usize, prepared: Prepared) {
-    let prepared = crate::playback::player::PreparedSports {
-        choice: prepared.choice,
+    let open = crate::playback::player::PreparedOpen {
         source: PlaySource::new("https://example.test/game.ts"),
         input: PlaySource::new("https://example.test/game.ts"),
         authority: prepared.authority,
     };
     ui.run(|| {
-        batch(|| crate::playback::player::start_sports_tile(ui, surface, channel, prepared));
+        batch(|| {
+            if let Some(session) =
+                crate::playback::player::start_tile_prepared(ui, surface, channel, open)
+            {
+                crate::playback::player::record_sports_attempt(
+                    ui,
+                    surface,
+                    session,
+                    prepared.choice,
+                    Playback::Live,
+                );
+            }
+        });
     });
 }
 
@@ -51,8 +62,7 @@ fn start_tile(ui: Owner, surface: usize, channel: usize, prepared: Prepared) {
 /// caller does: the player's begin and open around the tune's bind, inside
 /// one batch.
 fn start_main(ui: Owner, channel: usize, prepared: Prepared) {
-    let prepared = crate::playback::player::PreparedSports {
-        choice: prepared.choice,
+    let open = crate::playback::player::PreparedOpen {
         source: PlaySource::new("https://example.test/game.ts"),
         input: PlaySource::new("https://example.test/game.ts"),
         authority: prepared.authority,
@@ -61,7 +71,15 @@ fn start_main(ui: Owner, channel: usize, prepared: Prepared) {
         batch(|| {
             let begun = crate::playback::player::begin_main(ui, channel, Playback::Live, || {})
                 .expect("a player");
-            crate::playback::player::open_main(ui, begun, Some(prepared));
+            let session = begun.session;
+            crate::playback::player::open_main(ui, begun, Some(open));
+            crate::playback::player::record_sports_attempt(
+                ui,
+                0,
+                session,
+                prepared.choice,
+                Playback::Live,
+            );
         });
     });
 }
