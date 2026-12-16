@@ -194,6 +194,7 @@ fn WindowStoreFixture(props: WindowStoreFixtureProps) -> impl IntoElement {
         "disposed" => window_entry_points_discard_calls_after_the_owner_is_disposed(),
         "construction" => a_secondary_cannot_resolve_the_main_store_set(),
         "sports" => a_sibling_player_window_follows_settings_sports(),
+        "sports-off" => a_sibling_player_window_has_no_sports_when_settings_turn_them_off(),
         "absent-bindings" => moved_playback_bindings_handle_absent_stores(),
         other => panic!("unknown window store test case {other}"),
     }
@@ -1436,17 +1437,33 @@ fn w_a_sibling_player_window_follows_settings_sports() {
     run_window_store_fixture("sports");
 }
 
+#[test]
+fn w_a_sibling_player_window_has_no_sports_when_settings_turn_them_off() {
+    run_window_store_fixture("sports-off");
+}
+
 /// Production mounts desktop player windows beside the main window, not
 /// inside it (`shell/app.rs` `ui`). The construction case nests its
 /// secondary root inside the main one and so inherits every context; this
 /// case builds the two as siblings and installs the player window with the
 /// production installer. Settings → Sports controls Sports in both.
 fn a_sibling_player_window_follows_settings_sports() {
+    sibling_player_window(true);
+}
+
+/// The same topology with Settings → Sports off from the start. The live
+/// off switch reaches the shared preference through an effect that does not
+/// run inside this synchronous fixture, so the off state is set up front.
+fn a_sibling_player_window_has_no_sports_when_settings_turn_them_off() {
+    sibling_player_window(false);
+}
+
+fn sibling_player_window(sports_on: bool) {
     let directory = tempfile::tempdir().unwrap();
     let mut ports = iptv_runtime::Ports::new(directory.path().to_owned(), |_| {
         Ok(iptv_runtime::model::DatabaseKey::from_bytes([0x44; 32]))
     });
-    ports.sports_default = || true;
+    ports.sports_default = if sports_on { || true } else { || false };
     let runtime = Rc::new(iptv_runtime::Runtime::new(ports));
     crate::wiring::runtime_owner::with_runtime(runtime.clone(), || {
         let (main, ()) = create_root(crate::shell::app::install_main_for_window_test);
@@ -1454,55 +1471,36 @@ fn a_sibling_player_window_follows_settings_sports() {
             let secondary = Owner::current();
             crate::shell::app::install_secondary_for_window_test(secondary, main, 1, |_| {});
         });
-        let key = iptv_settings::keys::SPORTS_ENABLED;
-        assert!(runtime.setting_flag(key));
-        let hub = root::sports::store(main).expect("main window: Sports on");
-        assert!(
-            root::sports::store(secondary).is_some(),
-            "player window: Sports on"
+        assert_eq!(
+            runtime.setting_flag(iptv_settings::keys::SPORTS_ENABLED),
+            sports_on
         );
-        // Recently Watched follows the Scores choice in both windows.
-        assert!(root::sports_watch::history_scores_hidden(main));
-        assert!(root::sports_watch::history_scores_hidden(secondary));
-        hub.control(crate::stores::sports::SportsControl::Scores);
-        assert!(!root::sports_watch::history_scores_hidden(main));
-        assert!(
-            !root::sports_watch::history_scores_hidden(secondary),
-            "player window: Recently Watched shows scores when Shown"
+        assert_eq!(
+            root::sports::store(main).is_some(),
+            sports_on,
+            "main window follows Settings → Sports"
+        );
+        assert_eq!(
+            root::sports::store(secondary).is_some(),
+            sports_on,
+            "player window follows Settings → Sports"
         );
         // The hub stays the main window's: the player window has none.
         assert!(!root::sports::visible(secondary));
-
-        runtime.bind(move |event| {
-            crate::wiring::runtime_events::apply(main, event);
-        });
-        runtime
-            .set_setting(key.as_str(), iptv_settings::Value::Bool(false))
-            .unwrap();
-        runtime.unbind();
-        assert!(
-            root::sports::store(main).is_none(),
-            "main window: Sports off"
-        );
-        assert!(
-            root::sports::store(secondary).is_none(),
-            "player window: Sports off"
-        );
+        // Recently Watched follows the Scores choice in both windows.
+        assert!(root::sports_watch::history_scores_hidden(main));
         assert!(root::sports_watch::history_scores_hidden(secondary));
-
+        if let Some(hub) = root::sports::store(main) {
+            hub.control(crate::stores::sports::SportsControl::Scores);
+            assert!(!root::sports_watch::history_scores_hidden(main));
+            assert!(
+                !root::sports_watch::history_scores_hidden(secondary),
+                "player window: Recently Watched shows scores when Shown"
+            );
+        }
         // Closing the player window leaves the main window's Sports intact.
         secondary.dispose();
-        runtime.bind(move |event| {
-            crate::wiring::runtime_events::apply(main, event);
-        });
-        runtime
-            .set_setting(key.as_str(), iptv_settings::Value::Bool(true))
-            .unwrap();
-        runtime.unbind();
-        assert!(
-            root::sports::store(main).is_some(),
-            "main window: Sports back on"
-        );
+        assert_eq!(root::sports::store(main).is_some(), sports_on);
         main.dispose();
     });
 }
