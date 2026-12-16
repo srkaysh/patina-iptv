@@ -197,6 +197,18 @@ fn league_agenda(app: &mut Headless) {
     step(app.press("id:sports-agenda-groups >> role:tab[Premier League]"));
 }
 
+/// The guide is always mounted; full screen and the hub hide it with zero
+/// opacity, so only its opacity says it is showing again.
+fn wait_for_guide(app: &mut Headless) {
+    step(app.wait_until("the guide shows again", WAIT, |screen| {
+        screen
+            .view_style("id:guide-ui")
+            .ok()
+            .flatten()
+            .is_some_and(|style| style.effective_opacity > 0.0)
+    }));
+}
+
 fn choose_game(app: &mut Headless, game: &str) {
     let selector = format!("id:sports-agenda-events >> role:button[{game}]");
     step(app.wait_for(&selector));
@@ -621,7 +633,7 @@ fn premier_league_final_panel_reveals_the_draw_once_and_plays_an_archive() {
     step(app.back());
     // The first Back leaves full screen for the guide, the replay still
     // playing in the preview; the second reaches the hub.
-    step(app.wait_for("id:guide-ui"));
+    wait_for_guide(app);
     step(app.back());
     step(app.wait_for("id:sports-agenda-events"));
     league_agenda(app);
@@ -972,7 +984,7 @@ fn premier_league_search_follows_show_scores() {
     step(app.back());
     // The first Back leaves full screen for the guide, the replay still
     // playing in the preview; the second reaches the hub.
-    step(app.wait_for("id:guide-ui"));
+    wait_for_guide(app);
     step(app.back());
     step(app.wait_for("id:sports-screen"));
     step(app.wait_for("role:button[Hide scores]"));
@@ -1022,7 +1034,7 @@ fn back_to_the_hub_and_search_keep_the_replayed_games_score_hidden() {
     step(app.back());
     // The first Back leaves full screen for the guide, the replay still
     // playing in the preview; the second reaches the hub.
-    step(app.wait_for("id:guide-ui"));
+    wait_for_guide(app);
     step(app.back());
     step(app.wait_for("id:sports-screen"));
     step(app.wait_for("role:button[Hide scores]"));
