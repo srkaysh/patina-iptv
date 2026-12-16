@@ -62,9 +62,11 @@ pub struct Progress {
 }
 impl Progress {
     pub fn observed(position_ms: u64, duration_ms: Option<u64>, ended: bool) -> Self {
+        // Finished once 95% has played, with no cap in seconds (owner
+        // decision 2026-12-16): a film stopped in its credits is finished.
         let completed = ended
             || duration_ms
-                .is_some_and(|d| d > 0 && position_ms >= d.saturating_sub((d / 20).min(60_000)));
+                .is_some_and(|d| d > 0 && u128::from(position_ms) * 100 >= u128::from(d) * 95);
         Self {
             position_ms: duration_ms.map_or(position_ms, |d| position_ms.min(d)),
             duration_ms,
@@ -354,6 +356,49 @@ mod tests {
             Progress::observed(30_000, None, false).unfinished(),
             "a live-length unknown title still resumes"
         );
+    }
+
+    #[test]
+    fn a_title_is_finished_once_ninety_five_percent_has_played_with_no_cap() {
+        const MIN: u64 = 60_000;
+        let film = 120 * MIN;
+        let episode = 45 * MIN;
+        assert!(
+            Progress::observed(film * 96 / 100, Some(film), false).completed,
+            "a 2-hour film stopped at 96% (in the credits) is finished"
+        );
+        assert!(
+            Progress::observed(episode * 95 / 100, Some(episode), false).completed,
+            "a 45-minute episode at exactly 95% is finished"
+        );
+        assert!(
+            !Progress::observed(film * 94 / 100, Some(film), false).completed,
+            "94% is not finished, whatever the seconds left"
+        );
+        assert!(
+            !Progress::observed(episode * 94 / 100, Some(episode), false).completed,
+            "94% of an episode is not finished"
+        );
+        assert!(
+            Progress::observed(30_000, Some(film), true).completed,
+            "the stream ended is finished at any position"
+        );
+        assert!(
+            !Progress::observed(0, Some(0), false).completed,
+            "a reported length of zero is not finished"
+        );
+        assert!(
+            Progress::observed(film * 96 / 100, Some(film), false).resume_ms() == 0,
+            "a finished title resumes from the start"
+        );
+    }
+
+    #[test]
+    fn the_ninety_five_percent_line_is_exact_for_lengths_not_divisible_by_twenty() {
+        // 95% of 1_001 ms is 950.95: 951 is finished, 950 is not.
+        assert!(Progress::observed(951, Some(1_001), false).completed);
+        assert!(!Progress::observed(950, Some(1_001), false).completed);
+        assert!(!Progress::observed(u64::MAX, Some(0), false).completed);
     }
 
     #[test]
