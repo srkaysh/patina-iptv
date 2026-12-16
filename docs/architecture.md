@@ -626,9 +626,12 @@ evidence of the kind it cites.
   loses dead-code detection), a `test-helpers` feature because `cfg(test)`
   does not cross crates, NSH macros that must sit at a crate root, CI path
   filters and path-keyed inventories that stop covering the moved files.
-  `kit/` still had 20 references up into `wiring/` and `stores/` had one,
-  so neither could move. Revisit only for a measured edit-loop cost or
-  another host that reuses the code.
+  On 2026-12-16, with the open cuts applied, `kit/` still named `wiring/`
+  on 20 lines ([#1052](https://github.com/teng-lin/patina-iptv/pull/1052))
+  and `stores/` kept one upward reference, `stores/window.rs:7`
+  ([#1049](https://github.com/teng-lin/patina-iptv/pull/1049)), so neither
+  could move. Revisit only for a measured edit-loop cost or another host
+  that reuses the code.
 
 ## Refactoring scorecard
 
