@@ -109,6 +109,7 @@ mod tablet_gestures;
 mod tablet_journey;
 mod tablet_rows;
 mod touch_zap;
+mod tune_sequences;
 mod tv_player;
 mod tv_remote_journey;
 mod tv_replay;
