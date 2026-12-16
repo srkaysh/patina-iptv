@@ -218,6 +218,7 @@ pub(crate) struct SearchStore {
 }
 
 impl SearchStore {
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn new(
         surface: usize,
         registry: SearchRegistry,
