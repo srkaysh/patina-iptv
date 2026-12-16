@@ -728,6 +728,40 @@ fn remote_moves_between_groups_controls_and_both_live_viewing_choices() {
 }
 
 #[test]
+fn back_from_a_game_ends_a_search_only_when_no_library_catalog_is_under_it() {
+    for (catalog_shown, search_stays) in [(false, false), (true, true)] {
+        with_store(
+            Hooks {
+                library_catalog_shown: Rc::new(move || catalog_shown),
+                ..Hooks::default()
+            },
+            |store| {
+                let surfaces = store.surfaces();
+                // The hub's Search control pushes Search over the hub, and a
+                // result's game is opened over that search.
+                surfaces.open(Surface::Search);
+                let game = Surface::Game(EventKey("generated-game".into()));
+                surfaces.open(game.clone());
+                assert_eq!(surfaces.below(&game), Some(Surface::Search));
+
+                store.back();
+
+                assert!(!surfaces.contains_untracked(&game), "Back closes the game");
+                assert!(
+                    store.is_open(),
+                    "the hub the search was opened from stays open"
+                );
+                assert_eq!(
+                    surfaces.contains_untracked(&Surface::Search),
+                    search_stays,
+                    "library catalog shown: {catalog_shown}"
+                );
+            },
+        );
+    }
+}
+
+#[test]
 fn fixture_consent_uses_the_saved_result_and_disabling_hides_fixture_data() {
     let can_save = Rc::new(Cell::new(false));
     let allowed = Rc::clone(&can_save);
