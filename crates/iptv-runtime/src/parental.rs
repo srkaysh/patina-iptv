@@ -2200,6 +2200,232 @@ mod source_tests {
         assert!(owner.drain_services());
     }
 
+    /// A runtime with a PIN, live parental control on and the "every time" unlock
+    /// window, a blocked channel `chan-a`, and an unblocked channel `chan-free`.
+    async fn admission_fixture(
+        key: u8,
+    ) -> (
+        std::rc::Rc<Runtime>,
+        tempfile::TempDir,
+        iptv_library::SourceId,
+        Target,
+        Target,
+    ) {
+        let dir = tempfile::tempdir().unwrap();
+        let owner = std::rc::Rc::new(Runtime::new(crate::Ports::new(
+            dir.path().to_owned(),
+            move |_| Ok(iptv_store_sqlite::DatabaseKey::from_bytes([key; 32])),
+        )));
+        owner.start_services();
+        let source_id = owner
+            .services()
+            .call(|store| store.add_source(&source("generated-admit-surfaces")))
+            .await
+            .unwrap();
+        owner
+            .parental_change_pin(None, Pin::parse("2468").unwrap())
+            .await
+            .unwrap();
+        owner
+            .set_setting("parental.live_enabled", iptv_settings::Value::Bool(true))
+            .unwrap();
+        owner
+            .set_setting(
+                "parental.unlock_window",
+                iptv_settings::Value::Enum("every_time".into()),
+            )
+            .unwrap();
+        let blocked = Target::live(source_id.0, "chan-a");
+        let free = Target::live(source_id.0, "chan-free");
+        owner
+            .parental_set_blocked(blocked.clone(), true)
+            .await
+            .unwrap();
+        owner.parental_lock();
+        (owner, dir, source_id, blocked, free)
+    }
+
+    // Step B0, difference 3a. What an admission does to the parental state
+    // besides the PIN check, by surface and by entry point. Live TV's
+    // `admit_and_reserve_viewing` applies "an unblocked channel played" on
+    // every surface, a tile's included; `reserve_sports_viewing` never does
+    // (the app applies it for Sports on the main surface only, in
+    // `sports_tune.rs`). A shared commit would change one of them.
+    #[tokio::test(flavor = "current_thread")]
+    async fn live_admission_applies_unblocked_played_on_every_surface_and_a_sports_reservation_never_does()
+     {
+        let (owner, _dir, source_id, blocked, free) = admission_fixture(0x67).await;
+        let unlock = async |owner: &Runtime| {
+            let grant = owner
+                .parental_verify_pin(blocked.clone(), Pin::parse("2468").unwrap())
+                .await
+                .unwrap();
+            owner.parental_grant(grant).unwrap();
+            assert!(owner.parental_allowed(&blocked), "precondition: unlocked");
+        };
+
+        // Live TV, main surface: the unblocked channel re-locks the blocked one.
+        unlock(&owner).await;
+        assert_eq!(
+            owner.admit_and_reserve_viewing(0, None, true, Some(&free), None, None),
+            ViewingAdmission::Admitted
+        );
+        assert!(
+            !owner.parental_allowed(&blocked),
+            "an unblocked live channel played on surface 0 locks again"
+        );
+
+        // Live TV, a tile (surface 1): the same.
+        unlock(&owner).await;
+        assert_eq!(
+            owner.admit_and_reserve_viewing(1, None, true, Some(&free), None, None),
+            ViewingAdmission::Admitted
+        );
+        assert!(
+            !owner.parental_allowed(&blocked),
+            "an unblocked live channel played on a tile locks again"
+        );
+
+        // Live TV, an archive start: no re-lock (the rule is for live).
+        unlock(&owner).await;
+        assert_eq!(
+            owner.admit_and_reserve_viewing(0, None, false, Some(&free), None, None),
+            ViewingAdmission::Admitted
+        );
+        assert!(
+            owner.parental_allowed(&blocked),
+            "an archive start does not apply `unblocked channel played`"
+        );
+
+        // Sports: a reservation touches no parental state, on any surface.
+        for surface in [0, 1] {
+            assert_eq!(
+                owner.reserve_sports_viewing(
+                    surface,
+                    source_id,
+                    "chan-free",
+                    SportsViewingKind::Live,
+                    None
+                ),
+                ViewingAdmission::Admitted
+            );
+            assert!(
+                owner.parental_allowed(&blocked),
+                "a Sports reservation on surface {surface} applies nothing to the parental state"
+            );
+            let revision = owner.viewing_reservation_revision(surface).unwrap();
+            assert!(owner.release_viewing_revision(surface, revision));
+        }
+        assert!(owner.drain_services());
+    }
+
+    // Step B0. The viewing lease around a refused or granted admission: a
+    // refusal for a stale grant leaves no reservation on the surface, and a
+    // granted admission leaves exactly one, which release by revision removes
+    // and a second release does not (the revision moved on). The branch where
+    // a grant goes stale between the reservation and its activation cannot be
+    // reached from here (nothing moves inside the call); it releases the
+    // surface (`admit_and_reserve_viewing`), and a test needs a seam.
+    // Step B0, Sports side of the lease (found by the non-author review of
+    // #1121): a refused Sports reservation leaves no lease, whether the PIN
+    // check or the stream limit refused it.
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_refused_sports_reservation_leaves_no_lease_for_a_locked_channel_or_full_streams() {
+        let (owner, _dir, source_id, blocked, _free) = admission_fixture(0x69).await;
+        assert_eq!(
+            owner.reserve_sports_viewing(0, source_id, "chan-a", SportsViewingKind::Live, None),
+            ViewingAdmission::ParentalRequired(blocked)
+        );
+        assert_eq!(
+            owner.viewing_reservation_revision(0),
+            None,
+            "the PIN check comes before the reservation"
+        );
+
+        let _cast = owner.reserve_cast_viewing(source_id).unwrap();
+        owner
+            .set_setting("playlists.max_connections", iptv_settings::Value::Int(1))
+            .unwrap();
+        assert_eq!(
+            owner.reserve_sports_viewing(0, source_id, "chan-free", SportsViewingKind::Live, None),
+            ViewingAdmission::CapacityFull
+        );
+        assert_eq!(
+            owner.viewing_reservation_revision(0),
+            None,
+            "a refused reservation leaves no lease"
+        );
+        assert!(owner.drain_services());
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_refused_admission_leaves_no_reservation_and_a_granted_one_leaves_one() {
+        let (owner, _dir, source_id, blocked, _free) = admission_fixture(0x68).await;
+        let stale = owner
+            .parental_verify_pin(blocked.clone(), Pin::parse("2468").unwrap())
+            .await
+            .unwrap();
+        owner.parental_lock();
+        assert_eq!(
+            owner.admit_and_reserve_viewing(
+                0,
+                Some((source_id, "chan-a")),
+                true,
+                Some(&blocked),
+                None,
+                Some(stale),
+            ),
+            ViewingAdmission::ParentalRequired(blocked.clone())
+        );
+        assert_eq!(
+            owner.viewing_reservation_revision(0),
+            None,
+            "a stale grant is refused before anything is reserved"
+        );
+        assert_eq!(
+            owner.admit_and_reserve_viewing(
+                0,
+                Some((source_id, "chan-a")),
+                true,
+                Some(&blocked),
+                None,
+                None,
+            ),
+            ViewingAdmission::ParentalRequired(blocked.clone())
+        );
+        assert_eq!(
+            owner.viewing_reservation_revision(0),
+            None,
+            "a locked channel without a grant is refused before anything is reserved"
+        );
+
+        let grant = owner
+            .parental_verify_pin(blocked.clone(), Pin::parse("2468").unwrap())
+            .await
+            .unwrap();
+        assert_eq!(
+            owner.admit_and_reserve_viewing(
+                0,
+                Some((source_id, "chan-a")),
+                true,
+                Some(&blocked),
+                None,
+                Some(grant),
+            ),
+            ViewingAdmission::Admitted
+        );
+        let revision = owner
+            .viewing_reservation_revision(0)
+            .expect("an admitted start holds the surface's lease");
+        assert!(owner.release_viewing_revision(0, revision));
+        assert_eq!(owner.viewing_reservation_revision(0), None);
+        assert!(
+            !owner.release_viewing_revision(0, revision),
+            "a second release by the same revision releases nothing"
+        );
+        assert!(owner.drain_services());
+    }
+
     #[tokio::test(flavor = "current_thread")]
     async fn characterize_settings_pin_scope_credentials_grant_and_expiry_matrix() {
         let directory = tempfile::tempdir().unwrap();
