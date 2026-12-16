@@ -491,7 +491,8 @@ fn closing_the_compact_window_leaves_pip_then_stops_twice() {
 }
 
 /// The viewer closes the window while a zap waits: the Stop cancels it, and
-/// the hold, which runs after the Stop, records what is left (nothing).
+/// the hold, which runs after the Stop, records the guide's own focus (the
+/// first channel), not the cancelled zap's target.
 #[test]
 fn closing_the_main_window_holds_autoplay_after_the_stop_cancels_the_zap() {
     run(nsh_core::element::Root::of::<HideWithPendingZap>());
