@@ -1136,6 +1136,15 @@ root/sports_watch.rs	root::sports_tune::cancel
 root/sports_watch.rs	root::sports_tune::select
 root/sports_watch.rs	stores::panels::PanelCommand
 root/sports_watch.rs	stores::sports::ChoiceOrder
+root/sports_watch/selection_orders_tests.rs	root::live_tune::LiveTuneEpoch
+root/sports_watch/selection_orders_tests.rs	root::live_tune::tune
+root/sports_watch/selection_orders_tests.rs	root::live_tune::tune_registered
+root/sports_watch/selection_orders_tests.rs	root::player::playing_untracked
+root/sports_watch/selection_orders_tests.rs	root::shared::apply
+root/sports_watch/selection_orders_tests.rs	root::shared::now_ms
+root/sports_watch/selection_orders_tests.rs	root::sports_tune::provide
+root/sports_watch/selection_orders_tests.rs	stores::fakes::playback_controllers_tests
+root/sports_watch/selection_orders_tests.rs	stores::shared::SharedCommand
 root/sports_watch/tune_orders_tests.rs	root::live_tune::LiveTuneEpoch
 root/sports_watch/tune_orders_tests.rs	root::live_tune::current_channel
 root/sports_watch/tune_orders_tests.rs	root::live_tune::notify

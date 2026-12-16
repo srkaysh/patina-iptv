@@ -3304,7 +3304,7 @@ mod admitted_start_tests {
                     touch: true,
                 });
                 let waiting = epoch.begin_test_selection();
-                assert!(epoch.continues(waiting) && native.waiting_for_admission());
+                assert!(epoch.continues(waiting) && fx.waiting_for_admission());
                 assert_eq!(guide::browse_deadline_untracked(ui), Some(50));
 
                 let start = || {
@@ -3321,7 +3321,7 @@ mod admitted_start_tests {
 
                 fx.cast.set_busy_for_test(true);
                 start();
-                assert!(epoch.continues(waiting) && native.waiting_for_admission());
+                assert!(epoch.continues(waiting) && fx.waiting_for_admission());
                 assert!(native.resume_pending());
                 assert_eq!(
                     native.startup_channel.get_untracked().as_deref(),
@@ -3376,7 +3376,7 @@ mod admitted_start_tests {
                         true
                     ))
                 );
-                assert!(!epoch.continues(waiting) && !native.waiting_for_admission());
+                assert!(!epoch.continues(waiting) && !fx.waiting_for_admission());
                 assert_eq!(player::playing_untracked(ui), None);
                 assert_eq!(player::playback_untracked(ui), Playback::Live);
                 assert!(player::pending_zap_untracked(ui).is_none());
