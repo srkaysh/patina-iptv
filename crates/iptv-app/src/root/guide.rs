@@ -103,7 +103,7 @@ fn hooks(owner: Owner) -> GuideHooks {
                 _ => NowLine::Grid,
             }
         }),
-        font_factor: Rc::new(crate::wiring::settings::font_factor),
+        font_factor: Rc::new(crate::kit::scale::font_factor),
         playing_channel: Rc::new(move || crate::root::player::playing(owner)),
         recording_badge: Rc::new(move |ch, p| crate::root::recordings::badge(owner, ch, p)),
         in_archive: Rc::new(crate::in_archive),
@@ -181,7 +181,7 @@ pub(crate) fn channel_logo(owner: Owner, channel: Option<usize>) -> String {
 /// The header in the window now (reactive): the guide's scale and the
 /// viewer's text size decide the layout and how tall the header is.
 pub(crate) fn guide_header_now() -> crate::kit::layout::GuideHeader {
-    crate::guide::panels::guide_header_for(crate::wiring::settings::text_factor())
+    crate::guide::panels::guide_header_for(crate::kit::scale::text_factor())
 }
 
 /// The header's height and the preview's width and height now (reactive).

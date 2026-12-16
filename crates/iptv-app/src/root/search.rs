@@ -99,7 +99,7 @@ pub(crate) fn hooks(ui: nsh_core::prelude::Owner) -> SearchHooks {
         channel_numbers_shown: Rc::new(move || crate::guide::lists::numbers_shown(ui)),
         favorites: Rc::new(move || crate::root::shared::favorites(ui)),
         playing_channel: Rc::new(move || crate::root::player::playing(ui)),
-        now_minute: Rc::new(crate::guide::clock::now_minute),
+        now_minute: Rc::new(crate::wiring::schedule_clock::now_minute),
         return_to_browse: Rc::new(move || {
             if crate::root::chrome::mode_untracked(ui) == crate::ViewMode::Fullscreen {
                 crate::root::chrome::apply(

@@ -6,11 +6,12 @@ use nsh_core::platform::Idiom;
 use nsh_core::prelude::*;
 use nsh_core::{TouchEvent, TouchPhase};
 
-use crate::kit::clock::{clock, hms};
+use crate::kit::clock::hms;
 use crate::kit::facts::Kit;
 use crate::kit::i18n::tr;
 use crate::stores::play_bar::{PlayBarCommand, PlayBarStore};
 use crate::theme::{RADIUS, RESTING_ALPHA, TEXT_SECONDARY_ALPHA};
+use crate::wiring::schedule_clock::clock;
 use crate::{Playback, tint};
 
 const WHITE: u32 = 0xFFFFFF;

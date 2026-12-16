@@ -13,6 +13,7 @@ use nsh_core::{element::Root, prelude::*};
 use crate::{
     Input,
     host::qr_scan::{CameraKind, PhotoScan},
+    kit::scale::FixtureSettings,
     kit::{
         facts::{InputFacts, Kit, ThemeFacts, TouchHook},
         toast::{self, Placement},
@@ -32,7 +33,6 @@ use crate::{
         vod::{VodHooks, VodStore},
     },
     theme::Theme,
-    wiring::settings::FixtureSettings,
 };
 
 #[path = "sports_page.rs"]

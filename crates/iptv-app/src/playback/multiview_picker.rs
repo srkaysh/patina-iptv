@@ -10,7 +10,6 @@ use iptv_presentation::lists::{ListId, VisibleEntries};
 use nsh_base::input;
 use nsh_core::prelude::*;
 
-use crate::kit::clock::clock;
 use crate::kit::facts::{Kit, TouchHook};
 use crate::kit::fonts::CONDENSED;
 use crate::kit::i18n::{tr, trf};
@@ -21,6 +20,7 @@ use crate::kit::listing_labels::{
 use crate::kit::scale::Scale;
 use crate::kit::ui_kit;
 use crate::stores::multiview::{MultiviewStore, PickerCommand};
+use crate::wiring::schedule_clock::clock;
 
 fn catalog(store: MultiviewStore) -> Rc<dyn Schedule> {
     store

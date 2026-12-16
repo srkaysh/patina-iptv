@@ -18,8 +18,6 @@ use std::time::Duration;
 
 use iptv_core::guide;
 
-use crate::wiring::runtime_owner::schedule;
-
 thread_local! {
     /// When the current schedule was shown (synthetic now starts there).
     static SHOWN: Cell<Option<Instant>> = const { Cell::new(None) };
@@ -55,12 +53,6 @@ pub(crate) fn shown_secs() -> u64 {
     })
 }
 
-/// The guide minute it is now on the current schedule (not reactive: views
-/// read [`iptv_presentation::guide::Focus::now`], which the tick keeps equal to this).
-pub fn now_minute() -> i32 {
-    now_minute_in(&*schedule())
-}
-
 pub(crate) fn now_minute_in(schedule: &dyn guide::Schedule) -> i32 {
     guide::now_minute(schedule, wall_unix(), shown_secs())
 }
@@ -74,14 +66,6 @@ pub fn hms(secs: i32) -> String {
     } else {
         format!("{m}:{s:02}")
     }
-}
-
-/// Guide `minute` as local wall-clock time on the current schedule, with
-/// the weekday and date when it is not today.
-pub fn clock(minute: i32) -> String {
-    let s = schedule();
-    let now = guide::unix_of(&*s, now_minute());
-    label(guide::unix_of(&*s, minute), now)
 }
 
 /// The local time of `unix` in the interface language and on the clock
@@ -174,12 +158,6 @@ fn sports_windows_with_offset(
     let until = midnight(local_midnight.checked_add(horizon)?)?
         .min(from.checked_add(Schedule::MAX_QUERY_SECONDS)?);
     Some((today, Interval::new(from, until)?))
-}
-
-/// Time until just after the next guide minute boundary.
-pub(crate) fn next_tick() -> Duration {
-    let secs = guide::secs_to_next_minute(&*schedule(), wall_unix(), shown_secs());
-    Duration::from_millis(secs * 1000 + 20)
 }
 
 /// Remote guide minute for an absolute kickoff in the current schedule.

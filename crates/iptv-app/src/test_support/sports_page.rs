@@ -396,9 +396,7 @@ pub(super) fn mount(kit: Kit, touch: TouchHook, state: super::State) -> impl Int
         kit,
         touch,
         Preview {
-            layout: || {
-                crate::guide::panels::guide_header_for(crate::wiring::settings::text_factor())
-            },
+            layout: || crate::guide::panels::guide_header_for(crate::kit::scale::text_factor()),
             playing: || true,
             label: || "Arena 1".to_owned(),
             fixture: Some(

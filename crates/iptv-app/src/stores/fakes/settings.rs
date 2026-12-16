@@ -257,9 +257,8 @@ impl SettingsPort for FakeSettingsPort {
 
     fn text_factor(&self) -> f32 {
         self.values.with(|settings| {
-            crate::wiring::settings::font_choice_factor(
-                settings.choice(keys::FONT_SIZE, &Target::Global),
-            ) * nsh_core::prelude::font_scale()
+            crate::kit::scale::font_choice_factor(settings.choice(keys::FONT_SIZE, &Target::Global))
+                * nsh_core::prelude::font_scale()
         })
     }
 
