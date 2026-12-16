@@ -263,9 +263,10 @@ RECENT_PR_RUNS = 50
 BRANCH_PR_RUNS = 100
 
 
-# Heavy lanes a draft pull request defers until it is marked ready for review.
+# Heavy lanes a draft pull request defers until it is marked ready for review
+# (`windows` is the Windows native tier: core and application tests).
 # `macos_app` is the macOS application harness inside the macOS host checks.
-DRAFT_DEFERRED = ("packages", "windows-package", "smoke", "macos_app")
+DRAFT_DEFERRED = ("windows", "packages", "windows-package", "smoke", "macos_app")
 DRAFT_OPTIONAL = ("macos_host", "ios", "fuzz")
 DRAFT_MESSAGE = "Validation deferred for draft pull request. Mark it ready for review to complete the gate."
 
@@ -498,7 +499,7 @@ def tested_tree_run(run_id, attempt, repository, sha, client):
     conclusions = {}
     for job in jobs:
         conclusions.setdefault(job.get("name"), []).append(job.get("conclusion"))
-    if any(conclusions.get(name) != ["success"] for name in ("plan", "helpers", "validation")):
+    if any(conclusions.get(name) != ["success"] for name in ("plan", "helpers", "validation")) or macos_waived(jobs):
         return None
     return run, jobs
 
@@ -605,6 +606,46 @@ def diagnose_gate_failure(errors, environment, client=api):
     if not unacquired:
         return errors
     return [f"macOS runner not acquired: re-run ({', '.join(unacquired)})", *errors]
+
+
+# Errors the macOS host job (`host / host-tests (macos-15)`) alone causes when it never starts.
+MACOS_HOST_JOB_NAME = "host / host-tests (macos-15)"
+MACOS_HOST_ERRORS = ("macOS host checks did not report success", "selected macOS application harness did not report success",
+                     "selected ios: missing successful host verification")
+
+
+# The validation job's step that records a waiver, so later plans never take the run as proof the macOS tests passed.
+WAIVER_STEP = "Record the waived macOS host job"
+
+
+def macos_waived(jobs):
+    """Whether this run attempt passed its gate by waiving the macOS host job (see `waive_unacquired_macos_host`)."""
+    return any(job.get("name") == "validation" and step.get("name") == WAIVER_STEP and step.get("conclusion") == "success"
+               for job in jobs for step in job.get("steps") or [])
+
+
+def waive_unacquired_macos_host(errors, plan, environment, client=api):
+    """Owner decision 21: a pull request does not wait for a macOS host job that never got a runner.
+
+    The Mac tests run elsewhere (the Mac Codex session), so this is a visible note instead of a red gate. It
+    applies only to a plain pull request plan, only to the macOS host job, and only when every unsuccessful
+    job of the attempt is that job without a step and with GitHub's exact "not acquired" annotation (see
+    `unacquired_macos_jobs`) and every gate error is one that job's absence causes. A macOS job that ran
+    and failed, any other unsuccessful lane, a draft, master and release runs, or any doubt keeps the gate red.
+    Returns (errors, notes)."""
+    if not errors or not isinstance(plan, dict):
+        return errors, []
+    if environment.get("GITHUB_EVENT_NAME") != "pull_request":
+        return errors, []
+    if (plan.get("tier") != "pr" or plan.get("draft") is not False or plan.get("candidate_build") is not False
+            or any(key in plan for key in ("master", "reused")) or plan.get("macos_host") != "host"):
+        return errors, []
+    if not all(error.startswith("selected host:") or error in MACOS_HOST_ERRORS for error in errors):
+        return errors, []
+    if lookup_unacquired_macos_jobs(environment, client) != [MACOS_HOST_JOB_NAME]:
+        return errors, []
+    return [], [f"macOS runner not acquired for {MACOS_HOST_JOB_NAME}: its tests did not run in this run and are not "
+                f"required; the Mac test session covers them. Ignored: {'; '.join(errors)}"]
 
 
 def gate(plan, needs):
@@ -862,10 +903,12 @@ def qualifying_run(run_id, attempt, repository, number, client):
             and number in [pull.get("number") for pull in run.get("pull_requests") or []]):
         return None
     conclusions = {}
-    for job in run_jobs(repository, run_id, attempt, client):
+    jobs = run_jobs(repository, run_id, attempt, client)
+    for job in jobs:
         conclusions.setdefault(job.get("name"), []).append(job.get("conclusion"))
-    # A draft run always fails its aggregate, so success proves it was ready.
-    if any(conclusions.get(name) != ["success"] for name in ("plan", "helpers", "validation")):
+    # A draft run always fails its aggregate, so success proves it was ready. A run that waived its
+    # macOS host job passed without those tests, so a later push cannot plan from it.
+    if any(conclusions.get(name) != ["success"] for name in ("plan", "helpers", "validation")) or macos_waived(jobs):
         return None
     return run
 
@@ -942,7 +985,8 @@ IOS_ON_HOST_STEP = "Compile iOS device and simulator adapters and check simulato
 MACOS_HOST_JOB = "host / host-tests (macos-15)"
 # Units a draft run executes exactly as the ready run would: (the jobs of its
 # called workflow, the jobs that must have passed). The deferred lanes, fuzz
-# (its targets are not in the job record) and helpers always run again.
+# (its targets are not in the job record) and helpers always run again. A draft no
+# longer runs `windows`; its entry only recognizes older drafts that did.
 DRAFT_REUSABLE = {
     "host-linux": ("host / host-tests (ubuntu-24.04, *", (LINUX_CORE_JOB, "host / host-tests (ubuntu-24.04, app)")),
     "macos-host": (MACOS_HOST_JOB, (MACOS_HOST_JOB,)),
@@ -1368,12 +1412,14 @@ def main():
     parser.add_argument("action", choices=("plan", "gate"))
     args = parser.parse_args()
     if args.action == "gate":
-        warnings = []
+        warnings, notes = [], []
         try:
             plan_obj = json.loads(os.environ.get("PLAN", "{}"))
             needs_obj = json.loads(os.environ["NEEDS"])
-            errors = diagnose_gate_failure(gate(plan_obj, needs_obj), os.environ)
-            warnings = advisory_warnings(plan_obj, needs_obj)
+            errors = gate(plan_obj, needs_obj)
+            errors, notes = waive_unacquired_macos_host(errors, plan_obj, os.environ)
+            errors = diagnose_gate_failure(errors, os.environ)
+            warnings = advisory_warnings(plan_obj, needs_obj) + notes
         except (ValueError, KeyError, TypeError) as error:
             errors = [f"invalid validation evidence: {error}"]
         if errors and errors[0].startswith("macOS runner not acquired: re-run"):
@@ -1391,6 +1437,9 @@ def main():
                 if warnings:
                     stream.write("## Advisory lanes\n\n")
                     stream.writelines(f"- {warning}\n" for warning in warnings)
+        if notes and (output := os.environ.get("GITHUB_OUTPUT")):
+            with open(output, "a", encoding="utf-8") as stream:
+                stream.write("macos_waived=true\n")
         if len(errors) == 1 and errors[0].startswith(DRAFT_MESSAGE) and (output := os.environ.get("GITHUB_OUTPUT")):
             with open(output, "a", encoding="utf-8") as stream:
                 stream.write("draft_only=true\n")

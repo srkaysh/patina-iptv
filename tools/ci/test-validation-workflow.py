@@ -37,6 +37,15 @@ class Workflows(unittest.TestCase):
             self.assertRegex(text, rf"(?m)^  {event}:")
         self.assertIn("branches: [master]", text)
 
+    def test_the_waiver_marker_step_matches_the_planner_and_follows_the_gate(self):
+        text = (ROOT / ".github/workflows/validation.yml").read_text()
+        spec = importlib.util.spec_from_file_location("validation_plan", ROOT / "tools/ci/validation-plan.py")
+        plan = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(plan)
+        step = f"      - name: {plan.WAIVER_STEP}\n        if: steps.gate.outputs.macos_waived == 'true'\n"
+        self.assertIn(step, text)
+        self.assertLess(text.index("run: python3 tools/ci/validation-plan.py gate"), text.index(step))
+
     def test_every_ci_helper_test_is_in_the_local_check_wrapper(self):
         wrapper = (ROOT / "tools/check.sh").read_text()
         for path in (ROOT / "tools/ci").glob("test-*.py"):
