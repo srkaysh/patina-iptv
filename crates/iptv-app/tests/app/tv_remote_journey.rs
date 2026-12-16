@@ -1658,7 +1658,7 @@ fn a_cancelled_long_back_does_not_swallow_an_independent_back() {
 /// the release goes to whatever covered the app, never to Patina. The
 /// first Back after returning is the viewer's next step, not that release.
 #[test]
-fn a_long_back_held_across_backgrounding_does_not_swallow_the_next_back() {
+fn a_long_back_held_across_leaving_active_does_not_swallow_the_next_back() {
     const DETAILS: &str = "id:description-scroll >> text:/\\S/";
     let Some(home) = tv_isolated!() else { return };
     let (mut fixture, lifetime, player) = tv(home, |settings| {
@@ -1691,6 +1691,9 @@ fn a_long_back_held_across_backgrounding_does_not_swallow_the_next_back() {
     step(app.set_environment("leave Patina with Back held", |env| {
         env.lifecycle = nsh_core::platform::Lifecycle::Inactive;
     }));
+    // `set_environment` applies the change and runs its effects before it
+    // returns (the exit prompt test asserts right after Inactive, too), so
+    // `lifecycle_lost` has run by here.
     step(app.set_environment("return to Patina", |env| {
         env.lifecycle = nsh_core::platform::Lifecycle::Active;
     }));

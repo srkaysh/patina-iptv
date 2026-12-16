@@ -324,7 +324,7 @@ impl Nav {
     }
 
     /// Ends a held press in one place: the press state here, the Back
-    /// guard and the held controls in [`finish_press`].
+    /// guard and the held controls in [`PressEnding::apply`].
     fn end_press(&mut self, end: PressEnd) -> PressEnding {
         match end {
             PressEnd::Cancelled { key, down_ms } => {
@@ -401,7 +401,8 @@ enum GuardStep {
     ArmForRelease,
 }
 
-/// The effects of an ended press, applied once `Nav` is no longer borrowed.
+/// The effects of an ended press: call [`PressEnding::apply`] once `Nav`
+/// is no longer borrowed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[must_use]
 struct PressEnding {
@@ -433,7 +434,7 @@ impl InputScope {
                         key,
                         down_ms: source.map(|time| time.down_ms),
                     });
-                    finish_press(self.ui, ending);
+                    ending.apply(self.ui);
                 } else {
                     key_event(self.ui, &self.nav, key, phase, source);
                 }
@@ -448,7 +449,7 @@ impl InputScope {
     fn focus_lost(&self) {
         self.owner.run(|| {
             let ending = self.nav.borrow_mut().end_press(PressEnd::FocusLost);
-            finish_press(self.ui, ending);
+            ending.apply(self.ui);
         });
     }
 
@@ -458,7 +459,7 @@ impl InputScope {
     fn lifecycle_lost(&self) {
         self.owner.run(|| {
             let ending = self.nav.borrow_mut().end_press(PressEnd::LifecycleLost);
-            finish_press(self.ui, ending);
+            ending.apply(self.ui);
         });
     }
 }
@@ -618,7 +619,7 @@ pub(crate) fn bind(ui: nsh_core::prelude::Owner) -> InputScope {
             let released = nav.presses.held_key().is_none();
             let ending = nav.end_press(PressEnd::Settled { released });
             drop(nav);
-            finish_press(ui, ending);
+            ending.apply(ui);
         }
     });
     // Treat held keys as released when the app leaves Active (window focus
@@ -857,7 +858,7 @@ fn key_event(
             }
         }
         // As before: the effects follow the prompt's own handling.
-        finish_press(ui, ending);
+        ending.apply(ui);
         return;
     }
     {
@@ -933,7 +934,7 @@ fn key_event(
             let ending = nav
                 .borrow_mut()
                 .end_press(PressEnd::Settled { released: true });
-            finish_press(ui, ending);
+            ending.apply(ui);
         }
     }
     let action = decision.and_then(|d| resolve(ui, &nav.borrow().keymap, d));
@@ -994,7 +995,7 @@ fn key_event(
                 let ending = nav
                     .borrow_mut()
                     .end_press(PressEnd::Settled { released: true });
-                finish_press(ui, ending);
+                ending.apply(ui);
                 if let Some(capture) = captured {
                     log::info!("iptv long press by timer dropped: a prompt took the keys");
                     nav.borrow_mut().cut_short(&capture);
@@ -1179,18 +1180,20 @@ fn release_consumed(ui: nsh_core::prelude::Owner, nav: &Nav, key: RemoteKey) {
     }
 }
 
-/// Applies an ended press's effects: the Back guard first, then the held
-/// controls, as each path did by hand before.
-fn finish_press(ui: nsh_core::prelude::Owner, ending: PressEnding) {
-    match ending.guard {
-        Some(GuardStep::Disarm) => {
-            crate::root::chrome::apply(ui, crate::root::chrome::ChromeCommand::BackGuardPressed)
+impl PressEnding {
+    /// Applies an ended press's effects: the Back guard first, then the
+    /// held controls, as each path did by hand before.
+    fn apply(self, ui: nsh_core::prelude::Owner) {
+        match self.guard {
+            Some(GuardStep::Disarm) => {
+                crate::root::chrome::apply(ui, crate::root::chrome::ChromeCommand::BackGuardPressed)
+            }
+            Some(GuardStep::ArmForRelease) => swallow_release(ui),
+            None => {}
         }
-        Some(GuardStep::ArmForRelease) => swallow_release(ui),
-        None => {}
-    }
-    if ending.release_controls {
-        release_controls(ui);
+        if self.release_controls {
+            release_controls(ui);
+        }
     }
 }
 
