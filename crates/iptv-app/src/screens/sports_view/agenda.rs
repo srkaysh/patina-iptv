@@ -479,7 +479,9 @@ fn card(store: SportsStore, kit: Kit, touch: TouchHook, size: Scale, event: Even
                         let time = store
                             .channel_facts(&event.key, ChoiceOrder::SNAPSHOT)
                             .finished
-                            .unwrap_or_else(|| hub_event_time(&event, store.scores()));
+                            .unwrap_or_else(|| {
+                                hub_event_time(&event, store.scores_for(&event.key))
+                            });
                         if let Some(label) = availability.get() {
                             format!("{time} · {label}")
                         } else {
@@ -550,7 +552,9 @@ fn card(store: SportsStore, kit: Kit, touch: TouchHook, size: Scale, event: Even
                             store
                                 .channel_facts(&event.key, ChoiceOrder::SNAPSHOT)
                                 .finished
-                                .unwrap_or_else(|| hub_event_time(&event, store.scores()))
+                                .unwrap_or_else(|| {
+                                    hub_event_time(&event, store.scores_for(&event.key))
+                                })
                         }))
                         .child(when(
                             move || availability.get().is_some(),

@@ -874,6 +874,14 @@ pub(crate) fn live_score_privacy(ui: Owner) -> crate::kit::listing_labels::Score
     }
 }
 
+/// The game whose replay protects scores on the main surface, if any.
+pub(super) fn protected_replay_event(ui: Owner) -> Option<EventKey> {
+    if crate::root::player::surface(ui).is_some_and(|surface| surface != 0) {
+        return None;
+    }
+    replay_game(ui).map(|game| game.event)
+}
+
 pub(super) fn replay_protects_scores(ui: Owner) -> bool {
     // Secondary windows inherit the hub but own their live playback.
     if crate::root::player::surface(ui).is_some_and(|surface| surface != 0) {

@@ -327,7 +327,14 @@ fn preview_card(
                                 "Preview · OK for full screen"
                             })
                             .to_owned()
-                        } else if store.scores() == Scores::Hidden && !fixture_art {
+                        } else if !fixture_art
+                            && (store.scores() == Scores::Hidden
+                                || store
+                                    .focus()
+                                    .event
+                                    .as_ref()
+                                    .is_some_and(|key| store.replay_shields(key)))
+                        {
                             tr("Current preview").to_owned()
                         } else {
                             label()
@@ -416,7 +423,7 @@ fn header_details(store: SportsStore, kit: Kit, touch: TouchHook, size: Scale) -
                 header.with(|header| {
                     header.event.as_ref().map_or_else(
                         || header.absence_line.clone().unwrap_or_default(),
-                        |event| header_time(event, store.scores(), store.now()),
+                        |event| header_time(event, store.scores_for(&event.key), store.now()),
                     )
                 })
             })
