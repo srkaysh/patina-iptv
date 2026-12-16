@@ -241,6 +241,52 @@ fn ui_parameter_counter_handles_refs_paths_generics_and_tests() {
     assert_eq!(ui_parameter_functions(&shipped(source)), 3);
 }
 
+/// Functions of `guide/lists.rs` that drop an owed groups-column preview and
+/// then take a tap step themselves, other than `tap_list` which owns the order.
+fn taps_that_order_themselves(source: &str) -> Vec<String> {
+    shipped(source)
+        .split("\n}\n")
+        .filter(|body| body.contains("forgo_preview(") && body.contains("FocusStep::Tap"))
+        .filter(|body| !body.contains("fn tap_list("))
+        .map(|body| {
+            body.lines()
+                .find(|l| l.contains("fn "))
+                .unwrap_or("")
+                .trim()
+                .to_owned()
+        })
+        .collect()
+}
+
+/// A tap in the guide drops a step's owed preview and takes its step through
+/// `guide::lists::tap_list`; callers do not order the two themselves.
+#[test]
+fn guide_taps_order_forgo_and_step_in_one_place() {
+    let (root, files) = app_sources();
+    let lists = files
+        .iter()
+        .find(|file| file_name(&root, file) == "guide/lists.rs")
+        .unwrap();
+    let source = std::fs::read_to_string(lists).unwrap();
+    let problems = taps_that_order_themselves(&source);
+    assert!(
+        problems.is_empty(),
+        "forgo_preview and a tap step together outside `tap_list`: {problems:?}"
+    );
+    assert!(
+        source.contains("fn tap_list("),
+        "guide::lists::tap_list is gone"
+    );
+}
+
+#[test]
+fn tap_order_check_finds_a_caller_that_orders_itself() {
+    let own = "fn tap_rail(ui: Owner, i: usize) {\n    forgo_preview(ui);\n    step(ui, FocusStep::TapRail(i));\n}\n";
+    assert_eq!(taps_that_order_themselves(own).len(), 1);
+    let owner = "fn tap_list(ui: Owner, s: FocusStep) {\n    forgo_preview(ui);\n    step(ui, FocusStep::TapRail(0));\n}\n";
+    assert!(taps_that_order_themselves(owner).is_empty());
+}
+
 /// Files other than the game guide's own route and Sports that start a
 /// game from a guide listing.
 fn game_listing_routes(file: &str, source: &str) -> bool {
