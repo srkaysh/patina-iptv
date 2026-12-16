@@ -134,22 +134,23 @@ root/guide.rs	step_focus	command	-
 root/guide.rs	store	fact	-
 root/guide.rs	visible_rows	entry-point	The input scope and dispatch handles are used by both windows, and pre-ready and retired scopes may be absent.
 root/guide.rs	visible_rows_untracked	fact	-
-root/live_tune.rs	LiveTuneEpoch::advance	forwarder	-
-root/live_tune.rs	LiveTuneEpoch::auxiliary	forwarder	-
+root/live_tune.rs	LiveTuneEpoch::advance	builder-or-workflow	-
+root/live_tune.rs	LiveTuneEpoch::auxiliary	builder-or-workflow	-
 root/live_tune.rs	LiveTuneEpoch::auxiliary_current	builder-or-workflow	-
-root/live_tune.rs	LiveTuneEpoch::begin	forwarder	-
+root/live_tune.rs	LiveTuneEpoch::begin	builder-or-workflow	-
 root/live_tune.rs	LiveTuneEpoch::cancel_selection	forwarder	-
 root/live_tune.rs	LiveTuneEpoch::choose_live	builder-or-workflow	-
 root/live_tune.rs	LiveTuneEpoch::continues	builder-or-workflow	-
 root/live_tune.rs	LiveTuneEpoch::has_deferred_reauthorization	forwarder	-
 root/live_tune.rs	LiveTuneEpoch::is_current	builder-or-workflow	-
+root/live_tune.rs	LiveTuneEpoch::is_live	builder-or-workflow	-
 root/live_tune.rs	LiveTuneEpoch::is_original	builder-or-workflow	-
 root/live_tune.rs	LiveTuneEpoch::leave	builder-or-workflow	-
 root/live_tune.rs	LiveTuneEpoch::main_request	builder-or-workflow	-
 root/live_tune.rs	LiveTuneEpoch::new	builder-or-workflow	-
 root/live_tune.rs	LiveTuneEpoch::next_auxiliary	builder-or-workflow	-
 root/live_tune.rs	LiveTuneEpoch::of	builder-or-workflow	-
-root/live_tune.rs	LiveTuneEpoch::on_switch_cancel	forwarder	-
+root/live_tune.rs	LiveTuneEpoch::on_switch_cancel	builder-or-workflow	-
 root/live_tune.rs	LiveTuneEpoch::pending_at	builder-or-workflow	-
 root/live_tune.rs	LiveTuneEpoch::provide	forwarder	-
 root/live_tune.rs	LiveTuneEpoch::reopen	builder-or-workflow	-

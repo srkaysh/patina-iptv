@@ -97,8 +97,6 @@ impl Pending {
 /// cancels on drop. The work's identity, kind and stage live in the live-tune
 /// state, which is the only owner of them.
 struct PendingWork {
-    /// The ticket of the work it holds the control for.
-    ticket: u64,
     control: InspectionControl,
 }
 
@@ -274,15 +272,18 @@ fn end(ui: Owner, why: Why) {
 }
 
 /// The machine ended the work `ticket` in `slot`: drop its inspection
-/// control, unless a newer hold has taken the slot since.
+/// control, unless the state already holds a different ticket there (a newer
+/// hold took the slot since, and the control is its).
 pub(super) fn drop_work(ui: Owner, slot: usize, ticket: u64) {
+    if LiveTuneEpoch::of(ui)
+        .and_then(|epoch| epoch.pending_at(slot))
+        .is_some_and(|held| held.ticket != ticket)
+    {
+        return;
+    }
     if let Some(pending) = Pending::on(ui, slot) {
         // Dropping the work cancels its inspection.
-        let _ = pending.try_with(|pending| {
-            if pending.as_ref().is_some_and(|work| work.ticket == ticket) {
-                pending.take();
-            }
-        });
+        let _ = pending.try_with(|pending| pending.take());
     }
 }
 
@@ -603,7 +604,6 @@ fn choose(
     let control = InspectionControl::default();
     pending.try_with(|pending| {
         *pending = Some(PendingWork {
-            ticket: tune.id.origin.get(),
             control: control.clone(),
         });
     });
@@ -1131,7 +1131,6 @@ pub(super) fn install_test_pending(
     };
     slot.try_with(|pending| {
         *pending = Some(PendingWork {
-            ticket: tune.id.origin.get(),
             control: InspectionControl::default(),
         });
     });
