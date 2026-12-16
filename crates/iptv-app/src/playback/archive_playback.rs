@@ -1,6 +1,6 @@
 //! Explicit archive choices keep their list and occurrence through authorization.
 use crate::Playback;
-use crate::playback::player::TuneGroup;
+use crate::playback::tune_ticket::TuneGroup;
 use iptv_core::guide::{Listing, Program, Schedule};
 use iptv_guide::combined::listing_window;
 use iptv_guide::playback::Archive;
@@ -249,7 +249,7 @@ pub(crate) fn select(
             }
         }
     };
-    if let Some(target) = crate::root::live_tune::live_target(ui, channel) {
+    if let Some(target) = crate::wiring::viewing::live_target(ui, channel) {
         crate::wiring::navigation::request_if(ui, target, current, play);
     } else {
         // The built-in generated guide has no provider or protected target.
@@ -281,7 +281,7 @@ pub(crate) fn authorize_sports_listing(
             play(channel, program, choice.window());
         }
     };
-    if let Some(target) = crate::root::live_tune::live_target(ui, channel) {
+    if let Some(target) = crate::wiring::viewing::live_target(ui, channel) {
         crate::wiring::navigation::request_if(ui, target, current, play);
     } else {
         play();

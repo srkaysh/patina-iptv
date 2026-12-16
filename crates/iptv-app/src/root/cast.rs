@@ -207,7 +207,7 @@ pub(crate) fn hooks(
         cancel_external_handoff: Rc::new(move || {
             crate::playback::external_player::cancel_pending(ui);
         }),
-        live_target: Rc::new(move |channel| crate::root::live_tune::live_target(ui, channel)),
+        live_target: Rc::new(move |channel| crate::wiring::viewing::live_target(ui, channel)),
         is_cast_chooser_open: Rc::new(move || {
             crate::root::chooser::open_kind(ui) == Some(ChooserKind::Cast)
         }),

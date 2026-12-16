@@ -19,11 +19,13 @@ use nsh_core::prelude::{
 
 use crate::{
     Playback,
-    playback::player::{self, PreparedSports},
-    root::live_tune::{
-        Link, LiveTuneEpoch, Stage, TuneId, TuneKind, TuneRequest, live_target, stage_active,
+    playback::{
+        player::{self, PreparedSports},
+        tune_ticket::{TuneId, TuneKind, TuneRequest},
     },
+    root::live_tune::{Link, LiveTuneEpoch, Stage, stage_active},
     stores::window::WindowSet,
+    wiring::viewing::live_target,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

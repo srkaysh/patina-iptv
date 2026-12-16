@@ -205,7 +205,7 @@ pub(crate) fn hooks(
             .iter()
             .filter_map(|&ch| match scope {
                 Scope::Playlist(source, _) => {
-                    let target = crate::root::live_tune::live_target(ui, ch)?;
+                    let target = crate::wiring::viewing::live_target(ui, ch)?;
                     (target.source == source.0).then_some((target.id, ch))
                 }
                 Scope::AllFavorites => Some((catalog.channel_key(ch)?, ch)),

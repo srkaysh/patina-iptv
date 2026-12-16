@@ -25,9 +25,8 @@ use nsh_core::prelude::*;
 
 use crate::kit::i18n::{tr, trf};
 use crate::kit::sports_words::{SpokenMatchup, fixture_noun, label_with_lock};
-use crate::root::live_tune::{
-    PriorLive, TuneId, channel_identity, played_live_key, tune_registered,
-};
+use crate::playback::tune_ticket::TuneId;
+use crate::root::live_tune::{PriorLive, channel_identity, played_live_key, tune_registered};
 use crate::root::sports_tune::SportsPlaybackAction;
 use crate::shell::input::InputOwner;
 use crate::stores::sports::ChoiceOrder;

@@ -12,7 +12,7 @@
 //! blocked one, or one the store no longer has starts as before, once the
 //! guide is shown (`player::source_ready`).
 
-use crate::playback::player::TuneGroup;
+use crate::playback::tune_ticket::TuneGroup;
 use iptv_core::playback::PlaySource;
 use iptv_guide::combined::{CombinedSchedule, qualified_key, split_key};
 use iptv_guide::playback::{Resolution, resolve};

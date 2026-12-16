@@ -7,8 +7,11 @@ use iptv_presentation::{
 };
 use nsh_core::prelude::{Owner, batch, untracked};
 
-use super::{Link, LiveTuneEpoch, TuneId};
-use crate::{Playback, playback::player::TuneGroup};
+use super::{Link, LiveTuneEpoch};
+use crate::{
+    Playback,
+    playback::tune_ticket::{TuneGroup, TuneId},
+};
 use iptv_presentation::playback::tune::Event;
 
 /// The holder has already consumed this transition. Deliver it directly
