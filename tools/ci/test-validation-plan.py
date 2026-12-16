@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """PR selection and aggregate failures use the same explicit validation plan."""
-from contextlib import redirect_stderr
+from contextlib import redirect_stderr, redirect_stdout
 import importlib.util
 import io
 from pathlib import Path
@@ -163,6 +163,12 @@ class FakeGitHub:
         raise OSError("synthetic HTTP 404")
 
 
+def waived_jobs():
+    """The run's jobs when its gate passed by waiving a macOS host job that never got a runner."""
+    step = {"name": v.WAIVER_STEP, "conclusion": "success"}
+    return [dict(job, steps=[*job.get("steps", []), step]) if job["name"] == "validation" else job for job in pr_jobs()]
+
+
 class PullRequestReuse(unittest.TestCase):
     def setUp(self):
         self.github = FakeGitHub()
@@ -185,6 +191,15 @@ class PullRequestReuse(unittest.TestCase):
         self.assertEqual((plan["host"], plan["macos_host"], plan["ios_on_host"]), (True, "host", True))
         self.assertEqual((plan["credentials"], plan["credentials_on_host"]), (True, False))
         self.assertEqual(plan["candidate_build"], True)
+
+    def test_a_run_that_waived_its_macos_host_job_is_no_evidence_for_master(self):
+        self.github.jobs[900, 1] = waived_jobs()
+        self.assertIsNone(self.find())
+        # The recording step skipped (no waiver) leaves the run reusable.
+        skipped = [dict(job, steps=[*job.get("steps", []), {"name": v.WAIVER_STEP, "conclusion": "skipped"}])
+                   if job["name"] == "validation" else job for job in pr_jobs()]
+        self.github.jobs[900, 1] = skipped
+        self.assertIsNotNone(self.find())
 
     def test_tree_mismatch_or_untested_merge_never_qualifies(self):
         self.github.runs = [pr_run(head_commit={"id": HEAD_SHA, "tree_id": "5" * 40})]
@@ -439,6 +454,12 @@ class IncrementalPlan(unittest.TestCase):
         self.assertEqual(v.gate(plan, Aggregate.successful_needs(plan)), [])
         self.assertIn("Planning from ready run 950", self.stderr.getvalue())
 
+    def test_a_ready_run_that_waived_its_macos_host_job_is_not_planned_from(self):
+        self.repo.commit({"crates/iptv-core/src/pr.rs": "pub fn pr() { /* PR fixup */ }\n"}, "fixup")
+        self.assertIsNotNone(self.lookup())
+        self.github.jobs[950, 1] = waived_jobs()
+        self.assertIsNone(self.lookup())
+
     def test_rust_edit_after_a_green_run_plans_its_lanes(self):
         self.repo.commit({"crates/iptv-core/src/pr.rs": "pub fn pr() { /* PR fixup */ }\n"}, "fixup")
         record, plan = self.plan()
@@ -676,8 +697,11 @@ class DraftReadyReuse(unittest.TestCase):
         self.assertTrue(whole["host"] and whole["windows"] and whole["android"])
         self.assertEqual((plan["host"], plan["windows"], plan["android"], plan["macos_host"]), (False, False, False, "skip"))
         # Every lane the draft deferred still runs, exactly as a whole-PR plan selects it.
+        # (Windows is the exception here only because this fixture's draft run, from before drafts
+        # deferred it, ran and passed it; `test_a_draft_no_longer_runs_windows_...` covers the new rule.)
         for lane in v.DRAFT_DEFERRED:
-            self.assertEqual(plan[lane], whole[lane], lane)
+            if lane != "windows":
+                self.assertEqual(plan[lane], whole[lane], lane)
         self.assertEqual(draft["deferred"], [lane for lane in (*v.DRAFT_DEFERRED, "fuzz") if whole[lane]])
         self.assertEqual(plan["fuzz"], whole["fuzz"])
         self.assertEqual(plan["draft_reused"], record)
@@ -1339,8 +1363,11 @@ class Aggregate(unittest.TestCase):
             self.assertTrue(ready[lane], lane)
             self.assertFalse(draft[lane], lane)
         self.assertEqual(draft["package_matrix"], {"include": []})
-        for lane in ("host", "windows", "android", "credentials", "stress"):
+        for lane in ("host", "android", "credentials", "stress"):
             self.assertEqual(draft[lane], ready[lane], lane)
+        # The Windows test lanes (core and app) wait for the ready run (decision 21).
+        self.assertTrue(ready["windows"])
+        self.assertFalse(draft["windows"])
         self.assertEqual(ready["macos_host"], "host")
         self.assertEqual(draft["macos_host"], "skip")
         self.assertTrue(ready["ios_on_host"])
@@ -1352,13 +1379,31 @@ class Aggregate(unittest.TestCase):
         errors = v.gate(draft, self.successful_needs(draft))
         self.assertEqual(len(errors), 1)
         self.assertIn("Validation deferred for draft pull request", errors[0])
-        self.assertIn("packages, windows-package, smoke", errors[0])
+        self.assertIn("windows, packages, windows-package, smoke", errors[0])
         self.assertEqual(v.gate(ready, self.successful_needs(ready)), [])
         # A failing lane is still reported beside the draft notice.
         needs = self.successful_needs(draft)
         needs["host"]["result"] = "failure"
         self.assertIn("selected host: failure", v.gate(draft, needs))
         self.assertEqual(v.select(["docs/ci.md"], draft=True)["deferred"], [])
+
+    def test_a_draft_no_longer_runs_windows_and_the_ready_run_selects_it_as_before(self):
+        for paths in ([".github/actions/setup/action.yml"], ["crates/iptv-app/src/lib.rs"]):
+            draft = v.select(paths, draft=True)
+            ready = v.select(paths)
+            self.assertFalse(draft["windows"], paths)
+            self.assertIn("windows", draft["deferred"], paths)
+            self.assertTrue(ready["windows"], paths)
+            self.assertNotIn("windows", ready["deferred"], paths)
+        # A draft that selects no Windows lane has nothing of it to defer; docs stay unselected either way.
+        self.assertFalse(v.select(["docs/ci.md"], draft=True)["windows"])
+        self.assertNotIn("windows", v.select(["docs/ci.md"], draft=True)["deferred"])
+        # Master and merge candidates are unchanged: only a draft pull request run defers lanes.
+        self.assertTrue(v.select([".github/actions/setup/action.yml"], tier="full")["windows"])
+        # A draft run that did not run Windows leaves the ready run to select it.
+        record = {"run_id": 960, "attempt": 1, "head_sha": "a" * 40, "lanes": ["host-linux", "android"]}
+        plan = v.select([".github/actions/setup/action.yml"], draft_reuse=record)
+        self.assertTrue(plan["windows"])
 
     def test_gate_marks_only_a_clean_draft_and_still_fails(self):
         draft = v.select(["tools/ci/validation-plan.py"], draft=True)
@@ -2140,6 +2185,131 @@ class UnacquiredMacOSGate(unittest.TestCase):
         self.assertEqual(v.diagnose_gate_failure(["selected host: failure"], self.ENV, boom),
                          ["selected host: failure"])
         self.assertEqual(len(called), 1)
+
+
+# Real jobs of two past first-attempt PR runs, slimmed to what the waiver reads (owner decision 21): run 49636385991,
+# whose macOS host job never got a runner, and run 49598150542, where a macOS test failed beside a cancelled smoke job.
+PAST_RUNS = v.json.loads(r"""{"not_acquired": {"jobs": [{"id": 152874445629, "name": "host / host-tests (macos-15)", "status": "completed", "conclusion": "cancelled", "check_run_url": "https://api.github.com/repos/teng-lin/patina-iptv/check-runs/152874445629", "steps": []}, {"id": 152914839322, "name": "validation", "status": "completed", "conclusion": "failure", "check_run_url": "https://api.github.com/repos/teng-lin/patina-iptv/check-runs/152914839322", "steps": [{"name": "Require every selected lane to pass", "conclusion": "failure"}]}], "annotations": {"152874445629": [{"annotation_level": "failure", "message": "The job was not acquired by Runner of type hosted even after multiple attempts"}]}}, "real_failure": {"jobs": [{"id": 152734599750, "name": "host / host-tests (macos-15)", "status": "completed", "conclusion": "failure", "check_run_url": "https://api.github.com/repos/teng-lin/patina-iptv/check-runs/152734599750", "steps": [{"name": "step", "conclusion": null}, {"name": "step", "conclusion": null}]}, {"id": 152749432918, "name": "smoke / smoke (tablet, google_apis, pixel_tablet)", "status": "completed", "conclusion": "cancelled", "check_run_url": "https://api.github.com/repos/teng-lin/patina-iptv/check-runs/152749432918", "steps": []}, {"id": 152766967811, "name": "validation", "status": "completed", "conclusion": "failure", "check_run_url": "https://api.github.com/repos/teng-lin/patina-iptv/check-runs/152766967811", "steps": [{"name": "Require every selected lane to pass", "conclusion": "failure"}]}, {"id": 152772532642, "name": "matrix.context", "status": "completed", "conclusion": "cancelled", "check_run_url": "https://api.github.com/repos/teng-lin/patina-iptv/check-runs/152772532642", "steps": []}, {"id": 152772533238, "name": "seal-candidate", "status": "completed", "conclusion": "cancelled", "check_run_url": "https://api.github.com/repos/teng-lin/patina-iptv/check-runs/152772533238", "steps": []}], "annotations": {"152749432918": [{"annotation_level": "failure", "message": "Canceling since a higher priority waiting request for validation-pr-1011 exists"}], "152772532642": [], "152772533238": []}}}""")
+
+
+class WaiveUnacquiredMacOSHost(unittest.TestCase):
+    ENV = {**UnacquiredMacOSGate.ENV, "GITHUB_EVENT_NAME": "pull_request"}
+    MAC = "host / host-tests (macos-15)"
+
+    @staticmethod
+    def past(name):
+        record = PAST_RUNS[name]
+        return record["jobs"], {int(job_id): items for job_id, items in record["annotations"].items()}
+
+    @staticmethod
+    def pr_plan(paths=("crates/iptv-core/src/guide.rs",), **options):
+        return v.select(list(paths), **options)
+
+    def waive(self, errors, plan, jobs, annotations):
+        return v.waive_unacquired_macos_host(errors, plan, self.ENV, UnacquiredMacOSGate.client(jobs, annotations))
+
+    def test_the_real_unacquired_run_is_waived_with_a_visible_note(self):
+        plan = self.pr_plan()
+        self.assertEqual(plan["macos_host"], "host")
+        errors, notes = self.waive(["selected host: failure", "macOS host checks did not report success"], plan,
+                                   *self.past("not_acquired"))
+        self.assertEqual(errors, [])
+        self.assertEqual(len(notes), 1)
+        self.assertIn("macOS runner not acquired for host / host-tests (macos-15)", notes[0])
+        self.assertIn("selected host: failure", notes[0])
+
+    def test_the_application_harness_and_ios_evidence_of_that_job_are_waived_too(self):
+        plan = self.pr_plan(("crates/iptv-app/src/lib.rs",))
+        self.assertTrue(plan["macos_app"])
+        errors = ["selected host: cancelled", "macOS host checks did not report success",
+                  "selected macOS application harness did not report success"]
+        self.assertEqual(self.waive(errors, plan, *self.past("not_acquired"))[0], [])
+
+    def test_the_real_macos_test_failure_still_fails_the_gate(self):
+        errors = ["selected host: failure", "macOS host checks did not report success"]
+        kept, notes = self.waive(errors, self.pr_plan(), *self.past("real_failure"))
+        self.assertEqual((kept, notes), (errors, []))
+
+    def test_nothing_else_is_waived(self):
+        jobs, annotations = self.past("not_acquired")
+        errors = ["selected host: failure"]
+        draft = v.select(["crates/iptv-core/src/guide.rs"], draft=True)
+        master = {"base": "a" * 40, "run_id": 80, "paths": ["crates/iptv-core/src/guide.rs"], "pr_run": None}
+        for name, plan in {
+            "a draft": draft,
+            "a full tier": v.select([], "full"),
+            "a release tier": v.select([], "release"),
+            "a master candidate": v.select([], "release", candidate_build=True),
+            "a scoped master": v.select(master["paths"], master=master),
+            "no macOS host selected": self.pr_plan(("docs/ci.md",)),
+            "no plan": None,
+        }.items():
+            with self.subTest(name):
+                self.assertEqual(self.waive(errors, plan, jobs, annotations), (errors, []))
+
+    def test_only_a_pull_request_event_is_waived(self):
+        errors = ["selected host: failure"]
+        for event in ("merge_group", "workflow_dispatch", "push", "schedule", ""):
+            with self.subTest(event):
+                client = UnacquiredMacOSGate.client(*self.past("not_acquired"))
+                self.assertEqual(v.waive_unacquired_macos_host(
+                    errors, self.pr_plan(), {**self.ENV, "GITHUB_EVENT_NAME": event}, client), (errors, []))
+
+    def test_an_error_the_macos_job_does_not_explain_keeps_the_gate_red(self):
+        plan = self.pr_plan()
+        for other in ("selected windows: failure", "change detection did not succeed",
+                      "validation helper checks did not succeed", "selected packages: cancelled",
+                      "selected credentials: missing successful host verification", "invalid selection for host"):
+            with self.subTest(other):
+                errors = ["selected host: failure", other]
+                self.assertEqual(self.waive(errors, plan, *self.past("not_acquired")), (errors, []))
+
+    def test_another_unsuccessful_job_or_a_missing_annotation_keeps_the_gate_red(self):
+        jobs, annotations = self.past("not_acquired")
+        errors = ["selected host: failure"]
+        linux = {"id": 7, "name": "host / host-tests (ubuntu-24.04, core)", "status": "completed",
+                 "conclusion": "failure", "steps": [{"name": "Run", "conclusion": "failure"}]}
+        package = {"id": 8, "name": "packages / package (macos, macos-15)", "status": "completed",
+                   "conclusion": "cancelled", "steps": [],
+                   "check_run_url": "https://api.github.com/repos/teng-lin/patina-iptv/check-runs/8"}
+        cases = {
+            "a Linux failure": ([*jobs, linux], annotations),
+            "an unacquired macOS package job": ([*jobs, package], {**annotations, 8: annotations[152874445629]}),
+            "a generic cancel": (jobs, {152874445629: [{"annotation_level": "failure", "message": "Canceled"}]}),
+            "no annotation": (jobs, {}),
+        }
+        for name, (case_jobs, case_annotations) in cases.items():
+            with self.subTest(name):
+                self.assertEqual(self.waive(errors, self.pr_plan(), case_jobs, case_annotations), (errors, []))
+
+    def test_a_lookup_failure_or_a_passing_gate_changes_nothing(self):
+        def boom(*args, **kwargs):
+            raise OSError("network unavailable")
+
+        errors = ["selected host: failure"]
+        self.assertEqual(v.waive_unacquired_macos_host(errors, self.pr_plan(), self.ENV, boom), (errors, []))
+        self.assertEqual(v.waive_unacquired_macos_host(errors, self.pr_plan(), {}, boom), (errors, []))
+        self.assertEqual(v.waive_unacquired_macos_host([], self.pr_plan(), self.ENV, boom), ([], []))
+
+    def test_the_gate_command_passes_with_a_warning_for_the_real_unacquired_run(self):
+        plan = self.pr_plan()
+        needs = Aggregate.successful_needs(plan)
+        needs["host"]["result"] = "failure"
+        del needs[plan["macos_host"]]["outputs"]["macos-host-verified"]
+        with tempfile.TemporaryDirectory() as temp:
+            summary, output = Path(temp) / "summary", Path(temp) / "output"
+            output.touch()
+            env = {"PLAN": v.json.dumps(plan), "NEEDS": v.json.dumps(needs), "GITHUB_STEP_SUMMARY": str(summary),
+                   "GITHUB_OUTPUT": str(output), **self.ENV}
+            # The job lookup is covered above; here the gate command is driven from its environment.
+            with mock.patch.dict(os.environ, env, clear=True), mock.patch.object(
+                    v, "lookup_unacquired_macos_jobs", return_value=[self.MAC]), mock.patch.object(
+                    v.sys, "argv", ["validation-plan.py", "gate"]), redirect_stderr(io.StringIO()) as stderr, \
+                    redirect_stdout(io.StringIO()):
+                self.assertEqual(v.main(), 0)
+            self.assertIn("macOS runner not acquired for host / host-tests (macos-15)", summary.read_text())
+            self.assertIn("macos_waived=true", output.read_text())
+            self.assertIn("not acquired", stderr.getvalue())
 
 
 if __name__ == "__main__":

@@ -356,6 +356,11 @@ jobs:
           NEEDS: ${{ toJSON(needs) }}
           GH_TOKEN: ${{ github.token }}
         run: python3 tools/ci/validation-plan.py gate
+      # A passed gate that waived a macOS host job nobody got a runner for says so in the jobs API, so no later
+      # plan (incremental, scoped master) takes this run as proof that the macOS tests passed.
+      - name: Record the waived macOS host job
+        if: steps.gate.outputs.macos_waived == 'true'
+        run: echo "The macOS host job never got a runner; this run is not evidence that macOS tests passed"
       # Expose the reason in the jobs API without changing the failed gate.
       - name: Record draft-only deferral
         if: failure() && steps.gate.outputs.draft_only == 'true'
