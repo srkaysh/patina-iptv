@@ -2454,7 +2454,7 @@ mod tests {
                     |id| started_id.set(Some(id)),
                 );
                 let id_1 = started_id.get().expect("registered tune id for channel 1");
-                assert_eq!(fx.player.starting_selection(), Some(id_1));
+                assert_eq!(fx.starting(), Some(id_1));
                 crate::root::live_tune::cancel(ui, id_1, Some(stale_prior));
                 assert_eq!(
                     crate::root::player::playing_untracked(ui),
@@ -2567,7 +2567,7 @@ mod tests {
                 });
 
                 // Register unverified game B through tune_registered so channel 1 is genuinely
-                // published on surface 0 with starting_selection() == Some(id) before Ready.
+                // published on surface 0 with fx.starting() == Some(id) before Ready.
                 let sel_b = Selection {
                     game: sample_game("game-unverified-b", ch1_id, true),
                     ask: true,
@@ -2588,7 +2588,7 @@ mod tests {
                     },
                 );
                 let id_b = captured_id.expect("registered tune id for unverified game B");
-                assert_eq!(fx.player.starting_selection(), Some(id_b));
+                assert_eq!(fx.starting(), Some(id_b));
                 assert_eq!(
                     watch
                         .pending
@@ -2602,7 +2602,7 @@ mod tests {
                 // fullscreen -> abandon_unstarted), which must preserve the published starting
                 // selection on channel 1.
                 abandon_unstarted(ui);
-                assert_eq!(fx.player.starting_selection(), Some(id_b));
+                assert_eq!(fx.starting(), Some(id_b));
                 assert_eq!(crate::root::player::playing_untracked(ui), Some(1));
 
                 // 3. Before Ready, viewer chooses "watch this channel now" (root/sports.rs):
@@ -2631,7 +2631,7 @@ mod tests {
                     "row 45 fix: sports_watch::hand_off_to_channel clears watch.pending.prior_live before play_recent"
                 );
 
-                assert_eq!(fx.player.starting_selection(), Some(id_b));
+                assert_eq!(fx.starting(), Some(id_b));
                 // 5. With watch.pending == None, sports_watch::abandon must still retire a
                 // pending verified sports_tune Select choice (clearing its viewing reservation).
                 assert!(env.runtime.reserve_viewing(0, env.source_id));
@@ -2729,7 +2729,7 @@ mod tests {
                     },
                 )(ordinary.id);
                 assert!(epoch.has_deferred_reauthorization());
-                assert!(fx.player.abandoned(connecting_session));
+                assert!(fx.abandoned(connecting_session));
                 abandon_unstarted(ui);
                 assert_eq!(
                     crate::root::player::playing_untracked(ui),
@@ -2768,7 +2768,7 @@ mod tests {
                 )
                 .expect("pending verified select");
                 assert!(
-                    fx.player.abandoned(connecting_session),
+                    fx.abandoned(connecting_session),
                     "request_selection marks connecting session Superseded"
                 );
                 watch.pending.set(Some(Pending {

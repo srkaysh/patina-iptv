@@ -1819,7 +1819,7 @@ mod tests {
                     |id| started.set(Some(id)),
                 );
                 let id = started.get().expect("registered tune id");
-                assert_eq!(fx.player.starting_selection(), Some(id));
+                assert_eq!(fx.starting(), Some(id));
 
                 // Back asks for channel 0 again, and a cast request refuses it.
                 fx.cast.set_busy_for_test(true);
