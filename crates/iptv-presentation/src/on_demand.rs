@@ -50,8 +50,8 @@ impl Timeline {
     pub fn step(&mut self, delta_ms: i64) -> Option<Seek> {
         self.seek_to(self.position_ms.saturating_add_signed(delta_ms))
     }
-    pub fn progress(self, ended: bool) -> Progress {
-        Progress::observed(self.position_ms, self.duration_ms, ended)
+    pub fn progress(self, tail: iptv_core::on_demand::Tail, ended: bool) -> Progress {
+        Progress::observed_as(tail, self.position_ms, self.duration_ms, ended)
     }
 }
 
