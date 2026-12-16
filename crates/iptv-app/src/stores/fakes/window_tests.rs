@@ -219,7 +219,21 @@ fn w_typed_main_stores_are_hidden_during_secondary_construction() {
 static CONSTRUCTION_CHECKS_RAN: std::sync::atomic::AtomicBool =
     std::sync::atomic::AtomicBool::new(false);
 
+/// One main window at a time per process. The app root activates the
+/// process-wide diagnostics storage for its data directory
+/// (`shell/app.rs` `ready_app`), and every fixture has its own directory, so
+/// two of them alive together trip its directory check.
+fn one_main_window() -> std::sync::MutexGuard<'static, ()> {
+    static MAIN_WINDOW: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    MAIN_WINDOW
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
 fn a_secondary_cannot_resolve_the_main_store_set() {
+    // Held until the windows are disposed, which happens in the deferred
+    // checks below, after this function has returned.
+    let main_window = one_main_window();
     let directory = tempfile::tempdir().unwrap();
     let mut ports = iptv_runtime::Ports::new(directory.path().to_owned(), |_| {
         Ok(iptv_runtime::model::DatabaseKey::from_bytes([0x44; 32]))
@@ -311,6 +325,7 @@ fn a_secondary_cannot_resolve_the_main_store_set() {
         assert!(WindowSet::of(sibling).is_none());
         assert!(matches!(WindowSet::of(main), Some(WindowSet::Main(_))));
         main.dispose();
+        drop(main_window);
         CONSTRUCTION_CHECKS_RAN.store(true, std::sync::atomic::Ordering::Release);
     });
 }
@@ -1459,6 +1474,7 @@ fn a_sibling_player_window_has_no_sports_when_settings_turn_them_off() {
 }
 
 fn sibling_player_window(sports_on: bool) {
+    let _main_window = one_main_window();
     let directory = tempfile::tempdir().unwrap();
     let mut ports = iptv_runtime::Ports::new(directory.path().to_owned(), |_| {
         Ok(iptv_runtime::model::DatabaseKey::from_bytes([0x44; 32]))
