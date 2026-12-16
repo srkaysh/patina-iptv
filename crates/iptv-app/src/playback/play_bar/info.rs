@@ -395,7 +395,7 @@ fn badge(
 /// The compact bar has room for a channel name only when it gives nothing
 /// away: a scored name is blanked whenever scores are hidden.
 fn compact_channel_name(name: String, privacy: crate::kit::listing_labels::ScorePrivacy) -> String {
-    if privacy.hides_playback() && looks_scored(&name) {
+    if privacy.hides_history() && looks_scored(&name) {
         String::new()
     } else {
         name
