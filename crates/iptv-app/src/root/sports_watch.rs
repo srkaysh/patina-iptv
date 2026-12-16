@@ -509,6 +509,10 @@ fn commit(ui: Owner, watch: Watch, id: TuneId, selection: Selection) {
             watch.asking.set(None);
         }
     }
+    // Deliberately not `present_started`: `Direct` is full screen then the
+    // play bar hidden, with no panel, and only this function does that (a
+    // `Started` variant would serve one caller); the replay banner below
+    // depends on the game's fixture start. Pinned by `pending_order` tests.
     match fullscreen {
         Some(Fullscreen::Direct) => {
             enter_fullscreen(ui);
