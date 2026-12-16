@@ -64,6 +64,20 @@ impl<S: Clone + PartialEq> Routes<S> {
         self.remove_group(group)
     }
 
+    /// Closes the first open surface `matching` (and its group), for a
+    /// surface that carries data, which `close` cannot name.
+    pub fn close_matching(&mut self, matching: impl Fn(&S) -> bool) -> Vec<S> {
+        let Some(group) = self
+            .entries
+            .iter()
+            .find(|(open, _)| matching(open))
+            .map(|(_, group)| *group)
+        else {
+            return Vec::new();
+        };
+        self.remove_group(group)
+    }
+
     /// Back: closes the top surface with the surfaces it was opened together
     /// with. Returns the closed surfaces, bottom to top; empty when nothing
     /// is open.
@@ -95,6 +109,11 @@ impl<S: Clone + PartialEq> Routes<S> {
         at.checked_sub(1)
             .and_then(|below| self.entries.get(below))
             .map(|(surface, _)| surface)
+    }
+
+    /// The first open surface `matching`.
+    pub fn find(&self, matching: impl Fn(&S) -> bool) -> Option<&S> {
+        self.surfaces().find(|surface| matching(surface))
     }
 
     /// The open surfaces, bottom to top.
@@ -187,6 +206,24 @@ mod tests {
         assert_eq!(routes.below(&Search), Some(&Settings));
         assert_eq!(routes.back(), [Search]);
         assert!(routes.is_top(&Settings));
+    }
+
+    #[test]
+    fn a_surface_that_carries_data_is_closed_by_what_it_matches() {
+        let mut routes = Routes::default();
+        routes.open((1, "search"));
+        routes.open((2, "game"));
+        assert_eq!(routes.find(|(_, kind)| *kind == "game"), Some(&(2, "game")));
+        assert_eq!(
+            routes.close_matching(|(_, kind)| *kind == "game"),
+            [(2, "game")]
+        );
+        assert!(
+            routes
+                .close_matching(|(_, kind)| *kind == "game")
+                .is_empty()
+        );
+        assert!(routes.is_top(&(1, "search")));
     }
 
     #[test]
