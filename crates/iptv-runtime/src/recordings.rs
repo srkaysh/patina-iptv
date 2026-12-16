@@ -938,7 +938,7 @@ impl Runtime {
             }
             (_, result) => result?,
         };
-        let target = iptv_core::parental::Target::live(request.source, request.channel.as_str());
+        let target = iptv_core::parental::Target::recording(&request);
         self.parental_check(&target)
             .await
             .map_err(|_| Error::unavailable("Unlock this recording with the parental PIN"))?;
@@ -1403,8 +1403,7 @@ impl Runtime {
             .read(move |store| store.recording_job(id))
             .await?
             .ok_or_else(|| Error::unavailable("Recording unavailable"))?;
-        let target =
-            iptv_core::parental::Target::live(job.request.source, job.request.channel.as_str());
+        let target = iptv_core::parental::Target::recording(&job.request);
         self.parental_check(&target)
             .await
             .map_err(|_| Error::unavailable("Unlock this recording with the parental PIN"))?;
