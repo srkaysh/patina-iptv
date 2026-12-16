@@ -185,8 +185,14 @@ pub(super) fn dismiss_picker(ui: Owner, include_channel_list: bool) {
     }
 }
 
+/// `end`'s test probe: its state after each step.
 #[cfg(test)]
-pub(super) mod tests {
+pub(super) fn observe_end(ui: Owner) {
+    tests::observe_end(ui);
+}
+
+#[cfg(test)]
+mod tests {
     use std::{cell::RefCell, rc::Rc};
 
     use iptv_core::playback::PlaySource;
@@ -334,7 +340,7 @@ pub(super) mod tests {
         }
     }
 
-    pub(in crate::playback::multiview) fn observe_end(ui: Owner) {
+    pub(super) fn observe_end(ui: Owner) {
         if let Some(EndObservations(observations)) = ui.run(use_context) {
             observations.borrow_mut().push(end_state(ui));
         }
