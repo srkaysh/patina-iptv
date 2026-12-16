@@ -214,6 +214,189 @@ fn decision_checks_distinguish_delegation_from_raw_reads() {
     assert!(violations(consumer, delegated).is_empty());
 }
 
+/// Files that read what is playing through the player store's
+/// `PlayingKind` (`stores/player.rs`) and must not rebuild it.
+const PLAYING_KIND_CONSUMERS: &[&str] = &[
+    "stores/play_bar.rs",
+    "stores/panels.rs",
+    "playback/play_bar.rs",
+    "playback/play_bar/",
+    "playback/player_panels.rs",
+    "playback/player_panels/",
+    "playback/player_keys.rs",
+];
+
+fn playing_kind_violations(file: &str, source: &str) -> Vec<String> {
+    if !PLAYING_KIND_CONSUMERS
+        .iter()
+        .any(|scope| file == *scope || (scope.ends_with('/') && file.starts_with(scope)))
+    {
+        return Vec::new();
+    }
+    let production = shipped(source);
+    let tokens = rust_tokens(&production);
+    let functions = fn_items(&tokens);
+    let mut problems = Vec::new();
+    for (i, &name) in tokens.iter().enumerate() {
+        let previous = i.checked_sub(1).and_then(|j| tokens.get(j)).copied();
+        let before_previous = i.checked_sub(2).and_then(|j| tokens.get(j)).copied();
+        let raw = match (name, previous, before_previous) {
+            // The removed hooks and the raw on-demand signals.
+            ("on_demand_active" | "vod_active", _, _) => true,
+            ("vod" | "recorded", Some("."), _) => true,
+            ("active", Some("::"), Some("on_demand")) => true,
+            // Classifying by the guide position instead of the kind.
+            ("Live" | "CatchUp", Some("::"), Some("Playback")) => true,
+            _ => false,
+        };
+        if !raw {
+            continue;
+        }
+        let caller = functions
+            .iter()
+            .rev()
+            .find(|f| (f.body.0..f.body.1).contains(&i))
+            .map_or("<module>", |f| f.name);
+        // Which program is on screen while a zap waits to tune is the next
+        // step (`on_screen`), not yet owned by the player store.
+        let allowed = matches!(
+            (file, caller, name),
+            ("playback/play_bar/progress.rs", "program", "Live")
+                | ("playback/player_panels/card.rs", "current_listing", "Live")
+        );
+        if !allowed {
+            problems.push(format!(
+                "{file}::{caller} reads {name} directly, ask the player store's PlayingKind"
+            ));
+        }
+    }
+    problems
+}
+
+#[test]
+fn playback_consumers_read_the_player_classification() {
+    let (root, files) = app_sources();
+    let mut problems = Vec::new();
+    for file in files {
+        let source = std::fs::read_to_string(&file).unwrap();
+        problems.extend(playing_kind_violations(&file_name(&root, &file), &source));
+    }
+    assert!(problems.is_empty(), "{}", problems.join("\n"));
+}
+
+#[test]
+fn playing_kind_check_distinguishes_the_owner_from_raw_reads() {
+    let bar = "playback/play_bar/info.rs";
+    let elsewhere = "root/live_tune.rs";
+    for raw in [
+        "fn f() { (hooks.on_demand_active)(); }",
+        "fn f() { player.vod.with(Option::is_some); }",
+        "fn f() { p.recorded.get(); }",
+        "fn f() { crate::playback::on_demand::active(owner); }",
+        "fn f() { playback == Playback::Live; }",
+        "fn f() { matches!(p, Playback::CatchUp { .. }); }",
+    ] {
+        assert_eq!(playing_kind_violations(bar, raw).len(), 1, "{raw}");
+        assert!(playing_kind_violations(elsewhere, raw).is_empty(), "{raw}");
+    }
+    let owned = r#"
+        fn f() { (hooks.playing_kind)().is_replay(); kind == PlayingKind::CatchUp; }
+        #[cfg(test)]
+        mod tests { fn raw() { playback_kind.set(Playback::Live); } }
+    "#;
+    assert!(playing_kind_violations(bar, owned).is_empty());
+    let on_screen = "fn program() { if (hooks.playback_kind)() == Playback::Live {} }";
+    assert!(playing_kind_violations("playback/play_bar/progress.rs", on_screen).is_empty());
+    assert_eq!(playing_kind_violations(bar, on_screen).len(), 1);
+}
+
+/// Score privacy is one decision, `root::sports_watch::score_privacy`, and its
+/// label projections in `kit::listing_labels`. Callers pass the decision on;
+/// they do not test its parts or re-ask its replay half.
+fn score_privacy_violations(file: &str, source: &str) -> Vec<String> {
+    if file.ends_with("/tests.rs")
+        || file.ends_with("_tests.rs")
+        || matches!(file, "kit/listing_labels.rs" | "root/sports_watch.rs")
+    {
+        return Vec::new();
+    }
+    let production = shipped(source);
+    let tokens = rust_tokens(&production);
+    let functions = fn_items(&tokens);
+    let mut problems = Vec::new();
+    for (i, &name) in tokens.iter().enumerate() {
+        let previous = i.checked_sub(1).and_then(|j| tokens.get(j)).copied();
+        let advice = match (name, previous) {
+            (_, Some("fn")) => continue,
+            ("hides_playback" | "hides_history" | "playback_title_visible", Some(".")) => {
+                "use a kit::listing_labels projection"
+            }
+            ("replay_protects_scores" | "live_score_privacy" | "score_safe_listing", _) => {
+                "ask root::sports_watch for the whole decision"
+            }
+            _ => continue,
+        };
+        let caller = functions
+            .iter()
+            .rev()
+            .find(|f| (f.body.0..f.body.1).contains(&i))
+            .map_or("<module>", |f| f.name);
+        // Details is an action-time recheck of the replay half alone: a
+        // protected replay opens no programme details whatever the session
+        // shows.
+        let allowed = matches!(
+            (name, file, caller),
+            ("replay_protects_scores", "root/play_bar.rs", "details")
+        );
+        if !allowed {
+            problems.push(format!("{file}::{caller} uses {name} directly, {advice}"));
+        }
+    }
+    problems
+}
+
+#[test]
+fn score_privacy_stays_with_its_owner() {
+    let (root, files) = app_sources();
+    let mut problems = Vec::new();
+    for file in files {
+        let source = std::fs::read_to_string(&file).unwrap();
+        problems.extend(score_privacy_violations(&file_name(&root, &file), &source));
+    }
+    assert!(problems.is_empty(), "{}", problems.join("\n"));
+}
+
+#[test]
+fn score_privacy_check_distinguishes_delegation_from_assembly() {
+    let consumer = "playback/example.rs";
+    let assembled = "fn title() { if privacy.hides_playback() && looks_scored(&n) {} }";
+    assert_eq!(score_privacy_violations(consumer, assembled).len(), 1);
+    let history = "fn rows() { if privacy.hides_history() { x } }";
+    assert_eq!(score_privacy_violations(consumer, history).len(), 1);
+    let replay = "fn hook() { !visible(ui) && super::sports_watch::replay_protects_scores(ui) }";
+    assert_eq!(score_privacy_violations("root/sports.rs", replay).len(), 1);
+    let live = "fn title() { crate::root::sports_watch::live_score_privacy(ui) }";
+    assert_eq!(score_privacy_violations(consumer, live).len(), 1);
+    let details = "fn details() { crate::root::sports_watch::replay_protects_scores(ui) }";
+    assert!(score_privacy_violations("root/play_bar.rs", details).is_empty());
+    assert_eq!(
+        score_privacy_violations("root/play_bar.rs", &details.replace("details", "show")).len(),
+        1
+    );
+    let delegated = r#"
+        // privacy.hides_playback()
+        fn name() { listing_labels::compact_channel_name(n, privacy) }
+        fn hook() { sports_watch::game_panel_hides_results(ui) }
+        const LABEL: &str = "hides_history";
+        #[cfg(test)]
+        mod tests { fn raw() { privacy.hides_playback(); } }
+    "#;
+    assert!(score_privacy_violations(consumer, delegated).is_empty());
+    for owner in ["kit/listing_labels.rs", "root/sports_watch.rs"] {
+        assert!(score_privacy_violations(owner, assembled).is_empty());
+    }
+}
+
 /// Cast's raw facts a file must not read: Cast answers through
 /// `CastStore::destination` (the play bar's Cast and AirPlay buttons) and
 /// `CastStore::transport_owner` (who answers the transport keys).

@@ -1,7 +1,6 @@
 //! Compact single-line program metadata above the transport controls. A
 //! game (Sports) shows its matchup as the title.
 
-use iptv_core::guide::Listing;
 use iptv_presentation::tracks::fps_label;
 use nsh_core::platform::Idiom;
 use nsh_core::prelude::*;
@@ -14,12 +13,9 @@ use crate::kit::i18n::tr;
 use crate::kit::scale::font_px;
 use crate::stores::play_bar::PlayBarStore;
 use crate::theme::{RADIUS, RESTING_ALPHA, TEXT_SECONDARY_ALPHA};
+use crate::tint;
 use crate::wiring::schedule_clock::clock;
-use crate::{Playback, tint};
-use iptv_presentation::sports::{
-    looks_scored,
-    watching::{GameOnScreen, Sure},
-};
+use iptv_presentation::sports::watching::{GameOnScreen, Sure};
 
 use super::{WHITE, progress};
 
@@ -45,7 +41,8 @@ fn program_info(
     compact: bool,
 ) -> Option<ProgramInfo> {
     let hooks = store.hooks();
-    if (hooks.on_demand_active)() || (hooks.playing_channel)().is_none() {
+    let kind = (hooks.playing_kind)();
+    if kind.is_on_demand() || (hooks.playing_channel)().is_none() {
         return None;
     }
     let (channel, program) = progress::program(store);
@@ -55,25 +52,25 @@ fn program_info(
     let channel_label = game
         .map(|game| game.channel.as_str())
         .or_else(|| replay.as_ref().map(|replay| replay.channel.as_str()));
-    let next = if (hooks.playback_kind)() == Playback::Live {
+    let next = if kind.live_channel().is_some() {
         let next = catalog.program_at(channel, program.end);
-        match catalog.listing(channel, next) {
-            Some(Listing::Title(title) | Listing::Live(title))
-                if next.start >= program.end
-                    && !title.trim().is_empty()
-                    && privacy.playback_title_visible(&title) =>
-            {
-                Some((clock(next.start), title))
-            }
-            _ => None,
-        }
+        crate::kit::listing_labels::next_title(
+            catalog.listing(channel, next),
+            next.start >= program.end,
+            true,
+            privacy,
+        )
+        .map(|title| (clock(next.start), title))
     } else {
         None
     };
     let number = (hooks.channel_number)(channel);
     let name = (hooks.channel_name)(channel);
     let (channel_number, display_channel) = if compact && number.is_some() {
-        (number, compact_channel_name(name, privacy))
+        (
+            number,
+            crate::kit::listing_labels::compact_channel_name(name, privacy),
+        )
     } else if channel_label.is_some() {
         (
             None,
@@ -131,8 +128,9 @@ pub(super) fn header(store: PlayBarStore) -> impl IntoElement {
     let stream_fps = hooks.stream_fps.clone();
     let fps = computed(move || fps_label(stream_fps()));
     let is_paused_live = hooks.is_paused.clone();
-    let playback_kind = hooks.playback_kind.clone();
-    let live = move || !is_paused_live() && playback_kind() == Playback::Live;
+    let playing_kind = hooks.playing_kind.clone();
+    // Shown only beside a program, which on-demand playback never has.
+    let live = move || !is_paused_live() && playing_kind().live_channel().is_some();
     let is_paused_badge = hooks.is_paused.clone();
     let show_paused_verification = {
         let is_paused_badge = is_paused_badge.clone();
@@ -157,7 +155,7 @@ pub(super) fn header(store: PlayBarStore) -> impl IntoElement {
             .is_some_and(|title| !title.trim().is_empty())
     };
     let on_demand_title_b = hooks.on_demand_title.clone();
-    let on_demand_active = hooks.on_demand_active.clone();
+    let on_demand_kind = hooks.playing_kind.clone();
     let playing_channel = hooks.playing_channel.clone();
     let channel_name = hooks.channel_name.clone();
     let score_privacy = hooks.score_privacy.clone();
@@ -177,7 +175,7 @@ pub(super) fn header(store: PlayBarStore) -> impl IntoElement {
             .or_else(|| program.with(|p| p.as_ref().map(|p| p.title.clone())))
             .filter(|title| !title.trim().is_empty())
             .or_else(|| {
-                (!on_demand_active() && program.with(Option::is_none))
+                (!on_demand_kind().is_on_demand() && program.with(Option::is_none))
                     .then(|| {
                         playing_channel().map(|ch| {
                             crate::kit::listing_labels::channel_label(
@@ -390,46 +388,4 @@ fn badge(
         .font_weight(FontWeight::BOLD)
         .text_color(rgb(WHITE))
         .bg(bg)
-}
-
-/// The compact bar has room for a channel name only when it gives nothing
-/// away: a scored name is blanked whenever scores are hidden.
-fn compact_channel_name(name: String, privacy: crate::kit::listing_labels::ScorePrivacy) -> String {
-    if privacy.hides_history() && looks_scored(&name) {
-        String::new()
-    } else {
-        name
-    }
-}
-
-#[cfg(test)]
-mod compact_name_tests {
-    use super::compact_channel_name;
-    use crate::kit::listing_labels::ScorePrivacy;
-
-    #[test]
-    fn a_scored_channel_name_is_blanked_whenever_scores_are_hidden() {
-        let scored = "Local Sports 24-17";
-        for hidden in [ScorePrivacy::HiddenHistory, ScorePrivacy::HiddenPlayback] {
-            assert_eq!(
-                compact_channel_name(scored.into(), hidden),
-                "",
-                "{hidden:?}"
-            );
-        }
-        assert_eq!(
-            compact_channel_name(scored.into(), ScorePrivacy::Visible),
-            scored
-        );
-        for privacy in [
-            ScorePrivacy::Visible,
-            ScorePrivacy::HiddenHistory,
-            ScorePrivacy::HiddenPlayback,
-        ] {
-            assert_eq!(
-                compact_channel_name("Local Sports 5".into(), privacy),
-                "Local Sports 5"
-            );
-        }
-    }
 }

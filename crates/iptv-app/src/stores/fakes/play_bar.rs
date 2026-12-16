@@ -43,6 +43,12 @@ impl PlayBarPort for FakePlayBarPort {
     }
 }
 
+/// The classification of a window playing `channel` live, for fakes that set a
+/// playing channel: derive `playing_kind` from it so the two cannot disagree.
+pub(crate) fn live_kind(channel: Option<usize>) -> crate::PlayingKind {
+    crate::PlayingKind::classify(channel, Playback::Live, false, false)
+}
+
 pub(crate) fn hooks() -> PlayBarHooks {
     PlayBarHooks {
         shows: Rc::new(|| true),
@@ -73,7 +79,8 @@ pub(crate) fn hooks() -> PlayBarHooks {
         set_volume: Rc::new(|_| {}),
         is_favorite: Rc::new(|| false),
         play_again: Rc::new(|| false),
-        on_demand_active: Rc::new(|| false),
+        playing_kind: Rc::new(|| live_kind(Some(0))),
+        replay_controls: Rc::new(|| false),
         on_demand_seekable: Rc::new(|| false),
         on_demand_title: Rc::new(|| None),
         playing_channel: Rc::new(|| Some(0)),
@@ -210,6 +217,7 @@ mod tests {
                 PlayBarHooks {
                     recent_channels: Rc::new(move || row.get()),
                     playing_channel: Rc::new(move || Some(playing.get())),
+                    playing_kind: Rc::new(move || live_kind(Some(playing.get()))),
                     pending_channel: Rc::new(move || pending.get()),
                     strip_picked: Rc::new(move |pick| picks.borrow_mut().push(pick)),
                     ..hooks()
@@ -375,25 +383,18 @@ mod tests {
             (vec![6], true),
             "blocked channels are left out, as zapping skips them"
         );
+        use crate::PlayingKind;
         for not_live in [
-            PlayBarHooks {
-                playback_kind: Rc::new(|| Playback::CatchUp {
-                    window: None,
-                    start: 0,
-                    offset: 0,
-                }),
-                ..hooks()
-            },
-            PlayBarHooks {
-                on_demand_active: Rc::new(|| true),
-                ..hooks()
-            },
-            PlayBarHooks {
-                playing_channel: Rc::new(|| None),
-                ..hooks()
-            },
+            PlayingKind::CatchUp,
+            PlayingKind::Vod,
+            PlayingKind::Recording,
+            PlayingKind::Nothing,
         ] {
-            assert_eq!(row(not_live), (Vec::new(), false));
+            let hooks = PlayBarHooks {
+                playing_kind: Rc::new(move || not_live),
+                ..hooks()
+            };
+            assert_eq!(row(hooks), (Vec::new(), false), "{not_live:?}");
         }
     }
 

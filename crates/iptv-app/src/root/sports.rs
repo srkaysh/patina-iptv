@@ -114,8 +114,7 @@ pub(crate) fn watch_notice_allowed(ui: Owner) -> bool {
 
 fn live_banner_channel(ui: Owner) -> Option<usize> {
     if crate::root::chrome::mode(ui) != crate::ViewMode::Fullscreen
-        || crate::root::player::playback(ui) != crate::Playback::Live
-        || crate::playback::on_demand::active(ui)
+        || crate::playback::on_demand::replay_controls(ui)
     {
         return None;
     }
@@ -439,9 +438,7 @@ pub(crate) fn install(ui: Owner, runtime: Rc<iptv_runtime::Runtime>) -> Option<S
                 );
             }
         }),
-        hide_playback_results: Rc::new(move || {
-            !visible(ui) && super::sports_watch::replay_protects_scores(ui)
-        }),
+        hide_playback_results: Rc::new(move || super::sports_watch::game_panel_hides_results(ui)),
         replay_event: Rc::new(move || super::sports_watch::protected_replay_event(ui)),
         playing: Rc::new(move |option| {
             // The admission facts are read synchronously. Watch the player's

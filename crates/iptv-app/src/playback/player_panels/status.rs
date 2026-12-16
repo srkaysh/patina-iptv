@@ -6,13 +6,14 @@
 use nsh_core::prelude::*;
 
 use super::{PANEL_ALPHA, WHITE};
+use crate::PlayingKind;
 use crate::kit::facts::{Kit, TouchHook};
 use crate::kit::fonts::{OSD_BADGE, OSD_TEXT, OSD_TITLE};
 use crate::kit::i18n::{tr, trf};
 use crate::kit::playback_words::{failure_message, waiting_text};
 use crate::stores::panels::{MainHealthFact, PanelsStore};
 use crate::theme::{FOCUS_ALPHA, RADIUS, RADIUS_LARGE, TEXT_SECONDARY_ALPHA};
-use crate::{Playback, ViewMode, tint};
+use crate::{ViewMode, tint};
 
 /// What the status layer shows over the video.
 #[derive(Clone, Debug, PartialEq)]
@@ -36,7 +37,7 @@ fn status_of(store: PanelsStore) -> Status {
     let hooks = store.hooks();
     let protect = hooks.score_privacy.clone();
     let channel = (hooks.playing_channel)();
-    let demand = (hooks.on_demand_active)();
+    let demand = (hooks.playing_kind)().is_on_demand();
     if (hooks.mode)() == ViewMode::Overlay {
         return Status::Hidden; // the guide covers the video
     }
@@ -49,7 +50,7 @@ fn status_of(store: PanelsStore) -> Status {
         "no account" => tr("no account").to_owned(),
         _ => detail.to_owned(),
     };
-    let catch_up = matches!((hooks.playback_kind)(), Playback::CatchUp { .. });
+    let catch_up = (hooks.playing_kind)() == PlayingKind::CatchUp;
     let health = (hooks.main_health_status)();
     let startup_channel = match &health {
         MainHealthFact::Waiting {
@@ -177,11 +178,11 @@ pub fn status(
     let rect_y = hooks.video_rect.clone();
     let rect_w = hooks.video_rect.clone();
     let rect_h = hooks.video_rect.clone();
-    let on_demand_full = hooks.on_demand_active.clone();
-    let on_demand_title = hooks.on_demand_active.clone();
-    let on_demand_msg = hooks.on_demand_active.clone();
-    let on_demand_btn = hooks.on_demand_active.clone();
-    let on_demand_press = hooks.on_demand_active.clone();
+    let on_demand_full = hooks.playing_kind.clone();
+    let on_demand_title = hooks.playing_kind.clone();
+    let on_demand_msg = hooks.playing_kind.clone();
+    let on_demand_btn = hooks.playing_kind.clone();
+    let on_demand_press = hooks.playing_kind.clone();
     let toggle_pause = hooks.toggle_pause.clone();
     let retry_playback = hooks.retry_playback.clone();
     let size_waiting = size.clone();
@@ -237,7 +238,7 @@ pub fn status(
             let failed = move || matches!(status.get(), Status::Failed { .. });
             let on_demand_full = on_demand_full.clone();
             let compact = compact.clone();
-            let full = move || (failed() || on_demand_full()) && !compact();
+            let full = move || (failed() || on_demand_full().is_on_demand()) && !compact();
             let on_demand_title = on_demand_title.clone();
             let on_demand_msg = on_demand_msg.clone();
             let on_demand_btn = on_demand_btn.clone();
@@ -265,7 +266,7 @@ pub fn status(
                         Status::Over {
                             fixture_replay: true,
                         } => tr("The replay has ended").into(),
-                        _ if on_demand_title() => tr("Playback finished").into(),
+                        _ if on_demand_title().is_on_demand() => tr("Playback finished").into(),
                         _ => tr("The program has ended").to_owned(),
                     })
                     .text_size(move || size_title(OSD_TITLE))
@@ -278,7 +279,7 @@ pub fn status(
                         Status::Over {
                             fixture_replay: true,
                         } => String::new(),
-                        _ if on_demand_msg() => String::new(),
+                        _ if on_demand_msg().is_on_demand() => String::new(),
                         _ => tr("Next (⏭) returns to live.").to_owned(),
                     })
                     .text_size(move || size_msg(OSD_TEXT))
@@ -311,7 +312,7 @@ pub fn status(
                         )
                     };
                     text(move || {
-                        if on_demand_btn() && !failed() {
+                        if on_demand_btn().is_on_demand() && !failed() {
                             tr("Play again").to_owned()
                         } else if allow_downgrade() {
                             if retry_keys_label() {
@@ -363,7 +364,7 @@ pub fn status(
                     })
                     .on_press(move || {
                         touch.notify();
-                        if on_demand_press() && !failed() {
+                        if on_demand_press().is_on_demand() && !failed() {
                             toggle_pause();
                         } else {
                             retry_playback();

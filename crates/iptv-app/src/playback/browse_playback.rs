@@ -272,8 +272,7 @@ fn run(ui: Owner, selected: Option<usize>) {
     arm(ui);
 }
 fn playing_live(owner: Owner, channel: usize) -> bool {
-    crate::root::player::playing_untracked(owner) == Some(channel)
-        && crate::root::player::playback_untracked(owner) == Playback::Live
+    crate::root::player::facts(owner).is_some_and(|facts| facts.is_playing_live_untracked(channel))
 }
 
 fn full(ui: nsh_core::prelude::Owner) {
@@ -743,5 +742,67 @@ pub(crate) mod tests {
             })
         );
         assert_eq!(state.tick(151), None);
+    }
+}
+
+#[cfg(test)]
+mod classification_tests {
+    use super::*;
+
+    #[test]
+    fn playing_live_checks_channel_and_live_mode_untracked() {
+        use std::cell::Cell;
+        use std::rc::Rc;
+
+        use nsh_core::element::{Runtime, create_root};
+
+        use crate::stores::player::PlayerCommand;
+        use crate::stores::window::FixtureStores;
+
+        let rt = Runtime::default();
+        let _entered = rt.enter();
+        let (owner, ()) = create_root(|| {
+            let ui = Owner::current();
+            let (player, _) = crate::root::player::build_player_store();
+            FixtureStores::default().with(player).provide();
+
+            assert!(!playing_live(ui, 3));
+
+            player.command(PlayerCommand::SetPlaying(Some(3)));
+            player.command(PlayerCommand::SetPlayback(Playback::Live));
+            assert!(playing_live(ui, 3));
+            assert!(!playing_live(ui, 4));
+
+            player.command(PlayerCommand::SetPlayback(Playback::CatchUp {
+                start: 60,
+                offset: 5,
+                window: None,
+            }));
+            assert!(!playing_live(ui, 3));
+
+            player.command(PlayerCommand::SetPlayback(Playback::Live));
+            player.command(PlayerCommand::SetPlaying(None));
+            assert!(!playing_live(ui, 3));
+
+            player.command(PlayerCommand::SetPlaying(Some(3)));
+            let runs = Rc::new(Cell::new(0usize));
+            let runs_fx = Rc::clone(&runs);
+            let probe = computed(move || {
+                runs_fx.set(runs_fx.get() + 1);
+                playing_live(ui, 3)
+            });
+            assert!(probe.get());
+            assert_eq!(runs.get(), 1);
+            player.command(PlayerCommand::SetPlayback(Playback::CatchUp {
+                start: 60,
+                offset: 5,
+                window: None,
+            }));
+            let _ = probe.get();
+            player.command(PlayerCommand::SetPlaying(None));
+            let _ = probe.get();
+            assert_eq!(runs.get(), 1, "playing_live must read state untracked");
+        });
+        owner.dispose();
     }
 }

@@ -301,7 +301,7 @@ root/panels.rs	shown_untracked	entry-point	-
 root/panels.rs	snapshot_untracked	entry-point	-
 root/panels.rs	take_channel_number	builder-or-workflow	-
 root/panels.rs	touch_zap_act	forwarder	-
-root/panels.rs	touch_zap_changes_channel	builder-or-workflow	-
+root/panels.rs	touch_zap_changes_channel	forwarder	-
 root/panels.rs	touch_zap_live	builder-or-workflow	-
 root/panels.rs	touch_zap_touched	builder-or-workflow	-
 root/panels.rs	touch_zap_zap	builder-or-workflow	-
@@ -352,6 +352,9 @@ root/player.rs	build_secondary_player_store	builder-or-workflow	-
 root/player.rs	can_return	builder-or-workflow	-
 root/player.rs	command	entry-point	-
 root/player.rs	facts	builder-or-workflow	-
+root/player.rs	is_on_demand	fact	-
+root/player.rs	kind	builder-or-workflow	-
+root/player.rs	kind_untracked	fact	-
 root/player.rs	layout_rect	builder-or-workflow	-
 root/player.rs	paused	fact	-
 root/player.rs	paused_untracked	fact	-
@@ -524,6 +527,7 @@ root/sports_watch.rs	bind_replay	command	-
 root/sports_watch.rs	channel_name	builder-or-workflow	-
 root/sports_watch.rs	confirm	forwarder	-
 root/sports_watch.rs	details_event	builder-or-workflow	-
+root/sports_watch.rs	game_panel_hides_results	builder-or-workflow	-
 root/sports_watch.rs	hand_off_to_channel	forwarder	-
 root/sports_watch.rs	hide	forwarder	-
 root/sports_watch.rs	is_confirmed	builder-or-workflow	-

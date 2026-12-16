@@ -14,9 +14,9 @@ use iptv_presentation::browse_playback::Target as ZapTarget;
 use iptv_presentation::interruption::{Interruptions, Response as InterruptionResponse};
 use nsh_core::prelude::*;
 
-use crate::Playback;
 #[cfg(feature = "test-support")]
 use crate::cast_handoff_trace::{CastHandoffWrite, record_handoff_write};
+use crate::{Playback, PlayingKind};
 
 /// Runtime data used when saving a window's picture choice.
 pub(crate) trait PicturePickerPort {
@@ -83,8 +83,27 @@ impl PlaybackFacts {
             && self.playback.get() == Playback::Live
     }
 
+    /// Tracks only the on-demand signals, so effects that ask this do not
+    /// rerun on channel or catch-up changes.
     pub(crate) fn is_on_demand(self) -> bool {
         self.recorded.with(Option::is_some) || self.vod.with(Option::is_some)
+    }
+
+    /// The one classification of the current playback (tracked).
+    pub(crate) fn kind(self) -> PlayingKind {
+        PlayingKind::classify(
+            self.playing.get(),
+            self.playback.get(),
+            self.vod.with(Option::is_some),
+            self.recorded.with(Option::is_some),
+        )
+    }
+
+    /// Replay controls apply: catch-up, a recording or VOD. Reads only the
+    /// signals the old rule read (playback, then vod and recorded), so
+    /// effects asking this do not rerun when the playing channel changes.
+    pub(crate) fn is_replay(self) -> bool {
+        matches!(self.playback.get(), Playback::CatchUp { .. }) || self.is_on_demand()
     }
 
     pub(crate) fn has_active_playback(self) -> bool {
@@ -374,5 +393,130 @@ mod tests {
             aux_owner.dispose();
         });
         owner.dispose();
+    }
+
+    fn classification_store(
+        vod: Signal<Option<(iptv_core::vod::Playing, PlaySource)>>,
+        recorded: Signal<Option<(iptv_core::recording::Job, PlaySource)>>,
+    ) -> PlayerStore {
+        PlayerStore::new(
+            0,
+            signal(None),
+            signal(None),
+            signal(None),
+            signal(None),
+            vod,
+            recorded,
+            PlayerHooks {
+                surface_rect: Rc::new(|_| (0.0, 0.0, 0.0, 0.0)),
+                source_prop: Rc::new(|_| None),
+                surface_paused: Rc::new(|_| false),
+                surface_seek: Rc::new(|_| None),
+                picture_size: Rc::new(|_| String::new()),
+                video_track: Rc::new(|_| String::new()),
+                audio_track: Rc::new(|_| String::new()),
+                text_track: Rc::new(|_| String::new()),
+                surface_volume: Rc::new(|_| 100),
+                surface_muted: Rc::new(|_| false),
+                surface_audio_delay: Rc::new(|_| 0),
+                surface_pip: Rc::new(|_| None),
+                on_native_event: Rc::new(|_, _| {}),
+            },
+        )
+    }
+
+    /// The answers consumers derive for each kind of playback: nothing,
+    /// live, catch-up, VOD and a recording. Starting VOD or a recording
+    /// clears the channel and resets playback to Live (`leave_live_for_on_demand`).
+    #[test]
+    fn classifies_each_kind_of_playback() {
+        use crate::stores::fakes::playback_controllers_tests::{sample_job, sample_vod};
+        let rt = nsh_core::element::Runtime::default();
+        let _entered = rt.enter();
+        let (owner, ()) = nsh_core::element::create_root(|| {
+            let vod = signal(None);
+            let recorded = signal(None);
+            let store = classification_store(vod, recorded);
+            let facts = store.facts();
+            // (has playback, on demand, replay, castable as plain live)
+            let answers = || {
+                let kind = untracked(|| facts.kind());
+                assert_eq!(kind.is_on_demand(), facts.is_on_demand());
+                (
+                    facts.has_active_playback(),
+                    kind.is_on_demand(),
+                    kind.is_replay(),
+                    // A consumer of "plain live", not a formula of the test's own.
+                    facts.can_cast_live(|| false, || false),
+                )
+            };
+
+            assert_eq!(answers(), (false, false, false, false), "nothing");
+
+            store.command(PlayerCommand::SetPlaying(Some(4)));
+            assert_eq!(answers(), (true, false, false, true), "live");
+            assert_eq!(untracked(|| facts.kind()), PlayingKind::Live { channel: 4 });
+
+            store.command(PlayerCommand::SetPlayback(Playback::CatchUp {
+                start: 600,
+                offset: 0,
+                window: None,
+            }));
+            assert_eq!(answers(), (true, false, true, false), "catch-up");
+
+            store.command(PlayerCommand::SetPlaying(None));
+            store.command(PlayerCommand::SetPlayback(Playback::Live));
+            vod.set(Some(sample_vod("Generated movie")));
+            assert_eq!(answers(), (true, true, true, false), "VOD");
+
+            vod.set(None);
+            recorded.set(Some(sample_job("Generated recording")));
+            assert_eq!(answers(), (true, true, true, false), "recording");
+            assert_eq!(untracked(|| facts.kind()), PlayingKind::Recording);
+        });
+        owner.dispose();
+    }
+
+    /// Inconsistent inputs settle in one order: recording, VOD, catch-up,
+    /// then the playing channel.
+    #[test]
+    fn classify_orders_overlapping_inputs() {
+        let catch_up = Playback::CatchUp {
+            start: 600,
+            offset: 0,
+            window: None,
+        };
+        let classify = PlayingKind::classify;
+        assert_eq!(
+            classify(None, Playback::Live, false, false),
+            PlayingKind::Nothing
+        );
+        assert_eq!(
+            classify(Some(2), Playback::Live, false, false),
+            PlayingKind::Live { channel: 2 }
+        );
+        assert_eq!(classify(None, catch_up, false, false), PlayingKind::CatchUp);
+        assert_eq!(
+            classify(Some(2), catch_up, false, false),
+            PlayingKind::CatchUp
+        );
+        assert_eq!(classify(Some(2), catch_up, true, false), PlayingKind::Vod);
+        assert_eq!(
+            classify(Some(2), catch_up, true, true),
+            PlayingKind::Recording
+        );
+        for kind in [
+            PlayingKind::CatchUp,
+            PlayingKind::Vod,
+            PlayingKind::Recording,
+        ] {
+            assert!(
+                kind.is_replay() && kind.live_channel().is_none(),
+                "{kind:?}"
+            );
+        }
+        assert!(!PlayingKind::Nothing.is_replay());
+        assert!(PlayingKind::Vod.is_on_demand() && PlayingKind::Recording.is_on_demand());
+        assert!(!PlayingKind::CatchUp.is_on_demand());
     }
 }

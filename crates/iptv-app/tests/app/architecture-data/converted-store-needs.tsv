@@ -236,7 +236,6 @@ panels	PanelsHooks::multiview_available	playback
 panels	PanelsHooks::multiview_detour	playback
 panels	PanelsHooks::multiview_offer	playback
 panels	PanelsHooks::multiview_open	playback
-panels	PanelsHooks::on_demand_active	playback
 panels	PanelsHooks::on_demand_title	playback
 panels	PanelsHooks::pending_channel	playback
 panels	PanelsHooks::picture_name	shared
@@ -244,10 +243,12 @@ panels	PanelsHooks::pip_disabled_reason	playback
 panels	PanelsHooks::play_bar_captures	playback
 panels	PanelsHooks::playback_kind	playback
 panels	PanelsHooks::playing_channel	playback
+panels	PanelsHooks::playing_kind	playback
 panels	PanelsHooks::press_control	playback
 panels	PanelsHooks::press_quick	playback
 panels	PanelsHooks::recorded_info	playback
 panels	PanelsHooks::recording_active	recordings
+panels	PanelsHooks::replay_controls	playback
 panels	PanelsHooks::retry_playback	playback
 panels	PanelsHooks::seek_elapsed	playback
 panels	PanelsHooks::seek_keys_choice	shared
@@ -259,7 +260,6 @@ panels	PanelsHooks::toggle_pause	playback
 panels	PanelsHooks::touch_zap_apply	playback
 panels	PanelsHooks::track_summary	playback
 panels	PanelsHooks::video_rect	playback
-panels	PanelsHooks::vod_active	playback
 panels	PanelsHooks::vod_title	playback
 parental	ParentalHooks::on_abort	playback
 parental	ParentalHooks::on_policy_changed	root::live_tune
@@ -302,15 +302,16 @@ play_bar	PlayBarHooks::keys_shown	shell
 play_bar	PlayBarHooks::layer_accessibility_hidden	shell
 play_bar	PlayBarHooks::layout	playback
 play_bar	PlayBarHooks::multiview_disabled_reason	playback
-play_bar	PlayBarHooks::on_demand_active	playback
 play_bar	PlayBarHooks::on_demand_seekable	playback
 play_bar	PlayBarHooks::on_demand_title	playback
 play_bar	PlayBarHooks::pending_channel	playback
 play_bar	PlayBarHooks::play_again	playback
 play_bar	PlayBarHooks::playback_kind	playback
 play_bar	PlayBarHooks::playing_channel	playback
+play_bar	PlayBarHooks::playing_kind	playback
 play_bar	PlayBarHooks::recent_channels	guide
 play_bar	PlayBarHooks::recording_active	recordings
+play_bar	PlayBarHooks::replay_controls	playback
 play_bar	PlayBarHooks::seek_elapsed	playback
 play_bar	PlayBarHooks::seek_span	playback
 play_bar	PlayBarHooks::seek_timeline	playback

@@ -33,6 +33,62 @@ pub enum Playback {
     },
 }
 
+/// What the window is playing, classified once for every consumer.
+///
+/// The player store (`PlaybackFacts::kind`) owns the answer. The type lives
+/// here, beside [`Playback`], so every feature can name it.
+///
+/// Starting VOD or a recording clears the channel and resets [`Playback`]
+/// to Live, so the kinds do not overlap in practice; the order below only
+/// settles inconsistent inputs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum PlayingKind {
+    Nothing,
+    Live { channel: usize },
+    CatchUp,
+    Vod,
+    Recording,
+}
+
+impl PlayingKind {
+    pub(crate) fn classify(
+        playing: Option<usize>,
+        playback: Playback,
+        vod: bool,
+        recorded: bool,
+    ) -> Self {
+        if recorded {
+            Self::Recording
+        } else if vod {
+            Self::Vod
+        } else if matches!(playback, Playback::CatchUp { .. }) {
+            Self::CatchUp
+        } else if let Some(channel) = playing {
+            Self::Live { channel }
+        } else {
+            Self::Nothing
+        }
+    }
+
+    /// Catch-up, recordings and VOD use replay controls. The native player
+    /// decides separately whether a particular stream can seek.
+    pub(crate) fn is_replay(self) -> bool {
+        matches!(self, Self::CatchUp | Self::Vod | Self::Recording)
+    }
+
+    pub(crate) fn is_on_demand(self) -> bool {
+        matches!(self, Self::Vod | Self::Recording)
+    }
+
+    /// The channel playing live here: not a replay, recording, movie or episode.
+    pub(crate) fn live_channel(self) -> Option<usize> {
+        match self {
+            Self::Live { channel } => Some(channel),
+            _ => None,
+        }
+    }
+}
+
 /// Keys handled and handler time, for the status line and logcat.
 #[derive(Clone, Copy, PartialEq, Default)]
 pub struct Stats {

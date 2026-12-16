@@ -14,12 +14,12 @@ use iptv_settings::keys;
 use nsh_core::prelude::*;
 use nsh_core::time::Instant;
 
+use crate::ViewMode;
 use crate::shell::ports::panels::LivePanelsPort;
 pub(crate) use crate::stores::panels::{
     MainHealthFact, PanelCommand, PanelsHooks, PanelsStore, SwipePreview,
 };
 use crate::stores::window::WindowSet;
-use crate::{Playback, ViewMode};
 
 fn store(owner: Owner) -> Option<PanelsStore> {
     owner.run(WindowSet::lookup).panels()
@@ -35,8 +35,7 @@ pub(crate) fn build_panels_store(epoch: Instant) -> PanelsStore {
             keys_shown: Rc::new(move || crate::root::chrome::keys_shown(owner)),
             live_games_hold: Rc::new(move || {
                 crate::root::shared::settings_version(owner);
-                crate::root::player::playback(owner) == Playback::Live
-                    && crate::root::player::playing(owner).is_some()
+                crate::root::player::kind(owner).live_channel().is_some()
                     && crate::shell::keymap::strip_offered()
                     && crate::shell::keymap::keymap().resolve(
                         crate::shell::input::context(&owner),
@@ -79,11 +78,9 @@ pub(crate) fn build_panels_store(epoch: Instant) -> PanelsStore {
                 crate::root::player::playing(owner)
                     .is_some_and(|ch| crate::root::shared::favorites_contains(owner, ch))
             }),
-            on_demand_active: Rc::new(move || crate::playback::on_demand::active(owner)),
+            playing_kind: Rc::new(move || crate::root::player::kind(owner)),
+            replay_controls: Rc::new(move || crate::playback::on_demand::replay_controls(owner)),
             on_demand_title: Rc::new(move || crate::playback::on_demand::title(owner)),
-            vod_active: Rc::new(move || {
-                crate::root::player::try_player(owner).is_some_and(|p| p.vod.with(Option::is_some))
-            }),
             vod_title: Rc::new(move || crate::playback::on_demand::vod_title(owner)),
             recorded_info: Rc::new(move || {
                 crate::root::player::try_player(owner).and_then(|p| {
@@ -120,16 +117,12 @@ pub(crate) fn build_panels_store(epoch: Instant) -> PanelsStore {
             video_rect: Rc::new(move || crate::root::player::layout_rect(owner, 0)),
             play_bar_captures: Rc::new(move || crate::root::play_bar::captures(owner)),
             main_health_status: Rc::new(move || {
-                let catch_up = matches!(
-                    crate::root::player::playback(owner),
-                    Playback::CatchUp { .. }
-                );
-                let demand = crate::playback::on_demand::active(owner);
+                let replay = crate::playback::on_demand::replay_controls(owner);
                 let now = crate::root::shared::now_ms(owner);
                 crate::root::player::try_player(owner).map_or(MainHealthFact::Hidden, |p| {
                     let startup_channel = p.channel_before_guide();
                     p.main().health.with(|h| match (h.phase(), h.failure()) {
-                        (Phase::Idle, _) if catch_up || demand => MainHealthFact::Over,
+                        (Phase::Idle, _) if replay => MainHealthFact::Over,
                         (_, Some(f)) => MainHealthFact::Failed {
                             kind: f.kind.clone(),
                             detail: f.detail.clone(),
@@ -289,8 +282,7 @@ pub(crate) fn touch_zap_live(owner: Owner) -> bool {
 }
 
 pub(crate) fn touch_zap_changes_channel(owner: Owner) -> bool {
-    crate::root::player::playback(owner) == Playback::Live
-        && !crate::playback::on_demand::active(owner)
+    !crate::playback::on_demand::replay_controls(owner)
 }
 
 fn touch_zap_takes_swipes(owner: Owner) -> bool {
@@ -414,8 +406,7 @@ pub(crate) fn take_channel_number(owner: Owner) -> Option<ChannelId> {
 /// What just started playing over full-screen video: the banner for
 /// a live channel, the card with its seek bar for a replay.
 pub(crate) fn show_playing(owner: Owner) {
-    let live = crate::root::player::playback_untracked(owner) == crate::Playback::Live
-        && !crate::playback::on_demand::active(owner);
+    let live = untracked(|| !crate::playback::on_demand::replay_controls(owner));
     command(
         owner,
         if live {
@@ -474,6 +465,7 @@ mod tests {
     use nsh_core::element::{Root, create_root};
 
     use super::*;
+    use crate::Playback;
     use crate::{test_support::headless::Headless, wiring::runtime_owner};
 
     #[component]
@@ -541,5 +533,169 @@ mod tests {
         app.wait_for("text:Check offered controls").unwrap();
         app.press("text:Check offered controls").unwrap();
         app.wait_for("text:Offered controls verified").unwrap();
+    }
+
+    #[test]
+    fn idle_main_health_tracks_replay_controls() {
+        use crate::stores::fakes::playback_controllers_tests::{sample_job, sample_vod};
+        use crate::stores::player::PlayerCommand;
+        use nsh_core::element::Runtime;
+
+        let rt = Runtime::default();
+        let _entered = rt.enter();
+        let (owner, ()) = create_root(|| {
+            let (player, native) = crate::root::player::build_player_store();
+            let panels = build_panels_store(Instant::now());
+            crate::stores::window::FixtureStores::default()
+                .with(player)
+                .with(panels)
+                .provide();
+            let status = panels.hooks().main_health_status;
+            let health = computed(move || status());
+            assert_eq!(health.get(), MainHealthFact::Hidden);
+            player.command(PlayerCommand::SetPlaying(Some(2)));
+            assert_eq!(health.get(), MainHealthFact::Hidden);
+            player.command(PlayerCommand::SetPlayback(Playback::CatchUp {
+                start: 60,
+                offset: 15,
+                window: None,
+            }));
+            assert_eq!(health.get(), MainHealthFact::Over);
+            player.command(PlayerCommand::SetPlayback(Playback::Live));
+            player.command(PlayerCommand::SetPlaying(None));
+            assert_eq!(health.get(), MainHealthFact::Hidden);
+            native.recorded.set(Some(sample_job("Generated recording")));
+            assert_eq!(health.get(), MainHealthFact::Over);
+            native.recorded.set(None);
+            assert_eq!(health.get(), MainHealthFact::Hidden);
+            native.vod.set(Some(sample_vod("Generated movie")));
+            assert_eq!(health.get(), MainHealthFact::Over);
+            native.vod.set(None);
+            assert_eq!(health.get(), MainHealthFact::Hidden);
+        });
+        owner.dispose();
+    }
+
+    #[test]
+    fn touch_zap_changes_channel_tracks_and_show_playing_classifies_all_modes() {
+        use std::cell::{Cell, RefCell};
+
+        use crate::stores::fakes::playback_controllers_tests::{sample_job, sample_vod};
+        use nsh_core::element::Runtime;
+
+        use crate::stores::fakes::panels::{FakePanelsPort, FakePanelsState, hooks};
+        use crate::stores::player::PlayerCommand;
+
+        let rt = Runtime::default();
+        let _entered = rt.enter();
+        let (owner, ()) = create_root(|| {
+            let ui = Owner::current();
+            let (player, native) = crate::root::player::build_player_store();
+            let panels = PanelsStore::new(
+                FakePanelsPort {
+                    state: Rc::new(FakePanelsState::default()),
+                },
+                hooks(),
+            );
+            crate::stores::window::FixtureStores::default()
+                .with(player)
+                .with(panels)
+                .provide();
+
+            let catchup = Playback::CatchUp {
+                start: 60,
+                offset: 15,
+                window: None,
+            };
+
+            // Tracked updates on touch_zap_changes_channel across all modes.
+            let observed = Rc::new(RefCell::new(Vec::new()));
+            let observed_in_computed = Rc::clone(&observed);
+            let can_zap = computed(move || {
+                let v = touch_zap_changes_channel(ui);
+                observed_in_computed.borrow_mut().push(v);
+                v
+            });
+
+            // 1. Live with channel.
+            player.command(PlayerCommand::SetPlaying(Some(2)));
+            player.command(PlayerCommand::SetPlayback(Playback::Live));
+            assert!(can_zap.get());
+            show_playing(ui);
+            assert_eq!(panels.shown_untracked(), Shown::Banner);
+
+            // 2. No channel (Live, not on-demand).
+            player.command(PlayerCommand::SetPlaying(None));
+            assert!(can_zap.get());
+            panels.command(PanelCommand::Hide);
+            show_playing(ui);
+            assert_eq!(panels.shown_untracked(), Shown::Banner);
+
+            // 3. Catch-up.
+            player.command(PlayerCommand::SetPlaying(Some(2)));
+            player.command(PlayerCommand::SetPlayback(catchup));
+            assert!(!can_zap.get());
+            show_playing(ui);
+            assert_eq!(panels.shown_untracked(), Shown::Info);
+
+            // Back to Live.
+            player.command(PlayerCommand::SetPlayback(Playback::Live));
+            assert!(can_zap.get());
+
+            // 4. Recording (on-demand).
+            player.command(PlayerCommand::SetPlaying(None));
+            native.recorded.set(Some(sample_job("Generated recording")));
+            assert!(!can_zap.get());
+            panels.command(PanelCommand::Hide);
+            show_playing(ui);
+            assert_eq!(panels.shown_untracked(), Shown::Info);
+
+            // Back to Live.
+            native.recorded.set(None);
+            assert!(can_zap.get());
+
+            // 5. VOD (on-demand).
+            native.vod.set(Some(sample_vod("Generated movie")));
+            assert!(!can_zap.get());
+            panels.command(PanelCommand::Hide);
+            show_playing(ui);
+            assert_eq!(panels.shown_untracked(), Shown::Info);
+
+            // Back to Live.
+            native.vod.set(None);
+            assert!(can_zap.get());
+
+            assert_eq!(
+                *observed.borrow(),
+                vec![true, false, true, false, true, false, true],
+                "touch_zap_changes_channel must reactively track playback, recorded, and vod"
+            );
+
+            // show_playing must not subscribe an outer computed to playback changes.
+            let show_runs = Rc::new(Cell::new(0usize));
+            let show_runs_in_computed = Rc::clone(&show_runs);
+            let show_probe = computed(move || {
+                show_runs_in_computed.set(show_runs_in_computed.get() + 1);
+                show_playing(ui);
+            });
+            show_probe.get();
+            assert_eq!(show_runs.get(), 1);
+            native.recorded.set(Some(sample_job("Generated recording")));
+            show_probe.get();
+            native.recorded.set(None);
+            native.vod.set(Some(sample_vod("Generated movie")));
+            show_probe.get();
+            native.vod.set(None);
+            player.command(PlayerCommand::SetPlayback(catchup));
+            show_probe.get();
+            player.command(PlayerCommand::SetPlayback(Playback::Live));
+            show_probe.get();
+            assert_eq!(
+                show_runs.get(),
+                1,
+                "show_playing must read playback untracked"
+            );
+        });
+        owner.dispose();
     }
 }

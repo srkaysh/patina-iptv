@@ -109,11 +109,18 @@ pub(crate) struct PlayBarHooks {
     pub(crate) set_volume: Rc<dyn Fn(i32)>,
     pub(crate) is_favorite: Rc<dyn Fn() -> bool>,
     pub(crate) play_again: Rc<dyn Fn() -> bool>,
-    pub(crate) on_demand_active: Rc<dyn Fn() -> bool>,
+    /// The player store's classification of what plays (see [`crate::PlayingKind`]).
+    pub(crate) playing_kind: Rc<dyn Fn() -> crate::PlayingKind>,
     pub(crate) on_demand_seekable: Rc<dyn Fn() -> bool>,
     pub(crate) on_demand_title: Rc<dyn Fn() -> Option<String>>,
     pub(crate) playing_channel: Rc<dyn Fn() -> Option<usize>>,
     pub(crate) pending_channel: Rc<dyn Fn() -> Option<usize>>,
+    /// Whether replay controls apply (catch-up, a recording or VOD). A separate
+    /// answer from `playing_kind` so effects asking it do not also track the
+    /// playing channel.
+    pub(crate) replay_controls: Rc<dyn Fn() -> bool>,
+    /// Where the playback sits in the guide (catch-up start and offset), for
+    /// locating the program. Classify with `playing_kind`, not this.
     pub(crate) playback_kind: Rc<dyn Fn() -> Playback>,
     pub(crate) is_paused: Rc<dyn Fn() -> bool>,
     pub(crate) video_size: Rc<dyn Fn() -> Option<(u32, u32)>>,
@@ -171,11 +178,7 @@ impl PlayBarStore {
     /// recording, a movie or an episode.
     pub(crate) fn strip_offered_untracked(self) -> bool {
         let hooks = self.hooks();
-        untracked(|| {
-            (hooks.playback_kind)() == Playback::Live
-                && !(hooks.on_demand_active)()
-                && (hooks.playing_channel)().is_some()
-        })
+        untracked(|| (hooks.playing_kind)().live_channel().is_some())
     }
 
     /// The strip's channels with their keys, in order: none but while a
@@ -196,10 +199,7 @@ impl PlayBarStore {
     fn strip_list(self) -> (Vec<(usize, String)>, bool) {
         let hooks = self.hooks();
         (hooks.guide_data)();
-        if (hooks.playback_kind)() != Playback::Live || (hooks.on_demand_active)() {
-            return (Vec::new(), false);
-        }
-        let Some(playing) = (hooks.playing_channel)() else {
+        let Some(playing) = (hooks.playing_kind)().live_channel() else {
             return (Vec::new(), false);
         };
         let catalog = (hooks.catalog)();
@@ -220,7 +220,7 @@ impl PlayBarStore {
     /// game is live.
     pub(crate) fn strip_games(self) -> Option<LiveGames> {
         let hooks = self.hooks();
-        if (hooks.playback_kind)() != Playback::Live || (hooks.on_demand_active)() {
+        if (hooks.replay_controls)() {
             return None;
         }
         (hooks.live_games)()
@@ -552,7 +552,8 @@ mod tests {
             set_volume: Rc::new(|_| {}),
             is_favorite: Rc::new(|| false),
             play_again: Rc::new(|| false),
-            on_demand_active: Rc::new(|| false),
+            playing_kind: Rc::new(|| crate::PlayingKind::Nothing),
+            replay_controls: Rc::new(|| false),
             on_demand_seekable: Rc::new(|| false),
             on_demand_title: Rc::new(|| None),
             playing_channel: Rc::new(|| None),
@@ -673,6 +674,7 @@ mod tests {
         let port = Rc::new(FakePlayBarPort::default());
         let mut hooks = noop_hooks();
         hooks.playing_channel = Rc::new(|| Some(1));
+        hooks.playing_kind = Rc::new(|| crate::PlayingKind::Live { channel: 1 });
         hooks.catalog = Rc::new(|| Rc::new(MixedBlockSchedule) as Rc<dyn Schedule>);
         hooks.recent_channels = Rc::new(|| vec![1, 2, 3, 4, 5]);
 
@@ -685,6 +687,138 @@ mod tests {
             vec![2, 5],
             "strip_channels must exclude Channel and Group blocks while keeping hidden-but-unblocked channels"
         );
+        owner.dispose();
+    }
+
+    #[test]
+    fn strip_classification_preserves_games_without_channel_and_tracking_boundaries() {
+        use std::cell::Cell;
+
+        use iptv_core::guide::SyntheticSchedule;
+        use iptv_core::sports::EventKey;
+        use iptv_presentation::sports::watching::{LiveGame, LiveGames, Sure};
+
+        let rt = nsh_core::element::Runtime::default();
+        let _entered = rt.enter();
+        let port = Rc::new(FakePlayBarPort::default());
+
+        let (owner, ()) = create_root(|| {
+            let playback_kind = signal(Playback::Live);
+            let on_demand = signal(false);
+            let playing_channel = signal(Some(1usize));
+            let sample_games = LiveGames {
+                games: vec![LiveGame {
+                    event: EventKey("generated-game".into()),
+                    title: "Generated North vs South".into(),
+                    spoken_title: "Generated North versus South".into(),
+                    matchup: None,
+                    channel: "Generated 1".into(),
+                    sure: Sure::Unsure,
+                    playing: false,
+                    mine: false,
+                }],
+                ..LiveGames::default()
+            };
+            let games_for_hook = sample_games.clone();
+
+            let mut hooks = noop_hooks();
+            hooks.playback_kind = Rc::new(move || playback_kind.get());
+            hooks.replay_controls = Rc::new(move || {
+                matches!(playback_kind.get(), Playback::CatchUp { .. }) || on_demand.get()
+            });
+            hooks.playing_kind = Rc::new(move || {
+                crate::PlayingKind::classify(
+                    playing_channel.get(),
+                    playback_kind.get(),
+                    on_demand.get(),
+                    false,
+                )
+            });
+            hooks.playing_channel = Rc::new(move || playing_channel.get());
+            hooks.catalog = Rc::new(|| Rc::new(SyntheticSchedule) as Rc<dyn Schedule>);
+            hooks.recent_channels = Rc::new(|| vec![1, 2, 3]);
+            hooks.live_games = Rc::new(move || Some(games_for_hook.clone()));
+
+            let store = PlayBarStore::new(Rc::clone(&port), hooks);
+
+            let entries_runs = Rc::new(Cell::new(0usize));
+            let entries_runs_fx = Rc::clone(&entries_runs);
+            let entries = computed(move || {
+                entries_runs_fx.set(entries_runs_fx.get() + 1);
+                store.strip_entries()
+            });
+
+            let games_runs = Rc::new(Cell::new(0usize));
+            let games_runs_fx = Rc::clone(&games_runs);
+            let games = computed(move || {
+                games_runs_fx.set(games_runs_fx.get() + 1);
+                store.strip_games()
+            });
+
+            let offered_runs = Rc::new(Cell::new(0usize));
+            let offered_runs_fx = Rc::clone(&offered_runs);
+            let offered = computed(move || {
+                offered_runs_fx.set(offered_runs_fx.get() + 1);
+                store.strip_offered_untracked()
+            });
+
+            // 1. Live with channel: offered, entries populated, games shown.
+            assert!(offered.get());
+            assert_eq!(entries.get().len(), 2);
+            assert_eq!(games.get(), Some(sample_games.clone()));
+
+            // 2. Live without a channel: strip not offered and entries empty,
+            //    but live games MUST still be preserved.
+            playing_channel.set(None);
+            assert!(!store.strip_offered_untracked());
+            assert!(entries.get().is_empty());
+            assert_eq!(
+                games.get(),
+                Some(sample_games.clone()),
+                "strip_games must preserve live games even when playing_channel is None"
+            );
+
+            // 3. Catch-up: offered false, entries empty, games None.
+            playing_channel.set(Some(1));
+            let _ = entries.get();
+            let _ = games.get();
+            let entries_before_catchup = entries_runs.get();
+            let games_before_catchup = games_runs.get();
+            playback_kind.set(Playback::CatchUp {
+                start: 60,
+                offset: 5,
+                window: None,
+            });
+            assert!(!store.strip_offered_untracked());
+            assert!(entries.get().is_empty());
+            assert_eq!(games.get(), None);
+            assert!(entries_runs.get() > entries_before_catchup);
+            assert!(games_runs.get() > games_before_catchup);
+
+            // Back to Live.
+            playback_kind.set(Playback::Live);
+            assert!(store.strip_offered_untracked());
+            assert_eq!(entries.get().len(), 2);
+            assert_eq!(games.get(), Some(sample_games.clone()));
+
+            // 4. On-demand (recording or VOD): offered false, entries empty, games None.
+            let entries_before_od = entries_runs.get();
+            let games_before_od = games_runs.get();
+            on_demand.set(true);
+            assert!(!store.strip_offered_untracked());
+            assert!(entries.get().is_empty());
+            assert_eq!(games.get(), None);
+            assert!(entries_runs.get() > entries_before_od);
+            assert!(games_runs.get() > games_before_od);
+
+            // Untracked strip_offered_untracked must never invalidate its computed.
+            let _ = offered.get();
+            assert_eq!(
+                offered_runs.get(),
+                1,
+                "strip_offered_untracked must stay untracked"
+            );
+        });
         owner.dispose();
     }
 }

@@ -22,7 +22,9 @@ use iptv_presentation::panels::{Control, Pick, QuickAction};
 use iptv_presentation::zap::{ZapOrigin, zap_from_list};
 use nsh_core::prelude::Owner;
 
-use crate::{Playback, ViewMode};
+#[cfg(test)]
+use crate::Playback;
+use crate::ViewMode;
 
 /// The player's action for `key` after the settings that change it: the
 /// seek keys in a replay, and Up/Down's choice.
@@ -35,11 +37,9 @@ pub(crate) fn remap(
     if !matches!(ctx, Context::Player | Context::Controls) {
         return action;
     }
-    let on_demand = crate::playback::on_demand::active(*ui);
-    let replay = matches!(
-        crate::root::player::playback_untracked(*ui),
-        Playback::CatchUp { .. }
-    ) || on_demand;
+    let kind = crate::root::player::kind_untracked(*ui);
+    let on_demand = kind.is_on_demand();
+    let replay = kind.is_replay();
     let action = if replay && ctx == Context::Player {
         seek_key(seek_scheme(), key, action)
     } else {
@@ -58,10 +58,7 @@ pub(crate) fn remap(
 /// Whether `key` seeks now (in a replay, under the panels' Player context):
 /// it then has no long press, so holding it repeats the step.
 pub(crate) fn seeks(owner: Owner, ctx: Context, key: RemoteKey) -> bool {
-    let replay = matches!(
-        crate::root::player::playback_untracked(owner),
-        Playback::CatchUp { .. }
-    ) || crate::playback::on_demand::active(owner);
+    let replay = crate::root::player::kind_untracked(owner).is_replay();
     replay && ctx == Context::Player && seek_arrows(seek_scheme()).contains(&key)
 }
 
@@ -72,10 +69,7 @@ fn seek_scheme() -> &'static str {
 /// Seeking in a replay: whether OK plays and pauses (the arrows seek, as
 /// in a media player) instead of showing the card.
 fn ok_pauses(owner: Owner) -> bool {
-    let replay = matches!(
-        crate::root::player::playback_untracked(owner),
-        Playback::CatchUp { .. }
-    ) || crate::playback::on_demand::active(owner);
+    let replay = crate::root::player::kind_untracked(owner).is_replay();
     replay && !seek_arrows(seek_scheme()).is_empty()
 }
 
@@ -338,7 +332,7 @@ pub(crate) fn zap(ui: nsh_core::prelude::Owner, step: isize) {
 /// the video shows before it is released (`touch_zap.rs`).
 pub(crate) fn zap_target(ui: nsh_core::prelude::Owner, step: isize) -> Option<usize> {
     if crate::root::chrome::mode_untracked(ui) == ViewMode::Fullscreen
-        && crate::playback::on_demand::active(ui)
+        && crate::root::player::is_on_demand(ui)
         && crate::wiring::navigation::top_overlay(ui)
             != Some(crate::kit::overlay::Overlay::ChannelList)
     {
@@ -990,5 +984,190 @@ mod tests {
         let forward = Some(Action::TimeBarForward);
         assert_eq!(on_demand_up_down_key(RemoteKey::Down, back), back);
         assert_eq!(on_demand_up_down_key(RemoteKey::Up, forward), forward);
+    }
+
+    #[test]
+    fn replay_classification_drives_remap_seeks_and_ok_pauses() {
+        use std::rc::Rc;
+
+        use crate::stores::fakes::playback_controllers_tests::{sample_job, sample_vod};
+        use nsh_core::element::{Runtime, create_root};
+        use nsh_core::prelude::*;
+
+        use crate::stores::player::PlayerCommand;
+        use crate::stores::window::FixtureStores;
+        use crate::wiring::runtime_owner::{new_runtime, with_runtime};
+
+        let rt = Runtime::default();
+        let _entered = rt.enter();
+        let directory = tempfile::tempdir().unwrap();
+        let runtime = Rc::new(new_runtime(directory.path().to_owned()));
+
+        with_runtime(runtime, || {
+            let (owner, ()) = create_root(|| {
+                let ui = Owner::current();
+                let (player, native) = crate::root::player::build_player_store();
+                FixtureStores::default().with(player).provide();
+
+                let catchup = Playback::CatchUp {
+                    start: 60,
+                    offset: 10,
+                    window: None,
+                };
+
+                let check = |mode, left, right, up, down, replay| {
+                    for (key, initial, expected) in [
+                        (RemoteKey::Left, Action::ShowChannels, left),
+                        (RemoteKey::Right, Action::LastChannel, right),
+                        (RemoteKey::Up, Action::ChannelUp, up),
+                        (RemoteKey::Down, Action::ChannelDown, down),
+                    ] {
+                        assert_eq!(
+                            remap(&ui, Context::Player, key, Some(initial)),
+                            Some(expected),
+                            "{mode} {key:?}"
+                        );
+                    }
+                    for key in [RemoteKey::Left, RemoteKey::Right] {
+                        assert_eq!(seeks(ui, Context::Player, key), replay, "{mode} {key:?}");
+                        assert!(!seeks(ui, Context::Controls, key));
+                    }
+                    assert_eq!(
+                        remap(
+                            &ui,
+                            Context::Controls,
+                            RemoteKey::Left,
+                            Some(Action::MoveLeft)
+                        ),
+                        Some(Action::MoveLeft)
+                    );
+                    assert_eq!(ok_pauses(ui), replay, "{mode} OK");
+                };
+
+                use Action::{
+                    ChannelDown, ChannelUp, LastChannel, ShowChannels, ShowControls, TimeBarBack,
+                    TimeBarForward,
+                };
+                player.command(PlayerCommand::SetPlaying(Some(2)));
+                player.command(PlayerCommand::SetPlayback(Playback::Live));
+                check(
+                    "live",
+                    ShowChannels,
+                    LastChannel,
+                    ChannelUp,
+                    ChannelDown,
+                    false,
+                );
+                player.command(PlayerCommand::SetPlaying(None));
+                check(
+                    "no channel",
+                    ShowChannels,
+                    LastChannel,
+                    ChannelUp,
+                    ChannelDown,
+                    false,
+                );
+
+                player.command(PlayerCommand::SetPlaying(Some(2)));
+                player.command(PlayerCommand::SetPlayback(catchup));
+                check(
+                    "catch-up",
+                    TimeBarBack,
+                    TimeBarForward,
+                    ChannelUp,
+                    ChannelDown,
+                    true,
+                );
+
+                player.command(PlayerCommand::SetPlayback(Playback::Live));
+                player.command(PlayerCommand::SetPlaying(None));
+                native.recorded.set(Some(sample_job("Generated recording")));
+                check(
+                    "recording",
+                    TimeBarBack,
+                    TimeBarForward,
+                    ShowControls,
+                    ShowControls,
+                    true,
+                );
+                native.recorded.set(None);
+                native.vod.set(Some(sample_vod("Generated movie")));
+                check(
+                    "VOD",
+                    TimeBarBack,
+                    TimeBarForward,
+                    ShowControls,
+                    ShowControls,
+                    true,
+                );
+            });
+            owner.dispose();
+        });
+    }
+
+    #[test]
+    fn replay_classification_in_key_handlers_is_untracked() {
+        use std::{cell::Cell, rc::Rc};
+
+        use crate::stores::fakes::playback_controllers_tests::{sample_job, sample_vod};
+        use nsh_core::element::{Runtime, create_root};
+        use nsh_core::prelude::*;
+
+        use crate::stores::player::PlayerCommand;
+        use crate::stores::window::FixtureStores;
+        use crate::wiring::runtime_owner::{new_runtime, with_runtime};
+
+        let rt = Runtime::default();
+        let _entered = rt.enter();
+        let directory = tempfile::tempdir().unwrap();
+        let runtime = Rc::new(new_runtime(directory.path().to_owned()));
+
+        with_runtime(runtime, || {
+            let (owner, ()) = create_root(|| {
+                let ui = Owner::current();
+                let (player, native) = crate::root::player::build_player_store();
+                FixtureStores::default().with(player).provide();
+
+                let catchup = Playback::CatchUp {
+                    start: 60,
+                    offset: 10,
+                    window: None,
+                };
+
+                let runs = Rc::new(Cell::new(0usize));
+                let runs_in_computed = Rc::clone(&runs);
+                let probe = computed(move || {
+                    runs_in_computed.set(runs_in_computed.get() + 1);
+                    (
+                        remap(
+                            &ui,
+                            Context::Player,
+                            RemoteKey::Left,
+                            Some(Action::ShowChannels),
+                        ),
+                        seeks(ui, Context::Player, RemoteKey::Left),
+                        ok_pauses(ui),
+                    )
+                });
+                let _ = probe.get();
+                assert_eq!(runs.get(), 1);
+                native.recorded.set(Some(sample_job("Generated recording")));
+                let _ = probe.get();
+                native.recorded.set(None);
+                native.vod.set(Some(sample_vod("Generated movie")));
+                let _ = probe.get();
+                native.vod.set(None);
+                player.command(PlayerCommand::SetPlayback(catchup));
+                let _ = probe.get();
+                player.command(PlayerCommand::SetPlayback(Playback::Live));
+                let _ = probe.get();
+                assert_eq!(
+                    runs.get(),
+                    1,
+                    "player_keys helpers must read playback untracked"
+                );
+            });
+            owner.dispose();
+        });
     }
 }

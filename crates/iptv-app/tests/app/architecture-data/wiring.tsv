@@ -21,7 +21,7 @@ callback	root/organization.rs	hooks	10
 callback	root/organization.rs	inline_order_open	1
 callback	root/panels.rs	build_panels_store	50
 callback	root/pip.rs	build_pip_store	11
-callback	root/play_bar.rs	build_play_bar_store	53
+callback	root/play_bar.rs	build_play_bar_store	54
 callback	root/play_bar.rs	open_more	3
 callback	root/player.rs	build_hooks	13
 callback	root/playlists.rs	summary	1

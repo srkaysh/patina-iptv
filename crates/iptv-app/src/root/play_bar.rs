@@ -58,9 +58,7 @@ pub(crate) fn build_play_bar_store(owner: Owner, epoch: Instant) -> PlayBarStore
                 back_destination: Rc::new(move || {
                     if crate::playback::multiview::detour(owner) {
                         BackDestination::Multiview
-                    } else if crate::root::player::try_player(owner)
-                        .is_some_and(|p| p.recorded.with(Option::is_some))
-                    {
+                    } else if crate::root::player::kind(owner) == crate::PlayingKind::Recording {
                         BackDestination::Recordings
                     } else if let Some(kind) = crate::root::vod::returns_to(owner) {
                         if kind == iptv_core::vod::Kind::Movie {
@@ -120,7 +118,10 @@ pub(crate) fn build_play_bar_store(owner: Owner, epoch: Instant) -> PlayBarStore
                         .is_some_and(|ch| crate::root::shared::favorites_contains(owner, ch))
                 }),
                 play_again: Rc::new(move || coord.play_again()),
-                on_demand_active: Rc::new(move || crate::playback::on_demand::active(owner)),
+                playing_kind: Rc::new(move || crate::root::player::kind(owner)),
+                replay_controls: Rc::new(move || {
+                    crate::playback::on_demand::replay_controls(owner)
+                }),
                 on_demand_seekable: Rc::new(move || crate::playback::on_demand::seekable(owner)),
                 on_demand_title: Rc::new(move || crate::playback::on_demand::title(owner)),
                 playing_channel: Rc::new(move || crate::root::player::playing(owner)),
@@ -242,10 +243,7 @@ impl PlayBarCoord {
     }
 
     fn show_timeline(self) -> bool {
-        matches!(
-            crate::root::player::playback(self.0),
-            Playback::CatchUp { .. }
-        ) || crate::playback::on_demand::active(self.0)
+        crate::playback::on_demand::replay_controls(self.0)
     }
 
     fn focused(self, control: Control) -> bool {
@@ -855,5 +853,114 @@ mod more_tests {
 
     pub(crate) fn open_more_for_test(owner: Owner, controls: Vec<Control>) {
         open_more(owner, controls, None);
+    }
+}
+
+#[cfg(test)]
+mod classification_tests {
+    use std::cell::RefCell;
+
+    use crate::stores::fakes::playback_controllers_tests::{sample_job, sample_vod};
+    use nsh_core::element::{Runtime, create_root};
+
+    use super::*;
+    use crate::stores::player::PlayerCommand;
+
+    #[test]
+    fn show_timeline_tracks_replay_style_separately_from_native_seekability() {
+        let rt = Runtime::default();
+        let _entered = rt.enter();
+        let (owner, ()) = create_root(|| {
+            let ui = Owner::current();
+            let (player, native) = crate::root::player::build_player_store();
+            crate::stores::window::FixtureStores::default()
+                .with(player)
+                .provide();
+            let coord = PlayBarCoord(ui);
+            let catchup = Playback::CatchUp {
+                start: 60,
+                offset: 10,
+                window: None,
+            };
+
+            let observed = Rc::new(RefCell::new(Vec::new()));
+            let observed_in_computed = Rc::clone(&observed);
+            let timeline_visible = computed(move || {
+                let v = coord.show_timeline();
+                observed_in_computed.borrow_mut().push(v);
+                v
+            });
+
+            // 1. Live with channel: timeline hidden and seek controls disabled.
+            player.command(PlayerCommand::SetPlaying(Some(1)));
+            player.command(PlayerCommand::SetPlayback(Playback::Live));
+            assert!(!timeline_visible.get());
+            assert!(!coord.enabled(Control::Timeline));
+            assert!(!coord.enabled(Control::Rewind));
+            assert!(!coord.enabled(Control::Forward));
+
+            // 2. No channel: timeline hidden and seek controls disabled.
+            player.command(PlayerCommand::SetPlaying(None));
+            assert!(!timeline_visible.get());
+            assert!(!coord.enabled(Control::Timeline));
+
+            // 3. Catch-up: timeline visible and seek controls enabled even without native publish.
+            player.command(PlayerCommand::SetPlaying(Some(1)));
+            player.command(PlayerCommand::SetPlayback(catchup));
+            assert!(timeline_visible.get());
+            assert!(coord.enabled(Control::Timeline));
+            assert!(coord.enabled(Control::Rewind));
+            assert!(coord.enabled(Control::Forward));
+
+            // Back to Live.
+            player.command(PlayerCommand::SetPlayback(Playback::Live));
+            assert!(!timeline_visible.get());
+
+            // 4. Recording before native seekability is published:
+            // timeline MUST be visible, while seek controls stay disabled.
+            player.command(PlayerCommand::SetPlaying(None));
+            native.recorded.set(Some(sample_job("Generated recording")));
+            assert!(
+                timeline_visible.get(),
+                "recording must show timeline even before native seekability is known"
+            );
+            assert!(
+                !coord.enabled(Control::Timeline),
+                "unseekable recording must keep timeline control disabled"
+            );
+            assert!(!coord.enabled(Control::Rewind));
+            assert!(!coord.enabled(Control::Forward));
+
+            // Even if timeline.seekable is true before native publication completes,
+            // show_timeline stays true while native seekability keeps controls disabled.
+            let stream = native.main();
+            stream.timeline.update(|t| {
+                let _ = t.observe(0, 5_000, Some(60_000), true);
+            });
+            assert!(timeline_visible.get());
+            assert!(!coord.enabled(Control::Timeline));
+            assert!(!coord.enabled(Control::Rewind));
+            assert!(!coord.enabled(Control::Forward));
+
+            // Clear recording back to Live.
+            native.recorded.set(None);
+            assert!(!timeline_visible.get());
+
+            // 5. VOD before native publish: visible, disabled.
+            native.vod.set(Some(sample_vod("Generated movie")));
+            assert!(timeline_visible.get());
+            assert!(!coord.enabled(Control::Timeline));
+
+            // Clear VOD back to Live.
+            native.vod.set(None);
+            assert!(!timeline_visible.get());
+
+            assert_eq!(
+                *observed.borrow(),
+                vec![false, true, false, true, false, true, false],
+                "show_timeline must reactively track playback, recorded, and vod"
+            );
+        });
+        owner.dispose();
     }
 }

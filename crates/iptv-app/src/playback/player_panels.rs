@@ -19,13 +19,14 @@ use iptv_presentation::sound::delay_label;
 use iptv_presentation::tracks::audio_layout_in;
 use nsh_core::prelude::*;
 
+use crate::PlayingKind;
 use crate::kit::facts::{Kit, TouchHook};
 use crate::kit::fonts::{OSD_BADGE, OSD_DETAIL, OSD_TEXT};
 use crate::kit::i18n::{tr, trf};
 use crate::kit::playback_words;
 use crate::stores::panels::{PanelCommand, PanelsStore};
 use crate::theme::{FOCUS_ALPHA, RADIUS, RADIUS_LARGE, RESTING_ALPHA, TEXT_SECONDARY_ALPHA};
-use crate::{Playback, ViewMode, tint};
+use crate::{ViewMode, tint};
 
 mod card;
 mod status;
@@ -139,9 +140,9 @@ pub fn layer(store: PanelsStore, kit: Kit, touch: TouchHook) -> impl IntoElement
     let badge = computed(move || if banner() { None } else { unverified_badge() });
     let hide_top_bar = move || banner() || (hidden() && !badge.with(Option::is_some));
     let recorded_a = hooks.recorded_info.clone();
-    let vod_a = hooks.vod_active.clone();
+    let vod_a = hooks.playing_kind.clone();
     let recorded_b = hooks.recorded_info.clone();
-    let vod_b = hooks.vod_active.clone();
+    let vod_b = hooks.playing_kind.clone();
     let vod_title = hooks.vod_title.clone();
     let recorded_title = hooks.recorded_info.clone();
     let recorded_ch = hooks.recorded_info.clone();
@@ -175,11 +176,11 @@ pub fn layer(store: PanelsStore, kit: Kit, touch: TouchHook) -> impl IntoElement
                 .pointer_events(move || events(hidden(), PointerEvents::BoxNone))
                 .child(when(banner, move || card::banner(store, kit, panel)))
                 .child(when(
-                    move || card() && recorded_a().is_none() && !vod_a(),
+                    move || card() && recorded_a().is_none() && vod_a() != PlayingKind::Vod,
                     move || card::info_card(store, kit, panel),
                 ))
                 .child(when(
-                    move || card() && (recorded_b().is_some() || vod_b()),
+                    move || card() && (recorded_b().is_some() || vod_b() == PlayingKind::Vod),
                     move || {
                         let vod_title = vod_title.clone();
                         let recorded_title = recorded_title.clone();
@@ -266,9 +267,8 @@ fn top_bar_details(store: PanelsStore, kit: Kit) -> View {
     let live = move || !is_paused();
     let guide_data_group = hooks.guide_data.clone();
     let playing_channel = hooks.playing_channel.clone();
-    let vod_active = hooks.vod_active.clone();
     let recorded_info = hooks.recorded_info.clone();
-    let playback_kind = hooks.playback_kind.clone();
+    let playing_kind = hooks.playing_kind.clone();
     let live_label = live.clone();
     let live_color = live.clone();
     let live_bg = live;
@@ -294,7 +294,8 @@ fn top_bar_details(store: PanelsStore, kit: Kit) -> View {
         )
         .child(
             text(move || {
-                if vod_active() {
+                let kind = playing_kind();
+                if kind == PlayingKind::Vod {
                     if live_label() {
                         tr("Video")
                     } else {
@@ -307,8 +308,8 @@ fn top_bar_details(store: PanelsStore, kit: Kit) -> View {
                         tr("PAUSED")
                     }
                 } else {
-                    match (playback_kind(), live_label()) {
-                        (Playback::CatchUp { .. }, true) => tr("CATCH-UP"),
+                    match (kind, live_label()) {
+                        (PlayingKind::CatchUp, true) => tr("CATCH-UP"),
                         (_, true) => tr("LIVE"),
                         (_, false) => tr("PAUSED"),
                     }
@@ -463,14 +464,16 @@ fn quick_card(
 fn hint_line(store: PanelsStore, kit: Kit, shown: Memo<Shown>) -> impl IntoElement {
     let hooks = store.hooks();
     let keys_shown = hooks.keys_shown.clone();
-    let playback_kind = hooks.playback_kind.clone();
+    let playing_kind = hooks.playing_kind.clone();
     let seek_keys_choice = hooks.seek_keys_choice.clone();
     let words = move || {
         if !keys_shown() {
             return "";
         }
         let focused = store.panels_snapshot().quick.is_some();
-        let replay = matches!(playback_kind(), Playback::CatchUp { .. });
+        // Catch-up only, unlike the seek keys (`player_keys::remap`), which
+        // seek in every replay: kept as found, see the pilot report.
+        let replay = playing_kind() == PlayingKind::CatchUp;
         let seek = replay.then(|| seek_keys_choice());
         words::hint(crate::kit::input::PROFILE, shown.get(), focused, seek)
     };

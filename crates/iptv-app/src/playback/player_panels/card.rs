@@ -93,8 +93,7 @@ fn progress(store: PanelsStore) -> f32 {
 /// The one time line's kind now.
 fn line_kind(store: PanelsStore) -> Line {
     let hooks = store.hooks();
-    let replay =
-        matches!((hooks.playback_kind)(), Playback::CatchUp { .. }) || (hooks.on_demand_active)();
+    let replay = (hooks.replay_controls)();
     store
         .panels_snapshot()
         .line(replay)
@@ -228,38 +227,26 @@ pub(super) fn info_card(
     let catalog_next = hooks.catalog.clone();
     let stream_format = hooks.stream_format.clone();
     let format = move || stream_format();
-    let on_demand_logo = hooks.on_demand_active.clone();
+    let on_demand_logo = hooks.playing_kind.clone();
     let recorded_title = hooks.recorded_info.clone();
-    let on_demand_next = hooks.on_demand_active.clone();
+    let on_demand_next = hooks.playing_kind.clone();
     let game_title = move || panel_game(store);
     let game_line = computed(game_title);
     let replay = computed(move || panel_replay(store));
     let replay_kickoff = hooks.replay_kickoff.clone();
     let replay_kickoff = computed(move || replay_kickoff());
     let next = computed(move || {
-        if on_demand_next() {
+        if on_demand_next().is_on_demand() {
             return None;
         }
         let p = catalog_next().program_at(channel(), now().end);
         let listing = catalog_next().listing(channel(), p);
-        let privacy = (store.hooks().score_privacy)();
-        let title = if game_line.with(Option::is_some)
-            || replay.with(Option::is_some)
-            || privacy.hides_playback()
-        {
-            match listing {
-                Some(Listing::Title(title) | Listing::Live(title))
-                    if p.start >= now().end
-                        && !title.trim().is_empty()
-                        && privacy.playback_title_visible(&title) =>
-                {
-                    title
-                }
-                _ => return None,
-            }
-        } else {
-            crate::kit::listing_labels::listing(listing)
-        };
+        let title = crate::kit::listing_labels::next_title(
+            listing,
+            p.start >= now().end,
+            game_line.with(Option::is_some) || replay.with(Option::is_some),
+            (store.hooks().score_privacy)(),
+        )?;
         Some(crate::kit::i18n::trf(
             "Next  {time}  {title}",
             &[
@@ -269,7 +256,7 @@ pub(super) fn info_card(
         ))
     });
     let logo_url = computed(move || {
-        if on_demand_logo() {
+        if on_demand_logo().is_on_demand() {
             None
         } else {
             logo(store, channel())
@@ -858,5 +845,96 @@ mod tests {
                 );
             });
         }
+    }
+
+    #[test]
+    fn line_kind_tracks_live_catch_up_on_demand_and_no_channel() {
+        use std::cell::RefCell;
+
+        use nsh_core::element::{Runtime, create_root};
+        use nsh_core::prelude::*;
+
+        use super::{Line, line_kind};
+        use crate::Playback;
+        use crate::stores::fakes::panels::{FakePanelsPort, FakePanelsState, hooks};
+        use crate::stores::panels::{PanelsHooks, PanelsStore};
+
+        let rt = Runtime::default();
+        let _entered = rt.enter();
+        let (owner, ()) = create_root(|| {
+            let playback_kind = signal(Playback::Live);
+            let on_demand = signal(false);
+            let playing_channel = signal(Some(1usize));
+
+            let store = PanelsStore::new(
+                FakePanelsPort {
+                    state: Rc::new(FakePanelsState::default()),
+                },
+                PanelsHooks {
+                    playback_kind: Rc::new(move || playback_kind.get()),
+                    replay_controls: Rc::new(move || {
+                        matches!(playback_kind.get(), Playback::CatchUp { .. }) || on_demand.get()
+                    }),
+                    playing_kind: Rc::new(move || {
+                        crate::PlayingKind::classify(
+                            playing_channel.get(),
+                            playback_kind.get(),
+                            on_demand.get(),
+                            false,
+                        )
+                    }),
+                    playing_channel: Rc::new(move || playing_channel.get()),
+                    ..hooks()
+                },
+            );
+
+            let observed = Rc::new(RefCell::new(Vec::new()));
+            let observed_in_computed = Rc::clone(&observed);
+            let kind = computed(move || {
+                let k = line_kind(store);
+                observed_in_computed.borrow_mut().push(k);
+                k
+            });
+
+            // Live with channel -> Progress.
+            assert_eq!(kind.get(), Line::Progress);
+
+            // No channel (still Live, not on-demand) -> Progress.
+            playing_channel.set(None);
+            assert_eq!(kind.get(), Line::Progress);
+
+            // Catch-up -> Seek (tracked update).
+            playing_channel.set(Some(1));
+            playback_kind.set(Playback::CatchUp {
+                start: 60,
+                offset: 5,
+                window: None,
+            });
+            assert_eq!(kind.get(), Line::Seek);
+
+            // Back to Live -> Progress (tracked update).
+            playback_kind.set(Playback::Live);
+            assert_eq!(kind.get(), Line::Progress);
+
+            // On-demand (recording or VOD) -> Seek (tracked update).
+            on_demand.set(true);
+            assert_eq!(kind.get(), Line::Seek);
+
+            // Back to Live -> Progress (tracked update).
+            on_demand.set(false);
+            assert_eq!(kind.get(), Line::Progress);
+            assert_eq!(
+                *observed.borrow(),
+                vec![
+                    Line::Progress,
+                    Line::Seek,
+                    Line::Progress,
+                    Line::Seek,
+                    Line::Progress,
+                ],
+                "line_kind must reactively track playback_kind and on_demand_active"
+            );
+        });
+        owner.dispose();
     }
 }
