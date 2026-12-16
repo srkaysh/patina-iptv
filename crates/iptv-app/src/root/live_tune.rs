@@ -1093,8 +1093,13 @@ pub(crate) fn admit_tile(
     surface: usize,
     channel: usize,
     grant: Option<VerifiedGrant>,
-) -> PlayAdmission {
-    admit_and_reserve_for_play(ui, surface, channel, Playback::Live, grant, None, false)
+) -> bool {
+    // A tile never waits for capacity, and its PIN prompt rejects at once, so
+    // there is no pending answer.
+    matches!(
+        admit_and_reserve_for_play(ui, surface, channel, Playback::Live, grant, None, false),
+        PlayAdmission::Admitted
+    )
 }
 
 /// Single synchronous admission-and-reservation gate for `Ui::play` and

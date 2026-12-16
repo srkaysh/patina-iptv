@@ -1093,25 +1093,15 @@ pub(crate) fn start_surface_with_grant(
         );
         return crate::root::player::playing_untracked(ui) == Some(channel);
     }
-    let admission = if allow_guide_channel(channel) {
-        admit_tile(ui, surface, channel, grant)
-    } else {
-        crate::root::live_tune::PlayAdmission::Rejected
-    };
-    match admission {
-        crate::root::live_tune::PlayAdmission::Admitted => {
-            start_surface_admitted(ui, surface, channel)
-        }
-        crate::root::live_tune::PlayAdmission::Pending => true,
-        crate::root::live_tune::PlayAdmission::Rejected => {
-            let previous = player.stream(surface).channel.get_untracked();
-            crate::root::multiview::command(
-                ui,
-                crate::root::multiview::MultiviewCommand::RollbackSurface { surface, previous },
-            );
-            false
-        }
+    if allow_guide_channel(channel) && admit_tile(ui, surface, channel, grant) {
+        return start_surface_admitted(ui, surface, channel);
     }
+    let previous = player.stream(surface).channel.get_untracked();
+    crate::root::multiview::command(
+        ui,
+        crate::root::multiview::MultiviewCommand::RollbackSurface { surface, previous },
+    );
+    false
 }
 
 fn start_surface_admitted(ui: nsh_core::prelude::Owner, surface: usize, channel: usize) -> bool {
