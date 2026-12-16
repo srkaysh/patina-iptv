@@ -1646,7 +1646,14 @@ fn ActivationFixture() -> impl IntoElement {
                    item: MenuItem|
      -> ActivationOutcome {
         let log = Rc::clone(&port.log);
-        let store = MenuStore::new(0, port, ReadyTasks, QuietNotices, crate::stores::surfaces::SurfacesStore::new(), hooks);
+        let store = MenuStore::new(
+            0,
+            port,
+            ReadyTasks,
+            QuietNotices,
+            crate::stores::surfaces::SurfacesStore::new(),
+            hooks,
+        );
         open(store);
         // Clear any open-time setup calls (e.g. Remember(origin)) so we capture
         // only what activating `item` itself fires.
@@ -1926,7 +1933,14 @@ fn ProgramMenuAiringFixture() -> impl IntoElement {
     let mut hooks = recording_hooks(Rc::clone(&log), 150, ALL, false, false, None, false, None);
     hooks.recording_details_can_record =
         Rc::new(|origin, now| (origin.program_start..origin.program_start + 60).contains(&now));
-    let store = MenuStore::new(0, port, ReadyTasks, QuietNotices, crate::stores::surfaces::SurfacesStore::new(), hooks);
+    let store = MenuStore::new(
+        0,
+        port,
+        ReadyTasks,
+        QuietNotices,
+        crate::stores::surfaces::SurfacesStore::new(),
+        hooks,
+    );
     store.open();
     let remember_calls = || {
         log.borrow()
@@ -2300,7 +2314,14 @@ fn LateMenuReplyFixture() -> impl IntoElement {
         Rc::new(move || source.get())
     };
     hooks.can_open_player_window = Rc::new(|_| true);
-    let store = MenuStore::new(0, port, ReadyTasks, QuietNotices, crate::stores::surfaces::SurfacesStore::new(), hooks);
+    let store = MenuStore::new(
+        0,
+        port,
+        ReadyTasks,
+        QuietNotices,
+        crate::stores::surfaces::SurfacesStore::new(),
+        hooks,
+    );
 
     // A result produced before the menu opened is delivered to its ordinary
     // catalog observer only after the viewer has opened and focused a row.

@@ -665,12 +665,8 @@ fn ready_app(
         playlists,
         main_player,
     );
-    let menu = crate::root::menu::build_menu_store(
-        ui,
-        Rc::clone(&rt),
-        player_store.surface(),
-        surfaces,
-    );
+    let menu =
+        crate::root::menu::build_menu_store(ui, Rc::clone(&rt), player_store.surface(), surfaces);
     effect(move || {
         shared.settings_version();
         untracked(|| {
