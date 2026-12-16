@@ -128,6 +128,9 @@ pub(crate) fn build_play_bar_store(owner: Owner, epoch: Instant) -> PlayBarStore
                 }),
                 play_again: Rc::new(move || coord.play_again()),
                 playing_kind: Rc::new(move || crate::root::player::kind(owner)),
+                replay_controls: Rc::new(move || {
+                    crate::playback::on_demand::replay_controls(owner)
+                }),
                 on_demand_seekable: Rc::new(move || crate::playback::on_demand::seekable(owner)),
                 on_demand_title: Rc::new(move || crate::playback::on_demand::title(owner)),
                 playing_channel: Rc::new(move || crate::root::player::playing(owner)),

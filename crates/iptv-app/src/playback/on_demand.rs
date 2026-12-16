@@ -3,8 +3,7 @@ use nsh_core::prelude::Owner;
 
 /// VOD or a recording plays here; the player store owns the answer.
 pub fn active(owner: Owner) -> bool {
-    crate::root::player::facts(owner)
-        .is_some_and(crate::stores::player::PlaybackFacts::is_on_demand)
+    crate::root::player::is_on_demand(owner)
 }
 
 pub(crate) fn replay_controls(owner: Owner) -> bool {

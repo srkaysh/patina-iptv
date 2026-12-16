@@ -77,6 +77,7 @@ pub(crate) fn hooks() -> PlayBarHooks {
         is_favorite: Rc::new(|| false),
         play_again: Rc::new(|| false),
         playing_kind: Rc::new(|| crate::stores::player::PlayingKind::Live { channel: 0 }),
+        replay_controls: Rc::new(|| false),
         on_demand_seekable: Rc::new(|| false),
         on_demand_title: Rc::new(|| None),
         playing_channel: Rc::new(|| Some(0)),
@@ -213,6 +214,9 @@ mod tests {
                 PlayBarHooks {
                     recent_channels: Rc::new(move || row.get()),
                     playing_channel: Rc::new(move || Some(playing.get())),
+                    playing_kind: Rc::new(move || crate::stores::player::PlayingKind::Live {
+                        channel: playing.get(),
+                    }),
                     pending_channel: Rc::new(move || pending.get()),
                     strip_picked: Rc::new(move |pick| picks.borrow_mut().push(pick)),
                     ..hooks()

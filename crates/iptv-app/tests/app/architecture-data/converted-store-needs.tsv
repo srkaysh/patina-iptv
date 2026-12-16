@@ -248,6 +248,7 @@ panels	PanelsHooks::press_control	playback
 panels	PanelsHooks::press_quick	playback
 panels	PanelsHooks::recorded_info	playback
 panels	PanelsHooks::recording_active	recordings
+panels	PanelsHooks::replay_controls	playback
 panels	PanelsHooks::retry_playback	playback
 panels	PanelsHooks::seek_elapsed	playback
 panels	PanelsHooks::seek_keys_choice	shared
@@ -314,6 +315,7 @@ play_bar	PlayBarHooks::playing_channel	playback
 play_bar	PlayBarHooks::playing_kind	playback
 play_bar	PlayBarHooks::recent_channels	guide
 play_bar	PlayBarHooks::recording_active	recordings
+play_bar	PlayBarHooks::replay_controls	playback
 play_bar	PlayBarHooks::seek_elapsed	playback
 play_bar	PlayBarHooks::seek_span	playback
 play_bar	PlayBarHooks::seek_timeline	playback

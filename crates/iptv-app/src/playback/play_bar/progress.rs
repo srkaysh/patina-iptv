@@ -10,6 +10,7 @@ use crate::kit::clock::{clock, hms};
 use crate::kit::facts::Kit;
 use crate::kit::i18n::tr;
 use crate::stores::play_bar::{PlayBarCommand, PlayBarStore};
+use crate::stores::player::PlayingKind;
 use crate::theme::{RADIUS, RESTING_ALPHA, TEXT_SECONDARY_ALPHA};
 use crate::{Playback, tint};
 
@@ -37,10 +38,9 @@ pub(super) fn program(store: PlayBarStore) -> (usize, iptv_core::guide::Program)
 pub(super) fn line(store: PlayBarStore, kit: Kit) -> impl IntoElement {
     let hooks = store.hooks();
     let width = signal(0.0_f32);
-    let playback_kind = hooks.playback_kind.clone();
+    let playing_kind = hooks.playing_kind.clone();
     let on_demand_seekable = hooks.on_demand_seekable.clone();
-    let catch_up =
-        move || matches!(playback_kind(), Playback::CatchUp { .. }) || on_demand_seekable();
+    let catch_up = move || playing_kind() == PlayingKind::CatchUp || on_demand_seekable();
     let seek_elapsed_frac = hooks.seek_elapsed.clone();
     let focus_now_frac = hooks.focus_now.clone();
     let fraction = move || match seek_elapsed_frac() {

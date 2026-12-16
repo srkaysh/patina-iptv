@@ -92,7 +92,7 @@ fn progress(store: PanelsStore) -> f32 {
 /// The one time line's kind now.
 fn line_kind(store: PanelsStore) -> Line {
     let hooks = store.hooks();
-    let replay = (hooks.playing_kind)().is_replay();
+    let replay = (hooks.replay_controls)();
     store
         .panels_snapshot()
         .line(replay)
@@ -883,6 +883,9 @@ mod tests {
                 },
                 PanelsHooks {
                     playback_kind: Rc::new(move || playback_kind.get()),
+                    replay_controls: Rc::new(move || {
+                        matches!(playback_kind.get(), Playback::CatchUp { .. }) || on_demand.get()
+                    }),
                     playing_kind: Rc::new(move || {
                         crate::stores::player::PlayingKind::classify(
                             playing_channel.get(),

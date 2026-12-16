@@ -79,6 +79,7 @@ pub(crate) fn build_panels_store(epoch: Instant) -> PanelsStore {
                     .is_some_and(|ch| crate::root::shared::favorites_contains(owner, ch))
             }),
             playing_kind: Rc::new(move || crate::root::player::kind(owner)),
+            replay_controls: Rc::new(move || crate::playback::on_demand::replay_controls(owner)),
             on_demand_title: Rc::new(move || crate::playback::on_demand::title(owner)),
             vod_title: Rc::new(move || crate::playback::on_demand::vod_title(owner)),
             recorded_info: Rc::new(move || {

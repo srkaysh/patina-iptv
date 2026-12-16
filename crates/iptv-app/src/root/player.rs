@@ -142,6 +142,11 @@ pub(crate) fn playing_untracked(owner: Owner) -> Option<usize> {
     store(owner).and_then(|s| s.playing_untracked())
 }
 
+/// VOD or a recording plays here (tracks only those two signals).
+pub(crate) fn is_on_demand(owner: Owner) -> bool {
+    facts(owner).is_some_and(PlaybackFacts::is_on_demand)
+}
+
 /// The one classification of this window's playback (`Nothing` without a player).
 pub(crate) fn kind(owner: Owner) -> crate::stores::player::PlayingKind {
     facts(owner).map_or(

@@ -252,7 +252,7 @@ pub(crate) fn zap(ui: nsh_core::prelude::Owner, step: isize) {
 /// the video shows before it is released (`touch_zap.rs`).
 pub(crate) fn zap_target(ui: nsh_core::prelude::Owner, step: isize) -> Option<usize> {
     if crate::root::chrome::mode_untracked(ui) == ViewMode::Fullscreen
-        && crate::playback::on_demand::active(ui)
+        && crate::root::player::is_on_demand(ui)
         && crate::wiring::navigation::top_overlay(ui)
             != Some(crate::kit::overlay::Overlay::ChannelList)
     {

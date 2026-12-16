@@ -117,6 +117,10 @@ pub(crate) struct PlayBarHooks {
     pub(crate) on_demand_title: Rc<dyn Fn() -> Option<String>>,
     pub(crate) playing_channel: Rc<dyn Fn() -> Option<usize>>,
     pub(crate) pending_channel: Rc<dyn Fn() -> Option<usize>>,
+    /// Whether replay controls apply (catch-up, a recording or VOD). A separate
+    /// answer from `playing_kind` so effects asking it do not also track the
+    /// playing channel.
+    pub(crate) replay_controls: Rc<dyn Fn() -> bool>,
     /// Where the playback sits in the guide (catch-up start and offset), for
     /// locating the program. Classify with `playing_kind`, not this.
     pub(crate) playback_kind: Rc<dyn Fn() -> Playback>,
@@ -148,12 +152,6 @@ pub(crate) struct PlayBarHooks {
     /// Does what OK on the strip picked; the strip has closed for a
     /// channel, a game, the hub or the guide.
     pub(crate) strip_picked: Rc<dyn Fn(StripPick)>,
-}
-
-impl PlayBarHooks {
-    fn replay_controls(&self) -> bool {
-        (self.playing_kind)().is_replay()
-    }
 }
 
 /// Per-window store for the play bar's visibility, focus, idle deadline, and measured size.
@@ -224,7 +222,7 @@ impl PlayBarStore {
     /// game is live.
     pub(crate) fn strip_games(self) -> Option<LiveGames> {
         let hooks = self.hooks();
-        if hooks.replay_controls() {
+        if (hooks.replay_controls)() {
             return None;
         }
         (hooks.live_games)()
@@ -561,6 +559,7 @@ mod tests {
             is_favorite: Rc::new(|| false),
             play_again: Rc::new(|| false),
             playing_kind: Rc::new(|| crate::stores::player::PlayingKind::Nothing),
+            replay_controls: Rc::new(|| false),
             on_demand_seekable: Rc::new(|| false),
             on_demand_title: Rc::new(|| None),
             playing_channel: Rc::new(|| None),
@@ -681,6 +680,7 @@ mod tests {
         let port = Rc::new(FakePlayBarPort::default());
         let mut hooks = noop_hooks();
         hooks.playing_channel = Rc::new(|| Some(1));
+        hooks.playing_kind = Rc::new(|| crate::stores::player::PlayingKind::Live { channel: 1 });
         hooks.catalog = Rc::new(|| Rc::new(MixedBlockSchedule) as Rc<dyn Schedule>);
         hooks.recent_channels = Rc::new(|| vec![1, 2, 3, 4, 5]);
 
@@ -729,6 +729,9 @@ mod tests {
 
             let mut hooks = noop_hooks();
             hooks.playback_kind = Rc::new(move || playback_kind.get());
+            hooks.replay_controls = Rc::new(move || {
+                matches!(playback_kind.get(), Playback::CatchUp { .. }) || on_demand.get()
+            });
             hooks.playing_kind = Rc::new(move || {
                 crate::stores::player::PlayingKind::classify(
                     playing_channel.get(),

@@ -102,6 +102,10 @@ pub(crate) struct PanelsHooks {
     pub(crate) press_control: Rc<dyn Fn(Control)>,
     pub(crate) playing_channel: Rc<dyn Fn() -> Option<usize>>,
     pub(crate) pending_channel: Rc<dyn Fn() -> Option<usize>>,
+    /// Whether replay controls apply (catch-up, a recording or VOD). A separate
+    /// answer from `playing_kind` so effects asking it do not also track the
+    /// playing channel.
+    pub(crate) replay_controls: Rc<dyn Fn() -> bool>,
     /// Where the playback sits in the guide (catch-up start and offset), for
     /// locating the program. Classify with `playing_kind`, not this.
     pub(crate) playback_kind: Rc<dyn Fn() -> Playback>,
@@ -416,6 +420,7 @@ mod tests {
             is_paused: Rc::new(|| false),
             is_favorite: Rc::new(|| false),
             playing_kind: Rc::new(|| crate::stores::player::PlayingKind::Nothing),
+            replay_controls: Rc::new(|| false),
             on_demand_title: Rc::new(|| None),
             vod_title: Rc::new(|| None),
             recorded_info: Rc::new(|| None),

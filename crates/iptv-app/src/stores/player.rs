@@ -495,7 +495,7 @@ mod tests {
             let recorded = signal(None);
             let store = classification_store(vod, recorded);
             let facts = store.facts();
-            // (has playback, on demand, replay, plain live with a channel)
+            // (has playback, on demand, replay, castable as plain live)
             let answers = || {
                 let kind = facts.kind_untracked();
                 assert_eq!(kind.is_on_demand(), facts.is_on_demand());
@@ -503,7 +503,8 @@ mod tests {
                     facts.has_active_playback(),
                     kind.is_on_demand(),
                     kind.is_replay(),
-                    kind.live_channel().is_some(),
+                    // A consumer of "plain live", not a formula of the test's own.
+                    facts.can_cast_live(|| false, || false),
                 )
             };
 
