@@ -14,16 +14,19 @@ use iptv_core::guide::Schedule;
 use iptv_core::parental::Target;
 use iptv_guide::combined::{capture_live, resolve_live};
 use iptv_presentation::playback::tune::{
-    Effect, Event, Kind as TuneKindWork, TuneState, Why, Work,
+    Effect, Event, Kind as TuneKindWork, Why, Work,
 };
 use iptv_presentation::playback::{LiveHistoryTiming, Reopen};
 use iptv_runtime::Runtime;
 use iptv_runtime::model::{LiveViewingCapacity, StreamPurpose};
 use iptv_runtime::parental::{VerifiedGrant, ViewingAdmission};
-use nsh_core::prelude::{Owner, Stored, provide_context, set_interval, stored, use_context};
+use nsh_core::prelude::{Owner, set_interval};
+#[cfg(test)]
+use nsh_core::prelude::use_context;
 
 use crate::Playback;
 use crate::kit::tune_ticket::{TuneGroup, TuneId, TuneKind, TuneRequest};
+use crate::stores::tune::TuneStore;
 use crate::stores::window::WindowSet;
 
 mod selection;
@@ -76,26 +79,51 @@ pub(super) struct Link<'a> {
 #[derive(Clone, Copy)]
 pub(crate) struct LiveTuneEpoch {
     owner: Owner,
-    state: Stored<TuneState>,
+    store: TuneStore,
     pub(crate) surface: usize,
 }
 
 impl LiveTuneEpoch {
+    /// The window's tune, over the store its window set holds.
+    pub(crate) fn of(owner: Owner) -> Option<Self> {
+        let lookup = owner.run(WindowSet::lookup);
+        let installed = lookup.owner()?;
+        let store = lookup.tune()?;
+        Some(Self {
+            owner: installed,
+            store,
+            surface: store.surface(),
+        })
+    }
+
+    /// The store a test adds to its own fixture window set.
+    #[cfg(test)]
+    pub(crate) fn store(self) -> TuneStore {
+        self.store
+    }
+
+    /// A tune over a store of its own, for tests that build the pieces by
+    /// hand.
+    #[cfg(test)]
     pub(crate) fn new(surface: usize) -> Self {
         Self {
             owner: Owner::current(),
-            state: stored(TuneState::new(surface == 0)),
+            store: TuneStore::new(surface),
             surface,
         }
     }
 
+    /// Adds this tune's store to the fixture window set the test provided
+    /// (or makes one), and provides the Sports slots as a window does.
+    #[cfg(test)]
     pub(crate) fn provide(self) {
-        provide_context(self);
+        use crate::stores::window::{FixtureStores, WindowLookup};
+        let fixture = match use_context::<WindowLookup>() {
+            Some(WindowLookup::Fixture(_, fixture)) => fixture,
+            _ => FixtureStores::default(),
+        };
+        fixture.with(self.store).provide();
         crate::root::sports_tune::provide(self.owner);
-    }
-
-    pub(crate) fn of(owner: Owner) -> Option<Self> {
-        owner.run(use_context::<Self>)
     }
 
     /// Steps the state with `event` and carries out its effects.
@@ -112,7 +140,7 @@ impl LiveTuneEpoch {
         }
         let mut queue = VecDeque::from([event]);
         while let Some(event) = queue.pop_front() {
-            let Some(effects) = self.state.try_with(|state| state.step(event)) else {
+            let Some(effects) = self.store.step(event) else {
                 break;
             };
             for effect in effects {
@@ -208,10 +236,6 @@ impl LiveTuneEpoch {
         self.owner.is_live()
     }
 
-    fn read<R>(self, read: impl FnOnce(&TuneState) -> R) -> Option<R> {
-        self.state.try_with(|state| read(state))
-    }
-
     /// A second OK can promote an already published preview before Ready.
     /// Keep its choice alive, but still retire a different pending tune.
     pub(crate) fn choose_live(self, channel: Option<usize>) {
@@ -238,7 +262,7 @@ impl LiveTuneEpoch {
     /// Whether a resume is parked at all, whatever session is on screen now.
     #[cfg(test)]
     pub(super) fn has_parked_resume(self) -> bool {
-        self.read(|state| state.parked().is_some()) == Some(true)
+        self.store.parked().is_some()
     }
 
     /// A switch delay can release a parked resume until another choice
@@ -247,7 +271,7 @@ impl LiveTuneEpoch {
         if !self.has_deferred_reauthorization() || self.waiting_for_admission() {
             return None;
         }
-        let ticket = self.read(TuneState::ticket)?;
+        let ticket = self.store.ticket()?;
         Some(move || {
             let main_session = self.main_session();
             self.send(Event::PendingEnded {
@@ -261,10 +285,14 @@ impl LiveTuneEpoch {
         })
     }
 
+    /// Whether the main surface waits on staged work or a parked resume
+    /// for the session on screen.
+    pub(super) fn staged_on_main(self) -> bool {
+        self.store.staged_on_main(self.main_session())
+    }
+
     pub(super) fn has_deferred_reauthorization(self) -> bool {
-        self.read(TuneState::parked)
-            .flatten()
-            .is_some_and(|session| {
+        self.store.parked().is_some_and(|session| {
                 crate::playback::player::main_session(self.owner) == Some(session)
             })
     }
@@ -288,12 +316,12 @@ impl LiveTuneEpoch {
 
     /// The work held in `slot`, as the state has it.
     pub(super) fn pending_at(self, slot: usize) -> Option<Work> {
-        self.read(|state| state.pending_at(slot)).flatten()
+        self.store.pending_at(slot)
     }
 
     /// The main surface's work, while it is still the viewer's choice.
     pub(super) fn main_request(self) -> Option<Work> {
-        self.read(TuneState::main_request).flatten()
+        self.store.main_request()
     }
 
     /// Forwards the first tune of a window: a new request.
@@ -400,7 +428,7 @@ impl LiveTuneEpoch {
         self.owner == id.owner
             && Some(self.surface) == id.surface
             && self.owner.is_live()
-            && self.read(|state| state.continues(id.origin.get())) == Some(true)
+            && self.store.continues(id.origin.get())
     }
 
     pub(super) fn is_original(self, id: TuneId) -> bool {
@@ -417,7 +445,7 @@ impl LiveTuneEpoch {
     }
 
     pub(super) fn auxiliary_current(self, ticket: u64) -> bool {
-        self.owner.is_live() && self.read(|state| state.auxiliary_current(ticket)) == Some(true)
+        self.owner.is_live() && self.store.auxiliary_current(ticket)
     }
 
     /// A newer choice owns the window. Only retire our own wait when the
@@ -440,7 +468,7 @@ impl LiveTuneEpoch {
     }
 
     pub(crate) fn is_current(self, ticket: u64) -> bool {
-        self.owner.is_live() && self.read(|state| state.is_current(ticket)) == Some(true)
+        self.owner.is_live() && self.store.is_current(ticket)
     }
 }
 
@@ -1369,7 +1397,6 @@ mod tests {
         runtime_owner::with_runtime(runtime.clone(), || {
             let (ui, (epoch, player)) = create_root(|| {
                 let epoch = LiveTuneEpoch::new(0);
-                epoch.provide();
                 let (store, player) = crate::root::player::build_player_store();
                 let parental = ParentalStore::new(
                     StubParental { locked: false },
@@ -1381,7 +1408,9 @@ mod tests {
                 crate::stores::window::FixtureStores::default()
                     .with(store)
                     .with(parental)
+                    .with(epoch.store())
                     .provide();
+                crate::root::sports_tune::provide(Owner::current());
                 (epoch, player)
             });
             let before = catalog(7, "original", false);

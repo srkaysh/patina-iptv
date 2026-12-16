@@ -545,6 +545,7 @@ fn player_content(
         player_windows: _local_player_windows,
         search: local_search,
         shared: local_shared,
+        tune: _,
     } = *install_stores(local, parent, surface);
     crate::kit::listing_labels::provide_window_privacy(move || {
         crate::root::sports_watch::score_privacy(local)
