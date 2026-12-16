@@ -349,3 +349,162 @@ fn a_staged_main_choice_does_not_drop_a_tiles_due_retry() {
     assert_ne!(phase, "Resolving", "the tile's retry went on to open");
     assert!(!phase.starts_with("Retrying"), "and left Retrying: {phase}");
 }
+
+/// Channel 0 started by `play` and ready: the session is resolved and the
+/// native player reports Ready through the player's own handler, so the
+/// selection sees it and records the live history.
+fn ready_on_main(fx: &FixtureStores) {
+    let ui = fx.owner;
+    let now = crate::root::shared::now_ms(ui);
+    fx.player.main().health.update(|h| {
+        h.resolved(now);
+    });
+    crate::playback::player::on_state(ui, 0, iptv_core::playback::PlayerState::Ready);
+}
+
+/// Go Live returns to the live stream of the channel that is playing, as
+/// `TuneGroup::Continue`: the channel did not change, so the group saved for
+/// it stays what it was (`record_live_history`: `changed || !keep_group`).
+#[test]
+fn go_live_keeps_the_group_saved_for_the_playing_channel() {
+    run_seeded_async(SeedOptions::default(), |env| {
+        Box::pin(async move {
+            let fx = FixtureStores::new(Rc::clone(&env.runtime));
+            let ui = fx.owner;
+            crate::root::shared::apply(ui, SharedCommand::SetLibraryShown(Some(env.source_id)));
+            ui.run(|| {
+                LiveTuneEpoch::new(0).provide();
+                crate::root::sports_tune::provide(ui);
+            });
+            let key = env
+                .runtime
+                .schedule()
+                .channel_key(0)
+                .expect("seeded channel 0 key");
+
+            // Channel 0 plays live from the list's "All" entry: no group.
+            crate::playback::player::play(
+                ui,
+                0,
+                Playback::Live,
+                crate::playback::player::TuneGroup::Current,
+            );
+            ready_on_main(&fx);
+            assert_eq!(
+                crate::root::player::playing_untracked(ui),
+                Some(0),
+                "channel 0 plays"
+            );
+            // A group is saved for it that the list on screen does not show.
+            env.runtime
+                .save_last_watched(Some(env.source_id), &key, Some("group-x"));
+            let saved = |why: &str| {
+                env.runtime
+                    .load_last_watched(Some(env.source_id))
+                    .unwrap_or_else(|| panic!("{why}: a last channel is saved"))
+            };
+            assert_eq!(saved("before").group.as_deref(), Some("group-x"));
+
+            // A catch-up of the same channel, then Go Live.
+            fx.player_store
+                .command(PlayerCommand::SetPlayback(Playback::CatchUp {
+                    window: None,
+                    start: 60,
+                    offset: 0,
+                }));
+            let opens_before = fx.player.starting_selection();
+            crate::playback::player::go_live(ui);
+            assert_ne!(
+                fx.player.starting_selection(),
+                opens_before,
+                "Go Live tuned the channel again"
+            );
+            ready_on_main(&fx);
+            let after = saved("after");
+            assert_eq!(after.channel, key);
+            assert_eq!(
+                after.group.as_deref(),
+                Some("group-x"),
+                "Go Live keeps the saved group (TuneGroup::Continue)"
+            );
+
+            // Control: the same channel tuned again with `Current` saves the
+            // list's group (none), so the check above would have seen it.
+            fx.player_store
+                .command(PlayerCommand::SetPlayback(Playback::Live));
+            crate::playback::player::play(
+                ui,
+                0,
+                Playback::Live,
+                crate::playback::player::TuneGroup::Current,
+            );
+            ready_on_main(&fx);
+            assert_eq!(
+                saved("control").group,
+                None,
+                "Current saves the list's group"
+            );
+            fx.dispose();
+        })
+    });
+}
+
+/// Last Channel returns to the previous live channel and records it as the
+/// last watched, with the group the list shows after `show_channel`
+/// (`TuneGroup::Current`). A mutation of that group to `Zap` or `Continue` is
+/// equivalent here: `show_channel` puts the row in the list, and the channel
+/// has changed, so both save the same group. Only the channel and the presence of
+/// the list's group are pinned.
+#[test]
+fn last_channel_returns_to_the_previous_channel_and_records_it() {
+    run_seeded_async(SeedOptions::default(), |env| {
+        Box::pin(async move {
+            let fx = FixtureStores::new(Rc::clone(&env.runtime));
+            let ui = fx.owner;
+            crate::root::shared::apply(ui, SharedCommand::SetLibraryShown(Some(env.source_id)));
+            ui.run(|| {
+                LiveTuneEpoch::new(0).provide();
+                crate::root::sports_tune::provide(ui);
+                provide(ui);
+            });
+            let (key0, key1) = {
+                let schedule = env.runtime.schedule();
+                (
+                    schedule.channel_key(0).expect("seeded channel 0 key"),
+                    schedule.channel_key(1).expect("seeded channel 1 key"),
+                )
+            };
+            for channel in [0, 1] {
+                crate::playback::player::play(
+                    ui,
+                    channel,
+                    Playback::Live,
+                    crate::playback::player::TuneGroup::Current,
+                );
+                ready_on_main(&fx);
+                assert_eq!(crate::root::player::playing_untracked(ui), Some(channel));
+            }
+            let last = |why: &str| {
+                env.runtime
+                    .load_last_watched(Some(env.source_id))
+                    .unwrap_or_else(|| panic!("{why}: a last channel is saved"))
+            };
+            assert_eq!(last("before").channel, key1);
+
+            crate::root::live_tune::previous_channel(ui);
+            assert_eq!(
+                crate::root::player::playing_untracked(ui),
+                Some(0),
+                "Last Channel tunes the previous channel"
+            );
+            ready_on_main(&fx);
+            let after = last("after");
+            assert_eq!(after.channel, key0, "and records it");
+            assert!(
+                after.group.is_some(),
+                "with the group `show_channel` opened the list on"
+            );
+            fx.dispose();
+        })
+    });
+}
