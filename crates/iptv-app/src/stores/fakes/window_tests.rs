@@ -1514,9 +1514,110 @@ fn sibling_player_window(sports_on: bool) {
                 "player window: Recently Watched shows scores when Shown"
             );
         }
+        // The hub's open state is the main window's: Back in a player window
+        // never follows it into the guide.
+        if let Some(hub) = root::sports::store(main) {
+            hub.show(false);
+            assert!(hub.is_open());
+            assert!(
+                !root::sports::restore_preview(secondary),
+                "player window: Back does not follow the main window's open hub"
+            );
+        }
         // Closing the player window leaves the main window's Sports intact.
         secondary.dispose();
         assert_eq!(root::sports::store(main).is_some(), sports_on);
         main.dispose();
+    });
+}
+
+#[test]
+fn w_a_player_window_follows_settings_sports_off_and_on_again() {
+    // The off and on switches reach the shared preference through an effect
+    // in the engine, so the steps below are driven by the state they wait
+    // for, not by the test thread (docs/test-stability.md categories 3, 4).
+    let root = Root::new::<SportsToggleFixture>(|| ());
+    let mut app = crate::test_support::headless::Headless::start_controlled(
+        nsh_engine::EngineConfig::new(root),
+    )
+    .unwrap();
+    app.wait_for("text:Sports toggle checks finished").unwrap();
+}
+
+#[component]
+fn SportsToggleFixture() -> impl IntoElement {
+    let done = signal(false);
+    a_player_window_follows_settings_sports_off_and_on_again(done);
+    view().child(text(move || {
+        if done.get() {
+            "Sports toggle checks finished"
+        } else {
+            "Sports toggle checks running"
+        }
+    }))
+}
+
+/// Turns Settings → Sports off and on again while a player window is open,
+/// and checks that the window follows the main window each time. Every step
+/// runs when the state it needs has been published, never on a timer.
+fn a_player_window_follows_settings_sports_off_and_on_again(done: Signal<bool>) {
+    let main_window = std::cell::RefCell::new(Some(one_main_window()));
+    let directory = tempfile::tempdir().unwrap();
+    let mut ports = iptv_runtime::Ports::new(directory.path().to_owned(), |_| {
+        Ok(iptv_runtime::model::DatabaseKey::from_bytes([0x44; 32]))
+    });
+    ports.sports_default = || true;
+    let runtime = Rc::new(iptv_runtime::Runtime::new(ports));
+    let (main, secondary) = crate::wiring::runtime_owner::with_runtime(runtime.clone(), || {
+        let (main, ()) = create_root(crate::shell::app::install_main_for_window_test);
+        let (secondary, ()) = create_root(|| {
+            let secondary = Owner::current();
+            crate::shell::app::install_secondary_for_window_test(secondary, main, 1, |_| {});
+        });
+        runtime.bind(move |event| {
+            crate::wiring::runtime_events::apply(main, event);
+        });
+        (main, secondary)
+    });
+    let key = iptv_settings::keys::SPORTS_ENABLED;
+    let step = Rc::new(Cell::new(0u8));
+    effect(move || {
+        // Both reads are tracked: each publication of the preference re-runs this.
+        let main_on = root::sports::store(main).is_some();
+        let player_on = root::sports::store(secondary).is_some();
+        assert_eq!(
+            main_on, player_on,
+            "the player window follows the main window"
+        );
+        untracked(|| {
+            crate::wiring::runtime_owner::with_runtime(runtime.clone(), || {
+                match (step.get(), player_on) {
+                    (0, true) => {
+                        step.set(1);
+                        runtime
+                            .set_setting(key.as_str(), iptv_settings::Value::Bool(false))
+                            .unwrap();
+                    }
+                    (0, false) => panic!("player window: Sports on at the start"),
+                    (1, false) => {
+                        step.set(2);
+                        runtime
+                            .set_setting(key.as_str(), iptv_settings::Value::Bool(true))
+                            .unwrap();
+                    }
+                    (2, true) => {
+                        step.set(3);
+                        runtime.unbind();
+                        secondary.dispose();
+                        main.dispose();
+                        // The next fixture may install its own main window.
+                        main_window.borrow_mut().take();
+                        done.set(true);
+                    }
+                    _ => {}
+                }
+            });
+        });
+        let _directory = &directory;
     });
 }
