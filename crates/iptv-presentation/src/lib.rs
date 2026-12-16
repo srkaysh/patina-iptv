@@ -34,6 +34,7 @@ pub mod recording;
 pub mod request_state;
 pub mod seek_hold;
 pub mod sports;
+pub mod surfaces;
 pub mod vod;
 
 pub mod library;

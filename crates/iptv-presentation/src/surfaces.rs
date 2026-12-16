@@ -1,0 +1,233 @@
+//! Which surfaces are open, in the order they were opened.
+//!
+//! A surface that opens over another (Search over the Sports hub, a game's
+//! panel over Search) is pushed on top of it; Back pops it and the one below
+//! is on top again. This is the state model of a navigation stack: the open
+//! surfaces are one list, "is X open" asks the list, and no surface keeps a
+//! flag recording what it was opened from.
+//!
+//! A surface opened only to host another (the Sports hub behind a game's
+//! panel opened from a library search) is pushed *together* with it, so Back
+//! removes both and the surface the viewer came from is on top again.
+//!
+//! The list holds the order of opening only. What is painted on top of what
+//! stays with the overlay list.
+
+/// The open surfaces, bottom to top, each with the group it was opened in.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Routes<S> {
+    entries: Vec<(S, u32)>,
+    groups: u32,
+}
+
+impl<S> Default for Routes<S> {
+    fn default() -> Self {
+        Self {
+            entries: Vec::new(),
+            groups: 0,
+        }
+    }
+}
+
+impl<S: Clone + PartialEq> Routes<S> {
+    /// Opens `surface` on top. One already open moves to the top, keeping the
+    /// surfaces it was opened together with where they were. Returns whether
+    /// the routes changed (the surface was not already on top).
+    pub fn open(&mut self, surface: S) -> bool {
+        if self.is_top(&surface) {
+            return false;
+        }
+        self.entries.retain(|(open, _)| *open != surface);
+        let group = self.next_group();
+        self.entries.push((surface, group));
+        true
+    }
+
+    /// Opens `surfaces`, bottom to top, as one unit: Back or [`close`] of any
+    /// one removes them all.
+    ///
+    /// [`close`]: Self::close
+    pub fn open_together(&mut self, surfaces: impl IntoIterator<Item = S>) {
+        let group = self.next_group();
+        for surface in surfaces {
+            self.entries.retain(|(open, _)| *open != surface);
+            self.entries.push((surface, group));
+        }
+    }
+
+    /// Closes `surface` wherever it is, with the surfaces it was opened
+    /// together with. Returns the closed surfaces, bottom to top.
+    pub fn close(&mut self, surface: &S) -> Vec<S> {
+        let Some(group) = self.group_of(surface) else {
+            return Vec::new();
+        };
+        self.remove_group(group)
+    }
+
+    /// Back: closes the top surface with the surfaces it was opened together
+    /// with. Returns the closed surfaces, bottom to top; empty when nothing
+    /// is open.
+    pub fn back(&mut self) -> Vec<S> {
+        let Some((_, group)) = self.entries.last() else {
+            return Vec::new();
+        };
+        self.remove_group(*group)
+    }
+
+    /// The surface on top: the one that owns keys and Back.
+    pub fn top(&self) -> Option<&S> {
+        self.entries.last().map(|(surface, _)| surface)
+    }
+
+    /// Whether `surface` is on top.
+    pub fn is_top(&self, surface: &S) -> bool {
+        self.top() == Some(surface)
+    }
+
+    /// Whether `surface` is open, on top or covered.
+    pub fn contains(&self, surface: &S) -> bool {
+        self.entries.iter().any(|(open, _)| open == surface)
+    }
+
+    /// The surface directly under `surface`: where Back from it goes.
+    pub fn below(&self, surface: &S) -> Option<&S> {
+        let at = self.entries.iter().position(|(open, _)| open == surface)?;
+        at.checked_sub(1)
+            .and_then(|below| self.entries.get(below))
+            .map(|(surface, _)| surface)
+    }
+
+    /// The open surfaces, bottom to top.
+    pub fn surfaces(&self) -> impl Iterator<Item = &S> {
+        self.entries.iter().map(|(surface, _)| surface)
+    }
+
+    fn next_group(&mut self) -> u32 {
+        self.groups = self.groups.wrapping_add(1);
+        self.groups
+    }
+
+    fn group_of(&self, surface: &S) -> Option<u32> {
+        self.entries
+            .iter()
+            .find(|(open, _)| open == surface)
+            .map(|(_, group)| *group)
+    }
+
+    fn remove_group(&mut self, group: u32) -> Vec<S> {
+        let mut closed = Vec::new();
+        self.entries.retain(|(surface, entry)| {
+            if *entry == group {
+                closed.push(surface.clone());
+                false
+            } else {
+                true
+            }
+        });
+        closed
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    enum Surface {
+        Settings,
+        Search,
+        Sports,
+        Panel,
+    }
+    use Surface::*;
+
+    fn open(routes: &Routes<Surface>) -> Vec<Surface> {
+        routes.surfaces().copied().collect()
+    }
+
+    #[test]
+    fn search_opened_from_the_sports_hub_returns_to_it_through_a_game_panel() {
+        let mut routes = Routes::default();
+        routes.open(Sports);
+        routes.open(Search);
+        routes.open(Panel);
+        assert_eq!(open(&routes), [Sports, Search, Panel]);
+        assert!(routes.is_top(&Panel));
+        assert_eq!(routes.below(&Panel), Some(&Search));
+
+        assert_eq!(routes.back(), [Panel]);
+        assert!(
+            routes.is_top(&Search),
+            "Back from the panel returns to Search"
+        );
+        assert_eq!(routes.back(), [Search]);
+        assert!(
+            routes.is_top(&Sports),
+            "Back from Search returns to the hub"
+        );
+    }
+
+    #[test]
+    fn a_hub_opened_to_host_a_panel_goes_with_it() {
+        let mut routes = Routes::default();
+        routes.open(Search);
+        routes.open_together([Sports, Panel]);
+        assert_eq!(open(&routes), [Search, Sports, Panel]);
+
+        assert_eq!(routes.back(), [Sports, Panel]);
+        assert_eq!(open(&routes), [Search]);
+        assert!(routes.is_top(&Search));
+    }
+
+    #[test]
+    fn search_opened_from_settings_returns_to_settings() {
+        let mut routes = Routes::default();
+        routes.open(Settings);
+        routes.open(Search);
+        assert_eq!(routes.below(&Search), Some(&Settings));
+        assert_eq!(routes.back(), [Search]);
+        assert!(routes.is_top(&Settings));
+    }
+
+    #[test]
+    fn closing_a_covered_surface_leaves_the_others_in_order() {
+        let mut routes = Routes::default();
+        routes.open(Sports);
+        routes.open(Search);
+        routes.open(Panel);
+        assert_eq!(routes.close(&Search), [Search]);
+        assert_eq!(open(&routes), [Sports, Panel]);
+        assert!(!routes.contains(&Search));
+    }
+
+    #[test]
+    fn opening_an_open_surface_moves_it_to_the_top_once() {
+        let mut routes = Routes::default();
+        routes.open(Sports);
+        routes.open(Search);
+        assert!(!routes.open(Search), "already on top: nothing changed");
+        assert!(routes.open(Sports));
+        assert_eq!(open(&routes), [Search, Sports]);
+    }
+
+    #[test]
+    fn reopening_one_of_a_group_leaves_its_partner_where_it_was() {
+        let mut routes = Routes::default();
+        routes.open_together([Sports, Panel]);
+        routes.open(Search);
+        routes.open(Sports);
+        assert_eq!(open(&routes), [Panel, Search, Sports]);
+        assert_eq!(routes.close(&Panel), [Panel]);
+        assert_eq!(open(&routes), [Search, Sports]);
+    }
+
+    #[test]
+    fn nothing_open_is_nothing_to_close() {
+        let mut routes = Routes::<Surface>::default();
+        assert!(routes.back().is_empty());
+        assert!(routes.close(&Search).is_empty());
+        assert_eq!(routes.top(), None);
+        assert!(!routes.contains(&Search));
+        assert_eq!(routes.below(&Search), None);
+    }
+}
