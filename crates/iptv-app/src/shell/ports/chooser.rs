@@ -3,7 +3,6 @@
 use std::rc::Rc;
 
 use iptv_core::cast::{Receiver, Target};
-use iptv_core::guide::Listing;
 use iptv_presentation::i18n::Language;
 use iptv_runtime::Runtime;
 use iptv_runtime::model::SourceId;
@@ -61,10 +60,7 @@ impl ChooserPort for LiveChooserPort {
                 {
                     item.name = label;
                 }
-                if item.listing.is_some() && privacy.hides_history() {
-                    item.listing = crate::kit::listing_labels::score_safe_listing(item.listing)
-                        .or(Some(Listing::Gap));
-                }
+                item.listing = crate::kit::listing_labels::history_listing(item.listing, privacy);
                 item
             })
             .collect();

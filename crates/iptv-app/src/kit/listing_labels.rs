@@ -73,6 +73,51 @@ pub(crate) fn channel_label(name: &str, number: Option<u32>, privacy: ScorePriva
     }
 }
 
+/// The play bar's compact channel name beside its number: blank rather
+/// than a scored provider name while playback is protected.
+pub(crate) fn compact_channel_name(name: String, privacy: ScorePrivacy) -> String {
+    if privacy.hides_playback() && looks_scored(&name) {
+        String::new()
+    } else {
+        name
+    }
+}
+
+/// The title of the programme after the current one, over playback.
+///
+/// `strict` asks for a real title that `follows` the current programme: the
+/// play bar always, and the channel card while a game or a Sports replay is
+/// on screen. Protected playback is always strict and drops a scored title.
+/// Otherwise the plain listing text shows, gaps included.
+pub(crate) fn next_title(
+    listing: Option<Listing>,
+    follows: bool,
+    strict: bool,
+    privacy: ScorePrivacy,
+) -> Option<String> {
+    if !strict && !privacy.hides_playback() {
+        return Some(self::listing(listing));
+    }
+    match listing {
+        Some(Listing::Title(title) | Listing::Live(title))
+            if follows && !title.trim().is_empty() && privacy.playback_title_visible(&title) =>
+        {
+            Some(title)
+        }
+        _ => None,
+    }
+}
+
+/// A Recently Watched row's listing: a scored title becomes a gap while
+/// history is protected.
+pub(crate) fn history_listing(listing: Option<Listing>, privacy: ScorePrivacy) -> Option<Listing> {
+    if listing.is_some() && privacy.hides_history() {
+        score_safe_listing(listing).or(Some(Listing::Gap))
+    } else {
+        listing
+    }
+}
+
 pub(crate) fn history_channel_label(
     name: &str,
     number: Option<u32>,
@@ -109,7 +154,7 @@ pub(crate) fn listing_with_privacy(
     })
 }
 
-pub(crate) fn score_safe_listing(listing: Option<Listing>) -> Option<Listing> {
+fn score_safe_listing(listing: Option<Listing>) -> Option<Listing> {
     listing.filter(|item| !listing_looks_scored(item))
 }
 
@@ -284,6 +329,75 @@ pub(crate) fn browser_entry_name(entry: usize, schedule: &dyn Schedule) -> Strin
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const SCORED: &str = "Local Sports 24-17";
+    const PLAIN: &str = "Generated Evening News";
+
+    fn title(text: &str) -> Option<Listing> {
+        Some(Listing::Title(text.to_owned()))
+    }
+
+    #[test]
+    fn the_compact_play_bar_name_follows_playback_privacy() {
+        for privacy in [ScorePrivacy::Visible, ScorePrivacy::HiddenHistory] {
+            assert_eq!(compact_channel_name(SCORED.into(), privacy), SCORED);
+        }
+        assert!(compact_channel_name(SCORED.into(), ScorePrivacy::HiddenPlayback).is_empty());
+        assert_eq!(
+            compact_channel_name(PLAIN.into(), ScorePrivacy::HiddenPlayback),
+            PLAIN
+        );
+    }
+
+    #[test]
+    fn the_next_title_is_strict_for_sports_and_protected_playback() {
+        use ScorePrivacy::{HiddenHistory, HiddenPlayback, Visible};
+        // Plain playback shows the listing text as it is, gaps included.
+        for privacy in [Visible, HiddenHistory] {
+            assert_eq!(
+                next_title(title(SCORED), false, false, privacy).as_deref(),
+                Some(SCORED)
+            );
+            assert_eq!(
+                next_title(Some(Listing::Gap), true, false, privacy),
+                Some(listing(Some(Listing::Gap)))
+            );
+        }
+        // A game or replay on screen asks for a real title that follows.
+        assert_eq!(
+            next_title(title(SCORED), true, true, Visible).as_deref(),
+            Some(SCORED)
+        );
+        assert_eq!(next_title(title(PLAIN), false, true, Visible), None);
+        assert_eq!(next_title(Some(Listing::Gap), true, true, Visible), None);
+        assert_eq!(next_title(title("  "), true, true, Visible), None);
+        // Protected playback is strict on its own and drops a scored title.
+        for strict in [false, true] {
+            assert_eq!(
+                next_title(title(SCORED), true, strict, HiddenPlayback),
+                None
+            );
+            assert_eq!(
+                next_title(title(PLAIN), true, strict, HiddenPlayback).as_deref(),
+                Some(PLAIN)
+            );
+            assert_eq!(
+                next_title(title(PLAIN), false, strict, HiddenPlayback),
+                None
+            );
+        }
+    }
+
+    #[test]
+    fn a_history_listing_hides_a_scored_title_while_history_is_protected() {
+        use ScorePrivacy::{HiddenHistory, HiddenPlayback, Visible};
+        assert_eq!(history_listing(title(SCORED), Visible), title(SCORED));
+        for privacy in [HiddenHistory, HiddenPlayback] {
+            assert_eq!(history_listing(title(SCORED), privacy), Some(Listing::Gap));
+            assert_eq!(history_listing(title(PLAIN), privacy), title(PLAIN));
+            assert_eq!(history_listing(None, privacy), None);
+        }
+    }
 
     #[test]
     fn a_live_window_inherits_the_classifier_without_the_main_replay_override() {

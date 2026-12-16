@@ -1,7 +1,6 @@
 //! Compact single-line program metadata above the transport controls. A
 //! game (Sports) shows its matchup as the title.
 
-use iptv_core::guide::Listing;
 use iptv_presentation::tracks::fps_label;
 use nsh_core::platform::Idiom;
 use nsh_core::prelude::*;
@@ -16,10 +15,7 @@ use crate::kit::scale::font_px;
 use crate::stores::play_bar::PlayBarStore;
 use crate::theme::{RADIUS, RESTING_ALPHA, TEXT_SECONDARY_ALPHA};
 use crate::{Playback, tint};
-use iptv_presentation::sports::{
-    looks_scored,
-    watching::{GameOnScreen, Sure},
-};
+use iptv_presentation::sports::watching::{GameOnScreen, Sure};
 
 use super::{WHITE, progress};
 
@@ -57,28 +53,23 @@ fn program_info(
         .or_else(|| replay.as_ref().map(|replay| replay.channel.as_str()));
     let next = if (hooks.playback_kind)() == Playback::Live {
         let next = catalog.program_at(channel, program.end);
-        match catalog.listing(channel, next) {
-            Some(Listing::Title(title) | Listing::Live(title))
-                if next.start >= program.end
-                    && !title.trim().is_empty()
-                    && privacy.playback_title_visible(&title) =>
-            {
-                Some((clock(next.start), title))
-            }
-            _ => None,
-        }
+        crate::kit::listing_labels::next_title(
+            catalog.listing(channel, next),
+            next.start >= program.end,
+            true,
+            privacy,
+        )
+        .map(|title| (clock(next.start), title))
     } else {
         None
     };
     let number = (hooks.channel_number)(channel);
     let name = (hooks.channel_name)(channel);
     let (channel_number, display_channel) = if compact && number.is_some() {
-        let name = if privacy.hides_playback() && looks_scored(&name) {
-            String::new()
-        } else {
-            name
-        };
-        (number, name)
+        (
+            number,
+            crate::kit::listing_labels::compact_channel_name(name, privacy),
+        )
     } else if channel_label.is_some() {
         (
             None,
