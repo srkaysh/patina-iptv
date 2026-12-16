@@ -208,7 +208,6 @@ root/menu.rs	catalog_changed	command	-
 root/menu.rs	close	command	-
 root/menu.rs	close_description	entry-point	Both windows build panels; an absent or closed window needs its original answer.
 root/menu.rs	close_silent	command	-
-root/menu.rs	close_sports	builder-or-workflow	-
 root/menu.rs	empty_group_settings_available	entry-point	Both windows install guide hooks; guide and layout evaluation use the originating Owner.
 root/menu.rs	has_focused_channel_answer	builder-or-workflow	-
 root/menu.rs	has_group_options	entry-point	Main and secondary both build the channel-list hooks.
@@ -437,12 +436,10 @@ root/search.rs	is_open	entry-point	-
 root/search.rs	key	entry-point	-
 root/search.rs	load_saved_history	command	-
 root/search.rs	open	entry-point	-
-root/search.rs	open_sports	forwarder	-
 root/search.rs	open_to_pick	command	-
 root/search.rs	picking	fact	-
 root/search.rs	refresh_saved_history	command	-
 root/search.rs	refresh_sports	forwarder	-
-root/search.rs	return_from_sports	forwarder	-
 root/settings_screen.rs	back	entry-point	-
 root/settings_screen.rs	build_settings_store	builder-or-workflow	-
 root/settings_screen.rs	close	entry-point	Both-window organization hooks and the main wizard callback use this; the wizard can complete asynchronously.
@@ -485,7 +482,6 @@ root/sports.rs	main_window	builder-or-workflow	-
 root/sports.rs	mappings_changed	builder-or-workflow	-
 root/sports.rs	offered	builder-or-workflow	-
 root/sports.rs	open	command	-
-root/sports.rs	open_event	builder-or-workflow	-
 root/sports.rs	open_game_panel	builder-or-workflow	-
 root/sports.rs	open_reminder	builder-or-workflow	-
 root/sports.rs	restore_preview	builder-or-workflow	-

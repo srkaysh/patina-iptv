@@ -183,6 +183,5 @@ pub(crate) fn hooks() -> MenuHooks {
         organization_action: Rc::new(|_| {}),
         sports_rows: Rc::new(|_| None),
         sports_choose: Rc::new(|_, _| iptv_presentation::sports::PanelOutcome::Close),
-        sports_closed: Rc::new(|| {}),
     }
 }

@@ -29,8 +29,9 @@ use crate::root::sports_tune::{
 };
 use crate::stores::sports::{
     Choice, FixtureRequests, Hooks, OpenEventFrom, PlaybackIntent, REMINDER_LEAD_MINUTES,
-    ReminderEdit, SearchOrigin, Snapshot, SportsStore,
+    ReminderEdit, Snapshot, SportsStore,
 };
+use crate::stores::surfaces::{Surface, SurfacesStore};
 use crate::stores::window::WindowSet;
 
 #[derive(Clone, Copy)]
@@ -269,18 +270,41 @@ fn sync_fixture_preference(
     revoked
 }
 
-pub(crate) fn open_event(ui: Owner, event: &EventKey) -> bool {
+/// Opens the game a search result named, once its route is pushed. A hub
+/// opened only to host the game goes with it on Back. Returns `false` when
+/// the game cannot be opened: the caller closes the route and the search
+/// resumes where it was.
+fn open_game_from_search(ui: Owner, surfaces: SurfacesStore, event: &EventKey) -> bool {
     let Some(store) = store(ui).filter(|store| search_offered(ui) && store.event(event).is_some())
     else {
         return false;
     };
-    let origin = if store.is_open() {
-        SearchOrigin::Sports
-    } else {
+    if !store.is_open() {
         open_hub(ui, false);
-        SearchOrigin::Library
-    };
-    store.open_event(event, OpenEventFrom::Search(origin))
+        if !store.is_open() {
+            return false;
+        }
+        surfaces.open_together([Surface::Sports, Surface::Game(event.clone())]);
+    }
+    store.open_event(event, OpenEventFrom::Search)
+}
+
+/// Opens the game of each `Game` route pushed, once.
+fn open_games_from_search(ui: Owner, surfaces: SurfacesStore) {
+    let handled = stored(None::<EventKey>);
+    effect(move || {
+        let game = surfaces.game();
+        untracked(|| {
+            if handled.replace(game.clone()) == game {
+                return;
+            }
+            if let Some(event) = game
+                && !open_game_from_search(ui, surfaces, &event)
+            {
+                surfaces.close_game();
+            }
+        });
+    });
 }
 
 /// Opens the event supplied by the notification handler's current owner query.
@@ -383,6 +407,10 @@ pub(crate) fn install(ui: Owner, runtime: Rc<iptv_runtime::Runtime>) -> Option<S
     if !crate::host::sports_supported() {
         return None;
     }
+    let surfaces = ui
+        .run(WindowSet::lookup)
+        .main(|stores| stores.surfaces)
+        .expect("the main window provides its surfaces before Sports installs");
     #[cfg(feature = "test-support")]
     let espn_fixtures = if std::env::var("PATINA_TEST_SPORTS_FIXTURES").as_deref() == Ok("0") {
         // The disclosure journey supplies a saved off preference.
@@ -588,13 +616,8 @@ pub(crate) fn install(ui: Owner, runtime: Rc<iptv_runtime::Runtime>) -> Option<S
             });
         }),
         cancel_play: Rc::new(move || crate::root::sports_watch::abandon_unstarted(ui)),
-        open_search: Rc::new(move || crate::root::search::open_sports(ui)),
-        return_search: Rc::new(move || {
-            if exploring(ui) || crate::root::shared::library_catalog_shown_untracked(ui) {
-                crate::root::search::return_from_sports(ui);
-            } else {
-                crate::root::search::close(ui);
-            }
+        library_catalog_shown: Rc::new(move || {
+            crate::root::shared::library_catalog_shown_untracked(ui)
         }),
         rail_items: Rc::new(move || crate::guide::lists::rail(ui)),
         open_destination: Rc::new(move |item| {
@@ -602,7 +625,7 @@ pub(crate) fn install(ui: Owner, runtime: Rc<iptv_runtime::Runtime>) -> Option<S
                 crate::root::settings_screen::open_sports(ui);
                 return;
             }
-            crate::root::search::close(ui);
+            surfaces.close(&Surface::Search);
             crate::guide::lists::open_groups(ui);
             if item != iptv_presentation::browse::RailItem::Tv {
                 crate::guide::lists::open(ui, item);
@@ -612,7 +635,7 @@ pub(crate) fn install(ui: Owner, runtime: Rc<iptv_runtime::Runtime>) -> Option<S
             crate::guide::lists::open_rail(ui, Some(iptv_presentation::browse::RailItem::Sports));
         }),
         open_guide: Rc::new(move |event| {
-            crate::root::search::close(ui);
+            surfaces.close(&Surface::Search);
             // From a game's panel over full-screen video: the guide over
             // the video, as the play bar's TV guide opens it.
             if untracked(|| crate::root::chrome::mode(ui)) == crate::ViewMode::Fullscreen {
@@ -750,10 +773,6 @@ pub(crate) fn install(ui: Owner, runtime: Rc<iptv_runtime::Runtime>) -> Option<S
         watch: Rc::new(move |option, action| {
             watch_now(ui, owner, index, watch_enabled, option, action);
         }),
-        open_panel: Rc::new(move |panel| {
-            crate::root::menu::open_sports(ui, panel, false);
-        }),
-        close_panel: Rc::new(move || crate::root::menu::close_sports(ui)),
         fullscreen: Rc::new(move || {
             if untracked(|| crate::root::player::can_return(ui)) {
                 crate::root::sports_watch::abandon_unstarted(ui);
@@ -780,9 +799,10 @@ pub(crate) fn install(ui: Owner, runtime: Rc<iptv_runtime::Runtime>) -> Option<S
             Box::pin(async move { runtime.set_sports_follow(follow, state).await.ok() })
         }),
     };
-    let store = SportsStore::new(hooks, now, today, window);
+    let store = SportsStore::new(hooks, surfaces, now, today, window);
     owner.with(|value| *value = Some(store));
     provide_context(store);
+    open_games_from_search(ui, surfaces);
     // After the store: the games over video read it.
     crate::root::sports_watch::provide(ui);
     crate::kit::listing_labels::provide_sports_scores(
@@ -946,7 +966,7 @@ pub(crate) fn install(ui: Owner, runtime: Rc<iptv_runtime::Runtime>) -> Option<S
         _ => None,
     });
     let follows = computed(move || store.snapshot().follows.clone());
-    let search_open = computed(move || crate::root::search::is_open(ui));
+    let search_open = computed(move || surfaces.is_top(&Surface::Search));
     if let Some(artwork) = artwork {
         effect(move || {
             let visible = visible(ui) && fixture_visible.get() && !search_open.get();

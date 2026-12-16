@@ -182,8 +182,7 @@ impl SportsStore {
                     self.select_group(group.clone());
                     self.panel.set(Pane::Groups);
                 }
-                let open = self.hooks.with(|hooks| Rc::clone(&hooks.open_panel));
-                open(panel);
+                self.open_panel(panel);
             });
         }
     }

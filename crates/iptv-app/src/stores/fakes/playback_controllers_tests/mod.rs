@@ -105,6 +105,8 @@ impl FixtureStores {
         let (owner, stores) = create_root(move || {
             let ui = Owner::current();
             let epoch = Instant::now();
+            // One list for the window, as the app builds it; Sports installs against it.
+            let surfaces = crate::stores::surfaces::SurfacesStore::new();
             let shared = root::shared::build_shared_store();
             let chrome = root::chrome::build_chrome_store(
                 ui,
@@ -127,6 +129,7 @@ impl FixtureStores {
                 menu::FakeMenuPort::default(),
                 NoTasks,
                 QuietUi,
+                surfaces,
                 menu::hooks(),
             );
             let search = SearchStore::new(
@@ -136,6 +139,7 @@ impl FixtureStores {
                 NoTasks,
                 QuietUi,
                 QuietUi,
+                surfaces,
                 search::hooks(),
             );
             let guide = GuideStore::new(
@@ -176,6 +180,7 @@ impl FixtureStores {
                 },
             );
             WindowFixtureStores::default()
+                .with(surfaces)
                 .with(shared)
                 .with(chrome)
                 .with(player_store)

@@ -157,7 +157,6 @@ pub(crate) fn hooks() -> SearchHooks {
         open_description: Rc::new(|_| {}),
         sports_offered: Rc::new(|| false),
         sports_matches: Rc::new(|_| Vec::new()),
-        open_sports_event: Rc::new(|_| false),
     }
 }
 
@@ -244,6 +243,7 @@ mod tests {
                         Quiet,
                         Quiet,
                         Quiet,
+                        crate::stores::surfaces::SurfacesStore::new(),
                         callbacks,
                     )
                 });
@@ -297,6 +297,7 @@ mod tests {
                 Quiet,
                 Quiet,
                 Quiet,
+                crate::stores::surfaces::SurfacesStore::new(),
                 hooks(),
             );
             let version = signal(0_u64);
@@ -321,6 +322,60 @@ mod tests {
         );
         version.set(2);
         assert_eq!(runs.get(), refreshed + 1);
+        owner.dispose();
+    }
+
+    #[test]
+    fn search_follows_its_place_in_the_open_surfaces() {
+        use crate::stores::surfaces::{Surface, SurfacesStore};
+        use iptv_core::sports::EventKey;
+
+        let rt = Runtime::default();
+        let _entered = rt.enter();
+        let surfaces = SurfacesStore::new();
+        let (owner, store) = create_root(|| {
+            SearchStore::new(
+                0,
+                SearchRegistry::new(),
+                FakeSearchPort::default(),
+                Quiet,
+                Quiet,
+                Quiet,
+                surfaces,
+                hooks(),
+            )
+        });
+        let query = |store: &SearchStore| store.read_screen(|s| s.state.query().to_owned());
+        store.open();
+        store.apply(SearchAction::Type("Generated".into()));
+        assert!(store.is_open());
+
+        // A game opened over it covers it; the query is kept, and it is on
+        // top again when the game goes.
+        let keyboard = |store: &SearchStore| {
+            store
+                .read_screen(|s| s.state.keyboard_visible())
+                .unwrap_or_default()
+        };
+        assert!(keyboard(&store));
+        surfaces.open(Surface::Game(EventKey("game".into())));
+        assert!(!store.is_open());
+        assert_eq!(query(&store).as_deref(), Some("Generated"));
+        surfaces.close_game();
+        assert!(store.is_open());
+        assert_eq!(query(&store).as_deref(), Some("Generated"));
+        assert!(!keyboard(&store), "it resumed, as from playback");
+
+        // Full-screen video covers it the same way.
+        surfaces.open(Surface::Fullscreen);
+        assert!(!store.is_open());
+        store.on_left_fullscreen();
+        assert!(store.is_open());
+
+        // Removing its route closes the screen.
+        surfaces.close(&Surface::Search);
+        assert_eq!(query(&store), None);
+        assert!(!surfaces.contains_untracked(&Surface::Fullscreen));
         owner.dispose();
     }
 
@@ -440,6 +495,7 @@ mod tests {
                         Quiet,
                         Quiet,
                         Quiet,
+                        crate::stores::surfaces::SurfacesStore::new(),
                         callbacks,
                     )
                 });

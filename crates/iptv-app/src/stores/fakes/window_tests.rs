@@ -67,7 +67,15 @@ fn modal_stores(
         NoTasks,
         chooser::hooks(),
     );
-    let menu = MenuStore::new(surface, menu_port, ReadyTasks, NoUi, menu::hooks());
+    let surfaces = crate::stores::surfaces::SurfacesStore::new();
+    let menu = MenuStore::new(
+        surface,
+        menu_port,
+        ReadyTasks,
+        NoUi,
+        surfaces,
+        menu::hooks(),
+    );
     let search = SearchStore::new(
         surface,
         registry,
@@ -75,6 +83,7 @@ fn modal_stores(
         ReadyTasks,
         NoUi,
         NoUi,
+        surfaces,
         search::hooks(),
     );
     (chooser, menu, search)
@@ -490,7 +499,14 @@ fn playlist_pin_follows_reordering_and_rejects_id_reuse() {
         let pending = Rc::new(Cell::new(None));
         let waiting = pending.clone();
         hooks.settings_guarded = Rc::new(move |run| waiting.set(Some(run)));
-        let store = MenuStore::new(0, port.clone(), ReadyTasks, NoUi, hooks);
+        let store = MenuStore::new(
+            0,
+            port.clone(),
+            ReadyTasks,
+            NoUi,
+            crate::stores::surfaces::SurfacesStore::new(),
+            hooks,
+        );
         assert!(store.open_group_options(ALL));
         let request = || {
             store.perform(
@@ -1148,6 +1164,7 @@ mod history_order {
                     tasks.clone(),
                     failures.clone(),
                     NoUi,
+                    crate::stores::surfaces::SurfacesStore::new(),
                     hooks,
                 );
                 FixtureStores::default().with(store).provide();
@@ -1600,8 +1617,11 @@ fn sibling_player_window(sports_on: bool) {
                 root::sports::search_matches(secondary, "generated").is_empty(),
                 "player window: Search finds no Sports results"
             );
+            // Search opens a game by pushing a `Game` route that only the main
+            // window's Sports observes; a player window's Search is never
+            // offered Sports results to choose.
             assert!(
-                !root::sports::open_event(secondary, &event.key),
+                !root::sports::search_offered(secondary),
                 "player window: Search never opens the main window's hub"
             );
             assert!(hub.exploring(), "the main hub is left as it was");
