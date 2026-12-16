@@ -3085,3 +3085,95 @@ mod decision_tests {
         assert_eq!(keys(true, true), (true, true), "casting and busy");
     }
 }
+
+#[cfg(test)]
+mod pending_intent_tests {
+    //! The three steps that retire a pending cast request (a new intent
+    //! ticket, the stream resolution, the native cast in flight) run
+    //! together where the store drops the request. Each caller path is
+    //! pinned by the effects on the port, with no window.
+
+    use super::*;
+    use crate::stores::fakes::cast::{DeferredTasks, FakeCastPort, RecordingUi, hooks};
+    use nsh_core::element::{Runtime, create_root};
+
+    /// The store over its port, and the port's state before any call.
+    fn fixture<T>(run: impl FnOnce(CastStore, &FakeCastPort) -> T) -> T {
+        let runtime = Runtime::default();
+        let _entered = runtime.enter();
+        let (_root, out) = create_root(|| {
+            let port = FakeCastPort::default();
+            let ui = RecordingUi::default();
+            let mut h = hooks();
+            h.live_target = Rc::new(|_| Some(iptv_core::parental::Target::live(1, "ch-1")));
+            let store = CastStore::new(
+                true,
+                port.clone(),
+                DeferredTasks::default(),
+                ui.clone(),
+                ui,
+                h,
+            );
+            run(store, &port)
+        });
+        out
+    }
+
+    /// What the three steps did: tickets handed out, resolution purposes
+    /// cancelled, native casts cancelled.
+    fn effects(port: &FakeCastPort) -> (u64, Vec<StreamPurpose>, usize) {
+        (
+            port.cast_intent(),
+            port.state.canceled_resolutions.borrow().clone(),
+            port.state.canceled_native_casts.get(),
+        )
+    }
+
+    /// A cast the receiver dropped while its channel still plays here:
+    /// the main player shows "ch-1" and the port resolves it to a row.
+    fn interrupt(store: CastStore, port: &FakeCastPort) {
+        let channel = ChannelTarget {
+            key: "ch-1".to_owned(),
+            identity: None,
+        };
+        port.state
+            .resolved_channels
+            .borrow_mut()
+            .push((channel.clone(), 3));
+        store.interrupted.set(Some(Interrupted {
+            channel,
+            receiver: Target::AirPlay,
+            content: iptv_core::parental::Target::live(1, "ch-1"),
+        }));
+        assert!(store.interrupted(), "the fixture is interrupted");
+    }
+
+    #[test]
+    fn cancel_on_the_interruption_prompt_retires_the_whole_pending_request() {
+        fixture(|store, port| {
+            interrupt(store, port);
+            let before = effects(port);
+            store.local_action(LocalAction::Cancel);
+            assert_eq!(
+                effects(port),
+                (before.0 + 1, vec![StreamPurpose::Cast], 1),
+                "one new ticket, the Cast resolution, one native cast"
+            );
+        });
+    }
+
+    #[test]
+    fn replacing_a_pending_request_retires_the_whole_one_and_clears_the_interruption() {
+        fixture(|store, port| {
+            interrupt(store, port);
+            let before = effects(port);
+            store.cancel_replacement();
+            assert_eq!(
+                effects(port),
+                (before.0 + 1, vec![StreamPurpose::Cast], 1),
+                "one new ticket, the Cast resolution, one native cast"
+            );
+            assert!(!store.interrupted(), "the interruption goes with it");
+        });
+    }
+}
