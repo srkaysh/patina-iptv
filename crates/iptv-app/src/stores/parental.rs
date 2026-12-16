@@ -8,7 +8,9 @@
 use std::{cell::RefCell, rc::Rc};
 
 use iptv_core::parental::{Pin, Target};
-use iptv_presentation::parental::{Phase, PromptState, Submission};
+use iptv_presentation::parental::{
+    Effect, FailureKind, Handoff, Outcome, Phase, PromptState, Reply, RequestId,
+};
 use iptv_runtime::parental::{CommittedCredential, Error, VerifiedGrant};
 use nsh_core::prelude::*;
 
@@ -141,13 +143,14 @@ impl PartialEq for Open {
 }
 
 impl Open {
-    fn has_cancellable_handoff(&self) -> bool {
-        if self.state.has_held_notice() {
-            return false;
-        }
+    /// What this prompt's completion is: read when a reply arrives.
+    fn handoff(&self) -> Handoff {
         match &*self.done.borrow() {
-            Some(Completion::Handoff { cancel, .. }) => cancel.is_some(),
-            _ => false,
+            Some(Completion::Handoff {
+                cancel: Some(_), ..
+            }) => Handoff::Cancellable,
+            Some(Completion::Handoff { .. }) => Handoff::Plain,
+            _ => Handoff::None,
         }
     }
 }
@@ -985,164 +988,154 @@ impl ParentalStore {
         let Some(deps) = self.deps() else {
             return;
         };
-        let mut submission = Submission::None;
-        let mut target = Target::settings();
-        let token = self
-            .open
-            .with_untracked(|o| o.as_ref().map(|o| o.state.request()));
+        let mut effect = Effect::None;
         self.open.update(|o| {
             if let Some(o) = o {
-                // Re-authenticating for a held recovery code must verify
-                // settings authority rather than the original content target.
-                target = o.state.verify_target();
-                submission = o.state.submit();
+                effect = o.state.submit();
             }
         });
-        match submission {
-            Submission::None => {}
-            Submission::Done => self.finish(),
-            submission => {
-                let tasks = Rc::clone(&deps.tasks);
-                tasks.spawn(Box::pin(async move {
-                    enum Reply {
-                        Verified(VerifiedGrant),
-                        Committed(CommittedCredential),
-                    }
-                    let verifying = matches!(submission, Submission::Verify(_));
-                    let result = match submission {
-                        Submission::Verify(pin) => {
-                            deps.port.verify_pin(target, pin).await.map(Reply::Verified)
+        let tasks = Rc::clone(&deps.tasks);
+        match effect {
+            Effect::Verify {
+                request,
+                target,
+                pin,
+            } => tasks.spawn(Box::pin(async move {
+                let result = deps.port.verify_pin(target, pin).await;
+                self.reply(deps, request, true, result.map(Granted::Verified))
+                    .await;
+            })),
+            Effect::Change { request, old, new } => tasks.spawn(Box::pin(async move {
+                let result = deps.port.commit_change_pin(old, new).await;
+                self.reply(deps, request, false, result.map(Granted::Committed))
+                    .await;
+            })),
+            Effect::Recover { request, code, new } => tasks.spawn(Box::pin(async move {
+                let result = deps.port.commit_recover_pin(code, new).await;
+                self.reply(deps, request, false, result.map(Granted::Committed))
+                    .await;
+            })),
+            effect => self.run(&deps, effect, None),
+        }
+    }
+
+    /// A request's answer arrived: the owner judges nothing itself. The
+    /// window must still exist; the facts the flow needs are read now; the
+    /// machine decides; the effect it names runs.
+    async fn reply(
+        self,
+        deps: Rc<Deps>,
+        request: RequestId,
+        verifying: bool,
+        result: Result<Granted, Error>,
+    ) {
+        if !self.is_live() {
+            if let Ok(Granted::Committed(committed)) = result {
+                let (code, _grant) = committed.into_parts();
+                self.deliver_held_notice_to_fallback(code);
+            }
+            self.discarded(&deps, verifying).await;
+            return;
+        }
+        let (outcome, grant) = match result {
+            Ok(Granted::Verified(grant)) => (Outcome::Verified, Some(grant)),
+            Ok(Granted::Committed(committed)) => {
+                let (code, grant) = committed.into_parts();
+                (Outcome::Committed(code), Some(grant))
+            }
+            Err(error) => (
+                Outcome::Failed {
+                    kind: match error {
+                        Error::NoPin | Error::Storage | Error::OwnerClosed => {
+                            FailureKind::Unavailable
                         }
-                        Submission::Change { old, new } => deps
-                            .port
-                            .commit_change_pin(old, new)
-                            .await
-                            .map(Reply::Committed),
-                        Submission::Recover { code, new } => deps
-                            .port
-                            .commit_recover_pin(code, new)
-                            .await
-                            .map(Reply::Committed),
-                        _ => return,
+                        _ => FailureKind::Retry,
+                    },
+                    message: error.to_string(),
+                },
+                None,
+            ),
+        };
+        let facts = self
+            .open
+            .with_untracked(|o| o.as_ref().map(|o| (Rc::clone(&o.current), o.handoff())));
+        let Some((current, handoff)) = facts else {
+            self.discarded(&deps, verifying).await;
+            return;
+        };
+        let current = current();
+        let mut effect = Effect::Discard;
+        self.open.update(|o| {
+            if let Some(o) = o {
+                effect = o.state.reply(Reply {
+                    request,
+                    outcome,
+                    current,
+                    handoff,
+                });
+            }
+        });
+        if matches!(effect, Effect::Discard) {
+            self.discarded(&deps, verifying).await;
+        } else {
+            self.run(&deps, effect, grant);
+        }
+    }
+
+    async fn discarded(self, deps: &Deps, verifying: bool) {
+        #[cfg(feature = "test-support")]
+        if verifying {
+            deps.port.verification_discarded().await;
+        }
+        #[cfg(not(feature = "test-support"))]
+        let _ = (deps, verifying);
+    }
+
+    /// Runs an effect the machine named. `grant` is the proof the owner
+    /// holds for the reply being applied; only the runtime can build one.
+    fn run(self, deps: &Deps, mut effect: Effect, mut grant: Option<VerifiedGrant>) {
+        loop {
+            match effect {
+                Effect::None | Effect::Discard => return,
+                Effect::Finish => return self.finish(),
+                Effect::HandOffGrant => return self.finish_with_grant(grant),
+                Effect::CloseQuietly => {
+                    self.open.set(None);
+                    deps.keyboard.dismiss_keyboard();
+                    return;
+                }
+                Effect::CloseCancelling { notify } => {
+                    replace_prompt(self.open, None);
+                    deps.keyboard.dismiss_keyboard();
+                    if notify {
+                        deps.notices.notify(StoreNotice::ParentalUnavailable);
+                    }
+                    return;
+                }
+                Effect::ApplyGrant { request } => {
+                    let applied = match grant.take() {
+                        Some(grant) => deps.port.grant(grant).map_err(|error| error.to_string()),
+                        None => return,
                     };
-                    if !self.is_live() {
-                        if let Ok(Reply::Committed(committed)) = result {
-                            let (code, _grant) = committed.into_parts();
-                            self.deliver_held_notice_to_fallback(code);
+                    let mut next = Effect::Discard;
+                    self.open.update(|o| {
+                        if let Some(o) = o {
+                            next = o.state.grant_applied(request, applied);
                         }
-                        #[cfg(feature = "test-support")]
-                        if verifying {
-                            deps.port.verification_discarded().await;
-                        }
-                        return;
-                    }
-                    if !self.open.with_untracked(|o| {
-                        o.as_ref()
-                            .zip(token.as_ref())
-                            .is_some_and(|(o, token)| o.state.matches_request(token))
-                    }) {
-                        self.open.update(|o| {
-                            if let (Some(o), Some(token)) = (o, token.as_ref()) {
-                                o.state.acknowledge_retired(token);
-                            }
-                        });
-                        #[cfg(feature = "test-support")]
-                        if verifying {
-                            deps.port.verification_discarded().await;
-                        }
-                        return;
-                    }
-                    let locked = self
-                        .open
-                        .with_untracked(|o| o.as_ref().is_some_and(|o| o.state.locked_on_hide()));
-                    match result {
-                        Ok(Reply::Verified(grant)) => {
-                            let still_current = self.open.with_untracked(|o| {
-                                o.as_ref()
-                                    .is_some_and(|o| o.state.has_held_notice() || (o.current)())
-                            });
-                            if !still_current {
-                                self.open.set(None);
-                                deps.keyboard.dismiss_keyboard();
-                                return;
-                            }
-                            let is_handoff = self.open.with_untracked(|o| {
-                                o.as_ref().is_some_and(|o| {
-                                    !o.state.has_held_notice()
-                                        && matches!(
-                                            &*o.done.borrow(),
-                                            Some(Completion::Handoff { .. })
-                                        )
-                                })
-                            });
-                            if is_handoff {
-                                self.finish_with_grant(Some(grant));
-                                return;
-                            }
-                            if let Err(error) = deps.port.grant(grant) {
-                                self.open.update(|o| {
-                                    if let Some(o) = o {
-                                        o.state.fail(error.to_string());
-                                    }
-                                });
-                                return;
-                            }
-                            let mut resumed = false;
-                            self.open.update(|o| {
-                                if let Some(o) = o {
-                                    resumed = o.state.resume_notice();
-                                    if resumed {
-                                        o.state.clear_locked_on_hide();
-                                    }
-                                }
-                            });
-                            if !resumed {
-                                self.finish();
-                            }
-                        }
-                        Ok(Reply::Committed(committed)) => {
-                            let (code, grant) = committed.into_parts();
-                            let show_notice = !locked && deps.port.grant(grant).is_ok();
-                            self.open.update(|o| {
-                                if let Some(o) = o {
-                                    if show_notice {
-                                        o.state.notice(code);
-                                    } else {
-                                        o.state.hold_notice(code);
-                                    }
-                                }
-                            });
-                        }
-                        // A wrong PIN, rate limit, or transient lock-epoch move leaves
-                        // the prompt available for retry.
-                        Err(Error::NoPin | Error::Storage | Error::OwnerClosed)
-                            if verifying
-                                && self.open.with_untracked(|o| {
-                                    o.as_ref().is_some_and(Open::has_cancellable_handoff)
-                                }) =>
-                        {
-                            let current = self
-                                .open
-                                .with_untracked(|o| o.as_ref().is_some_and(|o| (o.current)()));
-                            replace_prompt(self.open, None);
-                            deps.keyboard.dismiss_keyboard();
-                            if current {
-                                deps.notices.notify(StoreNotice::ParentalUnavailable);
-                            }
-                        }
-                        Err(error) => self.open.update(|o| {
-                            if let Some(o) = o {
-                                if !o.state.has_held_notice() {
-                                    o.state.clear_locked_on_hide();
-                                }
-                                o.state.fail(error.to_string());
-                            }
-                        }),
-                    }
-                }));
+                    });
+                    effect = next;
+                }
+                // Requests are started by `submit`.
+                Effect::Verify { .. } | Effect::Change { .. } | Effect::Recover { .. } => return,
             }
         }
     }
+}
+
+/// What a request's answer carries that only the runtime can build.
+enum Granted {
+    Verified(VerifiedGrant),
+    Committed(CommittedCredential),
 }
 
 #[cfg(test)]
