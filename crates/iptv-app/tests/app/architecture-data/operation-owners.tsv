@@ -1,3 +1,4 @@
 guide/lists.rs	select_game_listing	owner	Game-guide selection	One route for a selection in game-guide mode: it plays as the guide's game, goes through Sports, or is refused (#1058).
 playback/player_keys.rs	stop_to_guide	owner	Stop and return to the Guide	Closes multiview, clears the playing row, stops the player and returns the window to browsing, in one order (#1074).
 shell/app.rs	bind_window	owner	Assemble a window	The binds every window runs in one order after its store set is provided (#1061).
+stores/cast.rs	CastStore::play_here	leave	Cast hand-back to this device	Not the retirement of a pending cast request: it cancels the Cast resolution first, then on a remote receiver keeps the current ticket (the local start waits for the remote session's stop) and on a local receiver takes a new ticket and cancels the native cast; both branches are pinned by pending_intent_tests (#1084).
