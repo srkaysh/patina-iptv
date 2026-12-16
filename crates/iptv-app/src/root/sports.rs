@@ -425,6 +425,7 @@ pub(crate) fn install(ui: Owner, runtime: Rc<iptv_runtime::Runtime>) -> Option<S
         hide_playback_results: Rc::new(move || {
             !visible(ui) && super::sports_watch::replay_protects_scores(ui)
         }),
+        replay_event: Rc::new(move || super::sports_watch::protected_replay_event(ui)),
         playing: Rc::new(move |option| {
             // The admission facts are read synchronously. Watch the player's
             // publication too so the hub hint changes when the preview plays.
@@ -724,7 +725,7 @@ pub(crate) fn install(ui: Owner, runtime: Rc<iptv_runtime::Runtime>) -> Option<S
     // After the store: the games over video read it.
     crate::root::sports_watch::provide(ui);
     crate::kit::listing_labels::provide_sports_scores(
-        move || store.scores(),
+        move |event| store.scores_for(event),
         move || crate::root::sports_watch::score_privacy(ui),
         move |title| store.snapshot().programme_teams.hides(title),
     );

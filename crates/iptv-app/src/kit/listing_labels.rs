@@ -155,18 +155,18 @@ impl ProgrammeTeams {
 
 #[derive(Clone)]
 struct SportsScores {
-    session: Memo<Scores>,
+    scores_for: Rc<dyn Fn(&iptv_core::sports::EventKey) -> Scores>,
     privacy: Memo<ScorePrivacy>,
     hides_title: Rc<dyn Fn(&str) -> bool>,
 }
 
 pub(crate) fn provide_sports_scores(
-    session: impl Fn() -> Scores + 'static,
+    scores_for: impl Fn(&iptv_core::sports::EventKey) -> Scores + 'static,
     privacy: impl Fn() -> ScorePrivacy + 'static,
     hides_title: impl Fn(&str) -> bool + 'static,
 ) {
     provide_context(SportsScores {
-        session: computed(session),
+        scores_for: Rc::new(scores_for),
         privacy: computed(privacy),
         hides_title: Rc::new(hides_title),
     });
@@ -194,9 +194,10 @@ fn score_privacy() -> ScorePrivacy {
         .map_or(ScorePrivacy::HiddenHistory, |context| context.privacy.get())
 }
 
-/// Search follows the session even when a replay continues in preview.
-pub(crate) fn sports_scores() -> Scores {
-    use_context::<SportsScores>().map_or(Scores::Hidden, |context| context.session.get())
+/// Search follows the session, except that the game a Sports replay is
+/// playing keeps its score hidden even when the replay continues in preview.
+pub(crate) fn sports_scores_for(event: &iptv_core::sports::EventKey) -> Scores {
+    use_context::<SportsScores>().map_or(Scores::Hidden, |context| (context.scores_for)(event))
 }
 
 /// Use the guide row's unnumbered channel label in menus opened from history.
@@ -293,12 +294,22 @@ mod tests {
         let (root, ()) = create_root(|| {
             let title = "Generated final";
             let name = "Local Sports 24-17";
+            let replayed = iptv_core::sports::EventKey("replayed".into());
+            let shielded = replayed.clone();
             provide_sports_scores(
-                || Scores::Visible,
+                move |event| {
+                    if *event == shielded {
+                        Scores::Hidden
+                    } else {
+                        Scores::Visible
+                    }
+                },
                 || ScorePrivacy::HiddenPlayback,
                 move |s| s == title,
             );
-            assert_eq!(sports_scores(), Scores::Visible);
+            let other = iptv_core::sports::EventKey("other".into());
+            assert_eq!(sports_scores_for(&other), Scores::Visible);
+            assert_eq!(sports_scores_for(&replayed), Scores::Hidden);
             let (secondary, ()) = create_root(|| {
                 let preference = signal(ScorePrivacy::Visible);
                 provide_window_privacy(move || preference.get());

@@ -315,6 +315,10 @@ pub(crate) struct Hooks {
     pub switch: Rc<dyn Fn(WatchOption)>,
     pub playing: Rc<PlayingGame>,
     pub hide_playback_results: Rc<dyn Fn() -> bool>,
+    /// The game a Sports replay or Watch from kickoff is playing. Its score
+    /// stays hidden wherever the hub or Search shows it, whatever Show
+    /// scores says.
+    pub replay_event: Rc<dyn Fn() -> Option<EventKey>>,
     pub can_multiview: Rc<dyn Fn(&WatchOption) -> bool>,
     pub add_multiview: Rc<dyn Fn(WatchOption)>,
     pub can_record: Rc<dyn Fn(&WatchOption) -> bool>,
@@ -369,6 +373,7 @@ impl Default for Hooks {
             switch: Rc::new(|_| {}),
             playing: Rc::new(|_| None),
             hide_playback_results: Rc::new(|| false),
+            replay_event: Rc::new(|| None),
             can_multiview: Rc::new(|_| false),
             add_multiview: Rc::new(|_| {}),
             can_record: Rc::new(|_| false),
@@ -731,11 +736,21 @@ impl SportsStore {
         self.scores.get()
     }
 
+    /// Whether a Sports replay is playing this game. Its score stays hidden
+    /// wherever it shows, including in the hub after Back and in Search.
+    pub(crate) fn replay_shields(self, event: &EventKey) -> bool {
+        let Some(replay) = self.hooks.with(|hooks| (hooks.replay_event)()) else {
+            return false;
+        };
+        self.snapshot
+            .with(|snapshot| snapshot.canonical(&replay) == snapshot.canonical(event))
+    }
+
     /// Whether this game's score shows: every score, or this one alone.
-    fn scores_for(self, event: &EventKey) -> Scores {
+    pub(crate) fn scores_for(self, event: &EventKey) -> Scores {
         // The same game panel opens from the hub and over playback.
         // Only playback shields the replay, without changing the hub preference.
-        if self.hooks.with(|hooks| (hooks.hide_playback_results)()) {
+        if self.hooks.with(|hooks| (hooks.hide_playback_results)()) || self.replay_shields(event) {
             return Scores::Hidden;
         }
         if self.scores.get() == Scores::Visible {
@@ -2325,6 +2340,7 @@ impl SportsStore {
             matches!(event.status, EventStatus::Live | EventStatus::Final)
                 && self.scores() == Scores::Hidden
                 && !self.hooks.with(|hooks| (hooks.hide_playback_results)())
+                && !self.replay_shields(key)
         }) {
             actions.push(DetailsAction::Score(key.clone()));
         }

@@ -995,6 +995,66 @@ fn premier_league_search_follows_show_scores() {
     assert!(seen[&id].contains("1–1"));
 }
 
+// Owner rule (2026-12-14): a replay and Watch from kick-off keep scores hidden
+// whatever Show scores says. Back returns to the hub with that replay in its
+// preview, so the hub header and Search must hide its score while a different
+// game keeps following the session preference.
+#[test]
+fn back_to_the_hub_and_search_keep_the_replayed_games_score_hidden() {
+    fn here() {}
+    let scenario = PremierLeagueScenario::Playing;
+    let Some(home) = isolated(std::any::type_name_of_val(&here), scenario) else {
+        return;
+    };
+    let (mut fixture, _, _server) = launch_matchday(home, scenario, "THU");
+    let app = &mut fixture.app;
+    open_hub(app, MAIN);
+    step(app.press("role:button[Show scores]"));
+    step(app.wait_for("role:button[Hide scores]"));
+    league_agenda(app);
+    open_panel(app, MAIN);
+    let before = iptv_app::player_opens(0);
+    step(app.press("id:menu-panel >> role:menuitem[/^Watch from kick-off/]"));
+    wait_open(app, before);
+    step(app.wait_for("id:player-banner >> text:/Watching from kick-off.*scores hidden/"));
+    step(app.back());
+    if !app.screen().matches("id:sports-agenda-events").unwrap() {
+        step(app.back());
+    }
+    step(app.wait_for("id:sports-screen"));
+    step(app.wait_for("role:button[Hide scores]"));
+    // The hub focuses the replayed game: wait for its status line, then
+    // require that the live score 1–0 is not part of it.
+    step(app.wait_for("id:sports-screen >> text:/^Live · /"));
+    assert!(
+        !app.screen()
+            .matches("id:sports-screen >> text:/1–0/")
+            .unwrap(),
+        "the hub header leaked the replayed game's score after Back"
+    );
+    let hints = search_hints(app);
+    step(app.press("id:sports-screen >> role:button[Search]"));
+    step(app.type_text("id:search-field", "Thornwick"));
+    let result = format!("id:search-screen >> role:button[{MAIN}]");
+    // Advance only the input debounce. Wait for results with app time held.
+    step(app.run_for(Duration::from_millis(200)));
+    step(app.wait_for(&format!("{result} >> text:/Premier League/")));
+    assert!(
+        !app.screen()
+            .matches(&format!("{result} >> text:/1–0/"))
+            .unwrap(),
+        "Search leaked the replayed game's score"
+    );
+    let id = app.screen().id(&result).unwrap();
+    let seen = hints.wait(app, "replayed fixture accessibility hint", WAIT, |hints| {
+        hints.get(&id).is_some_and(|hint| !hint.is_empty())
+    });
+    assert!(
+        !seen[&id].contains("1–0"),
+        "Search hint leaked the replayed game's score"
+    );
+}
+
 #[test]
 fn premier_league_search_reads_full_time_on_a_finished_match() {
     fn here() {}
