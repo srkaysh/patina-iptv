@@ -196,7 +196,7 @@ impl PreviousPlayback {
             return;
         }
         pending.return_to_internal(&target);
-        crate::playback::player::play(ui, channel, playback, TuneGroup::Continue);
+        crate::playback::tune_entry::tune_channel(ui, channel, playback, TuneGroup::Continue);
         if crate::root::player::playing_untracked(ui) == Some(channel) {
             crate::root::chrome::apply(
                 ui,

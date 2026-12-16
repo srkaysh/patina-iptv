@@ -25,6 +25,7 @@ use nsh_core::prelude::Owner;
 #[cfg(test)]
 use crate::Playback;
 use crate::ViewMode;
+use crate::kit::tune_ticket::TuneIntent;
 
 /// The player's action for `key` after the settings that change it: the
 /// seek keys in a replay, and Up/Down's choice.
@@ -156,11 +157,13 @@ pub(crate) fn apply(
         Action::TimeBarForward => seek(crate::playback::seek::steps().timebar),
         Action::ChannelUp => zap(ui, 1),
         Action::ChannelDown => zap(ui, -1),
-        Action::LastChannel => crate::root::live_tune::previous_channel(ui),
+        Action::LastChannel => {
+            crate::playback::tune_entry::request_tune(ui, TuneIntent::LastChannel)
+        }
         Action::ShowChannels => crate::root::channels_list::open(ui, ListMode::Overlay),
         Action::ShowChannelsPreview => crate::root::channels_list::open(ui, ListMode::Preview),
         Action::Stop => stop_playback(ui),
-        Action::GoLive => crate::playback::player::go_live(ui),
+        Action::GoLive => crate::playback::tune_entry::request_tune(ui, TuneIntent::GoLive),
         _ => return false,
     }
     true

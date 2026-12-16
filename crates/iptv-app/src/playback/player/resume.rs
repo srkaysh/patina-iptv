@@ -144,7 +144,12 @@ pub(crate) fn start(ui: Owner, focus: GuideFocus, resolve: impl FnOnce() -> Opti
         if !player.resume_pending() {
             return;
         }
-        super::play(ui, channel, Playback::Live, TuneGroup::Saved(group.clone()));
+        crate::playback::tune_entry::tune_channel(
+            ui,
+            channel,
+            Playback::Live,
+            TuneGroup::Saved(group.clone()),
+        );
         if crate::root::player::playing_untracked(ui) != Some(channel) {
             return;
         }
@@ -314,7 +319,12 @@ pub fn adopt(ui: nsh_core::prelude::Owner) -> bool {
     if !requested {
         // It closed meanwhile (stopped, or failed for good): start it as
         // the guide has it.
-        crate::playback::player::play(ui, channel, Playback::Live, TuneGroup::Saved(early.group));
+        crate::playback::tune_entry::tune_channel(
+            ui,
+            channel,
+            Playback::Live,
+            TuneGroup::Saved(early.group),
+        );
     }
     crate::root::panels::present_started(ui, crate::root::panels::Started::InPlace);
     true

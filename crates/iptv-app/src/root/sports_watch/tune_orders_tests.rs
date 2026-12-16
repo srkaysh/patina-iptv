@@ -412,7 +412,7 @@ fn go_live_keeps_the_group_saved_for_the_playing_channel() {
                 .expect("seeded channel 0 key");
 
             // Channel 0 plays live from the list's "All" entry: no group.
-            crate::playback::player::play(
+            crate::playback::tune_entry::tune_channel(
                 ui,
                 0,
                 Playback::Live,
@@ -442,7 +442,10 @@ fn go_live_keeps_the_group_saved_for_the_playing_channel() {
                     offset: 0,
                 }));
             let opens_before = fx.player.starting_selection();
-            crate::playback::player::go_live(ui);
+            crate::playback::tune_entry::request_tune(
+                ui,
+                crate::kit::tune_ticket::TuneIntent::GoLive,
+            );
             assert_ne!(
                 fx.player.starting_selection(),
                 opens_before,
@@ -461,7 +464,7 @@ fn go_live_keeps_the_group_saved_for_the_playing_channel() {
             // list's group (none), so the check above would have seen it.
             fx.player_store
                 .command(PlayerCommand::SetPlayback(Playback::Live));
-            crate::playback::player::play(
+            crate::playback::tune_entry::tune_channel(
                 ui,
                 0,
                 Playback::Live,
@@ -504,7 +507,7 @@ fn last_channel_returns_to_the_previous_channel_and_records_it() {
                 )
             };
             for channel in [0, 1] {
-                crate::playback::player::play(
+                crate::playback::tune_entry::tune_channel(
                     ui,
                     channel,
                     Playback::Live,

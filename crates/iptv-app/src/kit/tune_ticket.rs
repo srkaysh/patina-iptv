@@ -15,6 +15,8 @@ use std::num::NonZeroU64;
 use iptv_presentation::playback::{LiveHistoryTiming, Reopen};
 use nsh_core::prelude::Owner;
 
+use crate::Playback;
+
 /// Stable across admission, PIN and capacity waits. Tickets from a different
 /// window (including a replacement on the same surface) never match.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -57,4 +59,19 @@ pub(crate) enum TuneGroup {
     Continue,
     /// Use the startup record, including its absence of a group.
     Saved(Option<String>),
+}
+
+/// What a playback path asks of the tune owner.
+#[derive(Clone)]
+pub(crate) enum TuneIntent {
+    /// Tune a channel, live or from the archive.
+    Channel {
+        channel: usize,
+        playback: Playback,
+        group: TuneGroup,
+    },
+    /// Return to the channel before this one.
+    LastChannel,
+    /// From catch-up back to the live stream of the playing channel.
+    GoLive,
 }

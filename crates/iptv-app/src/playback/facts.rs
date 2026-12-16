@@ -39,6 +39,7 @@ mod tests {
                     surface_pip: Rc::new(|_| None),
                     on_native_event: Rc::new(|_, _| {}),
                     report_to_tune: Rc::new(|_| {}),
+                    tune_entry: Rc::new(|_| {}),
                 },
             );
             let facts = store.facts();

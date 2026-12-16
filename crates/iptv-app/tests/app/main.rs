@@ -56,6 +56,7 @@ mod diagnostics;
 mod foundation_inspection;
 mod foundation_repair;
 mod guide_check_recovery;
+mod guide_gate_refusals;
 mod guide_look;
 mod guide_nav;
 mod guide_pages;

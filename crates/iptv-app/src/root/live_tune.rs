@@ -23,7 +23,7 @@ use nsh_core::prelude::use_context;
 use nsh_core::prelude::{Owner, set_interval};
 
 use crate::Playback;
-use crate::kit::tune_ticket::{TuneGroup, TuneId, TuneKind, TuneRequest};
+use crate::kit::tune_ticket::{TuneGroup, TuneId, TuneIntent, TuneKind, TuneRequest};
 use crate::stores::player::PlayerTuneReport;
 use crate::stores::tune::TuneStore;
 use crate::stores::window::WindowSet;
@@ -577,6 +577,67 @@ pub(crate) fn on_player_report(ui: nsh_core::prelude::Owner, report: PlayerTuneR
             }
         }
     }
+}
+
+/// The one entry into a tune: every caller names an intent. Playback paths
+/// reach it through the player's `tune_entry` hook, the owner's own callers
+/// directly. Returns whether a start was made (see [`enter_after`]).
+pub(crate) fn enter(ui: nsh_core::prelude::Owner, intent: TuneIntent) -> bool {
+    enter_after(ui, intent, || true)
+}
+
+/// [`enter`] with a step that runs once the guide's block has let the
+/// channel through and before the start (a caller moving the list the start
+/// reads its history group from): it answers whether to go on. The guide's
+/// block (`allow_guide_channel`: the viewer's own block of a channel or its
+/// group, with its toast) is decided here, before any ticket is issued, any
+/// PIN is asked, or the caller's step runs. Returns `false` when nothing was
+/// started (blocked, or the step took the start elsewhere), so a caller only
+/// presents a start that happened.
+pub(crate) fn enter_after(
+    ui: nsh_core::prelude::Owner,
+    intent: TuneIntent,
+    before: impl FnOnce() -> bool,
+) -> bool {
+    match intent {
+        TuneIntent::Channel {
+            channel,
+            playback,
+            group,
+        } => gated_tune(ui, channel, playback, group, before),
+        TuneIntent::LastChannel => previous_channel(ui),
+        TuneIntent::GoLive => {
+            let Some(channel) = crate::root::player::playing_untracked(ui) else {
+                return false;
+            };
+            if !matches!(
+                crate::root::player::playback_untracked(ui),
+                Playback::CatchUp { .. }
+            ) {
+                return false;
+            }
+            if !gated_tune(ui, channel, Playback::Live, TuneGroup::Continue, || true) {
+                return false;
+            }
+            crate::root::panels::present_started(ui, crate::root::panels::Started::InPlace);
+            true
+        }
+    }
+}
+
+/// The guide's block, the caller's step, then the start (see [`enter_after`]).
+fn gated_tune(
+    ui: nsh_core::prelude::Owner,
+    channel: usize,
+    playback: Playback,
+    group: TuneGroup,
+    before: impl FnOnce() -> bool,
+) -> bool {
+    if !crate::playback::player::allow_guide_channel(channel) || !before() {
+        return false;
+    }
+    tune(ui, channel, playback, group);
+    true
 }
 
 /// Starts `channel` live or from the archive, coordinating cast guards,

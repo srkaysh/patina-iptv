@@ -40,6 +40,7 @@ fn recording(fx: &FixtureStores) -> Seen {
     fx.owner.run(|| {
         provide_context(TestTuneHooks {
             report: Rc::new(move |report| sink.borrow_mut().push(describe(&report))),
+            entry: Rc::new(|_| {}),
         });
     });
     seen
