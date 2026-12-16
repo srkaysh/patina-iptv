@@ -910,7 +910,6 @@ root/player.rs	root::cast::store
 root/player.rs	root::channels_list::preview_rect
 root/player.rs	root::chrome::mode
 root/player.rs	root::guide::preview_rect
-root/player.rs	root::live_tune::main_choice_waiting
 root/player.rs	root::live_tune::on_player_report
 root/player.rs	root::media::delay_ms
 root/player.rs	root::media::is_local_muted

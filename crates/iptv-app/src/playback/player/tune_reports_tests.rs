@@ -1,8 +1,8 @@
-//! The player's paths run against a recording hook with no tune owner
-//! built: every call the player used to make up into the tune is a report,
-//! and the tune owner is not needed to see them. Synthetic data only.
+//! The player's paths run against a recording hook: every call the player
+//! used to make up into the tune is a report, and no report reaches the tune
+//! owner (the recording hook takes them all). Synthetic data only.
 
-use std::cell::{Cell, RefCell};
+use std::cell::RefCell;
 use std::rc::Rc;
 
 use crate::playback::player::{reauthorize, stop, stop_surface};
@@ -13,6 +13,7 @@ use crate::stores::fakes::playback_controllers_tests::{
     seeded::{SeedOptions, run_seeded_async},
 };
 use crate::stores::player::PlayerTuneReport;
+use iptv_presentation::playback::tune::{Effect, Event, Kind, Work};
 use iptv_presentation::playback_health::Health;
 use nsh_core::prelude::provide_context;
 
@@ -32,22 +33,15 @@ fn describe(report: &PlayerTuneReport) -> String {
     }
 }
 
-/// A fixture window whose player reports into `seen`; `waiting` is what the
-/// recording hook answers to "does the main surface wait on a choice?".
-fn recording(fx: &FixtureStores, waiting: &Rc<Cell<bool>>) -> Seen {
+/// A fixture window whose player reports into `seen` instead of the tune.
+fn recording(fx: &FixtureStores) -> Seen {
     let seen: Seen = Rc::default();
     let sink = Rc::clone(&seen);
-    let waiting = Rc::clone(waiting);
     fx.owner.run(|| {
         provide_context(TestTuneHooks {
             report: Rc::new(move |report| sink.borrow_mut().push(describe(&report))),
-            waiting: Rc::new(move || waiting.get()),
         });
     });
-    assert!(
-        LiveTuneEpoch::of(fx.owner).is_none(),
-        "no tune owner is built"
-    );
     seen
 }
 
@@ -59,7 +53,7 @@ fn stop_and_a_closing_tile_report_in_one_order_without_a_tune_owner() {
     run_seeded_async(SeedOptions::default(), |env| {
         Box::pin(async move {
             let fx = FixtureStores::new(Rc::clone(&env.runtime));
-            let seen = recording(&fx, &Rc::new(Cell::new(false)));
+            let seen = recording(&fx);
 
             stop(fx.owner);
             let stopped = seen.borrow().clone();
@@ -84,15 +78,35 @@ fn stop_and_a_closing_tile_report_in_one_order_without_a_tune_owner() {
 }
 
 /// A displaced main transport asks first whether a choice waits, and reports
-/// the displacement only when one does. With no tune owner to ask, the
-/// recording hook's answer decides.
+/// the displacement only when one does. The answer is the window's tune
+/// store: the test holds a main request in it, then forgets the request.
 #[test]
 fn a_displaced_main_transport_reports_only_when_a_choice_waits() {
     run_seeded_async(SeedOptions::default(), |env| {
         Box::pin(async move {
             let fx = FixtureStores::new(Rc::clone(&env.runtime));
-            let waiting = Rc::new(Cell::new(true));
-            let seen = recording(&fx, &waiting);
+            let seen = recording(&fx);
+            let tune = fx.owner.run(|| {
+                let epoch = LiveTuneEpoch::new(0);
+                epoch.provide();
+                epoch.store()
+            });
+            let issued = tune.step(Event::Request { main_session: None });
+            let ticket = issued
+                .into_iter()
+                .flatten()
+                .find_map(|effect| match effect {
+                    Effect::Issued(ticket) => Some(ticket),
+                    _ => None,
+                })
+                .expect("a ticket is issued");
+            tune.step(Event::Hold(Work {
+                ticket,
+                surface: Some(0),
+                kind: Kind::Select,
+                stage: None,
+            }));
+            assert!(tune.main_request().is_some(), "a choice waits");
             let mut session = 0;
             fx.player
                 .main()
@@ -107,7 +121,11 @@ fn a_displaced_main_transport_reports_only_when_a_choice_waits() {
             // Nothing waits: no displacement is reported (the restore goes on
             // through the player's own reauthorization).
             seen.borrow_mut().clear();
-            waiting.set(false);
+            tune.step(Event::Forget {
+                ticket,
+                surface: Some(0),
+            });
+            assert!(tune.main_request().is_none(), "no choice waits");
             reauthorize(fx.owner, 0, true);
             assert!(
                 seen.borrow()
@@ -121,7 +139,12 @@ fn a_displaced_main_transport_reports_only_when_a_choice_waits() {
             // A tile is never the main transport: it reauthorizes on its own
             // even while a choice waits on the main surface.
             seen.borrow_mut().clear();
-            waiting.set(true);
+            tune.step(Event::Hold(Work {
+                ticket,
+                surface: Some(0),
+                kind: Kind::Select,
+                stage: None,
+            }));
             reauthorize(fx.owner, 1, true);
             assert!(
                 seen.borrow()

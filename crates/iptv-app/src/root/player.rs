@@ -20,7 +20,6 @@ use crate::{Playback, ViewMode};
 #[derive(Clone)]
 pub(crate) struct TestTuneHooks {
     pub(crate) report: Rc<dyn Fn(PlayerTuneReport)>,
-    pub(crate) waiting: Rc<dyn Fn() -> bool>,
 }
 
 fn build_hooks(owner: Owner) -> PlayerHooks {
@@ -79,13 +78,6 @@ fn build_hooks(owner: Owner) -> PlayerHooks {
                 return (hooks.report)(report);
             }
             crate::root::live_tune::on_player_report(owner, report)
-        }),
-        main_choice_waiting: Rc::new(move || {
-            #[cfg(test)]
-            if let Some(hooks) = owner.run(use_context::<TestTuneHooks>) {
-                return (hooks.waiting)();
-            }
-            crate::root::live_tune::main_choice_waiting(owner)
         }),
     }
 }
@@ -242,9 +234,14 @@ pub(crate) fn main_choice_staged(owner: Owner) -> bool {
     })
 }
 
-/// Whether the main surface waits on a choice.
+/// Whether the main surface waits on a choice: a displaced transport's
+/// restore then waits for it. A question the window's tune store answers.
 pub(crate) fn main_choice_waiting(owner: Owner) -> bool {
-    store(owner).is_some_and(|store| (store.hooks().main_choice_waiting)())
+    owner.is_live()
+        && owner
+            .run(WindowSet::lookup)
+            .tune()
+            .is_some_and(|tune| tune.main_request().is_some())
 }
 
 pub(crate) fn command(owner: Owner, cmd: PlayerCommand) {

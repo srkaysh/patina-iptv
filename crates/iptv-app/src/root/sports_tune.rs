@@ -1301,7 +1301,7 @@ mod tests {
                     .begin(iptv_presentation::playback::LiveHistoryTiming::OnFirstReady)
                     .expect("main tune 1");
                 assert!(install_test_pending(ui, &epoch, tune_1, None));
-                assert!(crate::root::live_tune::main_choice_waiting(ui));
+                assert!(crate::root::player::main_choice_waiting(ui));
                 crate::root::live_tune::on_player_report(
                     ui,
                     crate::stores::player::PlayerTuneReport::MainDisplaced {

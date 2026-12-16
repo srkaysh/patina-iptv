@@ -157,8 +157,6 @@ pub(crate) struct PlayerHooks {
     pub(crate) on_native_event: Rc<dyn Fn(usize, &NativeEvent)>,
     /// The player's reports to the window's tune.
     pub(crate) report_to_tune: Rc<dyn Fn(PlayerTuneReport)>,
-    /// Whether the main surface waits on a choice (a question, not a report).
-    pub(crate) main_choice_waiting: Rc<dyn Fn() -> bool>,
 }
 
 /// Typed state transitions for [`PlayerStore`].
@@ -453,7 +451,6 @@ mod tests {
                 surface_pip: Rc::new(|_| None),
                 on_native_event: Rc::new(|_, _| {}),
                 report_to_tune: Rc::new(|_| {}),
-                main_choice_waiting: Rc::new(|| false),
             },
         )
     }

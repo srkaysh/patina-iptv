@@ -579,12 +579,6 @@ pub(crate) fn on_player_report(ui: nsh_core::prelude::Owner, report: PlayerTuneR
     }
 }
 
-/// Whether the main surface waits on a choice: a displaced transport's
-/// restore then waits for it.
-pub(crate) fn main_choice_waiting(ui: nsh_core::prelude::Owner) -> bool {
-    ui.is_live() && LiveTuneEpoch::of(ui).is_some_and(|epoch| epoch.main_request().is_some())
-}
-
 /// Starts `channel` live or from the archive, coordinating cast guards,
 /// external-player cancellation, parental + capacity admission, and handover.
 pub(crate) fn tune(
