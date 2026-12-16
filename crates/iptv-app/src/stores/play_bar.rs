@@ -6,6 +6,7 @@ use std::time::Duration;
 
 use iptv_core::guide::Schedule;
 use iptv_presentation::capabilities::Reason;
+use iptv_presentation::cast::{Destination, DestinationLook};
 use iptv_presentation::play_bar::Control;
 use iptv_presentation::play_bar::PlayBar;
 use iptv_presentation::play_bar::layout::Arrangement as Layout;
@@ -97,12 +98,9 @@ pub(crate) struct PlayBarHooks {
     pub(crate) cast_is_busy: Rc<dyn Fn() -> bool>,
     pub(crate) cast_paused_intent: Rc<dyn Fn() -> bool>,
     pub(crate) cast_paused: Rc<dyn Fn() -> bool>,
-    pub(crate) cast_picker_open: Rc<dyn Fn() -> bool>,
-    pub(crate) cast_airplay_beside_cast: Rc<dyn Fn() -> bool>,
-    pub(crate) cast_airplay_in_use: Rc<dyn Fn() -> bool>,
-    pub(crate) cast_is_remote: Rc<dyn Fn() -> bool>,
+    /// How the Cast or AirPlay button looks (Cast's answer).
+    pub(crate) cast_destination: Rc<dyn Fn(Destination) -> DestinationLook>,
     pub(crate) chooser_is_more: Rc<dyn Fn() -> bool>,
-    pub(crate) chooser_is_cast: Rc<dyn Fn() -> bool>,
     pub(crate) recording_active: Rc<dyn Fn() -> bool>,
     pub(crate) multiview_disabled_reason: Rc<dyn Fn() -> Option<Reason>>,
     pub(crate) is_muted: Rc<dyn Fn() -> bool>,
@@ -545,12 +543,8 @@ mod tests {
             cast_is_busy: Rc::new(|| false),
             cast_paused_intent: Rc::new(|| false),
             cast_paused: Rc::new(|| false),
-            cast_picker_open: Rc::new(|| false),
-            cast_airplay_beside_cast: Rc::new(|| false),
-            cast_airplay_in_use: Rc::new(|| false),
-            cast_is_remote: Rc::new(|| false),
+            cast_destination: Rc::new(|_| DestinationLook::default()),
             chooser_is_more: Rc::new(|| false),
-            chooser_is_cast: Rc::new(|| false),
             recording_active: Rc::new(|| false),
             multiview_disabled_reason: Rc::new(|| None),
             is_muted: Rc::new(|| false),

@@ -10,7 +10,8 @@ use iptv_core::playback::PlaySource;
 use iptv_guide::playback::{PlaybackContext, Resolution, ResolutionAuthority};
 use iptv_nav::Action;
 use iptv_presentation::cast::{
-    Discovery, Effect, FirewallHelp, LocalPlaybackRestriction, Prompt, State,
+    Destination, DestinationLook, Discovery, Effect, FirewallHelp, LocalPlaybackRestriction,
+    Prompt, State,
 };
 use iptv_runtime::cast::{
     CastObservation, Destination, ExternalPlaybackAuthorization, PairingPrompt, PairingRequest,
@@ -183,6 +184,7 @@ pub(crate) struct CastHooks {
     pub(crate) handoff_return: Rc<dyn Fn(usize, Option<bool>)>,
     pub(crate) cancel_external_handoff: Rc<dyn Fn()>,
     pub(crate) live_target: Rc<dyn Fn(usize) -> Option<iptv_core::parental::Target>>,
+    /// Whether the chooser shows Cast's receivers (tracked).
     pub(crate) is_cast_chooser_open: Rc<dyn Fn() -> bool>,
     pub(crate) chooser: Rc<dyn Fn(CastChooserAction)>,
 }
@@ -419,6 +421,31 @@ impl CastStore {
                 .is_some_and(|(target, _)| target == Target::AirPlay)
     }
 
+    /// How the play bar's Cast or AirPlay button looks. Beside AirPlay
+    /// (macOS), Cast's chooser open from its button keeps the focused look,
+    /// and Cast is lit for its network receivers only. A lone Cast button
+    /// is never marked.
+    pub(crate) fn destination(&self, button: Destination) -> DestinationLook {
+        match button {
+            Destination::AirPlay => DestinationLook {
+                open: self.picker_open(),
+                active: self.airplay_in_use(),
+            },
+            Destination::Cast if self.airplay_beside_cast() => DestinationLook {
+                open: (self.hooks().is_cast_chooser_open)(),
+                active: self.is_remote() && !self.airplay_in_use(),
+            },
+            Destination::Cast => DestinationLook::default(),
+        }
+    }
+
+    /// Whether Cast answers the transport keys now (untracked): Play/Pause
+    /// while a receiver plays (`Casting`), Stop also while a handoff is
+    /// still pending (`Busy`).
+    pub(crate) fn transport_owner(&self) -> Option<LocalPlaybackRestriction> {
+        untracked(|| self.restriction_now())
+    }
+
     pub(crate) fn available(&self) -> bool {
         let port = self.port();
         port.cast_available()
@@ -538,7 +565,7 @@ impl CastStore {
         let mode = self.scan_mode();
         let scans = self.scans.get();
         if scans.mode == mode && self.discovering.get_untracked() {
-            if !(self.hooks().is_cast_chooser_open)() {
+            if !untracked(|| (self.hooks().is_cast_chooser_open)()) {
                 self.publish_receivers(self.shown_receivers.get().1, Discovery::Looking);
             }
             return;
@@ -573,7 +600,7 @@ impl CastStore {
     }
 
     fn showing_receivers(&self) -> bool {
-        (self.hooks().is_cast_chooser_open)() && untracked(|| self.available())
+        untracked(|| (self.hooks().is_cast_chooser_open)()) && untracked(|| self.available())
     }
 
     // Await the actual scan even after invalidation. Dropping the runtime
@@ -581,7 +608,7 @@ impl CastStore {
     async fn run_scans(self) {
         while self.owner.is_live() {
             let scans = self.scans.get();
-            if scans.mode.is_none() || !(self.hooks().is_cast_chooser_open)() {
+            if scans.mode.is_none() || !untracked(|| (self.hooks().is_cast_chooser_open)()) {
                 break;
             }
             if scans.mode != self.scan_mode() {
@@ -1516,7 +1543,7 @@ impl CastStore {
             self.evict_receiver(lost);
         }
         self.interrupted.set(interrupted);
-        if (self.hooks().is_cast_chooser_open)() {
+        if untracked(|| (self.hooks().is_cast_chooser_open)()) {
             let (discovery, receivers) = self.shown_receivers.get();
             self.publish_receivers(receivers, discovery);
         }
@@ -2888,20 +2915,16 @@ mod decision_tests {
         AirPlay,
     }
 
-    /// The play bar's reading of Cast's facts (`playback/play_bar.rs`).
+    /// Cast's answer for a play bar button.
     fn button(store: CastStore, button: Button) -> Look {
-        let beside = store.airplay_beside_cast();
-        let open = match button {
-            Button::Cast if beside => store.hooks().is_cast_chooser_open.as_ref()(),
-            Button::AirPlay => store.picker_open(),
-            Button::Cast => false,
-        };
-        let active = match button {
-            Button::AirPlay => store.airplay_in_use(),
-            Button::Cast if beside => store.is_remote() && !store.airplay_in_use(),
-            Button::Cast => false,
-        };
-        Look { open, active }
+        let look = store.destination(match button {
+            Button::Cast => Destination::Cast,
+            Button::AirPlay => Destination::AirPlay,
+        });
+        Look {
+            open: look.open,
+            active: look.active,
+        }
     }
 
     #[test]
@@ -3051,10 +3074,13 @@ mod decision_tests {
         keys
     }
 
-    /// The shell's and the pause route's reading of Cast's facts
-    /// (`shell/input/player_actions.rs`, `wiring/cast_playback.rs`).
+    /// Cast's answer for the transport keys.
     fn transport(store: CastStore) -> (bool, bool) {
-        untracked(|| (store.is_remote(), store.is_remote() || store.is_busy()))
+        let owner = store.transport_owner();
+        (
+            owner == Some(LocalPlaybackRestriction::Casting),
+            owner.is_some(),
+        )
     }
 
     #[test]

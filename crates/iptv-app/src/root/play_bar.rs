@@ -95,21 +95,14 @@ pub(crate) fn build_play_bar_store(owner: Owner, epoch: Instant) -> PlayBarStore
                     crate::root::cast::paused_intent(owner).is_some()
                 }),
                 cast_paused: Rc::new(move || crate::root::cast::paused(owner)),
-                cast_picker_open: Rc::new(move || crate::root::cast::picker_open(owner)),
-                cast_airplay_beside_cast: Rc::new(move || {
-                    crate::root::cast::airplay_beside_cast(owner)
+                cast_destination: Rc::new(move |button| {
+                    crate::root::cast::destination(owner, button)
                 }),
-                cast_airplay_in_use: Rc::new(move || crate::root::cast::airplay_in_use(owner)),
-                cast_is_remote: Rc::new(move || crate::root::cast::is_remote(owner)),
                 chooser_is_more: Rc::new(move || {
                     crate::playback::picker::is_for(
                         Control::More,
                         crate::root::chooser::open_kind(owner),
                     )
-                }),
-                chooser_is_cast: Rc::new(move || {
-                    crate::root::chooser::open_kind(owner)
-                        == Some(crate::wiring::navigation::ChooserKind::Cast)
                 }),
                 recording_active: Rc::new(move || crate::root::recordings::recording_active(owner)),
                 multiview_disabled_reason: Rc::new(

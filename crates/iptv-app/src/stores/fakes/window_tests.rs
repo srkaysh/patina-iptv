@@ -686,8 +686,15 @@ fn assert_missing_main_only_features(window: Owner) {
     assert!(!root::cast::pairing_open(window));
     assert!(!root::cast::is_busy(window));
     assert!(!root::cast::is_remote(window));
-    assert!(!root::cast::airplay_beside_cast(window));
-    assert!(!root::cast::airplay_in_use(window));
+    for button in [
+        iptv_presentation::cast::Destination::Cast,
+        iptv_presentation::cast::Destination::AirPlay,
+    ] {
+        assert_eq!(
+            root::cast::destination(window, button),
+            iptv_presentation::cast::DestinationLook::default()
+        );
+    }
     assert!(!root::cast::airplay_offered(window));
     assert_eq!(root::cast::local_playback_restriction(window), None);
     assert!(!root::cast::refuse_local_playback(window));
