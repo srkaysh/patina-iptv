@@ -1,7 +1,8 @@
 //! Order characterization (tests only, no behavior change) of closing the
 //! main window while recordings run (`DesktopClose::hide_main`): playback
 //! stops and the window is marked hidden. It hand-orders a PiP exit, a Stop
-//! and an autoplay hold.
+//! and an autoplay hold (now `player_keys::leave_for_background`, which
+//! `hide_main` calls).
 //!
 //! Rows record the playing channel, whether a source is published, the view
 //! mode, the cast-intent counter and the hidden flag at every change of the
@@ -12,7 +13,8 @@
 //! is reactive, so the PiP exit shows as its own row before the Stop's.
 //! Not pinned: the autoplay hold (the fixture has no guide store). Generated data
 //! only. Every expected row was read from a run of the code at the time,
-//! then checked against `hide_main`, `pip::exit` and `stop_playback`.
+//! then checked against `leave_for_background`, `pip::exit` and
+//! `stop_playback`.
 
 use std::{cell::RefCell, rc::Rc};
 

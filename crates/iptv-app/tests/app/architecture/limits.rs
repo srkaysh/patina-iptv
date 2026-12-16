@@ -461,7 +461,8 @@ fn shell_hand_runs_leave_steps(file: &str, source: &str) -> Vec<String> {
                 body.windows(3).any(|window| window == [module, "::", name])
             };
             [
-                body.contains(&"stop_playback"),
+                body.windows(2)
+                    .any(|window| window == ["stop_playback", "("]),
                 path_call("pip", "exit"),
                 path_call("browse_playback", "hold"),
             ]
@@ -535,9 +536,9 @@ fn hand_run_window_stream_end(file: &str, source: &str) -> Vec<String> {
         .filter(|function| {
             let body = &tokens[function.body.0..function.body.1];
             body.contains(&"ReturnToBrowse")
-                && body
-                    .windows(4)
-                    .any(|window| window[..3] == ["SetPaused", "(", "false"] && window[3] == ")")
+                && body.windows(4).any(|window| {
+                    window[..3] == ["SetPaused", "(", "false"] && matches!(window[3], ")" | ",")
+                })
         })
         .map(|function| format!("{file}: {}", function.name))
         .collect()

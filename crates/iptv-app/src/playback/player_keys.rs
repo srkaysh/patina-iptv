@@ -223,8 +223,8 @@ pub(crate) fn stop_playback(ui: nsh_core::prelude::Owner) {
 /// the compact picture-in-picture window closes (stopping the player when it
 /// was that window), the viewer's Stop runs, and autoplay holds so the guide
 /// does not start a stream in the hidden window. `shell/desktop.rs` marks
-/// the window hidden and hides it; it names none of these steps (the check
-/// `shell_leaves_playback_to_its_owner`).
+/// the window hidden and hides it; no `shell/` function orders two of these
+/// steps (the check `shell_leaves_playback_to_its_owner`).
 ///
 /// In the compact window the Stop runs twice (`pip::exit` stops, then this
 /// does): kept as it was. A cast makes the two differ (the first ends the
@@ -243,6 +243,8 @@ pub(crate) fn leave_for_background(ui: nsh_core::prelude::Owner) {
 /// nothing playing, in one batch after the compact exit. The stream is
 /// already closed here, so this is not [`stop_to_guide`], whose steps close
 /// content; `controls` is the window's own chrome (it may be gone by now).
+/// Called from an effect: wrap the call in `untracked`, or the effect
+/// subscribes to every store these steps read.
 pub(crate) fn window_stream_ended(
     local: nsh_core::prelude::Owner,
     controls: crate::wiring::playback_chrome::PlaybackChrome,

@@ -1,8 +1,7 @@
 //! Order characterization (tests only) of a player window's stream ending
 //! (`window_stream_ended`): the compact window exits, then, in one batch,
 //! the pause clears and the window returns to its guide. A window that is
-//! not compact has no exit row; a window whose chrome is gone writes
-//! nothing to it.
+//! not compact has no exit row.
 //!
 //! Rows record the compact flag, the paused flag and the view mode at every
 //! change of those stores. The pending-zap cancel and the browse-playback
