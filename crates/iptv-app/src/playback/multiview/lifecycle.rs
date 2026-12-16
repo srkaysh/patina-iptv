@@ -51,6 +51,13 @@ pub fn follow(ui: nsh_core::prelude::Owner) -> bool {
         #[cfg(test)]
         tests::observe_refresh(ui);
     }
+    if retained.any && picking && !untracked(|| super::picking(ui)) {
+        // The session goes on, but `remove` cleared the Replace pick of a tile
+        // that went: a choice in the open picker would be dropped, so close it
+        // (the viewer starts the pick again from a tile that is still there).
+        // An Add pick is not cleared, and stays.
+        dismiss_picker(ui, true);
+    }
     if !retained.any {
         // As `end` does: a picker left open would have no session to pick for.
         dismiss_picker(ui, picking);

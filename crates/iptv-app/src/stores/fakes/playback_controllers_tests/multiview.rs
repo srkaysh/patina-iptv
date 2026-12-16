@@ -497,6 +497,38 @@ fn multiview_follow_closes_the_picker_for_a_replace_whose_tile_went_while_a_tile
     });
 }
 
+/// An Add pick stays valid whichever tile goes, so the picker stays open for
+/// it when a tile's channel leaves the guide and another stays.
+#[test]
+fn multiview_follow_keeps_the_picker_for_an_add_when_a_tile_goes() {
+    with_fixture(|fx| {
+        let ui = fx.owner;
+        prime_playing_fullscreen(&fx, 0);
+        multiview::open(ui);
+        assert!(multiview::picked(ui, 1));
+        multiview::add(ui);
+        assert!(multiview::picking(ui), "Add starts a pick");
+        assert!(root::multiview::picker_is_open(ui));
+
+        let key0 = fx.runtime.schedule().channel_key(0);
+        fx.player.stream(0).key.set(key0);
+        fx.player
+            .stream(1)
+            .key
+            .set(Some("missing second tile".into()));
+        assert!(multiview::follow(ui));
+
+        assert!(multiview::session(ui));
+        assert_eq!(root::multiview::tile_surfaces_untracked(ui), [0]);
+        assert!(multiview::picking(ui), "the Add pick is still pending");
+        assert!(
+            root::multiview::picker_is_open(ui),
+            "the picker stays open for an Add"
+        );
+        fx.dispose();
+    });
+}
+
 #[test]
 fn multiview_hint_timer_dismisses_hint_and_ignores_disposed_window() {
     // 1. Live window: hint dismisses after HINT_MS (5000 ms).
