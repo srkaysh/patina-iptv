@@ -1954,4 +1954,187 @@ mod tests {
                 .contains(&Effect::RestoreNow(STAGE.prior))
         );
     }
+
+    #[test]
+    fn a_choice_over_a_reservation_already_released_still_takes_its_ticket() {
+        // The answer says the reservation was gone already: nothing parks,
+        // but the choice that retired it still follows up.
+        let (mut tune, ticket) = staged();
+        tune.step(Event::Request { main_session: None });
+        let after = tune.step(released(false));
+        assert!(after.iter().any(|e| matches!(e, Effect::Issued(_))));
+        assert!(
+            after
+                .iter()
+                .any(|e| matches!(e, Effect::RequestSelection(_)))
+        );
+        assert_eq!(tune.parked(), None);
+
+        let (mut tune, _) = staged();
+        tune.step(Event::RequestTile { main_session: None });
+        let after = tune.step(released(false));
+        assert!(
+            after
+                .iter()
+                .any(|e| matches!(e, Effect::AuxiliaryIssued(_)))
+        );
+
+        let (mut tune, _) = staged();
+        let effects = tune.step(Event::Back {
+            ticket,
+            displaced: false,
+            main_session: None,
+        });
+        assert!(effects.contains(&Effect::ReleaseStage(STAGE)));
+        let after = tune.step(released(false));
+        assert!(after.iter().any(|e| matches!(e, Effect::Issued(_))));
+        assert_eq!(resumes(&after, STAGE.prior), 0);
+    }
+
+    #[test]
+    fn back_follows_the_origin_of_a_continued_tune_not_its_latest_ticket() {
+        let mut tune = TuneState::new(true);
+        let origin = issued(&tune.step(Event::Request { main_session: None }));
+        let next = issued(&tune.step(Event::Continue));
+        assert!(
+            tune.step(Event::Back {
+                ticket: next,
+                displaced: false,
+                main_session: None
+            })
+            .is_empty(),
+            "the latest ticket is not the tune's origin"
+        );
+        let effects = tune.step(Event::Back {
+            ticket: origin,
+            displaced: false,
+            main_session: None,
+        });
+        assert!(effects.contains(&Effect::SupersedeSelection));
+        assert!(!tune.is_current(next), "Back moved the generation on");
+    }
+
+    #[test]
+    fn a_continued_tune_is_no_longer_the_original_of_its_work() {
+        let mut tune = TuneState::new(true);
+        let origin = issued(&tune.step(Event::Request { main_session: None }));
+        let held = work(origin, Kind::Select, None);
+        tune.step(Event::Hold(held));
+        assert!(tune.is_original(&held));
+        tune.step(Event::Continue);
+        assert!(!tune.is_original(&held), "its ticket is no longer current");
+        assert!(tune.main_request().is_none());
+        // A refresh while a continued ticket still starts reopens nothing
+        // for the old origin.
+        let effects = tune.step(Event::Reopen {
+            kind: Kind::Retry,
+            main_session: None,
+            waiting_for_admission: false,
+            starting: Some(origin),
+        });
+        assert!(effects.is_empty());
+    }
+
+    #[test]
+    fn a_displaced_back_over_staged_work_parks_the_prior_session_and_asks_for_the_prior_channel() {
+        let (mut tune, ticket) = staged();
+        let effects = tune.step(Event::Back {
+            ticket,
+            displaced: true,
+            main_session: None,
+        });
+        assert!(effects.contains(&Effect::ReleaseStage(STAGE)));
+        let after = tune.step(released(true));
+        assert_eq!(resumes(&after, STAGE.prior), 0, "a later tune owns it");
+        assert!(after.contains(&Effect::RestorePriorChannel));
+        assert_eq!(tune.parked(), Some(STAGE.prior));
+    }
+
+    #[test]
+    fn work_of_another_surface_with_the_same_ticket_is_left_alone() {
+        let mut tune = TuneState::new(true);
+        let main = Work {
+            ticket: 3,
+            surface: Some(0),
+            kind: Kind::Select,
+            stage: Some(STAGE),
+        };
+        let tile = Work {
+            ticket: 3,
+            surface: Some(3),
+            kind: Kind::Select,
+            stage: None,
+        };
+        tune.step(Event::Hold(main));
+        tune.step(Event::Hold(tile));
+        let forgotten = tune.step(Event::Forget {
+            ticket: 3,
+            surface: Some(3),
+        });
+        assert!(!forgotten.contains(&Effect::DropWork { slot: 0, ticket: 3 }));
+        assert_eq!(tune.pending_at(0), Some(main));
+        assert_eq!(tune.pending_at(3), None);
+        tune.step(Event::Hold(tile));
+        let rejected = tune.step(Event::Rejected {
+            ticket: 3,
+            current: true,
+            surface: Some(3),
+        });
+        assert!(!rejected.contains(&Effect::ReleaseStage(STAGE)));
+        assert_eq!(tune.pending_at(0), Some(main), "the main stage is kept");
+        assert_eq!(tune.pending_at(3), None);
+    }
+
+    #[test]
+    fn a_new_tiles_rejection_leaves_the_parked_session_for_the_main_surface() {
+        let mut tune = TuneState::new(true);
+        tune.step(park(Some(3)));
+        let tile = Work {
+            ticket: 1,
+            surface: None,
+            kind: Kind::Select,
+            stage: None,
+        };
+        tune.step(Event::Hold(tile));
+        let effects = tune.step(Event::Rejected {
+            ticket: 1,
+            current: true,
+            surface: None,
+        });
+        assert_eq!(resumes(&effects, 3), 0);
+        assert_eq!(tune.parked(), Some(3));
+    }
+
+    #[test]
+    fn a_refusal_moves_the_generation_on_before_it_restores() {
+        let mut tune = TuneState::new(true);
+        let ticket = issued(&tune.step(Event::Request { main_session: None }));
+        tune.step(park(Some(9)));
+        let effects = tune.step(ended(Why::Refused { ticket }));
+        let next = issued(&effects);
+        assert_eq!(
+            effects,
+            [
+                Effect::SupersedeSelection,
+                Effect::Issued(next),
+                Effect::ResumeParked(9)
+            ]
+        );
+        assert!(!tune.is_current(ticket), "a late admission is stale");
+        assert!(tune.is_current(next));
+    }
+
+    #[test]
+    fn leaving_ends_only_the_viewers_own_choice_not_a_transport_refresh() {
+        let mut tune = TuneState::new(true);
+        let ticket = issued(&tune.step(Event::Request { main_session: None }));
+        let refresh = work(ticket, Kind::Retry, None);
+        tune.step(Event::Hold(refresh));
+        tune.step(ended(Why::UserLeft));
+        assert_eq!(
+            tune.pending_at(0),
+            Some(refresh),
+            "a transport refresh outlives the viewer leaving"
+        );
+    }
 }
