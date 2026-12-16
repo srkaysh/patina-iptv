@@ -623,7 +623,7 @@ fn safe_channel_name(ui: Owner, option: &WatchOption) -> String {
 }
 
 fn now() -> i64 {
-    crate::root::sports_tune::now()
+    crate::wiring::schedule_clock::now()
 }
 
 fn game_on(ui: Owner, key: &str) -> Option<Game> {
