@@ -127,6 +127,19 @@ impl Rig {
         self.owner.parental_lock();
     }
 
+    /// Puts `target` on the block list, which needs the settings authority.
+    async fn block(&self, target: &Target) {
+        self.owner
+            .parental_authorize(Target::settings(), Pin::parse(PIN).unwrap())
+            .await
+            .unwrap();
+        self.owner
+            .parental_set_blocked(target.clone(), true)
+            .await
+            .unwrap();
+        self.owner.parental_lock();
+    }
+
     /// Streams at once, applied now rather than on the settings task.
     async fn set_limit(&self, streams: i64) {
         self.owner
@@ -660,5 +673,68 @@ async fn a_grant_that_went_stale_between_the_phases_releases_the_surface() {
             .is_ok()
     );
     assert!(!rig.owner.parental_allowed(&rig.b));
+    assert!(rig.owner.drain_services());
+}
+
+/// Reserved when it was allowed, then protected or locked before the commit:
+/// with no grant for the target (none at all, or one for another channel)
+/// commit asks for the PIN again, releases the surface and activates nothing.
+#[tokio::test(flavor = "current_thread")]
+async fn a_channel_locked_after_the_reserve_is_refused_when_there_is_no_grant_for_it() {
+    let rig = rig("until_restart").await;
+    let request_a = rig.request(0, &rig.a, ViewingKind::Live);
+
+    // Reserved on a grant, the lock comes back, nothing to commit with.
+    let grant_a = rig.grant(&rig.a).await;
+    let held_a = held(rig.owner.reserve_viewing_for(&request_a, Some(&grant_a)));
+    drop(grant_a);
+    rig.owner.parental_lock();
+    assert_eq!(
+        rig.owner.commit_viewing(held_a, &request_a, None, None),
+        Err(Refused::ParentalRequired(rig.a.clone()))
+    );
+    assert_eq!(rig.revision(0), None, "the surface was released");
+    assert!(!rig.owner.parental_allowed(&rig.a));
+
+    // A grant for another channel does not stand in for it.
+    let grant_a = rig.grant(&rig.a).await;
+    let held_a = held(rig.owner.reserve_viewing_for(&request_a, Some(&grant_a)));
+    drop(grant_a);
+    rig.owner.parental_lock();
+    let grant_b = rig.grant(&rig.b).await;
+    assert_eq!(
+        rig.owner
+            .commit_viewing(held_a, &request_a, Some(grant_b), None),
+        Err(Refused::ParentalRequired(rig.a.clone()))
+    );
+    assert_eq!(rig.revision(0), None);
+    assert!(
+        !rig.owner.parental_allowed(&rig.b),
+        "the other grant was not used"
+    );
+
+    // Open at the reserve, protected before the commit.
+    let open_request = rig.request(0, &rig.open, ViewingKind::Live);
+    let held_open = held(rig.owner.reserve_viewing_for(&open_request, None));
+    rig.block(&rig.open).await;
+    assert_eq!(
+        rig.owner
+            .commit_viewing(held_open, &open_request, None, None),
+        Err(Refused::ParentalRequired(rig.open.clone()))
+    );
+    assert_eq!(rig.revision(0), None);
+
+    // Control: still allowed at the commit, no grant needed.
+    let allowed = rig.request(1, &rig.b, ViewingKind::Live);
+    let grant_b = rig.grant(&rig.b).await;
+    let held_b = held(rig.owner.reserve_viewing_for(&allowed, Some(&grant_b)));
+    drop(grant_b);
+    rig.unblock(&rig.b).await;
+    assert!(
+        rig.owner
+            .commit_viewing(held_b, &allowed, None, None)
+            .is_ok()
+    );
+    assert_eq!(rig.revision(1), held_b.revision);
     assert!(rig.owner.drain_services());
 }
