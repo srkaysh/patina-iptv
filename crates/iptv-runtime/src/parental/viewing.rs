@@ -122,17 +122,20 @@ impl Runtime {
     /// 1. Refuses with [`Refused::Superseded`], changing nothing, when `held`
     ///    is no longer the surface's revision.
     /// 2. A grant for the target that is current is activated even if the
-    ///    channel is allowed. A grant for the target that went stale: ignored
-    ///    if the channel is allowed now, otherwise the reservation is
-    ///    released and the start refused ([`Refused::ParentalRequired`]).
-    ///    A grant for another target is ignored.
+    ///    channel is allowed. Without one (none, a stale one, or one for
+    ///    another target) the channel must be allowed now; otherwise the
+    ///    reservation is released and the start refused
+    ///    ([`Refused::ParentalRequired`]), as when the channel was locked or
+    ///    protected after the reserve.
     /// 3. `leaving`, if it is not the target, is retired ([`Runtime::parental_content_left`]).
     /// 4. A live start of a target that is not blocked locks per-use unlocks
     ///    ([`Runtime::parental_unblocked_channel_played`]).
     ///
-    /// The Sports variant (a stale grant for an allowed channel is not
-    /// activated, the unblocked rule on the main surface only) stays in
-    /// [`Runtime::reserve_sports_viewing`] until Sports moves onto this pair.
+    /// Sports still decides its grant and its unblocked-channel rule in
+    /// `sports_tune.rs` (a stale grant for an allowed channel is not
+    /// activated; the unblocked rule applies to the main surface only) until
+    /// it moves onto this pair; [`Runtime::reserve_sports_viewing`] only
+    /// checks the PIN and reserves.
     pub fn commit_viewing(
         &self,
         held: Held,
@@ -145,15 +148,18 @@ impl Runtime {
         {
             return Err(Refused::Superseded);
         }
-        if let (Some(target), Some(grant)) = (request.target, grant)
-            && grant.target() == target
-        {
-            if self.grant_is_current(&grant) {
-                if self.parental_grant(grant).is_err() {
-                    self.release_viewing_reservation(held);
-                    return Err(Refused::ParentalRequired(target.clone()));
-                }
-            } else if !self.parental_allowed(target) {
+        if let Some(target) = request.target {
+            // A grant for another target is no grant for this one.
+            let grant = grant.filter(|grant| grant.target() == target);
+            let admitted = match grant {
+                // Live TV's rule: a current grant is activated even if the
+                // channel is allowed.
+                Some(grant) if self.grant_is_current(&grant) => self.parental_grant(grant).is_ok(),
+                // No grant, or one that went stale: the channel itself
+                // decides now, whatever it was at the reserve.
+                _ => self.parental_allowed(target),
+            };
+            if !admitted {
                 self.release_viewing_reservation(held);
                 return Err(Refused::ParentalRequired(target.clone()));
             }
