@@ -2455,8 +2455,27 @@ pub fn go_live(ui: nsh_core::prelude::Owner) {
     }
 }
 
+/// Why playback no longer belongs to the shown playlist.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SourceLeft {
+    /// Another playlist's data is shown (`data.rs`).
+    Replaced,
+    /// The playlist was deleted.
+    Removed(iptv_runtime::model::SourceId),
+}
+
+/// The one entry for a playlist that playback must leave: replaced by
+/// another, or removed. Each case runs its own steps in its own order
+/// (below); the runtime events call only this.
+pub fn source_left(ui: Owner, left: SourceLeft) {
+    match left {
+        SourceLeft::Replaced => replaced(ui),
+        SourceLeft::Removed(source) => removed(ui, source),
+    }
+}
+
 /// Retire playback independent of the guide and forget the deleted source's last channel.
-pub fn forget_source(ui: Owner, source: iptv_runtime::model::SourceId) {
+fn removed(ui: Owner, source: iptv_runtime::model::SourceId) {
     if let Some(player) = crate::root::player::try_player(ui)
         && (player.vod.with_untracked(|vod| {
             vod.as_ref()
@@ -2490,7 +2509,7 @@ fn save_last_channel(
 /// Another playlist is about to be shown (`data.rs`): what plays and the
 /// channel history belong to the old one (channel keys are unique only
 /// within a playlist, so the new one may reuse the playing key).
-pub fn source_changed(ui: nsh_core::prelude::Owner) {
+fn replaced(ui: nsh_core::prelude::Owner) {
     let player = crate::root::player::player(ui);
     if player.resume_pending() {
         player.cancel_resume();

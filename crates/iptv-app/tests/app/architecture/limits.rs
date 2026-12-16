@@ -584,6 +584,61 @@ fn window_stream_end_check_finds_hand_run_copies() {
     assert!(hand_run_window_stream_end("a.rs", words).is_empty());
 }
 
+/// Functions that close the player windows by hand, as a playlist leaves
+/// playback: only `source_left` (in `playback/player.rs`) does.
+fn hand_run_source_leave(file: &str, source: &str) -> Vec<String> {
+    if file == "playback/player.rs" {
+        return Vec::new();
+    }
+    let shipped = shipped(source);
+    let tokens = rust_tokens(&shipped);
+    fn_items(&tokens)
+        .into_iter()
+        .filter(|function| {
+            let body = &tokens[function.body.0..function.body.1];
+            body.windows(2).any(|window| window == ["close_all", "("])
+        })
+        .map(|function| format!("{file}: {}", function.name))
+        .collect()
+}
+
+/// A playlist replaced or removed under playback goes through one owner
+/// operation (`playback::player::source_left`): no other function closes all
+/// player windows by hand.
+#[test]
+fn source_leave_steps_run_only_in_their_owner() {
+    let (root, files) = app_sources();
+    let found: Vec<String> = files
+        .iter()
+        .flat_map(|file| {
+            hand_run_source_leave(
+                &file_name(&root, file),
+                &std::fs::read_to_string(file).unwrap(),
+            )
+        })
+        .collect();
+    assert!(
+        found.is_empty(),
+        "call playback::player::source_left instead: {found:#?}"
+    );
+}
+
+#[test]
+fn source_leave_check_finds_hand_run_copies() {
+    let copy = "fn gone(ui: Owner) { player_windows::close_all(ui); multiview::close(ui); }";
+    assert_eq!(
+        hand_run_source_leave("wiring/runtime_events.rs", copy),
+        ["wiring/runtime_events.rs: gone"]
+    );
+    assert!(hand_run_source_leave("playback/player.rs", copy).is_empty());
+    let single = "fn close(ui: Owner) { multiview::close(ui); }";
+    assert!(hand_run_source_leave("a.rs", single).is_empty());
+    let definition = "pub fn close_all(ui: Owner) { windows.clear(); }";
+    assert!(hand_run_source_leave("playback/player_windows.rs", definition).is_empty());
+    let words = "fn n() { log(\"close_all(ui)\"); /* close_all(ui) */ }";
+    assert!(hand_run_source_leave("a.rs", words).is_empty());
+}
+
 #[test]
 fn stop_to_guide_check_finds_hand_run_copies() {
     let copy = "fn gone(ui: Owner) { command(ui, PlayerCommand::SetPlaying(None)); stop(ui); \

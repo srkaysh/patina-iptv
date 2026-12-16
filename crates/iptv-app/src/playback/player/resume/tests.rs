@@ -1,7 +1,7 @@
 //! Order characterization (tests only, no behavior change) for the playback
 //! session sequences that hand-order a panel call and a stop: the guide's
 //! arrival adopting an early startup stream (`resume::adopt`) and another
-//! playlist replacing the playing one (`player::source_changed`), at the
+//! playlist replacing the playing one (`player::source_left`), at the
 //! boundaries a late, stale or cancelled start produces. The guide
 //! blocking an early stream (`player::enforce_guide_blocks`) is not here:
 //! its early branch reads the shown source, which this fixture does not
@@ -343,7 +343,7 @@ scenario!(
 scenario!(
     SourceChangedEarly,
     another_playlist_stops_an_early_stream_then_returns_to_the_guide,
-    "`source_changed` while only an early stream plays (no playing channel yet, \
+    "`source_left(Replaced)` while only an early stream plays (no playing channel yet, \
      playing is None): the early stream still counts as playing, so it stops and \
      returns to the Guide. Clearing playing writes nothing here, so this pins \
      early-cleared, source-closed, Guide; the clear-playing order is the Stop \
@@ -353,7 +353,10 @@ scenario!(
         fx.early_playing(key_of(3));
         fx.fullscreen();
     },
-    act = crate::playback::player::source_changed,
+    act = |owner| crate::playback::player::source_left(
+        owner,
+        crate::playback::player::SourceLeft::Replaced,
+    ),
     rows = vec![
         (None, true, true, ViewMode::Fullscreen, Shown::Hidden),
         (None, false, true, ViewMode::Fullscreen, Shown::Hidden),
@@ -365,18 +368,60 @@ scenario!(
 scenario!(
     SourceChangedIdle,
     another_playlist_with_nothing_playing_changes_no_mode_and_no_panel,
-    "`source_changed` with nothing playing and no early stream: no stop and no \
+    "`source_left(Replaced)` with nothing playing and no early stream: no stop and no \
      return to the Guide (the mode stays), only the live-channel history is \
      forgotten.",
     schedule = SyntheticSchedule,
     start = |fx: &Fixture| fx.fullscreen(),
-    act = crate::playback::player::source_changed,
+    act = |owner| crate::playback::player::source_left(
+        owner,
+        crate::playback::player::SourceLeft::Replaced,
+    ),
     rows = vec![(None, false, false, ViewMode::Fullscreen, Shown::Hidden)],
+);
+
+scenario!(
+    RemovedEarly,
+    removing_the_early_streams_playlist_stops_it_then_returns_to_the_guide,
+    "`source_left(Removed)` for the playlist an early stream belongs to: it \
+     stops through the stop-to-Guide owner (early cleared, source closed, Guide).",
+    schedule = SyntheticSchedule,
+    start = |fx: &Fixture| {
+        fx.early_playing(key_of(3));
+        fx.fullscreen();
+    },
+    act = |owner| crate::playback::player::source_left(
+        owner,
+        crate::playback::player::SourceLeft::Removed(iptv_runtime::model::SourceId(7)),
+    ),
+    rows = vec![
+        (None, true, true, ViewMode::Fullscreen, Shown::Hidden),
+        (None, false, true, ViewMode::Fullscreen, Shown::Hidden),
+        (None, false, false, ViewMode::Fullscreen, Shown::Hidden),
+        (None, false, false, ViewMode::Guide, Shown::Hidden),
+    ],
+);
+
+scenario!(
+    RemovedOther,
+    removing_another_playlist_leaves_the_early_stream_playing,
+    "`source_left(Removed)` for a playlist the early stream does not belong to: \
+     nothing stops and no mode changes.",
+    schedule = SyntheticSchedule,
+    start = |fx: &Fixture| {
+        fx.early_playing(key_of(3));
+        fx.fullscreen();
+    },
+    act = |owner| crate::playback::player::source_left(
+        owner,
+        crate::playback::player::SourceLeft::Removed(iptv_runtime::model::SourceId(8)),
+    ),
+    rows = vec![(None, true, true, ViewMode::Fullscreen, Shown::Hidden)],
 );
 
 #[component]
 fn PendingResume() -> impl IntoElement {
-    // `source_changed` cancels a resume that was requested but has not
+    // `source_left(Replaced)` cancels a resume that was requested but has not
     // started, so a late admission cannot start the old playlist's channel
     // (`resume::start`'s callback checks `resume_pending`).
     let fixture = Fixture::build(Rc::new(SyntheticSchedule));
@@ -393,7 +438,10 @@ fn PendingResume() -> impl IntoElement {
                 .h(px(40.))
                 .on_press(move || {
                     crate::wiring::runtime_owner::with_runtime(runtime.clone(), || {
-                        crate::playback::player::source_changed(owner)
+                        crate::playback::player::source_left(
+                            owner,
+                            crate::playback::player::SourceLeft::Replaced,
+                        )
                     });
                 }),
         )

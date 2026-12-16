@@ -574,7 +574,10 @@ mod tests {
                     .h(px(40.))
                     .on_press(move || {
                         with_runtime(runtime.clone(), || {
-                            crate::playback::player::source_changed(owner)
+                            crate::playback::player::source_left(
+                                owner,
+                                crate::playback::player::SourceLeft::Replaced,
+                            )
                         });
                     }),
             )
@@ -605,7 +608,7 @@ mod tests {
             }))
     }
 
-    /// Characterizes `source_changed` (another playlist is shown): the
+    /// Characterizes `source_left(Replaced)` (another playlist is shown): the
     /// same clear-playing, stop, return-to-Guide order as Stop, without a
     /// new cast intent.
     #[test]
