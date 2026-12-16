@@ -102,8 +102,10 @@ pub(crate) fn explore(ui: Owner) {
     }
 }
 
+/// Search offers Sports in the main window only: a player window is
+/// display-only for Sports and never acts on the main window's hub.
 pub(crate) fn search_offered(ui: Owner) -> bool {
-    offered(ui) || exploring(ui)
+    crate::root::player::surface(ui) == Some(0) && (offered(ui) || exploring(ui))
 }
 
 pub(crate) fn watch_notice_allowed(ui: Owner) -> bool {
@@ -311,6 +313,9 @@ pub(crate) fn open_reminder(ui: Owner, snapshot: SportsSnapshot, event: &EventKe
 }
 
 pub(crate) fn search_matches(ui: Owner, query: &str) -> Vec<SportsHit> {
+    if crate::root::player::surface(ui) != Some(0) {
+        return Vec::new();
+    }
     let Some(SearchIndex(index)) = ui.run(use_context::<SearchIndex>) else {
         return Vec::new();
     };
