@@ -58,14 +58,15 @@ use nsh_core::prelude::*;
 
 use crate::ViewMode;
 
-/// A local channel plays full screen: what the window would show.
+/// A local channel, movie, episode or recording plays full screen: what
+/// the window would show.
 pub(crate) fn playing(ui: nsh_core::prelude::Owner) -> bool {
     playing_locally(ui, super::player::cast_playback(ui))
 }
 
 fn playing_locally(ui: Owner, cast: crate::wiring::cast_playback::CastPlayback) -> bool {
     crate::root::chrome::mode(ui) == ViewMode::Fullscreen
-        && crate::root::player::playing(ui).is_some()
+        && crate::root::player::has_active_playback(ui)
         && cast.restriction().is_none()
 }
 
@@ -124,8 +125,8 @@ pub fn bind(ui: nsh_core::prelude::Owner) {
     // leaves to its tile.
     let was = std::cell::Cell::new(false);
     effect(move || {
-        let gone =
-            crate::root::player::playing(ui).is_none() || crate::playback::multiview::is_open(ui);
+        let gone = !crate::root::player::has_active_playback(ui)
+            || crate::playback::multiview::is_open(ui);
         let became = !was.replace(gone) && gone;
         if became && crate::root::pip::in_window_untracked(ui) {
             log::info!("iptv pip: nothing for the window to show");
