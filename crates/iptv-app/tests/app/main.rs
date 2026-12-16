@@ -121,8 +121,8 @@ mod type_drift;
 mod vod_empty_compact;
 mod vod_episode_end;
 pub(crate) mod vod_finished_back;
-mod vod_pip;
 mod vod_library;
+mod vod_pip;
 mod window_store_workflows;
 
 mod store_latency;
