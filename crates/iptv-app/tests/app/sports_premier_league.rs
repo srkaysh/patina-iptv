@@ -1035,6 +1035,24 @@ fn back_to_the_hub_and_search_keep_the_replayed_games_score_hidden() {
             .unwrap(),
         "the hub header leaked the replayed game's score after Back"
     );
+    // The replay still plays in the preview whichever game has focus. Its
+    // caption is the channel's own name, which may carry a score, so it stays
+    // generic after focus moves to another game.
+    let replayed = format!("id:sports-agenda-events >> role:button[{MAIN}]");
+    let focused = |app: &Headless| {
+        app.screen()
+            .accessibility_state(&replayed)
+            .is_ok_and(|state| state.selected)
+    };
+    // The first key reveals the remote focus; the next moves it.
+    for _ in 0..3 {
+        if !focused(app) {
+            break;
+        }
+        step(app.press_key("down"));
+    }
+    assert!(!focused(app), "focus stayed on the replayed game");
+    step(app.wait_for("id:sports-preview >> text:Current preview"));
     let hints = search_hints(app);
     step(app.press("id:sports-screen >> role:button[Search]"));
     step(app.type_text("id:search-field", "Thornwick"));
