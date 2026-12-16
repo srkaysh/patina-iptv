@@ -24,17 +24,17 @@ impl LiveChannelsListPort {
         crate::root::guide::list_channel(self.ui, row)
     }
 
-    fn protect_history(&self) -> bool {
-        self.current_entry() == RECENT && crate::root::sports_watch::history_scores_hidden(self.ui)
+    fn in_history(&self) -> bool {
+        self.current_entry() == RECENT
     }
 
-    fn channel_label(&self, name: &str, number: Option<u32>, protect_playback: bool) -> String {
-        if self.protect_history()
-            && let Some(label) = crate::kit::sports_words::history_channel_label(name, || number)
-        {
-            return label;
-        }
-        crate::kit::listing_labels::channel_with_score_privacy(name, number, protect_playback)
+    fn channel_label(
+        &self,
+        name: &str,
+        number: Option<u32>,
+        privacy: crate::kit::listing_labels::ScorePrivacy,
+    ) -> String {
+        crate::kit::listing_labels::list_channel_label(name, number, self.in_history(), privacy)
     }
 }
 
@@ -140,20 +140,21 @@ impl ChannelsListPort for LiveChannelsListPort {
         };
         let p = s.program_at(ch, now);
         let channel_name = s.channel_name(ch);
-        let protect = crate::root::sports_watch::protects_playback_labels(self.ui);
+        let privacy = crate::root::sports_watch::score_privacy(self.ui);
         let number = crate::guide::lists::shown_number(self.ui, ch);
-        let heading = self.channel_label(&channel_name, number, protect);
+        let heading = self.channel_label(&channel_name, number, privacy);
         Some(ChannelRowFact {
             heading: format!("{heading}{playing}"),
             detail: format!(
                 "{}  {}",
                 clock(p.start),
-                crate::guide::listing_labels::listing_with_score_privacy(
+                crate::guide::listing_labels::listing_with_privacy(
                     s.listing(ch, p),
-                    protect || self.protect_history(),
+                    self.in_history(),
+                    privacy,
                 )
             ),
-            channel_name: self.channel_label(&channel_name, None, protect),
+            channel_name: self.channel_label(&channel_name, None, privacy),
         })
     }
 
@@ -167,13 +168,14 @@ impl ChannelsListPort for LiveChannelsListPort {
         let s = crate::wiring::runtime_owner::schedule();
         let now = crate::root::guide::focus_now(self.ui);
         let p = s.program_at(ch, now);
-        let protect = crate::root::sports_watch::protects_playback_labels(self.ui);
+        let privacy = crate::root::sports_watch::score_privacy(self.ui);
         let number = crate::guide::lists::shown_number(self.ui, ch);
         Some(PreviewInfoFact {
-            channel_line: self.channel_label(&s.channel_name(ch), number, protect),
-            title: crate::guide::listing_labels::listing_with_score_privacy(
+            channel_line: self.channel_label(&s.channel_name(ch), number, privacy),
+            title: crate::guide::listing_labels::listing_with_privacy(
                 s.listing(ch, p),
-                protect || self.protect_history(),
+                self.in_history(),
+                privacy,
             ),
             times: format!("{}–{}", clock(p.start), clock(p.end)),
         })

@@ -130,7 +130,7 @@ pub(crate) struct PanelsHooks {
     /// The number before a channel's name; none while numbers are hidden.
     pub(crate) channel_number: Rc<dyn Fn(usize) -> Option<u32>>,
     pub(crate) channel_name: Rc<dyn Fn(usize) -> String>,
-    pub(crate) score_privacy: Rc<dyn Fn() -> bool>,
+    pub(crate) score_privacy: Rc<dyn Fn() -> crate::kit::listing_labels::ScorePrivacy>,
     pub(crate) takes_swipes: Rc<dyn Fn() -> bool>,
     pub(crate) touch_zap_apply: Rc<dyn Fn(SwipeOutcome, f32)>,
     /// The game on screen (Sports), for the card and the banner.
@@ -465,7 +465,7 @@ mod tests {
             }),
             channel_number: Rc::new(|_| None),
             channel_name: Rc::new(|_| String::new()),
-            score_privacy: Rc::new(|| false),
+            score_privacy: Rc::new(crate::kit::listing_labels::ScorePrivacy::default),
             takes_swipes: Rc::new(|| false),
             touch_zap_apply: Rc::new(|_, _| {}),
             game: Rc::new(|| None),

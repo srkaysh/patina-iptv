@@ -155,9 +155,7 @@ pub(crate) fn build_panels_store(epoch: Instant) -> PanelsStore {
             catalog: Rc::new(crate::wiring::runtime_owner::schedule),
             channel_number: Rc::new(move |ch| crate::guide::lists::shown_number(owner, ch)),
             channel_name: Rc::new(crate::channel_name),
-            score_privacy: Rc::new(move || {
-                crate::root::sports_watch::protects_playback_labels(owner)
-            }),
+            score_privacy: Rc::new(move || crate::root::sports_watch::score_privacy(owner)),
             takes_swipes: Rc::new(move || touch_zap_takes_swipes(owner)),
             touch_zap_apply: Rc::new(move |outcome, y| touch_zap_apply(owner, outcome, y)),
             game: Rc::new(move || {

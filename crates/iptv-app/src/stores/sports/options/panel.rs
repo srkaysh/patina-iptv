@@ -106,7 +106,6 @@ impl Rows {
 
 impl SportsStore {
     pub(crate) fn clear_score_reveals(self) {
-        self.scores.set(Scores::Hidden);
         self.revealed.set(BTreeSet::new());
     }
 
@@ -1324,6 +1323,19 @@ impl SportsStore {
         }
     }
 
+    /// These channels have no game-specific reveal. A feed names no game, so
+    /// any replay in the preview hides its name, which can carry a score.
+    fn feed_label(self, name: &str) -> String {
+        if self.scores(None) == Scores::Visible
+            && !self.hooks.with(|hooks| (hooks.hide_playback_results)())
+            && self.hooks.with(|hooks| (hooks.replay_event)()).is_none()
+        {
+            name.to_owned()
+        } else {
+            score_safe_channel(name, || None)
+        }
+    }
+
     fn club_cup_line(self, absence: &Absence) -> Option<(String, bool)> {
         let cup = self.cup_airing(absence)?;
         let title = cup
@@ -1332,7 +1344,7 @@ impl SportsStore {
             .filter(|(prefix, _)| prefix.eq_ignore_ascii_case(cup.competition))
             .map_or(cup.title.as_str(), |(_, title)| title.trim());
         let time = crate::kit::clock::time_only(cup.airing.start());
-        let channel = score_safe_channel(&cup.channel_name, || None);
+        let channel = self.feed_label(&cup.channel_name);
         let label = trf(
             "From the guide: {competition} · {title} · {channel}, {time} · Not verified",
             &[
@@ -1585,10 +1597,8 @@ impl SportsStore {
             let feed = snapshot.team_feeds.iter().find(|feed| {
                 &feed.channel == preferred.unwrap_or(detected) && self.eligible_feed(feed, team)
             });
-            let subtitle = feed.map_or_else(
-                || tr("Unavailable").into(),
-                |f| score_safe_channel(&f.name, || None),
-            );
+            let subtitle =
+                feed.map_or_else(|| tr("Unavailable").into(), |f| self.feed_label(&f.name));
             rows.action(
                 SportsItem::PreferredChannel(id(team)),
                 PanelLine {
@@ -1636,10 +1646,7 @@ impl SportsStore {
             rows.action(
                 SportsItem::PreferFeed(id(&feed.channel)),
                 PanelLine {
-                    title: label(
-                        score_safe_channel(&feed.name, || None),
-                        current == Some(&feed.channel),
-                    ),
+                    title: label(self.feed_label(&feed.name), current == Some(&feed.channel)),
                     subtitle: feed.source.clone(),
                     hint: (current == Some(&feed.channel))
                         .then(|| tr("Preferred channel").to_owned()),

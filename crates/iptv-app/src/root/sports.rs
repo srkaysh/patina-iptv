@@ -36,6 +36,23 @@ use crate::stores::window::WindowSet;
 #[derive(Clone, Copy)]
 struct SearchIndex(Signal<Option<Rc<SportsSnapshot>>>);
 
+/// The main window, for a player window whose protection questions about
+/// playback the main window answers.
+#[derive(Clone, Copy)]
+struct MainWindow(Owner);
+
+/// Makes `local` a player window of `main`: its protection questions about
+/// playback are answered by the main window.
+pub(crate) fn follow_main_window(local: Owner, main: Owner) {
+    local.run(|| provide_context(MainWindow(main)));
+}
+
+/// The main window's owner, asked from a player window. The main window
+/// itself has none: it is the owner of the answer.
+pub(crate) fn main_window(ui: Owner) -> Option<Owner> {
+    ui.run(use_context::<MainWindow>).map(|main| main.0)
+}
+
 #[derive(Clone, Copy)]
 struct SportsPreference {
     enabled: Signal<bool>,
@@ -422,6 +439,10 @@ pub(crate) fn install(ui: Owner, runtime: Rc<iptv_runtime::Runtime>) -> Option<S
                 );
             }
         }),
+        hide_playback_results: Rc::new(move || {
+            !visible(ui) && super::sports_watch::replay_protects_scores(ui)
+        }),
+        replay_event: Rc::new(move || super::sports_watch::protected_replay_event(ui)),
         playing: Rc::new(move |option| {
             // The admission facts are read synchronously. Watch the player's
             // publication too so the hub hint changes when the preview plays.
@@ -718,12 +739,13 @@ pub(crate) fn install(ui: Owner, runtime: Rc<iptv_runtime::Runtime>) -> Option<S
     let store = SportsStore::new(hooks, now, today, window);
     owner.with(|value| *value = Some(store));
     provide_context(store);
-    crate::kit::listing_labels::provide_sports_scores(
-        move || store.scores(),
-        move |title| store.snapshot().programme_teams.hides(title),
-    );
     // After the store: the games over video read it.
     crate::root::sports_watch::provide(ui);
+    crate::kit::listing_labels::provide_sports_scores(
+        move |event| store.scores(Some(event)),
+        move || crate::root::sports_watch::score_privacy(ui),
+        move |title| store.snapshot().programme_teams.hides(title),
+    );
     effect({
         let runtime = Rc::clone(&runtime);
         move || {
@@ -874,7 +896,7 @@ pub(crate) fn install(ui: Owner, runtime: Rc<iptv_runtime::Runtime>) -> Option<S
     // Score opt-in can also refresh the focused game's league in a hub overview.
     let score_league = computed(move || match fixture_group.get()? {
         GroupKey::League(_) => None,
-        _ if store.scores() == Scores::Visible => {
+        _ if store.scores(None) == Scores::Visible => {
             store.event(&store.focus().event?).map(|event| event.league)
         }
         _ => None,
@@ -1423,4 +1445,13 @@ fn now_unix() -> i64 {
     } else {
         iptv_core::guide::unix_of(&*schedule, crate::kit::clock::now_minute_in(&*schedule))
     }
+}
+
+#[cfg(test)]
+pub(super) fn provide_test_hub(store: SportsStore) {
+    provide_context(SportsPreference {
+        enabled: signal(true),
+        watch_enabled: true,
+    });
+    provide_context(store);
 }

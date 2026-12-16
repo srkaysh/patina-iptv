@@ -174,7 +174,7 @@ fn tile(store: MultiviewStore, kit: Kit, touch: TouchHook, index: usize) -> impl
             let name = channel().map_or_else(
                 || tr("Channels").to_owned(),
                 |ch| {
-                    crate::kit::listing_labels::channel_with_score_privacy(
+                    crate::kit::listing_labels::channel_label(
                         &(store.hooks().channel_name)(ch),
                         None,
                         protect(),
@@ -290,7 +290,7 @@ fn tile(store: MultiviewStore, kit: Kit, touch: TouchHook, index: usize) -> impl
                     text(move || {
                         (store.hooks().guide_data)();
                         channel().map_or(String::new(), |ch| {
-                            crate::kit::listing_labels::channel_with_score_privacy(
+                            crate::kit::listing_labels::channel_label(
                                 &(store.hooks().channel_name)(ch),
                                 (store.hooks().channel_number)(ch),
                                 protect(),

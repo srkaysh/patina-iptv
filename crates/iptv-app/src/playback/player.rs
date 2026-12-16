@@ -551,6 +551,14 @@ impl Player {
         self.selection.with(|selection| selection.cancel(id))
     }
 
+    /// Explicit reopenings continue the same selection and its Sports replay.
+    /// A new guide selection of the same archive must never inherit it.
+    fn rebind_selection(self, ui: Owner, previous: u64, session: u64, kind: Reopen) {
+        self.selection
+            .with(|selection| selection.rebind(previous, session, kind));
+        crate::root::sports_watch::rebind_replay(ui, previous, session);
+    }
+
     fn stop_selection(self, ui: Owner) {
         let outcome = self.selection.with(Selection::stop);
         crate::root::live_tune::notify(ui, outcome);
@@ -970,11 +978,12 @@ fn start(
                 .selection
                 .with(|selection| selection.bind(request.id, session, timing, history));
             player.apply_selection(ui, decision);
+            if !live && player.starting_selection() == Some(request.id) {
+                crate::root::sports_watch::bind_replay(ui, request.id);
+            }
         }
         TuneKind::Reopen(kind) => {
-            player
-                .selection
-                .with(|selection| selection.rebind(previous, session, kind));
+            player.rebind_selection(ui, previous, session, kind);
         }
     }
     if let Some(prepared) = prepared {
@@ -1424,9 +1433,7 @@ pub(crate) fn reauthorize(ui: nsh_core::prelude::Owner, surface: usize, allowed:
     if let Some(session) = session {
         stream.parked.set(None);
         if surface == 0 {
-            player
-                .selection
-                .with(|selection| selection.rebind(previous, session, Reopen::Reauthorize));
+            player.rebind_selection(ui, previous, session, Reopen::Reauthorize);
             recover::resume_position(ui);
         }
         #[cfg(feature = "test-support")]

@@ -363,9 +363,7 @@ pub fn retry_surface(
         .health
         .update(|health| session = health.retry_now(now));
     if surface == 0 {
-        player
-            .selection
-            .with(|selection| selection.rebind(previous, session, Reopen::Retry));
+        player.rebind_selection(ui, previous, session, Reopen::Retry);
     }
     begin_recovery(surface);
     open(ui, surface, session, preference, seek_position);

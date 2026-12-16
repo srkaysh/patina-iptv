@@ -211,19 +211,22 @@ pub(super) fn kickoff(
         };
         let title = game_title(&event);
         // Masked as the game panel shows it while scores are hidden.
-        let channel = crate::root::sports_watch::channel_name(ui, &choice.option);
+        let option = choice.option.clone();
         let start = crate::kit::sports_words::StartWording::for_league(&event.league);
-        let text = match time {
-            ReminderTime::Kickoff(_) => start.watch_notice(&title, &channel),
-            ReminderTime::Airing(_) => crate::kit::i18n::trf(
-                "{game} is airing on {channel}",
-                &[
-                    ("game", title.as_str().into()),
-                    ("channel", channel.as_str().into()),
-                ],
-            ),
+        let text = move || {
+            let channel = crate::root::sports_watch::channel_name(ui, &option);
+            match time {
+                ReminderTime::Kickoff(_) => start.watch_notice(&title, &channel),
+                ReminderTime::Airing(_) => crate::kit::i18n::trf(
+                    "{game} is airing on {channel}",
+                    &[
+                        ("game", title.as_str().into()),
+                        ("channel", channel.as_str().into()),
+                    ],
+                ),
+            }
         };
-        let shown = crate::kit::toast::notify_sports_watch(&text, move || {
+        let shown = crate::kit::toast::notify_sports_watch(text, move || {
             if foreground(ui) {
                 crate::root::sports_watch::kickoff(ui, choice, event, roles);
             }

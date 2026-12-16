@@ -237,7 +237,7 @@ pub(crate) fn layer(store: PanelsStore, kit: Kit) -> impl IntoElement {
                         .child(
                             text(move || {
                                 let channel = channel();
-                                crate::kit::listing_labels::channel_with_score_privacy(
+                                crate::kit::listing_labels::channel_label(
                                     &channel_name(channel),
                                     channel_number(channel),
                                     channel_privacy(),
@@ -255,8 +255,9 @@ pub(crate) fn layer(store: PanelsStore, kit: Kit) -> impl IntoElement {
                                 let channel = channel();
                                 let catalog = catalog();
                                 let now = focus_now();
-                                crate::kit::listing_labels::listing_with_score_privacy(
+                                crate::kit::listing_labels::listing_with_privacy(
                                     catalog.listing(channel, catalog.program_at(channel, now)),
+                                    false,
                                     listing_privacy(),
                                 )
                             })

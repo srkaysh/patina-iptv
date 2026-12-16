@@ -76,11 +76,7 @@ fn status_of(store: PanelsStore) -> Status {
             let waiting = waiting_text(&reason);
             Status::Waiting(match startup_channel {
                 Some(name) => {
-                    let name = crate::kit::listing_labels::channel_with_score_privacy(
-                        &name,
-                        None,
-                        protect(),
-                    );
+                    let name = crate::kit::listing_labels::channel_label(&name, None, protect());
                     format!("{name} · {waiting}")
                 }
                 None => waiting,
@@ -113,7 +109,7 @@ fn status_of(store: PanelsStore) -> Status {
                             .or(startup_channel)
                             .unwrap_or_else(|| {
                                 let ch = channel.unwrap_or(0);
-                                crate::kit::listing_labels::channel_with_score_privacy(
+                                crate::kit::listing_labels::channel_label(
                                     &(hooks.channel_name)(ch),
                                     None,
                                     protect(),

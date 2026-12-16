@@ -609,7 +609,7 @@ fn showing_scores_uses_the_live_preview_even_when_a_verified_feed_keeps_a_replay
             assert_eq!(store.hub_header().hint, Some(HubHint::WatchOrReplay));
 
             store.control(SportsControl::Scores);
-            assert_eq!(store.scores(), Scores::Visible);
+            assert_eq!(store.scores(None), Scores::Visible);
             assert_eq!(store.hub_header().hint, Some(HubHint::Preview));
             store.activate_focused();
             assert_eq!(store.pane(), Pane::Grid);
@@ -715,7 +715,7 @@ fn remote_moves_between_groups_controls_and_both_live_viewing_choices() {
                 ]
             );
             store.control(SportsControl::Scores);
-            assert_eq!(store.scores(), Scores::Visible);
+            assert_eq!(store.scores(None), Scores::Visible);
         },
     );
 }
@@ -1102,7 +1102,13 @@ fn the_playlist_switch_label_obeys_the_games_score_setting() {
 
 #[test]
 fn sports_details_mask_colon_scores_and_keep_clock_and_date_labels() {
-    with_store(Hooks::default(), |store| {
+    let replay = Rc::new(std::cell::Cell::new(false));
+    let protected = replay.clone();
+    let hooks = Hooks {
+        hide_playback_results: Rc::new(move || protected.get()),
+        ..Hooks::default()
+    };
+    with_store(hooks, |store| {
         let live = event("generated-live", -120, EventStatus::Live);
         let mut scored = choice(&live, "Generated Arena 2:1");
         scored.option.status = WatchStatus::Possible;
@@ -1139,6 +1145,14 @@ fn sports_details_mask_colon_scores_and_keep_clock_and_date_labels() {
         let revealed = format!("{:?}", store.panel_rows(&panel).unwrap());
         assert!(revealed.contains("Generated Arena 2:1"));
         assert!(revealed.contains("Generated match 2:1"));
+        replay.set(true);
+        let hidden = format!("{:?}", store.panel_rows(&panel).unwrap());
+        assert!(!hidden.contains("Generated Arena 2:1"));
+        assert!(!hidden.contains("Generated match 2:1"));
+        assert!(!hidden.contains("Hide the score"));
+        assert!(!hidden.contains("Show the score"));
+        replay.set(false);
+        assert_eq!(format!("{:?}", store.panel_rows(&panel).unwrap()), revealed);
     });
 }
 
@@ -1167,6 +1181,8 @@ fn equal_finals_are_visible_only_after_a_score_reveal() {
         assert!(displays(&first, "0–0") && displays(&second, "2–2"));
         store.close();
         store.show(true);
+        assert!(displays(&first, "0–0") && displays(&second, "2–2"));
+        store.control(SportsControl::Scores);
         assert!(!displays(&first, "0–0") && !displays(&second, "2–2"));
     });
 }
@@ -1581,8 +1597,18 @@ fn showing_one_score_reveals_that_game_only_until_the_viewer_leaves_sports() {
         assert_eq!(store.scores_for(&second.key), Scores::Visible);
         store.close();
         store.show(true);
-        assert_eq!(store.scores(), Scores::Hidden, "every score hides again");
-        assert_eq!(store.scores_for(&first.key), Scores::Hidden);
+        assert_eq!(
+            store.scores(None),
+            Scores::Visible,
+            "global Show scores persists for the session"
+        );
+        store.control(SportsControl::Scores);
+        assert_eq!(store.scores(None), Scores::Hidden);
+        assert_eq!(
+            store.scores_for(&first.key),
+            Scores::Hidden,
+            "per-game reveal cleared when leaving Sports"
+        );
     });
 }
 
@@ -2748,7 +2774,7 @@ fn a_cup_listing_keeps_partial_coverage_uncertainty_and_certified_words() {
                 incarnation: "generated-lineup".into(),
                 channel: "generated-cup".into(),
             },
-            channel_name: "Generated Cup".into(),
+            channel_name: "Generated Cup 2:1".into(),
             airing: interval(-300, 3_600),
         };
         let mut snapshot = Snapshot {
@@ -2785,6 +2811,12 @@ fn a_cup_listing_keeps_partial_coverage_uncertainty_and_certified_words() {
             let absence = store.absences(&GroupKey::Today).remove(0);
             let row = store.absence_text(&absence);
             assert_eq!(row.title, words, "certified={certified}, cup={listing}");
+            if let Some((name, _)) = &row.cup {
+                assert!(!name.contains("2:1"));
+                store.control(SportsControl::Scores);
+                assert!(store.absence_text(&absence).cup.unwrap().0.contains("2:1"));
+                store.control(SportsControl::Scores);
+            }
             assert_eq!(row.cup.is_some_and(|(_, playable)| playable), listing);
             let panel = panel_lines(store, &Panel::Absence(absence));
             assert!(
@@ -3179,6 +3211,61 @@ fn finished_replays_follow_the_selected_airing_across_reorder_and_removal() {
 }
 
 #[test]
+fn a_replay_in_the_hub_preview_hides_a_scored_team_feed_name() {
+    let replayed = Rc::new(std::cell::Cell::new(false));
+    let replay = replayed.clone();
+    let mut live = event("live", -120, EventStatus::Live);
+    live.league = LeagueKey("nba".into());
+    let key = live.key.clone();
+    with_store(
+        Hooks {
+            channel_available: Rc::new(|_| Some(true)),
+            replay_event: Rc::new(move || replay.get().then(|| key.clone())),
+            ..Default::default()
+        },
+        |store| {
+            let team = TeamKey("nba:northport".into());
+            live.participants[0].key = team.clone();
+            let primary = choice(&live, "Generated Team 2:1");
+            store.publish(Some(Snapshot {
+                events: vec![live.clone()],
+                options: vec![primary.clone()],
+                team_feeds: vec![iptv_runtime::sports::TeamFeed {
+                    channel: primary.option.channel.clone(),
+                    name: primary.option.name.clone(),
+                    source: primary.source.clone(),
+                    team: Some(team.clone()),
+                }],
+                detected_channels: [(team.clone(), primary.option.channel.clone())].into(),
+                ..Default::default()
+            }));
+            let PanelOutcome::Open(panel) = choose(
+                store,
+                &Panel::Team {
+                    team: team.clone(),
+                    game: None,
+                },
+                "Preferred channel",
+            ) else {
+                panic!("expected picker")
+            };
+            store.control(SportsControl::Scores);
+            let scored = "Generated Team 2:1".to_owned();
+            assert!(actions(store, &panel).contains(&scored), "scores are shown");
+            replayed.set(true);
+            assert!(
+                !actions(store, &panel)
+                    .iter()
+                    .any(|line| line.contains("2:1")),
+                "a replay playing in the preview hides the feed's score"
+            );
+            replayed.set(false);
+            assert!(actions(store, &panel).contains(&scored));
+        },
+    );
+}
+
+#[test]
 fn team_feeds_bulk_save_individual_override_and_reset_keep_trust_first() {
     let tasks = Rc::new(Tasks::default());
     let allowed = Rc::new(std::cell::Cell::new(true));
@@ -3196,7 +3283,7 @@ fn team_feeds_bulk_save_individual_override_and_reset_keep_trust_first() {
             live.participants[0].key = team.clone();
             let mut other = choice(&live, "Generated Network");
             other.plays = 9;
-            let primary = choice(&live, "Generated Team");
+            let primary = choice(&live, "Generated Team 2:1");
             let mut possible = choice(&live, "Generated Candidate");
             possible.option.status = WatchStatus::Possible;
             let feeds = [&primary, &other, &possible]
@@ -3240,7 +3327,14 @@ fn team_feeds_bulk_save_individual_override_and_reset_keep_trust_first() {
             ) else {
                 panic!("expected picker")
             };
-            assert!(actions(store, &panel).contains(&"Selected · Generated Team".to_owned()));
+            assert!(
+                !actions(store, &panel)
+                    .iter()
+                    .any(|line| line.contains("2:1"))
+            );
+            store.control(SportsControl::Scores);
+            assert!(actions(store, &panel).contains(&"Selected · Generated Team 2:1".to_owned()));
+            store.control(SportsControl::Scores);
             choose(store, &panel, "Generated Network");
             assert_eq!(poll(&mut tasks.take_one()), Poll::Ready(()));
             assert_eq!(preferred(), other.option.channel);

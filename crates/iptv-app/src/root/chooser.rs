@@ -31,7 +31,10 @@ pub(crate) fn build_chooser_store(ui: nsh_core::prelude::Owner, rt: Rc<Runtime>)
         play_recent: Rc::new(move |channel| crate::root::live_tune::play_recent(ui, channel)),
         guide_now: Rc::new(move || crate::root::guide::focus_now_untracked(ui)),
         channel_number: Rc::new(move |ch| crate::guide::lists::shown_number(ui, ch)),
-        data_version: Rc::new(move || crate::root::shared::data_version(ui)),
+        observe_history: Rc::new(move || {
+            crate::root::shared::data_version(ui);
+            crate::root::shared::list_version(ui);
+        }),
         cast_state: Rc::new(move |query| match query {
             CastQuery::IsBusy => crate::root::cast::is_busy(ui),
             CastQuery::DestinationSelected(value) => {
@@ -52,11 +55,9 @@ pub(crate) fn build_chooser_store(ui: nsh_core::prelude::Owner, rt: Rc<Runtime>)
         }),
         touch_zap: Rc::new(move || crate::root::panels::touch_zap_touched(ui)),
     };
-    let scores_hidden = move || crate::root::sports_watch::history_scores_hidden(ui);
-    let protect_listing =
-        move |key: &str| crate::root::sports_watch::protects_history_listing(ui, key);
+    let score_privacy = move || crate::root::sports_watch::score_privacy(ui);
     ChooserStore::new(
-        LiveChooserPort::new(rt, Rc::new(scores_hidden), Rc::new(protect_listing)),
+        LiveChooserPort::new(rt, Rc::new(score_privacy)),
         LiveTaskPort,
         hooks,
     )

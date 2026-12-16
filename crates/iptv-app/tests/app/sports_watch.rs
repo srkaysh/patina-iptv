@@ -703,9 +703,9 @@ fn sports_playback_keeps_provider_scores_out_of_labels_and_announcements() {
 
     step(app.back());
     step(app.wait_for_gone("id:recent-strip", WAIT));
-    if app.screen().matches("id:play-bar-layer").unwrap() {
-        step(app.back());
-    }
+    // Back closes the strip together with the bar; wait for it instead of
+    // pressing a second Back that would leave the video.
+    step(app.wait_for_gone("id:play-bar-layer", WAIT));
     step(app.press_key("left"));
     step(app.wait_for("id:channel-list >> role:row >> text:/Channel 3.*▶/"));
     step(app.wait_for("id:channel-list >> role:row >> text:Channel 2"));
@@ -713,6 +713,141 @@ fn sports_playback_keeps_provider_scores_out_of_labels_and_announcements() {
         !app.screen()
             .matches("id:channel-list >> label:/2-1|24-17/")
             .unwrap()
+    );
+}
+
+#[test]
+fn shown_scores_stay_visible_in_live_playback_tiles_announcements_and_toggle_back() {
+    let Some(home) = sports_home!() else { return };
+    let server = streams();
+    let playlist = home.path().join("synthetic.m3u");
+    let now = crate::support::now().div_euclid(60) * 60;
+    let next = format!(
+        "<programme channel=\"c\" start=\"{}\" stop=\"{}\">\
+         <title>Generated highlights 24 — 17</title></programme>",
+        iptv_epg::format_xmltv_time(now + 3_600),
+        iptv_epg::format_xmltv_time(now + 7_200),
+    );
+    let guide = two_live_games(now, true).replace("</tv>", &format!("{next}</tv>"));
+    let mut fixture = launch_prepared(
+        home,
+        &server,
+        false,
+        guide,
+        |path, source| {
+            let channels =
+                iptv_providers::m3u::parse_m3u(&std::fs::read_to_string(playlist).unwrap());
+            let mut store = crate::isolated::open_database(path).unwrap();
+            for (index, name) in [
+                (1, "Meridian Sport · Thornwick United 2-1 Calderby Rovers"),
+                (2, "Local Sports 24-17"),
+            ] {
+                store
+                    .rename_channel(source, &channels.channels.items[index].id, Some(name))
+                    .unwrap();
+            }
+        },
+        |_| {},
+    );
+    let app = &mut fixture.app;
+    step(app.set_viewport(nsh_core::Size::new(
+        nsh_core::prelude::px(1920.0),
+        nsh_core::prelude::px(1080.0),
+    )));
+    let speech = record_announcements(app);
+
+    let before = iptv_app::player_opens(0);
+    open_rail_item(app, "Sports hub");
+    wait_text(app, "sports-focused-event", CURRENT_GAME);
+    step(app.press("role:button[Show scores]"));
+    step(app.wait_for("role:button[Hide scores]"));
+    select(app);
+    wait_open(app, before);
+    step(app.press("id:sports-preview"));
+    step(app.wait_for_gone("id:sports-screen", WAIT));
+
+    open_live_games(app);
+    let tile = "id:recent-strip >> label:/^Red Valley versus Summit, Live, Local Sports 24-17/";
+    step(app.wait_for(tile));
+    let opens = iptv_app::player_opens(0);
+    step(app.press_key("enter"));
+    wait_open(app, opens);
+    wait_text(app, "player-banner-game", OTHER_GAME);
+    step(app.wait_for("id:player-banner >> text:/Local Sports 24-17/"));
+    let spoken = speech.wait(app, "Summit switch was announced", WAIT, |announcements| {
+        announcements
+            .iter()
+            .any(|text| text.starts_with("Now playing Red Valley versus Summit on "))
+    });
+    assert!(
+        spoken
+            .iter()
+            .any(|text| text
+                .starts_with("Now playing Red Valley versus Summit on Local Sports 24-17")),
+        "expected announcement with score when scores are shown: {spoken:?}"
+    );
+
+    step(app.press_key("i"));
+    step(app.wait_for("id:player-card >> text:Red Valley – Summit"));
+    step(app.wait_for("id:player-card >> text:/Local Sports 24-17/"));
+    step(app.wait_for("id:player-card >> text:/Generated highlights 24 — 17/"));
+    step(app.back());
+    step(app.wait_for_gone("id:player-card", WAIT));
+
+    step(app.press_key("enter"));
+    wait_text(app, "bar-title", OTHER_GAME);
+    step(app.wait_for("id:play-bar-layer >> text:/Local Sports 24-17/"));
+    step(app.wait_for("id:play-bar-layer >> text:/Generated highlights 24 — 17/"));
+
+    open_live_games(app);
+    step(app.wait_for("id:recent-strip-channel >> text:/Thornwick United 2-1/"));
+    let history = app
+        .screen()
+        .accessibility(Some("id:recent-strip-channel"))
+        .unwrap()
+        .unwrap();
+    let history_label = history.label.as_deref().unwrap_or(&history.name);
+    assert!(
+        history_label.contains("Thornwick United 2-1"),
+        "expected recent strip accessibility label to show score: {history_label}"
+    );
+
+    step(app.back());
+    step(app.wait_for_gone("id:recent-strip", WAIT));
+    // Back closes the strip together with the bar; wait for it instead of
+    // pressing a second Back that would leave the video.
+    step(app.wait_for_gone("id:play-bar-layer", WAIT));
+    step(app.press_key("left"));
+    step(app.wait_for("id:channel-list >> role:row >> text:/Local Sports 24-17.*▶/"));
+    step(app.wait_for("id:channel-list >> role:row >> text:/Thornwick United 2-1/"));
+    // Close channel list, then return to Sports hub: global Show scores stays active for the session.
+    step(app.back());
+    step(app.back());
+    step(app.wait_for("id:sports-screen"));
+    step(app.wait_for("role:button[Hide scores]"));
+    step(app.press("role:button[Hide scores]"));
+    step(app.wait_for("role:button[Show scores]"));
+    step(app.press("id:sports-preview"));
+    step(app.wait_for_gone("id:sports-screen", WAIT));
+
+    step(app.press_key("i"));
+    step(app.wait_for("id:player-card >> text:Red Valley – Summit"));
+    step(app.wait_for("id:player-card >> text:/Channel [0-9]+/"));
+    assert!(
+        !app.screen()
+            .matches("id:player-card >> text:/24[- —]+17/")
+            .unwrap(),
+        "toggling Hide scores masks Info card again"
+    );
+    step(app.back());
+    step(app.wait_for_gone("id:player-card", WAIT));
+    open_live_games(app);
+    step(app.wait_for("id:recent-strip-channel >> text:Channel 2"));
+    assert!(
+        !app.screen()
+            .matches("id:recent-strip >> label:/24-17|2-1/")
+            .unwrap(),
+        "toggling Hide scores masks Live games and recent tiles again"
     );
 }
 
@@ -760,26 +895,33 @@ fn desktop_history_keeps_sports_channel_scores_out_of_the_chooser() {
 }
 
 #[test]
-fn entering_full_screen_hides_following_results_after_show_scores() {
+fn entering_full_screen_keeps_following_results_visible_after_show_scores() {
     let Some(home) = sports_home!() else { return };
-    assert_following_results_hidden(
+    assert_following_results(
         home,
         "Northport 2 Lake City 1 (FT)",
         "Red Valley wins on penalties",
+        true,
     );
 }
 
 #[test]
 fn following_results_for_teams_outside_the_snapshot_are_hidden() {
     let Some(home) = sports_home!() else { return };
-    assert_following_results_hidden(
+    assert_following_results(
         home,
         "Thornwick United 2 v 1 Calderby Rovers (FT)",
         "Thornwick United 2 Calderby Rovers 1 Highlights",
+        false,
     );
 }
 
-fn assert_following_results_hidden(home: crate::isolated::Home, first: &str, second: &str) {
+fn assert_following_results(
+    home: crate::isolated::Home,
+    first: &str,
+    second: &str,
+    show_scores: bool,
+) {
     let server = streams();
     let now = crate::support::now().div_euclid(60) * 60;
     let start = iptv_epg::format_xmltv_time(now + 3_600);
@@ -807,8 +949,10 @@ fn assert_following_results_hidden(home: crate::isolated::Home, first: &str, sec
     wait_text(app, "sports-focused-event", CURRENT_GAME);
     select(app);
     wait_open(app, before);
-    step(app.press("role:button[Show scores]"));
-    step(app.wait_for("role:button[Hide scores]"));
+    if show_scores {
+        step(app.press("role:button[Show scores]"));
+        step(app.wait_for("role:button[Hide scores]"));
+    }
     step(app.press("id:sports-preview"));
     step(app.wait_for_gone("id:sports-screen", WAIT));
 
@@ -823,13 +967,19 @@ fn assert_following_results_hidden(home: crate::isolated::Home, first: &str, sec
         }
         seen.push((result, next_title_on_player_surfaces(app, game, result)));
     }
+    let expected = [show_scores; 4];
     assert!(
-        seen.iter().all(|(_, surfaces)| *surfaces == [false; 4]),
-        "result leaked in card text, card accessibility, bar text or bar accessibility: {seen:?}"
+        seen.iter().all(|(_, surfaces)| *surfaces == expected),
+        "unexpected result visibility across card/bar surfaces (expected {expected:?}): {seen:?}"
     );
 
     step(app.back());
-    step(app.wait_for("role:button[Show scores]"));
+    let expected_button = if show_scores {
+        "role:button[Hide scores]"
+    } else {
+        "role:button[Show scores]"
+    };
+    step(app.wait_for(expected_button));
 }
 
 fn accessibility_contains(app: &Headless, result: &str) -> bool {
@@ -1630,6 +1780,55 @@ fn a_tv_game_keeps_its_watch_hints_at_least_sixteen_points() {
 }
 
 #[test]
+fn hide_scores_updates_the_visible_confirmation() {
+    let Some(home) = sports_home!() else { return };
+    let server = streams();
+    let playlist = home.path().join("synthetic.m3u");
+    let mut fixture = launch_prepared(
+        home,
+        &server,
+        false,
+        two_candidates(crate::support::now()),
+        |path, source| {
+            let channels =
+                iptv_providers::m3u::parse_m3u(&std::fs::read_to_string(playlist).unwrap());
+            crate::isolated::open_database(path)
+                .unwrap()
+                .rename_channel(
+                    source,
+                    &channels.channels.items[0].id,
+                    Some("Local A 24-17"),
+                )
+                .unwrap();
+        },
+        |config| {
+            config.environment.idiom = nsh_core::platform::Idiom::Pad;
+            config.environment.os = nsh_core::platform::Os::Android;
+        },
+    );
+    let app = &mut fixture.app;
+    open_rail_item(app, "Sports hub");
+    wait_text(app, "sports-focused-event", CURRENT_GAME);
+    step(app.press("role:button[Show scores]"));
+    step(app.wait_for("role:button[Hide scores]"));
+    step(app.long_press("id:sports-game >> text:Red Valley – Summit >> nth=0"));
+    wait_panel_title(app, OTHER_GAME);
+    let before = iptv_app::player_opens(0);
+    step(app.press("id:menu-panel >> role:menuitem[/^Local A 24-17/]"));
+    wait_open(app, before);
+    step(app.wait_for("id:game-check-yes"));
+    step(app.press("id:game-check-yes"));
+    let scored = "id:app-notice >> text:/Saved on this device:.*24-17/";
+    step(app.wait_for(scored));
+    step(app.back());
+    step(app.wait_for("role:button[Hide scores]"));
+    step(app.press("role:button[Hide scores]"));
+    step(app.wait_for("role:button[Show scores]"));
+    step(app.wait_for_gone(scored, WAIT));
+    step(app.wait_for("id:app-notice >> text:/^Saved on this device:/"));
+}
+
+#[test]
 fn a_candidate_switch_explains_yes_and_labels_the_other_channel() {
     let Some(home) = sports_home!() else { return };
     let server = streams();
@@ -2423,9 +2622,20 @@ fn the_game_guide_explains_when_no_sport_is_airing() {
     );
 }
 
+#[test]
+fn replay_privacy_on_initial_failure_from_the_sports_guide() {
+    fn here() {}
+    play_from_the_sports_guide(
+        std::any::type_name_of_val(&here),
+        true,
+        GuideListings::ScoredRetry,
+    );
+}
+
 #[derive(Clone, Copy)]
 enum GuideListings {
     Basketball,
+    ScoredRetry,
     OtherSport,
     Empty,
 }
@@ -2443,7 +2653,12 @@ fn play_from_the_sports_guide(test: &str, archive: bool, listings: GuideListings
     let server = streams();
     let now = crate::support::now().div_euclid(60) * 60;
     let clock = iptv_epg::format_xmltv_time;
-    let basketball = matches!(listings, GuideListings::Basketball);
+    let retry = matches!(listings, GuideListings::ScoredRetry);
+    let basketball = matches!(
+        listings,
+        GuideListings::Basketball | GuideListings::ScoredRetry
+    );
+    let playlist = home.path().join("synthetic.m3u");
     let guide = iptv_app::generated_sports_guide(now)
         .replace(
             "Northport vs Lake City</title><category>NBA",
@@ -2487,7 +2702,15 @@ fn play_from_the_sports_guide(test: &str, archive: bool, listings: GuideListings
         &server,
         archive,
         guide,
-        |path, _| {
+        |path, source| {
+            if retry {
+                let parsed =
+                    iptv_providers::m3u::parse_m3u(&std::fs::read_to_string(playlist).unwrap());
+                crate::isolated::open_database(path)
+                    .unwrap()
+                    .rename_channel(source, &parsed.channels.items[1].id, Some("Local B 2:1"))
+                    .unwrap();
+            }
             let file = path.parent().unwrap().join("settings.json");
             let (mut settings, _) =
                 iptv_settings::Settings::from_json(&std::fs::read_to_string(&file).unwrap())
@@ -2507,6 +2730,11 @@ fn play_from_the_sports_guide(test: &str, archive: bool, listings: GuideListings
     );
     let app = &mut fixture.app;
     open_rail_item(app, "Sports hub");
+    if retry {
+        wait_text(app, "sports-focused-event", CURRENT_GAME);
+        step(app.press("role:button[Show scores]"));
+        step(app.wait_for("role:button[Hide scores]"));
+    }
     step(app.long_press("id:sports-timeline >> role:cell[/^Northport – Lake City ·/] >> nth=0"));
     let look = "role:menuitem[/^Look for it: Basketball on your channels at /]";
     step(app.wait_for(look));
@@ -2542,7 +2770,7 @@ fn play_from_the_sports_guide(test: &str, archive: bool, listings: GuideListings
     wait_text(app, "guide-game-title", CURRENT_GAME);
     let listing = "id:guide-ui >> role:cell[/NBA Basketball/]";
     match listings {
-        GuideListings::Basketball => {
+        GuideListings::Basketball | GuideListings::ScoredRetry => {
             step(app.wait_for(listing));
             assert!(app.screen().accessibility_state(listing).unwrap().selected);
             assert!(!app.screen().matches("id:guide-game-notice").unwrap());
@@ -2583,6 +2811,35 @@ fn play_from_the_sports_guide(test: &str, archive: bool, listings: GuideListings
         step(app.press("role:menuitem[Play from the beginning]"));
     } else {
         step(app.press(listing));
+    }
+    if retry {
+        step(
+            app.wait_outside("Sports guide archive published", WAIT, || {
+                iptv_app::player_opens(0) > opens
+            }),
+        );
+        step(app.press("id:guide-preview"));
+        crate::cov_data_player::send(
+            app,
+            "error",
+            serde_json::json!({"code":"ERROR_CODE_PARSING_MANIFEST_MALFORMED"}),
+        );
+        step(app.wait_for("id:player-retry"));
+        let before = iptv_app::player_opens(0);
+        step(app.press("id:player-retry"));
+        wait_open(app, before);
+        step(app.wait_for_gone("id:player-retry", WAIT));
+        step(app.press_key("i"));
+        // A guide-only candidate has no verified Sports channel number.
+        step(app.wait_for("id:player-card >> text:/Channel/"));
+        assert!(!app.screen().matches("id:game-check").unwrap());
+        assert!(
+            !app.screen()
+                .matches("id:player-card >> text:/Local B 2:1/")
+                .unwrap(),
+            "guide retry exposed the score"
+        );
+        return;
     }
     wait_open(app, opens);
     step(app.wait_for("id:game-check-yes"));

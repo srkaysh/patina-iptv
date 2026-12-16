@@ -302,13 +302,14 @@ fn channel(
     let number = computed(move || number(channel()));
     let channel_name = hooks.channel_name.clone();
     let label_number = hooks.channel_number.clone();
-    let scores_hidden = hooks.history_scores_hidden.clone();
+    let score_privacy = hooks.score_privacy.clone();
     let safe_title = computed(move || {
         let title = channel_name(channel());
-        if scores_hidden()
-            && let Some(label) =
-                crate::kit::sports_words::history_channel_label(&title, || Some(number.get()))
-        {
+        if let Some(label) = crate::kit::listing_labels::history_channel_label(
+            &title,
+            Some(number.get()),
+            score_privacy(),
+        ) {
             return (label, true);
         }
         (title, false)
@@ -465,7 +466,8 @@ fn game_status(game: &LiveGame) -> &'static str {
 }
 
 /// A live game: the teams' marks, its status, and the channel (an
-/// unverified one with a question mark). Scores never show.
+/// unverified one with a question mark). The channel's name shows a score
+/// only as `score_privacy` allows.
 fn game_tile(
     store: PlayBarStore,
     kit: Kit,

@@ -81,7 +81,7 @@ fn favorites_editor_open_toggle_set_group_clear_and_close() {
             FavoritesEditorHooks {
                 current_guide_list: Rc::new(|| Rc::new(ChannelList::new(ALL, vec![0, 1, 2]))),
                 with_favorites: Rc::new(move |f| f(&s_fav.favorites.borrow())),
-                history_scores_hidden: Rc::new(|| false),
+                score_privacy: Rc::new(crate::kit::listing_labels::ScorePrivacy::default),
             },
         )
     });
@@ -151,7 +151,7 @@ fn favorites_editor_unresolved_list_does_not_open() {
             FavoritesEditorHooks {
                 current_guide_list: Rc::new(|| Rc::new(ChannelList::new(ALL, vec![0, 1, 2]))),
                 with_favorites: Rc::new(move |f| f(&s_fav.favorites.borrow())),
-                history_scores_hidden: Rc::new(|| false),
+                score_privacy: Rc::new(crate::kit::listing_labels::ScorePrivacy::default),
             },
         )
     });

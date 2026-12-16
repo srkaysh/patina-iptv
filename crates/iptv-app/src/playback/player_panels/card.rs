@@ -192,14 +192,11 @@ fn number_and_name(store: PanelsStore, channel: usize, game_channel: Option<&str
     // As in the guide: its place in the list on screen.
     let name = (hooks.channel_name)(channel);
     let number = (hooks.channel_number)(channel);
+    let privacy = (store.hooks().score_privacy)();
     if let Some(label) = game_channel {
-        return crate::kit::listing_labels::playback_channel(number, &name, Some(label));
+        return crate::kit::listing_labels::playback_channel(number, &name, Some(label), privacy);
     }
-    crate::kit::listing_labels::channel_with_score_privacy(
-        &name,
-        number,
-        (store.hooks().score_privacy)(),
-    )
+    crate::kit::listing_labels::channel_label(&name, number, privacy)
 }
 
 fn panel_replay(store: PanelsStore) -> Option<crate::kit::listing_labels::ReplayLabels> {
@@ -245,15 +242,16 @@ pub(super) fn info_card(
         }
         let p = catalog_next().program_at(channel(), now().end);
         let listing = catalog_next().listing(channel(), p);
+        let privacy = (store.hooks().score_privacy)();
         let title = if game_line.with(Option::is_some)
             || replay.with(Option::is_some)
-            || (store.hooks().score_privacy)()
+            || privacy.hides_playback()
         {
             match listing {
                 Some(Listing::Title(title) | Listing::Live(title))
                     if p.start >= now().end
                         && !title.trim().is_empty()
-                        && crate::kit::listing_labels::sports_next_visible(&title) =>
+                        && privacy.playback_title_visible(&title) =>
                 {
                     title
                 }
@@ -355,8 +353,9 @@ pub(super) fn info_card(
                             let listing = current_listing(store);
                             replay.with(|replay| match replay {
                                 Some(replay) => replay.listing(listing),
-                                None => crate::kit::listing_labels::listing_with_score_privacy(
+                                None => crate::kit::listing_labels::listing_with_privacy(
                                     listing,
+                                    false,
                                     (store.hooks().score_privacy)(),
                                 ),
                             })
@@ -513,8 +512,9 @@ fn channel_banner(store: PanelsStore, kit: Kit, panel: impl Fn() -> Rgba + Copy 
 
                         replay.with(|replay| {
                             let Some(replay) = replay else {
-                                return crate::kit::listing_labels::listing_with_score_privacy(
+                                return crate::kit::listing_labels::listing_with_privacy(
                                     listing,
+                                    false,
                                     (store.hooks().score_privacy)(),
                                 );
                             };

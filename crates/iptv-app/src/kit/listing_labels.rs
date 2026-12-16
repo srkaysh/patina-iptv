@@ -20,27 +20,88 @@ pub(crate) fn numbered(number: Option<u32>, name: &str) -> String {
     number.map_or_else(|| name.to_owned(), |number| format!("{number}  {name}"))
 }
 
-/// Uses the Sports playback label when the guide name carries a score.
+/// Score-privacy decision owned by `root::sports_watch::score_privacy`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum ScorePrivacy {
+    /// Scores are visible everywhere (session `Show scores` is on and no Sports replay is active).
+    #[default]
+    Visible,
+    /// Session scores are hidden outside active Sports playback (protects history lists).
+    HiddenHistory,
+    /// Scores are hidden during active Sports playback or a Sports replay
+    /// (protects playback labels, announcements, and history lists).
+    HiddenPlayback,
+}
+
+impl ScorePrivacy {
+    pub(crate) fn hides_playback(self) -> bool {
+        self == Self::HiddenPlayback
+    }
+
+    pub(crate) fn hides_history(self) -> bool {
+        self != Self::Visible
+    }
+
+    pub(crate) fn playback_title_visible(self, title: &str) -> bool {
+        !self.hides_playback() || !programme_title_looks_scored(title)
+    }
+}
+
+/// Uses the Sports playback label when score privacy hides a scored guide name.
 pub(crate) fn playback_channel(
     number: Option<u32>,
     name: &str,
     game_channel: Option<&str>,
+    privacy: ScorePrivacy,
 ) -> String {
-    match game_channel {
-        Some(label) if looks_scored(name) => label.to_owned(),
-        _ => numbered(number, name),
+    if privacy.hides_playback() {
+        if let Some(label) = game_channel
+            && looks_scored(name)
+        {
+            return label.to_owned();
+        }
+        return channel_label(name, number, privacy);
     }
+    numbered(number, name)
 }
 
-pub(crate) fn channel_with_score_privacy(name: &str, number: Option<u32>, protect: bool) -> String {
-    if protect && looks_scored(name) {
+pub(crate) fn channel_label(name: &str, number: Option<u32>, privacy: ScorePrivacy) -> String {
+    if privacy.hides_playback() && looks_scored(name) {
         crate::kit::sports_words::score_safe_channel(name, || number)
     } else {
         numbered(number, name)
     }
 }
 
-pub(crate) fn listing_with_score_privacy(value: Option<Listing>, protect: bool) -> String {
+pub(crate) fn history_channel_label(
+    name: &str,
+    number: Option<u32>,
+    privacy: ScorePrivacy,
+) -> Option<String> {
+    privacy
+        .hides_history()
+        .then(|| crate::kit::sports_words::history_channel_label(name, || number))
+        .flatten()
+}
+
+pub(crate) fn list_channel_label(
+    name: &str,
+    number: Option<u32>,
+    in_history: bool,
+    privacy: ScorePrivacy,
+) -> String {
+    if in_history && let Some(label) = history_channel_label(name, number, privacy) {
+        return label;
+    }
+    channel_label(name, number, privacy)
+}
+
+pub(crate) fn listing_with_privacy(
+    value: Option<Listing>,
+    in_history: bool,
+    privacy: ScorePrivacy,
+) -> String {
+    let protect = privacy.hides_playback() || (in_history && privacy.hides_history());
     listing(if protect {
         score_safe_listing(value)
     } else {
@@ -94,18 +155,31 @@ impl ProgrammeTeams {
 
 #[derive(Clone)]
 struct SportsScores {
-    scores: Memo<Scores>,
+    scores_for: Rc<dyn Fn(&iptv_core::sports::EventKey) -> Scores>,
+    privacy: Memo<ScorePrivacy>,
     hides_title: Rc<dyn Fn(&str) -> bool>,
 }
 
 pub(crate) fn provide_sports_scores(
-    scores: impl Fn() -> Scores + 'static,
+    scores_for: impl Fn(&iptv_core::sports::EventKey) -> Scores + 'static,
+    privacy: impl Fn() -> ScorePrivacy + 'static,
     hides_title: impl Fn(&str) -> bool + 'static,
 ) {
     provide_context(SportsScores {
-        scores: computed(scores),
+        scores_for: Rc::new(scores_for),
+        privacy: computed(privacy),
         hides_title: Rc::new(hides_title),
     });
+}
+
+/// Inherit the same listing classifier, with this window's playback policy.
+pub(crate) fn provide_window_privacy(privacy: impl Fn() -> ScorePrivacy + 'static) {
+    if let Some(context) = use_context::<SportsScores>() {
+        provide_context(SportsScores {
+            privacy: computed(privacy),
+            ..context
+        });
+    }
 }
 
 pub(crate) fn programme_title_looks_scored(title: &str) -> bool {
@@ -115,16 +189,20 @@ pub(crate) fn programme_title_looks_scored(title: &str) -> bool {
     }
 }
 
-fn sports_scores_hidden() -> bool {
-    use_context::<SportsScores>().is_none_or(|context| context.scores.get() == Scores::Hidden)
+fn score_privacy() -> ScorePrivacy {
+    use_context::<SportsScores>()
+        .map_or(ScorePrivacy::HiddenHistory, |context| context.privacy.get())
+}
+
+/// Search follows the session, except that the game a Sports replay is
+/// playing keeps its score hidden even when the replay continues in preview.
+pub(crate) fn sports_scores_for(event: &iptv_core::sports::EventKey) -> Scores {
+    use_context::<SportsScores>().map_or(Scores::Hidden, |context| (context.scores_for)(event))
 }
 
 /// Use the guide row's unnumbered channel label in menus opened from history.
 pub(crate) fn history_channel(name: String, in_history: bool) -> String {
-    if in_history
-        && sports_scores_hidden()
-        && let Some(label) = crate::kit::sports_words::history_channel_label(&name, || None)
-    {
+    if in_history && let Some(label) = history_channel_label(&name, None, score_privacy()) {
         return label;
     }
     name
@@ -132,16 +210,11 @@ pub(crate) fn history_channel(name: String, in_history: bool) -> String {
 
 /// A guide listing can appear in Recently watched long after the tune that put it there.
 pub(crate) fn history_title(title: String, in_history: bool) -> String {
-    if in_history && !sports_next_visible(&title) {
+    if in_history && score_privacy().hides_history() && programme_title_looks_scored(&title) {
         String::new()
     } else {
         title
     }
-}
-
-/// Applies the current Sports score preference to a programme title.
-pub(crate) fn sports_next_visible(title: &str) -> bool {
-    !sports_scores_hidden() || !programme_title_looks_scored(title)
 }
 
 /// Safe fallbacks for a replay entered from Sports.
@@ -210,6 +283,48 @@ pub(crate) fn browser_entry_name(entry: usize, schedule: &dyn Schedule) -> Strin
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+
+    #[test]
+    fn a_live_window_inherits_the_classifier_without_the_main_replay_override() {
+        use nsh_core::element::{Runtime, create_root};
+        use nsh_core::prelude::signal;
+        let runtime = Runtime::default();
+        let _entered = runtime.enter();
+        let (root, ()) = create_root(|| {
+            let title = "Generated final";
+            let name = "Local Sports 24-17";
+            let replayed = iptv_core::sports::EventKey("replayed".into());
+            let shielded = replayed.clone();
+            provide_sports_scores(
+                move |event| {
+                    if *event == shielded {
+                        Scores::Hidden
+                    } else {
+                        Scores::Visible
+                    }
+                },
+                || ScorePrivacy::HiddenPlayback,
+                move |s| s == title,
+            );
+            let other = iptv_core::sports::EventKey("other".into());
+            assert_eq!(sports_scores_for(&other), Scores::Visible);
+            assert_eq!(sports_scores_for(&replayed), Scores::Hidden);
+            let (secondary, ()) = create_root(|| {
+                let preference = signal(ScorePrivacy::Visible);
+                provide_window_privacy(move || preference.get());
+                assert_eq!(history_title(title.into(), true), title);
+                assert_eq!(history_channel(name.into(), true), name);
+                preference.set(ScorePrivacy::HiddenHistory);
+                assert!(history_title(title.into(), true).is_empty());
+                assert_ne!(history_channel(name.into(), true), name);
+            });
+            secondary.dispose();
+            assert!(history_title(title.into(), true).is_empty());
+        });
+        root.dispose();
+    }
+
     #[test]
     fn a_hidden_number_leaves_the_name_alone() {
         assert_eq!(
@@ -217,5 +332,80 @@ mod tests {
             "12  Generated News"
         );
         assert_eq!(super::numbered(None, "Generated News"), "Generated News");
+    }
+
+    #[test]
+    fn score_privacy_helpers_follow_visible_history_and_playback_modes() {
+        let runtime = nsh_core::element::Runtime::default();
+        let _entered = runtime.enter();
+        let (owner, ()) = nsh_core::element::create_root(|| {
+            crate::kit::i18n::in_language("en", || {
+                let scored_ch = "Local Sports 24-17";
+                let scored_listing =
+                    Some(Listing::Title("Northport 2-1 Lake City (FT)".to_owned()));
+
+                assert_eq!(
+                    channel_label(scored_ch, Some(5), ScorePrivacy::Visible),
+                    "5  Local Sports 24-17"
+                );
+                assert_eq!(
+                    channel_label(scored_ch, Some(5), ScorePrivacy::HiddenHistory),
+                    "5  Local Sports 24-17"
+                );
+                assert_eq!(
+                    channel_label(scored_ch, Some(5), ScorePrivacy::HiddenPlayback),
+                    "Channel 5"
+                );
+
+                assert_eq!(
+                    list_channel_label(scored_ch, Some(5), true, ScorePrivacy::Visible),
+                    "5  Local Sports 24-17"
+                );
+                assert_eq!(
+                    list_channel_label(scored_ch, Some(5), true, ScorePrivacy::HiddenHistory),
+                    "Channel 5"
+                );
+                assert_eq!(
+                    list_channel_label(scored_ch, Some(5), false, ScorePrivacy::HiddenHistory),
+                    "5  Local Sports 24-17"
+                );
+
+                assert_eq!(
+                    listing_with_privacy(scored_listing.clone(), true, ScorePrivacy::Visible),
+                    "Northport 2-1 Lake City (FT)"
+                );
+                assert_eq!(
+                    listing_with_privacy(scored_listing.clone(), true, ScorePrivacy::HiddenHistory),
+                    ""
+                );
+                assert_eq!(
+                    listing_with_privacy(
+                        scored_listing.clone(),
+                        false,
+                        ScorePrivacy::HiddenHistory
+                    ),
+                    "Northport 2-1 Lake City (FT)"
+                );
+                assert_eq!(
+                    listing_with_privacy(scored_listing, false, ScorePrivacy::HiddenPlayback),
+                    ""
+                );
+
+                assert_eq!(
+                    playback_channel(Some(5), scored_ch, Some("Channel 5"), ScorePrivacy::Visible),
+                    "5  Local Sports 24-17"
+                );
+                assert_eq!(
+                    playback_channel(
+                        Some(5),
+                        scored_ch,
+                        Some("Channel 5"),
+                        ScorePrivacy::HiddenPlayback
+                    ),
+                    "Channel 5"
+                );
+            })
+        });
+        owner.dispose();
     }
 }
