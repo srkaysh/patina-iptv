@@ -4,7 +4,7 @@ use std::rc::Rc;
 
 use iptv_core::cast::Command;
 use iptv_nav::Action;
-use iptv_presentation::cast::{Destination, DestinationLook};
+use iptv_presentation::cast::{CastButton, DestinationLook};
 use nsh_core::prelude::*;
 
 use crate::stores::cast::{CastChooserAction, CastHooks, CastStore, PairingAction};
@@ -44,7 +44,7 @@ pub(crate) fn available(owner: Owner) -> bool {
 }
 
 /// How the play bar's Cast or AirPlay button looks: Cast decides.
-pub(crate) fn destination(owner: Owner, button: Destination) -> DestinationLook {
+pub(crate) fn destination(owner: Owner, button: CastButton) -> DestinationLook {
     store(owner).map_or_else(DestinationLook::default, |s| s.destination(button))
 }
 

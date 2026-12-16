@@ -9,7 +9,7 @@ mod info;
 mod progress;
 mod strip;
 
-use iptv_presentation::cast::{Destination, DestinationLook};
+use iptv_presentation::cast::{CastButton, DestinationLook};
 use iptv_presentation::play_bar::Control;
 use iptv_presentation::play_bar::layout::{self as order, Arrangement as Layout, Measures};
 use nsh_core::platform::Idiom;
@@ -554,8 +554,8 @@ fn destination_active(store: PlayBarStore, control: Control) -> bool {
 /// Cast decides how its two buttons look.
 fn destination(store: PlayBarStore, control: Control) -> DestinationLook {
     let button = match control {
-        Control::Cast => Destination::Cast,
-        Control::AirPlay => Destination::AirPlay,
+        Control::Cast => CastButton::Cast,
+        Control::AirPlay => CastButton::AirPlay,
         _ => return DestinationLook::default(),
     };
     (store.hooks().cast_destination)(button)

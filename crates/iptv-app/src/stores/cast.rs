@@ -10,8 +10,8 @@ use iptv_core::playback::PlaySource;
 use iptv_guide::playback::{PlaybackContext, Resolution, ResolutionAuthority};
 use iptv_nav::Action;
 use iptv_presentation::cast::{
-    Destination, DestinationLook, Discovery, Effect, FirewallHelp, LocalPlaybackRestriction,
-    Prompt, State,
+    CastButton, DestinationLook, Discovery, Effect, FirewallHelp, LocalPlaybackRestriction, Prompt,
+    State,
 };
 use iptv_runtime::cast::{
     CastObservation, Destination, ExternalPlaybackAuthorization, PairingPrompt, PairingRequest,
@@ -425,17 +425,17 @@ impl CastStore {
     /// (macOS), Cast's chooser open from its button keeps the focused look,
     /// and Cast is lit for its network receivers only. A lone Cast button
     /// is never marked.
-    pub(crate) fn destination(&self, button: Destination) -> DestinationLook {
+    pub(crate) fn destination(&self, button: CastButton) -> DestinationLook {
         match button {
-            Destination::AirPlay => DestinationLook {
+            CastButton::AirPlay => DestinationLook {
                 open: self.picker_open(),
                 active: self.airplay_in_use(),
             },
-            Destination::Cast if self.airplay_beside_cast() => DestinationLook {
+            CastButton::Cast if self.airplay_beside_cast() => DestinationLook {
                 open: (self.hooks().is_cast_chooser_open)(),
                 active: self.is_remote() && !self.airplay_in_use(),
             },
-            Destination::Cast => DestinationLook::default(),
+            CastButton::Cast => DestinationLook::default(),
         }
     }
 
@@ -2918,8 +2918,8 @@ mod decision_tests {
     /// Cast's answer for a play bar button.
     fn button(store: CastStore, button: Button) -> Look {
         let look = store.destination(match button {
-            Button::Cast => Destination::Cast,
-            Button::AirPlay => Destination::AirPlay,
+            Button::Cast => CastButton::Cast,
+            Button::AirPlay => CastButton::AirPlay,
         });
         Look {
             open: look.open,

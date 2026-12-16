@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use iptv_core::guide::Schedule;
 use iptv_presentation::capabilities::Reason;
-use iptv_presentation::cast::{Destination, DestinationLook};
+use iptv_presentation::cast::{CastButton, DestinationLook};
 use iptv_presentation::play_bar::Control;
 use iptv_presentation::play_bar::PlayBar;
 use iptv_presentation::play_bar::layout::Arrangement as Layout;
@@ -99,7 +99,7 @@ pub(crate) struct PlayBarHooks {
     pub(crate) cast_paused_intent: Rc<dyn Fn() -> bool>,
     pub(crate) cast_paused: Rc<dyn Fn() -> bool>,
     /// How the Cast or AirPlay button looks (Cast's answer).
-    pub(crate) cast_destination: Rc<dyn Fn(Destination) -> DestinationLook>,
+    pub(crate) cast_destination: Rc<dyn Fn(CastButton) -> DestinationLook>,
     pub(crate) chooser_is_more: Rc<dyn Fn() -> bool>,
     pub(crate) recording_active: Rc<dyn Fn() -> bool>,
     pub(crate) multiview_disabled_reason: Rc<dyn Fn() -> Option<Reason>>,

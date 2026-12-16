@@ -6,6 +6,7 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use iptv_core::guide::SyntheticSchedule;
+use iptv_presentation::cast::DestinationLook;
 use iptv_presentation::play_bar::layout::Arrangement as Layout;
 use nsh_core::prelude::view;
 

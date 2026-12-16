@@ -12,7 +12,7 @@ pub enum LocalPlaybackRestriction {
 
 /// A play bar button that sends playback to another screen.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Destination {
+pub enum CastButton {
     Cast,
     AirPlay,
 }

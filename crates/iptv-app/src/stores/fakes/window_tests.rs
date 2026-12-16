@@ -687,8 +687,8 @@ fn assert_missing_main_only_features(window: Owner) {
     assert!(!root::cast::is_busy(window));
     assert!(!root::cast::is_remote(window));
     for button in [
-        iptv_presentation::cast::Destination::Cast,
-        iptv_presentation::cast::Destination::AirPlay,
+        iptv_presentation::cast::CastButton::Cast,
+        iptv_presentation::cast::CastButton::AirPlay,
     ] {
         assert_eq!(
             root::cast::destination(window, button),

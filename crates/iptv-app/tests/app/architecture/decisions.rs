@@ -223,14 +223,18 @@ fn raw_cast_reads(file: &str, source: &str) -> Vec<String> {
     } else if file == "playback/play_bar.rs"
         || file.starts_with("playback/play_bar/")
         || file == "stores/play_bar.rs"
-        || file == "root/play_bar.rs"
     {
         &[
             "airplay_beside_cast",
             "airplay_in_use",
             "is_remote",
+            "picker_open",
             "chooser_is_cast",
         ]
+    } else if file == "root/play_bar.rs" {
+        // Root still asks `is_remote` for which controls are offered and their
+        // ranking, and `picker_open` to hold the bar under a popup.
+        &["airplay_beside_cast", "airplay_in_use", "chooser_is_cast"]
     } else {
         return Vec::new();
     };
@@ -270,7 +274,7 @@ fn raw_cast_reads_flag_the_facts_and_pass_the_decision() {
         .len(),
         1
     );
-    let asked = "fn lit(store: CastStore) -> bool { store.destination(Destination::Cast).active }";
+    let asked = "fn lit(store: CastStore) -> bool { store.destination(CastButton::Cast).active }";
     assert!(raw_cast_reads("playback/play_bar.rs", asked).is_empty());
     assert!(raw_cast_reads("stores/cast.rs", raw).is_empty());
 }
