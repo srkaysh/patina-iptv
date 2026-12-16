@@ -69,7 +69,7 @@ pub(crate) fn hooks() -> PanelsHooks {
         playback_kind: Rc::new(|| Playback::Live),
         is_paused: Rc::new(|| false),
         is_favorite: Rc::new(|| false),
-        playing_kind: Rc::new(|| crate::stores::player::PlayingKind::Nothing),
+        playing_kind: Rc::new(|| super::play_bar::live_kind(Some(0))),
         replay_controls: Rc::new(|| false),
         on_demand_title: Rc::new(|| None),
         vod_title: Rc::new(|| None),

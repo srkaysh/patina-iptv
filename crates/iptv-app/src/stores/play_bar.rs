@@ -111,8 +111,8 @@ pub(crate) struct PlayBarHooks {
     pub(crate) set_volume: Rc<dyn Fn(i32)>,
     pub(crate) is_favorite: Rc<dyn Fn() -> bool>,
     pub(crate) play_again: Rc<dyn Fn() -> bool>,
-    /// The player store's classification of what plays (see [`crate::stores::player::PlayingKind`]).
-    pub(crate) playing_kind: Rc<dyn Fn() -> crate::stores::player::PlayingKind>,
+    /// The player store's classification of what plays (see [`crate::PlayingKind`]).
+    pub(crate) playing_kind: Rc<dyn Fn() -> crate::PlayingKind>,
     pub(crate) on_demand_seekable: Rc<dyn Fn() -> bool>,
     pub(crate) on_demand_title: Rc<dyn Fn() -> Option<String>>,
     pub(crate) playing_channel: Rc<dyn Fn() -> Option<usize>>,
@@ -558,7 +558,7 @@ mod tests {
             set_volume: Rc::new(|_| {}),
             is_favorite: Rc::new(|| false),
             play_again: Rc::new(|| false),
-            playing_kind: Rc::new(|| crate::stores::player::PlayingKind::Nothing),
+            playing_kind: Rc::new(|| crate::PlayingKind::Nothing),
             replay_controls: Rc::new(|| false),
             on_demand_seekable: Rc::new(|| false),
             on_demand_title: Rc::new(|| None),
@@ -680,7 +680,7 @@ mod tests {
         let port = Rc::new(FakePlayBarPort::default());
         let mut hooks = noop_hooks();
         hooks.playing_channel = Rc::new(|| Some(1));
-        hooks.playing_kind = Rc::new(|| crate::stores::player::PlayingKind::Live { channel: 1 });
+        hooks.playing_kind = Rc::new(|| crate::PlayingKind::Live { channel: 1 });
         hooks.catalog = Rc::new(|| Rc::new(MixedBlockSchedule) as Rc<dyn Schedule>);
         hooks.recent_channels = Rc::new(|| vec![1, 2, 3, 4, 5]);
 
@@ -733,7 +733,7 @@ mod tests {
                 matches!(playback_kind.get(), Playback::CatchUp { .. }) || on_demand.get()
             });
             hooks.playing_kind = Rc::new(move || {
-                crate::stores::player::PlayingKind::classify(
+                crate::PlayingKind::classify(
                     playing_channel.get(),
                     playback_kind.get(),
                     on_demand.get(),

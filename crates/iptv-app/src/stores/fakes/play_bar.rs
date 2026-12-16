@@ -42,6 +42,12 @@ impl PlayBarPort for FakePlayBarPort {
     }
 }
 
+/// The classification of a window playing `channel` live, for fakes that set a
+/// playing channel: derive `playing_kind` from it so the two cannot disagree.
+pub(crate) fn live_kind(channel: Option<usize>) -> crate::PlayingKind {
+    crate::PlayingKind::classify(channel, Playback::Live, false, false)
+}
+
 pub(crate) fn hooks() -> PlayBarHooks {
     PlayBarHooks {
         shows: Rc::new(|| true),
@@ -76,7 +82,7 @@ pub(crate) fn hooks() -> PlayBarHooks {
         set_volume: Rc::new(|_| {}),
         is_favorite: Rc::new(|| false),
         play_again: Rc::new(|| false),
-        playing_kind: Rc::new(|| crate::stores::player::PlayingKind::Live { channel: 0 }),
+        playing_kind: Rc::new(|| live_kind(Some(0))),
         replay_controls: Rc::new(|| false),
         on_demand_seekable: Rc::new(|| false),
         on_demand_title: Rc::new(|| None),
@@ -214,9 +220,7 @@ mod tests {
                 PlayBarHooks {
                     recent_channels: Rc::new(move || row.get()),
                     playing_channel: Rc::new(move || Some(playing.get())),
-                    playing_kind: Rc::new(move || crate::stores::player::PlayingKind::Live {
-                        channel: playing.get(),
-                    }),
+                    playing_kind: Rc::new(move || live_kind(Some(playing.get()))),
                     pending_channel: Rc::new(move || pending.get()),
                     strip_picked: Rc::new(move |pick| picks.borrow_mut().push(pick)),
                     ..hooks()
@@ -382,7 +386,7 @@ mod tests {
             (vec![6], true),
             "blocked channels are left out, as zapping skips them"
         );
-        use crate::stores::player::PlayingKind;
+        use crate::PlayingKind;
         for not_live in [
             PlayingKind::CatchUp,
             PlayingKind::Vod,

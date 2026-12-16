@@ -19,12 +19,12 @@ use iptv_presentation::sound::delay_label;
 use iptv_presentation::tracks::audio_layout_in;
 use nsh_core::prelude::*;
 
+use crate::PlayingKind;
 use crate::kit::facts::{Kit, TouchHook};
 use crate::kit::fonts::{OSD_BADGE, OSD_DETAIL, OSD_TEXT};
 use crate::kit::i18n::{tr, trf};
 use crate::kit::playback_words;
 use crate::stores::panels::{PanelCommand, PanelsStore};
-use crate::stores::player::PlayingKind;
 use crate::theme::{FOCUS_ALPHA, RADIUS, RADIUS_LARGE, RESTING_ALPHA, TEXT_SECONDARY_ALPHA};
 use crate::{ViewMode, tint};
 
@@ -267,7 +267,6 @@ fn top_bar_details(store: PanelsStore, kit: Kit) -> View {
     let live = move || !is_paused();
     let guide_data_group = hooks.guide_data.clone();
     let playing_channel = hooks.playing_channel.clone();
-    let vod_active = hooks.playing_kind.clone();
     let recorded_info = hooks.recorded_info.clone();
     let playing_kind = hooks.playing_kind.clone();
     let live_label = live.clone();
@@ -295,7 +294,8 @@ fn top_bar_details(store: PanelsStore, kit: Kit) -> View {
         )
         .child(
             text(move || {
-                if vod_active() == PlayingKind::Vod {
+                let kind = playing_kind();
+                if kind == PlayingKind::Vod {
                     if live_label() {
                         tr("Video")
                     } else {
@@ -308,7 +308,7 @@ fn top_bar_details(store: PanelsStore, kit: Kit) -> View {
                         tr("PAUSED")
                     }
                 } else {
-                    match (playing_kind(), live_label()) {
+                    match (kind, live_label()) {
                         (PlayingKind::CatchUp, true) => tr("CATCH-UP"),
                         (_, true) => tr("LIVE"),
                         (_, false) => tr("PAUSED"),

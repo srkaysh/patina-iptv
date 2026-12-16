@@ -58,9 +58,7 @@ pub(crate) fn build_play_bar_store(owner: Owner, epoch: Instant) -> PlayBarStore
                 back_destination: Rc::new(move || {
                     if crate::playback::multiview::detour(owner) {
                         BackDestination::Multiview
-                    } else if crate::root::player::kind(owner)
-                        == crate::stores::player::PlayingKind::Recording
-                    {
+                    } else if crate::root::player::kind(owner) == crate::PlayingKind::Recording {
                         BackDestination::Recordings
                     } else if let Some(kind) = crate::root::vod::returns_to(owner) {
                         if kind == iptv_core::vod::Kind::Movie {

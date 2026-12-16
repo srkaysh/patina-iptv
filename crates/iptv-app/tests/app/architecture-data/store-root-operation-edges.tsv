@@ -270,10 +270,12 @@ playback/multiview_view.rs	stores::multiview::State
 playback/multiview_view.rs	stores::multiview::SurfaceStatusFact
 playback/multiview_view/chrome.rs	stores::multiview::MultiviewStore
 playback/multiview_view/menu.rs	stores::multiview::MultiviewStore
-playback/on_demand.rs	root::player::playback
+playback/on_demand.rs	root::player::facts
+playback/on_demand.rs	root::player::is_on_demand
 playback/on_demand.rs	root::player::player
 playback/on_demand.rs	root::player::try_player
 playback/on_demand.rs	root::vod::observe
+playback/on_demand.rs	stores::player::PlaybackFacts
 playback/picker.rs	stores::chooser::ChooserStore
 playback/picker.rs	stores::chooser::PresentedEntries
 playback/picker.rs	stores::chooser::PresentedFeed
@@ -413,8 +415,9 @@ playback/player_keys.rs	root::panels::select
 playback/player_keys.rs	root::play_bar::remote
 playback/player_keys.rs	root::player::PlayerCommand
 playback/player_keys.rs	root::player::command
+playback/player_keys.rs	root::player::is_on_demand
+playback/player_keys.rs	root::player::kind_untracked
 playback/player_keys.rs	root::player::pending_zap_untracked
-playback/player_keys.rs	root::player::playback_untracked
 playback/player_keys.rs	root::player::playing
 playback/player_keys.rs	root::player::surface
 playback/player_keys.rs	root::recordings::open
@@ -790,6 +793,7 @@ root/panels.rs	root::pip::offered_in_strip
 root/panels.rs	root::play_bar::captures
 root/panels.rs	root::play_bar::shows
 root/panels.rs	root::play_bar::used
+root/panels.rs	root::player::kind
 root/panels.rs	root::player::layout_rect
 root/panels.rs	root::player::paused
 root/panels.rs	root::player::playback
@@ -872,6 +876,7 @@ root/play_bar.rs	root::panels::snapshot_untracked
 root/play_bar.rs	root::panels::touch_zap_live
 root/play_bar.rs	root::panels::touch_zap_touched
 root/play_bar.rs	root::panels::touch_zap_zap
+root/play_bar.rs	root::player::kind
 root/play_bar.rs	root::player::paused
 root/play_bar.rs	root::player::playback
 root/play_bar.rs	root::player::playing

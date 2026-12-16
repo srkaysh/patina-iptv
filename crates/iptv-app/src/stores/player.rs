@@ -14,66 +14,13 @@ use iptv_presentation::browse_playback::Target as ZapTarget;
 use iptv_presentation::interruption::{Interruptions, Response as InterruptionResponse};
 use nsh_core::prelude::*;
 
-use crate::Playback;
 #[cfg(feature = "test-support")]
 use crate::cast_handoff_trace::{CastHandoffWrite, record_handoff_write};
+use crate::{Playback, PlayingKind};
 
 /// Runtime data used when saving a window's picture choice.
 pub(crate) trait PicturePickerPort {
     fn channel_identity_json(&self, key: &str) -> Option<String>;
-}
-
-/// What the window is playing, classified once for every consumer.
-///
-/// Starting VOD or a recording clears the channel and resets [`Playback`]
-/// to Live, so the kinds do not overlap in practice; the order below only
-/// settles inconsistent inputs.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum PlayingKind {
-    Nothing,
-    Live { channel: usize },
-    CatchUp,
-    Vod,
-    Recording,
-}
-
-impl PlayingKind {
-    pub(crate) fn classify(
-        playing: Option<usize>,
-        playback: Playback,
-        vod: bool,
-        recorded: bool,
-    ) -> Self {
-        if recorded {
-            Self::Recording
-        } else if vod {
-            Self::Vod
-        } else if matches!(playback, Playback::CatchUp { .. }) {
-            Self::CatchUp
-        } else if let Some(channel) = playing {
-            Self::Live { channel }
-        } else {
-            Self::Nothing
-        }
-    }
-
-    /// Catch-up, recordings and VOD use replay controls. The native player
-    /// decides separately whether a particular stream can seek.
-    pub(crate) fn is_replay(self) -> bool {
-        matches!(self, Self::CatchUp | Self::Vod | Self::Recording)
-    }
-
-    pub(crate) fn is_on_demand(self) -> bool {
-        matches!(self, Self::Vod | Self::Recording)
-    }
-
-    /// The channel playing live here: not a replay, recording, movie or episode.
-    pub(crate) fn live_channel(self) -> Option<usize> {
-        match self {
-            Self::Live { channel } => Some(channel),
-            _ => None,
-        }
-    }
 }
 
 /// Read-only projection of one window's playback state.
@@ -157,10 +104,6 @@ impl PlaybackFacts {
     /// effects asking this do not rerun when the playing channel changes.
     pub(crate) fn is_replay(self) -> bool {
         matches!(self.playback.get(), Playback::CatchUp { .. }) || self.is_on_demand()
-    }
-
-    pub(crate) fn kind_untracked(self) -> PlayingKind {
-        untracked(|| self.kind())
     }
 
     pub(crate) fn has_active_playback(self) -> bool {
@@ -497,7 +440,7 @@ mod tests {
             let facts = store.facts();
             // (has playback, on demand, replay, castable as plain live)
             let answers = || {
-                let kind = facts.kind_untracked();
+                let kind = untracked(|| facts.kind());
                 assert_eq!(kind.is_on_demand(), facts.is_on_demand());
                 (
                     facts.has_active_playback(),
@@ -512,7 +455,7 @@ mod tests {
 
             store.command(PlayerCommand::SetPlaying(Some(4)));
             assert_eq!(answers(), (true, false, false, true), "live");
-            assert_eq!(facts.kind_untracked(), PlayingKind::Live { channel: 4 });
+            assert_eq!(untracked(|| facts.kind()), PlayingKind::Live { channel: 4 });
 
             store.command(PlayerCommand::SetPlayback(Playback::CatchUp {
                 start: 600,
@@ -529,7 +472,7 @@ mod tests {
             vod.set(None);
             recorded.set(Some(sample_job("Generated recording")));
             assert_eq!(answers(), (true, true, true, false), "recording");
-            assert_eq!(facts.kind_untracked(), PlayingKind::Recording);
+            assert_eq!(untracked(|| facts.kind()), PlayingKind::Recording);
         });
         owner.dispose();
     }

@@ -111,8 +111,8 @@ pub(crate) struct PanelsHooks {
     pub(crate) playback_kind: Rc<dyn Fn() -> Playback>,
     pub(crate) is_paused: Rc<dyn Fn() -> bool>,
     pub(crate) is_favorite: Rc<dyn Fn() -> bool>,
-    /// The player store's classification of what plays (see [`crate::stores::player::PlayingKind`]).
-    pub(crate) playing_kind: Rc<dyn Fn() -> crate::stores::player::PlayingKind>,
+    /// The player store's classification of what plays (see [`crate::PlayingKind`]).
+    pub(crate) playing_kind: Rc<dyn Fn() -> crate::PlayingKind>,
     pub(crate) on_demand_title: Rc<dyn Fn() -> Option<String>>,
     pub(crate) vod_title: Rc<dyn Fn() -> Option<String>>,
     pub(crate) recorded_info: Rc<dyn Fn() -> Option<(String, String)>>,
@@ -419,7 +419,7 @@ mod tests {
             playback_kind: Rc::new(|| Playback::Live),
             is_paused: Rc::new(|| false),
             is_favorite: Rc::new(|| false),
-            playing_kind: Rc::new(|| crate::stores::player::PlayingKind::Nothing),
+            playing_kind: Rc::new(|| crate::PlayingKind::Nothing),
             replay_controls: Rc::new(|| false),
             on_demand_title: Rc::new(|| None),
             vod_title: Rc::new(|| None),

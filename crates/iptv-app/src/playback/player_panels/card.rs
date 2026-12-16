@@ -887,7 +887,7 @@ mod tests {
                         matches!(playback_kind.get(), Playback::CatchUp { .. }) || on_demand.get()
                     }),
                     playing_kind: Rc::new(move || {
-                        crate::stores::player::PlayingKind::classify(
+                        crate::PlayingKind::classify(
                             playing_channel.get(),
                             playback_kind.get(),
                             on_demand.get(),

@@ -509,7 +509,7 @@ fn mount_sync(state: State, tasks: FixtureTasks, kit: Kit, touch: TouchHook) -> 
 /// comes first. Clear empties the list. The strip opens again whenever it
 /// closes, for its picture.
 fn mount_recent_strip(kit: Kit, touch: TouchHook) -> impl IntoElement {
-    use crate::stores::fakes::play_bar::{FakePlayBarPort, FakePlayBarState, hooks};
+    use crate::stores::fakes::play_bar::{FakePlayBarPort, FakePlayBarState, hooks, live_kind};
     use crate::stores::play_bar::{PlayBarCommand, PlayBarHooks, PlayBarStore, StripPick};
     use iptv_core::guide::{Schedule, SyntheticSchedule};
 
@@ -523,6 +523,7 @@ fn mount_recent_strip(kit: Kit, touch: TouchHook) -> impl IntoElement {
         FakePlayBarPort { state },
         PlayBarHooks {
             playing_channel: Rc::new(move || watched.with(|w| w.first().copied())),
+            playing_kind: Rc::new(move || live_kind(watched.with(|w| w.first().copied()))),
             channel_name: Rc::new(|channel| SyntheticSchedule.channel_name(channel)),
             recent_channels: Rc::new(move || watched.get()),
             strip_picked: Rc::new(move |pick| match pick {

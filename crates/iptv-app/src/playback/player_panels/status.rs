@@ -6,12 +6,12 @@
 use nsh_core::prelude::*;
 
 use super::{PANEL_ALPHA, WHITE};
+use crate::PlayingKind;
 use crate::kit::facts::{Kit, TouchHook};
 use crate::kit::fonts::{OSD_BADGE, OSD_TEXT, OSD_TITLE};
 use crate::kit::i18n::{tr, trf};
 use crate::kit::playback_words::{failure_message, waiting_text};
 use crate::stores::panels::{MainHealthFact, PanelsStore};
-use crate::stores::player::PlayingKind;
 use crate::theme::{FOCUS_ALPHA, RADIUS, RADIUS_LARGE, TEXT_SECONDARY_ALPHA};
 use crate::{ViewMode, tint};
 

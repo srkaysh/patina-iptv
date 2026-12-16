@@ -6,11 +6,11 @@ use nsh_core::platform::Idiom;
 use nsh_core::prelude::*;
 use nsh_core::{TouchEvent, TouchPhase};
 
+use crate::PlayingKind;
 use crate::kit::clock::{clock, hms};
 use crate::kit::facts::Kit;
 use crate::kit::i18n::tr;
 use crate::stores::play_bar::{PlayBarCommand, PlayBarStore};
-use crate::stores::player::PlayingKind;
 use crate::theme::{RADIUS, RESTING_ALPHA, TEXT_SECONDARY_ALPHA};
 use crate::{Playback, tint};
 

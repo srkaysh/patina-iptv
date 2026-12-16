@@ -148,18 +148,12 @@ pub(crate) fn is_on_demand(owner: Owner) -> bool {
 }
 
 /// The one classification of this window's playback (`Nothing` without a player).
-pub(crate) fn kind(owner: Owner) -> crate::stores::player::PlayingKind {
-    facts(owner).map_or(
-        crate::stores::player::PlayingKind::Nothing,
-        PlaybackFacts::kind,
-    )
+pub(crate) fn kind(owner: Owner) -> crate::PlayingKind {
+    facts(owner).map_or(crate::PlayingKind::Nothing, PlaybackFacts::kind)
 }
 
-pub(crate) fn kind_untracked(owner: Owner) -> crate::stores::player::PlayingKind {
-    facts(owner).map_or(
-        crate::stores::player::PlayingKind::Nothing,
-        PlaybackFacts::kind_untracked,
-    )
+pub(crate) fn kind_untracked(owner: Owner) -> crate::PlayingKind {
+    untracked(|| kind(owner))
 }
 
 pub(crate) fn playback(owner: Owner) -> Playback {
