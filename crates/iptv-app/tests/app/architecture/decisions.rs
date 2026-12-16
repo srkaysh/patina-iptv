@@ -213,3 +213,90 @@ fn decision_checks_distinguish_delegation_from_raw_reads() {
     "#;
     assert!(violations(consumer, delegated).is_empty());
 }
+
+/// Score privacy is one decision, `root::sports_watch::score_privacy`, and its
+/// label projections in `kit::listing_labels`. Callers pass the decision on;
+/// they do not test its parts or re-ask its replay half.
+fn score_privacy_violations(file: &str, source: &str) -> Vec<String> {
+    if file.ends_with("/tests.rs")
+        || file.ends_with("_tests.rs")
+        || matches!(file, "kit/listing_labels.rs" | "root/sports_watch.rs")
+    {
+        return Vec::new();
+    }
+    let production = shipped(source);
+    let tokens = rust_tokens(&production);
+    let functions = fn_items(&tokens);
+    let mut problems = Vec::new();
+    for (i, &name) in tokens.iter().enumerate() {
+        let previous = i.checked_sub(1).and_then(|j| tokens.get(j)).copied();
+        let advice = match (name, previous) {
+            (_, Some("fn")) => continue,
+            ("hides_playback" | "hides_history" | "playback_title_visible", Some(".")) => {
+                "use a kit::listing_labels projection"
+            }
+            ("replay_protects_scores" | "live_score_privacy" | "score_safe_listing", _) => {
+                "ask root::sports_watch for the whole decision"
+            }
+            _ => continue,
+        };
+        let caller = functions
+            .iter()
+            .rev()
+            .find(|f| (f.body.0..f.body.1).contains(&i))
+            .map_or("<module>", |f| f.name);
+        // Details is an action-time recheck of the replay half alone: a
+        // protected replay opens no programme details whatever the session
+        // shows.
+        let allowed = matches!(
+            (name, file, caller),
+            ("replay_protects_scores", "root/play_bar.rs", "details")
+        );
+        if !allowed {
+            problems.push(format!("{file}::{caller} uses {name} directly, {advice}"));
+        }
+    }
+    problems
+}
+
+#[test]
+fn score_privacy_stays_with_its_owner() {
+    let (root, files) = app_sources();
+    let mut problems = Vec::new();
+    for file in files {
+        let source = std::fs::read_to_string(&file).unwrap();
+        problems.extend(score_privacy_violations(&file_name(&root, &file), &source));
+    }
+    assert!(problems.is_empty(), "{}", problems.join("\n"));
+}
+
+#[test]
+fn score_privacy_check_distinguishes_delegation_from_assembly() {
+    let consumer = "playback/example.rs";
+    let assembled = "fn title() { if privacy.hides_playback() && looks_scored(&n) {} }";
+    assert_eq!(score_privacy_violations(consumer, assembled).len(), 1);
+    let history = "fn rows() { if privacy.hides_history() { x } }";
+    assert_eq!(score_privacy_violations(consumer, history).len(), 1);
+    let replay = "fn hook() { !visible(ui) && super::sports_watch::replay_protects_scores(ui) }";
+    assert_eq!(score_privacy_violations("root/sports.rs", replay).len(), 1);
+    let live = "fn title() { crate::root::sports_watch::live_score_privacy(ui) }";
+    assert_eq!(score_privacy_violations(consumer, live).len(), 1);
+    let details = "fn details() { crate::root::sports_watch::replay_protects_scores(ui) }";
+    assert!(score_privacy_violations("root/play_bar.rs", details).is_empty());
+    assert_eq!(
+        score_privacy_violations("root/play_bar.rs", &details.replace("details", "show")).len(),
+        1
+    );
+    let delegated = r#"
+        // privacy.hides_playback()
+        fn name() { listing_labels::compact_channel_name(n, privacy) }
+        fn hook() { sports_watch::game_panel_hides_results(ui) }
+        const LABEL: &str = "hides_history";
+        #[cfg(test)]
+        mod tests { fn raw() { privacy.hides_playback(); } }
+    "#;
+    assert!(score_privacy_violations(consumer, delegated).is_empty());
+    for owner in ["kit/listing_labels.rs", "root/sports_watch.rs"] {
+        assert!(score_privacy_violations(owner, assembled).is_empty());
+    }
+}
