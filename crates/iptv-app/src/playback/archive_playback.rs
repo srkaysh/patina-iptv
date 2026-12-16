@@ -237,7 +237,7 @@ pub(crate) fn select(
             offset: 0,
             window: choice.window(),
         };
-        crate::playback::player::play(ui, channel, playback, TuneGroup::Current);
+        crate::playback::tune_entry::tune_channel(ui, channel, playback, TuneGroup::Current);
         if ui.is_live()
             && main.health.with_untracked(|health| health.session()) != session
             && crate::root::player::playing_untracked(ui) == Some(channel)

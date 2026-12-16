@@ -1,6 +1,6 @@
 //! Cross-feature root coordinator for per-window search screens.
 
-use crate::kit::tune_ticket::TuneGroup;
+use crate::kit::tune_ticket::{TuneGroup, TuneIntent};
 use std::rc::Rc;
 
 use iptv_nav::Action;
@@ -21,21 +21,9 @@ pub(crate) fn open(owner: Owner) {
     }
 }
 
-pub(crate) fn open_sports(owner: Owner) {
-    if let Some(store) = store(owner) {
-        store.open_sports();
-    }
-}
-
 pub(crate) fn refresh_sports(ui: Owner) {
     if let Some(store) = store(ui) {
         store.search_again();
-    }
-}
-
-pub(crate) fn return_from_sports(ui: Owner) {
-    if let Some(store) = store(ui) {
-        store.on_left_sports();
     }
 }
 
@@ -140,13 +128,24 @@ pub(crate) fn hooks(ui: nsh_core::prelude::Owner) -> SearchHooks {
                 return;
             }
             let now = crate::root::guide::focus_now(ui);
-            crate::guide::lists::tap(ui, channel, now);
-            crate::playback::player::play(ui, channel, playback, TuneGroup::Current);
-            crate::root::panels::present_started(ui, crate::root::panels::Started::Watch);
+            let started = crate::root::live_tune::enter_after(
+                ui,
+                TuneIntent::Channel {
+                    channel,
+                    playback,
+                    group: TuneGroup::Current,
+                },
+                || {
+                    crate::guide::lists::tap(ui, channel, now);
+                    true
+                },
+            );
+            if started {
+                crate::root::panels::present_started(ui, crate::root::panels::Started::Watch);
+            }
         }),
         sports_offered: Rc::new(move || crate::root::sports::search_offered(ui)),
         sports_matches: Rc::new(move |query| crate::root::sports::search_matches(ui, query)),
-        open_sports_event: Rc::new(move |event| crate::root::sports::open_event(ui, event)),
         open_description: Rc::new(move |origin| {
             crate::root::menu::open_description(ui, origin);
         }),

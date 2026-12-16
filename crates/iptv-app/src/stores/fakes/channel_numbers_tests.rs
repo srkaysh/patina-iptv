@@ -139,7 +139,16 @@ fn a_channel_search_result_drops_its_number_when_numbers_are_turned_off() {
         hooks.channel_numbers_shown = Rc::new(move || shown.get());
         let mut port = search::FakeSearchPort::default();
         port.channel = Some((4, 5, "Local E".into()));
-        let store = SearchStore::new(1, SearchRegistry::new(), port, NoTasks, NoUi, NoUi, hooks);
+        let store = SearchStore::new(
+            1,
+            SearchRegistry::new(),
+            port,
+            NoTasks,
+            NoUi,
+            NoUi,
+            crate::stores::surfaces::SurfacesStore::new(),
+            hooks,
+        );
         (store, shown)
     });
     let line = || {

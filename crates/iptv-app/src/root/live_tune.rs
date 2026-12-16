@@ -23,7 +23,8 @@ use nsh_core::prelude::use_context;
 use nsh_core::prelude::{Owner, set_interval};
 
 use crate::Playback;
-use crate::kit::tune_ticket::{TuneGroup, TuneId, TuneKind, TuneRequest};
+use crate::kit::tune_ticket::{TuneGroup, TuneId, TuneIntent, TuneKind, TuneRequest};
+use crate::stores::player::PlayerTuneReport;
 use crate::stores::tune::TuneStore;
 use crate::stores::window::WindowSet;
 
@@ -55,6 +56,69 @@ pub(super) struct Sent {
 #[cfg(test)]
 #[derive(Clone, Default)]
 pub(super) struct RestoreProbe(pub(super) std::rc::Rc<std::cell::Cell<usize>>);
+
+/// A test's own step run inside the restore effect, to make a report arrive
+/// while the interpreter is mid-sequence.
+#[cfg(test)]
+#[derive(Clone)]
+pub(super) struct RestoreTap(pub(super) std::rc::Rc<dyn Fn()>);
+
+/// A main-surface choice a test holds in the window's tune store, to answer
+/// "does a choice wait?" for the player without a tune owner running. The
+/// machine's events are sent here, in the owner, not by the test.
+#[cfg(test)]
+mod main_choice {
+    use super::*;
+
+    pub(crate) struct MainChoice {
+        store: TuneStore,
+        ticket: u64,
+    }
+
+    impl MainChoice {
+        /// Provides a fresh store for the window and holds a main-surface choice.
+        pub(crate) fn held() -> Self {
+            let epoch = LiveTuneEpoch::new(0);
+            epoch.provide();
+            let store = epoch.store();
+            let ticket = store
+                .step(Event::Request { main_session: None })
+                .into_iter()
+                .flatten()
+                .find_map(|effect| match effect {
+                    Effect::Issued(ticket) => Some(ticket),
+                    _ => None,
+                })
+                .expect("a ticket is issued");
+            let choice = Self { store, ticket };
+            choice.hold();
+            choice
+        }
+
+        pub(crate) fn hold(&self) {
+            self.store.step(Event::Hold(Work {
+                ticket: self.ticket,
+                surface: Some(0),
+                kind: TuneKindWork::Select,
+                stage: None,
+            }));
+        }
+
+        pub(crate) fn forget(&self) {
+            self.store.step(Event::Forget {
+                ticket: self.ticket,
+                surface: Some(0),
+            });
+        }
+
+        pub(crate) fn waits(&self) -> bool {
+            self.store.main_request().is_some()
+        }
+    }
+}
+
+#[cfg(test)]
+pub(crate) use main_choice::MainChoice;
 
 /// What the interpreter needs beyond the owner for some effects.
 #[derive(Clone, Copy, Default)]
@@ -173,6 +237,10 @@ impl LiveTuneEpoch {
                             self.owner.run(use_context::<RestoreProbe>)
                         {
                             count.set(count.get() + 1);
+                        }
+                        #[cfg(test)]
+                        if let Some(RestoreTap(tap)) = self.owner.run(use_context::<RestoreTap>) {
+                            tap();
                         }
                         crate::playback::player::restore_after_sports_stage(self.owner, session);
                     }
@@ -536,6 +604,97 @@ pub(crate) fn watch_focused(ui: nsh_core::prelude::Owner) {
             crate::root::menu::open_description(ui, origin);
         }
     }
+}
+
+/// What the player reports to the window's tune, carried out in the order the
+/// player made the reports. A report is a new event for the tune state: it
+/// steps the state as it is when the report arrives, and the effects an
+/// earlier, still-running step returned run to their end, each checking its
+/// own ticket (`drop_work`, `StageReleased`) instead of assuming the state it
+/// was decided in.
+pub(crate) fn on_player_report(ui: nsh_core::prelude::Owner, report: PlayerTuneReport) {
+    match report {
+        PlayerTuneReport::Outcome(outcome) => notify(ui, outcome),
+        PlayerTuneReport::LeftLive { surface } => {
+            if let Some(epoch) = LiveTuneEpoch::of(ui)
+                && epoch.surface == surface
+            {
+                epoch.leave();
+            }
+        }
+        PlayerTuneReport::Reopen {
+            surface,
+            choice,
+            playback,
+            kind,
+        } => crate::root::sports_tune::retry(ui, surface, *choice, playback, kind),
+        PlayerTuneReport::MainDisplaced { session } => {
+            if let Some(epoch) = LiveTuneEpoch::of(ui) {
+                epoch.send(Event::DeferReauthorization { session });
+            }
+        }
+    }
+}
+
+/// The one entry into a tune: every caller names an intent. Playback paths
+/// reach it through the player's `tune_entry` hook, the owner's own callers
+/// directly. Returns whether a start was made (see [`enter_after`]).
+pub(crate) fn enter(ui: nsh_core::prelude::Owner, intent: TuneIntent) -> bool {
+    enter_after(ui, intent, || true)
+}
+
+/// [`enter`] with a step that runs once the guide's block has let the
+/// channel through and before the start (a caller moving the list the start
+/// reads its history group from): it answers whether to go on. The guide's
+/// block (`allow_guide_channel`: the viewer's own block of a channel or its
+/// group, with its toast) is decided here, before any ticket is issued, any
+/// PIN is asked, or the caller's step runs. Returns `false` when nothing was
+/// started (blocked, or the step took the start elsewhere), so a caller only
+/// presents a start that happened.
+pub(crate) fn enter_after(
+    ui: nsh_core::prelude::Owner,
+    intent: TuneIntent,
+    before: impl FnOnce() -> bool,
+) -> bool {
+    match intent {
+        TuneIntent::Channel {
+            channel,
+            playback,
+            group,
+        } => gated_tune(ui, channel, playback, group, before),
+        TuneIntent::LastChannel => previous_channel(ui),
+        TuneIntent::GoLive => {
+            let Some(channel) = crate::root::player::playing_untracked(ui) else {
+                return false;
+            };
+            if !matches!(
+                crate::root::player::playback_untracked(ui),
+                Playback::CatchUp { .. }
+            ) {
+                return false;
+            }
+            if !gated_tune(ui, channel, Playback::Live, TuneGroup::Continue, || true) {
+                return false;
+            }
+            crate::root::panels::present_started(ui, crate::root::panels::Started::InPlace);
+            true
+        }
+    }
+}
+
+/// The guide's block, the caller's step, then the start (see [`enter_after`]).
+fn gated_tune(
+    ui: nsh_core::prelude::Owner,
+    channel: usize,
+    playback: Playback,
+    group: TuneGroup,
+    before: impl FnOnce() -> bool,
+) -> bool {
+    if !crate::playback::player::allow_guide_channel(channel) || !before() {
+        return false;
+    }
+    tune(ui, channel, playback, group);
+    true
 }
 
 /// Starts `channel` live or from the archive, coordinating cast guards,
@@ -1376,7 +1535,7 @@ mod tests {
         assert!(epoch.continues(request.id));
         assert!(player.waiting_for_admission());
 
-        crate::playback::player::source_changed(ui);
+        crate::playback::player::source_left(ui, crate::playback::player::SourceLeft::Replaced);
         assert!(!epoch.continues(request.id));
         assert!(!player.waiting_for_admission());
         ui.dispose();

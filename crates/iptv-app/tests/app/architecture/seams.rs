@@ -23,6 +23,10 @@
 //! - `self`/`super` inside an inline `mod x { .. }` block: they resolve
 //!   against the file's module.
 //! - Type aliases (`type A = Banned;`): name the alias too.
+//! - Block scopes: `use` in two functions that bind the same name to
+//!   different paths are both tried in the whole file, so it can over-report.
+//! - A line holding only `}` inside a block comment in a `#[cfg(test)]` item
+//!   ends that item early, leaving the rest of its body in the scan.
 //! - A method call whose name was not listed, and receiver types: `.name`
 //!   matches any receiver.
 //! - It can over-report: a path whose first segment resolves to nothing
@@ -75,9 +79,11 @@ pub(super) fn assert_zero(zero: &Zero) {
 
 /// `Ok` when no name is referenced in scope and every positive control holds.
 pub(super) fn zero_references(sources: &[Source], zero: &Zero) -> Result<(), String> {
+    // `#[cfg(test)] mod mock;` keeps `mock.rs` out of the shipped tree too.
+    let gated: BTreeSet<Vec<String>> = sources.iter().flat_map(test_gated_modules).collect();
     let files: Vec<File> = sources
         .iter()
-        .filter(|source| !is_test_source(&source.name))
+        .filter(|source| !is_test_source(&source.name) && !gated.contains(&module_of(&source.name)))
         .map(File::parse)
         .collect();
     let modules: BTreeSet<Vec<String>> = files.iter().map(|file| file.module.clone()).collect();
@@ -161,6 +167,40 @@ pub(super) fn zero_references(sources: &[Source], zero: &Zero) -> Result<(), Str
     } else {
         Err(problems.join("\n"))
     }
+}
+
+/// The module paths a file declares as `#[cfg(test)] mod name;`.
+fn test_gated_modules(source: &Source) -> Vec<Vec<String>> {
+    let parent = module_of(&source.name);
+    let mut found = Vec::new();
+    let mut gate = false;
+    for line in source.text.lines() {
+        let code = code_part(line).trim();
+        if code.starts_with("#[cfg(") && code.ends_with(']') {
+            gate = requires_test(code);
+        } else if code.is_empty() || code.starts_with("#[") {
+            // Trivia and other attributes keep the gate.
+        } else {
+            if gate && let Some(name) = mod_declaration(code) {
+                found.push(child(&parent, name));
+            }
+            gate = false;
+        }
+    }
+    found
+}
+
+/// `mod name;` with any visibility: the declared name.
+fn mod_declaration(code: &str) -> Option<&str> {
+    let mut rest = code;
+    if let Some(after) = rest.strip_prefix("pub") {
+        rest = match after.strip_prefix('(') {
+            Some(inner) => inner.split_once(')').map_or("", |(_, tail)| tail),
+            None => after,
+        }
+        .trim_start();
+    }
+    rest.strip_prefix("mod ")?.strip_suffix(';').map(str::trim)
 }
 
 fn is_test_source(name: &str) -> bool {
@@ -270,20 +310,38 @@ impl File {
         let text = shipped_in_place(&source.text);
         let raw = rust_tokens(&text);
         let base = text.as_ptr() as usize;
-        let mut toks = Vec::with_capacity(raw.len());
+        let mut toks: Vec<Tok> = Vec::with_capacity(raw.len());
+        let mut starts: Vec<usize> = Vec::with_capacity(raw.len());
         let (mut at, mut line) = (0usize, 1usize);
         for token in raw {
             let start = token.as_ptr() as usize;
             // String and char literals come back as shared constants: they
             // keep the position of the token before them.
-            if start >= base && start <= base + text.len() {
+            let own = start >= base && start <= base + text.len();
+            if own {
                 line += text[at..start - base].matches('\n').count();
                 at = start - base;
+            }
+            // `r#name` is one raw identifier, the same name as `name`.
+            let raw_ident = own
+                && toks.len() >= 2
+                && toks[toks.len() - 2].text == "r"
+                && toks[toks.len() - 1].text == "#"
+                && is_ident(token)
+                && starts[starts.len() - 2] + 1 == starts[starts.len() - 1]
+                && starts[starts.len() - 1] + 1 == at;
+            if raw_ident {
+                toks.pop();
+                let first = toks.last_mut().unwrap();
+                first.text = token.to_owned();
+                starts.pop();
+                continue;
             }
             toks.push(Tok {
                 text: token.to_owned(),
                 line,
             });
+            starts.push(if own { at } else { usize::MAX - 2 });
         }
         let mut use_spans = Vec::new();
         let mut raw_leaves = Vec::new();
@@ -425,6 +483,9 @@ fn use_tree(
     }
 }
 
+/// The longest chain of re-exports followed; a longer one fails loudly.
+const MAX_REEXPORT_CHAIN: usize = 64;
+
 /// One way a file references a banned name.
 struct Hit {
     line: usize,
@@ -460,7 +521,11 @@ impl<'a> Matcher<'a> {
         let mut banned = vec![api.split("::").map(str::to_owned).collect::<Vec<String>>()];
         // Re-exports make the same API reachable under another path: add that
         // path until nothing new appears.
-        for _ in 0..8 {
+        for round in 0..MAX_REEXPORT_CHAIN {
+            assert!(
+                round + 1 < MAX_REEXPORT_CHAIN,
+                "`{api}` is re-exported through more than {MAX_REEXPORT_CHAIN} links"
+            );
             let mut added = Vec::new();
             for file in files {
                 // Private `use` counts too: the module itself and its
@@ -483,8 +548,15 @@ impl<'a> Matcher<'a> {
                             }
                             Bind::Glob => {
                                 // `use module::*` brings in what is under it.
+                                // A glob of an ancestor also brings in this module
+                                // itself; do not follow that loop.
+                                let loops = file.module.starts_with(&leaf.path)
+                                    && banned_path.get(leaf.path.len()..).is_some_and(|rest| {
+                                        rest.starts_with(&file.module[leaf.path.len()..])
+                                    });
                                 if banned_path.len() > leaf.path.len()
                                     && banned_path.starts_with(&leaf.path)
+                                    && !loops
                                 {
                                     let mut at = file.module.clone();
                                     at.extend(banned_path[leaf.path.len()..].iter().cloned());
@@ -608,6 +680,7 @@ impl<'a> Matcher<'a> {
             }
             let mut segs = vec![token.text.clone()];
             let mut j = i + 1;
+            let mut generics = false;
             loop {
                 if toks.get(j).is_none_or(|t| t.text != "::") {
                     break;
@@ -618,7 +691,10 @@ impl<'a> Matcher<'a> {
                         j += 2;
                     }
                     // `Type::<T>::method`: step over the generic arguments.
-                    Some(next) if next.text == "<" => j = skip_angles(toks, j + 1),
+                    Some(next) if next.text == "<" => {
+                        j = skip_angles(toks, j + 1);
+                        generics = true;
+                    }
                     _ => break,
                 }
             }
@@ -642,6 +718,10 @@ impl<'a> Matcher<'a> {
                         full.extend(segs.iter().cloned());
                         candidates.push((full, true));
                     } else {
+                        // An item of this module, called without a path.
+                        let mut here = file.module.clone();
+                        here.extend(segs.iter().cloned());
+                        candidates.push((here, true));
                         candidates.push((segs.clone(), false));
                     }
                     for glob in &globs {
@@ -660,7 +740,8 @@ impl<'a> Matcher<'a> {
                     how: "path",
                 });
             }
-            i = j;
+            // Paths inside generic arguments are scanned in their own right.
+            i = if generics { i + 1 } else { j };
         }
         hits
     }
@@ -722,6 +803,35 @@ impl File {
     /// The file's `use` leaves with `crate`/`self`/`super` and child-module
     /// paths made absolute.
     fn resolved(&self, modules: &BTreeSet<Vec<String>>) -> Vec<Leaf> {
+        let mut leaves = self.resolve_once(modules);
+        // `use crate::a::b as x; use x::c;`: a later import may start from an
+        // earlier one's name. Two rounds cover a chain of aliases.
+        for _ in 0..2 {
+            let names: BTreeMap<String, Vec<String>> = leaves
+                .iter()
+                .filter_map(|leaf| match &leaf.bind {
+                    Bind::Name(name) if leaf.path.first().is_some_and(|f| f == "crate") => {
+                        Some((name.clone(), leaf.path.clone()))
+                    }
+                    _ => None,
+                })
+                .collect();
+            for leaf in &mut leaves {
+                let own = matches!(&leaf.bind, Bind::Name(name) if leaf.path.first() == Some(name));
+                if leaf.path.first().is_some_and(|f| f != "crate")
+                    && !own
+                    && let Some(target) = names.get(&leaf.path[0])
+                {
+                    let mut full = target.clone();
+                    full.extend(leaf.path[1..].iter().cloned());
+                    leaf.path = full;
+                }
+            }
+        }
+        leaves
+    }
+
+    fn resolve_once(&self, modules: &BTreeSet<Vec<String>>) -> Vec<Leaf> {
         self.raw_leaves
             .iter()
             .map(|leaf| {
@@ -1185,4 +1295,128 @@ fn trees_name_files_and_directories_consistently() {
     assert!(overlaps("playback/**", "playback/player/recover.rs"));
     assert!(overlaps("**", "root/x.rs"));
     assert!(!overlaps("root/**", "playback/**"));
+}
+
+fn only_in_player(variant: &str) -> Result<(), String> {
+    check(&tree(variant), &["playback/**"], RETRY, &["root/**"])
+}
+
+#[test]
+fn a_comment_after_an_attribute_or_an_import_does_not_swallow_the_next_item() {
+    let attribute = "#[cfg(unix)] // native\nfn f() { crate::root::sports_tune::retry(); }";
+    let message = only_in_player(attribute).unwrap_err();
+    assert!(message.contains("playback/player.rs:2:"), "{message}");
+    let import = "#[cfg(test)]\nuse crate::fixtures::helper; // tests only\n\
+                  fn f() { crate::root::sports_tune::retry(); }";
+    let message = only_in_player(import).unwrap_err();
+    assert!(message.contains("playback/player.rs:3:"), "{message}");
+}
+
+#[test]
+fn a_gate_that_requires_test_hides_its_item_wherever_test_stands() {
+    let hidden = "#[cfg(all(unix, test))]\nfn t() { crate::root::sports_tune::retry(); }\n\
+                  #[cfg(all(feature = \"x\", any(test, unix), test))]\nfn u() { crate::root::sports_tune::retry(); }";
+    assert_eq!(only_in_player(hidden), Ok(()));
+    let shipped = "#[cfg(any(unix, test))]\nfn t() { crate::root::sports_tune::retry(); }";
+    assert!(only_in_player(shipped).is_err());
+}
+
+#[test]
+fn blank_lines_and_comments_between_a_gate_and_its_item_are_skipped() {
+    let variant = "#[cfg(test)]\n\n// the fixture\n#[allow(dead_code)]\nfn fixture() {\n    crate::root::sports_tune::retry();\n}\n";
+    assert_eq!(only_in_player(variant), Ok(()));
+}
+
+#[test]
+fn a_file_declared_only_under_a_test_gate_is_not_shipped() {
+    let mut files = tree("#[cfg(test)]\nmod mock;\nfn f() {}");
+    files.push(src(
+        "playback/player/mock.rs",
+        "fn m() { crate::root::sports_tune::retry(); }",
+    ));
+    assert_eq!(check(&files, &["playback/**"], RETRY, &["root/**"]), Ok(()));
+    files[2] = src("playback/player.rs", "mod mock;\nfn f() {}");
+    assert!(check(&files, &["playback/**"], RETRY, &["root/**"]).is_err());
+}
+
+#[test]
+fn raw_identifiers_name_the_same_item() {
+    let message = only_in_player("fn f() { crate::root::sports_tune::r#retry(); }").unwrap_err();
+    assert!(message.contains("playback/player.rs:1:"), "{message}");
+    let imported = "use crate::root::sports_tune::r#retry;\nfn f() { r#retry(); }";
+    assert!(only_in_player(imported).is_err());
+}
+
+#[test]
+fn a_banned_path_inside_generic_arguments_is_found() {
+    let variant = "fn f() { factory::<crate::root::sports_tune::retry>(); }";
+    let message = only_in_player(variant).unwrap_err();
+    assert!(message.contains("playback/player.rs:1:"), "{message}");
+}
+
+#[test]
+fn a_bare_call_inside_the_banned_items_own_module_is_found() {
+    let mut files = tree("fn stop(ui: Owner) {}");
+    files[0] = src(
+        "root/sports_tune.rs",
+        "pub(crate) fn retry(ui: Owner) {}\nfn again(ui: Owner) { retry(ui); }",
+    );
+    let message = check(
+        &files,
+        &["root/sports_tune.rs"],
+        RETRY,
+        &["root/sports_watch.rs"],
+    )
+    .unwrap_err();
+    assert!(message.contains("root/sports_tune.rs:2:"), "{message}");
+}
+
+#[test]
+fn a_module_alias_feeds_the_imports_that_follow_it() {
+    let mut files = tree("use crate::bridge::go;\nfn f() { go(); }");
+    files.push(src(
+        "bridge.rs",
+        "use crate::root::sports_tune as x;\npub(crate) use x::retry as go;",
+    ));
+    let message = check(&files, &["playback/**"], RETRY, &["root/**"]).unwrap_err();
+    assert!(message.contains("playback/player.rs:1:"), "{message}");
+}
+
+#[test]
+fn a_long_chain_of_re_exports_is_still_followed() {
+    let mut files = tree("use crate::c12::retry;\nfn f() { retry(); }");
+    files.push(src(
+        "c0.rs",
+        "pub(crate) use crate::root::sports_tune::retry;",
+    ));
+    for k in 1..=12 {
+        files.push(src(
+            &format!("c{k}.rs"),
+            &format!("pub(crate) use crate::c{}::retry;", k - 1),
+        ));
+    }
+    let message = check(&files, &["playback/**"], RETRY, &["root/**"]).unwrap_err();
+    assert!(message.contains("playback/player.rs:1:"), "{message}");
+}
+
+#[test]
+fn slashes_inside_a_string_are_not_a_comment_when_ending_a_gated_item() {
+    // `//` in the literal must not hide the `;` that ends the test-only item.
+    let variant = "#[cfg(test)]\nconst URL: &str = \"http://x.test\";\n\
+                   fn f() { crate::root::sports_tune::retry(); }";
+    let message = only_in_player(variant).unwrap_err();
+    assert!(message.contains("playback/player.rs:3:"), "{message}");
+    let import = "#[cfg(test)]\nuse crate::fixtures::helper; // tests only, see http://x\n\
+                  fn f() { crate::root::sports_tune::retry(); }";
+    assert!(
+        only_in_player(import)
+            .unwrap_err()
+            .contains("playback/player.rs:3:")
+    );
+    let character = "#[cfg(test)]\nconst Q: char = '\"'; // quote\nfn f() { crate::root::sports_tune::retry(); }";
+    assert!(
+        only_in_player(character)
+            .unwrap_err()
+            .contains("playback/player.rs:3:")
+    );
 }

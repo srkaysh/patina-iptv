@@ -10,10 +10,14 @@ use nsh_core::prelude::{Owner, batch, untracked};
 use super::{Link, LiveTuneEpoch};
 use crate::{
     Playback,
-    kit::tune_ticket::{TuneGroup, TuneId},
+    kit::tune_ticket::{TuneGroup, TuneId, TuneIntent},
 };
 use iptv_presentation::playback::tune::Event;
 
+/// The one trigger for what follows an outcome (the Sports follow-up and the
+/// deferred tile prompts). Every outcome reaches it here: the tune's own
+/// steps and the player's report. Nothing else calls `on_outcome`, so moving
+/// the selection out of the player moves only its callers.
 /// The holder has already consumed this transition. Deliver it directly
 /// after releasing its borrow, including when admission finishes inline.
 pub(crate) fn notify(ui: Owner, outcome: Option<Outcome<TuneId>>) {
@@ -192,22 +196,32 @@ pub(crate) fn cancel(ui: Owner, id: TuneId, prior: Option<PriorLive>) {
 }
 
 /// Prefer the remembered game on the previous live channel.
-pub(crate) fn previous_channel(ui: Owner) {
+pub(crate) fn previous_channel(ui: Owner) -> bool {
     let Some(key) = crate::root::player::player(ui).previous_key() else {
-        return;
+        return false;
     };
     let Some(channel) = crate::wiring::runtime_owner::schedule().find_channel(&key) else {
-        return;
+        return false;
     };
-    crate::guide::lists::show_channel(ui, channel);
-    // A game its channel played comes back as a game, through the game's
-    // own path (its banner shows once it plays).
-    if crate::root::sports_watch::previous(ui, &key) {
-        return;
-    }
-    crate::playback::player::play(ui, channel, Playback::Live, TuneGroup::Current);
-    crate::root::panels::present_started(
+    let started = super::enter_after(
         ui,
-        crate::root::panels::Started::Switch { touched: false },
+        TuneIntent::Channel {
+            channel,
+            playback: Playback::Live,
+            group: TuneGroup::Current,
+        },
+        || {
+            crate::guide::lists::show_channel(ui, channel);
+            // A game its channel played comes back as a game, through the
+            // game's own path (its banner shows once it plays).
+            !crate::root::sports_watch::previous(ui, &key)
+        },
     );
+    if started {
+        crate::root::panels::present_started(
+            ui,
+            crate::root::panels::Started::Switch { touched: false },
+        );
+    }
+    started
 }

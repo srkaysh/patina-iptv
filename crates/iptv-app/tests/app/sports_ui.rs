@@ -1315,6 +1315,67 @@ fn fixture_search_opens_the_same_game_and_restores_its_result() {
     step(app.wait_for("id:wizard-welcome-add"));
 }
 
+/// A game's panel opened over a search from the hub: closed by Escape and
+/// by its own Back button it returns to the search and, when the search is
+/// closed, to the hub it was opened from. Each time it opens again.
+#[test]
+fn a_games_panel_over_a_search_closes_and_reopens_by_escape_and_by_its_back_button() {
+    fn here() {}
+    let Some(_home) = crate::isolated::run_with_env(
+        std::any::type_name_of_val(&here),
+        &[
+            ("PATINA_SPORTS_HUB", "1"),
+            ("PATINA_TEST_SPORTS_FIXTURES", "1"),
+        ],
+    ) else {
+        return;
+    };
+    let mut config = EngineConfig {
+        viewport: Size::new(px(1280.0), px(720.0)),
+        ..EngineConfig::new(nsh_core::element::Root::of::<iptv_app::App>())
+    };
+    config.environment.idiom = Idiom::Desktop;
+    config.environment.os = Os::Linux;
+    let mut app = Headless::start_controlled(config).unwrap();
+    step(app.press("id:wizard-welcome-sports"));
+    step(app.wait_for("id:sports-timeline >> role:cell[/Northport – Lake City/]"));
+    step(app.press("id:sports-groups >> role:tab[NBA]"));
+    wait_text(&mut app, "sports-focused-event", "Northport – Lake City");
+
+    step(app.press("id:sports-screen >> role:button[Search]"));
+    step(app.type_text("id:search-field", "Northport"));
+    // The query's debounce is app time.
+    step(app.run_for(Duration::from_millis(200)));
+    let result = "id:search-screen >> role:button[Northport – Lake City]";
+    step(app.wait_for(result));
+    let panel = "id:menu-title";
+    let back = "id:menu-panel >> role:button[Back]";
+
+    for leave in ["escape", "back button", "escape again"] {
+        step(app.press(result));
+        wait_text(&mut app, "menu-title", "Northport – Lake City");
+        if leave == "back button" {
+            step(app.press(back));
+        } else {
+            step(app.press_key("escape"));
+        }
+        step(app.wait_for_gone(panel, Duration::from_secs(3)));
+        step(app.wait_for(result));
+        assert!(
+            app.screen().accessibility_state(result).unwrap().selected,
+            "after {leave}: the search is where it was"
+        );
+    }
+
+    step(app.press("id:search-screen >> role:button[Close]"));
+    step(app.wait_for_gone("id:search-screen", Duration::from_secs(3)));
+    wait_text(&mut app, "sports-focused-event", "Northport – Lake City");
+    assert!(
+        !app.screen().matches(panel).unwrap(),
+        "no panel is left open"
+    );
+}
+
 #[test]
 fn sports_master_setting_defaults_off_and_updates_the_live_rail() {
     fn here() {}

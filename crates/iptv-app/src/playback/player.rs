@@ -42,6 +42,7 @@ use crate::Playback;
 use crate::kit::tune_ticket::{TuneGroup, TuneId, TuneKind, TuneRequest};
 use crate::playback::seek;
 use crate::root::live_tune::admit_tile;
+use crate::stores::player::PlayerTuneReport;
 use crate::wiring::cast_playback::CastPlayback;
 use crate::wiring::runtime_owner::runtime;
 use crate::wiring::viewing::live_target;
@@ -54,6 +55,8 @@ use iptv_runtime::model::{
 mod airing;
 mod recover;
 pub(crate) mod resume;
+#[cfg(test)]
+mod tune_reports_tests;
 pub(crate) mod watch_time;
 
 pub(crate) use airing::has_sports_publication;
@@ -73,11 +76,6 @@ struct LiveHistory {
     key: String,
     group: Option<String>,
     keep_group: bool,
-}
-
-/// Starts `channel` live or from the archive.
-pub(crate) fn play(owner: Owner, channel: usize, playback: Playback, group: TuneGroup) {
-    crate::root::live_tune::tune(owner, channel, playback, group);
 }
 
 #[cfg(debug_assertions)]
@@ -151,12 +149,14 @@ pub(crate) fn restore_after_sports_stage(ui: Owner, previous: u64) {
 // Restoring a displaced transport must not earn the history entry
 // reserved for an explicit Try again on a superseded channel.
 fn reauthorize_airing(ui: Owner, surface: usize, attempt: SportsAttempt) {
-    crate::root::sports_tune::retry(
+    crate::root::player::report_to_tune(
         ui,
-        surface,
-        attempt.choice,
-        attempt.playback,
-        Reopen::Reauthorize,
+        PlayerTuneReport::Reopen {
+            surface,
+            choice: Box::new(attempt.choice),
+            playback: attempt.playback,
+            kind: Reopen::Reauthorize,
+        },
     );
 }
 
@@ -550,7 +550,7 @@ impl Player {
 
     fn stop_selection(self, ui: Owner) {
         let outcome = self.selection.with(Selection::stop);
-        crate::root::live_tune::notify(ui, outcome);
+        crate::root::player::report_to_tune(ui, PlayerTuneReport::Outcome(outcome));
     }
 
     pub(crate) fn reuse_selection(self, ui: Owner, id: TuneId, admitted: impl FnOnce()) -> bool {
@@ -589,7 +589,7 @@ impl Player {
         {
             self.record_live_history(ui, history);
         }
-        crate::root::live_tune::notify(ui, decision.outcome);
+        crate::root::player::report_to_tune(ui, PlayerTuneReport::Outcome(decision.outcome));
     }
 
     // Health accepts or rejects the event first, including failures from
@@ -620,12 +620,18 @@ impl Player {
     // Invalidate pre-admission work too. An old PIN or evidence reply
     // must not start a channel over a recording or a different playlist.
     fn leave_selection(self, ui: Owner) {
-        if let Some(epoch) = crate::root::live_tune::LiveTuneEpoch::of(ui)
-            && epoch.surface == 0
-        {
-            epoch.leave();
+        self.leave_live(ui, 0);
+    }
+
+    /// `surface` leaves live play. One order for every way out: the tune
+    /// retires first (its staged choice and parked resume go with it), then
+    /// the main selection ends and its outcome is delivered, so nothing the
+    /// outcome triggers can restore over the content being left.
+    fn leave_live(self, ui: Owner, surface: usize) {
+        crate::root::player::report_to_tune(ui, PlayerTuneReport::LeftLive { surface });
+        if surface == 0 {
+            self.stop_selection(ui);
         }
-        self.stop_selection(ui);
     }
 
     /// Leaves the current content (live, a replay, another movie or
@@ -1258,7 +1264,7 @@ fn stop_current(ui: nsh_core::prelude::Owner, handoff: Option<&iptv_core::parent
     let Some(native_player) = crate::root::player::try_player(ui) else {
         return;
     };
-    native_player.stop_selection(ui);
+    native_player.leave_live(ui, 0);
     crate::playback::seek::cancel(ui);
     native_player.resume.set(Resume::Finished);
     native_player.early.set(None);
@@ -1409,14 +1415,9 @@ fn close(owner: Owner, player: Player, surface: usize) {
     if !owner.is_live() {
         return;
     }
+    player.leave_live(owner, surface);
     if surface == 0 {
-        player.stop_selection(owner);
         player.finish_startup();
-    }
-    if let Some(epoch) = crate::root::live_tune::LiveTuneEpoch::of(owner)
-        && epoch.surface == surface
-    {
-        epoch.leave();
     }
     release_viewing(surface);
     cancel_resolve(surface);
@@ -1450,7 +1451,11 @@ pub(crate) fn reauthorize(ui: nsh_core::prelude::Owner, surface: usize, allowed:
         return;
     }
     let previous = stream.health.with_untracked(Health::session);
-    if surface == 0 && crate::root::sports_tune::defer_main_reauthorization(ui, previous) {
+    if surface == 0 && crate::root::player::main_choice_waiting(ui) {
+        crate::root::player::report_to_tune(
+            ui,
+            PlayerTuneReport::MainDisplaced { session: previous },
+        );
         return;
     }
     if let Some(attempt) = airing::attempt(ui, stream, previous) {
@@ -2444,19 +2449,27 @@ impl Player {
     }
 }
 
-/// From catch-up back to the live stream of the playing channel.
-pub fn go_live(ui: nsh_core::prelude::Owner) {
-    if let (Some(channel), Playback::CatchUp { .. }) = (
-        crate::root::player::playing_untracked(ui),
-        crate::root::player::playback_untracked(ui),
-    ) {
-        crate::playback::player::play(ui, channel, Playback::Live, TuneGroup::Continue);
-        crate::root::panels::present_started(ui, crate::root::panels::Started::InPlace);
+/// Why playback no longer belongs to the shown playlist.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SourceLeft {
+    /// Another playlist's data is shown (`data.rs`).
+    Replaced,
+    /// The playlist was deleted.
+    Removed(iptv_runtime::model::SourceId),
+}
+
+/// The one entry for a playlist that playback must leave: replaced by
+/// another, or removed. Each case runs its own steps in its own order
+/// (below); the runtime events call only this.
+pub fn source_left(ui: Owner, left: SourceLeft) {
+    match left {
+        SourceLeft::Replaced => replaced(ui),
+        SourceLeft::Removed(source) => removed(ui, source),
     }
 }
 
 /// Retire playback independent of the guide and forget the deleted source's last channel.
-pub fn forget_source(ui: Owner, source: iptv_runtime::model::SourceId) {
+fn removed(ui: Owner, source: iptv_runtime::model::SourceId) {
     if let Some(player) = crate::root::player::try_player(ui)
         && (player.vod.with_untracked(|vod| {
             vod.as_ref()
@@ -2490,7 +2503,7 @@ fn save_last_channel(
 /// Another playlist is about to be shown (`data.rs`): what plays and the
 /// channel history belong to the old one (channel keys are unique only
 /// within a playlist, so the new one may reuse the playing key).
-pub fn source_changed(ui: nsh_core::prelude::Owner) {
+fn replaced(ui: nsh_core::prelude::Owner) {
     let player = crate::root::player::player(ui);
     if player.resume_pending() {
         player.cancel_resume();
@@ -2801,7 +2814,12 @@ mod pending_archive_regressions {
             with_runtime(runtime.clone(), || {
                 crate::playback::player_keys::stop_playback(secondary);
                 start_secondary_admitted(secondary, 7);
-                play(secondary, 7, Playback::Live, TuneGroup::Current);
+                crate::playback::tune_entry::tune_channel(
+                    secondary,
+                    7,
+                    Playback::Live,
+                    TuneGroup::Current,
+                );
                 retry(secondary);
             });
             assert_eq!(main.playing_untracked(), Some(3));

@@ -100,12 +100,17 @@ pub(crate) fn apply(ui: nsh_core::prelude::Owner, event: RuntimeEvent) -> bool {
             cause,
         } => schedule_changed(ui, previous, current, cause),
         RuntimeEvent::SourceReady(resume) => crate::playback::player::source_ready(ui, resume),
-        RuntimeEvent::SourceChanged => crate::playback::player::source_changed(ui),
+        RuntimeEvent::SourceChanged => {
+            crate::playback::player::source_left(ui, crate::playback::player::SourceLeft::Replaced)
+        }
         RuntimeEvent::AccountStreams(limit) => crate::root::shared::apply(
             ui,
             crate::root::shared::SharedCommand::SetAccountStreams(limit),
         ),
-        RuntimeEvent::ForgetSource(source) => crate::playback::player::forget_source(ui, source),
+        RuntimeEvent::ForgetSource(source) => crate::playback::player::source_left(
+            ui,
+            crate::playback::player::SourceLeft::Removed(source),
+        ),
         RuntimeEvent::OpenPlaylists => crate::root::playlists::open(ui),
         RuntimeEvent::ClosePlaylists => crate::root::playlists::close(ui),
         RuntimeEvent::FirstRun => crate::root::wizard::open_first_run(ui),

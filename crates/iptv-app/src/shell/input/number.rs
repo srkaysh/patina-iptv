@@ -1,5 +1,5 @@
 //! Numeric keys select current displayed numbers, retaining identity until commit.
-use crate::kit::tune_ticket::TuneGroup;
+use crate::kit::tune_ticket::{TuneGroup, TuneIntent};
 use iptv_nav::Action;
 use nsh_core::prelude::*;
 use std::time::Duration;
@@ -58,9 +58,21 @@ fn commit(ui: nsh_core::prelude::Owner, identity: Option<iptv_search::ChannelId>
     {
         return;
     }
-    crate::guide::lists::show_channel(ui, channel);
-    crate::playback::player::play(ui, channel, crate::Playback::Live, TuneGroup::Current);
-    crate::root::panels::present_started(ui, crate::root::panels::Started::Watch);
+    let started = crate::root::live_tune::enter_after(
+        ui,
+        TuneIntent::Channel {
+            channel,
+            playback: crate::Playback::Live,
+            group: TuneGroup::Current,
+        },
+        || {
+            crate::guide::lists::show_channel(ui, channel);
+            true
+        },
+    );
+    if started {
+        crate::root::panels::present_started(ui, crate::root::panels::Started::Watch);
+    }
 }
 fn arm(ui: nsh_core::prelude::Owner) {
     let Some(surface) = crate::root::player::surface(ui) else {

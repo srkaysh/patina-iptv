@@ -1856,6 +1856,80 @@ fn a_saved_sports_notification_opens_details_without_a_delivery_receipt() {
     );
 }
 
+/// A reminder opens the Sports hub while a search is open. The hub covers
+/// the search and the search is back, with its query, when the hub closes.
+#[test]
+fn a_hub_opened_over_a_search_covers_it_and_the_search_returns_when_it_closes() {
+    use nsh_core::{
+        EventKind, EventPayload, PayloadValue, ROOT_ID, notifications::NotificationEvent,
+        time::Clock,
+    };
+
+    fn here() {}
+    let Some(home) = kickoff_test_home(std::any::type_name_of_val(&here)) else {
+        return;
+    };
+    let server = streams();
+    let now = crate::support::now().div_euclid(60) * 60;
+    let clock = Clock::manual(std::time::UNIX_EPOCH + Duration::from_secs((now + 2_700) as u64));
+    let mut fixture = launch_with_guide(
+        home,
+        &server,
+        false,
+        iptv_app::generated_sports_guide(now),
+        |config| {
+            config.clock = clock;
+            config.environment.notifications = true;
+        },
+    );
+    let app = &mut fixture.app;
+    step(app.set_viewport(Size::new(px(390.0), px(740.0))));
+    open_rail_item(app, "Sports hub");
+    step(app.press("id:sports-agenda-groups >> role:tab[NBA]"));
+    step(app.press("id:sports-agenda-events >> role:button[Northport – Summit]"));
+    wait_text(app, "menu-title", OTHER_GAME);
+    step(app.press("id:menu-panel >> role:menuitem[Remind me 10 minutes before the airing]"));
+    step(app.wait_for("id:menu-panel >> role:menuitem[Cancel reminder]"));
+    let saved = open_database(&fixture.path)
+        .unwrap()
+        .sports_reminders()
+        .unwrap();
+    let [saved] = saved.as_slice() else {
+        panic!("expected exactly one saved reminder");
+    };
+    let id = format!("patina-sports-{}", saved.key.0);
+    step(app.press_key("escape"));
+    step(app.wait_for_gone("id:menu-title", WAIT));
+    step(app.press("id:sports-corner-back"));
+    step(app.wait_for_gone("id:sports-screen", WAIT));
+
+    open_rail_item(app, "Search");
+    step(app.type_text("id:search-field", "Northport"));
+    step(app.run_for(DELAY));
+    step(app.wait_for("id:search-screen"));
+    app.engine().control().dispatch_event(
+        ROOT_ID,
+        EventKind::Notification,
+        EventPayload::Map(vec![(NotificationEvent::PRESSED, PayloadValue::Str(id))]),
+    );
+    wait_text(app, "menu-title", OTHER_GAME);
+    assert!(
+        app.screen().matches("id:sports-screen").unwrap(),
+        "the hub is open under the game's panel"
+    );
+    assert!(
+        !app.screen().matches("id:search-screen").unwrap(),
+        "the hub covers the search"
+    );
+
+    step(app.press_key("escape"));
+    step(app.wait_for_gone("id:menu-title", WAIT));
+    step(app.press("id:sports-corner-back"));
+    step(app.wait_for_gone("id:sports-screen", WAIT));
+    step(app.wait_for("id:search-screen"));
+    step(app.wait_for("id:search-screen >> role:button[/Northport/]"));
+}
+
 #[test]
 fn kickoff_watch_is_reachable_by_remote_in_the_hub() {
     use crate::headless::AppHeadlessExt as _;

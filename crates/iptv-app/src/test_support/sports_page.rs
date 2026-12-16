@@ -47,18 +47,15 @@ pub(super) fn mount(kit: Kit, touch: TouchHook, state: super::State) -> impl Int
     let today = interval(NOW - HOUR, NOW + 6 * HOUR);
     let owner = Owner::current();
     let sports = stored(None::<SportsStore>);
+    let surfaces = crate::stores::surfaces::SurfacesStore::new();
     let menu = MenuStore::new(
         0,
         FakeMenuPort::default(),
         LiveTaskPort,
         LiveNoticePort,
+        surfaces,
         MenuHooks {
             sports_rows: Rc::new(move |panel| sports.get()?.panel_rows(panel)),
-            sports_closed: Rc::new(move || {
-                if let Some(store) = sports.get() {
-                    store.panel_closed();
-                }
-            }),
             sports_choose: Rc::new(move |panel, item| {
                 sports
                     .get()
@@ -68,14 +65,6 @@ pub(super) fn mount(kit: Kit, touch: TouchHook, state: super::State) -> impl Int
         },
     );
     let hooks = Hooks {
-        open_panel: Rc::new(move |panel| {
-            menu.open_sports(panel, false);
-        }),
-        close_panel: Rc::new(move || {
-            if menu.sports_panel().is_some() {
-                menu.close_silent();
-            }
-        }),
         agenda: crate::kit::layout::sports_agenda,
         rail_items: Rc::new(|| {
             iptv_presentation::browse::rail_items_with_sports(
@@ -92,7 +81,7 @@ pub(super) fn mount(kit: Kit, touch: TouchHook, state: super::State) -> impl Int
             .then(|| Rc::new(|team, _| signal(generated_logo(&team))) as Rc<_>),
         ..Hooks::default()
     };
-    let store = SportsStore::new(hooks, NOW, today, window);
+    let store = SportsStore::new(hooks, surfaces, NOW, today, window);
     sports.replace(Some(store));
     let standard = [
         (

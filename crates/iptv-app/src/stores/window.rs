@@ -36,6 +36,7 @@ use crate::stores::remote_editor::RemoteEditorStore;
 use crate::stores::search::SearchStore;
 use crate::stores::settings_screen::SettingsStore;
 use crate::stores::shared::SharedStore;
+use crate::stores::surfaces::SurfacesStore;
 use crate::stores::tune::TuneStore;
 use crate::stores::updates::UpdatesStore;
 use crate::stores::vod::VodStore;
@@ -75,6 +76,7 @@ pub(crate) struct MainStores {
     pub(crate) search: SearchStore,
     pub(crate) settings: SettingsStore,
     pub(crate) shared: SharedStore,
+    pub(crate) surfaces: SurfacesStore,
     pub(crate) tune: TuneStore,
     pub(crate) updates: UpdatesStore,
     pub(crate) vod: VodStore,

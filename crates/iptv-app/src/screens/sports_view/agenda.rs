@@ -614,6 +614,7 @@ mod tests {
                     agenda: || true,
                     ..Hooks::default()
                 },
+                crate::stores::surfaces::SurfacesStore::new(),
                 100,
                 today,
                 window,
@@ -684,7 +685,13 @@ mod tests {
         let (owner, ()) = create_root(|| {
             let window = Interval::new(0, 200).unwrap();
             let nfl = LeagueKey("nfl".into());
-            let store = SportsStore::new(Hooks::default(), 100, window, window);
+            let store = SportsStore::new(
+                Hooks::default(),
+                crate::stores::surfaces::SurfacesStore::new(),
+                100,
+                window,
+                window,
+            );
             store.show(false);
             let roster: Vec<_> = ["Oak", "Birch"]
                 .into_iter()
@@ -728,7 +735,13 @@ mod tests {
         let _entered = runtime.enter();
         let (owner, ()) = create_root(|| {
             let window = Interval::new(0, 7_200).unwrap();
-            let store = SportsStore::new(Hooks::default(), 3_600, window, window);
+            let store = SportsStore::new(
+                Hooks::default(),
+                crate::stores::surfaces::SurfacesStore::new(),
+                3_600,
+                window,
+                window,
+            );
             let event = Event {
                 key: EventKey("generated-event".into()),
                 league: LeagueKey("nfl".into()),

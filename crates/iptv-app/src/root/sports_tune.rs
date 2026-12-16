@@ -295,23 +295,6 @@ pub(crate) fn staged_on_main(ui: Owner) -> bool {
     ui.is_live() && LiveTuneEpoch::of(ui).is_some_and(|epoch| epoch.staged_on_main())
 }
 
-/// A replacement owns the next open. Before reservation, remember which
-/// transport to restore if the viewer cancels or admission fails. Once
-/// reserved, the stage already owns that responsibility.
-pub(crate) fn defer_main_reauthorization(ui: Owner, session: u64) -> bool {
-    if !ui.is_live() {
-        return false;
-    }
-    let Some(epoch) = LiveTuneEpoch::of(ui) else {
-        return false;
-    };
-    let held = epoch.main_request().is_some();
-    if held {
-        epoch.send(Event::DeferReauthorization { session });
-    }
-    held
-}
-
 /// Retry the same selection through fresh airing, access and capacity checks.
 pub(crate) fn retry(
     ui: Owner,
@@ -753,7 +736,7 @@ fn admit(
             return;
         }
         if already_previewed {
-            fullscreen(ui);
+            crate::root::panels::present_started(ui, crate::root::panels::Started::Watch);
         }
         return;
     }
@@ -953,10 +936,6 @@ fn local_allowed(ui: Owner, owner: &Runtime, channel: usize) -> bool {
         && owner.cast_target().is_none()
         && !crate::root::cast::refuse_local_playback(ui)
         && player::allow_guide_channel(channel)
-}
-
-pub(super) fn fullscreen(ui: Owner) {
-    crate::root::panels::present_started(ui, crate::root::panels::Started::Watch);
 }
 
 /// The existing player remains the visible session while the candidate relay
@@ -1166,6 +1145,10 @@ pub(super) fn install_test_pending_reopen(
 }
 
 #[cfg(test)]
+#[path = "sports_tune/parked/tests.rs"]
+mod parked_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -1369,7 +1352,13 @@ mod tests {
                     .begin(iptv_presentation::playback::LiveHistoryTiming::OnFirstReady)
                     .expect("main tune 1");
                 assert!(install_test_pending(ui, &epoch, tune_1, None));
-                assert!(defer_main_reauthorization(ui, prior_session));
+                assert!(crate::root::player::main_choice_waiting(ui));
+                crate::root::live_tune::on_player_report(
+                    ui,
+                    crate::stores::player::PlayerTuneReport::MainDisplaced {
+                        session: prior_session,
+                    },
+                );
                 assert!(epoch.has_deferred_reauthorization());
                 assert!(staged_on_main(ui));
 
@@ -1587,6 +1576,99 @@ mod tests {
                     0,
                     "{leave:?}: the parked game is dropped, not restored"
                 );
+                fx.dispose();
+            })
+        });
+    }
+
+    /// The rule for a report that arrives while the tune is mid-sequence: it
+    /// steps the state as it is then, at once, and the effects the earlier
+    /// step had already returned run to their end. Here the viewer leaves
+    /// live (a report) from inside the restore a released stage asked for:
+    /// that restore still runs once, nothing is left parked or pending
+    /// afterwards, and nothing panics on the re-entrant step.
+    #[test]
+    fn a_report_arriving_inside_an_effect_steps_at_once_and_the_earlier_effects_finish() {
+        use crate::root::live_tune::LiveTuneEpoch;
+        use crate::stores::fakes::playback_controllers_tests::{
+            FixtureStores,
+            seeded::{SeedOptions, run_seeded_async},
+        };
+        use crate::stores::player::PlayerTuneReport;
+        use crate::stores::shared::SharedCommand;
+
+        run_seeded_async(SeedOptions::default(), move |env| {
+            Box::pin(async move {
+                let fx = FixtureStores::new(Rc::clone(&env.runtime));
+                let ui = fx.owner;
+                crate::root::shared::apply(ui, SharedCommand::SetLibraryShown(Some(env.source_id)));
+                let epoch = ui.run(|| {
+                    let epoch = LiveTuneEpoch::new(0);
+                    epoch.provide();
+                    provide(ui);
+                    epoch
+                });
+                let probe = crate::root::live_tune::RestoreProbe::default();
+                let sent = Rc::new(std::cell::Cell::new(0));
+                let tap_sent = Rc::clone(&sent);
+                let parked_after_report = Rc::new(std::cell::Cell::new(true));
+                let tap_parked = Rc::clone(&parked_after_report);
+                ui.run(|| {
+                    provide_context(probe.clone());
+                    provide_context(crate::root::live_tune::RestoreTap(Rc::new(move || {
+                        tap_sent.set(tap_sent.get() + 1);
+                        crate::root::live_tune::on_player_report(
+                            ui,
+                            PlayerTuneReport::LeftLive { surface: 0 },
+                        );
+                        // At once: the state is already stepped when the
+                        // report returns, before the effect finishes.
+                        tap_parked.set(epoch.has_parked_resume());
+                    })));
+                });
+                let mut prior_session = 0;
+                fx.player
+                    .main()
+                    .health
+                    .update(|h| prior_session = h.start(true, 1_000));
+
+                assert!(env.runtime.reserve_viewing(0, env.source_id));
+                let revision = env
+                    .runtime
+                    .viewing_reservation_revision(0)
+                    .expect("stage reservation");
+                let stage = Stage {
+                    surface: 0,
+                    revision,
+                    prior: prior_session,
+                };
+                install_test_pending_select(ui, &epoch, revision, prior_session)
+                    .expect("staged choice");
+                epoch.send(Event::Reopen {
+                    kind: WorkKind::Reauthorize,
+                    main_session: Some(prior_session),
+                    waiting_for_admission: true,
+                    starting: None,
+                });
+                assert!(epoch.has_parked_resume(), "a game is parked to resume");
+                probe.0.set(0);
+
+                // The choice is overtaken: its stage releases, and the
+                // restore that follows is where the viewer leaves live.
+                late(&epoch, &env.runtime, stage);
+
+                assert_eq!(sent.get(), 1, "the report arrived inside the restore");
+                assert!(
+                    !parked_after_report.get(),
+                    "the report stepped the state before its call returned"
+                );
+                assert_eq!(probe.0.get(), 1, "the restore already decided still ran");
+                assert!(
+                    !epoch.has_parked_resume() && !epoch.has_deferred_reauthorization(),
+                    "nothing stays parked after the report"
+                );
+                assert!(!staged_on_main(ui), "nothing stays staged");
+                assert!(!stage_active(stage, &env.runtime));
                 fx.dispose();
             })
         });
@@ -1950,6 +2032,349 @@ mod tests {
                     !stage_active(stage, &env.runtime),
                     "the reservation is released on the runtime that holds it"
                 );
+                fx.dispose();
+            })
+        });
+    }
+
+    fn watch_option(event: &str) -> iptv_core::sports::WatchOption {
+        let t = now();
+        iptv_core::sports::WatchOption {
+            event: iptv_core::sports::EventKey(event.into()),
+            channel: iptv_core::live::Identity {
+                source: 1,
+                incarnation: "generated".into(),
+                channel: "a".into(),
+            },
+            airing: iptv_core::sports::Interval::new(t - 600, t + 3_600).expect("valid interval"),
+            revision: String::new(),
+            name: "Channel".into(),
+            status: iptv_core::sports::WatchStatus::Confirmed,
+        }
+    }
+
+    /// A main request for `tune` whose rejection continuation sets `ran`.
+    fn test_request(
+        ui: Owner,
+        runtime: &Rc<Runtime>,
+        epoch: crate::root::live_tune::LiveTuneEpoch,
+        tune: TuneRequest,
+        destination: Destination,
+        ran: &Rc<Cell<bool>>,
+    ) -> Rc<Request> {
+        let ran = Rc::clone(ran);
+        Rc::new(Request {
+            ui,
+            owner: Rc::clone(runtime),
+            epoch,
+            tune,
+            choice: SportsOption::without_evidence(watch_option("generated-game")),
+            action: SportsPlaybackAction::WatchLive,
+            destination,
+            reopen: false,
+            control: InspectionControl::default(),
+            rejected: Cell::new(Some(Box::new(move || ran.set(true)))),
+        })
+    }
+
+    /// A request the viewer already replaced can still fail late (its stream
+    /// address lookup ends after the newer choice began). Its failure only
+    /// forgets its work: the continuation it carries (restore the hub's
+    /// focus, show details) belongs to a choice nobody is waiting on.
+    #[test]
+    fn a_replaced_request_that_fails_late_does_not_run_its_rejection_continuation() {
+        use crate::root::live_tune::LiveTuneEpoch;
+        use crate::stores::fakes::playback_controllers_tests::{
+            FixtureStores,
+            seeded::{SeedOptions, run_seeded_async},
+        };
+        use crate::stores::shared::SharedCommand;
+
+        run_seeded_async(SeedOptions::default(), |env| {
+            Box::pin(async move {
+                let fx = FixtureStores::new(Rc::clone(&env.runtime));
+                let ui = fx.owner;
+                crate::root::shared::apply(ui, SharedCommand::SetLibraryShown(Some(env.source_id)));
+                let epoch = ui.run(|| {
+                    let epoch = LiveTuneEpoch::new(0);
+                    epoch.provide();
+                    provide(ui);
+                    epoch
+                });
+                let (first_ran, second_ran) =
+                    (Rc::new(Cell::new(false)), Rc::new(Cell::new(false)));
+
+                let first = epoch
+                    .begin(LiveHistoryTiming::OnFirstReady)
+                    .expect("first tune");
+                assert!(install_test_pending(ui, &epoch, first, None));
+                let stale = test_request(
+                    ui,
+                    &env.runtime,
+                    epoch,
+                    first,
+                    Destination::Main,
+                    &first_ran,
+                );
+                // The newer choice takes over the main surface.
+                let second = epoch
+                    .begin(LiveHistoryTiming::OnFirstReady)
+                    .expect("second tune");
+                assert!(install_test_pending(ui, &epoch, second, None));
+                let newer = test_request(
+                    ui,
+                    &env.runtime,
+                    epoch,
+                    second,
+                    Destination::Main,
+                    &second_ran,
+                );
+                assert!(!stale.current(), "the first request was replaced");
+                assert!(newer.current());
+
+                stale.reject();
+                assert!(
+                    !first_ran.get(),
+                    "a replaced request's failure runs no continuation"
+                );
+
+                // Control: the request the viewer is waiting on still reports.
+                newer.reject();
+                assert!(
+                    second_ran.get(),
+                    "the current request's failure runs its continuation"
+                );
+                fx.dispose();
+            })
+        });
+    }
+
+    /// Accepts connections and never answers, so a link request to it stays
+    /// pending until it is cancelled.
+    struct SilentPortal {
+        address: String,
+        stopped: std::sync::Arc<std::sync::atomic::AtomicBool>,
+        worker: Option<std::thread::JoinHandle<()>>,
+    }
+
+    impl SilentPortal {
+        fn new() -> Self {
+            use std::sync::{Arc, atomic::AtomicBool};
+            let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            let address = listener.local_addr().unwrap().to_string();
+            let stopped = Arc::new(AtomicBool::new(false));
+            let stop = Arc::clone(&stopped);
+            let worker = std::thread::spawn(move || {
+                let mut held = Vec::new();
+                for stream in listener.incoming().flatten() {
+                    if stop.load(std::sync::atomic::Ordering::SeqCst) {
+                        break;
+                    }
+                    held.push(stream);
+                }
+            });
+            Self {
+                address,
+                stopped,
+                worker: Some(worker),
+            }
+        }
+
+        fn resolution(&self) -> (Resolution, Rc<iptv_guide::playback::PlaybackContext>) {
+            use iptv_guide::playback::{PlaybackContext, StalkerLink};
+            use iptv_providers::{
+                model::MacAddress,
+                stalker::{PortalMode, StalkerPortal, StalkerSession},
+            };
+            let portal = StalkerPortal::new(
+                &format!("http://{}/portal.php", self.address),
+                MacAddress::parse("00:1A:79:00:00:99").unwrap(),
+                PortalMode::Full,
+            )
+            .unwrap();
+            let session = StalkerSession::new(portal);
+            let context = Rc::new(PlaybackContext::stalker(session.clone()));
+            let link = Resolution::StalkerLink(Box::new(StalkerLink {
+                session,
+                cmd: "ffmpeg http://stream.example.test/held/1.ts".to_owned(),
+                channel_headers: Vec::new(),
+            }));
+            (link, context)
+        }
+    }
+
+    impl Drop for SilentPortal {
+        fn drop(&mut self) {
+            self.stopped
+                .store(true, std::sync::atomic::Ordering::SeqCst);
+            let _ = std::net::TcpStream::connect(&self.address);
+            if let Some(worker) = self.worker.take() {
+                let _ = worker.join();
+            }
+        }
+    }
+
+    /// Retiring a staged Sports choice cancels the stream address lookup it
+    /// may still be waiting on: the machine's `CancelStreamResolution` effect
+    /// reaches the runtime, for the Sports preview's purpose only.
+    #[test]
+    fn retiring_a_staged_choice_cancels_its_pending_stream_lookup() {
+        use crate::root::live_tune::LiveTuneEpoch;
+        use crate::stores::fakes::playback_controllers_tests::{
+            FixtureStores,
+            seeded::{SeedOptions, run_seeded_async},
+        };
+        use crate::stores::shared::SharedCommand;
+        use iptv_runtime::model::{ResolveFailure, StreamPurpose};
+
+        run_seeded_async(SeedOptions::default(), |env| {
+            Box::pin(async move {
+                let fx = FixtureStores::new(Rc::clone(&env.runtime));
+                let ui = fx.owner;
+                crate::root::shared::apply(ui, SharedCommand::SetLibraryShown(Some(env.source_id)));
+                let epoch = ui.run(|| {
+                    let epoch = LiveTuneEpoch::new(0);
+                    epoch.provide();
+                    provide(ui);
+                    epoch
+                });
+                let mut prior_session = 0;
+                fx.player
+                    .main()
+                    .health
+                    .update(|h| prior_session = h.start(true, 1_000));
+                assert!(env.runtime.reserve_viewing(0, env.source_id));
+                let revision = env
+                    .runtime
+                    .viewing_reservation_revision(0)
+                    .expect("stage reservation");
+                install_test_pending_select(ui, &epoch, revision, prior_session)
+                    .expect("staged choice");
+
+                let portal = SilentPortal::new();
+                let (resolution, context) = portal.resolution();
+                let other = SilentPortal::new();
+                let (other_resolution, other_context) = other.resolution();
+                let sports = env.runtime.resolve_stream(
+                    StreamPurpose::SportsPreview,
+                    resolution,
+                    Some(context),
+                );
+                // A lookup for another purpose is not this work's.
+                let unrelated = env.runtime.resolve_stream(
+                    StreamPurpose::External,
+                    other_resolution,
+                    Some(other_context),
+                );
+
+                epoch.advance();
+
+                assert_eq!(
+                    sports.await,
+                    Err(ResolveFailure::Cancelled),
+                    "the retired choice's lookup is cancelled"
+                );
+                env.runtime
+                    .cancel_stream_resolution(StreamPurpose::External);
+                assert_eq!(
+                    unrelated.await,
+                    Err(ResolveFailure::Cancelled),
+                    "control: only this cancel ended the other purpose's lookup"
+                );
+                fx.dispose();
+            })
+        });
+    }
+
+    /// Lets the other tasks on the executor run once, whatever the executor.
+    async fn yield_once() {
+        let mut yielded = false;
+        std::future::poll_fn(|cx| {
+            if yielded {
+                std::task::Poll::Ready(())
+            } else {
+                yielded = true;
+                cx.waker().wake_by_ref();
+                std::task::Poll::Pending
+            }
+        })
+        .await;
+    }
+
+    /// A tile's PIN prompt waits behind the main request (the window has one
+    /// PIN gate). When that request ends, the machine's wake effect drains
+    /// the queue: nothing else wakes it, because the gate was never open.
+    #[test]
+    fn ending_the_main_request_wakes_a_tile_prompt_waiting_behind_it() {
+        use crate::root::live_tune::LiveTuneEpoch;
+        use crate::stores::fakes::playback_controllers_tests::{
+            FixtureStores,
+            seeded::{SeedOptions, run_seeded_async},
+        };
+        use crate::stores::shared::SharedCommand;
+
+        run_seeded_async(SeedOptions::default(), |env| {
+            Box::pin(async move {
+                let fx = FixtureStores::new(Rc::clone(&env.runtime));
+                let ui = fx.owner;
+                crate::root::shared::apply(ui, SharedCommand::SetLibraryShown(Some(env.source_id)));
+                let epoch = ui.run(|| {
+                    let epoch = LiveTuneEpoch::new(0);
+                    epoch.provide();
+                    provide(ui);
+                    epoch
+                });
+                let ran = Rc::new(Cell::new(false));
+                // The tile's work is issued first: a new main choice would
+                // replace it. The main request is then held beside it.
+                let tile = epoch
+                    .auxiliary(TuneKind::Select(LiveHistoryTiming::OnStart))
+                    .expect("tile tune");
+                let main = TuneRequest {
+                    id: TuneId {
+                        owner: ui,
+                        surface: Some(0),
+                        origin: std::num::NonZeroU64::new(9_000).unwrap(),
+                    },
+                    kind: TuneKind::Select(LiveHistoryTiming::OnFirstReady),
+                };
+                assert!(install_test_pending(ui, &epoch, main, None));
+                let request =
+                    test_request(ui, &env.runtime, epoch, tile, Destination::NewTile, &ran);
+                assert!(request.current(), "the tile's work is the original");
+                let queued = || {
+                    Pending::of(ui)
+                        .and_then(|pending| pending.deferred_prompts.try_with(|queue| queue.len()))
+                        .expect("deferred queue")
+                };
+                Pending::of(ui)
+                    .expect("pending")
+                    .deferred_prompts
+                    .try_with(|queue| {
+                        queue.push(DeferredTilePrompt {
+                            request: Rc::clone(&request),
+                            required: Target::live(env.source_id.0, "generated"),
+                            waits: Waits::default(),
+                            prepared: None,
+                        });
+                    });
+                assert_eq!(queued(), 1);
+
+                // The main request ends: its work is forgotten.
+                epoch.send(Event::Forget {
+                    ticket: main.id.origin.get(),
+                    surface: main.id.surface,
+                });
+
+                // The drain runs as a task: yield until it has, a bounded
+                // number of times on the single-threaded executor.
+                for _ in 0..50 {
+                    if queued() == 0 {
+                        break;
+                    }
+                    yield_once().await;
+                }
+                assert_eq!(queued(), 0, "the waiting tile prompt was woken and drained");
                 fx.dispose();
             })
         });
