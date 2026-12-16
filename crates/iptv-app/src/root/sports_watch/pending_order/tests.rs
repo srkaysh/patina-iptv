@@ -1,10 +1,14 @@
 //! Order characterization for the pending Sports choice's three callers in
 //! `root/sports.rs` (tests only, no product change). Each test drives the
 //! caller through its real entry point and pins what the steps leave behind.
-//! Only the Sports-off order is pinned by a swap that fails (`close` before
-//! `abandon` resumes the predecessor instead of stopping it). Callers 1 and 3
-//! commute on their final state, so these tests protect the outcome, not the
-//! order of their steps. Channels, games and the playlist are synthetic.
+//! Where a step's reaction can be seen as it happens, the test records the
+//! order with an effect on the change itself (no clock): the video is shown
+//! after the choice is retired, the game guide is left before the choice is
+//! abandoned, the replay banner follows the full-screen entry. Two orders
+//! commute on final state and are not pinned: `HandOffThenTune`'s two steps,
+//! and `Fullscreen::Direct`'s full-screen entry against hiding the play bar.
+//! Sports off closes the hub after the abandon: a swap there is caught too.
+//! Channels, games and the playlist are synthetic.
 //!
 //! Each caller now leaves the choice through `leave_pending`:
 //! 1. The hub's "return to the video" hook: `Next::ReturnToVideo` (retire the
@@ -171,6 +175,95 @@ fn return_to_the_video_retires_a_waiting_choice_then_enters_full_screen() {
 }
 
 #[test]
+fn return_to_the_video_retires_the_choice_before_the_video_is_shown() {
+    run_seeded_async(SeedOptions::default(), |env| {
+        Box::pin(async move {
+            let lane = lane(&env);
+            let ui = lane.fx.owner;
+            let id = waiting_choice_over_connecting_channel(&lane, &env);
+            assert_eq!(pending_id(ui), Some(id));
+            // What the choice looked like each time the window went full
+            // screen. The effect reacts to the change itself, so the record
+            // is the order of the two steps, not a time.
+            let seen = Rc::new(std::cell::RefCell::new(Vec::new()));
+            ui.run({
+                let seen = Rc::clone(&seen);
+                move || {
+                    effect(move || {
+                        if crate::root::chrome::mode(ui) == ViewMode::Fullscreen {
+                            seen.borrow_mut().push(untracked(|| pending_id(ui)));
+                        }
+                    });
+                }
+            });
+            assert!(
+                seen.borrow().is_empty(),
+                "precondition: not full screen yet"
+            );
+
+            assert!(leave_pending(ui, Next::ReturnToVideo));
+
+            assert_eq!(
+                *seen.borrow(),
+                vec![None],
+                "the video is shown once, after the waiting choice was retired"
+            );
+            lane.fx.dispose();
+        })
+    });
+}
+
+#[test]
+fn return_to_the_video_stops_when_retiring_the_choice_leaves_nothing_to_return_to() {
+    run_seeded_async(SeedOptions::default(), |env| {
+        Box::pin(async move {
+            let lane = lane(&env);
+            let ui = lane.fx.owner;
+            let id = waiting_choice_over_connecting_channel(&lane, &env);
+            assert_eq!(pending_id(ui), Some(id));
+            assert!(
+                untracked(|| crate::root::player::can_return(ui)),
+                "precondition: before the retire there is something to return to"
+            );
+            // A reaction to the retire ends what the viewer could return to
+            // (the window stops the player). It reacts to the change itself,
+            // so it runs between the two checks, with no clock.
+            ui.run({
+                let player_store = lane.fx.player_store;
+                move || {
+                    effect(move || {
+                        let retired = state(ui)
+                            .expect("sports watch state")
+                            .pending
+                            .with(|slot| slot.is_none());
+                        if retired {
+                            untracked(|| player_store.command(PlayerCommand::SetPlaying(None)));
+                        }
+                    });
+                }
+            });
+
+            let ran = leave_pending(ui, Next::ReturnToVideo);
+
+            assert!(!ran, "nothing is left to return to: no video step");
+            assert_eq!(pending_id(ui), None, "the choice was still retired");
+            assert!(!untracked(|| crate::root::player::can_return(ui)));
+            assert_ne!(
+                crate::root::chrome::mode_untracked(ui),
+                ViewMode::Fullscreen,
+                "no full screen over a stopped player"
+            );
+            assert_eq!(
+                crate::root::panels::shown_untracked(ui),
+                Shown::Hidden,
+                "no panel either"
+            );
+            lane.fx.dispose();
+        })
+    });
+}
+
+#[test]
 fn return_to_the_video_with_nothing_to_return_to_touches_nothing() {
     run_seeded_async(SeedOptions::default(), |env| {
         Box::pin(async move {
@@ -276,6 +369,71 @@ fn turning_sports_off_abandons_the_pending_choice_and_closes_the_hub() {
                 "a connecting predecessor without PriorLive is stopped, not resumed"
             );
             assert!(!lane.store.is_open(), "the hub is closed");
+            lane.fx.dispose();
+        })
+    });
+}
+
+/// Opens the Live TV guide on a game (a synthetic scheduled fixture, no
+/// listed channels), so the window is on the game guide.
+fn open_a_game_guide(ui: Owner) {
+    let start = now() + 3_600;
+    let event = iptv_core::sports::Event {
+        key: EventKey("event-guide".into()),
+        league: iptv_core::sports::LeagueKey("generated-league".into()),
+        participants: Vec::new(),
+        interval: iptv_core::sports::Interval::new(start, start + 3_600),
+        status: iptv_core::sports::EventStatus::Scheduled,
+        scores: None,
+    };
+    crate::guide::lists::look_for_game(ui, event, None, now());
+}
+
+fn on_a_game_guide(ui: Owner) -> bool {
+    untracked(|| {
+        crate::root::guide::store(ui).is_some_and(|guide| guide.facts().game_guide.is_some())
+    })
+}
+
+#[test]
+fn leaving_for_sports_off_leaves_the_game_guide_before_it_abandons_the_choice() {
+    run_seeded_async(SeedOptions::default(), |env| {
+        Box::pin(async move {
+            let lane = lane(&env);
+            let ui = lane.fx.owner;
+            let id = waiting_choice_over_connecting_channel(&lane, &env);
+            open_a_game_guide(ui);
+            assert!(on_a_game_guide(ui), "precondition: the game guide is open");
+            assert_eq!(pending_id(ui), Some(id));
+            // What the choice looked like each time the window left the game
+            // guide. The effect reacts to the change itself, so the record
+            // is the order of the two steps, not a time.
+            let left_with = Rc::new(std::cell::RefCell::new(Vec::new()));
+            ui.run({
+                let left_with = Rc::clone(&left_with);
+                move || {
+                    effect(move || {
+                        let guide = crate::root::guide::store(ui).expect("guide store");
+                        if guide.facts().game_guide.is_none() {
+                            left_with.borrow_mut().push(untracked(|| pending_id(ui)));
+                        }
+                    });
+                }
+            });
+            assert!(left_with.borrow().is_empty(), "precondition: still on it");
+
+            // The Sports-off effect runs this with the window's own
+            // reactions deferred until it ends; called here directly, each
+            // step's reaction is seen as it happens.
+            assert!(leave_pending(ui, Next::Disabled));
+
+            assert!(!on_a_game_guide(ui), "turning Sports off leaves the guide");
+            assert_eq!(pending_id(ui), None, "and abandons the choice");
+            assert_eq!(
+                *left_with.borrow(),
+                vec![Some(id)],
+                "the guide was left while the choice was still waiting"
+            );
             lane.fx.dispose();
         })
     });
@@ -402,9 +560,10 @@ fn a_pre_kickoff_pick_with_nothing_pending_still_tunes_the_channel() {
 
 // ---- 4. how `commit` presents a started choice ----------------------------
 //
-// `Fullscreen::Direct` (every start but the hub's) enters full screen and then
-// hides the play bar, with no panel of its own; `WithPlayingPanel` (the hub's
-// "watch") presents through `panels::present_started`. A replay with a fixture
+// `Fullscreen::Direct` (every start but the hub's) enters full screen and hides
+// the play bar (the two commute: no test claims an order), with no panel of
+// its own; `WithPlayingPanel` (the hub's "watch") presents through
+// `panels::present_started`. A replay with a fixture
 // start adds the banner after either, unless the viewer is being asked. These
 // pass on the base and pin what the viewer sees.
 
@@ -543,6 +702,27 @@ fn a_direct_replay_with_a_fixture_start_shows_the_banner_after_full_screen() {
             playing_channel_zero(&lane, &env);
             guide_with_the_play_bar_up(ui);
 
+            // Each step as the window sees it, in the order it happens: the
+            // effects react to the change itself, so this is no clock.
+            let steps = Rc::new(std::cell::RefCell::new(Vec::new()));
+            ui.run({
+                let steps = Rc::clone(&steps);
+                move || {
+                    let seen = Rc::clone(&steps);
+                    effect(move || {
+                        if crate::root::chrome::mode(ui) == ViewMode::Fullscreen {
+                            seen.borrow_mut().push("full screen");
+                        }
+                    });
+                    effect(move || {
+                        if crate::root::panels::shown(ui) == Shown::Banner {
+                            steps.borrow_mut().push("banner");
+                        }
+                    });
+                }
+            });
+            assert!(steps.borrow().is_empty(), "precondition: nothing shown yet");
+
             commit_choice(
                 &lane,
                 Some(Fullscreen::Direct),
@@ -552,15 +732,16 @@ fn a_direct_replay_with_a_fixture_start_shows_the_banner_after_full_screen() {
             );
 
             assert_eq!(
+                *steps.borrow(),
+                vec!["full screen", "banner"],
+                "the replay's banner follows the full-screen entry"
+            );
+            assert_eq!(
                 crate::root::chrome::mode_untracked(ui),
                 ViewMode::Fullscreen
             );
             assert!(!crate::root::play_bar::shown(ui));
-            assert_eq!(
-                crate::root::panels::shown_untracked(ui),
-                Shown::Banner,
-                "the replay's banner follows the full-screen entry"
-            );
+            assert_eq!(crate::root::panels::shown_untracked(ui), Shown::Banner,);
             lane.fx.dispose();
         })
     });
