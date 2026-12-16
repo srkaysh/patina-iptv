@@ -14,6 +14,7 @@ mod limits;
 mod lists;
 mod paths;
 mod round_two;
+mod seams;
 mod source;
 mod stability;
 mod stores;
