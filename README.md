@@ -172,7 +172,8 @@ Some buttons appear only when they apply:
 - **Listen to this** in multiview chooses which screen you hear.
 - **Live games** follows **TV guide** while a game plays (Sports). It opens a
   strip of the Sports Hub and the other live games your channels show, your
-  teams first, then the recently watched channels. Scores never show. The top
+  teams first, then the recently watched channels. A channel name shows its
+  score only when **Show scores** is on and no replay is playing. The top
   line then names the matchup, with **LIVE**, or a grey **NOT VERIFIED** when
   nothing confirms that the channel shows the game.
 - **Search** can be added to the play bar in **Settings → Playback → Play bar**

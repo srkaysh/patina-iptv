@@ -705,7 +705,10 @@ Upcoming, Postponed or Canceled), the channel and how sure Patina is: **On your 
 **Confirmed on this TV** (the viewer said so) or **Not verified**. When the
 session shows scores, live Sports playback, announcements, play bar tiles,
 Live games tiles and Recently Watched lists show scores too. Replays and
-**Watch from kickoff** keep scores hidden for the duration of that playback.
+**Watch from kickoff** keep scores hidden for the duration of that playback,
+in every window. Back from such a replay keeps that game's score hidden in the
+hub, its preview caption and Search, and the game panel withholds **Show the
+score** for it. Player windows follow the main window's replay.
 Back from a replay started in Sports returns to its game. Back from the same
 programme opened through Live TV returns to the guide.
 A replay banner names kickoff when the archive opens there. If the archive
