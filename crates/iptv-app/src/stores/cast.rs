@@ -219,7 +219,9 @@ struct Scans {
 /// Per-window store for Cast, AirPlay, and receiver pairing prompts.
 #[derive(Clone, Copy)]
 pub(crate) struct CastStore {
-    owner: Owner,
+    /// The window root this store was built on. A handle that outlives a
+    /// caller's child owner must be tied to this one.
+    pub(crate) owner: Owner,
     state: Signal<State>,
     busy: Memo<bool>,
     paused_intent: Memo<Option<bool>>,
@@ -2543,10 +2545,6 @@ mod eligibility_tests {
                 hooks(),
             );
             let player = crate::playback::player::Player::new();
-            player.bind_cast(crate::wiring::cast_playback::CastPlayback::new(
-                Owner::current(),
-                store,
-            ));
             provide_context(player);
             FixtureStores::default().with(store).provide();
             let evaluations = Rc::new(std::cell::Cell::new(0usize));
@@ -2748,10 +2746,6 @@ mod eligibility_tests {
                         h,
                     );
                     let player = crate::playback::player::Player::new();
-                    player.bind_cast(crate::wiring::cast_playback::CastPlayback::new(
-                        Owner::current(),
-                        store,
-                    ));
                     provide_context(player);
                     FixtureStores::default().with(store).provide();
                     store

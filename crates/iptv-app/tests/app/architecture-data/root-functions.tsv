@@ -25,7 +25,7 @@ root/cast.rs	picker_open	entry-point	Both windows build and bind the play bar, a
 root/cast.rs	refuse_local_playback	forwarder	-
 root/cast.rs	select_airplay	entry-point	Both windows build and bind the play bar, and closed windows can deliver late events.
 root/cast.rs	show_airplay_setup	entry-point	Settings::apply_effect retains save_and_notify across the PIN gate; save_and_notify calls this hook.
-root/cast.rs	store	builder-or-workflow	-
+root/cast.rs	store	fact	-
 root/cast.rs	supports	entry-point	Both windows build and bind the play bar, and closed windows can deliver late events.
 root/cast.rs	volume	entry-point	The root workflow is invoked with a live or retired window Owner. Retain its centrally defined absence answer.
 root/channels_list.rs	back	entry-point	-

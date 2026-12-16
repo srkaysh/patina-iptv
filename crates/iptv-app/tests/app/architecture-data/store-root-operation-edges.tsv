@@ -319,6 +319,7 @@ playback/play_bar/progress.rs	stores::play_bar::PlayBarCommand
 playback/play_bar/progress.rs	stores::play_bar::PlayBarStore
 playback/play_bar/strip.rs	stores::play_bar::PlayBarCommand
 playback/play_bar/strip.rs	stores::play_bar::PlayBarStore
+playback/player.rs	root::cast::store
 playback/player.rs	root::chrome::ChromeCommand
 playback/player.rs	root::chrome::apply
 playback/player.rs	root::chrome::mode_untracked
@@ -1302,6 +1303,7 @@ shell/app.rs	stores::guide_inspect::GuideInspectHooks
 shell/app.rs	stores::guide_inspect::GuideInspectStore
 shell/app.rs	stores::guide_repair::GuideRepairHooks
 shell/app.rs	stores::guide_repair::GuideRepairStore
+shell/app.rs	stores::menu::MenuStore
 shell/app.rs	stores::organization::OrganizationStore
 shell/app.rs	stores::panels::PanelsStore
 shell/app.rs	stores::parental::ParentalHooks
