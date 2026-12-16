@@ -30,7 +30,6 @@ fn describe(report: &PlayerReport) -> String {
             kind,
         } => format!("continued {surface} {previous}->{next} {kind:?}"),
         PlayerReport::LeftLive { surface } => format!("left-live {surface}"),
-        PlayerReport::Reopen { surface, kind, .. } => format!("reopen {surface} {kind:?}"),
         PlayerReport::MainDisplaced { session } => format!("main-displaced {session}"),
     }
 }

@@ -41,6 +41,12 @@ mod pending_order_tests;
 #[cfg(test)]
 mod selection_orders_tests;
 
+mod airing;
+pub(crate) use airing::{
+    can_reuse, event_playing, has_publication, holds, mark_event, record_attempt, reopen,
+    replay_kickoff, retry_channel,
+};
+
 #[cfg(test)]
 mod airing_orders_tests;
 
@@ -202,6 +208,8 @@ struct Watch {
     shown: Stored<Option<(Identity, EventKey)>>,
     /// A timed PIN grant can expire while the strip is open.
     access_tick: Signal<u64>,
+    /// The game each surface opened, valid while its session lasts.
+    airing: Stored<airing::Records>,
 }
 
 impl Watch {
@@ -268,6 +276,7 @@ pub(crate) fn provide(ui: Owner) {
         answers: signal(0),
         shown: stored(None),
         access_tick: signal(0),
+        airing: stored(airing::records()),
     };
     provide_context(watch);
     let _access_timer = set_interval(std::time::Duration::from_secs(1), move || {
@@ -972,7 +981,7 @@ pub(crate) fn replay_playing_here(ui: Owner) -> bool {
 fn sports_playback_active(ui: Owner) -> bool {
     let Some(watch) = state(ui) else { return false };
     (0..crate::playback::player::SURFACES)
-        .any(|surface| crate::playback::player::has_sports_publication(ui, surface))
+        .any(|surface| has_publication(ui, surface))
         || (watch.pending.with(Option::is_some) && crate::root::sports::store(ui).is_some())
         || replay_game(ui).is_some()
         || (crate::root::player::playback(ui) == Playback::Live

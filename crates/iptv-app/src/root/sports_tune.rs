@@ -465,7 +465,7 @@ impl Request {
 /// Whether the current session already previewed this event. UI uses this
 /// only to suppress the first-OK chooser. Selection revalidates all authority.
 pub(crate) fn playing_action(ui: Owner, choice: &SportsOption) -> Option<SportsPlaybackAction> {
-    player::sports_event_playing(ui, &choice.option).map(|playback| match playback {
+    crate::root::sports_watch::event_playing(ui, &choice.option).map(|playback| match playback {
         Playback::Live => SportsPlaybackAction::WatchLive,
         Playback::CatchUp { .. } => SportsPlaybackAction::StartOver,
     })
@@ -725,11 +725,11 @@ fn admit(
         && !request.reopen
         && !staged_on_main(ui)
         && owner.parental_allowed(&target)
-        && player::can_reuse_sports(ui, channel, playback, &authority, option)
+        && crate::root::sports_watch::can_reuse(ui, channel, playback, &authority, option)
     {
-        let already_previewed = player::sports_event_playing(ui, option) == Some(playback);
+        let already_previewed = crate::root::sports_watch::event_playing(ui, option) == Some(playback);
         if !request.epoch.reuse_selection(request.tune.id, || {
-            player::mark_sports_event(ui, request.choice.clone(), playback, already_previewed);
+            crate::root::sports_watch::mark_event(ui, request.choice.clone(), playback, already_previewed);
             request.finish();
         }) {
             request.reject();
@@ -1062,7 +1062,7 @@ fn prepare(
                         Some(prepared),
                     );
                     if let Some(session) = opened {
-                        player::record_sports_attempt(
+                        crate::root::sports_watch::record_attempt(
                             ui,
                             0,
                             session,
@@ -1079,7 +1079,7 @@ fn prepare(
                     if let Some(session) =
                         player::start_tile_prepared(ui, stage.surface, channel, prepared)
                     {
-                        player::record_sports_attempt(
+                        crate::root::sports_watch::record_attempt(
                             ui,
                             stage.surface,
                             session,

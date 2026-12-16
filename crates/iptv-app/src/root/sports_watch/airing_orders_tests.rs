@@ -16,14 +16,12 @@ use iptv_core::playback::{PlaySource, PlayerState};
 
 use super::*;
 use crate::root::live_tune::LiveTuneEpoch;
-use crate::root::player::TestTuneHooks;
 use crate::stores::fakes::playback_controllers_tests::{
     FixtureStores, record_effect,
     seeded::{SeedOptions, SeededEnv, run_seeded_async},
 };
-use crate::stores::player::PlayerTuneReport;
+use crate::stores::player::PlayerListener;
 use crate::stores::shared::SharedCommand;
-use nsh_core::prelude::provide_context;
 
 /// What a Sports start hands the player, as the Sports side builds it.
 struct Prepared {
@@ -46,13 +44,7 @@ fn start_tile(ui: Owner, surface: usize, channel: usize, prepared: Prepared) {
             if let Some(session) =
                 crate::playback::player::start_tile_prepared(ui, surface, channel, open)
             {
-                crate::playback::player::record_sports_attempt(
-                    ui,
-                    surface,
-                    session,
-                    prepared.choice,
-                    Playback::Live,
-                );
+                record_attempt(ui, surface, session, prepared.choice, Playback::Live);
             }
         });
     });
@@ -73,49 +65,50 @@ fn start_main(ui: Owner, channel: usize, prepared: Prepared) {
                 .expect("a player");
             let session = begun.session;
             crate::playback::player::open_main(ui, begun, Some(open));
-            crate::playback::player::record_sports_attempt(
-                ui,
-                0,
-                session,
-                prepared.choice,
-                Playback::Live,
-            );
+            record_attempt(ui, 0, session, prepared.choice, Playback::Live);
         });
     });
 }
 
 /// Whether `surface`'s publication is a Sports game's.
 fn publication(ui: Owner, surface: usize) -> bool {
-    crate::playback::player::has_sports_publication(ui, surface)
+    has_publication(ui, surface)
 }
 
 /// Marks the playing session as the game `choice` (a guide session promoted
 /// to it).
 fn promote(ui: Owner, choice: iptv_runtime::sports::SportsOption) {
-    crate::playback::player::mark_sports_event(ui, choice, Playback::Live, true);
-}
-
-/// Counts the reopens of a game the player asks Sports for.
-fn reopens(fx: &FixtureStores) -> Rc<Cell<usize>> {
-    let count = Rc::new(Cell::new(0));
-    let sink = Rc::clone(&count);
-    fx.owner.run(|| {
-        provide_context(TestTuneHooks {
-            report: Rc::new(move |report| {
-                if matches!(report, PlayerTuneReport::Reopen { .. }) {
-                    sink.set(sink.get() + 1);
-                }
-            }),
-            entry: Rc::new(|_| {}),
-        });
-    });
-    count
+    mark_event(ui, choice, Playback::Live, true);
 }
 
 // ---- fixtures ----------------------------------------------------------------
 
 fn window(env: &SeededEnv) -> FixtureStores {
-    let fx = FixtureStores::new(Rc::clone(&env.runtime));
+    install(env, FixtureStores::new(Rc::clone(&env.runtime)))
+}
+
+/// A window whose player counts the reopens Sports takes (the opener's
+/// claim, through the window's own listener); the claim is not carried out.
+fn window_counting_reopens(env: &SeededEnv) -> (FixtureStores, Rc<Cell<usize>>) {
+    let count = Rc::new(Cell::new(0));
+    let sink = Rc::clone(&count);
+    let fx = FixtureStores::with_listener(Rc::clone(&env.runtime), move |wired| {
+        let holds = Rc::clone(&wired.opener_holds);
+        PlayerListener {
+            reopen: Rc::new(move |surface, session, _| {
+                let claimed = holds(surface, session);
+                if claimed {
+                    sink.set(sink.get() + 1);
+                }
+                claimed
+            }),
+            ..wired
+        }
+    });
+    (install(env, fx), count)
+}
+
+fn install(env: &SeededEnv, fx: FixtureStores) -> FixtureStores {
     let ui = fx.owner;
     crate::root::shared::apply(ui, SharedCommand::SetLibraryShown(Some(env.source_id)));
     ui.run(|| {
@@ -288,9 +281,8 @@ fn reauthorizing_reopens_a_game_until_its_promoted_live_airing_has_ended() {
     for (promoted, ends_in, expect_reopens, new_session) in cases {
         run_seeded_async(SeedOptions::default(), move |env| {
             Box::pin(async move {
-                let fx = window(&env);
+                let (fx, count) = window_counting_reopens(&env);
                 let ui = fx.owner;
-                let count = reopens(&fx);
                 start_main(ui, 1, game(&env, 1, ends_in));
                 ready(&fx);
                 if promoted {
