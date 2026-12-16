@@ -1019,6 +1019,8 @@ fn back_to_the_hub_and_search_keep_the_replayed_games_score_hidden() {
     step(app.press("role:button[Show scores]"));
     step(app.wait_for("role:button[Hide scores]"));
     league_agenda(app);
+    // Control: with Show scores on, this hub shows the live score 1–0.
+    step(app.wait_for("id:sports-screen >> text:/1–0/"));
     open_panel(app, MAIN);
     let before = iptv_app::player_opens(0);
     step(app.press("id:menu-panel >> role:menuitem[/^Watch from kick-off/]"));
@@ -1048,6 +1050,7 @@ fn back_to_the_hub_and_search_keep_the_replayed_games_score_hidden() {
             .accessibility_state(&replayed)
             .is_ok_and(|state| state.selected)
     };
+    step(app.wait_for(&replayed));
     // The first key reveals the remote focus; the next moves it.
     for _ in 0..3 {
         if !focused(app) {

@@ -75,7 +75,7 @@ impl GuideHeader {
             viewport.width.0,
             viewport.height.0,
             size.get(),
-            crate::wiring::settings::text_factor(),
+            crate::kit::scale::text_factor(),
             false,
         )
     }

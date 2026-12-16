@@ -7,6 +7,7 @@ mod measure;
 mod model;
 mod report;
 mod scan;
+pub(super) mod sites;
 pub(super) mod source;
 mod walk;
 

@@ -142,6 +142,7 @@ class RevisionReport(NamedTuple):
     inventory: dict[tuple[str, str, str], str] | None
     counts: dict[tuple[str, str], int] | None = None
     categories: Categories | None = None
+    workflow: "WorkflowScan | None" = None
 
 
 def git(*args):
@@ -380,6 +381,81 @@ def pair_budgets(out, ref):
     heading(out, "Named budget entries", ("Consumer", "Owner", "Step", "Action", "Operation", "Reason"), changes)
 
 
+class WorkflowScan(NamedTuple):
+    """The functions that command two or more other features, from one scan."""
+    sites: dict[tuple[str, str], tuple[frozenset[str], str]]
+    unmapped: list[str]
+    registry: dict[tuple[str, str], tuple[str, str, str]]
+
+
+def workflow_scan(ref):
+    """Read a scan's workflow sites and the registry. None when the revision has no scan."""
+    rows = load_rows(ref, "workflow-sites", 4, key_columns=2)
+    if rows is None:
+        return None
+    unmapped = [row[0] for row in load_rows(ref, "workflow-sites-unmapped", 1) or []]
+    registry = {
+        (file, function): (kind, workflow, reason)
+        for file, function, kind, workflow, reason in load_rows(ref, "operation-owners", 5, key_columns=2) or []
+    }
+    return WorkflowScan(
+        {(file, function): (frozenset(features.split(",")), steps) for file, function, features, steps in rows},
+        unmapped,
+        registry,
+    )
+
+
+def new_workflow_sites(head, base):
+    """Functions that command a feature they did not command at the merge base.
+
+    A function that is a registered owner or leave is exempt. So is one that only
+    moved to another file with the same features. No count is kept: a gate that
+    counted was deleted for conflicting on nearly every PR.
+    """
+    moved = {}
+    if base is not None:
+        for (_, function), (features, _) in base.sites.items():
+            moved.setdefault(function, set()).add(features)
+    flagged = []
+    for key, (features, steps) in sorted(head.sites.items()):
+        if key in head.registry:
+            continue
+        before = base.sites.get(key, (frozenset(), ""))[0] if base is not None else frozenset()
+        grown = features - before
+        if not grown or features in moved.get(key[1], ()):
+            continue
+        flagged.append((*key, ", ".join(sorted(features)), ", ".join(sorted(grown)), steps.replace(";", " → ")))
+    return flagged
+
+
+def workflow_section(out, head, base):
+    """First section of the summary: the functions this PR newly makes workflow sites."""
+    out.extend(["", "### Workflow sites", ""])
+    if head is None:
+        out.append("No workflow scan for the head revision, so this section is empty.")
+        return
+    if head.unmapped:
+        # Never drop a file quietly: a file with no feature cannot be checked.
+        raise ValueError(
+            "source files with no feature in architecture-data/feature-map.tsv: " + ", ".join(head.unmapped)
+        )
+    if base is None:
+        out.append("No workflow scan for the merge base, so nothing can be called new.")
+        return
+    flagged = new_workflow_sites(head, base)
+    if not flagged:
+        out.append("No function newly commands two or more other features outside the registry.")
+        return
+    out.extend([
+        "Each function below newly commands two or more other features on one path and is not in "
+        "`operation-owners.tsv`. Answer each in the PR body, under `Workflow sites`: "
+        "`owner: <workflow>` (the function runs the sequence; add its row), `leave: <reason>` "
+        "(callers run different steps under different conditions; add its row), or `fix: <what>`.",
+        "",
+        *table(("File", "Function", "Commands", "New", "Steps in order"), flagged),
+    ])
+
+
 def render(ref, label, *, required=False):
     out = [f"## {label}", ""]
     needs = load_rows(ref, "converted-store-needs", 3, required=required, key_columns=2)
@@ -435,7 +511,7 @@ def render(ref, label, *, required=False):
         heading(out, "Playback operations on chooser", ("Playback files", "Playback root files", "Sum", "Distinct"), [
             playback_chooser,
         ])
-    return RevisionReport(out, dict(architecture), inventory, counts, classified)
+    return RevisionReport(out, dict(architecture), inventory, counts, classified, workflow_scan(ref))
 
 
 def scenario_timings(directory):
@@ -484,6 +560,7 @@ def count_changes(out, head, base):
 
 def compare(head, base, head_label, base_label):
     parts = [f"## {head_label} · {base_label}"]
+    workflow_section(parts, head.workflow, base.workflow)
     crossing_changes(parts, head.inventory, base.inventory)
     architecture_changes(parts, head.architecture, base.architecture)
     count_changes(parts, head.counts, base.counts)

@@ -60,11 +60,7 @@ fn commit(ui: nsh_core::prelude::Owner, identity: Option<iptv_search::ChannelId>
     }
     crate::guide::lists::show_channel(ui, channel);
     crate::playback::player::play(ui, channel, crate::Playback::Live, TuneGroup::Current);
-    crate::root::chrome::apply(
-        ui,
-        crate::root::chrome::ChromeCommand::ApplyMode(crate::kit::mode::Action::EnterFullscreen),
-    );
-    crate::root::panels::show_playing(ui);
+    crate::root::panels::present_started(ui, crate::root::panels::Started::Watch);
 }
 fn arm(ui: nsh_core::prelude::Owner) {
     let Some(surface) = crate::root::player::surface(ui) else {

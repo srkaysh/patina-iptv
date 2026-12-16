@@ -10,7 +10,8 @@ fix is a new version.
 
 The macOS and Windows packages are platform-signed only when the signing
 credentials exist. Each signing job records what it did (`signing`), and the
-release notes then say plainly which packages are unsigned previews (`notes`).
+release notes then give the Downloader install steps and say plainly which
+packages are unsigned previews (`notes`).
 
 Usage (with GH_TOKEN and GH_REPO in the environment for checksums/publish):
   publish-release.py checksums DIR TAG          refuse a public release, write DIR/SHA256SUMS
@@ -164,13 +165,20 @@ def platform_signed(directory, platform):
     return record["signed"]
 
 
+INSTALL_NOTES = """## Install on Android TV and Fire TV
+
+Install the Downloader app, enter the code **8871993**, and allow installs from Downloader. The code always installs the latest stable release, which is not necessarily this one. Beta releases come through **Settings → General → Update channel**. The link behind the code is https://github.com/teng-lin/patina-iptv/releases/latest/download/Patina-android.apk.
+
+"""
+
+
 def release_notes(directory):
-    """Describe the actual signing result for every desktop preview."""
+    """The Downloader install steps, then the actual signing result for every desktop preview."""
     states = {platform: platform_signed(directory, platform) for platform in SIGNED_PLATFORMS}
     previews = [platform for platform, signed in states.items() if not signed]
     if not previews:
-        return ""
-    lines = ["## Preview builds: " + " and ".join(SIGNED_PLATFORMS[p][0] for p in previews), ""]
+        return INSTALL_NOTES
+    lines = [INSTALL_NOTES.rstrip("\n"), "", "## Preview builds: " + " and ".join(SIGNED_PLATFORMS[p][0] for p in previews), ""]
     for platform in previews:
         name, trust, warning = SIGNED_PLATFORMS[platform]
         lines.append(f"- The {name} is a **preview**: it is not {trust}, so {warning}. "
@@ -260,7 +268,7 @@ def main(arguments):
     if command == "notes" and len(arguments) == 3:
         text = release_notes(Path(arguments[1]))
         Path(arguments[2]).write_text(text)
-        print(text or "every platform-signed package is signed: no preview notes")
+        print(text)
         return
     if not (command == "checksums" and len(arguments) == 3 or command == "publish" and len(arguments) in (3, 4)):
         raise SystemExit(__doc__)

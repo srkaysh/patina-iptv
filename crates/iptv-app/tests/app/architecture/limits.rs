@@ -244,17 +244,19 @@ fn ui_parameter_counter_handles_refs_paths_generics_and_tests() {
 /// Functions of `guide/lists.rs` that drop an owed groups-column preview and
 /// then take a tap step themselves, other than `tap_list` which owns the order.
 fn taps_that_order_themselves(source: &str) -> Vec<String> {
-    shipped(source)
-        .split("\n}\n")
-        .filter(|body| body.contains("forgo_preview(") && body.contains("FocusStep::Tap"))
-        .filter(|body| !body.contains("fn tap_list("))
-        .map(|body| {
-            body.lines()
-                .find(|l| l.contains("fn "))
-                .unwrap_or("")
-                .trim()
-                .to_owned()
+    let shipped = shipped(source);
+    let tokens = rust_tokens(&shipped);
+    fn_items(&tokens)
+        .into_iter()
+        .filter(|function| function.name != "tap_list")
+        .filter(|function| {
+            let body = &tokens[function.body.0..function.body.1];
+            body.windows(2).any(|pair| pair == ["forgo_preview", "("])
+                && body.windows(3).any(|triple| {
+                    triple[0] == "FocusStep" && triple[1] == "::" && triple[2].starts_with("Tap")
+                })
         })
+        .map(|function| function.name.to_owned())
         .collect()
 }
 
@@ -282,9 +284,21 @@ fn guide_taps_order_forgo_and_step_in_one_place() {
 #[test]
 fn tap_order_check_finds_a_caller_that_orders_itself() {
     let own = "fn tap_rail(ui: Owner, i: usize) {\n    forgo_preview(ui);\n    step(ui, FocusStep::TapRail(i));\n}\n";
-    assert_eq!(taps_that_order_themselves(own).len(), 1);
+    assert_eq!(taps_that_order_themselves(own), ["tap_rail"]);
     let owner = "fn tap_list(ui: Owner, s: FocusStep) {\n    forgo_preview(ui);\n    step(ui, FocusStep::TapRail(0));\n}\n";
     assert!(taps_that_order_themselves(owner).is_empty());
+    let method = "impl Lists {\n    fn tap_row(&self, ui: Owner) {\n        forgo_preview(ui);\n        \
+        step(ui, FocusStep::TapEntry(1));\n    }\n}\nfn other(ui: Owner) { log(ui); }\n";
+    assert_eq!(taps_that_order_themselves(method), ["tap_row"]);
+    let wrapped = "fn tap_wrapped(ui: Owner) {\n    forgo_preview(\n        ui,\n    );\n    step(\n        ui,\n        \
+        FocusStep::\n            TapRail(2),\n    );\n}\n";
+    assert_eq!(taps_that_order_themselves(wrapped), ["tap_wrapped"]);
+    let apart = "fn drop_it(ui: Owner) { forgo_preview(ui); }\nfn tap_only(ui: Owner) { step(ui, FocusStep::TapRail(0)); }\n";
+    assert!(taps_that_order_themselves(apart).is_empty());
+    let words = "fn note() { log(\"forgo_preview( FocusStep::TapRail\"); /* forgo_preview(ui); FocusStep::TapRail */ }";
+    assert!(taps_that_order_themselves(words).is_empty());
+    let test_only = "#[cfg(test)]\nmod tests { fn t(ui: Owner) { forgo_preview(ui); step(ui, FocusStep::TapRail(0)); } }";
+    assert!(taps_that_order_themselves(test_only).is_empty());
 }
 
 /// Files other than the game guide's own route and Sports that start a
@@ -379,7 +393,8 @@ fn game_check_reader_check_finds_paths_and_imports() {
 }
 
 /// Functions that clear what plays and return to browsing by hand:
-/// `SetPlaying(None)` and `ReturnToBrowse` in one body.
+/// `SetPlaying(None)` (or `stop_surface(_, 0)`, which clears it) and
+/// `ReturnToBrowse` in one body.
 fn hand_run_stop_to_guide(file: &str, source: &str) -> Vec<String> {
     if file == "playback/player_keys.rs" {
         return Vec::new();
@@ -391,9 +406,14 @@ fn hand_run_stop_to_guide(file: &str, source: &str) -> Vec<String> {
         .filter(|function| {
             let body = &tokens[function.body.0..function.body.1];
             body.contains(&"ReturnToBrowse")
-                && body.windows(4).any(|window| {
+                && (body.windows(4).any(|window| {
                     window[..3] == ["SetPlaying", "(", "None"] && matches!(window[3], ")" | ",")
-                })
+                }) || body.iter().enumerate().any(|(i, &token)| {
+                    token == "stop_surface" && body.get(i + 1) == Some(&"(") && {
+                        let args = call_arguments(body, i + 1);
+                        args.len() == 2 && body[args[1].0..args[1].1] == ["0"]
+                    }
+                }))
         })
         .map(|function| format!("{file}: {}", function.name))
         .collect()
@@ -434,6 +454,27 @@ fn stop_to_guide_check_finds_hand_run_copies() {
         PlayerCommand::SetPlaying(\n                None,\n            ),\n        );\n        \
         apply(ReturnToBrowse);\n    }\n}";
     assert_eq!(hand_run_stop_to_guide("a.rs", wrapped), ["a.rs: leave"]);
+    let through_stop_surface = "fn leave(ui: Owner) { stop_surface(ui, 0); \
+        apply(ui, ApplyMode(Action::ReturnToBrowse)); }";
+    assert_eq!(
+        hand_run_stop_to_guide("playback/player.rs", through_stop_surface),
+        ["playback/player.rs: leave"]
+    );
+    let wrapped_stop_surface = "fn leave(ui: Owner) {\n    stop_surface(\n        ui,\n        0,\n    );\n    \
+        apply(ReturnToBrowse);\n}";
+    assert_eq!(
+        hand_run_stop_to_guide("playback/player.rs", wrapped_stop_surface),
+        ["playback/player.rs: leave"]
+    );
+    let long_owner = "fn leave(&self) { stop_surface(Owner::current(), 0); \
+        apply(ReturnToBrowse); }";
+    assert_eq!(
+        hand_run_stop_to_guide("playback/player.rs", long_owner),
+        ["playback/player.rs: leave"]
+    );
+    let other_surface = "fn leave(ui: Owner) { stop_surface(ui, surface); \
+        apply(ui, ApplyMode(Action::ReturnToBrowse)); }";
+    assert!(hand_run_stop_to_guide("playback/player.rs", other_surface).is_empty());
     let apart = "fn clear(ui: Owner) { command(ui, SetPlaying(None)); }\n\
         pub(crate) fn back(ui: Owner) { apply(ReturnToBrowse); }";
     assert!(hand_run_stop_to_guide("a.rs", apart).is_empty());
@@ -441,4 +482,121 @@ fn stop_to_guide_check_finds_hand_run_copies() {
     assert!(hand_run_stop_to_guide("a.rs", words).is_empty());
     let test_only = "#[cfg(test)]\nmod tests { fn t() { SetPlaying(None); ReturnToBrowse; } }";
     assert!(hand_run_stop_to_guide("a.rs", test_only).is_empty());
+}
+
+/// Live tune's generations, parked session and staged work live in one
+/// place: `TuneState`. The handle around it declares no counters, Sports
+/// keeps only an inspection control per slot, and the old per-fact methods
+/// stay deleted.
+const TUNE_STATE_REPLACED: [&str; 7] = [
+    "deferred_reauthorization",
+    "park_resume",
+    "stage_owns_resume",
+    "release_stage",
+    "resume_deferred",
+    "install_stage",
+    "StageRelease",
+];
+
+fn tune_state_problems(
+    live_tune: &str,
+    sports_tune: &str,
+    others: &[(String, String)],
+) -> Vec<String> {
+    let mut problems = Vec::new();
+    let handle = struct_fields(&shipped(live_tune), "pub(crate) struct LiveTuneEpoch {");
+    let allowed: BTreeSet<String> = ["owner", "state", "surface"].map(String::from).into();
+    if handle != allowed {
+        problems.push(format!(
+            "LiveTuneEpoch must hold only owner, state and surface; it declares {handle:?}"
+        ));
+    }
+    let pending = struct_fields(&shipped(sports_tune), "struct PendingWork {");
+    let allowed: BTreeSet<String> = ["control"].map(String::from).into();
+    if pending != allowed {
+        problems.push(format!(
+            "PendingWork must hold only its control (the state owns the work); it declares {pending:?}"
+        ));
+    }
+    for (name, source) in others {
+        let code = shipped(source);
+        let tokens = rust_tokens(&code);
+        for removed in TUNE_STATE_REPLACED {
+            if tokens.contains(&removed) {
+                problems.push(format!("{name} names {removed}, which TuneState replaced"));
+            }
+        }
+    }
+    problems
+}
+
+#[test]
+fn live_tune_facts_exist_once_in_the_tune_state() {
+    let (root, files) = app_sources();
+    let read = |name: &str| std::fs::read_to_string(root.join(name)).unwrap();
+    let others: Vec<(String, String)> = files
+        .iter()
+        .map(|file| {
+            (
+                file_name(&root, file),
+                std::fs::read_to_string(file).unwrap(),
+            )
+        })
+        .collect();
+    let problems = tune_state_problems(
+        &read("root/live_tune.rs"),
+        &read("root/sports_tune.rs"),
+        &others,
+    );
+    assert!(problems.is_empty(), "{}", problems.join("\n"));
+}
+
+#[test]
+fn tune_state_check_finds_a_counter_a_stage_field_and_a_revived_name() {
+    let handle = "pub(crate) struct LiveTuneEpoch {\n    owner: Owner,\n    state: Stored<TuneState>,\n    surface: usize,\n}\n";
+    let pending = "struct PendingWork {\n    control: InspectionControl,\n}\n";
+    assert!(tune_state_problems(handle, pending, &[]).is_empty());
+    let counted = "pub(crate) struct LiveTuneEpoch {\n    owner: Owner,\n    state: Stored<TuneState>,\n    epoch: Stored<u64>,\n    surface: usize,\n}\n";
+    assert_eq!(tune_state_problems(counted, pending, &[]).len(), 1);
+    let staged =
+        "struct PendingWork {\n    control: InspectionControl,\n    stage: Option<Stage>,\n}\n";
+    assert_eq!(tune_state_problems(handle, staged, &[]).len(), 1);
+    let revived = [(
+        "root/menu.rs".to_owned(),
+        "fn go(e: E) { e.park_resume(1); }".to_owned(),
+    )];
+    assert_eq!(tune_state_problems(handle, pending, &revived).len(), 1);
+    let in_test = [(
+        "root/menu.rs".to_owned(),
+        "#[cfg(test)]\nmod tests { fn t(e: E) { e.park_resume(1); } }".to_owned(),
+    )];
+    assert!(tune_state_problems(handle, pending, &in_test).is_empty());
+}
+
+/// The machine is pure: no owner, runtime, store or window, so its policy is
+/// testable without NSH or a clock.
+///
+/// A backstop, not the enforcement: `iptv-presentation` does not depend on
+/// `nsh_core`, `iptv_runtime` or `iptv_app`, so Cargo already refuses an
+/// import of them and this check cannot fail for that reason. It fails only
+/// if someone adds such a dependency edge or defines a local type with one of
+/// these names (found by the tests review of #1080).
+#[test]
+fn the_tune_machine_names_no_owner_store_or_runtime() {
+    let path =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../iptv-presentation/src/playback/tune.rs");
+    let tokens_source = shipped(&std::fs::read_to_string(&path).unwrap());
+    let tokens = rust_tokens(&tokens_source);
+    let named: Vec<&str> = [
+        "Owner",
+        "Stored",
+        "nsh_core",
+        "iptv_app",
+        "iptv_runtime",
+        "Runtime",
+    ]
+    .into_iter()
+    .filter(|name| tokens.contains(name))
+    .collect();
+    assert!(named.is_empty(), "the tune machine names {named:?}");
 }

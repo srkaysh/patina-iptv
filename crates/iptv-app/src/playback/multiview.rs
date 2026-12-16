@@ -51,8 +51,8 @@ use iptv_presentation::multiview::{Key, Limits, Outcome};
 use iptv_runtime::model::LiveViewingCapacity;
 use nsh_core::prelude::*;
 
+use crate::Playback;
 use crate::root::multiview::{MultiviewCommand, MultiviewStep, State};
-use crate::{Playback, ViewMode};
 
 pub use lifecycle::{bind, follow};
 pub use pointer::{
@@ -380,12 +380,18 @@ fn end(ui: nsh_core::prelude::Owner) {
     if untracked(|| picking(ui)) {
         lifecycle::dismiss_picker(ui, true);
     }
+    #[cfg(test)]
+    lifecycle::observe_end(ui);
     // Only the tiles' surfaces: the player windows' play on.
     let tiles = crate::root::multiview::tile_surfaces_untracked(ui);
     for surface in tiles.into_iter().filter(|s| *s != 0) {
         crate::playback::player::stop_surface(ui, surface);
     }
+    #[cfg(test)]
+    lifecycle::observe_end(ui);
     crate::root::multiview::command(ui, MultiviewCommand::Clear);
+    #[cfg(test)]
+    lifecycle::observe_end(ui);
 }
 
 /// The remote while the grid owns it (`input.rs`).
@@ -579,9 +585,7 @@ fn leave(ui: nsh_core::prelude::Owner, channel: usize, surface: usize) {
         crate::guide::lists::show_channel(ui, channel);
         crate::playback::player::play(ui, channel, Playback::Live, TuneGroup::Current);
     }
-    if crate::root::chrome::mode_untracked(ui) == ViewMode::Fullscreen
-        && crate::root::chrome::keys_shown(ui)
-    {
-        crate::root::panels::show_playing(ui);
+    if crate::root::chrome::keys_shown(ui) {
+        crate::root::panels::present_started(ui, crate::root::panels::Started::InPlace);
     }
 }

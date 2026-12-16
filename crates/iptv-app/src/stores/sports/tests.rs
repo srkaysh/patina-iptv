@@ -3211,6 +3211,61 @@ fn finished_replays_follow_the_selected_airing_across_reorder_and_removal() {
 }
 
 #[test]
+fn a_replay_in_the_hub_preview_hides_a_scored_team_feed_name() {
+    let replayed = Rc::new(std::cell::Cell::new(false));
+    let replay = replayed.clone();
+    let mut live = event("live", -120, EventStatus::Live);
+    live.league = LeagueKey("nba".into());
+    let key = live.key.clone();
+    with_store(
+        Hooks {
+            channel_available: Rc::new(|_| Some(true)),
+            replay_event: Rc::new(move || replay.get().then(|| key.clone())),
+            ..Default::default()
+        },
+        |store| {
+            let team = TeamKey("nba:northport".into());
+            live.participants[0].key = team.clone();
+            let primary = choice(&live, "Generated Team 2:1");
+            store.publish(Some(Snapshot {
+                events: vec![live.clone()],
+                options: vec![primary.clone()],
+                team_feeds: vec![iptv_runtime::sports::TeamFeed {
+                    channel: primary.option.channel.clone(),
+                    name: primary.option.name.clone(),
+                    source: primary.source.clone(),
+                    team: Some(team.clone()),
+                }],
+                detected_channels: [(team.clone(), primary.option.channel.clone())].into(),
+                ..Default::default()
+            }));
+            let PanelOutcome::Open(panel) = choose(
+                store,
+                &Panel::Team {
+                    team: team.clone(),
+                    game: None,
+                },
+                "Preferred channel",
+            ) else {
+                panic!("expected picker")
+            };
+            store.control(SportsControl::Scores);
+            let scored = "Generated Team 2:1".to_owned();
+            assert!(actions(store, &panel).contains(&scored), "scores are shown");
+            replayed.set(true);
+            assert!(
+                !actions(store, &panel)
+                    .iter()
+                    .any(|line| line.contains("2:1")),
+                "a replay playing in the preview hides the feed's score"
+            );
+            replayed.set(false);
+            assert!(actions(store, &panel).contains(&scored));
+        },
+    );
+}
+
+#[test]
 fn team_feeds_bulk_save_individual_override_and_reset_keep_trust_first() {
     let tasks = Rc::new(Tasks::default());
     let allowed = Rc::new(std::cell::Cell::new(true));

@@ -466,7 +466,8 @@ fn game_status(game: &LiveGame) -> &'static str {
 }
 
 /// A live game: the teams' marks, its status, and the channel (an
-/// unverified one with a question mark). Scores never show.
+/// unverified one with a question mark). The channel's name shows a score
+/// only as `score_privacy` allows.
 fn game_tile(
     store: PlayBarStore,
     kit: Kit,

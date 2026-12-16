@@ -6,15 +6,19 @@
 //! the previous channel's parental unlock or starts playback on another
 //! surface.
 
+use std::collections::VecDeque;
 use std::num::NonZeroU64;
 use std::rc::Rc;
 
 use iptv_core::guide::Schedule;
 use iptv_core::parental::Target;
 use iptv_guide::combined::{capture_live, resolve_live};
+use iptv_presentation::playback::tune::{
+    Effect, Event, Kind as TuneKindWork, TuneState, Why, Work,
+};
 use iptv_presentation::playback::{LiveHistoryTiming, Reopen};
 use iptv_runtime::Runtime;
-use iptv_runtime::model::{LiveViewingCapacity, SourceId};
+use iptv_runtime::model::{LiveViewingCapacity, SourceId, StreamPurpose};
 use iptv_runtime::parental::{VerifiedGrant, ViewingAdmission};
 use nsh_core::prelude::{Owner, Stored, provide_context, set_interval, stored, use_context};
 
@@ -36,8 +40,8 @@ pub(crate) struct TuneId {
     owner: Owner,
     /// A new auxiliary tile uses the window's auxiliary admission clock
     /// (`None`). An existing tile reopens against its own surface and session.
-    surface: Option<usize>,
-    origin: NonZeroU64,
+    pub(super) surface: Option<usize>,
+    pub(super) origin: NonZeroU64,
 }
 
 impl TuneId {
@@ -60,46 +64,50 @@ pub(crate) struct TuneRequest {
     pub(crate) kind: TuneKind,
 }
 
-/// How releasing a staged main-surface reservation handles its prior session.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum StageRelease {
-    /// Keep the prior session parked so a superseding choice can restore it on
-    /// refusal or cancellation.
-    Park,
-    /// Restore the prior session immediately on the main surface.
-    RestoreNow,
+pub(super) use iptv_presentation::playback::tune::Stage;
+
+/// Whether the runtime still holds the reservation `stage` staged.
+pub(super) fn stage_active(stage: Stage, owner: &Runtime) -> bool {
+    owner.viewing_reservation_revision(stage.surface) == Some(stage.revision)
 }
 
-/// Staged viewing reservation held while Sports prepares its replacement.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) struct Stage {
-    pub(super) surface: usize,
-    pub(super) revision: u64,
-    pub(super) prior_session: u64,
+/// What an event issued: the tickets its effects carried back.
+#[derive(Clone, Copy, Debug, Default)]
+pub(super) struct Sent {
+    pub(super) issued: Option<u64>,
+    pub(super) auxiliary: Option<u64>,
+    pub(super) reopened: Option<u64>,
 }
 
-impl Stage {
-    pub(super) fn active(self, owner: &Runtime) -> bool {
-        owner.viewing_reservation_revision(self.surface) == Some(self.revision)
-    }
+/// Counts the restores the interpreter carries out for a window, when a test
+/// provides it as context: whether leaving live dropped a parked resume or
+/// carried it out is not visible anywhere else.
+#[cfg(test)]
+#[derive(Clone, Default)]
+pub(super) struct RestoreProbe(pub(super) std::rc::Rc<std::cell::Cell<usize>>);
+
+/// What the interpreter needs beyond the owner for some effects.
+#[derive(Clone, Copy, Default)]
+pub(super) struct Link<'a> {
+    /// The runtime a late stage release goes to (its own, which may no
+    /// longer be the current one).
+    pub(super) runtime: Option<&'a Runtime>,
+    /// Tries the prior channel; answers whether nothing replaced the
+    /// session the choice displaced.
+    pub(super) prior: Option<&'a dyn Fn() -> bool>,
 }
 
-/// Per-window generation counter for live-tune requests.
+/// One window's live-tune workflow: a handle over its [`TuneState`].
 ///
 /// Installed on each window's NSH [`Owner`] so superseding a tune on one
 /// surface invalidates any in-flight parental prompt for that window without
-/// affecting other windows.
+/// affecting other windows. The generations, the parked session and the
+/// staged work exist only in the state; this handle reads them and carries
+/// out the effects its transitions return ([`LiveTuneEpoch::send`]).
 #[derive(Clone, Copy)]
 pub(crate) struct LiveTuneEpoch {
     owner: Owner,
-    epoch: Stored<u64>,
-    auxiliary: Stored<u64>,
-    // A verified stream may need to reopen when a different channel's
-    // PIN is dismissed. The host sends the resume request only once.
-    deferred_reauthorization: Stored<Option<u64>>,
-    /// The ticket of the tune the current one continues (itself, unless it
-    /// resumed after a PIN or a capacity wait).
-    origin: Stored<u64>,
+    state: Stored<TuneState>,
     pub(crate) surface: usize,
 }
 
@@ -107,10 +115,7 @@ impl LiveTuneEpoch {
     pub(crate) fn new(surface: usize) -> Self {
         Self {
             owner: Owner::current(),
-            epoch: stored(0),
-            auxiliary: stored(0),
-            deferred_reauthorization: stored(None),
-            origin: stored(0),
+            state: stored(TuneState::new(surface == 0)),
             surface,
         }
     }
@@ -124,88 +129,147 @@ impl LiveTuneEpoch {
         owner.run(use_context::<Self>)
     }
 
-    pub(crate) fn advance(self) -> u64 {
-        // Choosing a new channel supersedes a provisional start even before
-        // the guide's switch delay has produced an admission request.
-        if self.surface == 0
-            && self.owner.is_live()
-            && let Some(player) = crate::root::player::try_player(self.owner)
-        {
-            // Ended handlers must only retire the old choice. Starting a tune
-            // inline here would invalidate its PIN ticket when we issue ours.
-            notify(self.owner, player.supersede_selection());
+    /// Steps the state with `event` and carries out its effects.
+    pub(super) fn send(self, event: Event) -> Sent {
+        self.send_with(event, Link::default())
+    }
+
+    /// The interpreter: it decides nothing. Each effect is one existing
+    /// owner operation, and each answer returns as an event.
+    pub(super) fn send_with(self, event: Event, link: Link<'_>) -> Sent {
+        let mut sent = Sent::default();
+        if !self.owner.is_live() {
+            return sent;
         }
-        self.issue()
+        let mut queue = VecDeque::from([event]);
+        while let Some(event) = queue.pop_front() {
+            let Some(effects) = self.state.try_with(|state| state.step(event)) else {
+                break;
+            };
+            for effect in effects {
+                match effect {
+                    Effect::SupersedeSelection => {
+                        if let Some(player) = crate::root::player::try_player(self.owner) {
+                            // Ended handlers must only retire the old choice.
+                            notify(self.owner, player.supersede_selection());
+                        }
+                    }
+                    Effect::DropWork { slot, ticket } => {
+                        crate::root::sports_tune::drop_work(self.owner, slot, ticket);
+                    }
+                    Effect::CancelStreamResolution => {
+                        crate::wiring::runtime_owner::runtime()
+                            .cancel_stream_resolution(StreamPurpose::SportsPreview);
+                    }
+                    Effect::ReleaseStage(stage) => {
+                        let current = crate::wiring::runtime_owner::runtime();
+                        let released = link
+                            .runtime
+                            .unwrap_or(&current)
+                            .release_viewing_revision(stage.surface, stage.revision);
+                        queue.push_back(Event::StageReleased {
+                            revision: stage.revision,
+                            released,
+                        });
+                    }
+                    Effect::ResumeParked(session) | Effect::RestoreNow(session) => {
+                        #[cfg(test)]
+                        if let Some(RestoreProbe(count)) =
+                            self.owner.run(use_context::<RestoreProbe>)
+                        {
+                            count.set(count.get() + 1);
+                        }
+                        crate::playback::player::restore_after_sports_stage(self.owner, session);
+                    }
+                    Effect::RestorePriorChannel => {
+                        let nothing_replaced = link.prior.is_some_and(|try_prior| try_prior());
+                        queue.push_back(Event::PriorChannelTried { nothing_replaced });
+                    }
+                    Effect::StopMainSurface => crate::playback::player::stop_surface(self.owner, 0),
+                    Effect::WakeDeferredTilePrompts => {
+                        crate::root::sports_tune::wake_deferred_tile_prompts(self.owner);
+                    }
+                    Effect::RequestSelection(ticket) => {
+                        if let Some(id) = self.id(ticket)
+                            && let Some(player) = crate::root::player::try_player(self.owner)
+                        {
+                            notify(self.owner, player.request_selection(id));
+                        }
+                    }
+                    Effect::CancelSelection(ticket) => {
+                        if let Some(id) = self.id(ticket) {
+                            self.cancel_selection(id);
+                        }
+                    }
+                    Effect::Issued(ticket) => sent.issued = Some(ticket),
+                    Effect::AuxiliaryIssued(ticket) => sent.auxiliary = Some(ticket),
+                    Effect::Reopened(ticket) => sent.reopened = Some(ticket),
+                }
+            }
+        }
+        sent
+    }
+
+    /// Playback leaves live (an on-demand start, the surface closing): the
+    /// staged choice retires with the tune and nothing restores over the new
+    /// content.
+    pub(crate) fn leave(self) {
+        self.send(Event::OnDemandStarted);
+    }
+
+    /// A new generation, superseding any provisional start.
+    pub(crate) fn advance(self) -> u64 {
+        self.send(Event::Watch {
+            already_starting: false,
+            main_session: self.main_session(),
+        })
+        .issued
+        .unwrap_or(0)
+    }
+
+    /// The session on the main surface, as a fact for an event. Read
+    /// untracked: a tune is started from a key handler or an effect, and the
+    /// facts it passes must not subscribe the caller to the stream's health.
+    fn main_session(self) -> Option<u64> {
+        nsh_core::prelude::untracked(|| crate::playback::player::main_session(self.owner))
+    }
+
+    /// Whether the window is still alive.
+    pub(super) fn is_live(self) -> bool {
+        self.owner.is_live()
+    }
+
+    fn read<R>(self, read: impl FnOnce(&TuneState) -> R) -> Option<R> {
+        self.state.try_with(|state| read(state))
     }
 
     /// A second OK can promote an already published preview before Ready.
     /// Keep its choice alive, but still retire a different pending tune.
     pub(crate) fn choose_live(self, channel: Option<usize>) {
-        if self.surface == 0
-            && let Some(channel) = channel
-            && crate::root::player::facts(self.owner)
-                .is_some_and(|facts| facts.is_playing_live_untracked(channel))
-            && crate::root::player::try_player(self.owner)
-                .and_then(|player| player.starting_selection())
-                .is_some_and(|id| self.continues(id))
-        {
-            return;
-        }
-        // Retire the stage while its ticket is still valid. Its reservation
-        // may have displaced the stream still on screen.
-        if self.surface == 0 {
-            crate::root::sports_tune::supersede(self.owner);
-        }
-        self.advance();
+        let already_starting = self.surface == 0
+            && channel.is_some_and(|channel| {
+                crate::root::player::facts(self.owner)
+                    .is_some_and(|facts| facts.is_playing_live_untracked(channel))
+                    && crate::root::player::try_player(self.owner)
+                        .and_then(|player| player.starting_selection())
+                        .is_some_and(|id| self.continues(id))
+            });
+        self.send(Event::Watch {
+            already_starting,
+            main_session: self.main_session(),
+        });
     }
 
-    fn issue(self) -> u64 {
-        // A new ticket replaces the pending choice. The parked resume belongs
-        // to the session still on screen and outlives any number of PIN checks.
-        self.next_auxiliary();
-        let ticket = self.next();
-        self.origin.try_with(|origin| *origin = ticket);
-        ticket
+    /// The channel on screen is the one the viewer returned to: its parked
+    /// resume, if any, restores.
+    pub(crate) fn returned_to_current(self) {
+        self.send(Event::ReturnedToCurrent);
     }
 
-    /// Parks the currently playing main session so a later refusal or cancel
-    /// can restore it once no replacement takes over.
-    pub(super) fn park_resume(self, session: u64) {
-        self.deferred_reauthorization.replace(Some(session));
-    }
-
-    /// Clears the parked resume slot because a staged reservation or a newly
-    /// started main playback now owns restoration of the main surface.
-    pub(super) fn stage_owns_resume(self) {
-        self.deferred_reauthorization.replace(None);
-    }
-
-    /// Releases a staged viewing reservation. When surface 0 owned the
-    /// reservation, either parks its prior session for a superseding choice or
-    /// restores it immediately.
-    pub(super) fn release_stage(self, owner: &Runtime, stage: Stage, action: StageRelease) {
-        if !owner.release_viewing_revision(stage.surface, stage.revision) || stage.surface != 0 {
-            return;
-        }
-        match action {
-            StageRelease::Park => self.park_resume(stage.prior_session),
-            StageRelease::RestoreNow => {
-                if self.owner.is_live() {
-                    crate::playback::player::restore_after_sports_stage(
-                        self.owner,
-                        stage.prior_session,
-                    );
-                }
-            }
-        }
-    }
-
-    pub(super) fn has_deferred_reauthorization(self) -> bool {
-        self.deferred_reauthorization
-            .with(|session| *session)
-            .is_some_and(|session| {
-                crate::playback::player::main_session(self.owner) == Some(session)
-            })
+    /// Whether a resume is parked at all, whatever session is on screen now.
+    #[cfg(test)]
+    pub(super) fn has_parked_resume(self) -> bool {
+        self.read(|state| state.parked().is_some()) == Some(true)
     }
 
     /// A switch delay can release a parked resume until another choice
@@ -214,47 +278,26 @@ impl LiveTuneEpoch {
         if !self.has_deferred_reauthorization() || self.waiting_for_admission() {
             return None;
         }
-        let ticket = self.epoch.try_with(|ticket| *ticket)?;
+        let ticket = self.read(TuneState::ticket)?;
         Some(move || {
-            if self.is_current(ticket) {
-                self.resume_deferred();
-            }
+            let main_session = self.main_session();
+            self.send(Event::PendingEnded {
+                why: Why::DelayCancelled {
+                    ticket,
+                    waiting_for_admission: self.waiting_for_admission(),
+                    main_session,
+                },
+                main_session,
+            });
         })
     }
 
-    /// A refusal, a canceled switch delay or choosing the current channel
-    /// releases the resume. Restoration checks the session again before opening.
-    pub(crate) fn resume_deferred(self) {
-        if let Some(session) = self.deferred_reauthorization.replace(None) {
-            crate::playback::player::restore_after_sports_stage(self.owner, session);
-        }
-    }
-
-    /// [`advance`](Self::advance) within a tune already begun (its
-    /// admission, or resuming after its PIN or a capacity wait): it keeps
-    /// that tune's origin.
-    fn resume(self) -> u64 {
-        self.next()
-    }
-
-    fn next(self) -> u64 {
-        self.bump(self.epoch)
-    }
-
-    fn next_auxiliary(self) -> u64 {
-        self.bump(self.auxiliary)
-    }
-
-    fn bump(self, counter: Stored<u64>) -> u64 {
-        if !self.owner.is_live() {
-            return 0;
-        }
-        counter
-            .try_with(|epoch| {
-                *epoch = epoch.wrapping_add(1).max(1);
-                *epoch
+    pub(super) fn has_deferred_reauthorization(self) -> bool {
+        self.read(TuneState::parked)
+            .flatten()
+            .is_some_and(|session| {
+                crate::playback::player::main_session(self.owner) == Some(session)
             })
-            .unwrap_or(0)
     }
 
     fn id(self, ticket: u64) -> Option<TuneId> {
@@ -265,13 +308,32 @@ impl LiveTuneEpoch {
         })
     }
 
+    /// The identity of work the state holds.
+    pub(super) fn work_id(self, work: Work) -> Option<TuneId> {
+        Some(TuneId {
+            owner: self.owner,
+            surface: work.surface,
+            origin: NonZeroU64::new(work.ticket)?,
+        })
+    }
+
+    /// The work held in `slot`, as the state has it.
+    pub(super) fn pending_at(self, slot: usize) -> Option<Work> {
+        self.read(|state| state.pending_at(slot)).flatten()
+    }
+
+    /// The main surface's work, while it is still the viewer's choice.
+    pub(super) fn main_request(self) -> Option<Work> {
+        self.read(TuneState::main_request).flatten()
+    }
+
+    /// Forwards the first tune of a window: a new request.
     pub(super) fn begin(self, history: LiveHistoryTiming) -> Option<TuneRequest> {
-        let id = self.id(self.issue())?;
-        if self.surface == 0
-            && let Some(player) = crate::root::player::try_player(self.owner)
-        {
-            notify(self.owner, player.request_selection(id));
-        }
+        let id = self.id(self
+            .send(Event::Request {
+                main_session: self.main_session(),
+            })
+            .issued?)?;
         Some(TuneRequest {
             id,
             kind: TuneKind::Select(history),
@@ -292,6 +354,18 @@ impl LiveTuneEpoch {
                 .is_some_and(|player| player.reuse_selection(self.owner, id, admitted))
     }
 
+    /// A tune continues after a wait (a guide page, a capacity wait): a new
+    /// generation under the same origin.
+    pub(super) fn resume(self) -> u64 {
+        self.send(Event::Continue).issued.unwrap_or(0)
+    }
+
+    /// A tile's choice: a new auxiliary generation (after the main slot's
+    /// work retires).
+    pub(super) fn next_auxiliary(self) -> u64 {
+        self.send(Event::NextAuxiliary).auxiliary.unwrap_or(0)
+    }
+
     /// A transport refresh must not displace the viewer's next choice.
     /// Preserve the original ID if the verified feed is still starting.
     pub(super) fn reopen(self, surface: usize, kind: Reopen) -> Option<TuneRequest> {
@@ -302,21 +376,25 @@ impl LiveTuneEpoch {
             });
         }
         let player = crate::root::player::try_player(self.owner)?;
-        if player.waiting_for_admission() {
-            if kind == Reopen::Reauthorize
-                && let Some(session) = crate::playback::player::main_session(self.owner)
-            {
-                self.park_resume(session);
+        let starting = player.starting_selection().map(|id| {
+            // A ticket of another window or surface is never ours.
+            if self.owner == id.owner && Some(self.surface) == id.surface {
+                id.origin.get()
+            } else {
+                0
             }
-            return None;
-        }
-        let id = if let Some(id) = player.starting_selection() {
-            self.is_original(id).then_some(id)?
-        } else {
-            self.id(self.issue())?
-        };
+        });
+        let sent = self.send(Event::Reopen {
+            kind: match kind {
+                Reopen::Reauthorize => TuneKindWork::Reauthorize,
+                Reopen::Retry => TuneKindWork::Retry,
+            },
+            main_session: self.main_session(),
+            waiting_for_admission: player.waiting_for_admission(),
+            starting,
+        });
         Some(TuneRequest {
-            id,
+            id: self.id(sent.reopened?)?,
             kind: TuneKind::Reopen(kind),
         })
     }
@@ -338,27 +416,22 @@ impl LiveTuneEpoch {
     }
 
     pub(super) fn auxiliary(self, kind: TuneKind) -> Option<TuneRequest> {
+        let sent = self.send(Event::RequestTile {
+            main_session: self.main_session(),
+        });
         let id = TuneId {
             owner: self.owner,
             surface: None,
-            origin: NonZeroU64::new(self.next_auxiliary())?,
+            origin: NonZeroU64::new(sent.auxiliary?)?,
         };
         Some(TuneRequest { id, kind })
-    }
-
-    pub(super) fn retire(self, id: TuneId) {
-        if id.surface.is_none() {
-            self.next_auxiliary();
-        } else {
-            self.advance();
-        }
     }
 
     pub(crate) fn continues(self, id: TuneId) -> bool {
         self.owner == id.owner
             && Some(self.surface) == id.surface
             && self.owner.is_live()
-            && self.origin.try_with(|origin| *origin) == Some(id.origin.get())
+            && self.read(|state| state.continues(id.origin.get())) == Some(true)
     }
 
     pub(super) fn is_original(self, id: TuneId) -> bool {
@@ -374,10 +447,8 @@ impl LiveTuneEpoch {
         self.continues(id) && self.is_current(id.origin.get())
     }
 
-    fn auxiliary_current(self, ticket: u64) -> bool {
-        ticket != 0
-            && self.owner.is_live()
-            && self.auxiliary.try_with(|epoch| *epoch) == Some(ticket)
+    pub(super) fn auxiliary_current(self, ticket: u64) -> bool {
+        self.owner.is_live() && self.read(|state| state.auxiliary_current(ticket)) == Some(true)
     }
 
     /// A newer choice owns the window. Only retire our own wait when the
@@ -400,7 +471,7 @@ impl LiveTuneEpoch {
     }
 
     pub(crate) fn is_current(self, ticket: u64) -> bool {
-        ticket != 0 && self.owner.is_live() && self.epoch.try_with(|epoch| *epoch) == Some(ticket)
+        self.owner.is_live() && self.read(|state| state.is_current(ticket)) == Some(true)
     }
 }
 
@@ -447,19 +518,13 @@ pub(crate) fn watch_focused(ui: nsh_core::prelude::Owner) {
         && let Some(epoch) = LiveTuneEpoch::of(ui)
     {
         epoch.choose_live(Some(channel));
-        epoch.resume_deferred();
+        epoch.returned_to_current();
     }
     match selection {
         crate::guide::ProgramSelection::AlreadyLive
             if crate::playback::external_player::maybe_open(ui, channel, None) => {}
         crate::guide::ProgramSelection::AlreadyLive => {
-            crate::root::chrome::apply(
-                ui,
-                crate::root::chrome::ChromeCommand::ApplyMode(
-                    crate::kit::mode::Action::EnterFullscreen,
-                ),
-            );
-            crate::root::panels::show_playing(ui);
+            crate::root::panels::present_started(ui, crate::root::panels::Started::Watch);
         }
         crate::guide::ProgramSelection::Live => {
             crate::playback::browse_playback::select(ui, channel)
@@ -510,7 +575,6 @@ pub(crate) fn tune_with_grant(
 }
 
 fn begin(ui: Owner, history: LiveHistoryTiming) -> Option<TuneRequest> {
-    crate::root::sports_tune::supersede(ui);
     LiveTuneEpoch::of(ui)?.begin(history)
 }
 
@@ -715,7 +779,7 @@ impl Tune {
             crate::playback::player::start_secondary_admitted(ui, channel);
         } else {
             if let Some(epoch) = LiveTuneEpoch::of(ui) {
-                epoch.stage_owns_resume();
+                epoch.send(Event::SurfaceOwned);
             }
             crate::playback::player::start_main_admitted(
                 ui,
@@ -741,8 +805,12 @@ impl Tune {
 /// Retires an unpublished admission and resumes its parked predecessor.
 pub(super) fn retire(ui: Owner, id: TuneId) {
     if let Some(epoch) = LiveTuneEpoch::of(ui).filter(|epoch| epoch.continues(id)) {
-        epoch.advance();
-        epoch.resume_deferred();
+        epoch.send(Event::PendingEnded {
+            why: Why::Refused {
+                ticket: id.origin.get(),
+            },
+            main_session: None,
+        });
     }
 }
 
@@ -790,6 +858,8 @@ pub(crate) fn play_recent(ui: nsh_core::prelude::Owner, channel: usize) {
         ui,
         crate::root::chrome::ChromeCommand::ApplyMode(crate::kit::mode::Action::EnterFullscreen),
     );
+    // Not `present_started`: this hides whatever panel is open first, then
+    // shows the banner, where `Started::Watch` leaves an open panel alone.
     crate::root::panels::command(ui, crate::root::panels::PanelCommand::HideAndShowBanner);
 }
 
@@ -1519,7 +1589,7 @@ mod tests {
         let tile = epoch.auxiliary(TuneKind::Reopen(Reopen::Retry)).unwrap();
         assert_ne!(main.id, tile.id);
         assert!(epoch.is_original(main.id) && epoch.is_original(tile.id));
-        epoch.retire(tile.id);
+        epoch.next_auxiliary();
         assert!(epoch.is_original(main.id) && !epoch.is_original(tile.id));
         let pin = epoch.resume();
         let auxiliary = epoch.next_auxiliary();

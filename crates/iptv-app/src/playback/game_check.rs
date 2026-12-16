@@ -17,7 +17,7 @@ const CARD_WIDTH: f32 = 660.0;
 /// The card switches all three answers to rows together when space is tight.
 pub(crate) fn stacked(scale: f32) -> bool {
     crate::kit::layout::sports_agenda()
-        || available_width(scale) < CARD_WIDTH * scale * crate::wiring::settings::text_factor()
+        || available_width(scale) < CARD_WIDTH * scale * crate::kit::scale::text_factor()
 }
 
 fn available_width(scale: f32) -> f32 {

@@ -9,6 +9,7 @@ use super::super::files::{app_sources_at, file_name, shipped, sources, store_fil
 use super::categories;
 use super::measure;
 use super::scan::{RootEntryEvidence, Scan};
+use super::sites;
 use super::source::Source;
 
 pub(crate) fn write_report(root: &Path, round_one: &Path, output: &Path) -> std::io::Result<()> {
@@ -68,6 +69,7 @@ pub(crate) fn write_report(root: &Path, round_one: &Path, output: &Path) -> std:
     }
     let runtime = read_tree(&root.join("crates/iptv-runtime/src"), "", "runtime", true)?;
     let tests = read_tree(&app_crate.join("tests/app"), "tests/app/", "tests", false)?;
+    let workflow = sites::analyze(&app);
     let scan = Scan::new(&app);
     let crossings = scan.crossings(&labels);
     let size = size
@@ -96,6 +98,8 @@ pub(crate) fn write_report(root: &Path, round_one: &Path, output: &Path) -> std:
             "protocol-candidates",
             categories::candidates(&app, &runtime),
         ),
+        ("workflow-sites", workflow.site_rows()),
+        ("workflow-sites-unmapped", workflow.unmapped.clone()),
     ] {
         records.sort_unstable();
         records.dedup();

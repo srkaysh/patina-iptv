@@ -207,7 +207,7 @@ pub fn window_class() -> Class {
     }
     Class::of(
         crate::kit::viewport::size().width.0,
-        crate::kit::scale::now() * crate::wiring::settings::text_factor(),
+        crate::kit::scale::now() * crate::kit::scale::text_factor(),
     )
 }
 

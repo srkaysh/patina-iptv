@@ -35,6 +35,10 @@ use crate::{Playback, ViewMode};
 use iptv_presentation::sports::watching::{GameOnScreen, GameState, LiveGame, LiveGames, Sure};
 use iptv_presentation::sports::{MatchupLabels, matchup_title};
 
+#[cfg(test)]
+#[path = "sports_watch/pending_order/tests.rs"]
+mod pending_order_tests;
+
 /// How long an answer outlasts the game's listing: room for overtime.
 const OVERTIME_SECONDS: i64 = 3 * 60 * 60;
 /// The channels whose game the window remembers, newest last.
@@ -360,10 +364,12 @@ pub(crate) fn provide(ui: Owner) {
                 {
                     crate::root::panels::command(ui, crate::root::panels::PanelCommand::Hide);
                 }
-            } else if asking.is_none()
-                && crate::wiring::settings::flag(iptv_settings::keys::INFO_ON_SWITCH)
-            {
-                crate::root::panels::show_playing(ui);
+            } else if asking.is_none() {
+                // Full screen: the effect returned above otherwise.
+                crate::root::panels::present_started(
+                    ui,
+                    crate::root::panels::Started::Switch { touched: false },
+                );
             }
         });
     });
@@ -901,6 +907,12 @@ pub(super) fn replay_protects_scores(ui: Owner) -> bool {
     // Waiting on a PIN, verification or the switch delay leaves the
     // current live stream on screen. Publication binds the replay.
     replay_game(ui).is_some()
+}
+
+/// A replay plays in this window itself. A player window follows the main
+/// window's replay for score privacy, but its own programme is not the replay.
+pub(crate) fn replay_playing_here(ui: Owner) -> bool {
+    crate::root::sports::main_window(ui).is_none() && replay_protects_scores(ui)
 }
 
 fn sports_playback_active(ui: Owner) -> bool {
@@ -2257,6 +2269,11 @@ mod tests {
                     score_privacy(window),
                     ScorePrivacy::HiddenPlayback,
                     "a replay stays hidden in every window"
+                );
+                assert!(replay_playing_here(main));
+                assert!(
+                    !replay_playing_here(window),
+                    "a player window's own programme is not the replay"
                 );
 
                 state(main).expect("main watch").replay.set(None);

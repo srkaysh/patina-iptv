@@ -241,7 +241,7 @@ pub(crate) fn hooks(ui: Owner, player: crate::playback::player::Player) -> Recor
             );
             crate::root::play_bar::tapped(ui);
         }),
-        now_minute: Rc::new(crate::guide::clock::now_minute),
+        now_minute: Rc::new(crate::wiring::schedule_clock::now_minute),
         close_description: Rc::new(move || {
             crate::root::menu::close_description(ui);
         }),

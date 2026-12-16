@@ -225,7 +225,7 @@ pub(crate) fn text_width(
 
 /// Measures text for controls that do not use the guide's window scale.
 pub(crate) fn unscaled_text_width(sp: f32, family: &str, weight: u16) -> impl Fn(&str) -> f32 {
-    text_width_at(sp * crate::wiring::settings::text_factor(), family, weight)
+    text_width_at(sp * crate::kit::scale::text_factor(), family, weight)
 }
 
 fn text_width_at(sp: f32, family: &str, weight: u16) -> impl Fn(&str) -> f32 {

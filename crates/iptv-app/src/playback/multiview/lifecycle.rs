@@ -30,6 +30,8 @@ pub fn follow(ui: nsh_core::prelude::Owner) -> bool {
             .is_allowed()
             .then_some(row)
     });
+    // Before the tiles go: removing the tile a Replace pick targets resets it.
+    let picking = untracked(|| super::picking(ui));
     let Some(retained) = crate::root::multiview::retain_surfaces(ui, resolved) else {
         return false;
     };
@@ -50,6 +52,8 @@ pub fn follow(ui: nsh_core::prelude::Owner) -> bool {
         tests::observe_refresh(ui);
     }
     if !retained.any {
+        // As `end` does: a picker left open would have no session to pick for.
+        dismiss_picker(ui, picking);
         crate::root::multiview::command(ui, MultiviewCommand::Clear);
         #[cfg(test)]
         tests::observe_refresh(ui);
@@ -181,6 +185,12 @@ pub(super) fn dismiss_picker(ui: Owner, include_channel_list: bool) {
     }
 }
 
+/// `end`'s test probe: its state after each step.
+#[cfg(test)]
+pub(super) fn observe_end(ui: Owner) {
+    tests::observe_end(ui);
+}
+
 #[cfg(test)]
 mod tests {
     use std::{cell::RefCell, rc::Rc};
@@ -305,6 +315,236 @@ mod tests {
             ],
         );
         text("Multiview refresh order verified")
+    }
+
+    /// What `end` has done so far: the picker, the two tiles' sources and
+    /// the session, recorded after each of its steps.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    struct EndState {
+        picker_open: bool,
+        sources: [bool; 2],
+        session: bool,
+    }
+
+    #[derive(Clone, Default)]
+    struct EndObservations(Rc<RefCell<Vec<EndState>>>);
+
+    fn end_state(ui: Owner) -> EndState {
+        let player = crate::root::player::player(ui);
+        EndState {
+            picker_open: crate::root::multiview::picker_is_open(ui),
+            sources: std::array::from_fn(|i| {
+                player.stream(i).source.with_untracked(Option::is_some)
+            }),
+            session: crate::root::multiview::session(ui),
+        }
+    }
+
+    pub(super) fn observe_end(ui: Owner) {
+        if let Some(EndObservations(observations)) = ui.run(use_context) {
+            observations.borrow_mut().push(end_state(ui));
+        }
+    }
+
+    /// `close` (and so `end`, which `leave`, the detour and "no longer
+    /// offered" also run) with a second tile playing and the channel picker
+    /// open for another tile: the picker goes first, then the other tile's
+    /// surface stops while the session still holds it, then the session
+    /// clears. Surface 0 plays on.
+    #[component]
+    fn EndProbe() -> impl IntoElement {
+        let directory = tempfile::tempdir().unwrap();
+        let runtime = Rc::new(runtime_owner::new_runtime(directory.path().to_owned()));
+        let observed = EndObservations::default();
+        let ui = Owner::current();
+        ui.run(|| {
+            let owner = Owner::current();
+            let shared = crate::root::shared::build_shared_store();
+            let chrome = crate::root::chrome::build_chrome_store(owner, shared.settings_facts());
+            let (player_store, player) = crate::root::player::build_player_store();
+            let multiview = crate::root::multiview::build_multiview_store(owner);
+            crate::stores::window::FixtureStores::default()
+                .with(chrome)
+                .with(multiview)
+                .with(player_store)
+                .with(shared)
+                .provide();
+            provide_context(observed.clone());
+            chrome.apply(ChromeCommand::ApplyMode(
+                crate::kit::mode::Action::EnterFullscreen,
+            ));
+            multiview.command(MultiviewCommand::Open {
+                channel: 0,
+                limits: Limits {
+                    decoders: 4,
+                    connections: None,
+                },
+                windows: Vec::new(),
+            });
+            let surfaces = [false; crate::playback::player::SURFACES];
+            let step = multiview
+                .step(false, false, surfaces, MultiviewStep::Add)
+                .expect("an open grid accepts Add");
+            assert_eq!(step.outcome, Outcome::PickChannel);
+            multiview
+                .step(
+                    false,
+                    false,
+                    surfaces,
+                    MultiviewStep::Picked {
+                        channel: 1,
+                        exceeded: None,
+                    },
+                )
+                .expect("the grid receives the selected channel");
+            let step = multiview
+                .step(false, false, surfaces, MultiviewStep::Add)
+                .expect("a two-tile grid accepts another Add");
+            assert_eq!(step.outcome, Outcome::PickChannel);
+            multiview.picker_command(crate::root::multiview::PickerCommand::Open {
+                group: iptv_presentation::lists::ListId::All,
+                channel: None,
+                catalog: Rc::new(iptv_core::guide::SyntheticSchedule),
+            });
+
+            player_store.command(crate::root::player::PlayerCommand::SetPlaying(Some(0)));
+            for surface in 0..2 {
+                player
+                    .stream(surface)
+                    .source
+                    .set(Some(PlaySource::new("http://127.0.0.1:1/generated")));
+            }
+        });
+
+        let before = ui.run(|| end_state(ui));
+        assert_eq!(
+            before,
+            EndState {
+                picker_open: true,
+                sources: [true, true],
+                session: true
+            },
+            "the probe starts with two tiles playing and the picker open"
+        );
+        assert!(ui.run(|| super::super::picking(ui)), "a pick is pending");
+        runtime_owner::with_runtime(runtime, || ui.run(|| super::super::close(ui)));
+        assert_eq!(
+            &*observed.0.borrow(),
+            &[
+                EndState {
+                    picker_open: false,
+                    sources: [true, true],
+                    session: true
+                },
+                EndState {
+                    picker_open: false,
+                    sources: [true, false],
+                    session: true
+                },
+                EndState {
+                    picker_open: false,
+                    sources: [true, false],
+                    session: false
+                },
+            ],
+        );
+        text("Multiview end order verified")
+    }
+
+    #[test]
+    fn end_dismisses_the_picker_then_stops_other_tiles_then_clears() {
+        let mut app = crate::test_support::headless::Headless::start_controlled(
+            nsh_engine::EngineConfig::new(nsh_core::element::Root::of::<EndProbe>()),
+        )
+        .unwrap();
+        app.wait_for("text:Multiview end order verified").unwrap();
+    }
+
+    /// Every tile's channel leaves the guide while the channel picker is
+    /// open for another tile: `follow` ends the session, and a picker left
+    /// open would have no session to pick for (`picked` refuses with none).
+    #[component]
+    fn FollowPickerProbe() -> impl IntoElement {
+        let directory = tempfile::tempdir().unwrap();
+        let runtime = Rc::new(runtime_owner::new_runtime(directory.path().to_owned()));
+        let ui = Owner::current();
+        ui.run(|| {
+            let owner = Owner::current();
+            let shared = crate::root::shared::build_shared_store();
+            let chrome = crate::root::chrome::build_chrome_store(owner, shared.settings_facts());
+            let (player_store, player) = crate::root::player::build_player_store();
+            let multiview = crate::root::multiview::build_multiview_store(owner);
+            crate::stores::window::FixtureStores::default()
+                .with(chrome)
+                .with(multiview)
+                .with(player_store)
+                .with(shared)
+                .provide();
+            chrome.apply(ChromeCommand::ApplyMode(
+                crate::kit::mode::Action::EnterFullscreen,
+            ));
+            multiview.command(MultiviewCommand::Open {
+                channel: 0,
+                limits: Limits {
+                    decoders: 4,
+                    connections: None,
+                },
+                windows: Vec::new(),
+            });
+            let surfaces = [false; crate::playback::player::SURFACES];
+            multiview
+                .step(false, false, surfaces, MultiviewStep::Add)
+                .expect("an open grid accepts Add");
+            multiview
+                .step(
+                    false,
+                    false,
+                    surfaces,
+                    MultiviewStep::Picked {
+                        channel: 1,
+                        exceeded: None,
+                    },
+                )
+                .expect("the grid receives the selected channel");
+            multiview
+                .step(false, false, surfaces, MultiviewStep::Add)
+                .expect("a two-tile grid accepts another Add");
+            multiview.picker_command(crate::root::multiview::PickerCommand::Open {
+                group: iptv_presentation::lists::ListId::All,
+                channel: None,
+                catalog: Rc::new(iptv_core::guide::SyntheticSchedule),
+            });
+            player_store.command(crate::root::player::PlayerCommand::SetPlaying(Some(0)));
+            for surface in 0..2 {
+                let stream = player.stream(surface);
+                stream.key.set(Some(format!("missing tile {surface}")));
+                stream
+                    .source
+                    .set(Some(PlaySource::new("http://127.0.0.1:1/generated")));
+            }
+            assert!(
+                crate::root::multiview::picker_is_open(ui),
+                "picker starts open"
+            );
+        });
+
+        runtime_owner::with_runtime(runtime, || ui.run(|| assert!(follow(ui))));
+        assert!(!ui.run(|| crate::root::multiview::session(ui)));
+        if ui.run(|| crate::root::multiview::picker_is_open(ui)) {
+            text("Picker still open after follow ended the session")
+        } else {
+            text("Picker closed after follow ended the session")
+        }
+    }
+
+    #[test]
+    fn follow_closes_the_picker_with_the_session() {
+        let mut app = crate::test_support::headless::Headless::start_controlled(
+            nsh_engine::EngineConfig::new(nsh_core::element::Root::of::<FollowPickerProbe>()),
+        )
+        .unwrap();
+        app.wait_for("text:Picker closed after follow ended the session")
+            .unwrap();
     }
 
     #[test]

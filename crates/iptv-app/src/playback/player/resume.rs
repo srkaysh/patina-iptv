@@ -21,7 +21,7 @@ use iptv_providers::id::ContentId;
 use iptv_runtime::model::LastWatched;
 use nsh_core::prelude::Owner;
 
-use crate::{Playback, ViewMode};
+use crate::Playback;
 
 /// The stream surface 0 plays before the guide arrived.
 #[derive(Clone, Debug, PartialEq)]
@@ -33,6 +33,50 @@ pub struct Early {
     pub source_id: i64,
     pub source: PlaySource,
     pub authority: iptv_guide::playback::ResolutionAuthority,
+}
+
+#[cfg(test)]
+impl Early {
+    /// A generated early stream for order tests.
+    pub(crate) fn fixture() -> Self {
+        use iptv_providers::{
+            SecretUrl,
+            model::{M3uSourceConfig, SourceConfig},
+        };
+        let parsed = iptv_providers::m3u::parse_m3u(concat!(
+            "#EXTM3U\n",
+            "#EXTINF:-1 tvg-id=\"generated-one\",Generated one\n",
+            "https://example.test/one.ts\n",
+        ));
+        let channel = parsed.channels.items[0].clone();
+        let authority = iptv_guide::playback::SourceAuthority::new(
+            7,
+            "fixture".into(),
+            SourceConfig::M3u(M3uSourceConfig {
+                location: SecretUrl::new("https://example.test/generated.m3u"),
+                user_agent: None,
+                referrer: None,
+                origin: None,
+            }),
+        )
+        .resolve(&channel);
+        Self {
+            key: "generated-one".to_owned(),
+            group: None,
+            name: "Generated one".to_owned(),
+            source_id: 7,
+            source: PlaySource::new("https://example.test/one.ts"),
+            authority,
+        }
+    }
+}
+
+#[cfg(test)]
+impl super::Player {
+    /// Surface 0 plays an early stream, as before the guide arrived.
+    pub(crate) fn begin_early_fixture(self) {
+        self.begin_early(Early::fixture());
+    }
 }
 
 impl super::Player {
@@ -110,13 +154,7 @@ pub(crate) fn start(ui: Owner, focus: GuideFocus, resolve: impl FnOnce() -> Opti
                 crate::guide::lists::resumed(ui, channel, group.as_deref())
             }
         }
-        crate::root::chrome::apply(
-            ui,
-            crate::root::chrome::ChromeCommand::ApplyMode(
-                crate::kit::mode::Action::EnterFullscreen,
-            ),
-        );
-        crate::root::panels::show_playing(ui);
+        crate::root::panels::present_started(ui, crate::root::panels::Started::Watch);
     });
 }
 
@@ -283,8 +321,6 @@ pub fn adopt(ui: nsh_core::prelude::Owner) -> bool {
         // the guide has it.
         crate::playback::player::play(ui, channel, Playback::Live, TuneGroup::Saved(early.group));
     }
-    if crate::root::chrome::mode_untracked(ui) == ViewMode::Fullscreen {
-        crate::root::panels::show_playing(ui);
-    }
+    crate::root::panels::present_started(ui, crate::root::panels::Started::InPlace);
     true
 }

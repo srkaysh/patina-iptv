@@ -580,6 +580,160 @@ mod tests {
         app.wait_for("text:Source change order verified").unwrap();
     }
 
+    /// Surface 0 stopped through `stop_surface`, with or without an early
+    /// stream; `early` picks which.
+    fn stop_surface_order(early: bool) -> impl nsh_core::prelude::IntoElement {
+        use std::{cell::RefCell, rc::Rc};
+
+        use iptv_core::playback::PlaySource;
+        use nsh_core::prelude::*;
+
+        use crate::stores::chrome::ChromeCommand;
+        use crate::stores::player::PlayerCommand;
+        use crate::stores::shared::SharedStore;
+        use crate::stores::window::FixtureStores;
+        use crate::wiring::runtime_owner::{new_runtime, with_runtime};
+
+        let directory = tempfile::tempdir().unwrap();
+        let runtime = Rc::new(new_runtime(directory.path().to_owned()));
+        cleanup(move || drop(directory));
+        let observed = Rc::new(RefCell::new(Vec::new()));
+        let trace = Rc::clone(&observed);
+        let owner = Owner::current();
+        let (player, native) = crate::root::player::build_player_store();
+        let shared = SharedStore::new();
+        let chrome = crate::root::chrome::build_chrome_store(owner, shared.settings_facts());
+        FixtureStores::default()
+            .with(player)
+            .with(shared)
+            .with(chrome)
+            .with(crate::root::multiview::build_multiview_store(owner))
+            .provide();
+        player.command(PlayerCommand::SetPlaying(Some(3)));
+        native
+            .main()
+            .source
+            .set(Some(PlaySource::new("https://example.test/play.ts")));
+        if early {
+            native.begin_early_fixture();
+        }
+        with_runtime(runtime.clone(), || {
+            chrome.apply(ChromeCommand::ApplyMode(
+                crate::kit::mode::Action::EnterFullscreen,
+            ));
+        });
+        if early {
+            // A grid is open: the startup stop closes it first.
+            crate::root::multiview::command(
+                owner,
+                crate::stores::multiview::MultiviewCommand::Open {
+                    channel: 3,
+                    limits: iptv_presentation::multiview::Limits {
+                        decoders: 4,
+                        connections: None,
+                    },
+                    windows: Vec::new(),
+                },
+            );
+        }
+        effect(move || {
+            trace.borrow_mut().push((
+                player.playing(),
+                native.main().source.with(Option::is_some),
+                chrome.mode(),
+                crate::root::multiview::session(owner),
+            ));
+        });
+        let verified = signal(false);
+        view()
+            .child(
+                view()
+                    .label("Stop surface zero")
+                    .w(px(120.))
+                    .h(px(40.))
+                    .on_press(move || {
+                        with_runtime(runtime.clone(), || {
+                            crate::playback::player::stop_surface(owner, 0)
+                        });
+                    }),
+            )
+            .child(
+                view()
+                    .label("Check stop order")
+                    .w(px(180.))
+                    .h(px(40.))
+                    .on_press(move || {
+                        let expected: &[_] = if early {
+                            // The early stream is a startup stop: multiview
+                            // closes first, then the Guide shows.
+                            &[
+                                (Some(3), true, ViewMode::Fullscreen, true),
+                                (Some(3), true, ViewMode::Fullscreen, false),
+                                (None, true, ViewMode::Fullscreen, false),
+                                (None, false, ViewMode::Fullscreen, false),
+                                (None, false, ViewMode::Guide, false),
+                            ]
+                        } else {
+                            // With neither an early stream nor a startup channel, the stop
+                            // leaves the window as it is.
+                            &[
+                                (Some(3), true, ViewMode::Fullscreen, false),
+                                (None, true, ViewMode::Fullscreen, false),
+                                (None, false, ViewMode::Fullscreen, false),
+                            ]
+                        };
+                        assert_eq!(*observed.borrow(), expected);
+                        verified.set(true);
+                    }),
+            )
+            .child(text(move || {
+                if verified.get() {
+                    "Surface zero order verified"
+                } else {
+                    "Ready"
+                }
+            }))
+    }
+
+    #[nsh_core::prelude::component]
+    fn EarlyStopOrderHarness() -> impl nsh_core::prelude::IntoElement {
+        stop_surface_order(true)
+    }
+
+    #[nsh_core::prelude::component]
+    fn PlainStopOrderHarness() -> impl nsh_core::prelude::IntoElement {
+        stop_surface_order(false)
+    }
+
+    /// Characterizes `stop_surface(0)` with an early stream (the retry before
+    /// the guide arrived): the whole stop-to-Guide sequence, as the viewer's
+    /// Stop. `enforce_guide_blocks` relies on it for a blocked early stream.
+    #[test]
+    fn stopping_surface_zero_with_an_early_stream_returns_to_the_guide() {
+        let mut app = crate::test_support::headless::Headless::start_controlled(
+            nsh_engine::EngineConfig::new(nsh_core::element::Root::of::<EarlyStopOrderHarness>()),
+        )
+        .unwrap();
+        app.wait_for("text:Ready").unwrap();
+        app.press("label:Stop surface zero").unwrap();
+        app.press("label:Check stop order").unwrap();
+        app.wait_for("text:Surface zero order verified").unwrap();
+    }
+
+    /// Characterizes the other `stop_surface(0)`: clear playing, stop, and
+    /// stay where the window is (owner question F of #1074, as it stands).
+    #[test]
+    fn stopping_surface_zero_without_an_early_stream_stays_in_the_window() {
+        let mut app = crate::test_support::headless::Headless::start_controlled(
+            nsh_engine::EngineConfig::new(nsh_core::element::Root::of::<PlainStopOrderHarness>()),
+        )
+        .unwrap();
+        app.wait_for("text:Ready").unwrap();
+        app.press("label:Stop surface zero").unwrap();
+        app.press("label:Check stop order").unwrap();
+        app.wait_for("text:Surface zero order verified").unwrap();
+    }
+
     #[nsh_core::prelude::component]
     fn GoneOrderHarness() -> impl nsh_core::prelude::IntoElement {
         use std::{cell::RefCell, rc::Rc};
@@ -613,6 +767,13 @@ mod tests {
         native.main().key.set(Some("gone".to_owned()));
         native
             .main()
+            .channel_target
+            .set(Some(iptv_core::live::ChannelTarget {
+                key: "gone".to_owned(),
+                identity: None,
+            }));
+        native
+            .main()
             .source
             .set(Some(PlaySource::new("https://example.test/play.ts")));
         with_runtime(runtime.clone(), || {
@@ -624,6 +785,7 @@ mod tests {
             trace.borrow_mut().push((
                 player.playing(),
                 native.main().key.with(Option::is_some),
+                native.main().channel_target.with(Option::is_some),
                 native.main().source.with(Option::is_some),
                 chrome.mode(),
                 observe_runtime.cast_intent(),
@@ -653,11 +815,12 @@ mod tests {
                         assert_eq!(
                             *observed.borrow(),
                             [
-                                (Some(3), true, true, ViewMode::Fullscreen, intent),
-                                (None, true, true, ViewMode::Fullscreen, intent),
-                                (None, false, true, ViewMode::Fullscreen, intent),
-                                (None, false, false, ViewMode::Fullscreen, intent),
-                                (None, false, false, ViewMode::Guide, intent),
+                                (Some(3), true, true, true, ViewMode::Fullscreen, intent),
+                                (None, true, true, true, ViewMode::Fullscreen, intent),
+                                (None, false, true, true, ViewMode::Fullscreen, intent),
+                                (None, false, false, true, ViewMode::Fullscreen, intent),
+                                (None, false, false, false, ViewMode::Fullscreen, intent),
+                                (None, false, false, false, ViewMode::Guide, intent),
                             ]
                         );
                         verified.set(true);
@@ -673,7 +836,7 @@ mod tests {
     }
 
     /// Characterizes `gone` (the playing channel left the guide): clear
-    /// playing, then forget the channel key, then stop, then the Guide; no
+    /// playing, then forget the channel key and target, then stop, then the Guide; no
     /// multiview close (its callers handle multiview first).
     #[test]
     fn a_vanished_channel_clears_playing_then_its_key_then_source_then_returns_to_the_guide() {

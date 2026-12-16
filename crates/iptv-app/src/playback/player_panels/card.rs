@@ -14,12 +14,13 @@ use iptv_presentation::player_info::{StreamFormat, badges, minutes_left, rates};
 use nsh_core::prelude::*;
 
 use super::WHITE;
-use crate::kit::clock::{clock, hms};
+use crate::kit::clock::hms;
 use crate::kit::content_image::no_logo;
 use crate::kit::facts::Kit;
 use crate::kit::fonts::{OSD_BADGE, OSD_DETAIL, OSD_TEXT, OSD_TITLE};
 use crate::stores::panels::{PanelGame, PanelsStore};
 use crate::theme::{RADIUS, RADIUS_LARGE, RESTING_ALPHA, TEXT_SECONDARY_ALPHA};
+use crate::wiring::schedule_clock::clock;
 use crate::{Playback, tint};
 use iptv_presentation::sports::watching::{GameState, Sure};
 

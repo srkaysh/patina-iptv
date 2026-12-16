@@ -3,6 +3,7 @@
 use iptv_core::favorites::Recent;
 
 mod selection;
+pub mod tune;
 pub use selection::{Decision, LiveHistoryTiming, Outcome, Reopen, Selection};
 
 /// The channels played live, newest first, by content identity (stable

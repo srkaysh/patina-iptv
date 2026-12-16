@@ -38,11 +38,11 @@ use iptv_providers::emby::StreamPreference;
 use nsh_core::platform::Lifecycle;
 use nsh_core::prelude::*;
 
+use crate::Playback;
 use crate::playback::seek;
 use crate::root::live_tune::{TuneId, TuneKind, TuneRequest, admit_tile, live_target};
 use crate::wiring::cast_playback::CastPlayback;
 use crate::wiring::runtime_owner::runtime;
-use crate::{Playback, ViewMode};
 use iptv_core::guide::Schedule;
 use iptv_runtime::Runtime;
 use iptv_runtime::model::{
@@ -634,7 +634,7 @@ impl Player {
         if let Some(epoch) = crate::root::live_tune::LiveTuneEpoch::of(ui)
             && epoch.surface == 0
         {
-            epoch.advance();
+            epoch.leave();
         }
         self.stop_selection(ui);
     }
@@ -1110,11 +1110,9 @@ pub(crate) fn enforce_guide_blocks(ui: nsh_core::prelude::Owner, schedule: &dyn 
     if let Some(early) = resume::source(ui)
         && early_guide_blocked(&early)
     {
-        stop_surface(ui, 0);
-        crate::root::chrome::apply(
-            ui,
-            crate::root::chrome::ChromeCommand::ApplyMode(crate::kit::mode::Action::ReturnToBrowse),
-        );
+        // An early stream is surface 0's startup stop (`stop_surface`):
+        // the whole stop-to-Guide sequence.
+        crate::playback::player_keys::stopped(ui);
     }
     let mut stopped = false;
     for surface in 0..SURFACES {
@@ -1387,7 +1385,7 @@ fn close(owner: Owner, player: Player, surface: usize) {
     if let Some(epoch) = crate::root::live_tune::LiveTuneEpoch::of(owner)
         && epoch.surface == surface
     {
-        epoch.advance();
+        epoch.leave();
     }
     release_viewing(surface);
     cancel_resolve(surface);
@@ -2422,9 +2420,7 @@ pub fn go_live(ui: nsh_core::prelude::Owner) {
         crate::root::player::playback_untracked(ui),
     ) {
         crate::playback::player::play(ui, channel, Playback::Live, TuneGroup::Continue);
-        if crate::root::chrome::mode_untracked(ui) == ViewMode::Fullscreen {
-            crate::root::panels::show_playing(ui);
-        }
+        crate::root::panels::present_started(ui, crate::root::panels::Started::InPlace);
     }
 }
 

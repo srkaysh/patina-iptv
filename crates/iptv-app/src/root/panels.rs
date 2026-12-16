@@ -417,6 +417,49 @@ pub(crate) fn show_playing(owner: Owner) {
     );
 }
 
+/// How a playback that has just started reached the screen, for
+/// [`present_started`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Started {
+    /// The viewer asked to watch it: full screen, then what is playing.
+    Watch,
+    /// It replaced what was playing without leaving the current view (back
+    /// to live, a resumed early stream adopted, multiview left): what is
+    /// playing shows when the video is full screen.
+    InPlace,
+    /// Playback changed while watching (a channel switch, or a remembered
+    /// game recognized on the channel): what is playing shows over
+    /// full-screen video when the viewer wants it on every switch, or after
+    /// a touch (`touched`) while the play bar is not up.
+    Switch { touched: bool },
+}
+
+/// Presents a playback the caller has just started: full screen and the
+/// playing banner (or card), as `started` says. Callers start the play
+/// first and call this once.
+pub(crate) fn present_started(owner: Owner, started: Started) {
+    let shows = match started {
+        Started::Watch => {
+            crate::root::chrome::apply(
+                owner,
+                crate::root::chrome::ChromeCommand::ApplyMode(
+                    crate::kit::mode::Action::EnterFullscreen,
+                ),
+            );
+            true
+        }
+        Started::InPlace => crate::root::chrome::mode_untracked(owner) == ViewMode::Fullscreen,
+        Started::Switch { touched } => {
+            crate::root::chrome::mode_untracked(owner) == ViewMode::Fullscreen
+                && (crate::wiring::settings::flag(keys::INFO_ON_SWITCH)
+                    || (touched && !untracked(|| crate::root::play_bar::shows(owner))))
+        }
+    };
+    if shows {
+        show_playing(owner);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use nsh_core::element::{Root, create_root};

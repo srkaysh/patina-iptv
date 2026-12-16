@@ -759,11 +759,22 @@ fn check_replay_window(home: crate::isolated::Home, shown: bool) {
         iptv_app::player_opens(0) > before
     }));
     // A player open can precede the batch observed alongside window titles.
-    tokens.wait(app, "seek replacement published", WAIT, |values| {
+    let replacement = tokens.wait(app, "seek replacement published", WAIT, |values| {
         values
             .last()
             .is_some_and(|token| Some(token) != observed.last())
     });
+    app.engine().control().dispatch_event(
+        main,
+        nsh_core::EventKind::NativeEvent,
+        nsh_core::EventPayload::Native {
+            name: "state".into(),
+            data: json!({"state":"ready","token":replacement.last().unwrap()}),
+        },
+    );
+    app.settle();
+    // The seek preview clears only once the replacement is applied.
+    step(app.wait_for_gone("id:player-time-line >> text:/^⇢/", WAIT));
     titles.never("seek exposed a result in the secondary title", |titles| {
         titles["player-window-1"]
             .iter()
@@ -872,10 +883,10 @@ fn check_replay_recovery(home: crate::isolated::Home, scenario: ReplayRecovery) 
             step(app.press("id:parental-cancel"));
             step(app.wait_for_gone(PIN_PROMPT, WAIT));
             send(app, "state", json!({"state":"ready","token":token}));
-            assert_eq!(iptv_app::player_opens(0), before);
-            assert!(!app.screen().matches("id:game-check").unwrap());
             step(app.press_key("i"));
             step(app.wait_for("id:player-card >> text:/Channel [0-9]+/"));
+            assert_eq!(iptv_app::player_opens(0), before);
+            assert!(!app.screen().matches("id:game-check").unwrap());
             assert!(
                 !app.screen()
                     .matches("id:player-card >> text:/Local B 2:1/")
@@ -918,17 +929,20 @@ fn check_replay_recovery(home: crate::isolated::Home, scenario: ReplayRecovery) 
     // A delayed refusal for the previous transport cannot stop its replacement.
     send(app, "reauthorize", json!({"token":token,"allowed":false}));
     assert!(iptv_app::player_has_source(0));
-    if app
-        .screen()
-        .matches("id:player-card >> text:/Channel [0-9]+|Local B/")
-        .unwrap()
-    {
+    if matches!(
+        scenario,
+        ReplayRecovery::Seeking | ReplayRecovery::SeekBeforeReady
+    ) {
+        // These scenarios opened the card to seek; the others never did.
+        step(app.wait_for("id:player-card"));
         step(app.back());
         step(app.wait_for_gone("id:player-card", WAIT));
     }
     step(app.press_key("enter"));
     step(app.wait_for("id:play-bar-details"));
     step(app.wait_for("id:play-bar-layer >> text:/Channel [0-9]+/"));
+    // The stale refusal had time to land before the replacement showed.
+    assert!(iptv_app::player_has_source(0));
     assert!(
         !app.screen()
             .matches("id:play-bar-layer >> text:/Local B 2:1/")

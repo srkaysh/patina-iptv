@@ -6,6 +6,26 @@
 what survives an async wait and the tests that prove it. See
 https://github.com/teng-lin/patina-iptv/blob/master/docs/architecture.md#five-principles -->
 
+## Workflow sites
+
+<!-- CI lists, first in the coupling report's step summary, each function this
+PR newly makes a workflow site: it commands two or more other features on one
+path and is not in operation-owners.tsv. Answer each one here:
+`owner: <workflow>` (it runs the sequence; add its row to operation-owners.tsv),
+`leave: <reason>` (callers run different steps under different conditions; add
+its row), or `fix: <what you changed instead>`. Write "none listed" when the
+section is empty. See
+https://github.com/teng-lin/patina-iptv/blob/master/docs/architecture.md#workflow-sites -->
+
+## Scorecard
+
+<!-- Required for a refactor, and read before it is marked Ready. Give the five
+measures of the refactoring scorecard, before and after, with what you counted:
+change propagation, caller obligations, decision ownership, boundary correctness
+and independent testability. A measure you did not run is "unverified", with the
+reason. Write "not a refactor" for anything else. See
+https://github.com/teng-lin/patina-iptv/blob/master/docs/architecture.md#refactoring-scorecard -->
+
 ## Release note
 
 <!-- Optional. One plain-language sentence a user would notice, for the release's
