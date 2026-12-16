@@ -101,6 +101,10 @@ The macOS and Windows downloads are preview builds.
 #1043 tests only: verify native test outcomes across recording, network, and player workers
 #1044 tooling and CI: fail closed in architecture preflight and Android smoke checks
 #1046 CI and tests: fix ARMv7 tunnel bindgen, macOS refused port helper, and iptv-core coverage
+#1048 tests and refactor: flush settings writes in parental test, centralize SettingsGuard evaluation, and use port 0 on macOS refused_endpoint
+#1051 docs: record standing coupling decisions in architecture guide
+#1053 CI: install rustfmt for Android prerequisites so boring-sys bindgen works on ARMv7
+#1058 refactor: consolidate game-guide selection route and Game Check input reader
 -->
 
 ## [0.2.5-beta.2] - 2026-12-14
