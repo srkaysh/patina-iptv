@@ -1466,4 +1466,136 @@ mod tests {
             })
         });
     }
+
+    /// What a staged Sports choice on the main surface leaves behind when
+    /// playback leaves live: its reservation, its pending work and a parked
+    /// resume must all be gone, so nothing restores a game over the new
+    /// content.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    enum Leave {
+        Stop,
+        PlayVod,
+    }
+
+    fn leaving_live_retires_a_staged_sports_choice(leave: Leave) {
+        use crate::root::live_tune::LiveTuneEpoch;
+        use crate::stores::fakes::playback_controllers_tests::{
+            FixtureStores,
+            seeded::{SeedOptions, run_seeded_async},
+        };
+        use crate::stores::shared::SharedCommand;
+
+        run_seeded_async(SeedOptions::default(), move |env| {
+            Box::pin(async move {
+                let fx = FixtureStores::new(Rc::clone(&env.runtime));
+                let ui = fx.owner;
+                crate::root::shared::apply(ui, SharedCommand::SetLibraryShown(Some(env.source_id)));
+                let epoch = ui.run(|| {
+                    let epoch = LiveTuneEpoch::new(0);
+                    epoch.provide();
+                    provide(ui);
+                    epoch
+                });
+                let mut prior_session = 0;
+                fx.player
+                    .main()
+                    .health
+                    .update(|h| prior_session = h.start(true, 1_000));
+
+                // A Sports choice has reserved the surface and parked the
+                // game that was playing.
+                assert!(env.runtime.reserve_viewing(0, env.source_id));
+                let revision = env
+                    .runtime
+                    .viewing_reservation_revision(0)
+                    .expect("stage reservation");
+                let stage = Stage {
+                    surface: 0,
+                    revision,
+                    prior_session,
+                };
+                install_test_pending_select(ui, &epoch, revision, prior_session)
+                    .expect("staged choice");
+                epoch.park_resume(prior_session);
+                assert!(staged_on_main(ui));
+                assert!(stage.active(&env.runtime));
+                assert!(epoch.has_parked_resume(), "a game is parked to resume");
+
+                match leave {
+                    Leave::Stop => player::stop(ui),
+                    Leave::PlayVod => player::play_vod(
+                        ui,
+                        generated_vod(),
+                        iptv_core::playback::PlaySource::new("https://example.test/movie.mp4"),
+                        false,
+                    ),
+                }
+
+                assert!(!staged_on_main(ui), "{leave:?}: the stage is retired");
+                assert!(
+                    !stage.active(&env.runtime),
+                    "{leave:?}: the stage's reservation is released"
+                );
+                assert!(
+                    Pending::on(ui, 0)
+                        .expect("main pending slot")
+                        .try_with(|slot| slot.is_none())
+                        == Some(true),
+                    "{leave:?}: no pending work outlives the stage"
+                );
+                assert!(
+                    !epoch.has_parked_resume() && !epoch.has_deferred_reauthorization(),
+                    "{leave:?}: no parked game resumes over the new content"
+                );
+                fx.dispose();
+            })
+        });
+    }
+
+    #[test]
+    fn stopping_playback_retires_a_staged_sports_choice() {
+        leaving_live_retires_a_staged_sports_choice(Leave::Stop);
+    }
+
+    #[test]
+    fn starting_on_demand_playback_retires_a_staged_sports_choice() {
+        leaving_live_retires_a_staged_sports_choice(Leave::PlayVod);
+    }
+
+    fn generated_vod() -> iptv_core::vod::Playing {
+        use iptv_core::vod::{Card, Details, Key, Kind, Playing, Progress};
+
+        let key = Key {
+            source: 1,
+            kind: Kind::Movie,
+            id: "generated-movie".into(),
+        };
+        Playing {
+            key: key.clone(),
+            parent: None,
+            title: "Generated movie".into(),
+            progress: Progress::default(),
+            details: Details {
+                backdrop: None,
+                trailer: None,
+                incarnation: "generated-source".into(),
+                item: Card {
+                    key,
+                    name: "Generated movie".into(),
+                    source_name: "Generated playlist".into(),
+                    categories: Vec::new(),
+                    poster: None,
+                    plot: None,
+                    year: None,
+                    rating_x10: None,
+                    duration_secs: None,
+                    progress: Progress::default(),
+                },
+                episodes: Vec::new(),
+                resume_episode: None,
+            },
+            last_saved_ms: None,
+            ended: false,
+        }
+    }
 }
