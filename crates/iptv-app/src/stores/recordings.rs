@@ -151,6 +151,9 @@ pub(crate) struct RecordingsStore {
     open: Memo<bool>,
     deps: Stored<RecordingsDeps>,
     play_cancel: Stored<Option<CancelToken>>,
+    /// Whether the window's construction ran [`Self::bind`].
+    #[cfg(test)]
+    bound: Stored<bool>,
 }
 
 impl RecordingsStore {
@@ -167,6 +170,8 @@ impl RecordingsStore {
             screen,
             open,
             play_cancel: stored(None),
+            #[cfg(test)]
+            bound: stored(false),
             deps: stored(RecordingsDeps {
                 poll_pauses: Rc::default(),
                 port: Rc::new(port),
@@ -292,7 +297,14 @@ impl RecordingsStore {
         self.announce_retired_once();
     }
 
+    #[cfg(test)]
+    pub(crate) fn is_bound(&self) -> bool {
+        self.bound.with(|bound| *bound)
+    }
+
     pub(crate) fn bind(&self) {
+        #[cfg(test)]
+        self.bound.with(|bound| *bound = true);
         let port = self.port();
         port.start_recordings();
         self.announce_retired_once();

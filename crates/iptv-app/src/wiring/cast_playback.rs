@@ -19,6 +19,12 @@ pub(crate) fn pause_override(store: &CastStore) -> Option<bool> {
 pub(crate) struct CastPlayback(Option<(Owner, CastStore)>);
 
 impl CastPlayback {
+    /// Whether this handle reaches a cast store at all.
+    #[cfg(test)]
+    pub(crate) fn is_bound(&self) -> bool {
+        self.0.is_some()
+    }
+
     pub(crate) fn new(owner: Owner, store: CastStore) -> Self {
         Self(Some((owner, store)))
     }

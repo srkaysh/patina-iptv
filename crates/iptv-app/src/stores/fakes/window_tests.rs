@@ -258,6 +258,7 @@ fn a_secondary_cannot_resolve_the_main_store_set() {
                         .is_none()
                 );
                 assert_installed_pickers(main, secondary);
+                assert_construction_binds(main, secondary);
                 assert_missing_main_only_features(secondary);
                 let before = crate::root::shared::settings_version(secondary);
                 runtime.bind(move |event| {
@@ -279,6 +280,32 @@ fn a_secondary_cannot_resolve_the_main_store_set() {
         });
         main.dispose();
     });
+}
+
+/// Each window's construction ran the binds its features need. A missing
+/// bind would otherwise degrade silently: these handles read as absent.
+fn assert_construction_binds(main: Owner, secondary: Owner) {
+    let tune_surface =
+        |owner: Owner| root::live_tune::LiveTuneEpoch::of(owner).map(|epoch| epoch.surface);
+    assert_eq!(tune_surface(main), Some(0), "main window tune epoch");
+    assert_eq!(
+        tune_surface(secondary),
+        Some(1),
+        "a player window tunes its own surface"
+    );
+    assert!(
+        crate::playback::player::cast_playback(main).is_bound(),
+        "the main window's playback reaches its cast store"
+    );
+    assert!(
+        !crate::playback::player::cast_playback(secondary).is_bound(),
+        "a player window keeps local transport"
+    );
+    let recordings = main
+        .run(WindowSet::lookup)
+        .main(|main| main.recordings)
+        .expect("main window recordings store");
+    assert!(recordings.is_bound(), "main window started recordings");
 }
 
 fn assert_installed_pickers(main: Owner, secondary: Owner) {
