@@ -208,3 +208,28 @@ fn organization_commit_reaches_the_guide_in_both_modes() {
         assert_playback(&owner, source, all);
     });
 }
+
+/// Older versions saved a bare channel key, first in one `last_channel` file
+/// and later in one per playlist, and had no record for All playlists.
+#[test]
+fn files_saved_by_older_versions_resume_in_both_modes() {
+    for name in ["last_channel", "last_channel-"] {
+        run(async |owner| {
+            let source = playlist(&owner).await;
+            owner
+                .services()
+                .call(move |store| store.set_active_source(source))
+                .await
+                .unwrap();
+            let name = match name {
+                "last_channel" => name.to_owned(),
+                per_playlist => format!("{per_playlist}{}", source.0),
+            };
+            std::fs::write(owner.services().directory().join(name), "one").unwrap();
+            let alone = owner.load_last_watched(Some(source)).unwrap();
+            assert_eq!((alone.channel.as_str(), alone.group), ("one", None));
+            let all = crate::commands::combined_resume_key(&owner).await.unwrap();
+            assert_eq!(all, Some(qualified_key(source.0, "one")));
+        });
+    }
+}
