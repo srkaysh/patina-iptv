@@ -100,10 +100,8 @@ fn account_streams(ui: nsh_core::prelude::Owner) -> Option<u32> {
 /// number, or with Automatic its provider's reported allowance, else 2;
 /// the count admission uses.
 fn streams_for(channel: usize) -> Option<u32> {
-    let owner = crate::wiring::runtime_owner::runtime();
-    let key = crate::wiring::runtime_owner::schedule().channel_key(channel)?;
-    let (source, _) = crate::wiring::data::combined::owner(&owner, &key)?;
-    Some(owner.streams_at_once(source))
+    let (source, _) = crate::wiring::viewing::reservation_source(channel)?;
+    Some(crate::wiring::runtime_owner::runtime().streams_at_once(source))
 }
 
 /// Whether multiview can open (or, on a detour, its grid come back) now.

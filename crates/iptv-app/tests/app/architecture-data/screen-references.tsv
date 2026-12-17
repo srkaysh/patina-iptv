@@ -125,6 +125,7 @@ Overlay::StoreStartupFailure	root/chrome.rs	1
 Overlay::StoreStartupFailure	shell/back.rs	4
 Overlay::StoreStartupFailure	shell/input/modal_actions.rs	3
 Overlay::StoreStartupFailure	shell/overlays.rs	2
+Overlay::Vod	playback/pip.rs	1
 Overlay::Vod	root/vod.rs	1
 Overlay::Vod	shell/app.rs	1
 Overlay::Vod	shell/back.rs	1

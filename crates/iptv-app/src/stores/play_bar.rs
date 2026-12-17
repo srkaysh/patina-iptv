@@ -66,15 +66,7 @@ pub(crate) enum StripPick {
     Clear,
 }
 
-/// Typed destination for the play bar's back button (no prose).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum BackDestination {
-    Multiview,
-    Recordings,
-    Movies,
-    Shows,
-    Guide,
-}
+pub(crate) use iptv_presentation::play_bar::BackDestination;
 
 /// Cross-owner hooks for [`PlayBarStore`].
 #[derive(Clone)]
@@ -578,7 +570,7 @@ mod tests {
             channel_number: Rc::new(|_| None),
             tile_number: Rc::new(|_| 0),
             channel_name: Rc::new(|_| String::new()),
-            score_privacy: Rc::new(crate::kit::listing_labels::ScorePrivacy::default),
+            score_privacy: Rc::new(crate::root::sports_watch::visible_privacy_for_tests),
             recent_channels: Rc::new(Vec::new),
             live_games: Rc::new(|| None),
             game: Rc::new(|| None),

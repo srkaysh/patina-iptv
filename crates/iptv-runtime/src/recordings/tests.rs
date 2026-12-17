@@ -89,6 +89,36 @@ fn an_idle_known_account_does_not_lower_an_unknown_playlists_configured_limit() 
 }
 
 #[test]
+fn a_claim_is_in_the_way_only_when_the_viewer_fits_without_it() {
+    let mut data = Data::default();
+    data.accounts.insert(1, Account::Unknown);
+    data.limits.insert(1, 2);
+    data.viewers.insert(0, data.lease(1));
+    data.cast_viewers.insert(1, data.lease(1));
+    // A recording and the connection only it holds.
+    let mut recording = data.lease(1);
+    recording.pending = Some(7);
+    data.inputs.insert(
+        7,
+        shared::Registered {
+            lease: recording.clone(),
+            closing: false,
+        },
+    );
+    data.active
+        .insert(JobId(1), (recording, CancelToken::new()));
+    let tile =
+        |data: &Data, claims| data.capacity_count(&data.lease(1), Some(1), None, false, claims);
+    assert!(!tile(&data, true));
+    assert!(tile(&data, false), "ending the claims makes room");
+    data.limits.insert(1, 1);
+    assert!(
+        !tile(&data, false),
+        "the main stream alone fills one stream"
+    );
+}
+
+#[test]
 fn a_reported_connection_allowance_is_not_masked_by_the_default() {
     let mut settings = iptv_settings::Settings::new();
     // Automatic: the provider's allowance, else two streams (#482).
@@ -1754,7 +1784,7 @@ async fn protect_recording(owner: &Runtime, request: &Request) -> iptv_core::par
         .parental_change_pin(None, Pin::parse("2468").unwrap())
         .await
         .unwrap();
-    let target = Target::live(request.source, request.channel.as_str());
+    let target = Target::recording(request);
     let source = SourceId(request.source);
     let channel = ContentId::from_stored(request.channel.clone());
     owner

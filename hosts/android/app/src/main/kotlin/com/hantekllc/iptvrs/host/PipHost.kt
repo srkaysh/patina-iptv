@@ -31,9 +31,12 @@ import kotlin.math.roundToInt
  * there, so the app offers no control or setting for it.
  *
  * The app's side (`crates/iptv-app/src/playback/pip.rs`), through that player:
- * - prop `pip` `{auto, enter}`: `auto`, whether leaving the activity (Home,
+ * - prop `pip` `{auto, enter, channels, dismiss}`: `auto`, whether leaving the activity (Home,
  *   recents) opens the window now (Android 12+: the system's auto-enter;
  *   before: [userLeaving]); a new `enter` count opens it now ([enter]);
+ *   `channels`, whether the window has previous and next channel buttons
+ *   (a movie, an episode or a recording has none); a new `dismiss` count
+ *   closes the window: the app has a screen to show that it cannot;
  * - event `pip` `{supported, tv, active}` once the prop first arrives and
  *   whenever the window opens or closes;
  * - event `pipAction` `{action: play|pause|next|previous}`: the window's
@@ -59,9 +62,13 @@ class PipHost(
     /** The player the window shows. */
     private var main: PlayerComponent? = null
     private var auto = false
+    private var channels = true
 
     /** The last `enter` count seen. */
     private var asked = 0L
+
+    /** The last `dismiss` count seen. */
+    private var dismissed = 0L
     private var aspect = Rational(16, 9)
     private var paused = false
 
@@ -72,6 +79,7 @@ class PipHost(
         val auto: Boolean,
         val aspect: Rational,
         val paused: Boolean,
+        val channels: Boolean,
         val hint: Rect?,
     )
 
@@ -93,15 +101,20 @@ class PipHost(
             main = player
             // A count from before this player is no request.
             asked = enter
+            dismissed = pip.dismiss
             player.picture.post { report() }
             player.view().addOnLayoutChangeListener(moved)
             player.picture.addOnLayoutChangeListener(moved)
         }
         auto = pip.auto
+        channels = pip.channels
         val wanted = enter > asked
         asked = maxOf(asked, enter)
+        val unwanted = pip.dismiss > dismissed
+        dismissed = maxOf(dismissed, pip.dismiss)
         update()
         if (wanted) enter()
+        if (unwanted) dismiss()
     }
 
     /** `player`'s `paused` prop (the window's play/pause button). */
@@ -144,6 +157,15 @@ class PipHost(
     }
 
     /**
+     * The app asked to close the window ([setProp]'s `dismiss`). Moving the
+     * task back is how an activity leaves its own window: the activity
+     * stops, and the app shows what opened when the viewer returns to it.
+     */
+    private fun dismiss() {
+        if (activity.isInPictureInPictureMode) activity.moveTaskToBack(true)
+    }
+
+    /**
      * [Activity.onUserLeaveHint]: the viewer is leaving (Home). Before
      * Android 12, where the system does not enter by itself ([update]),
      * enters when `auto` says. Never on a TV ([enter]).
@@ -174,7 +196,7 @@ class PipHost(
     /** Gives the system what the window would show, when it changed. */
     private fun update() {
         if (!supported || main == null) return
-        val now = Given(auto, aspect, paused, hint())
+        val now = Given(auto, aspect, paused, channels, hint())
         if (now == given) return
         given = now
         try {
@@ -207,16 +229,20 @@ class PipHost(
         return r.takeIf { main?.picture?.getGlobalVisibleRect(it) == true && !it.isEmpty }
     }
 
-    private fun actions(): List<RemoteAction> =
-        listOf(
-            action(PipButton.PREVIOUS, R.drawable.pip_previous, "Previous channel", 1),
+    private fun actions(): List<RemoteAction> {
+        val playPause =
             if (paused) {
                 action(PipButton.PLAY, R.drawable.pip_play, "Play", 2)
             } else {
                 action(PipButton.PAUSE, R.drawable.pip_pause, "Pause", 2)
-            },
+            }
+        if (!channels) return listOf(playPause)
+        return listOf(
+            action(PipButton.PREVIOUS, R.drawable.pip_previous, "Previous channel", 1),
+            playPause,
             action(PipButton.NEXT, R.drawable.pip_next, "Next channel", 3),
         )
+    }
 
     private fun action(
         button: PipButton,

@@ -267,8 +267,9 @@ fn ready_app(
     });
     let chrome = crate::root::chrome::build_chrome_store(ui, shared.settings_facts());
     let tune_store = crate::stores::tune::TuneStore::new(0);
-    let (player_store, main_player) =
-        crate::root::player::build_player_store_with(crate::root::live_tune::player_listener(ui));
+    let (player_store, main_player) = crate::root::player::build_player_store_with(
+        crate::root::window_wiring::player_listener(ui),
+    );
     let guide_store = crate::root::guide::build_guide_store(ui);
     let external_player_store = crate::root::external_player::build_external_player_store();
     let rt = runtime();
@@ -788,6 +789,9 @@ fn ready_app(
     WindowSet::Main(Rc::clone(&stores)).provide(ui);
     bind_window(ui, menu, search);
     crate::root::sports::install(ui, Rc::clone(&rt));
+    // Sports is for a wide window on every device that can turn (owner,
+    // 2026-12-16): ask the host for landscape while the hub is on screen.
+    effect(move || crate::wiring::device::request_landscape(crate::root::sports::visible(ui)));
     effect(move || wizard.refresh_sports_availability());
     let controls = crate::wiring::playback_chrome::PlaybackChrome::new(chrome);
     let touch = TouchHook::new(move || crate::root::chrome::touched(ui));
@@ -956,7 +960,7 @@ fn install_secondary_window_stores(
         crate::root::player::build_secondary_player_store_with(
             parent,
             surface,
-            crate::root::live_tune::player_listener(local),
+            crate::root::window_wiring::player_listener(local),
         );
     let local_guide = crate::root::guide::build_secondary_guide_store(parent, local);
     let mut local_parental = ParentalStore::new(
@@ -1070,7 +1074,7 @@ fn bind_window(
     search: crate::stores::search::SearchStore,
 ) {
     crate::root::menu::bind(owner, menu);
-    crate::root::sports_tune::provide(owner);
+    crate::root::window_wiring::bind_sports(owner);
     crate::root::panels::bind_offered(owner);
     effect(move || {
         let _ = crate::root::shared::data_version(owner);

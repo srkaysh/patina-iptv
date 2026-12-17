@@ -141,7 +141,12 @@ pub(crate) fn restore_after_sports_stage(ui: Owner, previous: u64) {
     // Restoring a displaced transport must not earn the history entry
     // reserved for an explicit Try again on a superseded channel.
     if !crate::root::player::opener_reopens(ui, 0, previous, Reopen::Reauthorize) {
-        reauthorize(ui, 0, source_allowed(ui, player, 0));
+        if source_allowed(ui, player, 0) {
+            reauthorize(ui, 0, true);
+        } else {
+            stop_surface(ui, 0);
+            crate::kit::toast::notify_on(0, crate::kit::i18n::tr("Channel unavailable or blocked"));
+        }
     }
 }
 
@@ -643,25 +648,11 @@ impl Player {
         }
         let changed = self.remember_live_channel(&key);
         if changed || !keep_group {
-            let group = group.as_deref();
-            let runtime = crate::wiring::runtime_owner::runtime();
-            if crate::wiring::data::combined::active(&runtime) {
-                if let Some((source, local)) = crate::wiring::data::combined::owner(&runtime, &key)
-                {
-                    let local_group = group
-                        .and_then(iptv_guide::combined::split_key)
-                        .filter(|(group_source, _)| *group_source == source.0)
-                        .map(|(_, group)| group);
-                    save_last_channel(Some(source), &local, local_group);
-                }
-                runtime.save_combined_last_watched(&key, group);
-            } else {
-                save_last_channel(
-                    crate::root::shared::library_shown_untracked(ui),
-                    &key,
-                    group,
-                );
-            }
+            crate::wiring::runtime_owner::runtime().remember_last_watched(
+                crate::root::shared::library_shown_untracked(ui),
+                &key,
+                group.as_deref(),
+            );
         }
         if changed {
             crate::guide::favorites::played(&key);
@@ -1418,9 +1409,17 @@ fn open(
             {
                 return;
             }
+            let playlist = iptv_library::SourceId(key.source);
             match resolved {
                 Ok((mut playing, source))
-                    if owner.reserve_viewing(0, iptv_library::SourceId(key.source)) =>
+                    if reserved(
+                        ui,
+                        native_player,
+                        0,
+                        session,
+                        (playlist, None),
+                        owner.reserve_viewing(0, playlist),
+                    ) =>
                 {
                     crate::playback::on_demand::flush(
                         ui,
@@ -1440,13 +1439,8 @@ fn open(
                         stream.resume_ms.set(Some(seek));
                     }
                 }
-                Ok(_) => fail(
-                    ui,
-                    0,
-                    session,
-                    ErrorKind::Http(429),
-                    crate::kit::i18n::tr("Provider connection reserved for recording").into(),
-                ),
+                // Refused, and said.
+                Ok(_) => {}
                 Err(error) => {
                     let allowed = native_player.vod.with_untracked(|p| {
                         p.as_ref().is_some_and(|(p, _)| {
@@ -1596,16 +1590,9 @@ fn open_early_resume(ui: Owner, player: Player, surface: usize, session: u64) {
                 return;
             }
         }
-        if owner.reserve_live_viewing(0, source, &early.key) {
+        let fits = owner.reserve_live_viewing(0, source, &early.key);
+        if reserved(ui, player, 0, session, (source, Some(&early.key)), fits) {
             load_authorized(ui, 0, session, early.source, Some(early.authority));
-        } else {
-            fail(
-                ui,
-                0,
-                session,
-                ErrorKind::Http(429),
-                crate::kit::i18n::tr("Provider connection reserved for recording").into(),
-            );
         }
     });
 }
@@ -1621,19 +1608,13 @@ fn open_allowed(ui: Owner, player: Player, surface: usize, session: u64) {
         open_early_resume(ui, player, surface, session);
         return;
     };
-    if !crate::wiring::viewing::try_reserve_viewing(
-        surface,
-        channel,
-        matches!(playback, Playback::Live),
-    ) {
-        fail(
-            ui,
-            surface,
-            session,
-            ErrorKind::Http(429),
-            crate::kit::i18n::tr("Provider connection reserved for recording").into(),
-        );
-        return;
+    let live = matches!(playback, Playback::Live);
+    if let Some((source, key)) = crate::wiring::viewing::reservation_source(channel) {
+        let fits = crate::wiring::viewing::try_reserve_viewing(surface, channel, live);
+        let asked = (source, live.then_some(key.as_str()));
+        if !reserved(ui, player, surface, session, asked, fits) {
+            return;
+        }
     }
     let schedule = crate::wiring::runtime_owner::schedule();
     // An older day's program: capture semantic identity and UTC before
@@ -1860,10 +1841,14 @@ fn fail_capacity(
     if !error.provider_capacity() {
         return false;
     }
-    let stream = player.stream(surface);
-    if !ui.is_live() || !stream.is_current(session) {
-        return true;
+    if ui.is_live() && player.stream(surface).is_current(session) {
+        over_the_allowance(ui, surface, session);
     }
+    true
+}
+
+/// Patina's own refusal for the playlist's streams at once.
+fn over_the_allowance(ui: nsh_core::prelude::Owner, surface: usize, session: u64) {
     // A player window's stream past the playlist's streams at once: retrying
     // Patina's own refusal only reconnects forever. Say so, as the check
     // before playing does, and leave the window on its guide.
@@ -1876,7 +1861,7 @@ fn fail_capacity(
             ),
         );
         stop_surface(ui, surface);
-        return true;
+        return;
     }
     // Patina's own refusal: a card that says so and does not retry (#482).
     // The viewer stops another stream or raises Streams at once, then
@@ -1888,7 +1873,39 @@ fn fail_capacity(
         ErrorKind::StreamLimit,
         crate::kit::i18n::tr("No provider connection available; check Streams at once").into(),
     );
-    true
+}
+
+/// Applies a reservation's outcome to `surface`, and returns it. A success
+/// ends any wait for a recording. A refusal is a recording's only when
+/// waiting would help; otherwise the playlist's streams are simply in use,
+/// which no retry changes.
+fn reserved(
+    ui: Owner,
+    player: Player,
+    surface: usize,
+    session: u64,
+    (source, channel): (iptv_library::SourceId, Option<&str>),
+    fits: bool,
+) -> bool {
+    let health = player.stream(surface).health;
+    if fits {
+        if health.with_untracked(Health::waits_for_recording) {
+            health.update(Health::reserved);
+        }
+    } else if crate::wiring::runtime_owner::runtime()
+        .viewing_fits_without_claims(surface, source, channel)
+    {
+        fail(
+            ui,
+            surface,
+            session,
+            ErrorKind::RecordingReserved,
+            crate::kit::i18n::tr("Provider connection reserved for recording").into(),
+        );
+    } else {
+        over_the_allowance(ui, surface, session);
+    }
+    fits
 }
 
 pub(crate) fn resolution_authority(
@@ -2303,15 +2320,6 @@ fn load_last_channel(
 ) -> Option<iptv_runtime::model::LastWatched> {
     crate::wiring::runtime_owner::runtime().load_last_watched(source)
 }
-/// Queues the write: a zap never waits for the disk.
-fn save_last_channel(
-    source: Option<iptv_runtime::model::SourceId>,
-    key: &str,
-    group: Option<&str>,
-) {
-    crate::wiring::runtime_owner::runtime().save_last_watched(source, key, group);
-}
-
 /// Another playlist is about to be shown (`data.rs`): what plays and the
 /// channel history belong to the old one (channel keys are unique only
 /// within a playlist, so the new one may reuse the playing key).
@@ -3480,3 +3488,6 @@ mod native_pacing_tests {
         owner.dispose();
     }
 }
+
+#[cfg(test)]
+mod reservation_tests;

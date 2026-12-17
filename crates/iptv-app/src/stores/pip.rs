@@ -17,6 +17,9 @@ pub(crate) struct PipHooks {
     pub(crate) listen_sounding: Rc<dyn Fn() -> bool>,
     pub(crate) listen_select: Rc<dyn Fn()>,
     pub(crate) toggle_paused: Rc<dyn Fn()>,
+    /// Whether the window's previous and next channel buttons mean
+    /// something: a channel plays, not a movie, an episode or a recording.
+    pub(crate) zappable: Rc<dyn Fn() -> bool>,
     pub(crate) zap: Rc<dyn Fn(isize)>,
     pub(crate) exit_back_to_app: Rc<dyn Fn()>,
     pub(crate) exit_close: Rc<dyn Fn()>,
@@ -57,6 +60,10 @@ impl PipStore {
 
     pub(crate) fn video_size(self) -> Option<(u32, u32)> {
         (self.hooks().video_size)()
+    }
+
+    pub(crate) fn zappable(self) -> bool {
+        (self.hooks().zappable)()
     }
 
     pub(crate) fn listen_choice(self) -> bool {
@@ -132,9 +139,24 @@ impl PipStore {
             .with_untracked(|p| capabilities::pip(p, playing).reason())
     }
 
-    pub(crate) fn prop(self, on_leave: OnLeave, playing: bool) -> (bool, u64) {
+    /// The `pip` prop's `auto`, `enter` and `dismiss`.
+    pub(crate) fn prop(self, on_leave: OnLeave, playing: bool) -> (bool, u64, u64) {
         self.state
-            .with(|p| (p.auto_enter(on_leave, playing), p.requests))
+            .with(|p| (p.auto_enter(on_leave, playing), p.requests, p.dismissals))
+    }
+
+    pub(crate) fn system_window(self) -> bool {
+        self.state.with(Pip::system_window)
+    }
+
+    /// Asks the host to close the system's window, if it is open.
+    pub(crate) fn dismiss(self) -> bool {
+        let mut next = self.state.get_untracked();
+        let asked = next.dismiss();
+        if asked {
+            self.state.set(next);
+        }
+        asked
     }
 
     pub(crate) fn configure_desktop(self) {
@@ -196,6 +218,7 @@ mod tests {
                     listen_sounding: Rc::new(|| false),
                     listen_select: Rc::new(|| {}),
                     toggle_paused: Rc::new(|| {}),
+                    zappable: Rc::new(|| true),
                     zap: Rc::new(|_| {}),
                     exit_back_to_app: Rc::new(|| {}),
                     exit_close: Rc::new(|| {}),

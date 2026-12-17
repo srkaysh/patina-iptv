@@ -1,12 +1,14 @@
 //! Baseline pins for `playback/pip.rs`.
 
 use iptv_core::capabilities::{Host, Platform};
+use iptv_core::playback::PlayerState;
 use iptv_player_mpv::PipAction;
 use iptv_presentation::channel_list::ListMode;
 use iptv_presentation::panels::Shown;
 use iptv_presentation::pip_window::Exit;
 
-use super::{FixtureStores, record_effect, with_fixture};
+use super::on_demand::{wait_for_stream, wait_native_published};
+use super::{FixtureStores, record_effect, run_headless_async, with_fixture};
 use crate::playback::{multiview, pip};
 use crate::root::{self, chrome::ChromeCommand, player::PlayerCommand};
 use crate::{Playback, ViewMode};
@@ -185,6 +187,10 @@ fn pip_queries_and_prop_track_mode_playing_and_settings() {
         prime_playing_fullscreen(&fx, 0);
         assert!(trace.borrow().last().unwrap().0);
         assert!(trace.borrow().last().unwrap().1);
+        assert!(
+            pip::prop(ui, 0).unwrap().channels,
+            "a live channel keeps the window's channel buttons"
+        );
         let before_settings = trace.borrow().len();
 
         // Bumping settings_version re-runs pip::prop(0).
@@ -223,5 +229,179 @@ fn pip_on_action_toggles_pause_and_ignores_disposed_window() {
         fx.dispose();
         pip::on_state(ui, true, false, true);
         assert!(!pip::exit(ui, Exit::BackToApp));
+    });
+}
+
+/// Full screen with a movie or a recording playing: no channel plays
+/// (`root::player::playing` is `None`), the on-demand signals say what does.
+fn prime_on_demand_fullscreen(fx: &FixtureStores, recording: bool) {
+    let ui = fx.owner;
+    root::chrome::apply(
+        ui,
+        ChromeCommand::ApplyMode(crate::kit::mode::Action::EnterFullscreen),
+    );
+    if recording {
+        fx.player
+            .recorded
+            .set(Some(super::on_demand::sample_job("Generated Recording")));
+    } else {
+        fx.player
+            .vod
+            .set(Some(super::on_demand::sample_vod("Generated Movie")));
+    }
+    assert!(root::player::playing(ui).is_none(), "no channel plays");
+}
+
+fn picture_in_picture_opens_over_on_demand(recording: bool) {
+    with_fixture(move |fx| {
+        let ui = fx.owner;
+        prime_on_demand_fullscreen(&fx, recording);
+        ui.run(move || pip::bind(ui));
+
+        assert!(pip::playing(ui), "something plays full screen");
+        assert!(pip::can_enter(ui), "the button is offered");
+        let auto = pip::prop(ui, 0).expect("surface 0's prop").auto;
+        assert!(auto, "leaving the app opens the window now");
+        assert!(
+            !pip::prop(ui, 0).unwrap().channels,
+            "on demand has no channel buttons"
+        );
+
+        pip::enter(ui);
+        assert!(pip::in_window(ui), "the window opens");
+        assert!(pip::fills_app(ui));
+        assert!(
+            pip::in_window(ui),
+            "bind's effect leaves it open while the item plays"
+        );
+        fx.dispose();
+    });
+}
+
+#[test]
+fn picture_in_picture_opens_while_a_movie_plays() {
+    picture_in_picture_opens_over_on_demand(false);
+}
+
+#[test]
+fn picture_in_picture_opens_while_a_recording_plays() {
+    picture_in_picture_opens_over_on_demand(true);
+}
+
+/// The window closes on the edge of nothing playing any more, never while
+/// one item is replaced by another (the next episode).
+#[test]
+fn the_window_closes_when_the_on_demand_item_stops_and_not_when_the_next_replaces_it() {
+    with_fixture(|fx| {
+        let ui = fx.owner;
+        prime_on_demand_fullscreen(&fx, false);
+        ui.run(move || pip::bind(ui));
+        pip::enter(ui);
+        assert!(pip::in_window(ui));
+
+        fx.player
+            .vod
+            .set(Some(super::on_demand::sample_vod("Generated Next Episode")));
+        assert!(pip::in_window(ui), "the next item keeps the window");
+
+        fx.player.vod.set(None);
+        assert!(!pip::in_window(ui), "nothing plays: back in the app");
+        fx.dispose();
+    });
+}
+
+/// Without a channel or an item the button says what is missing, as before.
+#[test]
+fn picture_in_picture_is_not_offered_with_nothing_playing() {
+    with_fixture(|fx| {
+        let ui = fx.owner;
+        root::chrome::apply(
+            ui,
+            ChromeCommand::ApplyMode(crate::kit::mode::Action::EnterFullscreen),
+        );
+        ui.run(move || pip::bind(ui));
+        assert!(!pip::playing(ui));
+        assert!(!pip::can_enter(ui));
+        fx.dispose();
+    });
+}
+
+/// The system's window (Android's, the iPad's): the host reports it open.
+pub(crate) fn enter_system_window(ui: nsh_core::prelude::Owner) {
+    ui.run(move || pip::bind_for(ui, false));
+    pip::on_state(ui, true, false, true);
+    assert!(
+        pip::fills_app(ui) && !pip::in_window(ui),
+        "the system's window"
+    );
+}
+
+/// What the window's play/pause button sends (`PipHost.actions`): Play when
+/// the `paused` prop says paused.
+fn window_button(ui: nsh_core::prelude::Owner) -> PipAction {
+    if root::player::surface_paused(ui, 0) {
+        PipAction::Play
+    } else {
+        PipAction::Pause
+    }
+}
+
+fn a_finished_item_shows_play_and_one_press_replays_it(recording: bool) {
+    run_headless_async(move |rt| {
+        Box::pin(async move {
+            let fx = FixtureStores::new(rt);
+            let ui = fx.owner;
+            let main = fx.player.main();
+            // Through the player, so the source is published: its events
+            // and a replay count.
+            let (job, source) = super::on_demand::sample_job("Generated Recording");
+            crate::playback::player::play_recording(ui, job, source, 0);
+            wait_native_published(ui, main).await;
+            if !recording {
+                fx.player.recorded.set(None);
+                fx.player
+                    .vod
+                    .set(Some(super::on_demand::sample_vod("Generated Movie")));
+            }
+            root::chrome::apply(
+                ui,
+                ChromeCommand::ApplyMode(crate::kit::mode::Action::EnterFullscreen),
+            );
+            enter_system_window(ui);
+            assert_eq!(window_button(ui), PipAction::Pause, "it plays");
+
+            crate::playback::player::on_state(ui, 0, PlayerState::Ended);
+            assert!(main.finished.get_untracked());
+            assert_eq!(window_button(ui), PipAction::Play, "a finished item");
+
+            pip::on_action(ui, window_button(ui));
+            // A recording's source is resolved again first.
+            wait_for_stream(ui, move || !main.finished.get()).await;
+            assert_eq!(window_button(ui), PipAction::Pause);
+            fx.dispose();
+        })
+    });
+}
+
+#[test]
+fn a_finished_movie_in_the_system_window_shows_play_and_one_press_replays_it() {
+    a_finished_item_shows_play_and_one_press_replays_it(false);
+}
+
+#[test]
+fn a_finished_recording_in_the_system_window_shows_play_and_one_press_replays_it() {
+    a_finished_item_shows_play_and_one_press_replays_it(true);
+}
+
+/// Outside the system's window the prop says only what the viewer chose.
+#[test]
+fn a_finished_item_full_screen_is_not_reported_paused() {
+    with_fixture(|fx| {
+        let ui = fx.owner;
+        prime_on_demand_fullscreen(&fx, false);
+        ui.run(move || pip::bind_for(ui, false));
+        crate::playback::player::on_state(ui, 0, PlayerState::Ended);
+        assert!(!root::player::surface_paused(ui, 0));
+        fx.dispose();
     });
 }

@@ -14,6 +14,10 @@ use iptv_core::sports::{
     WatchOption, WatchStatus,
 };
 use iptv_nav::Action;
+use iptv_presentation::sports::channel_row;
+use iptv_presentation::sports::score_privacy::{
+    EventFacts, HubFacts, event_scores, feed_names_shown, preview_caption_generic, reveal_offered,
+};
 use iptv_presentation::{
     browse::RailItem,
     guide::Move,
@@ -135,7 +139,7 @@ impl Snapshot {
     }
 
     fn canonical<'a>(&'a self, original: &'a EventKey) -> &'a EventKey {
-        self.links.projected(original).unwrap_or(original)
+        self.links.game_of(original)
     }
 
     fn evidence(&self) -> FixtureEvidence<'_> {
@@ -183,9 +187,9 @@ pub(crate) struct HubHeader {
     pub candidate_count: usize,
     pub hint: Option<HubHint>,
     pub next_schedule: Option<(LeagueKey, Event)>,
-    /// A Sports replay plays in the preview, so its caption must not name
-    /// the channel (the name can carry the score).
-    pub preview_shielded: bool,
+    /// The preview caption reads "Current preview": scores are hidden, or a
+    /// Sports replay plays in the preview (a channel's name can carry a score).
+    pub generic_caption: bool,
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -764,36 +768,46 @@ impl SportsStore {
         event.map_or_else(|| self.scores.get(), |event| self.scores_for(event))
     }
 
-    /// Whether a Sports replay is playing this game. Its score stays hidden
-    /// wherever it shows, including in the hub after Back and in Search.
-    fn replay_shields(self, event: &EventKey) -> bool {
-        let Some(replay) = self.hooks.with(|hooks| (hooks.replay_event)()) else {
-            return false;
-        };
-        self.snapshot
-            .with(|snapshot| snapshot.canonical(&replay) == snapshot.canonical(event))
+    /// The hub's score-privacy facts. The one place the playback shield and
+    /// the replay hooks are read (`score_privacy_stays_with_its_owner`).
+    fn hub_facts(self) -> HubFacts {
+        let (hide_playback, any_replay) = self.hooks.with(|hooks| {
+            (
+                (hooks.hide_playback_results)(),
+                (hooks.replay_event)().is_some(),
+            )
+        });
+        HubFacts {
+            session: self.scores.get(),
+            hide_playback,
+            any_replay,
+        }
     }
 
-    /// Whether this game's score shows: every score, or this one alone.
+    /// The score-privacy facts of one game. A Sports replay playing this game
+    /// keeps its score hidden wherever it shows, including in the hub after
+    /// Back and in Search.
+    fn event_facts(self, event: &EventKey) -> EventFacts {
+        let replay = self.hooks.with(|hooks| (hooks.replay_event)());
+        EventFacts {
+            replayed: replay.is_some_and(|replay| {
+                self.snapshot
+                    .with(|snapshot| snapshot.canonical(&replay) == snapshot.canonical(event))
+            }),
+            revealed: self.revealed.with(|revealed| {
+                revealed.contains(event)
+                    || self
+                        .snapshot
+                        .with(|snapshot| revealed.contains(snapshot.canonical(event)))
+            }),
+        }
+    }
+
+    /// Whether this game's score shows: every score, or this one alone. The
+    /// same game panel opens from the hub and over playback; only playback
+    /// shields the replay, without changing the hub preference.
     fn scores_for(self, event: &EventKey) -> Scores {
-        // The same game panel opens from the hub and over playback.
-        // Only playback shields the replay, without changing the hub preference.
-        if self.hooks.with(|hooks| (hooks.hide_playback_results)()) || self.replay_shields(event) {
-            return Scores::Hidden;
-        }
-        if self.scores.get() == Scores::Visible {
-            return Scores::Visible;
-        }
-        if self.revealed.with(|revealed| {
-            revealed.contains(event)
-                || self
-                    .snapshot
-                    .with(|snapshot| revealed.contains(snapshot.canonical(event)))
-        }) {
-            Scores::Visible
-        } else {
-            Scores::Hidden
-        }
+        event_scores(&self.hub_facts(), &self.event_facts(event))
     }
 
     /// Shows or hides one game's score.
@@ -1109,7 +1123,6 @@ impl SportsStore {
         let snapshot = self.snapshot();
         let today = self.today.get();
         let preferences = self.organization.get();
-        let agenda = self.agenda.get();
         let schedule_day = self.schedule_day.get();
         let retained = self.retained_finals(&snapshot);
         snapshot
@@ -1132,11 +1145,10 @@ impl SportsStore {
                     let visible = |team: &iptv_core::sports::Team| {
                         !preferences.hidden_teams.contains_key(&team.key)
                     };
-                    let has_visible_team = if agenda {
-                        event.participants.iter().all(visible)
-                    } else {
-                        event.participants.is_empty() || event.participants.iter().any(visible)
-                    };
+                    // Hidden only when all its teams are (owner decision 24, in
+                    // every layout).
+                    let has_visible_team =
+                        event.participants.is_empty() || event.participants.iter().any(visible);
                     !preferences.hidden_leagues.contains(&event.league) && has_visible_team
                 })
             })
@@ -1785,7 +1797,7 @@ impl SportsStore {
             channel: channels.and_then(|channels| channels.first),
             hint,
             next_schedule: self.next_schedule_day(),
-            preview_shielded: self.hooks.with(|hooks| (hooks.replay_event)()).is_some(),
+            generic_caption: preview_caption_generic(&self.hub_facts()),
         }
     }
 
@@ -2160,8 +2172,9 @@ impl SportsStore {
                     .iter()
                     .filter(|c| &c.option.channel == feed)
                     .map(|c| {
-                        c.option.status == WatchStatus::Confirmed
-                            || self.hooks.with(|hooks| (hooks.confirmed)(&c.option))
+                        channel_row::trusted(c.option.status, || {
+                            self.hooks.with(|hooks| (hooks.confirmed)(&c.option))
+                        })
                     })
                     .max()?;
                 Some((team, feed, saved.is_some(), trusted))
@@ -2220,8 +2233,9 @@ impl SportsStore {
             .collect();
         self.hooks.with(|hooks| {
             sports::rank_channels(&mut choices, |choice| sports::ChannelRank {
-                trusted: choice.option.status == WatchStatus::Confirmed
-                    || (hooks.confirmed)(&choice.option),
+                trusted: channel_row::trusted(choice.option.status, || {
+                    (hooks.confirmed)(&choice.option)
+                }),
                 preferred: preferred
                     .as_ref()
                     .is_some_and(|(id, _)| id == &choice.option.channel),
@@ -2248,19 +2262,26 @@ impl SportsStore {
     fn watchable(self, choice: &Choice) -> bool {
         let now = self.now();
         let key = &choice.option.event;
-        if !choice.in_schedule {
-            return false;
+        channel_row::plays(self.listing_at(choice, now), || {
+            self.event(key)
+                .is_some_and(|event| is_upcoming(&event, now))
+        })
+    }
+
+    fn listing_at(self, choice: &Choice, now: i64) -> channel_row::Listing {
+        channel_row::Listing {
+            status: choice.option.status,
+            in_schedule: choice.in_schedule,
+            confirms_now: choice.option.confirms_live(&choice.option.event, now),
+            on_air: choice.option.airing.contains(now),
         }
-        match choice.option.status {
-            WatchStatus::Confirmed => {
-                choice.option.confirms_live(key, now)
-                    || self
-                        .event(key)
-                        .is_some_and(|event| is_upcoming(&event, now))
-            }
-            WatchStatus::Possible => choice.option.airing.contains(now),
-            WatchStatus::Stale | WatchStatus::Restricted => false,
-        }
+    }
+
+    /// What a channel's row offers now.
+    fn offer(self, choice: &Choice) -> channel_row::Offer {
+        let plays = self.watchable(choice);
+        let listing = self.listing_at(choice, self.now());
+        channel_row::offer(plays, listing.in_schedule, listing.confirms_now)
     }
 
     fn reminder_for(self, key: &EventKey) -> Option<Reminder> {
@@ -2294,7 +2315,7 @@ impl SportsStore {
                 && self.hooks.with(|hooks| (hooks.reminder_delivery)()) != Delivery::Unavailable
                 && let Some(time) = snapshot.reminder_time(event)
                 && time.interval().start() >= now
-                && reminder_status_allows(event.status)
+                && channel_row::still_to_be_played(event.status)
             {
                 actions.push(DetailsAction::Reminder(ReminderEdit::Add(
                     event.key.clone(),
@@ -2312,10 +2333,14 @@ impl SportsStore {
         );
         if !finished {
             for choice in &channels {
-                if self.watchable(choice) {
-                    actions.push(DetailsAction::Watch(choice.option.clone()));
-                } else if !choice.in_schedule && choice.option.confirms_live(key, now) {
-                    actions.push(DetailsAction::Switch(choice.option.clone()));
+                match self.offer(choice) {
+                    channel_row::Offer::Watch => {
+                        actions.push(DetailsAction::Watch(choice.option.clone()));
+                    }
+                    channel_row::Offer::Switch => {
+                        actions.push(DetailsAction::Switch(choice.option.clone()));
+                    }
+                    channel_row::Offer::Info => {}
                 }
             }
         }
@@ -2345,13 +2370,23 @@ impl SportsStore {
         if let Some(event) = &event {
             let participants = &event.participants;
             let followed = &snapshot.follows.teams;
+            // A game stays listed while one of its teams is shown, so the
+            // menu of a layout that names no team must not pick a hidden one.
+            let preferences = self.organization.get();
+            let shown = |entry: &&iptv_core::sports::Team| {
+                preferences
+                    .as_ref()
+                    .is_none_or(|preferences| !preferences.hidden_teams.contains_key(&entry.key))
+            };
             let target = team
                 .and_then(|key| participants.iter().find(|entry| &entry.key == key))
                 .or_else(|| {
                     participants
                         .iter()
+                        .filter(shown)
                         .find(|entry| followed.contains(&entry.key))
                 })
+                .or_else(|| participants.iter().find(shown))
                 .or_else(|| participants.first());
             if let Some(target) = target {
                 let state = toggle_follow(followed.contains(&target.key));
@@ -2370,10 +2405,11 @@ impl SportsStore {
         }
         // Showing the score is always last.
         if event.as_ref().is_some_and(|event| {
-            matches!(event.status, EventStatus::Live | EventStatus::Final)
-                && self.scores(None) == Scores::Hidden
-                && !self.hooks.with(|hooks| (hooks.hide_playback_results)())
-                && !self.replay_shields(key)
+            reveal_offered(
+                &self.hub_facts(),
+                &self.event_facts(key),
+                matches!(event.status, EventStatus::Live | EventStatus::Final),
+            )
         }) {
             actions.push(DetailsAction::Score(key.clone()));
         }
@@ -2799,23 +2835,15 @@ fn neighbor(at: usize, count: usize, forward: bool) -> usize {
     }
 }
 
-fn reminder_status_allows(status: EventStatus) -> bool {
-    !matches!(
-        status,
-        EventStatus::Canceled | EventStatus::Final | EventStatus::Postponed
-    )
-}
-
 fn counts_as_kickoff(event: &Event) -> bool {
-    !matches!(event.status, EventStatus::Canceled | EventStatus::Postponed)
+    !event.status.is_called_off()
 }
 
 fn is_upcoming(event: &Event, now: i64) -> bool {
-    reminder_status_allows(event.status)
-        && event
-            .interval
-            .is_some_and(|interval| interval.start() >= now)
+    channel_row::before_kickoff(event.status, event.interval.map(Interval::start), now)
 }
 
+#[cfg(test)]
+mod channel_row_tests;
 #[cfg(test)]
 mod tests;

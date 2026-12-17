@@ -224,7 +224,7 @@ fn show_bar(app: &mut Headless) {
 
 /// The bar's visible ‹ is labeled `label` (where it returns to).
 #[track_caller]
-fn back_says(app: &Headless, label: &str) {
+pub(super) fn back_says(app: &Headless, label: &str) {
     let screen = app.screen();
     let back = screen.id("id:play-bar-back").unwrap();
     let labeled = screen.count(&format!("label:{label}")).unwrap();
@@ -1092,4 +1092,38 @@ fn a_split_screen_tablet_keeps_every_play_bar_button_inside_the_window() {
         assert_eq!(sources(&seen), movie, "no stream opened: {what}");
         persistent(&app, &seen, surface);
     }
+}
+
+#[test]
+fn a_tile_watched_full_screen_offers_the_way_back_to_multiview() {
+    let Some(home) = isolated!() else { return };
+    let mut settings = Settings::new();
+    settings
+        .set("general.resume_last_channel", Value::Bool(false))
+        .unwrap();
+    settings.set("guide.switch_delay", Value::ms(0)).unwrap();
+    let mut fixture = crate::personalization::start_with_setup(home, settings, |_| {});
+    let app = &mut fixture.app;
+    step(app.set_environment("Android tablet", |e| {
+        e.idiom = Idiom::Pad;
+        e.os = Os::Android;
+    }));
+    step(app.set_viewport(Size::new(px(LANDSCAPE.0), px(LANDSCAPE.1))));
+    crate::browse_fixture::tap_fullscreen(app, "id:guide-ui >> text:/Local A$/");
+    full_screen(app, LANDSCAPE.0);
+    step(app.press("label:Multiview"));
+    step(app.wait_for(TILE));
+    step(app.press("id:multiview-picker >> text:/Local B$/"));
+    step(app.wait_until("two tiles", WAIT, |s| s.count(TILE) == Ok(2)));
+
+    step(app.press(&format!("{TILE} >> text:/Local B$/")));
+    if !app.screen().matches(TILE_MENU).unwrap() {
+        step(app.press(&format!("{TILE} >> text:/Local B$/")));
+    }
+    step(app.press(&format!("{TILE_MENU} >> text:Full screen")));
+    step(app.wait_for_gone(TILE, WAIT));
+    full_screen(app, LANDSCAPE.0);
+    back_says(app, "Multiview");
+    step(app.press("id:play-bar-back"));
+    step(app.wait_until("back on the grid", WAIT, |s| s.count(TILE) == Ok(2)));
 }

@@ -72,6 +72,7 @@ fn errors_are_classified_by_what_a_retry_can_do() {
         (K::Http(401), Cause::Refused),
         (K::Http(403), Cause::Refused),
         (K::Http(429), Cause::Refused),
+        (K::RecordingReserved, Cause::Transient),
         (K::Http(458), Cause::Refused),
         (K::Http(509), Cause::Refused),
         (K::Http(404), Cause::Fatal),

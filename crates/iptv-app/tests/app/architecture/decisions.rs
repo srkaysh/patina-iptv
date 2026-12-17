@@ -74,15 +74,12 @@ fn violations(file: &str, source: &str) -> Vec<String> {
         let allowed = matches!(
             (name, file, caller),
             // Editing a block needs its precise cause, even for hidden rows.
-            (
-                "channel_block",
-                "stores/menu.rs",
-                "directly_blocked" | "dispatch"
-            ) | (
-                "local_playback_restriction",
-                "stores/cast.rs",
-                "restriction_now"
-            )
+            ("channel_block", "stores/menu.rs", "block_reading")
+                | (
+                    "local_playback_restriction",
+                    "stores/cast.rs",
+                    "restriction_now"
+                )
         );
         if !allowed || !seen.insert((name, caller)) {
             problems.push(format!("{file}::{caller} uses {name} directly, {advice}"));
@@ -166,18 +163,21 @@ fn decision_checks_distinguish_delegation_from_raw_reads() {
     let menu = "stores/menu.rs";
     let cast = "stores/cast.rs";
     let consumer = "playback/example.rs";
-    let read = "fn dispatch() { schedule.channel_block(row); }";
+    let read = "fn block_reading() { schedule.channel_block(row); }";
     assert!(violations(menu, read).is_empty());
     assert!(violations("stores/sports/tests.rs", read).is_empty());
     assert!(violations("playback/example_tests.rs", read).is_empty());
     assert_eq!(violations(consumer, read).len(), 1);
     let qualified = "fn play() { Schedule::channel_block(schedule, row); }";
     assert_eq!(violations(consumer, qualified).len(), 1);
-    assert_eq!(violations(menu, &read.replace("dispatch", "play")).len(), 1);
+    assert_eq!(
+        violations(menu, &read.replace("block_reading", "play")).len(),
+        1
+    );
     assert_eq!(
         violations(
             menu,
-            "fn dispatch() { s.channel_block(a); s.channel_block(b); }"
+            "fn block_reading() { s.channel_block(a); s.channel_block(b); }"
         )
         .len(),
         1
@@ -334,6 +334,12 @@ fn score_privacy_violations(file: &str, source: &str) -> Vec<String> {
             ("replay_protects_scores" | "live_score_privacy" | "score_safe_listing", _) => {
                 "ask root::sports_watch for the whole decision"
             }
+            // The hub's facts: read once, in `SportsStore::hub_facts` and
+            // `event_facts`, and passed to the table in
+            // `iptv_presentation::sports::score_privacy`.
+            ("hide_playback_results" | "replay_event" | "replay_shields", _) => {
+                "read the hub's facts through SportsStore::hub_facts or event_facts"
+            }
             _ => continue,
         };
         let caller = functions
@@ -347,7 +353,16 @@ fn score_privacy_violations(file: &str, source: &str) -> Vec<String> {
         let allowed = matches!(
             (name, file, caller),
             ("replay_protects_scores", "root/play_bar.rs", "details")
-        );
+        ) || (matches!(name, "hide_playback_results" | "replay_event")
+            && match file {
+                // The hooks' declaration, their defaults and the two readers.
+                "stores/sports.rs" => {
+                    matches!(caller, "hub_facts" | "event_facts" | "default" | "<module>")
+                }
+                // The hooks' wiring in the window.
+                "root/sports.rs" => true,
+                _ => false,
+            });
         if !allowed {
             problems.push(format!("{file}::{caller} uses {name} directly, {advice}"));
         }
@@ -383,6 +398,25 @@ fn score_privacy_check_distinguishes_delegation_from_assembly() {
         score_privacy_violations("root/play_bar.rs", &details.replace("details", "show")).len(),
         1
     );
+    let hub = "fn feed_label() { if (hooks.hide_playback_results)() && (hooks.replay_event)().is_none() {} }";
+    assert_eq!(
+        score_privacy_violations("stores/sports/options/panel.rs", hub).len(),
+        2
+    );
+    assert_eq!(
+        score_privacy_violations("screens/sports_view.rs", hub).len(),
+        2
+    );
+    let reader = "fn hub_facts() { ((hooks.hide_playback_results)(), (hooks.replay_event)()) }";
+    assert!(score_privacy_violations("stores/sports.rs", reader).is_empty());
+    assert_eq!(
+        score_privacy_violations(
+            "stores/sports.rs",
+            &reader.replace("hub_facts", "scores_for")
+        )
+        .len(),
+        2
+    );
     let delegated = r#"
         // privacy.hides_playback()
         fn name() { listing_labels::compact_channel_name(n, privacy) }
@@ -395,6 +429,213 @@ fn score_privacy_check_distinguishes_delegation_from_assembly() {
     for owner in ["kit/listing_labels.rs", "root/sports_watch.rs"] {
         assert!(score_privacy_violations(owner, assembled).is_empty());
     }
+}
+
+/// The score-privacy answer is sealed in `iptv_presentation::sports::score_privacy`
+/// (no public constructor, no `From`): shipped app code gets one only by asking
+/// the decision. This is the app's half of that lock (the compiler holds the
+/// struct's field; the module's own test holds the one construction site).
+fn score_privacy_constructions(file: &str, source: &str) -> Vec<String> {
+    if file.ends_with("/tests.rs") || file.ends_with("_tests.rs") {
+        return Vec::new();
+    }
+    let production = shipped(source);
+    let mut problems = Vec::new();
+    for pattern in [
+        "ScorePrivacy::default",
+        "ScorePrivacy::from",
+        "Privacy::default",
+        "Privacy::from",
+        "Default::default() as",
+        // Spelled as a trait path, or through an alias or a derived default.
+        "Privacy as Default",
+        "Privacy as From",
+        "Privacy>::default",
+        "Privacy>::from",
+    ] {
+        for (at, _) in production.match_indices(pattern) {
+            // `Privacy::default` also matches inside `ScorePrivacy::default`.
+            if pattern.starts_with("Privacy::") && production[..at].ends_with("Score") {
+                continue;
+            }
+            problems.push(format!(
+                "{file} makes a score-privacy answer with {pattern}"
+            ));
+        }
+    }
+    // The test-only visible answer is for the stores' fakes and tests.
+    if production.contains("visible_privacy_for_tests")
+        && file != "root/sports_watch.rs"
+        && !file.contains("stores/fakes/")
+    {
+        problems.push(format!("{file} uses the test-only visible privacy"));
+    }
+    // Only the window's decision asks the table, and only the kit's label
+    // projection asks for the no-context answer.
+    for (pattern, owner) in [
+        ("window_privacy(", "root/sports_watch.rs"),
+        ("without_sports_context(", "kit/listing_labels.rs"),
+    ] {
+        let called = production
+            .match_indices(pattern)
+            .any(|(at, _)| !production[..at].ends_with(|c: char| c.is_alphanumeric() || c == '_'));
+        if file != owner && called {
+            problems.push(format!("{file} asks {pattern} outside {owner}"));
+        }
+    }
+    problems
+}
+
+#[test]
+fn score_privacy_answers_come_only_from_the_decision() {
+    let (root, files) = app_sources();
+    let mut problems = Vec::new();
+    for file in files {
+        let source = std::fs::read_to_string(&file).unwrap();
+        problems.extend(score_privacy_constructions(
+            &file_name(&root, &file),
+            &source,
+        ));
+    }
+    assert!(problems.is_empty(), "{}", problems.join("\n"));
+}
+
+#[test]
+fn score_privacy_construction_check_catches_a_new_site() {
+    let other = "playback/example.rs";
+    for made_up in [
+        "fn f() -> ScorePrivacy { ScorePrivacy::default() }",
+        "fn f() -> Privacy { Privacy::default() }",
+        "fn f() -> ScorePrivacy { ScorePrivacy::from(p) }",
+        "fn f() { let p = window_privacy(&facts); }",
+        "fn f() { let p = without_sports_context(); }",
+        // p1E's sites: a trait-path default, and a test-only helper in shipped code.
+        "fn f() -> ScorePrivacy { <ScorePrivacy as Default>::default() }",
+        "fn f() -> ScorePrivacy { <Privacy as From<u8>>::from(1) }",
+        "fn f() { let p = visible_privacy_for_tests(); }",
+    ] {
+        assert_eq!(
+            score_privacy_constructions(other, made_up).len(),
+            1,
+            "{made_up}"
+        );
+    }
+    assert!(
+        score_privacy_constructions(
+            "root/sports_watch.rs",
+            "fn score_privacy() { window_privacy(&facts) }"
+        )
+        .is_empty()
+    );
+    assert!(
+        score_privacy_constructions(
+            "kit/listing_labels.rs",
+            "fn f() { without_sports_context() }"
+        )
+        .is_empty()
+    );
+    assert!(
+        score_privacy_constructions(other, "fn provide_window_privacy(f: F) {}").is_empty(),
+        "a longer name that ends the same is not the decision"
+    );
+    let tests_only = r#"
+        #[cfg(test)]
+        mod tests { fn f() { ScorePrivacy::default(); } }
+    "#;
+    assert!(score_privacy_constructions(other, tests_only).is_empty());
+}
+
+/// How a channel's or group's block reads (blocked, unblocked, "blocked by
+/// group") and what toggling it does are `iptv_core::organization::
+/// BlockReading`. A file reads the raw `Block` only where it hands the
+/// block to that function: the menu's `block_reading` and the editor's
+/// `block_state`.
+fn block_reading_violations(file: &str, source: &str) -> Vec<String> {
+    if file.ends_with("/tests.rs") || file.ends_with("_tests.rs") {
+        return Vec::new();
+    }
+    let production = shipped(source);
+    let tokens = rust_tokens(&production);
+    let functions = fn_items(&tokens);
+    let mut problems = Vec::new();
+    // A glob import would let `Group` be read without the spelled `Block::`.
+    if tokens.windows(3).any(|w| w == ["Block", "::", "*"]) {
+        problems.push(format!(
+            "{file} imports Block::*, ask iptv_core::organization::BlockReading"
+        ));
+    }
+    for (i, &name) in tokens.iter().enumerate() {
+        if !matches!(name, "None" | "Channel" | "Group")
+            || i < 2
+            || tokens[i - 1] != "::"
+            || tokens[i - 2] != "Block"
+        {
+            continue;
+        }
+        let caller = functions
+            .iter()
+            .rev()
+            .find(|f| (f.body.0..f.body.1).contains(&i))
+            .map_or("<module>", |f| f.name);
+        let allowed = matches!(
+            (file, caller),
+            ("stores/menu.rs", "block_reading") | ("stores/organization.rs", "block_state")
+        );
+        if !allowed {
+            problems.push(format!(
+                "{file}::{caller} reads Block::{name} directly, ask iptv_core::organization::BlockReading"
+            ));
+        }
+    }
+    problems
+}
+
+#[test]
+fn a_block_is_read_through_block_reading() {
+    let (root, files) = app_sources();
+    let mut problems = Vec::new();
+    for file in files {
+        let source = std::fs::read_to_string(&file).unwrap();
+        problems.extend(block_reading_violations(&file_name(&root, &file), &source));
+    }
+    assert!(problems.is_empty(), "{}", problems.join("\n"));
+}
+
+#[test]
+fn block_reading_check_distinguishes_the_readers_from_a_copy() {
+    let copy = "fn status(b: Block) { if b == Block::Group { x } }";
+    assert_eq!(
+        block_reading_violations("library_ui/organization_view.rs", copy).len(),
+        1
+    );
+    let channel = "fn f(b: Block) { match b { Block::None => 1, Block::Channel => 2, _ => 3 } }";
+    assert_eq!(
+        block_reading_violations("stores/play_bar.rs", channel).len(),
+        2
+    );
+    let reader = "fn block_reading() { schedule.channel_block(ch) == Block::Group }";
+    assert!(block_reading_violations("stores/menu.rs", reader).is_empty());
+    assert_eq!(
+        block_reading_violations("stores/menu.rs", &reader.replace("block_reading", "labels"))
+            .len(),
+        1
+    );
+    let glob = "use iptv_core::organization::Block::*;";
+    assert_eq!(
+        block_reading_violations("library_ui/organization_view.rs", glob).len(),
+        1
+    );
+    let state = "fn block_state() { Block::None }";
+    assert!(block_reading_violations("stores/organization.rs", state).is_empty());
+    assert_eq!(block_reading_violations("stores/menu.rs", state).len(), 1);
+    let shipped_only = r#"
+        fn f() { BlockReading::of(kind, state).toggle() }
+        // Block::Group
+        const LABEL: &str = "Block::Group";
+        #[cfg(test)]
+        mod tests { fn raw() { Block::Group; } }
+    "#;
+    assert!(block_reading_violations("stores/organization.rs", shipped_only).is_empty());
 }
 
 /// Cast's raw facts a file must not read: Cast answers through

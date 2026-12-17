@@ -342,6 +342,70 @@ fn saved_recording_resumes_seeks_paused_and_starts_again_without_changing_surfac
 }
 
 #[test]
+fn a_long_recording_stopped_five_minutes_from_the_end_is_saved_unfinished() {
+    let Some(home) = isolated!() else { return };
+    let (mut app, database, id, props) = saved_fixture(&home);
+    step(app.long_press("id:recording-job"));
+    step(app.wait_for("text:Resume recording"));
+    step(app.press("text:Resume recording"));
+    step(app.wait_for_gone("id:recordings-screen", Duration::from_secs(10)));
+    let source = wait_for_source(&mut app, &props);
+    let token = source["token"].as_u64().unwrap();
+    let player = app
+        .screen()
+        .layout_nodes()
+        .into_iter()
+        .find(|n| n.test_id.as_deref() == Some("video-player"))
+        .unwrap()
+        .id;
+    let send = |app: &mut Headless, name: &str, data: Value| {
+        app.engine().control().dispatch_event(
+            player,
+            EventKind::NativeEvent,
+            EventPayload::Native {
+                name: name.into(),
+                data,
+            },
+        );
+        app.settle();
+    };
+    send(&mut app, "state", json!({"state":"ready"}));
+    send(
+        &mut app,
+        "timeline",
+        json!({"token":token,"seekId":0,"ms":0,"durationMs":7200000,"seekable":true}),
+    );
+    wait_for_seek(&mut app, &props, 30_000);
+    // 5 minutes left of 2 hours: past a film's 95% line, outside a
+    // recording's last minute.
+    send(
+        &mut app,
+        "timeline",
+        json!({"token":token,"seekId":1,"ms":6900000,"durationMs":7200000,"seekable":true}),
+    );
+    step(app.press_remote(nsh_tv::RemoteKey::Stop));
+    step(app.wait_outside(
+        "final recording position persisted",
+        Duration::from_secs(10),
+        || {
+            crate::isolated::open_database(&database)
+                .ok()
+                .and_then(|store| store.recording_progress(id).ok())
+                .is_some_and(|saved| saved.position_ms == 6_900_000)
+        },
+    ));
+    let saved = crate::isolated::open_database(&database)
+        .unwrap()
+        .recording_progress(id)
+        .unwrap();
+    assert!(
+        !saved.completed,
+        "a recording is finished only in its last minute"
+    );
+    assert_eq!(saved.resume_ms(), 6_900_000);
+}
+
+#[test]
 fn tv_saved_playback_returns_through_guide_preview_without_reopening_the_player() {
     let Some(home) = isolated!() else { return };
     let (mut app, _, _, props) = saved_fixture(&home);
@@ -465,6 +529,7 @@ fn back_returns_to_the_library_and_delete_handles_the_playing_file_after_consent
         .unwrap()
         .id;
     step(app.press("id:video"));
+    crate::tablet_journey::back_says(&app, "Recordings");
     step(app.press("id:play-bar-back"));
     step(app.wait_for("id:recordings-screen"));
     step(app.wait_for("id:recording-return-to-player"));

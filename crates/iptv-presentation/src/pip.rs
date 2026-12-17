@@ -5,8 +5,8 @@
 //! device is a TV, and when the window opens or closes ([`Pip::report`]);
 //! the app asks it to open one now ([`Pip::request`]: the control strip's
 //! button) or to open one by itself when the viewer leaves the app
-//! ([`Pip::auto_enter`]: Home while a channel plays full screen, setting
-//! [`OnLeave`]). A TV never has it, whatever its host reports: Android TV's
+//! ([`Pip::auto_enter`]: Home while a channel, movie, episode or
+//! recording plays full screen, setting [`OnLeave`]). A TV never has it, whatever its host reports: Android TV's
 //! guidelines keep media playback out of its picture in picture, and Home
 //! there returns to the launcher with playback stopped. While the window is
 //! open the app shows only the video ([`Pip::ui_shown`]). On Android it is
@@ -14,8 +14,9 @@
 //! it is the window the viewer was in, made small and floating, with
 //! controls of the app's own: every window's picture in picture is the same.
 
-/// `player.pip_on_leave`: whether leaving the app while a channel plays
-/// full screen opens the picture-in-picture window.
+/// `player.pip_on_leave`: whether leaving the app while a channel, movie,
+/// episode or recording plays full screen opens the picture-in-picture
+/// window.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum OnLeave {
     /// On phones and tablets (a TV has no window at all).
@@ -62,6 +63,9 @@ pub struct Pip {
     pub active: bool,
     /// Requests to open one so far: a new value asks the host to.
     pub requests: u64,
+    /// Times the app asked its host to close the system's window so far: a
+    /// new value asks again ([`Pip::dismiss`]).
+    pub dismissals: u64,
     /// A desktop's: the app's own window turns into the compact
     /// picture-in-picture window, with the app's controls over the video
     /// (not Android's system window).
@@ -84,7 +88,7 @@ impl Pip {
     }
 
     /// Whether the control strip's button can open the window now:
-    /// `playing` is a channel playing full screen.
+    /// `playing` is a channel, movie, episode or recording playing full screen.
     pub fn can_enter(&self, playing: bool) -> bool {
         crate::capabilities::pip(self, playing).available()
     }
@@ -98,8 +102,24 @@ impl Pip {
         true
     }
 
+    /// The window is the system's, open (Android's, the iPad's), not a
+    /// desktop's compact one.
+    pub fn system_window(&self) -> bool {
+        self.active && !self.separate
+    }
+
+    /// Asks the host to close the system's window: the app has something to
+    /// show that the window cannot. False without that window open.
+    pub fn dismiss(&mut self) -> bool {
+        if !self.system_window() {
+            return false;
+        }
+        self.dismissals += 1;
+        true
+    }
+
     /// Whether leaving the app opens the window by itself now: `playing`
-    /// is a channel playing full screen (not the guide's preview), and
+    /// is something playing full screen (not the guide's preview), and
     /// never on a TV.
     pub fn auto_enter(&self, on_leave: OnLeave, playing: bool) -> bool {
         let wanted = on_leave != OnLeave::Never;
@@ -202,6 +222,22 @@ mod tests {
         assert!(!pip.can_enter(true), "one window");
         assert_eq!(pip.report(true, false, false), Change::Left);
         assert!(!pip.in_window());
+    }
+
+    #[test]
+    fn only_an_open_system_window_is_dismissed() {
+        let mut pip = host(false);
+        assert!(!pip.dismiss(), "no window");
+        pip.report(true, false, true);
+        assert!(pip.dismiss());
+        assert_eq!(pip.dismissals, 1);
+        let mut desktop = Pip {
+            separate: true,
+            ..host(false)
+        };
+        desktop.report(true, false, true);
+        assert!(!desktop.dismiss(), "a desktop closes its own window");
+        assert_eq!(desktop.dismissals, 0);
     }
 
     #[test]

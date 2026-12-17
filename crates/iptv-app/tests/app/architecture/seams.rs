@@ -77,6 +77,27 @@ pub(super) fn assert_zero(zero: &Zero) {
     }
 }
 
+/// The shipped files under `tree`, for a scope that leaves one file out and
+/// still takes in every file added later.
+pub(super) fn shipped_files(tree: &str) -> Vec<String> {
+    let (root, files) = app_sources();
+    let sources: Vec<Source> = files
+        .iter()
+        .map(|file| Source {
+            name: file_name(&root, file),
+            text: std::fs::read_to_string(file).unwrap(),
+        })
+        .collect();
+    let gated: BTreeSet<Vec<String>> = sources.iter().flat_map(test_gated_modules).collect();
+    sources
+        .into_iter()
+        .map(|source| source.name)
+        .filter(|name| {
+            name.starts_with(tree) && !is_test_source(name) && !gated.contains(&module_of(name))
+        })
+        .collect()
+}
+
 /// `Ok` when no name is referenced in scope and every positive control holds.
 pub(super) fn zero_references(sources: &[Source], zero: &Zero) -> Result<(), String> {
     // `#[cfg(test)] mod mock;` keeps `mock.rs` out of the shipped tree too.

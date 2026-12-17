@@ -31,6 +31,10 @@ macro_rules! sports_home {
 const OTHER_GAME: &str = "Red Valley – Summit";
 const OTHER_GUIDE_TITLE: &str = "Red Valley vs Summit";
 
+#[path = "sports_admission_pins.rs"]
+mod admission_pins;
+#[path = "sports_lineup.rs"]
+mod lineup;
 #[path = "present_started_sports.rs"]
 mod present_started;
 #[path = "sports_state_regressions.rs"]
@@ -175,6 +179,57 @@ fn texts(app: &Headless, id: &str) -> Vec<String> {
         .filter(|node| !node.hidden && node.test_id.as_deref() == Some(id))
         .filter_map(|node| node.text.map(|text| text.text.text.to_string()))
         .collect()
+}
+
+#[test]
+fn a_tablets_back_button_over_a_game_from_the_hub_returns_to_the_hub() {
+    let Some(home) = sports_home!() else { return };
+    let server = streams();
+    let mut fixture = launch_prepared(
+        home,
+        &server,
+        false,
+        two_live_games(crate::support::now(), true),
+        |_, _| {},
+        |config| {
+            config.environment.idiom = nsh_core::platform::Idiom::Pad;
+            config.viewport =
+                nsh_core::Size::new(nsh_core::prelude::px(1180.0), nsh_core::prelude::px(820.0));
+        },
+    );
+    let app = &mut fixture.app;
+    let playing = watch_from_the_hub(app);
+    if !app.screen().matches("id:play-bar-back").unwrap() {
+        step(app.press("id:video"));
+    }
+    step(app.wait_for("id:play-bar-back"));
+    crate::tablet_journey::back_says(app, "Sports");
+    step(app.press("id:play-bar-back"));
+    step(app.wait_for("id:sports-screen"));
+    assert_eq!(iptv_app::player_opens(0), playing);
+}
+
+#[test]
+fn back_in_the_sports_hub_leaves_only_where_go_back_has_nothing_to_do() {
+    let Some(home) = sports_home!() else { return };
+    let server = streams();
+    let mut fixture = launch_prepared(
+        home,
+        &server,
+        false,
+        two_live_games(crate::support::now(), true),
+        |_, _| {},
+        |_| {},
+    );
+    let app = &mut fixture.app;
+    open_rail_item(app, "Sports hub");
+    step(app.wait_for("id:sports-screen"));
+    // The hub takes Back itself, then the guide under it does.
+    assert!(crate::back_prediction::back_or_prove_it_leaves(
+        app,
+        "the Sports hub"
+    ));
+    step(app.wait_for_gone("id:sports-screen", WAIT));
 }
 
 #[test]
@@ -1251,6 +1306,72 @@ fn a_protected_verified_tile_prompts_after_the_main_game_reopens() {
     send(app, next_tile[1].as_ref().unwrap(), "state");
     assert_eq!(iptv_app::player_opens(0), opens[0] + 1);
     assert_eq!(iptv_app::player_opens(1), opens[1] + 1);
+}
+
+/// A tile's game is Sports' to reopen. A lost connection must not be
+/// reconnected as an ordinary channel: the airing may have ended or changed,
+/// so the tile shows that the channel is unavailable instead.
+#[test]
+fn a_verified_tile_that_loses_its_stream_is_not_reconnected_as_a_channel() {
+    use nsh_core::{EventKind, EventPayload, MountItem, NodeId};
+    use serde_json::json;
+    let Some(home) = sports_home!() else { return };
+    let server = streams();
+    let mut fixture = launch(&server, home, true, &["Local A"]);
+    let app = &mut fixture.app;
+    let main = crate::vod_library::player(app);
+    let tile = crate::recorded::Recorded::<Option<(NodeId, u64)>>::default();
+    let observed = tile.clone();
+    app.observe(move |_, batch| {
+        for item in &batch.items {
+            if let MountItem::ComponentProps { id, props } = item
+                && *id != main
+            {
+                for (name, value) in props {
+                    if name.as_ref() == "source"
+                        && let Some(token) = value.as_ref().and_then(|v| v["token"].as_u64())
+                    {
+                        observed.record(|latest| *latest = Some((*id, token)));
+                    }
+                }
+            }
+        }
+    });
+    let before = iptv_app::player_opens(0);
+    open_rail_item(app, "Sports hub");
+    wait_text(app, "sports-focused-event", CURRENT_GAME);
+    select(app);
+    wait_open(app, before);
+    step(app.long_press("id:sports-game >> text:Red Valley – Summit >> nth=0"));
+    step(app.press("id:menu-panel >> role:menuitem[Add Local C live to multiview]"));
+    step(app.run_for(DELAY));
+    let (node, token) = tile
+        .wait(app, "the tile's game published", WAIT, Option::is_some)
+        .expect("a tile source");
+    let send = |app: &mut Headless, name: &str, data: serde_json::Value| {
+        app.engine().control().dispatch_event(
+            node,
+            EventKind::NativeEvent,
+            EventPayload::Native {
+                name: name.into(),
+                data,
+            },
+        );
+        app.settle();
+    };
+    send(app, "state", json!({"token": token, "state": "ready"}));
+    let opens = iptv_app::player_opens(1);
+
+    send(
+        app,
+        "error",
+        json!({"token": token, "code": "ERROR_CODE_IO_NETWORK_CONNECTION_FAILED"}),
+    );
+    // The reconnect's backoff comes due.
+    step(app.run_for(std::time::Duration::from_secs(5)));
+
+    step(app.wait_for("id:multiview-tile >> text:This channel has no stream address."));
+    assert_eq!(iptv_app::player_opens(1), opens);
 }
 
 fn reauthorize_verified_tile(home: crate::isolated::Home, pin: bool) {

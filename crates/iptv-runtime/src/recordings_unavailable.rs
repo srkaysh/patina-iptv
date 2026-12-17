@@ -164,6 +164,16 @@ impl Runtime {
     }
     pub fn release_viewing(&self, _surface: usize) {}
 
+    /// Nothing but viewing ever holds a connection here.
+    pub fn viewing_fits_without_claims(
+        &self,
+        _surface: usize,
+        _source: SourceId,
+        _channel: Option<&str>,
+    ) -> bool {
+        false
+    }
+
     /// This host has no staged viewing transport.
     pub fn viewing_reservation_revision(&self, _surface: usize) -> Option<u64> {
         None

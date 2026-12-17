@@ -173,12 +173,17 @@ root/live_tune.rs	on_player_report	builder-or-workflow	-
 root/live_tune.rs	play_recent	builder-or-workflow	-
 root/live_tune.rs	player_listener	builder-or-workflow	-
 root/live_tune.rs	retire	builder-or-workflow	-
-root/live_tune.rs	stage_active	builder-or-workflow	-
 root/live_tune.rs	switch_delay_ticket	fact	-
 root/live_tune.rs	tune	forwarder	-
 root/live_tune.rs	tune_registered	builder-or-workflow	-
 root/live_tune.rs	tune_scoped	builder-or-workflow	-
 root/live_tune.rs	tune_with_grant	forwarder	-
+root/live_tune/listener.rs	TuneListener::register	builder-or-workflow	-
+root/live_tune/listener.rs	drop_work	builder-or-workflow	-
+root/live_tune/listener.rs	outcome	builder-or-workflow	-
+root/live_tune/listener.rs	selection_bound	builder-or-workflow	-
+root/live_tune/listener.rs	selection_continued	builder-or-workflow	-
+root/live_tune/listener.rs	wake_deferred_tile_prompts	builder-or-workflow	-
 root/live_tune/selection.rs	PriorLive::capture	builder-or-workflow	-
 root/live_tune/selection.rs	PriorLive::valid_key	forwarder	-
 root/live_tune/selection.rs	apply	builder-or-workflow	-
@@ -323,14 +328,17 @@ root/pip.rs	configure_desktop	command	-
 root/pip.rs	configure_unsupported	command	-
 root/pip.rs	disabled_reason	entry-point	Both windows build panels; an absent or closed window needs its original answer.
 root/pip.rs	disabled_reason_untracked	decision	-
+root/pip.rs	dismiss	fact	-
 root/pip.rs	in_window	fact	-
 root/pip.rs	in_window_untracked	fact	-
 root/pip.rs	offered_in_strip	builder-or-workflow	-
 root/pip.rs	prop	fact	-
 root/pip.rs	request	command	-
 root/pip.rs	supported	decision	-
+root/pip.rs	system_window	fact	-
 root/pip.rs	ui_shown	fact	-
 root/play_bar.rs	activate	builder-or-workflow	-
+root/play_bar.rs	back_from	builder-or-workflow	-
 root/play_bar.rs	bind	builder-or-workflow	-
 root/play_bar.rs	build_play_bar_store	builder-or-workflow	-
 root/play_bar.rs	captures	decision	-
@@ -357,6 +365,7 @@ root/player.rs	build_secondary_player_store_with	builder-or-workflow	-
 root/player.rs	can_return	builder-or-workflow	-
 root/player.rs	command	entry-point	-
 root/player.rs	facts	builder-or-workflow	-
+root/player.rs	has_active_playback	fact	-
 root/player.rs	is_on_demand	fact	-
 root/player.rs	kind	forwarder	-
 root/player.rs	layout_rect	builder-or-workflow	-
@@ -381,6 +390,7 @@ root/player.rs	seek_target_untracked	fact	-
 root/player.rs	set_surface_channel	command	-
 root/player.rs	surface	fact	-
 root/player.rs	surface_channel_mode	fact	-
+root/player.rs	surface_paused	builder-or-workflow	-
 root/player.rs	surface_play	builder-or-workflow	-
 root/player.rs	surface_play_untracked	fact	-
 root/player.rs	touch_zapped_untracked	fact	-
@@ -495,6 +505,7 @@ root/sports.rs	offered	builder-or-workflow	-
 root/sports.rs	open	command	-
 root/sports.rs	open_game_panel	builder-or-workflow	-
 root/sports.rs	open_reminder	builder-or-workflow	-
+root/sports.rs	preview_waits	builder-or-workflow	-
 root/sports.rs	restore_preview	builder-or-workflow	-
 root/sports.rs	return_from_game_guide	builder-or-workflow	-
 root/sports.rs	search_matches	builder-or-workflow	-
@@ -537,6 +548,7 @@ root/sports_watch.rs	confirm	forwarder	-
 root/sports_watch.rs	details_event	builder-or-workflow	-
 root/sports_watch.rs	game_panel_hides_results	builder-or-workflow	-
 root/sports_watch.rs	hide	forwarder	-
+root/sports_watch.rs	hub_game	builder-or-workflow	-
 root/sports_watch.rs	is_confirmed	builder-or-workflow	-
 root/sports_watch.rs	key	builder-or-workflow	-
 root/sports_watch.rs	kickoff	builder-or-workflow	-
@@ -555,8 +567,8 @@ root/sports_watch.rs	question	builder-or-workflow	-
 root/sports_watch.rs	rebind_replay	forwarder	-
 root/sports_watch.rs	replay_labels	builder-or-workflow	-
 root/sports_watch.rs	replay_playing_here	builder-or-workflow	-
-root/sports_watch.rs	replay_protects_scores	builder-or-workflow	-
-root/sports_watch.rs	returns_to_hub	builder-or-workflow	-
+root/sports_watch.rs	replay_protects_scores	forwarder	-
+root/sports_watch.rs	returns_to_hub	forwarder	-
 root/sports_watch.rs	score_privacy	builder-or-workflow	-
 root/sports_watch.rs	seek_replay	builder-or-workflow	-
 root/sports_watch.rs	stop_rejected_candidate	builder-or-workflow	-
@@ -597,6 +609,9 @@ root/vod.rs	return_from_player	builder-or-workflow	-
 root/vod.rs	returns_to	builder-or-workflow	-
 root/vod.rs	source_vods	builder-or-workflow	-
 root/vod.rs	where_watched	builder-or-workflow	-
+root/window_wiring.rs	bind_sports	builder-or-workflow	-
+root/window_wiring.rs	last_channel	builder-or-workflow	-
+root/window_wiring.rs	player_listener	builder-or-workflow	-
 root/wizard.rs	is_open_untracked	fact	-
 root/wizard.rs	open_add	command	-
 root/wizard.rs	open_first_run	command	-

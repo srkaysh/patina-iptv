@@ -60,11 +60,11 @@ pub(crate) fn sample_vod(title: &str) -> (Playing, PlaySource) {
     )
 }
 
-async fn wait_native_published(owner: Owner, stream: crate::playback::player::Stream) {
+pub(super) async fn wait_native_published(owner: Owner, stream: crate::playback::player::Stream) {
     wait_for_stream(owner, move || stream.native_published()).await;
 }
 
-async fn wait_for_stream(owner: Owner, ready: impl Fn() -> bool + Copy + 'static) {
+pub(super) async fn wait_for_stream(owner: Owner, ready: impl Fn() -> bool + Copy + 'static) {
     if untracked(ready) {
         return;
     }

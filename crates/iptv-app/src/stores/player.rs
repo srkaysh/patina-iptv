@@ -573,6 +573,27 @@ mod tests {
         owner.dispose();
     }
 
+    /// Back reads the recording itself where the label once read the kind:
+    /// whatever else is set, the two say the same.
+    #[test]
+    fn the_kind_is_recording_exactly_while_a_recording_is_set() {
+        let catch_up = Playback::CatchUp {
+            start: 600,
+            offset: 0,
+            window: None,
+        };
+        for playing in [None, Some(2)] {
+            for playback in [Playback::Live, catch_up] {
+                for vod in [false, true] {
+                    for recorded in [false, true] {
+                        let kind = SurfacePlay::new(playing, playback, vod, recorded).content();
+                        assert_eq!(kind == PlayingKind::Recording, recorded, "{kind:?}");
+                    }
+                }
+            }
+        }
+    }
+
     /// Inconsistent inputs settle in one order: recording, VOD, catch-up,
     /// then the playing channel.
     #[test]

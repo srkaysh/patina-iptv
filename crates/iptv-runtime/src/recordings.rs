@@ -286,7 +286,7 @@ impl Data {
         self.capacity_for(&self.lease(source), replacing, input)
     }
     fn capacity_for(&self, wanted: &Lease, replacing: Option<usize>, input: Option<u64>) -> bool {
-        self.capacity_count(wanted, replacing, input, true)
+        self.capacity_count(wanted, replacing, input, true, true)
     }
     fn capacity_count(
         &self,
@@ -294,6 +294,8 @@ impl Data {
         replacing: Option<usize>,
         input: Option<u64>,
         count_retiring: bool,
+        // Recordings, the external player and Cast.
+        count_claims: bool,
     ) -> bool {
         let source = wanted.source;
         let same = |lease: &Lease| same_account(&lease.account, &wanted.account);
@@ -323,15 +325,22 @@ impl Data {
             .iter()
             .filter(|(surface, _)| Some(**surface) != replacing)
             .map(|(_, lease)| lease)
-            .chain(self.active.values().map(|(lease, _)| lease))
-            .chain(self.external_viewer.iter())
-            .chain(self.cast_viewers.values())
+            .chain(
+                self.active
+                    .values()
+                    .map(|(lease, _)| lease)
+                    .chain(self.external_viewer.iter())
+                    .chain(self.cast_viewers.values())
+                    .filter(move |_| count_claims),
+            )
             .chain(
                 self.inputs
                     .iter()
                     .filter(|(id, registered)| {
                         Some(**id) != superseded
                             && (count_retiring || (!registered.closing && self.retained(**id)))
+                            // A connection only a recording holds ends with it.
+                            && (count_claims || self.viewed(**id))
                     })
                     .map(|(_, input)| &input.lease),
             )
@@ -938,7 +947,7 @@ impl Runtime {
             }
             (_, result) => result?,
         };
-        let target = iptv_core::parental::Target::live(request.source, request.channel.as_str());
+        let target = iptv_core::parental::Target::recording(request);
         self.parental_check(&target)
             .await
             .map_err(|_| Error::unavailable("Unlock this recording with the parental PIN"))?;
@@ -1403,8 +1412,7 @@ impl Runtime {
             .read(move |store| store.recording_job(id))
             .await?
             .ok_or_else(|| Error::unavailable("Recording unavailable"))?;
-        let target =
-            iptv_core::parental::Target::live(job.request.source, job.request.channel.as_str());
+        let target = iptv_core::parental::Target::recording(&job.request);
         self.parental_check(&target)
             .await
             .map_err(|_| Error::unavailable("Unlock this recording with the parental PIN"))?;
@@ -1467,6 +1475,18 @@ impl Runtime {
             .call(move |store| store.remove_recording(id))
             .await?;
         Ok(())
+    }
+}
+
+/// Applies the current streams-at-once setting to the admission limits now,
+/// where a settings change does it on a spawned task: for tests that must
+/// not race that task.
+#[cfg(all(test, feature = "native"))]
+impl Runtime {
+    pub(crate) async fn apply_stream_limits(&self) {
+        refresh_accounts(&self.services(), self.recordings.shared())
+            .await
+            .unwrap();
     }
 }
 

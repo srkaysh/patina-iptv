@@ -50,6 +50,16 @@ pub fn optional_details(kind: PlaylistKind) -> &'static str {
     }
 }
 
+/// [`placeholder`] as the add wizard shows it: an Emby account may have no
+/// password.
+pub(crate) fn wizard_placeholder(kind: Option<PlaylistKind>, field: Field) -> &'static str {
+    if field == Field::Password && kind == Some(PlaylistKind::Emby) {
+        emby_password_hint()
+    } else {
+        placeholder(field)
+    }
+}
+
 pub(crate) fn emby_password_hint() -> &'static str {
     tr("Leave empty if the account has no password")
 }

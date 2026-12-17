@@ -1,6 +1,6 @@
 //! Schedule evidence from a single published Sports projection.
 use super::{Event, EventKey, Interval, LeagueKey, ReminderTime, TeamKey};
-use iptv_core::sports::{EventStatus, leagues::Schedule};
+use iptv_core::sports::leagues::Schedule;
 use std::collections::{BTreeMap, BTreeSet};
 
 /// Borrow the current projection for each decision. A failed refresh may retain
@@ -76,11 +76,7 @@ impl<'a> FixtureEvidence<'a> {
     pub fn playing_teams(self, league: &LeagueKey, interval: Interval) -> BTreeSet<TeamKey> {
         let idle = Schedule::for_league(&league.0).next_fixture_for_idle_club;
         self.matchups(league, interval)
-            .filter(|event| {
-                !idle
-                    || (event.interval.is_some()
-                        && !matches!(event.status, EventStatus::Canceled | EventStatus::Postponed))
-            })
+            .filter(|event| !idle || (event.interval.is_some() && !event.status.is_called_off()))
             .flat_map(|event| &event.participants)
             .map(|team| super::schedule_team_key(league, team))
             .collect()
@@ -90,7 +86,7 @@ impl<'a> FixtureEvidence<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use iptv_core::sports::Team;
+    use iptv_core::sports::{EventStatus, Team};
 
     fn span(start: i64, end: i64) -> Interval {
         Interval::new(start, end).unwrap()
@@ -180,6 +176,41 @@ mod tests {
         };
         assert!(!fixture.certifies_empty(&league, window));
         assert!(fixture.playing_teams(&league, window).is_empty());
+    }
+
+    #[test]
+    fn an_idle_clubs_league_counts_a_dated_game_unless_it_is_called_off() {
+        // Characterizes the called-off test in `playing_teams` for every
+        // status before the status sets move to iptv-core.
+        let league = LeagueKey("premier-league".into());
+        let window = span(100, 200);
+        for (status, playing) in [
+            (EventStatus::Scheduled, true),
+            (EventStatus::Live, true),
+            (EventStatus::Final, true),
+            (EventStatus::Unknown, true),
+            (EventStatus::Postponed, false),
+            (EventStatus::Canceled, false),
+        ] {
+            let game = Event {
+                status,
+                interval: Some(window),
+                ..game(&league)
+            };
+            let team = &game.participants[0].key;
+            let facts = FixtureEvidence {
+                events: std::slice::from_ref(&game),
+                fixture_events: &BTreeSet::new(),
+                suppressed_fixtures: &[],
+                official_times: &BTreeMap::new(),
+                complete_windows: &[(league.clone(), window)].into(),
+            };
+            assert_eq!(
+                facts.playing_teams(&league, window).contains(team),
+                playing,
+                "{status:?}"
+            );
+        }
     }
 
     #[test]

@@ -147,7 +147,14 @@ pub(crate) fn flush(owner: Owner, player: crate::playback::player::Player, actio
                     true,
                 )),
                 Some(_) => None,
-                None => Some(timeline.progress(ended)),
+                None => {
+                    let tail = if player.recorded.get_untracked().is_some() {
+                        iptv_core::on_demand::Tail::Recording
+                    } else {
+                        iptv_core::on_demand::Tail::Title
+                    };
+                    Some(timeline.progress(tail, ended))
+                }
             }
         } else {
             None

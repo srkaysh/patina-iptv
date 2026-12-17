@@ -2,7 +2,7 @@
 
 use std::rc::Rc;
 
-use iptv_presentation::wizard::Field;
+use iptv_presentation::wizard::Shown;
 use nsh_core::prelude::*;
 
 use crate::kit::facts::{Kit, TouchHook};
@@ -25,9 +25,9 @@ pub(crate) fn sheet(store: WizardStore, kit: Kit, touch: TouchHook) -> impl Into
         touch,
         KitSheet {
             label: words::label(field).to_owned(),
-            placeholder: words::placeholder(field),
+            placeholder: words::wizard_placeholder(store.kind(), field),
             keyboard,
-            masked: matches!(field, Field::Password | Field::Serial),
+            masked: field.is_masked(Shown::Typing),
             current: Rc::new(move || store.editing_text()),
             note: Rc::new(String::new),
             set: Rc::new(move |t: &str| store.set_editing_text(t)),

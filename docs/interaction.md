@@ -1200,7 +1200,17 @@ needs at the current text size, not from the device type.
   20 → 14), with the system font scale still on top. For now a phone (smallest
   width under 600 dp, not a TV) runs in landscape (#168), either side as the
   rotation lock allows, until portrait has its own design. Tablets, an unfolded
-  phone and TVs rotate freely.
+  phone and TVs rotate freely. The one exception is Sports (owner, 2026-12-16):
+  while its hub is on screen the app asks the host for landscape (the device
+  observer's `landscape` prop), and Android asks for it on either side past the
+  rotation lock, on phones and tablets alike; a TV, split screen and picture in
+  picture are left alone. The app gives the orientation back when the hub is
+  left, including for full-screen play from it. It is a request: Android 16 and
+  later [ignores it on displays 600 dp and wider](https://developer.android.com/about/versions/16/behavior-changes-16)
+  (many tablets and unfolded phones) unless the device is set to honor it, so
+  those can stay in portrait. A window that is not turned (there, on an iPad for
+  now, or a desktop window) keeps the portrait agenda layout when it is taller
+  than wide.
 - **Now:** the guide's header (`iptv_app::layout::GuideHeader`) puts its date and
   time ruler under the preview and focused program in Compact, and in Medium where
   the program needs more room. The preview stays top left and shrinks to leave
@@ -1433,14 +1443,29 @@ opens a player window beside the main one; they all follow the one-heard rule.
   window's stays where it was; on Hyprland each compact window gets a slot
   of its own.
 - **Now:** while the pointer moves over it, its controls show: ⇱ back to
-  the window, ✕, the previous channel, play/pause and the next channel,
-  and **Listen to this** while it is not heard. Dragging it moves it. It
-  takes the transport keys and Back; other keys do nothing there.
+  the window, ✕, play/pause, **Listen to this** while it is not heard,
+  and, while a channel plays, the previous and next channel. A movie, an
+  episode or a recording has no channel buttons; Play starts a finished
+  one again. Dragging it moves it. It takes the transport keys and Back;
+  other keys do nothing there.
 - **Now:** ⇱, Escape, Back or a double click bring the window back where
   and as it was (maximized or full screen too), the video full screen.
   Its ✕, or the system closing it (Super+W, Alt+F4), stops its playback:
   the main window comes back on its guide and Patina goes on; a player
-  window closes. Stop, multiview or the channel going away end it too.
+  window closes. Stop, multiview or nothing playing any more end it too,
+  as do the series details opening when an episode ends without autoplay;
+  with autoplay the next episode plays on in the window.
+
+### Picture in picture on Android and the iPad
+
+- **Now:** the system's window shows what plays full screen: a channel, a
+  movie, an episode or a recording. Android's has play/pause and, for a
+  channel only, the previous and next channel; the iPad's has play/pause. A
+  finished movie or recording stays in it with Play, which starts it again.
+- **Now:** when an episode ends without autoplay the window closes, since
+  it cannot show the series details that open with the next episode chosen.
+  On Android the app goes to the background and shows them when the viewer
+  returns to it; on the iPad they are on screen at once.
 
 ## Closing
 
