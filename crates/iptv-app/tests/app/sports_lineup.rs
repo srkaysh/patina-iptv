@@ -399,7 +399,7 @@ fn the_feed_the_viewer_confirmed_leads_the_strip() {
 }
 
 #[test]
-fn play_counts_do_not_move_the_strips_unverified_feed() {
+fn play_counts_move_the_strips_unverified_feed() {
     let Some(home) = sports_home!() else { return };
     let server = streams();
     let playlist = home.path().join("synthetic.m3u");
@@ -429,11 +429,11 @@ fn play_counts_do_not_move_the_strips_unverified_feed() {
         },
         |_| {},
     );
-    let [(first, _), _] = order.get().expect("the lineup was written").clone();
+    let [_, (second, _)] = order.get().expect("the lineup was written").clone();
     let app = &mut fixture.app;
     watch_from_the_hub(app);
     open_live_games(app);
-    assert!(app.screen().matches(&candidate_tile(first)).unwrap());
+    assert!(app.screen().matches(&candidate_tile(second)).unwrap());
 }
 
 /// Gives the later listed of the two verified feeds an archive, so that it
@@ -471,7 +471,7 @@ fn archive_the_second_feed(
 }
 
 #[test]
-fn with_scores_hidden_the_strip_keeps_the_first_feed_though_the_other_can_replay() {
+fn with_scores_hidden_the_strip_takes_the_feed_that_can_replay() {
     let Some(home) = sports_home!() else { return };
     let server = streams();
     let playlist = home.path().join("synthetic.m3u");
@@ -490,7 +490,7 @@ fn with_scores_hidden_the_strip_keeps_the_first_feed_though_the_other_can_replay
         },
         |_| {},
     );
-    let [(first, _), _] = order.get().expect("the lineup was written").clone();
+    let [_, (second, _)] = order.get().expect("the lineup was written").clone();
     let app = &mut fixture.app;
 
     // A feed that can replay makes hub OK ask; the game is half an hour in.
@@ -510,7 +510,7 @@ fn with_scores_hidden_the_strip_keeps_the_first_feed_though_the_other_can_replay
     wait_open(app, switched);
     wait_text(app, "player-banner-game", OTHER_GAME);
     open_live_games(app);
-    assert_eq!(named(app, false), first);
+    assert_eq!(named(app, false), second);
 }
 
 #[test]
