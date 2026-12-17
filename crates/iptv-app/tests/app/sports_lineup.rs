@@ -270,6 +270,9 @@ fn verified_game(
     (fixture, names)
 }
 
+/// The product's promise, end to end. Sports drops a locked channel before any
+/// picker sees it, so this cannot tell the pickers' own filter apart: that is
+/// the store's `the_lineup_leaves_out_a_channel_that_is_not_available`.
 #[test]
 fn a_tile_never_takes_a_locked_feed() {
     let Some(home) = sports_home!() else { return };

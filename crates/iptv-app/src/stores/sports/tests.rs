@@ -3633,6 +3633,29 @@ fn a_channel_the_viewer_confirmed_leads_the_lineup_over_play_counts() {
 }
 
 #[test]
+fn the_lineup_leaves_out_a_channel_that_is_not_available() {
+    with_store(
+        Hooks {
+            // What the composition root answers for a locked channel.
+            channel_available: Rc::new(|channel| Some(channel.channel != "Generated Locked")),
+            ..Default::default()
+        },
+        |store| {
+            let live = event("generated", -600, EventStatus::Live);
+            let locked = choice(&live, "Generated Locked");
+            let mut guess = choice(&live, "Generated Guess");
+            guess.option.status = WatchStatus::Possible;
+            store.publish(Some(Snapshot {
+                events: vec![live.clone()],
+                options: vec![locked, guess.clone()],
+                ..Snapshot::default()
+            }));
+            assert_eq!(store.lineup(&live.key, NOW), [guess]);
+        },
+    );
+}
+
+#[test]
 fn a_saved_team_channel_ranks_above_a_preferred_mapping() {
     let team = TeamKey("juniper".into());
     let live = event("generated", -600, EventStatus::Live);
