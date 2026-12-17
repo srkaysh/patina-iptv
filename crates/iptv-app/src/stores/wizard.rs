@@ -206,9 +206,20 @@ impl WizardStore {
             .update(|revision| *revision = revision.wrapping_add(1));
     }
 
-    /// The file choice `sequence` is still the newest one of the open form.
-    fn current_pick(&self, revision: u64, sequence: u64) -> bool {
-        self.current_form(revision) && self.pick_sequence.get_untracked() == sequence
+    /// The file choice `sequence` is still the newest one of this open
+    /// wizard. Unlike a chooser or clipboard reply, the copy of a chosen file
+    /// outlives the form events that follow it: Add pressed meanwhile waits
+    /// for it, and typing elsewhere does not drop it.
+    fn current_pick(&self, sequence: u64) -> bool {
+        self.owner.is_live()
+            && self.is_open_untracked()
+            && self.pick_sequence.get_untracked() == sequence
+    }
+
+    /// Ends every file choice still waiting for its copy.
+    fn forget_picks(&self) {
+        self.pick_sequence
+            .update(|sequence| *sequence = sequence.wrapping_add(1));
     }
 
     fn current_form(&self, revision: u64) -> bool {
@@ -223,6 +234,7 @@ impl WizardStore {
         {
             self.deps().cancel_import(id, false);
         }
+        self.forget_picks();
         self.open.set(Some(Open {
             wizard,
             editing: None,
@@ -281,6 +293,7 @@ impl WizardStore {
         }
         self.deps().parental_content_closed();
         (self.hooks().on_playlist_added)(None);
+        self.forget_picks();
         self.open.set(None);
     }
 
@@ -422,15 +435,15 @@ impl WizardStore {
             }
             WizardEffect::PickFile => {
                 let port = self.deps();
-                self.pick_sequence
-                    .update(|sequence| *sequence = sequence.wrapping_add(1));
+                // A newer choice ends the older one's wait for its copy.
+                self.forget_picks();
                 let sequence = self.pick_sequence.get_untracked();
                 self.tasks().spawn(Box::pin(async move {
                     if !store.current_form(revision) {
                         return;
                     }
                     let chosen = port.choose_playlist_file().await;
-                    if !store.current_pick(revision, sequence) {
+                    if !store.current_pick(sequence) {
                         return;
                     }
                     let Some(ChosenPlaylistFile { name, saved }) = chosen else {
@@ -442,7 +455,7 @@ impl WizardStore {
                     // thread or from inside another store job.
                     store.send(WizardEvent::FileChosen(name));
                     let saved = saved.await;
-                    if !store.current_pick(revision, sequence) {
+                    if !store.current_pick(sequence) {
                         return;
                     }
                     store.send(match saved {
@@ -503,6 +516,7 @@ impl WizardStore {
                         .flatten();
                     (self.hooks().on_playlist_added)(browse);
                 }
+                self.forget_picks();
                 self.open.set(None);
             }
         }
