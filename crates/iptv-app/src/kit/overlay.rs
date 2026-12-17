@@ -94,9 +94,9 @@ impl Overlay {
     /// Every overlay, topmost layer first: the order `ui_layers` mounts them
     /// in, reversed (guarded by `architecture::back_layers`).
     pub(crate) const ALL: [Overlay; 31] = [
-        Overlay::QuitConfirm,
         Overlay::Leave,
         Overlay::KeepPictureMode,
+        Overlay::QuitConfirm,
         Overlay::StoreStartupFailure,
         Overlay::Parental,
         Overlay::CastPairing,
@@ -249,6 +249,14 @@ mod tests {
             Overlay::top(|overlay| [Overlay::Vod, Overlay::Recordings].contains(&overlay)),
             Some(Overlay::Recordings),
         );
+        // The quit confirmation is under the keep-picture-mode prompt and the
+        // question before leaving, as drawn.
+        for above in [Overlay::KeepPictureMode, Overlay::Leave] {
+            assert_eq!(
+                Overlay::top(|overlay| [Overlay::QuitConfirm, above].contains(&overlay)),
+                Some(above),
+            );
+        }
     }
 
     #[test]
