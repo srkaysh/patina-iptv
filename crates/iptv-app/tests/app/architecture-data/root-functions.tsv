@@ -179,6 +179,12 @@ root/live_tune.rs	tune	forwarder	-
 root/live_tune.rs	tune_registered	builder-or-workflow	-
 root/live_tune.rs	tune_scoped	builder-or-workflow	-
 root/live_tune.rs	tune_with_grant	forwarder	-
+root/live_tune/listener.rs	TuneListener::register	builder-or-workflow	-
+root/live_tune/listener.rs	drop_work	builder-or-workflow	-
+root/live_tune/listener.rs	outcome	builder-or-workflow	-
+root/live_tune/listener.rs	selection_bound	builder-or-workflow	-
+root/live_tune/listener.rs	selection_continued	builder-or-workflow	-
+root/live_tune/listener.rs	wake_deferred_tile_prompts	builder-or-workflow	-
 root/live_tune/selection.rs	PriorLive::capture	builder-or-workflow	-
 root/live_tune/selection.rs	PriorLive::valid_key	forwarder	-
 root/live_tune/selection.rs	apply	builder-or-workflow	-
@@ -596,6 +602,9 @@ root/vod.rs	return_from_player	builder-or-workflow	-
 root/vod.rs	returns_to	builder-or-workflow	-
 root/vod.rs	source_vods	builder-or-workflow	-
 root/vod.rs	where_watched	builder-or-workflow	-
+root/window_wiring.rs	bind_sports	builder-or-workflow	-
+root/window_wiring.rs	last_channel	builder-or-workflow	-
+root/window_wiring.rs	player_listener	builder-or-workflow	-
 root/wizard.rs	is_open_untracked	fact	-
 root/wizard.rs	open_add	command	-
 root/wizard.rs	open_first_run	command	-

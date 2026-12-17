@@ -27,9 +27,9 @@ pub(crate) fn notify(ui: Owner, outcome: Option<Outcome<TuneId>>) {
         untracked(|| {
             batch(|| {
                 if let Some(outcome) = outcome {
-                    crate::root::sports_watch::on_outcome(ui, outcome);
+                    super::listener::outcome(ui, outcome);
                 }
-                crate::root::sports_tune::wake_deferred_tile_prompts(ui);
+                super::listener::wake_deferred_tile_prompts(ui);
             })
         });
     }
@@ -215,8 +215,12 @@ pub(crate) fn cancel(ui: Owner, id: TuneId, prior: Option<PriorLive>) {
     );
 }
 
-/// Prefer the remembered game on the previous live channel.
-pub(crate) fn previous_channel(ui: Owner) -> bool {
+/// The previous live channel. `before` is the caller's step, run where the
+/// guide's block has let the start through; it returns `false` when it took
+/// the start elsewhere (Sports, for a game the channel played).
+/// Boxed so that `enter_after` (generic over the step) does not instantiate
+/// itself forever through this function.
+pub(crate) fn previous_channel(ui: Owner, before: Box<dyn FnOnce() -> bool + '_>) -> bool {
     let Some(key) = previous_key(ui) else {
         return false;
     };
@@ -232,9 +236,7 @@ pub(crate) fn previous_channel(ui: Owner) -> bool {
         },
         || {
             crate::guide::lists::show_channel(ui, channel);
-            // A game its channel played comes back as a game, through the
-            // game's own path (its banner shows once it plays).
-            !crate::root::sports_watch::previous(ui, &key)
+            before()
         },
     );
     if started {
@@ -291,7 +293,7 @@ pub(super) fn continued(ui: Owner, surface: usize, previous: u64, next: u64, kin
             kind,
         });
     }
-    crate::root::sports_watch::rebind_replay(ui, previous, next);
+    super::listener::selection_continued(ui, previous, next);
 }
 
 /// The main surface left live play: its choice ends, and so does its binding.
@@ -335,7 +337,7 @@ pub(crate) fn start_main(
                 };
                 apply(ui, epoch.store.select(step));
                 if !begun.live() && epoch.selection().starting == Some(request.id) {
-                    crate::root::sports_watch::bind_replay(ui, request.id);
+                    super::listener::selection_bound(ui, request.id);
                 }
             }
         }

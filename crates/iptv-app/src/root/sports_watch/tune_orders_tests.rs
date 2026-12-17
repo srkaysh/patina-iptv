@@ -518,7 +518,7 @@ fn last_channel_returns_to_the_previous_channel_and_records_it() {
             };
             assert_eq!(last("before").channel, key1);
 
-            crate::root::live_tune::previous_channel(ui);
+            crate::root::window_wiring::last_channel(ui);
             assert_eq!(
                 crate::root::player::playing_untracked(ui),
                 Some(0),

@@ -32,12 +32,14 @@ use crate::stores::player::{PlayerListener, PlayerReport};
 use crate::stores::tune::{SelectionFacts, SelectionStep, TuneStore};
 use crate::stores::window::WindowSet;
 
+mod listener;
 mod selection;
 mod tile;
 pub(super) use selection::{
     PriorLive, cancel, channel_identity, current_channel, played_live_key, ready_replay_key,
     reuse_guide, start_main, starting,
 };
+pub(crate) use listener::TuneListener;
 pub(crate) use selection::{notify, previous_channel, previous_key};
 pub(crate) use tile::{Destination, tune_surface};
 
@@ -191,7 +193,7 @@ impl LiveTuneEpoch {
             _ => FixtureStores::default(),
         };
         fixture.with(self.store).provide();
-        crate::root::sports_tune::provide(self.owner);
+        crate::root::window_wiring::bind_sports(self.owner);
     }
 
     /// Steps the state with `event` and carries out its effects.
@@ -221,7 +223,7 @@ impl LiveTuneEpoch {
                         );
                     }
                     Effect::DropWork { slot, ticket } => {
-                        crate::root::sports_tune::drop_work(self.owner, slot, ticket);
+                        listener::drop_work(self.owner, slot, ticket);
                     }
                     Effect::CancelStreamResolution => {
                         crate::wiring::runtime_owner::runtime()
@@ -257,7 +259,7 @@ impl LiveTuneEpoch {
                     }
                     Effect::StopMainSurface => crate::playback::player::stop_surface(self.owner, 0),
                     Effect::WakeDeferredTilePrompts => {
-                        crate::root::sports_tune::wake_deferred_tile_prompts(self.owner);
+                        listener::wake_deferred_tile_prompts(self.owner);
                     }
                     Effect::RequestSelection(ticket) => {
                         if let Some(id) = self.id(ticket) {
@@ -628,12 +630,7 @@ pub(crate) fn player_listener(owner: Owner) -> PlayerListener {
         waiting_on_main: std::rc::Rc::new(move || {
             tune().is_some_and(|tune| tune.main_request().is_some())
         }),
-        reopen: std::rc::Rc::new(move |surface, session, kind| {
-            crate::root::sports_watch::reopen(owner, surface, session, kind)
-        }),
-        opener_holds: std::rc::Rc::new(move |surface, session| {
-            crate::root::sports_watch::holds(owner, surface, session)
-        }),
+        ..PlayerListener::default()
     }
 }
 
@@ -699,7 +696,7 @@ pub(crate) fn enter_after(
             playback,
             group,
         } => gated_tune(ui, channel, playback, group, before),
-        TuneIntent::LastChannel => previous_channel(ui),
+        TuneIntent::LastChannel => previous_channel(ui, Box::new(before)),
         TuneIntent::GoLive => {
             let Some(channel) = crate::root::player::playing_untracked(ui) else {
                 return false;
@@ -1709,7 +1706,7 @@ mod tests {
                     .with(parental)
                     .with(epoch.store())
                     .provide();
-                crate::root::sports_tune::provide(Owner::current());
+                crate::root::window_wiring::bind_sports(Owner::current());
                 (epoch, player)
             });
             let before = catalog(7, "original", false);
