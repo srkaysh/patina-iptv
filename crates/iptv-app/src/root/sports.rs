@@ -13,9 +13,10 @@ use std::{
 use futures_util::{StreamExt, stream};
 use iptv_core::sports::leagues::Schedule;
 use iptv_core::sports::reminders::Reminder;
-use iptv_core::sports::{EventKey, Interval, LeagueKey, WatchOption, WatchStatus};
+use iptv_core::sports::{EventKey, EventStatus, Interval, LeagueKey, WatchOption};
 use iptv_import::CancelToken;
 use iptv_presentation::search::{SportsHit, SportsWatch};
+use iptv_presentation::sports::channel_row::{self, Press};
 use iptv_presentation::sports::{GroupKey, Panel, Scores};
 use iptv_runtime::inspection::InspectionControl;
 use iptv_runtime::sports::fixtures::{FixtureConsent, FixtureError, FixtureScope};
@@ -1424,54 +1425,59 @@ fn watch_now(
         }
         return;
     };
-    // Before kickoff by the fixture, as the panel says ("OK to watch this
-    // channel now"), even where the channel's listing already started.
+    // By the fixture, not the channel's listing, which may already have
+    // started.
     let now = now_unix();
-    let kicked_off = index.with(|index| {
-        index.as_ref().is_none_or(|index| {
-            index
-                .events
-                .iter()
-                .find(|event| event.key == option.event)
-                .and_then(|event| event.interval)
-                .is_none_or(|interval| interval.start() < now)
-        })
+    let (event, kickoff) = index.with(|index| {
+        index
+            .as_ref()
+            .and_then(|index| index.events.iter().find(|event| event.key == option.event))
+            .map_or((EventStatus::Unknown, None), |event| {
+                (event.status, event.interval.map(Interval::start))
+            })
     });
-    if action == PlaybackIntent::Live
-        && option.status == WatchStatus::Confirmed
-        && (!kicked_off || !option.confirms_live(&option.event, now))
-    {
-        // Before kickoff: the channel now, as any channel plays (PIN and
-        // all). The game is not on it yet, so it is not watched as one.
-        let runtime = crate::wiring::runtime_owner::runtime();
-        if let Some(row) = runtime.sports_option_current_row(&choice) {
-            crate::root::sports_watch::leave_pending(
+    let press = channel_row::press(
+        action == PlaybackIntent::Live,
+        option.status,
+        option.confirms_live(&option.event, now),
+        event,
+        kickoff,
+        now,
+    );
+    match press {
+        Press::BeforeKickoff | Press::ChannelOnly => {
+            // The channel now, as any channel plays (PIN and all). The game
+            // is not on it, so it is not watched as one.
+            let runtime = crate::wiring::runtime_owner::runtime();
+            if let Some(row) = runtime.sports_option_current_row(&choice) {
+                crate::root::sports_watch::leave_pending(
+                    ui,
+                    crate::root::sports_watch::Next::HandOffThenTune(row),
+                );
+            }
+        }
+        Press::Game => {
+            let key = option.event.clone();
+            watch(
                 ui,
-                crate::root::sports_watch::Next::HandOffThenTune(row),
+                choice,
+                match action {
+                    PlaybackIntent::Live => SportsPlaybackAction::WatchLive,
+                    PlaybackIntent::StartOver => SportsPlaybackAction::StartOver,
+                },
+                From::Panel,
+                move || {
+                    if let Some(Some(store)) = owner.try_with(|value| *value) {
+                        store.show_details(key, true);
+                        store.reload();
+                    }
+                },
             );
         }
-        return;
+        Press::Possible => {
+            watch_possible(ui, option, From::Panel);
+        }
     }
-    if option.status == WatchStatus::Confirmed || action == PlaybackIntent::StartOver {
-        let key = option.event.clone();
-        watch(
-            ui,
-            choice,
-            match action {
-                PlaybackIntent::Live => SportsPlaybackAction::WatchLive,
-                PlaybackIntent::StartOver => SportsPlaybackAction::StartOver,
-            },
-            From::Panel,
-            move || {
-                if let Some(Some(store)) = owner.try_with(|value| *value) {
-                    store.show_details(key, true);
-                    store.reload();
-                }
-            },
-        );
-        return;
-    }
-    watch_possible(ui, option, From::Panel);
 }
 
 /// Opens a game's panel over whatever is showing, video included. Returns
@@ -1518,6 +1524,9 @@ fn now_unix() -> i64 {
         iptv_core::guide::unix_of(&*schedule, crate::kit::clock::now_minute_in(&*schedule))
     }
 }
+
+#[cfg(test)]
+mod watch_now_tests;
 
 #[cfg(test)]
 pub(super) fn provide_test_hub(store: SportsStore) {

@@ -569,6 +569,16 @@ fn registration(ui: Owner, selection: Selection) -> impl FnOnce(TuneId) {
     }
 }
 
+/// The game a press has handed to the player and is waiting for, and
+/// whether it will be asked about.
+#[cfg(test)]
+pub(crate) fn pending_choice_for_test(ui: Owner) -> Option<(EventKey, bool)> {
+    state(ui)?.pending.with_untracked(|slot| {
+        let selection = &slot.as_ref()?.selection;
+        Some((selection.game.event.clone(), selection.ask))
+    })
+}
+
 /// Disabling Sports may already have hidden its store. The window still
 /// owns the pending choice, and only that exact choice may be abandoned.
 pub(crate) fn abandon(ui: Owner) {
@@ -2178,6 +2188,39 @@ mod tests {
     };
     use crate::stores::player::PlayerCommand;
     use crate::stores::shared::SharedCommand;
+
+    /// The game over video is as sure as the guide's proof first, then the
+    /// viewer's answer: the game panel's tag names them the other way round
+    /// (`stores::sports::channel_row_tests`).
+    #[test]
+    fn the_guides_proof_is_named_before_the_viewers_answer() {
+        run_seeded_async(SeedOptions::default(), |env| {
+            Box::pin(async move {
+                let fx = FixtureStores::new(Rc::clone(&env.runtime));
+                let ui = fx.owner;
+                ui.run(|| {
+                    LiveTuneEpoch::new(0).provide();
+                    provide(ui);
+                });
+                let channel =
+                    iptv_guide::combined::live_identity(&*env.runtime.schedule(), 0).unwrap();
+                let mut game = sample_game("generated-answer", channel, false);
+                confirm(
+                    ui,
+                    &game.event,
+                    &game.option.channel,
+                    game.option.airing.end(),
+                );
+                assert!(is_confirmed(ui, &game.event, &game.option.channel));
+                assert!(sure(ui, &game) == Sure::Verified);
+                game.option.status = iptv_core::sports::WatchStatus::Possible;
+                assert!(sure(ui, &game) == Sure::Confirmed);
+                unconfirm(ui, &game.event, &game.option.channel);
+                assert!(sure(ui, &game) == Sure::Unsure);
+                fx.dispose();
+            })
+        });
+    }
 
     fn sample_game(event_id: &str, channel: Identity, from_hub: bool) -> Game {
         let t = now();

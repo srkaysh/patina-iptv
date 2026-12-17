@@ -14,6 +14,7 @@ use iptv_core::sports::{
     WatchOption, WatchStatus,
 };
 use iptv_nav::Action;
+use iptv_presentation::sports::channel_row;
 use iptv_presentation::sports::score_privacy::{
     EventFacts, HubFacts, event_scores, feed_names_shown, preview_caption_generic, reveal_offered,
 };
@@ -2173,8 +2174,9 @@ impl SportsStore {
                     .iter()
                     .filter(|c| &c.option.channel == feed)
                     .map(|c| {
-                        c.option.status == WatchStatus::Confirmed
-                            || self.hooks.with(|hooks| (hooks.confirmed)(&c.option))
+                        channel_row::trusted(c.option.status, || {
+                            self.hooks.with(|hooks| (hooks.confirmed)(&c.option))
+                        })
                     })
                     .max()?;
                 Some((team, feed, saved.is_some(), trusted))
@@ -2233,8 +2235,9 @@ impl SportsStore {
             .collect();
         self.hooks.with(|hooks| {
             sports::rank_channels(&mut choices, |choice| sports::ChannelRank {
-                trusted: choice.option.status == WatchStatus::Confirmed
-                    || (hooks.confirmed)(&choice.option),
+                trusted: channel_row::trusted(choice.option.status, || {
+                    (hooks.confirmed)(&choice.option)
+                }),
                 preferred: preferred
                     .as_ref()
                     .is_some_and(|(id, _)| id == &choice.option.channel),
@@ -2261,19 +2264,26 @@ impl SportsStore {
     fn watchable(self, choice: &Choice) -> bool {
         let now = self.now();
         let key = &choice.option.event;
-        if !choice.in_schedule {
-            return false;
+        channel_row::plays(self.listing_at(choice, now), || {
+            self.event(key)
+                .is_some_and(|event| is_upcoming(&event, now))
+        })
+    }
+
+    fn listing_at(self, choice: &Choice, now: i64) -> channel_row::Listing {
+        channel_row::Listing {
+            status: choice.option.status,
+            in_schedule: choice.in_schedule,
+            confirms_now: choice.option.confirms_live(&choice.option.event, now),
+            on_air: choice.option.airing.contains(now),
         }
-        match choice.option.status {
-            WatchStatus::Confirmed => {
-                choice.option.confirms_live(key, now)
-                    || self
-                        .event(key)
-                        .is_some_and(|event| is_upcoming(&event, now))
-            }
-            WatchStatus::Possible => choice.option.airing.contains(now),
-            WatchStatus::Stale | WatchStatus::Restricted => false,
-        }
+    }
+
+    /// What a channel's row offers now.
+    fn offer(self, choice: &Choice) -> channel_row::Offer {
+        let plays = self.watchable(choice);
+        let listing = self.listing_at(choice, self.now());
+        channel_row::offer(plays, listing.in_schedule, listing.confirms_now)
     }
 
     fn reminder_for(self, key: &EventKey) -> Option<Reminder> {
@@ -2307,7 +2317,7 @@ impl SportsStore {
                 && self.hooks.with(|hooks| (hooks.reminder_delivery)()) != Delivery::Unavailable
                 && let Some(time) = snapshot.reminder_time(event)
                 && time.interval().start() >= now
-                && reminder_status_allows(event.status)
+                && channel_row::still_to_be_played(event.status)
             {
                 actions.push(DetailsAction::Reminder(ReminderEdit::Add(
                     event.key.clone(),
@@ -2325,10 +2335,14 @@ impl SportsStore {
         );
         if !finished {
             for choice in &channels {
-                if self.watchable(choice) {
-                    actions.push(DetailsAction::Watch(choice.option.clone()));
-                } else if !choice.in_schedule && choice.option.confirms_live(key, now) {
-                    actions.push(DetailsAction::Switch(choice.option.clone()));
+                match self.offer(choice) {
+                    channel_row::Offer::Watch => {
+                        actions.push(DetailsAction::Watch(choice.option.clone()));
+                    }
+                    channel_row::Offer::Switch => {
+                        actions.push(DetailsAction::Switch(choice.option.clone()));
+                    }
+                    channel_row::Offer::Info => {}
                 }
             }
         }
@@ -2813,23 +2827,15 @@ fn neighbor(at: usize, count: usize, forward: bool) -> usize {
     }
 }
 
-fn reminder_status_allows(status: EventStatus) -> bool {
-    !matches!(
-        status,
-        EventStatus::Canceled | EventStatus::Final | EventStatus::Postponed
-    )
-}
-
 fn counts_as_kickoff(event: &Event) -> bool {
     !matches!(event.status, EventStatus::Canceled | EventStatus::Postponed)
 }
 
 fn is_upcoming(event: &Event, now: i64) -> bool {
-    reminder_status_allows(event.status)
-        && event
-            .interval
-            .is_some_and(|interval| interval.start() >= now)
+    channel_row::before_kickoff(event.status, event.interval.map(Interval::start), now)
 }
 
+#[cfg(test)]
+mod channel_row_tests;
 #[cfg(test)]
 mod tests;
