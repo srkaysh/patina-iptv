@@ -540,3 +540,160 @@ fn the_strip_never_names_a_hidden_channel() {
         assert!(!app.screen().matches(&candidate_tile(channel)).unwrap());
     }
 }
+
+/// Both teams of the game are followed, so each has a row in the hub, and each
+/// has its own saved channel: Northport the second feed, Lake City the first.
+/// Returns the feed OK takes on `row`'s game and the one the strip's tile
+/// names once the other game plays.
+fn team_row_picks(home: crate::isolated::Home, row: &str) -> (Feed, Feed) {
+    use iptv_library::inspection::SportsPreference;
+    let server = streams();
+    let playlist = home.path().join("synthetic.m3u");
+    let order = std::cell::OnceCell::new();
+    let mut fixture = launch_prepared(
+        home,
+        &server,
+        false,
+        two_feeds(crate::support::now()),
+        |path, source| {
+            let [(_, first), (_, second)] = order.get_or_init(|| by_id(&playlist, FEEDS)).clone();
+            let mut store = crate::isolated::open_database(path).unwrap();
+            let incarnation = store.source_incarnation(source).unwrap();
+            let mut preferences = store.sports_browse_preferences().unwrap();
+            for (team, channel) in [("nba:northport", second), ("nba:lake-city", first)] {
+                store
+                    .set_sports_follow(&SportsPreference::Team(team.into()), true)
+                    .unwrap();
+                preferences.team_channels.insert(
+                    TeamKey(team.into()),
+                    iptv_core::live::Identity {
+                        source: source.0,
+                        incarnation: incarnation.clone(),
+                        channel,
+                    },
+                );
+            }
+            store.save_sports_browse_preferences(&preferences).unwrap();
+        },
+        |_| {},
+    );
+    let order = order.get().expect("the lineup was written").clone();
+    let feed = |name: &str| {
+        if name == order[0].0 {
+            Feed::First
+        } else {
+            Feed::Second
+        }
+    };
+    let app = &mut fixture.app;
+
+    let opens = iptv_app::player_opens(0);
+    open_rail_item(app, "Sports hub");
+    wait_text(app, "sports-focused-event", CURRENT_GAME);
+    step(app.wait_for("id:sports-team-row >> nth=1 >> id:sports-game"));
+    // The followed teams' rows come first, by name.
+    assert_eq!(
+        texts(app, "sports-team-name")[..2],
+        ["Lake City", "Northport"]
+    );
+    let at = usize::from(row == "Northport");
+    step(app.press(&format!("id:sports-team-row >> nth={at} >> id:sports-game")));
+    select(app);
+    wait_open(app, opens);
+    step(app.press("id:sports-preview"));
+    step(app.wait_for_gone("id:sports-screen", WAIT));
+    open_live_games(app);
+    let row_ok = feed(named(app, true));
+
+    // The other game plays, so this one's tile is chosen afresh.
+    let switched = iptv_app::player_opens(0);
+    step(app.press_key("enter"));
+    wait_open(app, switched);
+    wait_text(app, "player-banner-game", OTHER_GAME);
+    open_live_games(app);
+    (row_ok, feed(named(app, false)))
+}
+
+#[test]
+fn ok_on_the_first_teams_row_and_the_strip() {
+    let Some(home) = sports_home!() else { return };
+    assert_eq!(
+        team_row_picks(home, "Northport"),
+        (Feed::Second, Feed::First)
+    );
+}
+
+#[test]
+fn ok_on_the_second_teams_row_and_the_strip() {
+    let Some(home) = sports_home!() else { return };
+    assert_eq!(
+        team_row_picks(home, "Lake City"),
+        (Feed::First, Feed::First)
+    );
+}
+
+/// The listings name no channel for the game; the viewer finds it in the
+/// guide and says yes, then watches the other game on Local C.
+#[test]
+fn a_channel_confirmed_from_the_guide_and_the_strip() {
+    fn here() {}
+    let Some(home) = crate::isolated::run_with_env(
+        std::any::type_name_of_val(&here),
+        &[
+            ("PATINA_SPORTS_HUB", "1"),
+            ("PATINA_TEST_SPORTS_FIXTURES", "1"),
+        ],
+    ) else {
+        return;
+    };
+    let server = streams();
+    let listed = two_live_games(crate::support::now(), true);
+    let unnamed = "NBA Basketball</title><category>Sports";
+    let guide = listed.replace("Northport vs Lake City</title><category>NBA", unnamed);
+    assert!(guide.contains(unnamed), "the generated guide changed");
+    let mut fixture = launch_prepared(
+        home,
+        &server,
+        false,
+        guide,
+        |path, _| {
+            let file = path.parent().unwrap().join("settings.json");
+            let (mut settings, _) =
+                iptv_settings::Settings::from_json(&std::fs::read_to_string(&file).unwrap())
+                    .unwrap();
+            settings
+                .set("guide.espn_fixtures", iptv_settings::Value::Bool(true))
+                .unwrap();
+            std::fs::write(file, settings.to_json_string()).unwrap();
+        },
+        |_| {},
+    );
+    let app = &mut fixture.app;
+    open_rail_item(app, "Sports hub");
+    step(app.long_press("id:sports-timeline >> role:cell[/^Northport – Lake City ·/] >> nth=0"));
+    step(app.press("role:menuitem[/^Look for it: Basketball on your channels at /]"));
+    wait_text(app, "guide-game-title", CURRENT_GAME);
+    let opens = iptv_app::player_opens(0);
+    step(app.press("id:guide-ui >> role:cell[/NBA Basketball/] >> nth=0"));
+    wait_open(app, opens);
+    step(app.press("id:game-check-yes"));
+    step(app.wait_for("id:app-notice >> text:/^Saved on this /"));
+
+    step(app.back());
+    open_rail_item(app, "Sports hub");
+    step(app.long_press(&format!("id:sports-game >> text:{OTHER_GAME} >> nth=0")));
+    wait_panel_title(app, OTHER_GAME);
+    let opens = iptv_app::player_opens(0);
+    step(app.press("id:menu-panel >> role:menuitem[/^Local C/]"));
+    wait_open(app, opens);
+    step(app.wait_for_gone("id:sports-screen", WAIT));
+    open_live_games(app);
+    // The strip is up: the game playing has its tile.
+    let playing = "id:recent-strip >> label:/Red Valley versus Summit, Live, Local C, Playing/";
+    step(app.wait_for(playing));
+    assert!(
+        !app.screen()
+            .matches("id:recent-strip >> label:/Northport versus Lake City/")
+            .unwrap()
+    );
+}
