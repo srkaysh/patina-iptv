@@ -235,11 +235,28 @@ static CONSTRUCTION_CHECKS_RAN: std::sync::atomic::AtomicBool =
 /// process-wide diagnostics storage for its data directory
 /// (`shell/app.rs` `ready_app`), and every fixture has its own directory, so
 /// two of them alive together trip its directory check.
-fn one_main_window() -> std::sync::MutexGuard<'static, ()> {
+///
+/// The lock also disposes every main window this thread installed, when it is
+/// released by any way, a failed assertion included, and before the next test
+/// may take it: a test needs no guard of its own to leave nothing behind.
+fn one_main_window() -> MainWindowLock {
     static MAIN_WINDOW: std::sync::Mutex<()> = std::sync::Mutex::new(());
-    MAIN_WINDOW
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
+    MainWindowLock {
+        _lock: MAIN_WINDOW
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner),
+    }
+}
+
+struct MainWindowLock {
+    /// Released after `drop` has disposed the windows (fields drop after).
+    _lock: std::sync::MutexGuard<'static, ()>,
+}
+
+impl Drop for MainWindowLock {
+    fn drop(&mut self) {
+        crate::shell::app::dispose_main_windows_for_window_test();
+    }
 }
 
 /// Windows a test built on its own thread, disposed when the test ends by
@@ -258,11 +275,11 @@ fn one_main_window() -> std::sync::MutexGuard<'static, ()> {
 struct Windows {
     owners: Vec<Owner>,
     /// Released after the owners are disposed (fields drop after `drop`).
-    _lock: Option<std::sync::MutexGuard<'static, ()>>,
+    _lock: Option<MainWindowLock>,
 }
 
 impl Windows {
-    fn holding(lock: std::sync::MutexGuard<'static, ()>) -> Self {
+    fn holding(lock: MainWindowLock) -> Self {
         Self {
             owners: Vec::new(),
             _lock: Some(lock),
@@ -1682,15 +1699,15 @@ fn sibling_player_window(sports_on: bool) {
     });
 }
 
-/// A main window of its own on `directory`, owned by `windows`.
-fn main_window_on(directory: &std::path::Path, windows: &mut Windows) {
+/// A main window of its own on `directory`, with no guard of its own: the
+/// one-main-window lock the test holds disposes it.
+fn main_window_on(directory: &std::path::Path) {
     let ports = iptv_runtime::Ports::new(directory.to_owned(), |_| {
         Ok(iptv_runtime::model::DatabaseKey::from_bytes([0x44; 32]))
     });
     let runtime = Rc::new(iptv_runtime::Runtime::new(ports));
     crate::wiring::runtime_owner::with_runtime(runtime, || {
-        let (main, ()) = create_root(crate::shell::app::install_main_for_window_test);
-        windows.adopt(main);
+        let (_main, ()) = create_root(crate::shell::app::install_main_for_window_test);
     });
 }
 
@@ -1736,8 +1753,7 @@ fn w_a_failed_test_leaves_no_main_window_for_the_next_to_trip_over() {
 fn a_failed_test_holds_its_main_window() {
     let _main_window = one_main_window();
     let directory = tempfile::tempdir().unwrap();
-    let mut windows = Windows::default();
-    main_window_on(directory.path(), &mut windows);
+    main_window_on(directory.path());
     FIRST_HOLDS_ITS_WINDOW.store(true, std::sync::atomic::Ordering::Release);
     panic!("generated failure of the first test");
 }
@@ -1745,8 +1761,7 @@ fn a_failed_test_holds_its_main_window() {
 fn the_next_test_opens_a_main_window() {
     let _main_window = one_main_window();
     let directory = tempfile::tempdir().unwrap();
-    let mut windows = Windows::default();
-    main_window_on(directory.path(), &mut windows);
+    main_window_on(directory.path());
 }
 
 #[test]
