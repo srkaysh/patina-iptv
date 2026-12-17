@@ -432,6 +432,30 @@ mod tests {
     }
 
     #[test]
+    fn entering_a_followed_row_skips_a_game_that_is_final_postponed_or_canceled() {
+        // Characterizes the status set in `select_followed` before it moves
+        // to `EventStatus` (logic plan wave 2).
+        let followed: BTreeSet<TeamKey> = [TeamKey("alder".into())].into();
+        for (status, selects) in [
+            (EventStatus::Scheduled, true),
+            (EventStatus::Live, true),
+            (EventStatus::Unknown, true),
+            (EventStatus::Final, false),
+            (EventStatus::Postponed, false),
+            (EventStatus::Canceled, false),
+        ] {
+            let events = [game("generated-game", &["alder", "birch"], 500, status)];
+            let rows = crate::sports::rows_with_absences(&events, &[]);
+            let mut focus = Focus::new(GroupKey::Following, 100);
+            assert_eq!(
+                focus.select_followed(&rows, &followed, 100),
+                selects,
+                "{status:?}"
+            );
+        }
+    }
+
+    #[test]
     fn rows_put_the_fans_teams_first_then_live_then_kickoff_then_bye_weeks() {
         let events = [
             game("later", &["alder", "birch"], 500, EventStatus::Scheduled),
