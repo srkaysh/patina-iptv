@@ -11,7 +11,7 @@ use std::sync::Mutex;
 use std::task::{Context, Waker};
 
 use iptv_core::guide::{GroupName, Listing, Program, Schedule};
-use iptv_core::organization::GroupPreference;
+use iptv_core::organization::{Block, BlockKind, GroupPreference};
 use iptv_library::{Playlist, SourceId};
 use iptv_presentation::lists::{ALL, FAVORITES, ListId};
 use iptv_presentation::menu::{MenuItem, Origin};
@@ -46,6 +46,9 @@ struct FixedSchedule {
     catchup_days: u8,
     group_overridden: bool,
     reply: CatalogReply,
+    /// How every channel is blocked, and whether the group is.
+    channel_block: Block,
+    group_blocked: bool,
 }
 
 impl Schedule for FixedSchedule {
@@ -67,6 +70,14 @@ impl Schedule for FixedSchedule {
 
     fn group_name_overridden(&self, _group: usize) -> bool {
         self.group_overridden || matches!(self.reply, CatalogReply::Reordered)
+    }
+
+    fn channel_block(&self, _channel: usize) -> Block {
+        self.channel_block
+    }
+
+    fn group_blocked(&self, _group: usize) -> bool {
+        self.group_blocked
     }
 
     fn program_at(&self, _channel: usize, minute: i32) -> Program {
@@ -153,6 +164,8 @@ struct RecordedMenuPort {
     log: Rc<RefCell<Vec<String>>>,
     reply: Rc<Cell<CatalogReply>>,
     live_playlists: Option<Rc<RefCell<Vec<Playlist>>>>,
+    channel_block: Block,
+    group_blocked: bool,
 }
 
 impl Default for RecordedMenuPort {
@@ -172,6 +185,8 @@ impl Default for RecordedMenuPort {
             log: Rc::new(RefCell::new(Vec::new())),
             reply: Rc::default(),
             live_playlists: None,
+            channel_block: Block::None,
+            group_blocked: false,
         }
     }
 }
@@ -182,6 +197,8 @@ impl MenuPort for RecordedMenuPort {
             catchup_days: self.catchup_days,
             group_overridden: self.group_overridden,
             reply: self.reply.get(),
+            channel_block: self.channel_block,
+            group_blocked: self.group_blocked,
         })
     }
 
@@ -2668,4 +2685,152 @@ fn a_channel_menu_acts_only_on_the_program_it_opened_on() {
     )
     .unwrap();
     app.wait_for("text:Channel menu airing verified").unwrap();
+}
+
+/// What the channel menu's Block rows read and do for a channel that is not
+/// blocked, blocked itself, or blocked only through its group (and for a
+/// group that is or is not blocked). The organization editor reads the same
+/// state as "Blocked by group" and refuses the same toggle.
+#[component]
+fn ChannelBlockFixture() -> impl IntoElement {
+    use crate::stores::menu::{MenuActivation, MenuOrgAction};
+
+    let rows_of = |block: Block, group_blocked: bool| {
+        let port = RecordedMenuPort {
+            channel_block: block,
+            group_blocked,
+            ..Default::default()
+        };
+        let notices = Rc::new(RefCell::new(Vec::new()));
+        let actions = Rc::new(RefCell::new(Vec::new()));
+        let recorded = Rc::clone(&actions);
+        let mut hooks = base_hooks(
+            90,
+            GROUP_ENTRY,
+            false,
+            false,
+            None,
+            false,
+            false,
+            Some(SourceId(1)),
+        );
+        hooks.live_target = Rc::new(|channel| {
+            Some(iptv_core::parental::Target::live(
+                1,
+                format!("ch-{}", channel + 1),
+            ))
+        });
+        hooks.organization_action = Rc::new(move |action| recorded.borrow_mut().push(action));
+        let store = MenuStore::new(
+            0,
+            port,
+            ReadyTasks,
+            RecordedNotices(Rc::clone(&notices)),
+            crate::stores::surfaces::SurfacesStore::new(),
+            hooks,
+        );
+        (store, notices, actions)
+    };
+    let block_rows = |store: MenuStore| {
+        record(store)
+            .rows
+            .into_iter()
+            .filter(|row| {
+                matches!(
+                    row.item,
+                    Some(MenuItem::BlockChannel | MenuItem::BlockGroup)
+                )
+            })
+            .map(|row| (row.item.unwrap(), row.label, row.enabled))
+            .collect::<Vec<_>>()
+    };
+    let set_blocks = |actions: &Rc<RefCell<Vec<MenuOrgAction>>>| {
+        actions
+            .borrow()
+            .iter()
+            .map(|action| match action {
+                MenuOrgAction::SetBlock {
+                    source,
+                    kind,
+                    id,
+                    blocked,
+                } => (*source, *kind, id.clone(), *blocked),
+                other => panic!("unexpected organization action: {other:?}"),
+            })
+            .collect::<Vec<_>>()
+    };
+
+    // Not blocked: the row offers to block; the channel is blocked.
+    let (store, notices, actions) = rows_of(Block::None, false);
+    store.open_channel(0);
+    assert_eq!(
+        block_rows(store),
+        [(MenuItem::BlockChannel, "Block channel".to_owned(), true)]
+    );
+    store.perform(MenuItem::BlockChannel, MenuActivation::SELECT);
+    assert_eq!(
+        set_blocks(&actions),
+        [(SourceId(1), BlockKind::Channel, "ch-1".to_owned(), true)]
+    );
+    assert!(notices.borrow().is_empty());
+
+    // Blocked itself: the row offers to unblock it.
+    let (store, notices, actions) = rows_of(Block::Channel, false);
+    store.open_channel(0);
+    assert_eq!(
+        block_rows(store),
+        [(MenuItem::BlockChannel, "Unblock channel".to_owned(), true)]
+    );
+    store.perform(MenuItem::BlockChannel, MenuActivation::SELECT);
+    assert_eq!(
+        set_blocks(&actions),
+        [(SourceId(1), BlockKind::Channel, "ch-1".to_owned(), false)]
+    );
+    assert!(notices.borrow().is_empty());
+
+    // Blocked only through its group: the row still reads "Block channel"
+    // and is enabled (the organization editor reads "Blocked by group"
+    // there), and the toggle is refused with a notice.
+    let (store, notices, actions) = rows_of(Block::Group, true);
+    store.open_channel(0);
+    assert_eq!(
+        block_rows(store),
+        [(MenuItem::BlockChannel, "Block channel".to_owned(), true)]
+    );
+    store.perform(MenuItem::BlockChannel, MenuActivation::SELECT);
+    assert!(actions.borrow().is_empty());
+    assert_eq!(*notices.borrow(), [StoreNotice::ChannelBlockedByGroup]);
+
+    // A group is blocked or not, never "by a group".
+    for (group_blocked, label) in [(false, "Block group"), (true, "Unblock group")] {
+        let (store, notices, actions) = rows_of(Block::None, group_blocked);
+        assert!(store.open_group_options(GROUP_ENTRY));
+        assert_eq!(
+            block_rows(store),
+            [(MenuItem::BlockGroup, label.to_owned(), true)]
+        );
+        store.perform(MenuItem::BlockGroup, MenuActivation::SELECT);
+        assert_eq!(
+            set_blocks(&actions),
+            [(
+                SourceId(1),
+                BlockKind::Group,
+                "Sports".to_owned(),
+                !group_blocked
+            )]
+        );
+        assert!(notices.borrow().is_empty());
+    }
+
+    view().child(text("Channel block checked"))
+}
+
+#[test]
+fn the_channel_menu_toggles_a_direct_block_and_refuses_one_through_the_group() {
+    let root = Root::of::<ChannelBlockFixture>();
+    let mut app = crate::test_support::headless::Headless::start_controlled(
+        nsh_engine::EngineConfig::new(root),
+    )
+    .unwrap();
+    app.wait_for("text:Channel block checked").unwrap();
 }
