@@ -163,10 +163,11 @@ fn sports_entry_focuses_followed_byes_and_games_as_the_schedule_arrives() {
         assert_eq!(store.focus().event.as_ref(), Some(&followed_live.key));
 
         // Time can move while Sports is closed and the schedule is still cached.
+        // A game still reported live keeps the row past its slot.
         store.close();
         store.set_time(NOW + 3_800, interval(-600, 7_200), interval(-600, 21_600));
         store.show(true);
-        assert_eq!(store.focus().event.as_ref(), Some(&next.key));
+        assert_eq!(store.focus().event.as_ref(), Some(&followed_live.key));
         assert_eq!(store.pan_reset().1, None);
     });
 }

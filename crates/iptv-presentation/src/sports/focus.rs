@@ -4,7 +4,7 @@ use std::collections::BTreeSet;
 
 use crate::guide::Move;
 
-use super::{GroupKey, Row, RowKey};
+use super::{GroupKey, Row, RowKey, lineup::live_now};
 
 /// Identity and UTC anchor of a focused game across data and viewport changes.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -66,7 +66,9 @@ impl Focus {
                 Some((event, event.interval?))
             });
             let live_or_next = playable_times
-                .filter(|(_, interval)| interval.end() > now)
+                .filter(|(event, interval)| {
+                    interval.end() > now || live_now(event.status, Some(*interval), now)
+                })
                 .min_by_key(|(_, interval)| interval.start());
             if let Some((event, interval)) = live_or_next {
                 self.select(row, event);
@@ -489,22 +491,20 @@ mod tests {
         assert_eq!(order(&events, &[], &[], 750), expected);
     }
 
-    /// Today's "live now" of the hub's order outside matchday leagues, which
-    /// the Live games strip answers differently: by interval, for any status
-    /// but Final, so a postponed game counts and a Live one past its slot
-    /// does not.
+    /// The status says more than the clock (owner decision 28).
     #[test]
-    fn rows_count_as_playing_by_their_slot_not_their_status() {
+    fn rows_count_as_playing_by_their_status_before_their_slot() {
         // Each game starts at its number; a later kickoff is at 900.
         let next = game("next", &["birch"], 900, EventStatus::Scheduled);
-        let postponed = game("postponed", &["alder"], 700, EventStatus::Postponed);
-        assert_eq!(
-            order(&[next.clone(), postponed], &[], &[], 750),
-            ["alder", "birch"]
-        );
-        let mut over = game("over", &["cedar"], 100, EventStatus::Live);
-        over.interval = Interval::new(100, 200);
-        assert_eq!(order(&[over, next], &[], &[], 750), ["birch", "cedar"]);
+        for status in [EventStatus::Postponed, EventStatus::Canceled] {
+            let off = game("off", &["alder"], 700, status);
+            assert_eq!(
+                order(&[next.clone(), off], &[], &[], 750),
+                ["birch", "alder"]
+            );
+        }
+        let over = game("over", &["cedar"], 100, EventStatus::Live);
+        assert_eq!(order(&[over, next], &[], &[], 750), ["cedar", "birch"]);
     }
 
     #[test]
@@ -585,15 +585,21 @@ mod tests {
         assert!(!focus.step(&rows, Move::Down));
     }
 
-    /// Today the hub ignores a game once its slot ends, whatever its status.
     #[test]
-    fn a_game_past_its_slot_is_not_playing_for_the_hubs_order_or_entry() {
+    fn entering_a_followed_row_takes_a_live_game_past_its_slot() {
         let followed: BTreeSet<TeamKey> = [TeamKey("alder".into())].into();
-        for status in [
-            EventStatus::Live,
-            EventStatus::Scheduled,
-            EventStatus::Unknown,
-        ] {
+        let events = [game("generated-game", &["alder"], 100, EventStatus::Live)];
+        let rows = crate::sports::rows_with_absences(&events, &[]);
+        let mut focus = Focus::new(GroupKey::Following, 750);
+        assert!(focus.select_followed(&rows, &followed, 750));
+        assert_eq!(focus.event.as_ref(), Some(&events[0].key));
+    }
+
+    /// Today the hub ignores an unreported game once its slot ends.
+    #[test]
+    fn an_unreported_game_past_its_slot_is_not_playing_in_the_hub() {
+        let followed: BTreeSet<TeamKey> = [TeamKey("alder".into())].into();
+        for status in [EventStatus::Scheduled, EventStatus::Unknown] {
             let events = [game("generated-game", &["alder"], 100, status)];
             let rows = crate::sports::rows_with_absences(&events, &[]);
             let mut focus = Focus::new(GroupKey::Following, 750);
