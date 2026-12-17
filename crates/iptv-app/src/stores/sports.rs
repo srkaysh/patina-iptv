@@ -1123,7 +1123,6 @@ impl SportsStore {
         let snapshot = self.snapshot();
         let today = self.today.get();
         let preferences = self.organization.get();
-        let agenda = self.agenda.get();
         let schedule_day = self.schedule_day.get();
         let retained = self.retained_finals(&snapshot);
         snapshot
@@ -1146,11 +1145,10 @@ impl SportsStore {
                     let visible = |team: &iptv_core::sports::Team| {
                         !preferences.hidden_teams.contains_key(&team.key)
                     };
-                    let has_visible_team = if agenda {
-                        event.participants.iter().all(visible)
-                    } else {
-                        event.participants.is_empty() || event.participants.iter().any(visible)
-                    };
+                    // Hidden only when all its teams are (owner decision 24, in
+                    // every layout).
+                    let has_visible_team =
+                        event.participants.is_empty() || event.participants.iter().any(visible);
                     !preferences.hidden_leagues.contains(&event.league) && has_visible_team
                 })
             })

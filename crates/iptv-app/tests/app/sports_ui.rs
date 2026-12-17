@@ -645,16 +645,25 @@ fn the_compact_rail_reveals_remote_focus_and_team_options_preserve_game_details(
     step(app.press(team));
     step(app.press(hide));
     step(app.wait_for_gone("id:menu-title", Duration::from_secs(3)));
-    step(app.wait_for_gone(options, Duration::from_secs(3)));
-    assert!(
-        app.screen()
-            .matches("role:button[Bayview – Red Valley]")
-            .unwrap()
-    );
+    // The hide has landed once Manage hidden items offers Northport back.
+    // Summit is still shown, so the game stays listed (owner decision 24:
+    // a game leaves only when all its teams are hidden, in every layout).
+    let favorites = "id:sports-agenda-groups >> role:tab[Favorites]";
+    step(app.long_press(favorites));
+    step(app.press("id:menu-panel >> role:menuitem[Manage hidden items]"));
+    step(app.wait_for("id:menu-panel >> role:menuitem[Show Northport]"));
+    step(app.press_key("escape"));
+    wait_text(&mut app, "menu-title", "Favorites");
+    step(app.press_key("escape"));
+    step(app.wait_for_gone("id:menu-title", Duration::from_secs(3)));
+    // The long press selected Favorites; back to the group the game is in.
+    step(app.press("id:sports-agenda-groups >> role:tab[NBA]"));
+    step(app.wait_for(options));
+    step(app.wait_for("role:button[Bayview – Red Valley]"));
 }
 
 #[test]
-fn rotating_to_the_agenda_moves_focus_off_a_game_hidden_on_that_layout() {
+fn rotating_to_the_agenda_keeps_a_game_with_one_hidden_team_and_its_focus() {
     let Some(_home) = isolated!() else { return };
     let mut app = open(Idiom::Desktop);
     let team = "role:button[Lake City]";
@@ -664,24 +673,19 @@ fn rotating_to_the_agenda_moves_focus_off_a_game_hidden_on_that_layout() {
     step(app.wait_for_gone(team, Duration::from_secs(3)));
     wait_text(&mut app, "sports-focused-event", "Northport – Lake City");
 
+    // Northport is still shown, so the agenda lists the game too, with the
+    // focus where it was (owner decision 24: one rule in both layouts).
     step(app.set_viewport(Size::new(px(390.0), px(740.0))));
-    let remaining = "id:sports-agenda-events >> role:button[Northport – Summit]";
+    let game = "id:sports-agenda-events >> role:button[Northport – Lake City]";
     step(app.wait_until(
-        "the visible game on Northport’s row receives focus",
+        "the game with one hidden team keeps the focus in the agenda",
         Duration::from_secs(3),
         |screen| {
             screen
-                .accessibility_state(remaining)
+                .accessibility_state(game)
                 .is_ok_and(|state| state.selected)
         },
     ));
-    assert!(
-        !app.screen()
-            .matches("id:sports-agenda-events >> role:button[Northport – Lake City]")
-            .unwrap()
-    );
-    step(app.press_key("enter"));
-    wait_text(&mut app, "menu-title", "Northport – Summit");
 }
 
 #[test]
