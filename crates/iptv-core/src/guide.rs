@@ -327,6 +327,47 @@ pub fn unix_of(s: &dyn Schedule, minute: i32) -> i64 {
     s.epoch_unix() + i64::from(minute) * 60
 }
 
+/// The guide minute that holds Unix time `t` on a schedule whose minute 0 is
+/// `epoch`. The guide floors: a time at second 59 is still in its minute.
+pub fn minute_in(epoch: i64, t: i64) -> i32 {
+    t.saturating_sub(epoch)
+        .div_euclid(60)
+        .clamp(i64::from(i32::MIN), i64::from(i32::MAX)) as i32
+}
+
+/// The guide minute that holds Unix time `t` on `s`.
+pub fn minute_at(s: &dyn Schedule, t: i64) -> i32 {
+    minute_in(s.epoch_unix(), t)
+}
+
+/// Whether guide `program` is the airing that starts at Unix time `start` and
+/// ends at `end`.
+///
+/// The guide stores a listing's start and end floored to the minute (see
+/// [`minute_in`]), so the program is the airing exactly when each exact time
+/// falls inside the program's own start and end minute. One rule for every
+/// "this game is that program" decision: the game guide, the recording cell and
+/// the replay start. A time a second before the minute, or an end that moved
+/// into another minute, is another airing.
+pub fn program_is_airing(s: &dyn Schedule, program: Program, start: i64, end: i64) -> bool {
+    minute_at(s, start) == program.start && minute_at(s, end) == program.end
+}
+
+/// The last Unix instant a channel's archive still reaches a program that
+/// started at `start`: `archive_days` after it. The one replay-window rule (the
+/// guide-minute display rule is [`Program::can_replay`], which asks the same
+/// question in minutes).
+pub fn replay_until(start: i64, archive_days: u32) -> i64 {
+    start.saturating_add(i64::from(archive_days) * 86_400)
+}
+
+/// Whether, at Unix time `now`, a channel with `archive_days` of archive
+/// reaches the program that started at `start`: it keeps an archive, the program
+/// has started and the window has not closed.
+pub fn replay_reaches(start: i64, now: i64, archive_days: u32) -> bool {
+    archive_days > 0 && start <= now && now <= replay_until(start, archive_days)
+}
+
 /// Seconds until `now_minute` next changes (at least one).
 pub fn secs_to_next_minute(s: &dyn Schedule, wall_unix: i64, shown_secs: u64) -> u64 {
     let into = if s.follows_wall_clock() {
@@ -499,6 +540,56 @@ mod tests {
             }
             assert!(ps.last().unwrap().end >= VISIBLE);
         }
+    }
+
+    #[test]
+    fn the_guide_floors_and_a_program_is_the_airing_only_inside_its_own_minutes() {
+        let at = |minute| unix_of(&S, minute);
+        assert_eq!(minute_at(&S, at(7)), 7);
+        assert_eq!(minute_at(&S, at(7) + 59), 7);
+        assert_eq!(minute_at(&S, at(7) - 1), 6);
+        let program = Program { start: 10, end: 70 };
+        for (start_shift, end_shift, same) in [
+            (0, 0, true),
+            (59, 59, true),
+            (-1, 0, false),
+            (0, -1, false),
+            (60, 0, false),
+            (0, 60, false),
+        ] {
+            assert_eq!(
+                program_is_airing(&S, program, at(10) + start_shift, at(70) + end_shift),
+                same,
+                "start {start_shift:+} s, end {end_shift:+} s"
+            );
+        }
+    }
+
+    #[test]
+    fn an_archive_window_is_the_airing_only_to_the_second() {
+        use crate::sports::Interval;
+        let airing = Interval::new(1_000, 4_600).unwrap();
+        assert!(airing.spans(1_000, 4_600));
+        // One second off is the same program in the guide's minutes, but it is
+        // not the airing a replay may be authorized for.
+        for (start, end) in [(1_001, 4_600), (1_000, 4_601), (999, 4_600)] {
+            assert!(!airing.spans(start, end), "{start}..{end}");
+        }
+    }
+
+    #[test]
+    fn the_archive_reaches_a_program_from_its_start_to_the_last_instant_of_the_window() {
+        let day = 86_400;
+        assert_eq!(replay_until(1_000, 3), 1_000 + 3 * day);
+        for (now, reaches) in [
+            (999, false),
+            (1_000, true),
+            (1_000 + 3 * day, true),
+            (1_001 + 3 * day, false),
+        ] {
+            assert_eq!(replay_reaches(1_000, now, 3), reaches, "now {now}");
+        }
+        assert!(!replay_reaches(1_000, 1_000, 0));
     }
 
     #[test]

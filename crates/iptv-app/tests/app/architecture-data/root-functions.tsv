@@ -357,6 +357,7 @@ root/player.rs	build_secondary_player_store_with	builder-or-workflow	-
 root/player.rs	can_return	builder-or-workflow	-
 root/player.rs	command	entry-point	-
 root/player.rs	facts	builder-or-workflow	-
+root/player.rs	has_active_playback	fact	-
 root/player.rs	is_on_demand	fact	-
 root/player.rs	kind	builder-or-workflow	-
 root/player.rs	kind_untracked	fact	-

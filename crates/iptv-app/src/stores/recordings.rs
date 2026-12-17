@@ -516,7 +516,7 @@ impl RecordingsStore {
             return;
         }
         record_now_window(&mut request, now);
-        let target = iptv_core::parental::Target::live(request.source, request.channel.clone());
+        let target = iptv_core::parental::Target::recording(&request);
         let store = *self;
         let still_current = Rc::clone(&current);
         (self.hooks().request_parental)(
@@ -781,8 +781,7 @@ impl RecordingsStore {
         let cancel = CancelToken::new();
         self.play_cancel
             .with(|pending| *pending = Some(cancel.clone()));
-        let target =
-            iptv_core::parental::Target::live(job.request.source, job.request.channel.clone());
+        let target = iptv_core::parental::Target::recording(&job.request);
         let store = *self;
         let current = cancel.clone();
         (self.hooks().request_parental)(

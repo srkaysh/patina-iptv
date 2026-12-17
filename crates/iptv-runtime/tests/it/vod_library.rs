@@ -67,7 +67,7 @@ fn movie_playback_progress_survives_restart_and_locked_direct_ids_are_rejected()
     owner
         .set_setting("parental.vod_enabled", Value::Bool(true))
         .unwrap();
-    let target = iptv_runtime::vod::target(&key);
+    let target = iptv_core::parental::Target::vod(&key);
     support::block_on(owner.parental_set_blocked(target.clone(), true)).unwrap();
     owner.parental_lock();
     assert!(support::block_on(owner.vod_details(key.clone())).is_err());
@@ -204,7 +204,8 @@ fn discovery_reaches_unfinished_titles_on_every_playlist_and_resumes_them() {
     owner
         .set_setting("parental.vod_enabled", Value::Bool(true))
         .unwrap();
-    support::block_on(owner.parental_set_blocked(iptv_runtime::vod::target(&alpha), true)).unwrap();
+    support::block_on(owner.parental_set_blocked(iptv_core::parental::Target::vod(&alpha), true))
+        .unwrap();
     owner.parental_lock();
     for shelf in [Shelf::ContinueWatching, Shelf::RecentlyAdded] {
         let page = support::block_on(owner.vod_discovery(DiscoveryQuery {
