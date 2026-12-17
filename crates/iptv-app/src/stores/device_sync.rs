@@ -1412,6 +1412,28 @@ mod tests {
         });
     }
 
+    /// Today's two answers differ once the search for devices is over: the
+    /// screen draws none, the focus order still walks them (wave 2, L-040:
+    /// the owner picks).
+    #[test]
+    fn devices_listed_after_the_search_ends_keep_a_place_in_the_focus_order() {
+        with_store(CameraKind::None, |store, _| {
+            store.open_share();
+            report(store, sharing(None));
+            store.on_runtime_status(SyncStatus {
+                phase: sharing(None),
+                searching: false,
+                ..found(&["study"])
+            });
+            assert!(store.nearby().is_none(), "the screen draws no device");
+            assert!(
+                store
+                    .order()
+                    .contains(&SyncFocus::Device("study".to_owned()))
+            );
+        });
+    }
+
     #[test]
     fn choosing_what_to_include_keeps_the_focus_there() {
         with_store(CameraKind::None, |store, _| {

@@ -2,7 +2,7 @@
 
 use crate::layout::Class;
 use crate::pip::Pip;
-use iptv_core::capabilities::{FormFactor, Host, Input};
+use iptv_core::capabilities::{FormFactor, Host, Input, Platform};
 use iptv_core::message::key;
 
 /// The signals features are gated by, as they are now: the device's form
@@ -27,6 +27,13 @@ impl Device {
 }
 
 /// What the keys connected now are set up as in Settings (#280): a
+/// Whether this platform's AirPlay casting can be switched: only Linux and
+/// Windows find AirPlay receivers on the network. The others have a fixed
+/// set of protocols.
+pub fn airplay_casting(platform: Platform) -> bool {
+    matches!(platform, Platform::Linux | Platform::Windows)
+}
+
 /// keyboard's shortcuts, or a remote's keys.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Keys {
@@ -717,5 +724,21 @@ mod tests {
             };
             assert_eq!(sound_follows_tile(host), offered, "{platform:?} {form:?}");
         }
+    }
+
+    #[test]
+    fn airplay_casting_is_switchable_on_linux_and_windows_only() {
+        assert_eq!(
+            [
+                Platform::Android,
+                Platform::Linux,
+                Platform::Macos,
+                Platform::Windows,
+                Platform::Ipad,
+                Platform::Unknown,
+            ]
+            .map(airplay_casting),
+            [false, true, false, true, false, false]
+        );
     }
 }

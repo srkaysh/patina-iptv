@@ -992,6 +992,35 @@ fn only_the_sports_store_reads_the_mapping_rules_that_order_feeds() {
     });
 }
 
+/// "A new start may use this row" is one question, `Schedule::channel_usable`.
+/// The root and the stores ask it; reading the hidden flag there again is how
+/// a copy would forget the guide block.
+#[test]
+fn the_root_and_stores_ask_whether_a_row_is_usable() {
+    seams::assert_zero(&seams::Zero {
+        label: "the usable-row rule",
+        scope: &["root/**", "stores/**"],
+        names: &[seams::Named {
+            api: ".channel_hidden",
+            expected_in: &["guide/lists.rs", "shell/input/number.rs"],
+        }],
+    });
+}
+
+/// Play again is one question, `on_demand::can_replay`: neither the bar nor
+/// the toggle may read the publication itself.
+#[test]
+fn the_play_bar_asks_whether_replay_is_offered() {
+    seams::assert_zero(&seams::Zero {
+        label: "the replay-again rule",
+        scope: &["root/play_bar.rs"],
+        names: &[seams::Named {
+            api: ".native_published",
+            expected_in: &["playback/on_demand.rs"],
+        }],
+    });
+}
+
 /// Logic plan wave 2, lane "alias": the keys of one game are read through
 /// `EventLinks::{game_of, aliases_of, aliases_by_game, keys_of}`, never rebuilt
 /// from the raw redirect tables in a store or the window root.
