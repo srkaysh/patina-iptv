@@ -6,6 +6,7 @@ use iptv_core::interruption::Interruption;
 use iptv_player_mpv::{PlayerEvent, PlayerEventError, PlayerEventKind, SourceProps};
 use iptv_presentation::browse_playback::Target as ZapTarget;
 use iptv_presentation::interruption::Response as InterruptionResponse;
+use iptv_presentation::playback::Reopen;
 use nsh_core::prelude::*;
 
 use crate::kit::tune_ticket::TuneIntent;
@@ -229,6 +230,17 @@ pub(crate) fn report(owner: Owner, report: PlayerReport) {
     if let Some(store) = store(owner) {
         (store.hooks().listener.report)(report);
     }
+}
+
+/// The opener of `surface`'s `session` takes its reopen (see
+/// [`PlayerListener::reopen`]): `true` when it did.
+pub(crate) fn opener_reopens(owner: Owner, surface: usize, session: u64, kind: Reopen) -> bool {
+    store(owner).is_some_and(|store| (store.hooks().listener.reopen)(surface, session, kind))
+}
+
+/// Whether an opener holds `surface`'s `session`.
+pub(crate) fn opener_holds(owner: Owner, surface: usize, session: u64) -> bool {
+    store(owner).is_some_and(|store| (store.hooks().listener.opener_holds)(surface, session))
 }
 
 /// Whether the main surface waits on staged work or a parked resume for the

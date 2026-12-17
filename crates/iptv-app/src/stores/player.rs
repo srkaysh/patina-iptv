@@ -14,7 +14,6 @@ use iptv_presentation::browse_playback::Target as ZapTarget;
 use iptv_presentation::interruption::{Interruptions, Response as InterruptionResponse};
 use iptv_presentation::playback::Reopen;
 use iptv_presentation::playback_health::Phase;
-use iptv_runtime::sports::SportsOption;
 use nsh_core::prelude::*;
 
 #[cfg(feature = "test-support")]
@@ -139,14 +138,6 @@ pub(crate) enum PlayerReport {
     /// closing): the staged choice retires with the tune and nothing
     /// restores over the new content.
     LeftLive { surface: usize },
-    /// A restored transport or an explicit Try again reopens the airing
-    /// `choice` on `surface`; the tune decides how it goes through admission.
-    Reopen {
-        surface: usize,
-        choice: Box<SportsOption>,
-        playback: Playback,
-        kind: Reopen,
-    },
     /// The main transport (session `session`) was displaced while a choice
     /// waits; its restore waits for that choice's stage.
     MainDisplaced { session: u64 },
@@ -192,6 +183,13 @@ pub(crate) struct PlayerListener {
     /// Whether the main surface waits on a choice: a displaced transport's
     /// restore then waits for it.
     pub(crate) waiting_on_main: Rc<dyn Fn() -> bool>,
+    /// The opener of `surface`'s `session` (the one who prepared its source)
+    /// claims its reopen: `true` when it took it and reopens through its own
+    /// checks, `false` for the generic path.
+    pub(crate) reopen: Rc<dyn Fn(usize, u64, Reopen) -> bool>,
+    /// Whether an opener holds `surface`'s `session`: a generic reconnect has
+    /// no authority to replace what it opened.
+    pub(crate) opener_holds: Rc<dyn Fn(usize, u64) -> bool>,
 }
 
 impl Default for PlayerListener {
@@ -203,6 +201,8 @@ impl Default for PlayerListener {
             start: Rc::new(|_| {}),
             staged_on_main: Rc::new(|_| false),
             waiting_on_main: Rc::new(|| false),
+            reopen: Rc::new(|_, _, _| false),
+            opener_holds: Rc::new(|_, _| false),
         }
     }
 }

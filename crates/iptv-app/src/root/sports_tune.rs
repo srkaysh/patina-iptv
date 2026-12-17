@@ -20,7 +20,7 @@ use nsh_core::prelude::{
 use crate::{
     Playback,
     kit::tune_ticket::{TuneId, TuneKind, TuneRequest},
-    playback::player::{self, PreparedSports},
+    playback::player::{self, PreparedOpen},
     root::live_tune::{Link, LiveTuneEpoch, Stage, stage_active},
     stores::window::WindowSet,
     wiring::{schedule_clock::now, viewing::live_target},
@@ -465,7 +465,7 @@ impl Request {
 /// Whether the current session already previewed this event. UI uses this
 /// only to suppress the first-OK chooser. Selection revalidates all authority.
 pub(crate) fn playing_action(ui: Owner, choice: &SportsOption) -> Option<SportsPlaybackAction> {
-    player::sports_event_playing(ui, &choice.option).map(|playback| match playback {
+    crate::root::sports_watch::event_playing(ui, &choice.option).map(|playback| match playback {
         Playback::Live => SportsPlaybackAction::WatchLive,
         Playback::CatchUp { .. } => SportsPlaybackAction::StartOver,
     })
@@ -725,11 +725,11 @@ fn admit(
         && !request.reopen
         && !staged_on_main(ui)
         && owner.parental_allowed(&target)
-        && player::can_reuse_sports(ui, channel, playback, &authority, option)
+        && crate::root::sports_watch::can_reuse(ui, channel, playback, &authority, option)
     {
-        let already_previewed = player::sports_event_playing(ui, option) == Some(playback);
+        let already_previewed = crate::root::sports_watch::event_playing(ui, option) == Some(playback);
         if !request.epoch.reuse_selection(request.tune.id, || {
-            player::mark_sports_event(ui, request.choice.clone(), playback, already_previewed);
+            crate::root::sports_watch::mark_event(ui, request.choice.clone(), playback, already_previewed);
             request.finish();
         }) {
             request.reject();
@@ -1027,8 +1027,7 @@ fn prepare(
             request.reject();
             return;
         }
-        let prepared = PreparedSports {
-            choice: request.choice.clone(),
+        let prepared = PreparedOpen {
             source,
             input,
             authority: prepared.authority,
@@ -1054,13 +1053,13 @@ fn prepare(
                 #[cfg(feature = "test-support")]
                 crate::test_support::playback::record_tune_request(stage.surface);
                 if stage.surface == 0 {
-                    crate::root::live_tune::start_main(
+                    crate::root::sports_watch::start_game_on_main(
                         ui,
                         channel,
                         current,
-                        crate::kit::tune_ticket::TuneGroup::Current,
                         request.tune,
-                        Some(prepared),
+                        request.choice.clone(),
+                        prepared,
                     );
                     crate::root::sports_watch::admitted(
                         ui,
@@ -1068,7 +1067,13 @@ fn prepare(
                         request.tune.id,
                     );
                 } else {
-                    player::start_sports_tile(ui, stage.surface, channel, prepared);
+                    crate::root::sports_watch::start_game_on_tile(
+                        ui,
+                        stage.surface,
+                        channel,
+                        request.choice.clone(),
+                        prepared,
+                    );
                 }
                 true
             })
