@@ -3,6 +3,7 @@
 //! (logic plan wave 2, row L-047). Synthetic data only.
 
 use std::rc::Rc;
+use std::sync::{Arc, Mutex};
 
 use iptv_core::sports::{Event, EventKey, EventStatus, Interval, LeagueKey, WatchStatus};
 use iptv_runtime::sports::{SportsOption, SportsSnapshot};
@@ -15,11 +16,27 @@ use crate::stores::fakes::playback_controllers_tests::{
 };
 use crate::stores::shared::SharedCommand;
 
-/// Whether OK on a confirmed channel's row tunes the channel at once (the
-/// game is not watched as one).
-fn tunes_the_channel(status: EventStatus, kickoff: i64, on_air: bool) -> bool {
-    let tuned = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-    let out = std::sync::Arc::clone(&tuned);
+/// What OK on a channel's row left behind, read as soon as it returns.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Pressed {
+    /// The channel was tuned as any channel is.
+    tuned: bool,
+    /// The game handed to the player, and whether it will be asked about.
+    game: Option<(EventKey, bool)>,
+}
+
+const CHANNEL: (bool, Option<bool>) = (true, None);
+const ADMISSION: (bool, Option<bool>) = (false, Some(false));
+const ASKED_ABOUT: (bool, Option<bool>) = (true, Some(true));
+
+fn ok_on_a_row(
+    proof: WatchStatus,
+    status: EventStatus,
+    kickoff: i64,
+    on_air: bool,
+) -> (bool, Option<bool>) {
+    let pressed = Arc::new(Mutex::new(None));
+    let out = Arc::clone(&pressed);
     run_seeded_async(SeedOptions::default(), move |env| {
         Box::pin(async move {
             let fx = FixtureStores::new(Rc::clone(&env.runtime));
@@ -53,45 +70,75 @@ fn tunes_the_channel(status: EventStatus, kickoff: i64, on_air: bool) -> bool {
                 airing,
                 revision: "revision-1".into(),
                 name: "Generated channel".into(),
-                status: WatchStatus::Confirmed,
+                status: proof,
             };
             ui.run(|| {
                 let mut snapshot = SportsSnapshot::default();
                 snapshot.events = vec![event];
                 snapshot.options = vec![SportsOption::without_evidence(option.clone())];
                 let index = signal(Some(Rc::new(snapshot)));
+                provide_context(SearchIndex(index));
                 watch_now(ui, stored(None), index, true, option, PlaybackIntent::Live);
             });
-            out.store(
-                crate::root::player::playing_untracked(ui) == Some(1),
-                std::sync::atomic::Ordering::SeqCst,
-            );
+            *out.lock().expect("result slot") = Some(Pressed {
+                tuned: crate::root::player::playing_untracked(ui) == Some(1),
+                game: crate::root::sports_watch::pending_choice_for_test(ui),
+            });
             fx.dispose();
         })
     });
-    tuned.load(std::sync::atomic::Ordering::SeqCst)
+    let pressed = pressed
+        .lock()
+        .expect("result slot")
+        .take()
+        .expect("the press ran");
+    if let Some((event, _)) = &pressed.game {
+        assert_eq!(event.0, "generated-game");
+    }
+    (pressed.tuned, pressed.game.map(|(_, ask)| ask))
+}
+
+fn ok_on_a_verified_row(status: EventStatus, kickoff: i64, on_air: bool) -> (bool, Option<bool>) {
+    ok_on_a_row(WatchStatus::Confirmed, status, kickoff, on_air)
 }
 
 #[test]
 fn ok_tunes_the_channel_until_the_listed_start() {
-    assert!(tunes_the_channel(EventStatus::Scheduled, 600, true));
-    assert!(tunes_the_channel(EventStatus::Scheduled, 600, false));
-    assert!(tunes_the_channel(EventStatus::Scheduled, -600, false));
+    for (kickoff, on_air) in [(600, true), (600, false), (-600, false)] {
+        assert_eq!(
+            ok_on_a_verified_row(EventStatus::Scheduled, kickoff, on_air),
+            CHANNEL
+        );
+    }
 }
 
 /// A called-off game whose listed start has not come: OK still tunes the
 /// channel.
 #[test]
 fn ok_tunes_the_channel_of_a_called_off_game() {
-    assert!(tunes_the_channel(EventStatus::Canceled, 600, true));
-    assert!(tunes_the_channel(EventStatus::Postponed, 600, true));
+    for status in [EventStatus::Canceled, EventStatus::Postponed] {
+        assert_eq!(ok_on_a_verified_row(status, 600, true), CHANNEL);
+    }
 }
 
 /// Once the listed start has passed and the airing confirms it, the game goes
 /// to Sports' admission, whatever its status says.
 #[test]
 fn ok_takes_a_started_game_to_its_admission() {
-    assert!(!tunes_the_channel(EventStatus::Scheduled, -600, true));
-    assert!(!tunes_the_channel(EventStatus::Live, -600, true));
-    assert!(!tunes_the_channel(EventStatus::Canceled, -600, true));
+    for status in [
+        EventStatus::Scheduled,
+        EventStatus::Live,
+        EventStatus::Canceled,
+    ] {
+        assert_eq!(ok_on_a_verified_row(status, -600, true), ADMISSION);
+    }
+}
+
+/// A channel that may be showing the game is tuned and asked about.
+#[test]
+fn ok_tunes_a_possible_channel_to_ask_about_it() {
+    assert_eq!(
+        ok_on_a_row(WatchStatus::Possible, EventStatus::Scheduled, -600, true),
+        ASKED_ABOUT
+    );
 }

@@ -568,6 +568,16 @@ fn registration(ui: Owner, selection: Selection) -> impl FnOnce(TuneId) {
     }
 }
 
+/// The game a press has handed to the player and is waiting for, and
+/// whether it will be asked about.
+#[cfg(test)]
+pub(crate) fn pending_choice_for_test(ui: Owner) -> Option<(EventKey, bool)> {
+    state(ui)?.pending.with_untracked(|slot| {
+        let selection = &slot.as_ref()?.selection;
+        Some((selection.game.event.clone(), selection.ask))
+    })
+}
+
 /// Disabling Sports may already have hidden its store. The window still
 /// owns the pending choice, and only that exact choice may be abandoned.
 pub(crate) fn abandon(ui: Owner) {

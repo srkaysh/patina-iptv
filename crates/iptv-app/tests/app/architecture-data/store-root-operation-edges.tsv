@@ -1091,6 +1091,7 @@ root/sports/watch_now_tests.rs	root::live_tune::LiveTuneEpoch
 root/sports/watch_now_tests.rs	root::player::playing_untracked
 root/sports/watch_now_tests.rs	root::shared::apply
 root/sports/watch_now_tests.rs	root::sports_tune::provide
+root/sports/watch_now_tests.rs	root::sports_watch::pending_choice_for_test
 root/sports/watch_now_tests.rs	root::sports_watch::provide
 root/sports/watch_now_tests.rs	stores::fakes::playback_controllers_tests
 root/sports/watch_now_tests.rs	stores::shared::SharedCommand
