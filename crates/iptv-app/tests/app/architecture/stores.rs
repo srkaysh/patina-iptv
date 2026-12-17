@@ -964,3 +964,18 @@ fn the_parental_reply_flow_has_one_reader() {
         names: &named,
     });
 }
+
+/// "A new start may use this row" is one question, `Schedule::channel_usable`.
+/// The root and the stores ask it; reading the hidden flag there again is how
+/// a copy would forget the guide block.
+#[test]
+fn the_root_and_stores_ask_whether_a_row_is_usable() {
+    seams::assert_zero(&seams::Zero {
+        label: "the usable-row rule",
+        scope: &["root/**", "stores/**"],
+        names: &[seams::Named {
+            api: ".channel_hidden",
+            expected_in: &["guide/lists.rs", "shell/input/number.rs"],
+        }],
+    });
+}

@@ -202,6 +202,11 @@ pub trait Schedule {
             }
         }
     }
+    /// Whether something new may start on this row: it is shown and no guide
+    /// block covers it. Parental authorization is a separate question.
+    fn channel_usable(&self, channel: usize) -> bool {
+        !self.channel_hidden(channel) && self.playback_eligibility(channel).is_allowed()
+    }
     /// Whether this group has a direct guide block.
     fn group_blocked(&self, _group: usize) -> bool {
         false
@@ -690,6 +695,11 @@ mod tests {
 
         // Hidden alone does not block playback eligibility.
         assert!(s.channel_hidden(1));
+        // Usable is shown and unblocked: hidden or blocked alone refuses the row.
+        assert_eq!(
+            [0, 1, 2, 3].map(|row| s.channel_usable(row)),
+            [true, false, false, false]
+        );
         assert_eq!(s.playback_eligibility(1), PlaybackEligibility::Allowed);
         assert!(s.playback_eligibility(1).is_allowed());
 

@@ -1321,9 +1321,7 @@ impl Runtime {
         let row = self
             .sports_guide_channel(&choice.option, schedule)
             .ok_or(InspectionError::ChannelMissing)?;
-        if schedule.channel_hidden(row)
-            || schedule.channel_block(row) != iptv_core::organization::Block::None
-        {
+        if !schedule.channel_usable(row) {
             return Err(InspectionError::PermissionDenied);
         }
         Ok(row)
