@@ -297,7 +297,8 @@ fn an_early_start_writes_no_row_and_adopting_it_adds_the_row_the_key_and_the_tar
             let ui = fx.owner;
             env.runtime
                 .save_last_channel(Some(env.source_id), &env.beta_key);
-            assert!(super::resume::early(ui, &env.stored, None).await);
+            let last = env.runtime.load_last_watched(Some(env.source_id));
+            assert!(super::resume::early(ui, &env.stored, last).await);
             let after_early = written(&fx);
             assert_eq!(after_early.playing, None, "no row before the guide");
             assert_eq!(after_early.key, None, "no key before adoption");
