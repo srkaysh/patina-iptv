@@ -4,7 +4,7 @@ use crate::{Playback, ViewMode, host, kit::i18n::tr};
 use iptv_core::guide::{Program, Schedule};
 use iptv_core::parental::Target;
 use iptv_guide::playback::ResolutionAuthority;
-use iptv_presentation::external_player::Handoff;
+use iptv_presentation::external_player::{Handoff, transfer_held, unresolved};
 use iptv_presentation::lists::{Entry, ListId};
 use iptv_runtime::Runtime;
 use iptv_runtime::model::{ResolveFailure, StreamPurpose};
@@ -41,9 +41,23 @@ pub fn enforce(owner: Owner) {
     });
 }
 
+/// Whether the pending or the active handoff still holds the parental
+/// transfer of `target`, read once from both slots for [`transfer_held`].
+fn transfer_still_held(owner: Owner, target: &Target) -> bool {
+    let pending = pending_target(owner);
+    let active = crate::root::external_player::active(owner);
+    transfer_held(
+        target,
+        pending.as_ref(),
+        active
+            .as_ref()
+            .map(|active| (&active.handoff.target, active.transport.session.is_open())),
+    )
+}
+
 fn clear_retired(owner: Owner, handoff: &Handoff) {
     if crate::root::external_player::clear_active(owner, handoff.ticket)
-        && pending_target(owner).as_ref() != Some(&handoff.target)
+        && !transfer_still_held(owner, &handoff.target)
     {
         crate::wiring::runtime_owner::runtime().parental_end_transfer(&handoff.target);
     }
@@ -82,9 +96,7 @@ pub(crate) fn clear_pending_target(owner: Owner, ticket: Option<u64>) {
     let Some(target) = crate::root::external_player::clear_pending(owner, ticket) else {
         return;
     };
-    if !crate::root::external_player::active(owner)
-        .is_some_and(|active| active.handoff.target == target && active.transport.session.is_open())
-    {
+    if !transfer_still_held(owner, &target) {
         crate::wiring::runtime_owner::runtime().parental_end_transfer(&target);
     }
 }
@@ -237,18 +249,14 @@ pub fn maybe_open(ui: nsh_core::prelude::Owner, channel: usize, archive: Option<
     matches!(open_from(ui, channel, archive, None), Outcome::Handled)
 }
 
-pub(crate) enum Outcome {
-    Handled,
-    Internal,
-    MissingHandler(ListId),
-}
+pub(crate) use iptv_presentation::external_player::Outcome;
 
 pub(crate) fn open_archive(
     ui: nsh_core::prelude::Owner,
     choice: Rc<crate::playback::archive_playback::Choice>,
 ) -> Outcome {
     let Some((channel, program)) = choice.resolve(ui) else {
-        return Outcome::Handled;
+        return unresolved(true);
     };
     if !choice.external_context(ui) {
         return Outcome::Internal;
@@ -276,8 +284,10 @@ pub(crate) fn open_from(
     let Some((list, group_index)) = group(ui) else {
         return Outcome::Internal;
     };
+    // Whether this start is a guide archive choice, read once for the route.
+    let archive_choice = choice.is_some();
     let cast = super::player::cast_playback(ui);
-    if archive.is_some() || choice.is_some() {
+    if archive.is_some() || archive_choice {
         if cast.refuse_local_playback() {
             return Outcome::Handled;
         }
@@ -286,57 +296,33 @@ pub(crate) fn open_from(
     }
     let schedule = crate::wiring::runtime_owner::schedule();
     if !schedule.group_channels(group_index).contains(&channel) {
-        return if choice.is_some() {
-            Outcome::Handled
-        } else {
-            Outcome::Internal
-        };
+        return unresolved(archive_choice);
     }
     // The player chosen for this group may have been removed since: the
     // caller plays the channel here instead, and the viewer may turn the
     // group's preference off.
     let available = host::external_player_available();
-    if !available && choice.is_none() {
+    if !available && !archive_choice {
         missing_handler(ui, list);
         return Outcome::Internal;
     }
     let owner = crate::wiring::runtime_owner::runtime();
     let Some(target) = crate::wiring::viewing::live_target(ui, channel) else {
-        return if choice.is_some() {
-            Outcome::Handled
-        } else {
-            Outcome::Internal
-        };
+        return unresolved(archive_choice);
     };
     let Some((epg, local)) = iptv_guide::combined::epg_channel(&*schedule, channel) else {
-        return if choice.is_some() {
-            Outcome::Handled
-        } else {
-            Outcome::Internal
-        };
+        return unresolved(archive_choice);
     };
     let Some(authority) = epg.resolution_authority(local) else {
-        return if choice.is_some() {
-            Outcome::Handled
-        } else {
-            Outcome::Internal
-        };
+        return unresolved(archive_choice);
     };
     let Some((_, group_id)) =
         crate::wiring::data::combined::owner(&owner, &schedule.group_key(group_index))
     else {
-        return if choice.is_some() {
-            Outcome::Handled
-        } else {
-            Outcome::Internal
-        };
+        return unresolved(archive_choice);
     };
     let Some(channel_key) = schedule.channel_key(channel) else {
-        return if choice.is_some() {
-            Outcome::Handled
-        } else {
-            Outcome::Internal
-        };
+        return unresolved(archive_choice);
     };
     if !available {
         return Outcome::MissingHandler(list);
@@ -350,7 +336,6 @@ pub(crate) fn open_from(
     let epg_offset = epg.epg_offset_minutes(local);
     let expected = authority.clone();
     let guarded = choice.clone();
-    let archive_choice = choice.is_some();
     let resolve = move || {
         let schedule = crate::wiring::runtime_owner::schedule();
         let channel = schedule.find_channel(&channel_key)?;
