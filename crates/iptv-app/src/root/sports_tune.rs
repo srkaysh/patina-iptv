@@ -693,7 +693,7 @@ fn admit(
     };
     let ui = request.ui;
     let owner = &request.owner;
-    if !local_allowed(ui, owner, channel) {
+    if !local_allowed(ui, request.destination, playback, channel) {
         request.reject();
         return;
     }
@@ -740,7 +740,10 @@ fn admit(
         return;
     }
 
-    if playback == Playback::Live {
+    // A live main start goes to the cast device when one is present: it takes
+    // no provider stream of its own here.
+    let casting = surface == 0 && playback == Playback::Live && owner.cast_target().is_some();
+    if playback == Playback::Live && !casting {
         match owner.live_viewing_capacity(Some(surface), source, &option.channel.channel) {
             LiveViewingCapacity::Available => {}
             LiveViewingCapacity::Closing if !waits.capacity_waited => {
@@ -779,16 +782,25 @@ fn admit(
         request.reject();
         return;
     };
-    let start = driven(
-        surface,
-        channel,
-        playback,
-        source,
-        &option.channel.channel,
-        &target,
-    );
+    let start = Driven {
+        cast: casting,
+        ..driven(
+            surface,
+            channel,
+            playback,
+            source,
+            &option.channel.channel,
+            &target,
+        )
+    };
     match crate::root::live_tune::reserve_driven(ui, &start, grant) {
         Ok((held, grant)) => {
+            // A start handed to the cast device holds no provider stream, so
+            // no revision: it commits at once and leaves no stage to restore.
+            if casting {
+                hand_to_cast(request, &start, held, grant);
+                return;
+            }
             let Some(revision) = held.revision else {
                 request.reject();
                 return;
@@ -838,6 +850,7 @@ fn driven<'a>(
         playback,
         source: (source, key),
         target,
+        cast: false,
     }
 }
 
@@ -905,17 +918,49 @@ fn prompt(request: Rc<Request>, required: Target, mut waits: Waits) {
     );
 }
 
-/// Sports' own cast rule: any cast target refuses a start, silently (B4b
-/// replaces it with Live TV's, one rule at a time). A cast request in flight is
-/// already Live TV's: the same refusal, with its notice.
-fn cast_allows_local(ui: Owner, owner: &Runtime) -> bool {
-    crate::root::live_tune::cast_not_busy(ui)
-        && owner.cast_target().is_none()
-        && !crate::root::cast::refuse_local_playback(ui)
+/// Sports follows Live TV's cast rules (B4b): a main start passes a tune's
+/// checks (a request in flight refuses with its notice; a start that is not
+/// live is refused locally while a cast target is present), and a tile has none
+/// but the guide's block, as a Live TV tile.
+fn local_allowed(ui: Owner, destination: Destination, playback: Playback, channel: usize) -> bool {
+    (destination != Destination::Main || crate::root::live_tune::cast_allows(ui, playback))
+        && player::allow_guide_channel(channel)
 }
 
-fn local_allowed(ui: Owner, owner: &Runtime, channel: usize) -> bool {
-    cast_allows_local(ui, owner) && player::allow_guide_channel(channel)
+/// Whether a start whose stream is ready may still open a local player: a main
+/// start may not once a cast request is in flight or a cast target appeared
+/// meanwhile (the start was admitted before it, and a live one would have been
+/// handed to the device); a tile does not depend on the cast.
+fn still_local(ui: Owner, owner: &Runtime, destination: Destination) -> bool {
+    destination != Destination::Main
+        || (!untracked(|| crate::root::cast::is_busy(ui)) && owner.cast_target().is_none())
+}
+
+/// A live main start while a cast target is present goes to the cast device,
+/// as a tune does, after the admission and with no local player: the commit,
+/// then the device's own start.
+fn hand_to_cast(
+    request: Rc<Request>,
+    start: &Driven<'_>,
+    held: Held,
+    grant: Option<VerifiedGrant>,
+) {
+    let ui = request.ui;
+    let handed = ui.run(|| {
+        batch(|| {
+            let leaving = leaving_on(
+                held.surface,
+                crate::root::player::playing_untracked(ui).and_then(|row| live_target(ui, row)),
+            );
+            crate::root::live_tune::commit_driven(ui, start, held, grant, leaving).is_ok()
+                && crate::root::cast::change(ui, start.channel)
+        })
+    });
+    if handed {
+        request.finish();
+    } else {
+        request.reject();
+    }
 }
 
 /// Live TV's notice for a program whose row moved while its start was in flight.
@@ -1035,7 +1080,7 @@ fn prepare(
         let ui = request.ui;
         let ready = {
             let owner = &request.owner;
-            cast_allows_local(ui, owner)
+            still_local(ui, owner, request.destination)
                 && player::surface_session(ui, request.destination.slot()) == Some(stage.prior)
                 && same_opening(prepared.playback, current)
                 && request.destination.surface(ui, channel) == Some(stage.surface)
@@ -1524,7 +1569,7 @@ mod tests {
     }
 
     #[test]
-    fn local_allowed_blocks_runtime_receiver_with_ui_flags_clear() {
+    fn still_local_blocks_a_main_start_on_a_runtime_receiver_with_ui_flags_clear() {
         use std::sync::Arc;
 
         use iptv_core::cast::{Command, Controls, RemoteState};
@@ -1604,17 +1649,21 @@ mod tests {
                 assert!(!root::cast::is_remote(ui));
                 assert!(!root::cast::is_busy(ui));
                 assert!(
-                    !local_allowed(ui, &env.runtime, 0),
-                    "sports local_allowed must block when runtime cast_target is present even with both UI flags clear"
+                    !still_local(ui, &env.runtime, Destination::Main),
+                    "a main start must not open locally when a runtime cast_target is present, even with both UI flags clear"
+                );
+                assert!(
+                    still_local(ui, &env.runtime, Destination::NewTile),
+                    "a tile does not depend on the cast"
                 );
 
-                // Clear runtime receiver; with both UI flags clear, local_allowed succeeds.
+                // Clear runtime receiver; with both UI flags clear, a main start may open locally.
                 env.runtime
                     .replace_native_cast()
                     .await
                     .expect("clear runtime cast target");
                 assert!(env.runtime.cast_target().is_none());
-                assert!(local_allowed(ui, &env.runtime, 0));
+                assert!(still_local(ui, &env.runtime, Destination::Main));
 
                 fx.dispose();
             })

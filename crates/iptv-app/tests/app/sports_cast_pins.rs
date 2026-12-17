@@ -62,6 +62,8 @@ const CAST_BUSY: &str = "Wait for the current cast request to finish.";
 struct GeneratedTv {
     hold: Arc<Mutex<Option<tokio::sync::oneshot::Receiver<()>>>>,
     admitted: Arc<AtomicBool>,
+    /// The URL of every source the receiver was asked to prepare, in order.
+    prepared: Arc<Mutex<Vec<String>>>,
 }
 
 impl GeneratedTv {
@@ -87,10 +89,11 @@ impl Port for GeneratedTv {
     fn prepare(
         &self,
         _receiver: Receiver,
-        _source: Source,
+        source: Source,
         _configured_provider: bool,
         _pairing: PairingPrompt,
     ) -> Task<'_, Box<dyn Prepared>> {
+        self.prepared.lock().unwrap().push(source.media.url.clone());
         Box::pin(async move {
             let held = self.hold.lock().unwrap().take();
             if let Some(held) = held {
@@ -257,7 +260,7 @@ fn open_loaded_hub(app: &mut Headless) {
 }
 
 #[test]
-fn a_sports_live_start_with_a_cast_target_is_refused_silently() {
+fn a_sports_live_start_with_a_cast_target_is_handed_to_the_device() {
     let Some(home) = sports_home!() else { return };
     let tv = GeneratedTv::default();
     let (_server, mut fixture) = playing_local_a(home, &tv, None, false);
@@ -283,22 +286,37 @@ fn a_sports_live_start_with_a_cast_target_is_refused_silently() {
     open_loaded_hub(app);
     let opens = iptv_app::player_opens(0);
     let rejected = iptv_app::sports_rejections();
+    let handed = tv.prepared.lock().unwrap().len();
     select(app);
-    wait_rejected(app, rejected);
+    // The guide's switch delay is a timer on the paused app clock: move it
+    // once, then wait for the receiver.
+    step(app.run_for(DELAY));
+    step(crate::isolated::wait_outside(
+        app,
+        "the receiver is asked to prepare the game",
+        WAIT,
+        || tv.prepared.lock().unwrap().len() > handed && !iptv_app::cast_busy(),
+    ));
 
     assert_eq!(
         iptv_app::player_opens(0),
         opens,
         "no local player opens for a Sports start while a cast target is present"
     );
+    assert_eq!(
+        iptv_app::sports_rejections(),
+        rejected,
+        "Sports did not refuse the start: it handed it to the device"
+    );
+    let prepared = tv.prepared.lock().unwrap().clone();
     assert!(
-        !app.screen().matches(TOAST).unwrap(),
-        "Sports refuses silently today (B4b hands a live main start to the cast device)"
+        prepared.last().is_some_and(|url| url.contains("b.m3u8")),
+        "the device was handed the game's channel, not the one that played: {prepared:?}"
     );
 }
 
 /// The same Sports start with no cast target opens the player: the control
-/// that makes the refusal above a refusal and not a start that never ran.
+/// that makes "no local player" above a handoff and not a start that never ran.
 #[test]
 fn a_sports_live_start_without_a_cast_target_opens_the_player() {
     let Some(home) = sports_home!() else { return };
@@ -457,12 +475,11 @@ fn a_sports_tile_is_not_offered_while_a_cast_target_is_present() {
 
 const START_OVER: &str = "id:sports-start-over >> role:button[Start from beginning]";
 
-/// Casting, a Sports replay (Start from beginning) is refused without a word,
-/// as Live TV refuses catch-up locally; without a cast target the same press
-/// opens the player. B4b keeps the refusal and routes it through
-/// `refuse_local_playback`, whose notice then shows.
+/// Casting, a Sports replay (Start from beginning) is refused locally, as Live
+/// TV refuses catch-up: through `refuse_local_playback`, whose notice shows
+/// (B4b, 3b-ii). Without a cast target the same press opens the player.
 #[test]
-fn a_sports_replay_with_a_cast_target_is_refused_silently() {
+fn a_sports_replay_with_a_cast_target_is_refused_with_the_notice() {
     let Some(home) = sports_home!() else { return };
     let tv = GeneratedTv::default();
     let (_server, mut fixture) = playing_local_a(home, &tv, None, true);
@@ -493,9 +510,10 @@ fn a_sports_replay_with_a_cast_target_is_refused_silently() {
         opens,
         "no local player opens for a replay while a cast target is present"
     );
-    assert!(
-        !app.screen().matches(TOAST).unwrap(),
-        "Sports refuses silently today (B4b shows the notice of `refuse_local_playback`)"
+    wait_text(
+        app,
+        "toast-bubble",
+        "Stop casting before starting local playback.",
     );
 }
 

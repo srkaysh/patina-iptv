@@ -1114,12 +1114,14 @@ enum Starter<'a> {
     /// A multiview tile: the guide's block only.
     Tile,
     /// A start its caller drives (a Sports game): the caller brings the
-    /// source and the target, opens its own PIN prompt, keeps its own cast
-    /// rule and answers its own capacity. The pipeline gives it the guide's
-    /// block, the reservation and the commit, and takes no tune ticket.
+    /// source and the target and opens its own PIN prompt. The pipeline gives
+    /// it the guide's block, the reservation, the commit and the capacity
+    /// notice, and takes no tune ticket. A live main start the caller hands to
+    /// the cast device (`cast`) reserves no provider stream, as a tune does.
     Driven {
         source: (iptv_library::SourceId, &'a str),
         target: &'a Target,
+        cast: bool,
     },
 }
 
@@ -1199,7 +1201,7 @@ pub(crate) fn cast_not_busy(ui: Owner) -> bool {
 }
 
 /// The cast checks of a tune, each refusal with its notice.
-fn cast_allows(ui: Owner, playback: Playback) -> bool {
+pub(crate) fn cast_allows(ui: Owner, playback: Playback) -> bool {
     cast_not_busy(ui)
         && (playback == Playback::Live || !crate::root::cast::refuse_local_playback(ui))
 }
@@ -1312,8 +1314,8 @@ fn reserve(ui: Owner, step: Step<'_>, grant: Option<VerifiedGrant>) -> Result<Ad
     }
 
     // A driven start brings its source and names what it leaves when it commits.
-    let (leaving, source) = if let Starter::Driven { source, .. } = starter {
-        (None, Some((source.0, source.1.to_owned())))
+    let (leaving, source) = if let Starter::Driven { source, cast, .. } = starter {
+        (None, (!cast).then(|| (source.0, source.1.to_owned())))
     } else {
         let casting_live =
             surface == 0 && playback == Playback::Live && owner.cast_target().is_some();
@@ -1400,6 +1402,9 @@ pub(crate) struct Driven<'a> {
     pub(crate) playback: Playback,
     pub(crate) source: (iptv_library::SourceId, &'a str),
     pub(crate) target: &'a Target,
+    /// A live main start handed to the cast device: no provider stream of its
+    /// own is reserved (the cast store takes its own).
+    pub(crate) cast: bool,
 }
 
 /// Why a driven start stopped.
@@ -1418,7 +1423,7 @@ impl Driven<'_> {
     pub(crate) fn request(&self) -> ViewingRequest<'_> {
         ViewingRequest {
             surface: self.surface,
-            source: Some(self.source),
+            source: (!self.cast).then_some(self.source),
             kind: viewing_kind(self.playback),
             target: Some(self.target),
         }
@@ -1448,7 +1453,7 @@ impl Driven<'_> {
     ) -> Admission {
         Admission {
             held,
-            source: Some((self.source.0, self.source.1.to_owned())),
+            source: (!self.cast).then(|| (self.source.0, self.source.1.to_owned())),
             target: Some(self.target.clone()),
             leaving,
             grant,
@@ -1464,6 +1469,7 @@ impl Driven<'_> {
             starter: Starter::Driven {
                 source: self.source,
                 target: self.target,
+                cast: self.cast,
             },
             can_wait: false,
         }
