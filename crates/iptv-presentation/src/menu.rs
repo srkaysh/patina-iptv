@@ -14,10 +14,10 @@ use crate::sports::Panel;
 use iptv_core::guide::{Airing, Program};
 use iptv_library::SourceId;
 
-/// Whether a channel menu is still on the program it opened on: the same
-/// airing, at the same guide offset. Each pair is (program, offset): as the
-/// menu opened, and as the guide has it now. The rows, More options and
-/// Record now act on the program only while this holds.
+/// Whether a program or channel menu is still on the program it opened on: the
+/// same airing, at the same guide offset. Each pair is (program, offset): as
+/// the menu opened, and as the guide has it now. A menu's rows and actions on
+/// the program hold only while this does.
 #[must_use]
 pub fn still_on_program(opened: (Program, i32), now: (Program, i32)) -> bool {
     opened == now
@@ -203,7 +203,8 @@ pub enum GroupMenuEntry {
 pub enum Target {
     Program {
         channel: String,
-        start: i32,
+        program: Program,
+        offset: i32,
     },
     Channel {
         channel: String,
@@ -649,7 +650,8 @@ mod tests {
             make_rows(Some(Record)),
             Target::Program {
                 channel: "channel-a".into(),
-                start: LIVE.start,
+                program: LIVE,
+                offset: 0,
             },
             ListId::All,
         );
@@ -685,7 +687,8 @@ mod tests {
             rows,
             Target::Program {
                 channel: "channel-a".into(),
-                start: -10,
+                program: LIVE,
+                offset: 0,
             },
             ListId::All,
         );
@@ -706,7 +709,8 @@ mod tests {
             program_menu(FUTURE, 0, 0, None, only),
             Target::Program {
                 channel: "channel-a".into(),
-                start: 60,
+                program: FUTURE,
+                offset: 0,
             },
             ListId::All,
         );

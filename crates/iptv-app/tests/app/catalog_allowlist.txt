@@ -200,7 +200,9 @@ iptv-presentation/src/wizard.rs	Cancel
 iptv-presentation/src/wizard.rs	ClipboardText
 iptv-presentation/src/wizard.rs	Down
 iptv-presentation/src/wizard.rs	Failed
+iptv-presentation/src/wizard.rs	FileChosen([redacted])
 iptv-presentation/src/wizard.rs	FilePicked
+iptv-presentation/src/wizard.rs	FileSaveFailed
 iptv-presentation/src/wizard.rs	FileLinked([redacted])
 iptv-presentation/src/wizard.rs	Ok
 iptv-presentation/src/wizard.rs	Paste

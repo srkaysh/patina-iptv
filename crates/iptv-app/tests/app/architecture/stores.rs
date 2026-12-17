@@ -948,19 +948,24 @@ fn the_parental_reply_flow_has_one_reader() {
         .iter()
         .map(|(api, expected_in)| seams::Named { api, expected_in })
         .collect();
+    // Every store but the reader itself.
+    let mut stores = seams::shipped_files("stores/");
+    stores.retain(|file| file != "stores/parental.rs");
+    let mut scope: Vec<&str> = stores.iter().map(String::as_str).collect();
+    scope.extend([
+        "guide/**",
+        "host/**",
+        "kit/**",
+        "library_ui/**",
+        "playback/**",
+        "root/**",
+        "screens/**",
+        "shell/**",
+        "wiring/**",
+    ]);
     seams::assert_zero(&seams::Zero {
         label: "the parental reply flow",
-        scope: &[
-            "guide/**",
-            "host/**",
-            "kit/**",
-            "library_ui/**",
-            "playback/**",
-            "root/**",
-            "screens/**",
-            "shell/**",
-            "wiring/**",
-        ],
+        scope: &scope,
         names: &named,
     });
 }
