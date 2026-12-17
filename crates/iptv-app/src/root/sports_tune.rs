@@ -20,7 +20,7 @@ use nsh_core::prelude::{
 use crate::{
     Playback,
     kit::tune_ticket::{TuneId, TuneKind, TuneRequest},
-    playback::player::{self, PreparedSports},
+    playback::player::{self, PreparedOpen},
     root::live_tune::{Link, LiveTuneEpoch, Stage, stage_active},
     stores::window::WindowSet,
     wiring::{schedule_clock::now, viewing::live_target},
@@ -465,7 +465,7 @@ impl Request {
 /// Whether the current session already previewed this event. UI uses this
 /// only to suppress the first-OK chooser. Selection revalidates all authority.
 pub(crate) fn playing_action(ui: Owner, choice: &SportsOption) -> Option<SportsPlaybackAction> {
-    player::sports_event_playing(ui, &choice.option).map(|playback| match playback {
+    crate::root::sports_watch::event_playing(ui, &choice.option).map(|playback| match playback {
         Playback::Live => SportsPlaybackAction::WatchLive,
         Playback::CatchUp { .. } => SportsPlaybackAction::StartOver,
     })
@@ -725,11 +725,17 @@ fn admit(
         && !request.reopen
         && !staged_on_main(ui)
         && owner.parental_allowed(&target)
-        && player::can_reuse_sports(ui, channel, playback, &authority, option)
+        && crate::root::sports_watch::can_reuse(ui, channel, playback, &authority, option)
     {
-        let already_previewed = player::sports_event_playing(ui, option) == Some(playback);
+        let already_previewed =
+            crate::root::sports_watch::event_playing(ui, option) == Some(playback);
         if !request.epoch.reuse_selection(request.tune.id, || {
-            player::mark_sports_event(ui, request.choice.clone(), playback, already_previewed);
+            crate::root::sports_watch::mark_event(
+                ui,
+                request.choice.clone(),
+                playback,
+                already_previewed,
+            );
             request.finish();
         }) {
             request.reject();
@@ -1027,8 +1033,7 @@ fn prepare(
             request.reject();
             return;
         }
-        let prepared = PreparedSports {
-            choice: request.choice.clone(),
+        let prepared = PreparedOpen {
             source,
             input,
             authority: prepared.authority,
@@ -1054,14 +1059,27 @@ fn prepare(
                 #[cfg(feature = "test-support")]
                 crate::test_support::playback::record_tune_request(stage.surface);
                 if stage.surface == 0 {
-                    player::start_sports_admitted(ui, channel, current, prepared, request.tune);
+                    crate::root::sports_watch::start_game_on_main(
+                        ui,
+                        channel,
+                        current,
+                        request.tune,
+                        request.choice.clone(),
+                        prepared,
+                    );
                     crate::root::sports_watch::admitted(
                         ui,
                         &request.choice.option,
                         request.tune.id,
                     );
                 } else {
-                    player::start_sports_tile(ui, stage.surface, channel, prepared);
+                    crate::root::sports_watch::start_game_on_tile(
+                        ui,
+                        stage.surface,
+                        channel,
+                        request.choice.clone(),
+                        prepared,
+                    );
                 }
                 true
             })
@@ -1299,7 +1317,7 @@ mod tests {
                 assert!(crate::root::player::main_choice_waiting(ui));
                 crate::root::live_tune::on_player_report(
                     ui,
-                    crate::stores::player::PlayerTuneReport::MainDisplaced { session: parked },
+                    crate::stores::player::PlayerReport::MainDisplaced { session: parked },
                 );
                 assert!(staged_on_main(ui), "the parked session is on screen");
 
@@ -1313,6 +1331,51 @@ mod tests {
                 assert!(
                     !staged_on_main(ui),
                     "another session is on screen: nothing holds back a retry"
+                );
+                fx.dispose();
+            })
+        });
+    }
+
+    /// A main request that holds neither a stage nor a parked resume does not
+    /// hold back a retry of the main surface: only staged work or a parked
+    /// resume of the session on screen does (`staged_on_main`).
+    #[test]
+    fn a_main_request_without_a_stage_or_a_parked_resume_does_not_hold_back_a_retry() {
+        use crate::root::live_tune::LiveTuneEpoch;
+        use crate::stores::fakes::playback_controllers_tests::{
+            FixtureStores,
+            seeded::{SeedOptions, run_seeded_async},
+        };
+        use crate::stores::shared::SharedCommand;
+
+        run_seeded_async(SeedOptions::default(), |env| {
+            Box::pin(async move {
+                let fx = FixtureStores::new(Rc::clone(&env.runtime));
+                let ui = fx.owner;
+                crate::root::shared::apply(ui, SharedCommand::SetLibraryShown(Some(env.source_id)));
+                let epoch = ui.run(|| {
+                    let epoch = LiveTuneEpoch::new(0);
+                    epoch.provide();
+                    provide(ui);
+                    epoch
+                });
+                fx.player.main().health.update(|h| {
+                    h.start(true, 1_000);
+                });
+                let tune = epoch
+                    .begin(iptv_presentation::playback::LiveHistoryTiming::OnFirstReady)
+                    .expect("main tune");
+                assert!(install_test_pending(ui, &epoch, tune, None));
+                assert!(
+                    epoch.main_request().is_some(),
+                    "the main surface holds a request"
+                );
+                assert!(!epoch.has_deferred_reauthorization());
+                assert!(!staged_on_main(ui), "a request alone holds back no retry");
+                assert!(
+                    !crate::root::player::main_choice_staged(ui),
+                    "the player's question agrees"
                 );
                 fx.dispose();
             })
@@ -1359,7 +1422,7 @@ mod tests {
                 assert!(crate::root::player::main_choice_waiting(ui));
                 crate::root::live_tune::on_player_report(
                     ui,
-                    crate::stores::player::PlayerTuneReport::MainDisplaced {
+                    crate::stores::player::PlayerReport::MainDisplaced {
                         session: prior_session,
                     },
                 );
@@ -1598,7 +1661,7 @@ mod tests {
             FixtureStores,
             seeded::{SeedOptions, run_seeded_async},
         };
-        use crate::stores::player::PlayerTuneReport;
+        use crate::stores::player::PlayerReport;
         use crate::stores::shared::SharedCommand;
 
         run_seeded_async(SeedOptions::default(), move |env| {
@@ -1623,7 +1686,7 @@ mod tests {
                         tap_sent.set(tap_sent.get() + 1);
                         crate::root::live_tune::on_player_report(
                             ui,
-                            PlayerTuneReport::LeftLive { surface: 0 },
+                            PlayerReport::LeftLive { surface: 0 },
                         );
                         // At once: the state is already stepped when the
                         // report returns, before the effect finishes.
@@ -1819,7 +1882,7 @@ mod tests {
                     |id| started.set(Some(id)),
                 );
                 let id = started.get().expect("registered tune id");
-                assert_eq!(fx.player.starting_selection(), Some(id));
+                assert_eq!(fx.starting(), Some(id));
 
                 // Back asks for channel 0 again, and a cast request refuses it.
                 fx.cast.set_busy_for_test(true);
