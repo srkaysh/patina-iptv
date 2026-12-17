@@ -54,6 +54,22 @@ impl VerifiedGrant {
     }
 }
 
+/// Grants for tests that drive a store through a fake port: the real ones
+/// can only come from the gate.
+#[cfg(feature = "test-support")]
+impl VerifiedGrant {
+    pub fn for_test(target: Target) -> Self {
+        Self::new(target, 0, 0, 0)
+    }
+}
+
+#[cfg(feature = "test-support")]
+impl CommittedCredential {
+    pub fn for_test(recovery_code: Zeroizing<String>, target: Target) -> Self {
+        Self::new(recovery_code, VerifiedGrant::for_test(target))
+    }
+}
+
 /// Result of a committed PIN change or recovery. The durable credential update
 /// has already succeeded and revoked prior grants; the accompanying
 /// [`VerifiedGrant`] lets the caller activate the settings unlock synchronously
