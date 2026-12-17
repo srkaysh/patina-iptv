@@ -65,6 +65,43 @@ fn ShortTimerApp() -> impl IntoElement {
     }))
 }
 
+/// How long [`LongTimerApp`]'s timer runs: far more app time than a wait that
+/// passes real time can carry the clock through before a test reads it.
+const LONG_TIMER_MS: u64 = 60_000;
+
+/// An app with one long timer, armed as it mounts.
+#[component]
+fn LongTimerApp() -> impl IntoElement {
+    let fired = signal(false);
+    let _timer = set_timeout(Duration::from_millis(LONG_TIMER_MS), move || {
+        fired.set(true);
+    });
+    view().child(text(move || {
+        if fired.get() {
+            "Timer fired"
+        } else {
+            "Waiting"
+        }
+    }))
+}
+
+/// The app clock's wall time at which [`LongTimerApp`]'s timer comes due, as
+/// the engine says it, not as the test works it out: a manual clock moves
+/// while a first wait passes real time, and the engine arms a timer from its
+/// own frame time, which can stand a frame behind the clock.
+fn long_timer_due_ms(app: &mut Headless) -> f64 {
+    app.wait_for("text:Waiting").unwrap();
+    let left = app
+        .next_app_timer()
+        .expect("the engine has the timer pending");
+    assert!(
+        left > Duration::from_millis(LONG_TIMER_MS / 2)
+            && left <= Duration::from_millis(LONG_TIMER_MS),
+        "the next app timer is the long timer, due in {left:?}"
+    );
+    app.clock().unix_ms() + left.as_secs_f64() * 1000.0
+}
+
 #[component]
 fn StaticApp() -> impl IntoElement {
     view().child(text("Steady"))
@@ -617,6 +654,142 @@ fn run_until_advances_app_time_step_by_step_up_to_limit() {
         limit,
         "run_until must stop at exactly max_app_time"
     );
+}
+
+/// A controlled app whose clock stands at a fractional millisecond count.
+fn fractional_clock_app(root: Root, nanos: u64) -> Headless {
+    let mut config = EngineConfig::new(root);
+    config.clock = Clock::manual(SystemTime::UNIX_EPOCH + Duration::from_nanos(nanos));
+    Headless::start_controlled(config).unwrap()
+}
+
+#[test]
+fn fast_forward_to_never_lands_short_of_a_fractional_moment() {
+    // Origins and marks whose difference has a fraction of a millisecond that
+    // a truncating `as u64` jump loses, from a small epoch count to one in the
+    // trillions of milliseconds where `f64` has a resolution near 240 ns.
+    for (origin_ns, ahead_ms) in [
+        (123_456_789_u64, 1_000.4),
+        (123_456_789, 999.999_9),
+        (123_456_789, 0.000_001),
+        (1_787_000_000_123_456_789, 1_000.4),
+        (1_787_000_000_123_456_789, 1_000.000_000_1),
+        (1_787_000_000_999_999_999, 59_999.999),
+        (1_787_000_000_000_000_000, 1_000.0),
+    ] {
+        let mut app = fractional_clock_app(Root::of::<StaticApp>(), origin_ns);
+        app.wait_for("text:Steady").unwrap();
+        let start = app.clock().unix_ms();
+        let at = start + ahead_ms;
+        app.fast_forward_to(at).unwrap();
+        let now = app.clock().unix_ms();
+        assert!(
+            now >= at,
+            "origin {origin_ns} ns, {ahead_ms} ms ahead: the clock reads {now}, short of {at}"
+        );
+        assert!(
+            now - at < 0.01,
+            "origin {origin_ns} ns, {ahead_ms} ms ahead: the clock reads {now}, \
+             more than 10 µs past {at}"
+        );
+    }
+}
+
+#[test]
+fn fast_forward_to_the_moment_it_stands_at_moves_nothing_and_a_past_moment_fails() {
+    let mut app = fractional_clock_app(Root::of::<StaticApp>(), 123_456_789);
+    app.wait_for("text:Steady").unwrap();
+    let here = app.clock().now();
+    let at = app.clock().unix_ms();
+    app.fast_forward_to(at).unwrap();
+    assert_eq!(
+        app.clock().now(),
+        here,
+        "the moment it stands at is no jump"
+    );
+
+    app.fast_forward_to(at + 5.0).unwrap();
+    let there = app.clock().now();
+    let err = app
+        .fast_forward_to(at + 4.999)
+        .expect_err("a moment already past is an error");
+    assert!(err.contains("already past"), "unexpected error: {err}");
+    for bad in [f64::NAN, f64::INFINITY] {
+        let err = app.fast_forward_to(bad).expect_err("not a finite time");
+        assert!(err.contains("not a finite time"), "unexpected error: {err}");
+    }
+    assert_eq!(
+        app.clock().now(),
+        there,
+        "a refused jump leaves app time alone"
+    );
+}
+
+#[test]
+fn run_until_past_runs_a_timer_due_a_fraction_after_the_moment() {
+    // Control: the due moment read from the app is the moment the timer runs.
+    let mut control = fractional_clock_app(Root::of::<LongTimerApp>(), 123_456_789);
+    let due_ms = long_timer_due_ms(&mut control);
+    control.fast_forward_to(due_ms - 0.001).unwrap();
+    control.wait_for("text:Waiting").unwrap();
+    control.fast_forward_to(due_ms + 0.001).unwrap();
+    control.wait_for("text:Timer fired").unwrap();
+
+    // A moment a fraction of a millisecond before the timer comes due.
+    let mut app = fractional_clock_app(Root::of::<LongTimerApp>(), 123_456_789);
+    let due_ms = long_timer_due_ms(&mut app);
+    let at = due_ms - 0.000_5;
+    app.fast_forward_to(at).unwrap();
+    assert!(app.clock().unix_ms() >= at);
+    assert!(
+        app.shows("Waiting") && !app.shows("Timer fired"),
+        "the jump to the moment leaves the timer a fraction short of due"
+    );
+    app.run_until_past(at, "the timer fires", |screen| screen.shows("Timer fired"))
+        .unwrap();
+    assert!(app.clock().unix_ms() >= at);
+    assert!(app.shows("Timer fired"));
+}
+
+#[test]
+fn run_until_past_does_not_return_before_the_moment_and_stops_a_frame_after_it() {
+    // `done` already holds, but the moment has not passed: time still runs up
+    // to it.
+    let mut app = fractional_clock_app(Root::of::<StaticApp>(), 123_456_789);
+    app.wait_for("text:Steady").unwrap();
+    let at = app.clock().unix_ms() + 250.000_5;
+    app.run_until_past(at, "steady text", |screen| screen.shows("Steady"))
+        .unwrap();
+    assert!(app.clock().unix_ms() >= at, "returned before the moment");
+
+    // `done` never holds: the limit is the time left plus one frame, no more.
+    let mut app = fractional_clock_app(Root::of::<StaticApp>(), 123_456_789);
+    app.wait_for("text:Steady").unwrap();
+    let start = app.clock().now();
+    let at = app.clock().unix_ms() + 250.0;
+    let err = app
+        .run_until_past(at, "never happens", |screen| screen.shows("Never"))
+        .expect_err("done never holds");
+    assert!(
+        err.contains("never happened in 350 ms of app time"),
+        "unexpected error: {err}"
+    );
+    let moved = app.clock().now().saturating_duration_since(start);
+    assert!(
+        (Duration::from_millis(350)..Duration::from_millis(350) + Duration::from_micros(10))
+            .contains(&moved),
+        "the limit is the time left and one frame, moved {moved:?}"
+    );
+
+    // A moment already past leaves one frame for `done`: the timer, due 50 ms
+    // after the jump, runs within it.
+    let mut app = fractional_clock_app(Root::of::<LongTimerApp>(), 123_456_789);
+    let due_ms = long_timer_due_ms(&mut app);
+    app.fast_forward_to(due_ms - 50.0).unwrap();
+    app.wait_for("text:Waiting").unwrap();
+    let at = app.clock().unix_ms() - 5.0;
+    app.run_until_past(at, "the timer fires", |screen| screen.shows("Timer fired"))
+        .unwrap();
 }
 
 #[test]
