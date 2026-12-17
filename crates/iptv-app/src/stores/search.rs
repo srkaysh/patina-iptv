@@ -128,7 +128,7 @@ fn key_action(state: &SearchState, action: Action) -> Option<SearchAction> {
 
 /// The guide minute a time is displayed at (as the guide rounds).
 pub(crate) fn display_minute(t: UnixTime, epoch: UnixTime) -> i32 {
-    (t - epoch).div_euclid(60) as i32
+    iptv_core::guide::minute_in(epoch, t)
 }
 
 /// Narrow runtime and host port for [`SearchStore`].

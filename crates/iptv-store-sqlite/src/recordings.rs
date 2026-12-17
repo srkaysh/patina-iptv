@@ -566,7 +566,7 @@ impl Store {
         point: iptv_core::on_demand::Progress,
         now: i64,
     ) -> Result<()> {
-        let point = iptv_core::on_demand::Progress::observed(
+        let point = iptv_core::on_demand::Progress::observed_recording(
             point.position_ms,
             point.duration_ms,
             point.completed,

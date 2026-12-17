@@ -505,11 +505,13 @@ fn catch_up(
             if !matches!(cu.kind, CatchUpKind::Xtream) {
                 return no(CatchupError::Unsupported);
             }
-            let days = i64::from(cu.window_days(DEFAULT_CATCHUP_WINDOW_DAYS));
+            let days = cu.window_days(DEFAULT_CATCHUP_WINDOW_DAYS);
             if archive.start > clock.now {
                 return no(CatchupError::FutureProgram);
             }
-            if archive.start < clock.now - days * 86_400 || archive.end <= archive.start {
+            if clock.now > iptv_core::guide::replay_until(archive.start, days)
+                || archive.end <= archive.start
+            {
                 return no(CatchupError::OutsideArchive);
             }
             let url = client.catchup_url(

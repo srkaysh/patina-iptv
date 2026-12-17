@@ -955,6 +955,50 @@ mod tests {
             0
         );
     }
+    #[test]
+    fn a_film_stopped_in_its_credits_leaves_continue_watching_but_one_at_94_percent_stays() {
+        let (mut store, key) = fixture();
+        let film = 7_200_000; // two hours
+        let continue_page = |store: &Store| {
+            store
+                .vod_page(
+                    &Query {
+                        continue_watching: true,
+                        ..Default::default()
+                    },
+                    0,
+                    20,
+                )
+                .unwrap()
+                .0
+        };
+        store
+            .save_vod_progress(
+                &key,
+                None,
+                Progress::observed(film * 94 / 100, Some(film), false),
+            )
+            .unwrap();
+        assert_eq!(continue_page(&store).len(), 1, "94% is still unfinished");
+        assert_eq!(every_page(&store, Shelf::ContinueWatching, 100).len(), 1);
+        store
+            .save_vod_progress(
+                &key,
+                None,
+                Progress::observed(film * 96 / 100, Some(film), false),
+            )
+            .unwrap();
+        assert!(
+            continue_page(&store).is_empty(),
+            "96% is finished: 4 minutes left"
+        );
+        assert!(every_page(&store, Shelf::ContinueWatching, 100).is_empty());
+        assert_eq!(
+            store.vod_card(&key).unwrap().unwrap().progress.resume_ms(),
+            0,
+            "Play starts it from the beginning"
+        );
+    }
     fn generated_movie(id: &str, name: &str, added: Option<i64>, year: Option<u16>) -> VodItem {
         VodItem {
             id: iptv_providers::ContentId::from_stored(id),

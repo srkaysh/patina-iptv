@@ -29,11 +29,18 @@ pub(crate) fn build_pip_store(owner: Owner, is_main_window: bool) -> PipStore {
             listen_sounding: Rc::new(move || crate::wiring::listen::sounding(owner)),
             listen_select: Rc::new(move || crate::wiring::listen::listen(owner)),
             toggle_paused: Rc::new(move || {
-                crate::root::player::command(
-                    owner,
-                    crate::root::player::PlayerCommand::TogglePaused,
-                );
+                // A finished movie or recording plays again on Play, as the
+                // play bar's does; a channel only flips its pause.
+                if crate::playback::on_demand::active(owner) {
+                    crate::playback::player::toggle_pause(owner);
+                } else {
+                    crate::root::player::command(
+                        owner,
+                        crate::root::player::PlayerCommand::TogglePaused,
+                    );
+                }
             }),
+            zappable: Rc::new(move || !crate::root::player::is_on_demand(owner)),
             zap: Rc::new(move |delta| crate::playback::player_keys::zap(owner, delta)),
             exit_back_to_app: Rc::new(move || {
                 crate::playback::pip::exit(owner, Exit::BackToApp);

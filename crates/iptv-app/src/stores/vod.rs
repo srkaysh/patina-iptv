@@ -193,7 +193,6 @@ pub(crate) trait VodPort {
         key: Key,
         restart: bool,
     ) -> BoxFuture<Result<(Playing, PlaySource), VodMessage>>;
-    fn vod_target(&self, key: &Key) -> Target;
     fn refresh_playlist(&self, source: SourceId);
     /// Opens a trailer URL with the platform's browser or video app.
     /// Returns false when no handler on the device could take it.
@@ -1191,7 +1190,7 @@ impl VodStore {
             return;
         };
         let generation = self.screen.with_untracked(|s| s.generation);
-        let target = deps.port.vod_target(&item);
+        let target = Target::vod(&item);
         let current = Box::new(move || self.accepts_reply(generation));
         (deps.hooks.request_parental)(
             target,
@@ -1299,7 +1298,7 @@ impl VodStore {
             deps.port.parental_content_closed();
         }
         let generation = self.screen.with_untracked(|s| s.generation);
-        let target = deps.port.vod_target(&key);
+        let target = Target::vod(&key);
         let current = Box::new(move || self.accepts_reply(generation));
         (deps.hooks.request_parental)(
             target,
@@ -1391,8 +1390,8 @@ impl VodStore {
             return;
         };
         let generation = self.edit(Screen::supersede_operation);
-        let parent = (key.kind == Kind::Episode).then(|| deps.port.vod_target(&item));
-        let key_target = deps.port.vod_target(&key);
+        let parent = (key.kind == Kind::Episode).then(|| Target::vod(&item));
+        let key_target = Target::vod(&key);
         // Keep the actual episode, including a Next choice, through both PINs.
         // A refresh can reorder the list or move focus without changing it.
         let selected = key.clone();
@@ -1639,7 +1638,7 @@ impl VodStore {
             .with_untracked(|s| s.details.as_ref().map(|d| d.item.key.clone()))
         {
             let blocked = !deps.port.parental_explicitly_blocked(&key);
-            let target = deps.port.vod_target(&key);
+            let target = Target::vod(&key);
             (deps.hooks.block_parental)(target, blocked);
         }
     }
@@ -2331,6 +2330,53 @@ mod tests {
         queue.pump();
         assert_eq!(*published.borrow(), [second]);
         owner.dispose();
+    }
+
+    /// The PIN prompt for an on-demand title names that title's own kind: a
+    /// movie, a series or an episode is never asked for as a live channel.
+    #[test]
+    fn a_title_pin_request_names_the_titles_own_kind() {
+        use iptv_core::parental::ContentKind;
+        let rt = nsh_core::element::Runtime::default();
+        let _entered = rt.enter();
+        for (kind, expected) in [
+            (Kind::Movie, ContentKind::Movie),
+            (Kind::Series, ContentKind::Series),
+            (Kind::Episode, ContentKind::Episode),
+        ] {
+            let queue = Rc::new(TestQueue::default());
+            let state = Rc::new(RefCell::new(FakeVodState::default()));
+            let asked = Rc::new(RefCell::new(Vec::new()));
+            let record = Rc::clone(&asked);
+            let (owner, store) = create_root(|| {
+                VodStore::new(
+                    FakeVodPort(Rc::clone(&state)),
+                    QueuePort(Rc::clone(&queue)),
+                    VodHooks {
+                        request_parental: Rc::new(move |target, _, _| {
+                            record.borrow_mut().push(target);
+                        }),
+                        ..VodHooks::default()
+                    },
+                )
+            });
+            let key = Key {
+                source: 7,
+                kind,
+                id: "generated-title".into(),
+            };
+            store.select(key);
+            assert_eq!(
+                *asked.borrow(),
+                [Target {
+                    source: 7,
+                    kind: expected,
+                    id: "generated-title".into(),
+                }],
+                "{kind:?}"
+            );
+            owner.dispose();
+        }
     }
 
     #[test]

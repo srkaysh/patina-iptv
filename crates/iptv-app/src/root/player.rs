@@ -148,8 +148,14 @@ pub(crate) fn set_surface_channel(owner: Owner, surface: usize, channel: Option<
     }
 }
 
-pub(crate) fn can_return(owner: Owner) -> bool {
+/// A channel, a movie, an episode or a recording plays here (a read
+/// tracks the channel and both on-demand signals).
+pub(crate) fn has_active_playback(owner: Owner) -> bool {
     facts(owner).is_some_and(|facts| facts.has_active_playback())
+}
+
+pub(crate) fn can_return(owner: Owner) -> bool {
+    has_active_playback(owner)
         || crate::root::cast::store(owner).is_some_and(|cast| cast.interrupted())
 }
 
