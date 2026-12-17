@@ -18,7 +18,7 @@ mod tests {
         let (owner, ()) = nsh_core::element::create_root(|| {
             let store = PlayerStore::new(
                 0,
-                signal(Some(1)),
+                crate::kit::play_signal::PlaySignal::playing(1),
                 signal(Some("ch-1".to_owned())),
                 signal(Some("ch-1".to_owned())),
                 signal(None),

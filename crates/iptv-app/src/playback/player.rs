@@ -56,6 +56,8 @@ pub(crate) mod resume;
 #[cfg(test)]
 mod tune_reports_tests;
 pub(crate) mod watch_time;
+#[cfg(test)]
+mod written_state_tests;
 
 use opened::{OpenIdentity, OpenedSource};
 pub(crate) use opened::{
@@ -112,8 +114,8 @@ pub(crate) fn main_session(ui: Owner) -> Option<u64> {
 pub(crate) fn surface_channel(ui: Owner, surface: usize) -> Option<usize> {
     crate::root::player::try_player(ui)?
         .stream(surface)
-        .channel
-        .get_untracked()
+        .play
+        .row_untracked()
 }
 
 pub(crate) fn surface_session(ui: Owner, surface: usize) -> Option<u64> {
@@ -172,7 +174,7 @@ pub(crate) fn start_tile_prepared(
     stream
         .health
         .update(|health| session = health.start(true, now));
-    stream.channel.set(Some(channel));
+    stream.play.set_row(Some(channel));
     let schedule = runtime().schedule();
     stream.key.set(schedule.channel_key(channel));
     stream
@@ -237,12 +239,26 @@ pub(crate) fn begin_main(
     reset_browse();
     #[cfg(test)]
     observe(owner, StartPhase::BrowseReset);
-    command(owner, PlayerCommand::SetPlayback(playback));
-    command(owner, PlayerCommand::SetPlaying(Some(channel)));
+    publish(player.main(), 0, channel, playback);
     command(owner, PlayerCommand::SetPaused(false));
     #[cfg(test)]
     observe(owner, StartPhase::ChannelPublished);
     Some(mint_session(owner, player, channel))
+}
+
+/// A start publishes what its surface plays: the channel row and the mode
+/// as one write (a tile is always live, so its mode is already Live).
+fn publish(stream: Stream, surface: usize, channel: usize, playback: Playback) {
+    stream.play.show(Some(channel), playback);
+    // The cast handoff trace records what the main surface was given.
+    #[cfg(feature = "test-support")]
+    if surface == 0 {
+        crate::cast_handoff_trace::record_handoff_write(
+            crate::cast_handoff_trace::CastHandoffWrite::RemoteChannel(Some(channel)),
+        );
+    }
+    #[cfg(not(feature = "test-support"))]
+    let _ = surface;
 }
 
 /// Opens the stream of a [`begin_main`] start: a prepared source commits,
@@ -294,9 +310,10 @@ pub struct Stream {
     /// survives guide reorders before `follow_playing` updates the numeric row
     /// and rejects playlist replacement under the same key.
     pub channel_target: Signal<Option<iptv_core::live::ChannelTarget>>,
-    /// What surfaces other than 0 play (catalog), always live; surface 0
-    /// plays [`Ui::playing`].
-    pub channel: Signal<Option<usize>>,
+    /// What this surface plays: the playing channel row and the live or
+    /// catch-up mode, stored once (surface 0's too, which the window's player
+    /// store reads; the other surfaces play live).
+    pub play: crate::kit::play_signal::PlaySignal,
     /// The video's size, as the player reported it.
     pub size: Signal<Option<(u32, u32)>>,
     /// Where the open stream is (ms from where it was opened), as the
@@ -359,7 +376,7 @@ impl Stream {
             render_logged: signal(0),
             key: signal(None),
             channel_target: signal(None),
-            channel: signal(None),
+            play: crate::kit::play_signal::PlaySignal::new(),
             size: signal(None),
             position_ms: signal(0),
             timeline: signal(Default::default()),
@@ -692,16 +709,11 @@ impl Player {
 /// What `surface` plays: surface 0 the playing channel as `playback`
 /// says, the others their channel live.
 pub fn target(owner: Owner, surface: usize) -> Option<(usize, Playback)> {
-    if surface == 0 {
-        let play = crate::root::player::surface_play_untracked(owner);
-        Some((play.channel()?, play.playback()))
-    } else {
-        let channel = crate::root::player::try_player(owner)?
-            .stream(surface)
-            .channel
-            .get_untracked()?;
-        Some((channel, Playback::Live))
-    }
+    let play = crate::root::player::try_player(owner)?
+        .stream(surface)
+        .play
+        .get_untracked();
+    Some((play.channel()?, play.playback()))
 }
 
 /// `f` after `delay`, under the app's owner.
@@ -1009,7 +1021,7 @@ pub(crate) fn open_tile(ui: nsh_core::prelude::Owner, surface: usize, channel: u
     let now = crate::root::shared::now_ms(ui);
     let mut session = 0;
     stream.health.update(|h| session = h.start(true, now));
-    stream.channel.set(Some(channel));
+    stream.play.set_row(Some(channel));
     stream
         .key
         .set(crate::wiring::runtime_owner::schedule().channel_key(channel));
@@ -1156,7 +1168,7 @@ pub fn stop_surface(ui: nsh_core::prelude::Owner, surface: usize) {
         return;
     }
     let stream = player.stream(surface);
-    stream.channel.set(None);
+    stream.play.set_row(None);
     stream.key.set(None);
     stream.channel_target.set(None);
     close(ui, player, surface);
@@ -1451,7 +1463,7 @@ fn open(
         return;
     };
     if target(ui, surface) != Some((channel, playback)) {
-        apply_open_target(ui, stream, surface, channel, playback);
+        publish(stream, surface, channel, playback);
     }
     if let Some(subject) = live_target(ui, channel) {
         let continuation = async move {
@@ -1472,7 +1484,7 @@ fn open(
                 && live_target(ui, channel).as_ref() == Some(&subject)
             {
                 if target(ui, surface) != Some((channel, playback)) {
-                    apply_open_target(ui, stream, surface, channel, playback);
+                    publish(stream, surface, channel, playback);
                 }
                 open_allowed(ui, native_player, surface, session);
             } else {
@@ -1721,7 +1733,7 @@ impl ArchivePageRequest {
             pending.and_then(|pending| pending.remap(&*crate::wiring::runtime_owner::schedule()))
         });
         if let Some((channel, playback)) = target {
-            apply_open_target(ui, stream, surface, channel, playback);
+            publish(stream, surface, channel, playback);
             open(ui, surface, session, Default::default(), None);
         } else {
             fail(
@@ -1733,29 +1745,6 @@ impl ArchivePageRequest {
             );
         }
     }
-}
-
-fn apply_open_target(
-    ui: Owner,
-    stream: Stream,
-    surface: usize,
-    channel: usize,
-    playback: Playback,
-) {
-    batch(|| {
-        if surface == 0 {
-            crate::root::player::command(
-                ui,
-                crate::root::player::PlayerCommand::SetPlaying(Some(channel)),
-            );
-            crate::root::player::command(
-                ui,
-                crate::root::player::PlayerCommand::SetPlayback(playback),
-            );
-        } else {
-            stream.channel.set(Some(channel));
-        }
-    });
 }
 
 fn source_allowed(ui: Owner, player: Player, surface: usize) -> bool {
@@ -2085,7 +2074,7 @@ fn load_authorized(
                     return;
                 };
                 if target(ui, surface) != Some((channel, playback)) {
-                    apply_open_target(ui, stream, surface, channel, playback);
+                    publish(stream, surface, channel, playback);
                 }
             }
             publish_source(ui, player, surface, session, source, open_identity);
@@ -2577,7 +2566,7 @@ mod pending_archive_regressions {
             stream.health.update(|h| session = h.start(true, 0));
             let existing = PlaySource::new("https://example.test/existing.ts");
             stream.source.set(Some(existing.clone()));
-            stream.channel.set(Some(9));
+            stream.play.set_row(Some(9));
             let guide = guide(false, 1_800_000_000, "generated-original");
             let pending = PendingArchive::capture(&guide, 0, -1800, 0, None);
             assert!(pending.is_some());
@@ -2596,7 +2585,7 @@ mod pending_archive_regressions {
             stop_surface(window, 1);
             close(window, local, 1);
             assert_eq!(stream.source.get_untracked(), Some(existing));
-            assert_eq!(stream.channel.get_untracked(), Some(9));
+            assert_eq!(stream.play.row_untracked(), Some(9));
             assert_eq!(stream.health.with_untracked(Health::session), session);
         });
         parent.dispose();
@@ -2627,7 +2616,7 @@ mod pending_archive_regressions {
                 crate::stores::window::FixtureStores::default()
                     .with(secondary_store)
                     .provide();
-                player.stream(1).channel.set(Some(7));
+                player.stream(1).play.set_row(Some(7));
                 assert_eq!(secondary_store.playing_untracked(), Some(7));
             });
 
