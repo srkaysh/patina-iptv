@@ -93,7 +93,7 @@ pub(crate) fn hooks() -> PanelsHooks {
         catalog: Rc::new(|| Rc::new(SyntheticSchedule)),
         channel_number: Rc::new(|i| Some((i + 1) as u32)),
         channel_name: Rc::new(|i| format!("Channel {i}")),
-        score_privacy: Rc::new(crate::kit::listing_labels::ScorePrivacy::default),
+        score_privacy: Rc::new(crate::root::sports_watch::visible_privacy_for_tests),
         takes_swipes: Rc::new(|| false),
         touch_zap_apply: Rc::new(|_, _| {}),
         game: Rc::new(|| None),

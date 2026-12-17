@@ -96,8 +96,7 @@ library_ui/guide_assign_view.rs	stores::guide_assign::RowFact
 library_ui/guide_inspect_view.rs	stores::guide_inspect::GuideInspectStore
 library_ui/guide_repair_view.rs	stores::guide_repair::GuideRepairStore
 library_ui/organization_view.rs	stores::organization::OrganizationStore
-library_ui/organization_view.rs	stores::organization::block_kind
-library_ui/organization_view.rs	stores::organization::block_state
+library_ui/organization_view.rs	stores::organization::block_reading
 library_ui/organization_view.rs	stores::organization::is_contents_hidden
 library_ui/playlists_view.rs	stores::playlists::PlaylistsStore
 library_ui/playlists_view/details_card.rs	stores::playlists::PlaylistsStore
@@ -1080,6 +1079,14 @@ root/sports.rs	stores::window::WindowSet
 root/sports.rs	stores::window::WindowSet.menu
 root/sports.rs	stores::window::WindowSet.surfaces
 root/sports.rs	stores::window::WindowSet.wizard
+root/sports/watch_now_tests.rs	root::live_tune::LiveTuneEpoch
+root/sports/watch_now_tests.rs	root::player::playing_untracked
+root/sports/watch_now_tests.rs	root::shared::apply
+root/sports/watch_now_tests.rs	root::sports_tune::provide
+root/sports/watch_now_tests.rs	root::sports_watch::pending_choice_for_test
+root/sports/watch_now_tests.rs	root::sports_watch::provide
+root/sports/watch_now_tests.rs	stores::fakes::playback_controllers_tests
+root/sports/watch_now_tests.rs	stores::shared::SharedCommand
 root/sports_tune.rs	root::cast::is_busy
 root/sports_tune.rs	root::cast::refuse_local_playback
 root/sports_tune.rs	root::live_tune::Link
@@ -1786,6 +1793,7 @@ stores/settings_screen.rs	stores::ports::guard_playlist_action
 stores/sports.rs	stores::ports::BoxFuture
 stores/sports.rs	stores::surfaces::Surface
 stores/sports.rs	stores::surfaces::SurfacesStore
+stores/sports/channel_row_tests.rs	stores::surfaces::SurfacesStore
 stores/updates.rs	stores::ports::BoxFuture
 stores/updates.rs	stores::ports::NoticePort
 stores/updates.rs	stores::ports::StoreNotice

@@ -210,6 +210,29 @@ fn a_tablets_back_button_over_a_game_from_the_hub_returns_to_the_hub() {
 }
 
 #[test]
+fn back_in_the_sports_hub_leaves_only_where_go_back_has_nothing_to_do() {
+    let Some(home) = sports_home!() else { return };
+    let server = streams();
+    let mut fixture = launch_prepared(
+        home,
+        &server,
+        false,
+        two_live_games(crate::support::now(), true),
+        |_, _| {},
+        |_| {},
+    );
+    let app = &mut fixture.app;
+    open_rail_item(app, "Sports hub");
+    step(app.wait_for("id:sports-screen"));
+    // The hub takes Back itself, then the guide under it does.
+    assert!(crate::back_prediction::back_or_prove_it_leaves(
+        app,
+        "the Sports hub"
+    ));
+    step(app.wait_for_gone("id:sports-screen", WAIT));
+}
+
+#[test]
 fn nfl_strip_keeps_both_teams_and_the_same_card_space_on_tv() {
     let Some(home) = sports_home!() else { return };
     check_nfl_strip(home, nsh_core::platform::Idiom::Tv);

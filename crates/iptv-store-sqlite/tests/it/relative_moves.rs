@@ -95,3 +95,44 @@ fn group_and_custom_channel_steps_use_present_rows_and_clamp_at_ends() {
         assert_eq!(rows.len(), 3);
     }
 }
+
+#[test]
+fn a_gone_custom_channel_moved_to_the_end_lands_after_the_present_ones() {
+    // (channels, move, order once channel 1 is back)
+    for (channels, target, expected) in [
+        (4, MoveTarget::Index(usize::MAX), &[0, 2, 3, 1][..]),
+        (2, MoveTarget::Step(1), &[0, 1][..]),
+    ] {
+        let mut store = Store::open_in_memory().unwrap();
+        let source = store.add_source(&m3u_source("Generated gone")).unwrap();
+        let full = catalog(channels, 1, XT_PASSWORD);
+        replace(&mut store, source, &full);
+        let group = store
+            .create_custom_group(source, "Generated custom")
+            .unwrap();
+        for channel in &full.channels {
+            store.add_to_custom_group(group, &channel.id).unwrap();
+        }
+        let mut partial = catalog(channels, 1, XT_PASSWORD);
+        let gone = partial.channels.remove(1).id;
+        replace(&mut store, source, &partial);
+        assert!(store.move_in_custom_group_to(group, &gone, target).unwrap());
+        replace(&mut store, source, &full);
+        let rows = store
+            .load_channels(
+                source,
+                &ChannelQuery {
+                    scope: ChannelScope::Custom(group),
+                    include_hidden: true,
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        let order: Vec<_> = rows.iter().map(|row| row.channel.id.clone()).collect();
+        let expected: Vec<_> = expected
+            .iter()
+            .map(|&at| full.channels[at].id.clone())
+            .collect();
+        assert_eq!(order, expected, "{channels} channels, {target:?}");
+    }
+}

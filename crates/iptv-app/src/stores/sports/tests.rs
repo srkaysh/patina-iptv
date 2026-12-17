@@ -267,6 +267,149 @@ fn manage_hidden_items_excludes_paused_leagues_and_teams() {
     });
 }
 
+/// Owner decision 24 (L-157): a game is hidden only when all its teams are
+/// hidden, in the wide layout and in the agenda alike.
+#[test]
+fn one_of_two_teams_hidden_is_still_listed_in_both_layouts() {
+    let juniper = TeamKey("juniper".into());
+    let birch = TeamKey("generated-birch".into());
+    let mut game = event("generated-two-team-live", -300, EventStatus::Live);
+    game.participants.push(Team {
+        key: birch.clone(),
+        name: "Birch".into(),
+        initials: "BI".into(),
+        short_name: None,
+    });
+    let mut solo = event("generated-one-team-live", -200, EventStatus::Live);
+    solo.participants.truncate(1);
+    // A fixture game with no teams listed has nothing to hide it by.
+    let mut teamless = event("generated-no-team-live", -100, EventStatus::Live);
+    teamless.participants.clear();
+    let hiding = |teams: &[&TeamKey]| {
+        Some(BrowsePreferences {
+            hidden_teams: teams
+                .iter()
+                .map(|key| ((*key).clone(), key.0.clone()))
+                .collect(),
+            ..BrowsePreferences::default()
+        })
+    };
+    for (layout, agenda) in [("wide", (|| false) as fn() -> bool), ("agenda", || true)] {
+        let listed = |organization: Option<BrowsePreferences>| {
+            let mut keys = Vec::new();
+            let hooks = Hooks {
+                agenda,
+                organization,
+                ..Hooks::default()
+            };
+            with_store(hooks, |store| {
+                store.publish(Some(Snapshot {
+                    events: vec![game.clone(), solo.clone(), teamless.clone()],
+                    fixture_events: [teamless.key.clone()].into(),
+                    ..Snapshot::default()
+                }));
+                keys = store
+                    .group_events(&GroupKey::Today)
+                    .into_iter()
+                    .map(|event| event.key.0)
+                    .collect();
+            });
+            keys
+        };
+        assert_eq!(
+            listed(hiding(&[])),
+            [
+                "generated-two-team-live",
+                "generated-one-team-live",
+                "generated-no-team-live"
+            ],
+            "{layout}: nothing hidden lists both games"
+        );
+        assert_eq!(
+            listed(hiding(&[&birch])),
+            [
+                "generated-two-team-live",
+                "generated-one-team-live",
+                "generated-no-team-live"
+            ],
+            "{layout}: one of two teams hidden is still listed"
+        );
+        assert_eq!(
+            listed(hiding(&[&juniper])),
+            ["generated-two-team-live", "generated-no-team-live"],
+            "{layout}: a game whose only team is hidden leaves"
+        );
+        assert_eq!(
+            listed(hiding(&[&juniper, &birch])),
+            ["generated-no-team-live"],
+            "{layout}: every team hidden leaves"
+        );
+    }
+}
+
+/// With one of a game's two teams hidden the game stays listed, and its menu
+/// must be about the team still shown: the agenda passes no team to it, so the
+/// store picks one (owner decision 24, review of L-157).
+#[test]
+fn the_game_menu_targets_a_team_that_is_still_shown() {
+    let hidden = TeamKey("juniper".into());
+    let shown = TeamKey("generated-birch".into());
+    let mut game = event("generated-two-team-live", -300, EventStatus::Live);
+    game.participants.push(team("generated-birch", "Birch"));
+    let target = |hidden_teams: &[&TeamKey], followed: &[&TeamKey]| {
+        let hooks = Hooks {
+            organization: Some(BrowsePreferences {
+                hidden_teams: hidden_teams
+                    .iter()
+                    .map(|key| ((*key).clone(), key.0.clone()))
+                    .collect(),
+                ..BrowsePreferences::default()
+            }),
+            ..Hooks::default()
+        };
+        let mut found = Vec::new();
+        with_store(hooks, |store| {
+            store.publish(Some(Snapshot {
+                events: vec![game.clone()],
+                follows: SportsFollows {
+                    teams: followed.iter().map(|key| (*key).clone()).collect(),
+                    ..SportsFollows::default()
+                },
+                ..Snapshot::default()
+            }));
+            found = store
+                .details_actions(&game.key, None)
+                .into_iter()
+                .filter_map(|action| match action {
+                    DetailsAction::TeamOptions(team) => Some(team),
+                    _ => None,
+                })
+                .collect();
+        });
+        found
+    };
+    assert_eq!(
+        target(&[], &[]),
+        std::slice::from_ref(&hidden),
+        "nothing hidden: the first team"
+    );
+    assert_eq!(
+        target(&[&hidden], &[]),
+        std::slice::from_ref(&shown),
+        "the first team hidden: the other"
+    );
+    assert_eq!(
+        target(&[&hidden], &[&hidden]),
+        std::slice::from_ref(&shown),
+        "a followed team that is hidden is not the target"
+    );
+    assert_eq!(
+        target(&[&hidden], &[&shown]),
+        std::slice::from_ref(&shown),
+        "the followed team still shown stays the target"
+    );
+}
+
 #[derive(Default)]
 struct Tasks(RefCell<Vec<BoxFuture<()>>>);
 
@@ -2138,6 +2281,53 @@ fn the_next_game_of_a_team_on_a_bye_puts_its_reminder_first() {
     );
 }
 
+/// Characterizes the idle club's next game (`options/panel.rs`, the third
+/// caller of the old `reminder_status_allows`): only a game that is not
+/// called off and not finished is offered as the next game's reminder. Passes
+/// on the old code; changes no product behaviour. Pure store test over a
+/// published snapshot at a fixed `NOW` (docs/test-stability.md: no wait,
+/// clock or shared state).
+#[test]
+fn an_idle_clubs_next_game_is_never_a_finished_or_called_off_game() {
+    for (status, offered) in [
+        (EventStatus::Scheduled, true),
+        (EventStatus::Unknown, true),
+        (EventStatus::Final, false),
+        (EventStatus::Postponed, false),
+        (EventStatus::Canceled, false),
+    ] {
+        with_store(
+            Hooks {
+                reminder_delivery: Rc::new(|| Delivery::Foreground),
+                ..Hooks::default()
+            },
+            |store| {
+                let league = LeagueKey("nfl".into());
+                let mut next = event("next", 8 * 86_400, status);
+                next.league = league.clone();
+                let window = interval(-600, 10 * 86_400);
+                store.set_time(NOW, interval(-600, 7_200), window);
+                store.publish(Some(Snapshot {
+                    events: vec![next.clone()],
+                    options: vec![choice(&next, "Generated Local 7")],
+                    reminder_events: BTreeSet::from([next.key.clone()]),
+                    official_reminder_times: [(next.key.clone(), next.interval.unwrap())].into(),
+                    complete_fixture_windows: [(league.clone(), window)].into(),
+                    directory: [(league.clone(), next.participants.clone())].into(),
+                    ..Snapshot::default()
+                }));
+                let absence = store.absences(&GroupKey::League(league)).remove(0);
+                let lines = panel_lines(store, &Panel::Absence(absence));
+                assert_eq!(
+                    lines[1].1.starts_with("Next: "),
+                    offered,
+                    "{status:?}: {lines:?}"
+                );
+            },
+        );
+    }
+}
+
 #[test]
 fn a_covered_nba_empty_row_only_keeps_the_followed_team() {
     use iptv_core::sports::leagues::EmptyRows;
@@ -3737,4 +3927,49 @@ fn user_navigation_before_delayed_reopen_publish_prevents_focus_theft() {
         assert_eq!(store.focus().group, GroupKey::Today);
         assert_eq!(store.focus().event.as_ref(), Some(&other_live.key));
     });
+}
+
+#[test]
+fn a_reminder_is_offered_for_every_status_but_called_off_or_final() {
+    // Characterizes the reminder status set (then `reminder_status_allows`) and its caller `is_upcoming`
+    // before the status sets move to iptv-core (logic plan wave 2).
+    for (status, allowed) in [
+        (EventStatus::Scheduled, true),
+        (EventStatus::Live, true),
+        (EventStatus::Unknown, true),
+        (EventStatus::Final, false),
+        (EventStatus::Postponed, false),
+        (EventStatus::Canceled, false),
+    ] {
+        assert_eq!(status.offers_reminder(), allowed, "{status:?}");
+        assert_eq!(
+            super::is_upcoming(&event("generated-game", 600, status), NOW),
+            allowed,
+            "{status:?} starting later"
+        );
+        assert!(
+            !super::is_upcoming(&event("generated-game", -600, status), NOW),
+            "{status:?} already started"
+        );
+    }
+}
+
+#[test]
+fn only_a_game_that_is_not_called_off_counts_as_a_kickoff() {
+    // Characterizes `counts_as_kickoff` before the status sets move to
+    // iptv-core: Canceled and Postponed are called off, Final is not.
+    for (status, counts) in [
+        (EventStatus::Scheduled, true),
+        (EventStatus::Live, true),
+        (EventStatus::Unknown, true),
+        (EventStatus::Final, true),
+        (EventStatus::Postponed, false),
+        (EventStatus::Canceled, false),
+    ] {
+        assert_eq!(
+            super::counts_as_kickoff(&event("generated-game", 600, status)),
+            counts,
+            "{status:?}"
+        );
+    }
 }

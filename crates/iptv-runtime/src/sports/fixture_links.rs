@@ -627,11 +627,7 @@ fn verified_mapping<'a>(
     } else {
         kickoff == proof.airing.start()
     };
-    if matches!(
-        record.event.status,
-        EventStatus::Canceled | EventStatus::Postponed
-    ) || record.event.league != proof.event.league
-        || !aligned
+    if record.event.status.is_called_off() || record.event.league != proof.event.league || !aligned
     {
         return None;
     }
