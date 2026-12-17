@@ -10,6 +10,7 @@ mod on_demand;
 pub(crate) use on_demand::{sample_job, sample_vod};
 pub(crate) mod pip;
 mod present;
+mod recording_holds;
 mod recover;
 mod resume;
 pub(crate) mod seeded;

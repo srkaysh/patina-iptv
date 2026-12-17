@@ -2,7 +2,6 @@ package com.hantekllc.iptvrs.host
 
 import android.app.Activity
 import android.content.Intent
-import android.content.pm.ActivityInfo
 import android.content.pm.PackageManager
 import android.content.res.Configuration
 import android.os.Build
@@ -39,9 +38,17 @@ import dev.nshtv.RemoteKeys
  * rotation lock allows: the guide and the player are landscape layouts,
  * and portrait waits for its own design. Tablets, an unfolded phone, TVs
  * and windows of 600 dp and wider rotate freely ([landscapeOnPhones]).
+ * While the app shows Sports it asks for landscape on phones and tablets
+ * alike, past the rotation lock ([ScreenOrientation]).
  */
 open class TvActivity : Activity() {
     private lateinit var nsh: NshView
+    private val orientation =
+        ScreenOrientation(
+            windowed = { isInMultiWindowMode || isInPictureInPictureMode },
+            current = { requestedOrientation },
+            request = { requestedOrientation = it },
+        )
     private var hostMounted = false
 
     /** The mounted players (multiview mounts more than one). */
@@ -92,7 +99,7 @@ open class TvActivity : Activity() {
         nsh.registerComponent(NearbyComponent.NAME, ::NearbyComponent)
         nsh.registerComponent(ScannerComponent.NAME) { context -> ScannerComponent(this, context) }
         nsh.registerComponent(DeviceComponent.NAME) { context ->
-            DeviceComponent(context, ::updatePhoneOrientation, displayModes)
+            DeviceComponent(context, orientation, displayModes)
         }
         val gone = { p: PlayerComponent ->
             players.remove(p)
@@ -219,25 +226,14 @@ open class TvActivity : Activity() {
      * A phone's screen (smallest width under 600 dp, not a TV) asks for
      * landscape, either side as the rotation lock allows; anything wider,
      * such as a phone unfolded to a tablet's screen, gives the orientation
-     * back. In multi-window and picture in picture the window is not the
+     * back unless the app is asking for landscape (Sports). In multi-window and picture in picture the window is not the
      * screen (a tablet's split window can be narrower than 600 dp): it asks
      * for nothing there, and asks again when the window fills the screen
      * (a configuration change).
      */
     private fun landscapeOnPhones(config: Configuration) {
         val tv = DeviceSignals.tv(config.uiMode, packageManager.hasSystemFeature(PackageManager.FEATURE_LEANBACK))
-        updatePhoneOrientation(!tv && DeviceSignals.phone(DeviceSignals.displaySmallestDp(this, config)))
-    }
-
-    private fun updatePhoneOrientation(phone: Boolean) {
-        val windowed = isInMultiWindowMode || isInPictureInPictureMode
-        val wanted =
-            if (phone && !windowed) {
-                ActivityInfo.SCREEN_ORIENTATION_USER_LANDSCAPE
-            } else {
-                ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
-            }
-        if (requestedOrientation != wanted) requestedOrientation = wanted
+        orientation.device(phone = !tv && DeviceSignals.phone(DeviceSignals.displaySmallestDp(this, config)), tv = tv)
     }
 
     /** Draw under the system bars so their transient appearance leaves the layout in place. */

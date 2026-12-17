@@ -1,5 +1,6 @@
 package com.longbridge.nsh
 
+import android.content.pm.ActivityInfo
 import com.hantekllc.iptvrs.host.DeviceEvent
 import com.hantekllc.iptvrs.host.DeviceProps
 import com.hantekllc.iptvrs.host.DisplayConnection
@@ -8,6 +9,7 @@ import com.hantekllc.iptvrs.host.DisplayModeInfo
 import com.hantekllc.iptvrs.host.DisplayModeRequest
 import com.hantekllc.iptvrs.host.DisplayModeState
 import com.hantekllc.iptvrs.host.MatchPreference
+import com.hantekllc.iptvrs.host.ScreenOrientation
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -117,6 +119,28 @@ class DeviceContractTest {
             assertFalse("displayMode was set twice", "displayMode" in props)
             props["displayMode"] = request
         }
+
+        val orientations = mutableListOf<Int>()
+        private var requested = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+        override val orientation =
+            ScreenOrientation(
+                windowed = { false },
+                current = { requested },
+                request = {
+                    requested = it
+                    orientations.add(it)
+                },
+            )
+    }
+
+    @Test fun aFalseLandscapePropGivesTheOrientationBack() {
+        val seen = Seen()
+        assertTrue(seen.setProp("landscape", true))
+        assertTrue(seen.setProp("landscape", false))
+        assertEquals(
+            listOf(ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE, ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED),
+            seen.orientations,
+        )
     }
 
     @Test fun everyFixturePropReachesItsSetterWithItsValue() {
@@ -125,6 +149,7 @@ class DeviceContractTest {
             assertTrue("the host has no prop named $name", seen.setProp(name as String, value))
         }
         assertEquals(mapOf<String, Any?>("displayMode" to DisplayModeRequest(3, 7L)), seen.props)
+        assertEquals(listOf(ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE), seen.orientations)
         assertEquals(
             setOf("modeId", "request"),
             ((fixture("device-props.json") as Map<*, *>)["displayMode"] as Map<*, *>).keys,

@@ -85,6 +85,19 @@ impl Notice {
     }
 }
 
+/// Gives the main window a notice line, under the current owner, without
+/// drawing one.
+#[cfg(test)]
+pub(crate) fn provide_for_test() {
+    register(0, Some(Notice::new()));
+}
+
+/// What the main window's notice line says now.
+#[cfg(test)]
+pub(crate) fn shown_for_test() -> Option<String> {
+    untracked(|| notice_of(0)?.message())
+}
+
 /// Where a notice line sits in its window.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) enum Placement {

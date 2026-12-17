@@ -24,6 +24,10 @@ pub enum ErrorKind {
     /// nothing, so retrying cannot help until the viewer stops a stream or
     /// raises the setting.
     StreamLimit,
+    /// A recording holds the connection this stream needs, so Patina
+    /// opened nothing. Unlike [`ErrorKind::StreamLimit`] it is retried: the
+    /// recording ends by itself. The provider refused nothing.
+    RecordingReserved,
     /// The provider redirected an HTTPS stream to plain HTTP while
     /// HTTPS-to-HTTP redirects are disabled (#722).
     HttpsDowngrade,
@@ -89,9 +93,12 @@ impl ErrorKind {
             | Self::HttpsDowngrade => Cause::Fatal,
             Self::Http(401 | 403 | 429 | 458 | 509) => Cause::Refused,
             Self::Network => Cause::Network,
-            Self::Http(_) | Self::Ended | Self::Stalled | Self::Resolve | Self::Other => {
-                Cause::Transient
-            }
+            Self::Http(_)
+            | Self::Ended
+            | Self::Stalled
+            | Self::Resolve
+            | Self::RecordingReserved
+            | Self::Other => Cause::Transient,
         }
     }
 

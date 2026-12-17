@@ -44,6 +44,9 @@ pub struct Health {
     outage_since: Option<u64>,
     /// The failure card shown while retries go on behind it.
     card: Option<Failure>,
+    /// The last error was a recording holding the connection, and the
+    /// connection has not been reserved since.
+    recording_holds: bool,
 }
 
 impl Default for Health {
@@ -68,6 +71,7 @@ impl Health {
             reconnecting_since: None,
             outage_since: None,
             card: None,
+            recording_holds: false,
         }
     }
 
@@ -102,10 +106,14 @@ impl Health {
     /// What the viewer sees while waiting, at `now`: nothing while a stream
     /// that played reconnects for less than
     /// [`RetryPolicy::quiet_reconnect_ms`] (its last frame stays), then
-    /// "reconnecting" until it plays again; nothing behind the card.
+    /// "reconnecting" until it plays again; nothing behind the card. A wait
+    /// for a recording is said at once.
     pub fn indicator(&self, now: u64) -> Option<Waiting> {
         if self.card.is_some() {
             return None;
+        }
+        if self.recording_holds && matches!(self.phase, Phase::Resolving | Phase::Retrying { .. }) {
+            return Some(Waiting::Recording);
         }
         let reconnecting = Waiting::Reconnecting {
             attempt: self.attempts,
@@ -162,6 +170,7 @@ impl Health {
         self.reconnecting_since = None;
         self.outage_since = None;
         self.card = None;
+        self.recording_holds = false;
         self.enter(Phase::Resolving, now);
         self.session
     }
@@ -176,6 +185,7 @@ impl Health {
         self.reconnecting_since = None;
         self.outage_since = None;
         self.card = None;
+        self.recording_holds = false;
     }
 
     /// The viewer's "Try again": like [`Health::start`] with the same live
@@ -193,10 +203,22 @@ impl Health {
         }
         self.session += 1;
         self.card = None;
+        self.recording_holds = false;
         self.reconnecting_since = None;
         self.outage_since = None;
         self.enter(Phase::Resolving, now);
         Some(self.session)
+    }
+
+    /// Whether the wait said is for a recording.
+    pub fn waits_for_recording(&self) -> bool {
+        self.recording_holds
+    }
+
+    /// The stream's connection is reserved: nothing holds it any more, though
+    /// its address may still take a while.
+    pub fn reserved(&mut self) {
+        self.recording_holds = false;
     }
 
     /// The stream address is known and handed to the player.
@@ -280,6 +302,7 @@ impl Health {
             self.attempts = 0;
         }
         self.ready_since = None;
+        self.recording_holds = kind == ErrorKind::RecordingReserved;
         let since = *self.outage_since.get_or_insert(now);
         let p = self.policy;
         // A live URL can expire while paused or behind the provider's
@@ -510,6 +533,43 @@ mod tests {
         let r = h.on_error(ErrorKind::Network, "x".into(), 20_001).unwrap();
         assert_eq!(r.attempt, 1, "attempts were reset");
         assert_eq!(r.at_ms, 21_001, "the backoff starts again");
+    }
+
+    #[test]
+    fn a_wait_for_a_recording_is_said_until_the_connection_is_reserved() {
+        let mut h = Health::new(policy());
+        h.start(true, 0);
+        playing(&mut h, 0);
+        let r = h
+            .on_error(ErrorKind::RecordingReserved, "x".into(), 100)
+            .unwrap();
+        // At once, though a stream that played otherwise reconnects quietly.
+        assert_eq!(h.indicator(100), Some(Waiting::Recording));
+        assert!(h.due(r, r.at_ms));
+        assert_eq!(h.indicator(r.at_ms), Some(Waiting::Recording));
+        // Reserved: the address may still be on its way.
+        h.reserved();
+        assert_ne!(h.indicator(r.at_ms + 5_000), Some(Waiting::Recording));
+        h.on_error(ErrorKind::RecordingReserved, "x".into(), r.at_ms + 5);
+        // Another failure is not put down to the recording.
+        h.on_error(ErrorKind::Network, "x".into(), r.at_ms + 10);
+        assert_ne!(h.indicator(r.at_ms + 5_000), Some(Waiting::Recording));
+    }
+
+    #[test]
+    fn a_new_stream_and_a_reauthorized_one_wait_for_no_recording() {
+        let mut waiting = Health::new(policy());
+        waiting.start(true, 0);
+        playing(&mut waiting, 0);
+        waiting.on_error(ErrorKind::RecordingReserved, "x".into(), 100);
+
+        let mut changed = waiting.clone();
+        changed.start(true, 200);
+        assert_ne!(changed.indicator(200), Some(Waiting::Recording));
+
+        let mut reauthorized = waiting;
+        reauthorized.reauthorize(200);
+        assert_ne!(reauthorized.indicator(200), Some(Waiting::Recording));
     }
 
     #[test]
