@@ -1500,7 +1500,7 @@ fn open(
         return;
     };
     if target(ui, surface) != Some((channel, playback)) {
-        apply_open_target(ui, stream, surface, channel, playback);
+        publish(stream, surface, channel, playback);
     }
     if let Some(subject) = live_target(ui, channel) {
         let continuation = async move {
@@ -1521,7 +1521,7 @@ fn open(
                 && live_target(ui, channel).as_ref() == Some(&subject)
             {
                 if target(ui, surface) != Some((channel, playback)) {
-                    apply_open_target(ui, stream, surface, channel, playback);
+                    publish(stream, surface, channel, playback);
                 }
                 open_allowed(ui, native_player, surface, session);
             } else {
@@ -1770,7 +1770,7 @@ impl ArchivePageRequest {
             pending.and_then(|pending| pending.remap(&*crate::wiring::runtime_owner::schedule()))
         });
         if let Some((channel, playback)) = target {
-            apply_open_target(ui, stream, surface, channel, playback);
+            publish(stream, surface, channel, playback);
             open(ui, surface, session, Default::default(), None);
         } else {
             fail(
@@ -1782,16 +1782,6 @@ impl ArchivePageRequest {
             );
         }
     }
-}
-
-fn apply_open_target(
-    ui: Owner,
-    stream: Stream,
-    surface: usize,
-    channel: usize,
-    playback: Playback,
-) {
-    publish(stream, surface, channel, playback);
 }
 
 fn source_allowed(ui: Owner, player: Player, surface: usize) -> bool {
@@ -2121,7 +2111,7 @@ fn load_authorized(
                     return;
                 };
                 if target(ui, surface) != Some((channel, playback)) {
-                    apply_open_target(ui, stream, surface, channel, playback);
+                    publish(stream, surface, channel, playback);
                 }
             }
             publish_source(ui, player, surface, session, source, open_identity);
