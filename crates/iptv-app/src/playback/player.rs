@@ -241,12 +241,26 @@ pub(crate) fn begin_main(
     reset_browse();
     #[cfg(test)]
     observe(owner, StartPhase::BrowseReset);
-    command(owner, PlayerCommand::SetPlayback(playback));
-    command(owner, PlayerCommand::SetPlaying(Some(channel)));
+    publish(player.main(), 0, channel, playback);
     command(owner, PlayerCommand::SetPaused(false));
     #[cfg(test)]
     observe(owner, StartPhase::ChannelPublished);
     Some(mint_session(owner, player, channel))
+}
+
+/// A start publishes what its surface plays: the channel row and the mode
+/// as one write (a tile is always live, so its mode is already Live).
+fn publish(stream: Stream, surface: usize, channel: usize, playback: Playback) {
+    stream.play.show(Some(channel), playback);
+    // The cast handoff trace records what the main surface was given.
+    #[cfg(feature = "test-support")]
+    if surface == 0 {
+        crate::cast_handoff_trace::record_handoff_write(
+            crate::cast_handoff_trace::CastHandoffWrite::RemoteChannel(Some(channel)),
+        );
+    }
+    #[cfg(not(feature = "test-support"))]
+    let _ = surface;
 }
 
 /// Opens the stream of a [`begin_main`] start: a prepared source commits,
@@ -697,16 +711,11 @@ impl Player {
 /// What `surface` plays: surface 0 the playing channel as `playback`
 /// says, the others their channel live.
 pub fn target(owner: Owner, surface: usize) -> Option<(usize, Playback)> {
-    if surface == 0 {
-        let play = crate::root::player::surface_play_untracked(owner);
-        Some((play.channel()?, play.playback()))
-    } else {
-        let channel = crate::root::player::try_player(owner)?
-            .stream(surface)
-            .play
-            .row_untracked()?;
-        Some((channel, Playback::Live))
-    }
+    let play = crate::root::player::try_player(owner)?
+        .stream(surface)
+        .play
+        .get_untracked();
+    Some((play.channel()?, play.playback()))
 }
 
 /// `f` after `delay`, under the app's owner.
@@ -1782,20 +1791,7 @@ fn apply_open_target(
     channel: usize,
     playback: Playback,
 ) {
-    batch(|| {
-        if surface == 0 {
-            crate::root::player::command(
-                ui,
-                crate::root::player::PlayerCommand::SetPlaying(Some(channel)),
-            );
-            crate::root::player::command(
-                ui,
-                crate::root::player::PlayerCommand::SetPlayback(playback),
-            );
-        } else {
-            stream.play.set_row(Some(channel));
-        }
-    });
+    publish(stream, surface, channel, playback);
 }
 
 fn source_allowed(ui: Owner, player: Player, surface: usize) -> bool {

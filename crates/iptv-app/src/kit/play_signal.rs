@@ -41,6 +41,10 @@ impl PlaySignal {
         self.value.get()
     }
 
+    pub(crate) fn get_untracked(self) -> SurfacePlay {
+        self.value.get_untracked()
+    }
+
     /// The playing channel row (tracks only the row).
     pub(crate) fn row(self) -> Option<usize> {
         self.row.get()
@@ -57,6 +61,17 @@ impl PlaySignal {
 
     pub(crate) fn mode_untracked(self) -> Playback {
         self.mode.get_untracked()
+    }
+
+    /// Writes the row and the mode together: one notification, never a mode
+    /// beside the previous row.
+    pub(crate) fn show(self, row: Option<usize>, mode: Playback) {
+        self.value.set(
+            self.value
+                .get_untracked()
+                .with_channel(row)
+                .with_playback(mode),
+        );
     }
 
     /// Writes the row. An equal value notifies nobody (`Signal::set`), as the

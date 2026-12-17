@@ -18,8 +18,8 @@ use nsh_core::prelude::*;
 
 #[cfg(feature = "test-support")]
 use crate::cast_handoff_trace::{CastHandoffWrite, record_handoff_write};
-use crate::kit::tune_ticket::TuneIntent;
 use crate::kit::play_signal::PlaySignal;
+use crate::kit::tune_ticket::TuneIntent;
 use crate::{Playback, SurfacePlay};
 
 /// Runtime data used when saving a window's picture choice.

@@ -443,6 +443,54 @@ const EXPECTED_SUBSCRIPTIONS: &str = concat!(
     "live surface_channel_mode: playing playback\n",
 );
 
+/// A start publishes its channel and mode as one write (`PlaySignal::show`):
+/// a reader of both runs once even when the mode and the row would land in
+/// separate rounds (each `ui.run` below is one round), where two writes run
+/// it twice; writing what is already shown notifies nobody.
+#[test]
+fn a_start_publishes_the_row_and_the_mode_as_one_write() {
+    run_seeded_async(SeedOptions::default(), |env| {
+        Box::pin(async move {
+            let fx = FixtureStores::new(Rc::clone(&env.runtime));
+            let ui = fx.owner;
+            let runs_after = |change: &dyn Fn(PlaySignal)| {
+                let play = PlaySignal::new();
+                let runs = Rc::new(Cell::new(0));
+                let count = Rc::clone(&runs);
+                ui.run(|| {
+                    effect(move || {
+                        touch(play.get());
+                        count.set(count.get() + 1);
+                    });
+                });
+                let first = runs.get();
+                change(play);
+                runs.get() - first
+            };
+            let catch_up = playback(Pb::CatchUp);
+            let show = |play: PlaySignal| ui.run(|| play.show(Some(2), catch_up));
+            assert_eq!(runs_after(&show), 1, "one write, one run");
+            assert_eq!(
+                runs_after(&|play| {
+                    ui.run(|| play.set_mode(catch_up));
+                    ui.run(|| play.set_row(Some(2)));
+                }),
+                2,
+                "the mode and the row as two writes are two runs"
+            );
+            assert_eq!(
+                runs_after(&|play| {
+                    show(play);
+                    show(play);
+                }),
+                1,
+                "the same value again notifies nobody"
+            );
+            fx.dispose();
+        })
+    });
+}
+
 /// Startup resume plays a channel before the guide has a row for it:
 /// `playing` stays `None`, so the reads see no channel and no playback while
 /// the main stream has a key. Pinned as it is.
