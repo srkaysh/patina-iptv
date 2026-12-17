@@ -190,7 +190,7 @@ fn put(store: PlayerStore, vod: Vod, recorded: Recorded, state: State) {
 }
 
 /// The spellings of "channel 4 plays live" the code has today:
-/// `is_playing_live_untracked`, `kind().live_channel()`, `can_cast_live`
+/// `surface().plays_live(4)`, `surface().content().live_channel()`, `can_cast_live`
 /// (any channel, surface 0, nothing else open), and `player::target(0)`.
 #[test]
 fn the_spellings_of_plays_live_agree_on_what_the_starts_produce() {
@@ -210,7 +210,7 @@ fn the_spellings_of_plays_live_agree_on_what_the_starts_produce() {
                     )
                 })
             };
-            // (is_playing_live, kind, can_cast_live, target)
+            // (plays_live, content, can_cast_live, target)
             assert_eq!(spellings(State::Nothing), (false, false, false, false));
             assert_eq!(spellings(State::Live), (true, true, true, true));
             assert_eq!(
@@ -247,7 +247,7 @@ fn the_spellings_of_plays_live_disagree_only_on_inconsistent_inputs() {
                     )
                 })
             };
-            // (is_playing_live, kind, can_cast_live, target)
+            // (plays_live, content, can_cast_live, target)
             assert_eq!(spellings(State::LiveAndVod), (true, false, true, true));
             assert_eq!(
                 spellings(State::LiveAndRecording),
@@ -340,11 +340,8 @@ fn touch<T>(value: T) {
 #[test]
 fn each_read_subscribes_to_exactly_these_inputs() {
     type Read = fn(crate::stores::player::PlaybackFacts);
-    let reads: [(&str, Read); 13] = [
+    let reads: [(&str, Read); 12] = [
         ("playing_channel", |f| touch(f.playing_channel())),
-        ("is_playing_live_untracked", |f| {
-            touch(untracked(|| f.surface()).plays_live(4))
-        }),
         ("is_paused", |f| touch(f.is_paused())),
         ("stream_key", |f| touch(f.stream_key())),
         ("main_stream_key", |f| touch(f.main_stream_key())),
@@ -420,7 +417,6 @@ fn each_read_subscribes_to_exactly_these_inputs() {
 
 const EXPECTED_SUBSCRIPTIONS: &str = concat!(
     "nothing playing_channel: playing\n",
-    "nothing is_playing_live_untracked: \n",
     "nothing is_paused: paused\n",
     "nothing stream_key: stream_key vod recorded\n",
     "nothing main_stream_key: main_key\n",
@@ -433,7 +429,6 @@ const EXPECTED_SUBSCRIPTIONS: &str = concat!(
     "nothing surface: playing playback vod recorded\n",
     "nothing surface_channel_mode: playing playback\n",
     "live playing_channel: playing\n",
-    "live is_playing_live_untracked: \n",
     "live is_paused: paused\n",
     "live stream_key: stream_key vod recorded\n",
     "live main_stream_key: main_key\n",

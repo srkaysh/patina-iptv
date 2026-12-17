@@ -176,10 +176,7 @@ impl PreviousPlayback {
             return;
         }
         let ui = pending.ui;
-        if !current()
-            || crate::root::player::surface_play_untracked(ui).has_active_playback()
-            || crate::root::external_player::active(ui).is_some()
-        {
+        if !current() || taken(ui) {
             return;
         }
         let Some((channel, playback)) = self.remap(&*crate::wiring::runtime_owner::schedule())
@@ -208,6 +205,14 @@ impl PreviousPlayback {
             pending.owner.parental_end_transfer(&target);
         }
     }
+}
+
+/// Something started while the external player ran (a channel, a movie, a
+/// recording, or another external session): the channel it interrupted is
+/// not restored over that.
+fn taken(ui: nsh_core::prelude::Owner) -> bool {
+    crate::root::player::surface_play_untracked(ui).has_active_playback()
+        || crate::root::external_player::active(ui).is_some()
 }
 
 fn group(owner: nsh_core::prelude::Owner) -> Option<(ListId, usize)> {
@@ -572,4 +577,79 @@ async fn connect_handoff(
 
 fn unavailable() {
     crate::kit::toast::notify(tr("Could not open this channel in an external player."));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::root::player::PlayerCommand;
+    use crate::stores::fakes::playback_controllers_tests::{
+        FixtureStores, sample_job, sample_vod,
+        seeded::{SeedOptions, run_seeded_async},
+        with_fixture,
+    };
+
+    const CATCH_UP: Playback = Playback::CatchUp {
+        start: 600,
+        offset: 0,
+        window: None,
+    };
+
+    /// No timers, clocks, files or ports: each test reads what the call
+    /// wrote on return, in its own fixture owner (`docs/test-stability.md`).
+    fn playing(fx: &FixtureStores, channel: usize, playback: Playback) {
+        crate::root::player::command(fx.owner, PlayerCommand::SetPlayback(playback));
+        crate::root::player::command(fx.owner, PlayerCommand::SetPlaying(Some(channel)));
+    }
+
+    /// What the handoff remembers of the interrupted playback: the channel,
+    /// and for catch-up the archive position; nothing for nothing. It needs a
+    /// schedule with a playback authority, so the seeded runtime serves it.
+    #[test]
+    fn a_handoff_remembers_the_live_channel_or_the_archive_it_interrupted() {
+        run_seeded_async(SeedOptions::default(), |env| {
+            Box::pin(async move {
+                let fx = FixtureStores::new(std::rc::Rc::clone(&env.runtime));
+                let ui = fx.owner;
+                assert!(PreviousPlayback::capture(ui).is_none(), "nothing played");
+
+                playing(&fx, 0, Playback::Live);
+                let live = PreviousPlayback::capture(ui).expect("a live channel");
+                assert!(live.archive.is_none(), "live has no archive position");
+
+                playing(&fx, 0, CATCH_UP);
+                let archive = PreviousPlayback::capture(ui).expect("a catch-up channel");
+                assert!(archive.archive.is_some(), "catch-up keeps its position");
+                fx.dispose();
+            })
+        });
+    }
+
+    /// The interrupted channel is not restored over anything that started
+    /// meanwhile: a channel, a movie or a recording.
+    #[test]
+    fn nothing_is_restored_over_a_channel_a_movie_or_a_recording() {
+        with_fixture(|fx| {
+            let ui = fx.owner;
+            assert!(!taken(ui), "nothing plays: restore may go on");
+
+            playing(&fx, 0, Playback::Live);
+            assert!(taken(ui), "a channel plays");
+            crate::root::player::command(ui, PlayerCommand::SetPlaying(None));
+            assert!(!taken(ui));
+
+            fx.player.vod.set(Some(sample_vod("Generated movie")));
+            assert!(taken(ui), "a movie plays");
+            fx.player.vod.set(None);
+            assert!(!taken(ui));
+
+            fx.player
+                .recorded
+                .set(Some(sample_job("Generated recording")));
+            assert!(taken(ui), "a recording plays");
+            fx.player.recorded.set(None);
+            assert!(!taken(ui));
+            fx.dispose();
+        });
+    }
 }

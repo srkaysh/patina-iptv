@@ -127,11 +127,6 @@ impl SurfacePlay {
     pub fn plays(self, channel: usize, playback: Playback) -> bool {
         self.channel == Some(channel) && self.playback == playback
     }
-
-    /// Some channel plays live (what casting asks, on surface 0).
-    pub fn has_live_channel(self) -> bool {
-        self.channel.is_some() && self.playback == Playback::Live
-    }
 }
 
 #[cfg(test)]
@@ -184,7 +179,7 @@ mod tests {
     #[test]
     fn the_questions_follow_the_inputs() {
         let live = SurfacePlay::new(Some(4), Playback::Live, false, false);
-        assert!(live.plays_live(4) && !live.plays_live(5) && live.has_live_channel());
+        assert!(live.plays_live(4) && !live.plays_live(5));
         assert!(live.has_active_playback() && !live.is_on_demand() && !live.is_replay());
 
         let replay = SurfacePlay::new(Some(4), catch_up(), false, false);
@@ -192,7 +187,6 @@ mod tests {
 
         let movie = SurfacePlay::new(None, Playback::Live, true, false);
         assert!(movie.is_on_demand() && movie.is_replay() && movie.has_active_playback());
-        assert!(!movie.has_live_channel());
 
         let nothing = SurfacePlay::new(None, Playback::Live, false, false);
         assert!(!nothing.has_active_playback() && !nothing.is_replay());
