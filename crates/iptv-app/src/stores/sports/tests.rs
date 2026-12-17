@@ -3390,7 +3390,7 @@ fn a_failed_saved_club_stays_focused_with_retry_in_mixed_today() {
 }
 
 #[test]
-fn hub_ok_keeps_snapshot_order_for_live_only_feeds_in_every_league() {
+fn hub_ok_takes_the_hubs_first_live_only_feed_in_every_league() {
     let played = Rc::new(RefCell::new(Vec::new()));
     let log = Rc::clone(&played);
     for league in ["nfl", "nba", "ncaaf", "ncaab", "premier-league"] {
@@ -3418,7 +3418,7 @@ fn hub_ok_keeps_snapshot_order_for_live_only_feeds_in_every_league() {
                 store.activate_focused();
                 assert_eq!(
                     played.borrow_mut().pop(),
-                    Some(("Generated Alpha".into(), PlaybackIntent::Live, false)),
+                    Some(("Generated Beta".into(), PlaybackIntent::Live, false)),
                     "{league}"
                 );
             },
@@ -3794,10 +3794,10 @@ fn team_feeds_bulk_save_individual_override_and_reset_keep_trust_first() {
     );
 }
 
-/// With nothing saved, OK takes the first listed feed while the panel's
-/// order, which the failover follows, puts the favorite first.
+/// With nothing saved, OK takes the feed the hub ranks first, as the
+/// failover does (owner decision 28).
 #[test]
-fn ok_takes_the_listed_feed_where_the_panel_ranks_the_favorite_first() {
+fn ok_takes_the_favorite_over_the_feed_listed_first() {
     with_store(
         Hooks {
             favorite_channel: Rc::new(|option| option.name == "Generated Favorite"),
@@ -3812,7 +3812,10 @@ fn ok_takes_the_listed_feed_where_the_panel_ranks_the_favorite_first() {
                 options: vec![listed.clone(), favorite.clone()],
                 ..Snapshot::default()
             }));
-            assert_eq!(store.preferred_live_choice(&live.key), Some(listed));
+            assert_eq!(
+                store.preferred_live_choice(&live.key),
+                Some(favorite.clone())
+            );
             assert_eq!(store.choices(&live.key, ChoiceOrder::PANEL)[0], favorite);
         },
     );

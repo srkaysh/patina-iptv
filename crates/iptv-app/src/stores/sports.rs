@@ -2548,7 +2548,6 @@ impl SportsStore {
             .iter()
             .map(|t| schedule_team_key(&event.league, t))
             .collect();
-        let listed = self.choices(key, ChoiceOrder::SNAPSHOT);
         let feeds: Vec<sports::Feed> = ranked
             .iter()
             .map(|choice| {
@@ -2565,9 +2564,6 @@ impl SportsStore {
                     )
                     .is_some(),
                     preferred: team_feed.is_some(),
-                    start_over: choice.start_over,
-                    asks: self.asks_at(choice, now),
-                    listed: listed.iter().position(|entry| entry == choice),
                 }
             })
             .collect();
