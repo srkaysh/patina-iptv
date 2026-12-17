@@ -9,7 +9,7 @@ use super::*;
 use crate::playback::player_windows;
 
 /// Blocks Beta (channel 1) in the guide and waits for the schedule to say so.
-async fn block_beta(env: &SeededEnv) {
+pub(crate) async fn block_beta(env: &SeededEnv) {
     let rt = &env.runtime;
     iptv_runtime::commands::set_guide_block(
         rt,

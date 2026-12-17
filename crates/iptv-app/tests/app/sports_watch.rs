@@ -39,6 +39,8 @@ mod lineup;
 mod present_started;
 #[path = "sports_state_regressions.rs"]
 mod regressions;
+#[path = "sports_stalker_pins.rs"]
+mod stalker_pins;
 #[path = "sports_tune_lifecycle.rs"]
 mod tune_lifecycle;
 #[path = "tune_sequences_sports.rs"]

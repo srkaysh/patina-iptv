@@ -165,6 +165,7 @@ root/live_tune.rs	bind	command	-
 root/live_tune.rs	cast_return	builder-or-workflow	-
 root/live_tune.rs	cast_set_paused	builder-or-workflow	-
 root/live_tune.rs	cast_stop_local	builder-or-workflow	-
+root/live_tune.rs	commit_driven	forwarder	-
 root/live_tune.rs	enforce	builder-or-workflow	-
 root/live_tune.rs	enter	forwarder	-
 root/live_tune.rs	enter_after	builder-or-workflow	-
@@ -172,6 +173,7 @@ root/live_tune.rs	on_browse	command	-
 root/live_tune.rs	on_player_report	builder-or-workflow	-
 root/live_tune.rs	play_recent	builder-or-workflow	-
 root/live_tune.rs	player_listener	builder-or-workflow	-
+root/live_tune.rs	reserve_driven	forwarder	-
 root/live_tune.rs	retire	builder-or-workflow	-
 root/live_tune.rs	switch_delay_ticket	fact	-
 root/live_tune.rs	tune	forwarder	-

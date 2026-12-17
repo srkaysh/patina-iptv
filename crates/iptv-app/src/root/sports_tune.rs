@@ -2,7 +2,7 @@
 
 use std::{cell::Cell, rc::Rc, time::Duration};
 
-use iptv_core::{parental::Target, playback::PlaySource};
+use iptv_core::parental::Target;
 use iptv_guide::playback::{Archive, Resolution, ResolutionAuthority};
 use iptv_presentation::playback::tune::{Event, Kind as WorkKind, Why, Work};
 use iptv_presentation::playback::{LiveHistoryTiming, Reopen};
@@ -10,7 +10,7 @@ use iptv_runtime::{
     Runtime,
     inspection::InspectionControl,
     model::{LiveViewingCapacity, SourceId, StreamPurpose},
-    parental::{Committed, Held, Reserved, VerifiedGrant, ViewingKind, ViewingRequest},
+    parental::{Held, VerifiedGrant},
     sports::{SportsAdmission, SportsOption},
 };
 use nsh_core::prelude::{
@@ -21,7 +21,7 @@ use crate::{
     Playback,
     kit::tune_ticket::{TuneId, TuneKind, TuneRequest},
     playback::player::{self, PreparedOpen},
-    root::live_tune::{Link, LiveTuneEpoch, Stage},
+    root::live_tune::{Driven, DrivenStop, Link, LiveTuneEpoch, Stage},
     stores::window::WindowSet,
     wiring::{schedule_clock::now, viewing::live_target},
 };
@@ -80,7 +80,6 @@ struct DeferredTilePrompt {
     request: Rc<Request>,
     required: Target,
     waits: Waits,
-    prepared: Option<Prepared>,
 }
 
 impl Pending {
@@ -236,14 +235,7 @@ fn drain_deferred_tile_prompts(ui: Owner) {
         })
         .flatten();
     if let Some(deferred) = next {
-        ui.run(|| {
-            prompt(
-                deferred.request,
-                deferred.required,
-                deferred.waits,
-                deferred.prepared,
-            )
-        });
+        ui.run(|| prompt(deferred.request, deferred.required, deferred.waits));
     }
 }
 
@@ -622,11 +614,11 @@ fn dispatch(request: Rc<Request>, delayed: bool) {
     let likely_promotion = request.destination == Destination::Main
         && playing_action(ui, &request.choice) == Some(request.action);
     if delay_ms == 0 || request.reopen || likely_promotion {
-        verify(request, None, Waits::default(), None);
+        verify(request, None, Waits::default());
     } else {
         ui.run(|| {
             let _task = set_timeout(Duration::from_millis(delay_ms), move || {
-                verify(request, None, Waits::default(), None);
+                verify(request, None, Waits::default());
             });
         });
     }
@@ -638,12 +630,7 @@ struct Waits {
     capacity_waited: bool,
 }
 
-fn verify(
-    request: Rc<Request>,
-    grant: Option<VerifiedGrant>,
-    waits: Waits,
-    prepared: Option<Prepared>,
-) {
+fn verify(request: Rc<Request>, grant: Option<VerifiedGrant>, waits: Waits) {
     if !request.current() {
         return;
     }
@@ -654,7 +641,7 @@ fn verify(
         }
         let ui = request.ui;
         match result {
-            Ok(admission) => ui.run(|| admit(request, admission, grant, waits, prepared)),
+            Ok(admission) => ui.run(|| admit(request, admission, grant, waits)),
             Err(_) => request.reject(),
         }
     });
@@ -681,10 +668,15 @@ fn same_opening(prepared: Playback, current: Playback) -> bool {
     }
 }
 
-struct Prepared {
+/// What `admit` settled about the stream to open: the airing's playback and
+/// authority, the guide row it was read from, and the guide's own answer for the
+/// stream. A provider lookup (a Stalker link) is not made here: the PIN comes
+/// first (3e), so the lookup is `prepare`'s, after the reservation.
+struct Opening {
     playback: Playback,
     authority: ResolutionAuthority,
-    source: PlaySource,
+    channel: usize,
+    resolution: Resolution,
 }
 
 fn admit(
@@ -692,7 +684,6 @@ fn admit(
     admission: SportsAdmission,
     grant: Option<VerifiedGrant>,
     mut waits: Waits,
-    prepared: Option<Prepared>,
 ) {
     let Some((channel, playback)) = request.selection(&admission) else {
         request.reject();
@@ -759,7 +750,7 @@ fn admit(
                 );
                 crate::wiring::tasks::spawn_in_app(async move {
                     wait.await;
-                    verify(request, grant, waits, prepared);
+                    verify(request, grant, waits);
                 });
                 return;
             }
@@ -770,64 +761,31 @@ fn admit(
         }
     }
 
-    if grant.is_none() && !owner.parental_allowed(&target) {
-        if waits.pin_requested {
-            request.reject();
-        } else {
-            prompt(request, target, waits, prepared);
-        }
-        return;
-    }
-
-    let source_input = match prepared {
-        Some(prepared)
-            if prepared.authority == authority && same_opening(prepared.playback, playback) =>
-        {
-            prepared.source
-        }
-        Some(_) => {
+    // The guide's own answer for the stream. The PIN is the reservation's
+    // (`reserve_driven` answers `Pin`), and a provider lookup follows it in
+    // `prepare`: no request to the provider before the PIN.
+    let resolution = match player::guide_stream_resolution(&*schedule, channel, playback) {
+        Some(Resolution::Unavailable(_)) | None => {
             request.reject();
             return;
         }
-        None => match player::guide_stream_resolution(&*schedule, channel, playback) {
-            Some(Resolution::Play(source)) => source,
-            Some(resolution @ Resolution::StalkerLink(_)) => {
-                let lookup = owner.resolve_stream(
-                    request.destination.purpose(),
-                    resolution,
-                    Runtime::playback_context(&*schedule, channel),
-                );
-                crate::wiring::tasks::spawn_in_app(async move {
-                    match lookup.await {
-                        Ok(source) => verify(
-                            request,
-                            grant,
-                            waits,
-                            Some(Prepared {
-                                playback,
-                                authority,
-                                source,
-                            }),
-                        ),
-                        Err(_) => request.reject(),
-                    }
-                });
-                return;
-            }
-            Some(Resolution::Unavailable(_)) | None => {
-                request.reject();
-                return;
-            }
-        },
+        Some(resolution) => resolution,
     };
 
     let Some(prior_session) = player::surface_session(ui, request.destination.slot()) else {
         request.reject();
         return;
     };
-    let viewing = viewing_request(surface, source, &option.channel.channel, playback, &target);
-    match owner.reserve_viewing_for(&viewing, grant.as_ref()) {
-        Reserved::Held(held) => {
+    let start = driven(
+        surface,
+        channel,
+        playback,
+        source,
+        &option.channel.channel,
+        &target,
+    );
+    match crate::root::live_tune::reserve_driven(ui, &start, grant) {
+        Ok((held, grant)) => {
             let Some(revision) = held.revision else {
                 request.reject();
                 return;
@@ -843,50 +801,40 @@ fn admit(
                 admission,
                 stage,
                 grant,
-                Prepared {
+                Opening {
                     playback,
                     authority,
-                    source: source_input,
+                    channel,
+                    resolution,
                 },
             );
         }
-        Reserved::ParentalRequired(required) if !waits.pin_requested => {
-            prompt(
-                request,
-                required,
-                waits,
-                Some(Prepared {
-                    playback,
-                    authority,
-                    source: source_input,
-                }),
-            );
+        Err(DrivenStop::Pin(required)) if !waits.pin_requested => {
+            prompt(request, required, waits);
         }
-        Reserved::CapacityFull | Reserved::ParentalRequired(_) => {
+        Err(DrivenStop::Refused | DrivenStop::Pin(_)) => {
             request.reject();
         }
     }
 }
 
-/// What a Sports start asks of the runtime, for the reservation and again for
-/// the commit: the same facts, so the two cannot disagree. A live start may
+/// A Sports start as the admission pipeline sees it: the same facts for the
+/// reservation and the commit, so the two cannot disagree. A live start may
 /// share a provider stream; any other opens an independent archive input.
-fn viewing_request<'a>(
+fn driven<'a>(
     surface: usize,
+    channel: usize,
+    playback: Playback,
     source: SourceId,
     key: &'a str,
-    playback: Playback,
     target: &'a Target,
-) -> ViewingRequest<'a> {
-    ViewingRequest {
+) -> Driven<'a> {
+    Driven {
         surface,
-        source: Some((source, key)),
-        kind: if playback == Playback::Live {
-            ViewingKind::Live
-        } else {
-            ViewingKind::Archive
-        },
-        target: Some(target),
+        channel,
+        playback,
+        source: (source, key),
+        target,
     }
 }
 
@@ -896,26 +844,7 @@ fn leaving_on(surface: usize, playing: Option<Target>) -> Option<Target> {
     playing.filter(|_| surface == 0)
 }
 
-/// The runtime's commit for a Sports start, on every surface: the grant, the
-/// content left and "an unblocked channel played". `None` when it refuses; the
-/// reservation is then still held, for the rejection to release. Opening the
-/// game takes the [`Committed`] it returns, so a refusal cannot be carried on
-/// from.
-fn commit_start(
-    owner: &Runtime,
-    stage: Stage,
-    viewing: &ViewingRequest<'_>,
-    grant: Option<VerifiedGrant>,
-    leaving: Option<&Target>,
-) -> Option<Committed> {
-    let held = Held {
-        surface: stage.surface,
-        revision: Some(stage.revision),
-    };
-    owner.commit_viewing(held, viewing, grant, leaving).ok()
-}
-
-fn prompt(request: Rc<Request>, required: Target, mut waits: Waits, prepared: Option<Prepared>) {
+fn prompt(request: Rc<Request>, required: Target, mut waits: Waits) {
     let Some(parental) = request.ui.run(WindowSet::lookup).parental() else {
         request.reject();
         return;
@@ -935,7 +864,6 @@ fn prompt(request: Rc<Request>, required: Target, mut waits: Waits, prepared: Op
                     request,
                     required,
                     waits,
-                    prepared,
                 });
                 #[cfg(feature = "test-support")]
                 crate::test_support::playback::record_deferred_tile_prompt();
@@ -963,7 +891,7 @@ fn prompt(request: Rc<Request>, required: Target, mut waits: Waits, prepared: Op
             if let Some(guard) = &grant_guard {
                 guard.release();
             }
-            verify(request, grant, waits, prepared);
+            verify(request, grant, waits);
         },
         move || {
             if let Some(guard) = &cancel_guard {
@@ -974,11 +902,16 @@ fn prompt(request: Rc<Request>, required: Target, mut waits: Waits, prepared: Op
     );
 }
 
-fn local_allowed(ui: Owner, owner: &Runtime, channel: usize) -> bool {
+/// Sports' own cast rule: any cast target refuses a start, silently (B4b
+/// replaces it with Live TV's).
+fn cast_allows_local(ui: Owner, owner: &Runtime) -> bool {
     !untracked(|| crate::root::cast::is_busy(ui))
         && owner.cast_target().is_none()
         && !crate::root::cast::refuse_local_playback(ui)
-        && player::allow_guide_channel(channel)
+}
+
+fn local_allowed(ui: Owner, owner: &Runtime, channel: usize) -> bool {
+    cast_allows_local(ui, owner) && player::allow_guide_channel(channel)
 }
 
 /// The existing player remains the visible session while the candidate relay
@@ -988,20 +921,46 @@ fn prepare(
     admission: SportsAdmission,
     stage: Stage,
     grant: Option<VerifiedGrant>,
-    prepared: Prepared,
+    prepared: Opening,
 ) {
     let owner = &request.owner;
     let option = admission.option();
     let source_id = SourceId(option.channel.source);
     let channel_key = option.channel.channel.clone();
-    let mut input = prepared.source;
-    owner.apply_user_agent(&mut input.headers);
-    input.allow_https_downgrade = owner.allows_https_downgrade();
+    // The provider lookup, if the stream needs one, starts here: after the PIN
+    // and the reservation, in the row `admit` read it from.
+    let (ready, lookup) = match prepared.resolution {
+        Resolution::Play(source) => (Some(source), None),
+        resolution => (
+            None,
+            Some(owner.resolve_stream(
+                request.destination.purpose(),
+                resolution,
+                Runtime::playback_context(&*owner.schedule(), prepared.channel),
+            )),
+        ),
+    };
 
     let live = prepared.playback == Playback::Live;
     let prepared_playback = prepared.playback;
     let continuation = async move {
         let owner = &request.owner;
+        let looked_up = match (ready, lookup) {
+            (Some(source), _) => Some(source),
+            (None, Some(lookup)) => lookup.await.ok(),
+            (None, None) => None,
+        };
+        if !request.current() {
+            request.finish();
+            request.late(stage);
+            return;
+        }
+        let Some(mut input) = looked_up else {
+            request.reject();
+            return;
+        };
+        owner.apply_user_agent(&mut input.headers);
+        input.allow_https_downgrade = owner.allows_https_downgrade();
         let source = if live {
             owner
                 .prepare_live_source(
@@ -1050,7 +1009,7 @@ fn prepare(
         let ui = request.ui;
         let ready = {
             let owner = &request.owner;
-            local_allowed(ui, owner, channel)
+            cast_allows_local(ui, owner)
                 && player::surface_session(ui, request.destination.slot()) == Some(stage.prior)
                 && same_opening(prepared.playback, current)
                 && request.destination.surface(ui, channel) == Some(stage.surface)
@@ -1078,15 +1037,20 @@ fn prepare(
                     stage.surface,
                     crate::root::player::playing_untracked(ui).and_then(|row| live_target(ui, row)),
                 );
-                let viewing = viewing_request(
+                let start = driven(
                     stage.surface,
+                    channel,
+                    prepared_playback,
                     source_id,
                     &channel_key,
-                    prepared_playback,
                     &target,
                 );
-                let Some(committed) =
-                    commit_start(&request.owner, stage, &viewing, grant, leaving.as_ref())
+                let held = Held {
+                    surface: stage.surface,
+                    revision: Some(stage.revision),
+                };
+                let Ok(committed) =
+                    crate::root::live_tune::commit_driven(ui, &start, held, grant, leaving)
                 else {
                     return false;
                 };
@@ -1212,15 +1176,34 @@ mod parked_tests;
 mod tests {
     use super::*;
     use crate::root::live_tune::stage_active;
+    use iptv_runtime::parental::{Reserved, ViewingKind};
 
+    /// A start as `admit` and `prepare` build it (channel row 0: the unit
+    /// tests have no guide to block it).
+    fn viewing_request<'a>(
+        surface: usize,
+        source: SourceId,
+        key: &'a str,
+        playback: Playback,
+        target: &'a Target,
+    ) -> Driven<'a> {
+        driven(surface, 0, playback, source, key, target)
+    }
+
+    /// The runtime's commit for a Sports start, after the guards: the same
+    /// call `prepare` makes, and the [`Committed`] it hands on.
     fn committed(
         owner: &Runtime,
         stage: Stage,
-        viewing: &ViewingRequest<'_>,
+        start: &Driven<'_>,
         grant: Option<VerifiedGrant>,
         leaving: Option<&Target>,
     ) -> bool {
-        commit_start(owner, stage, viewing, grant, leaving).is_some()
+        let held = Held {
+            surface: stage.surface,
+            revision: Some(stage.revision),
+        };
+        start.settle(owner, held, grant, leaving.cloned()).is_ok()
     }
 
     // Step B2: what a Sports start asks of the runtime, and what it does with the
@@ -1232,7 +1215,8 @@ mod tests {
     fn a_sports_start_asks_the_runtime_for_the_same_facts_twice() {
         let source = SourceId(7);
         let target = Target::live(7, "chan-a");
-        let live = viewing_request(1, source, "chan-a", Playback::Live, &target);
+        let live_start = viewing_request(1, source, "chan-a", Playback::Live, &target);
+        let live = live_start.request();
         assert_eq!(live.surface, 1);
         assert_eq!(live.source, Some((source, "chan-a")));
         assert_eq!(live.kind, ViewingKind::Live);
@@ -1250,7 +1234,9 @@ mod tests {
             }),
         };
         assert_eq!(
-            viewing_request(0, source, "chan-a", replay, &target).kind,
+            viewing_request(0, source, "chan-a", replay, &target)
+                .request()
+                .kind,
             ViewingKind::Archive
         );
     }
@@ -1321,7 +1307,8 @@ mod tests {
         playback: Playback,
     ) -> Stage {
         let viewing = viewing_request(surface, env.source_id, &target.id, playback, target);
-        let Reserved::Held(held) = env.runtime.reserve_viewing_for(&viewing, grant) else {
+        let Reserved::Held(held) = env.runtime.reserve_viewing_for(&viewing.request(), grant)
+        else {
             panic!("the reservation was refused")
         };
         Stage {
@@ -1488,7 +1475,7 @@ mod tests {
                 let (blocked, _) = protected(&env, "every_time").await;
                 let viewing = viewing_request(1, env.source_id, "chan-a", Playback::Live, &blocked);
                 assert_eq!(
-                    env.runtime.reserve_viewing_for(&viewing, None),
+                    env.runtime.reserve_viewing_for(&viewing.request(), None),
                     Reserved::ParentalRequired(blocked.clone())
                 );
                 assert_eq!(env.runtime.viewing_reservation_revision(1), None);
@@ -1602,6 +1589,50 @@ mod tests {
                     .expect("clear runtime cast target");
                 assert!(env.runtime.cast_target().is_none());
                 assert!(local_allowed(ui, &env.runtime, 0));
+
+                fx.dispose();
+            })
+        });
+    }
+
+    /// The guide's block is the commit's guard, run again after the stream is
+    /// prepared: a block published meanwhile refuses the start, and the
+    /// reservation stays for the caller to release (its tune state then
+    /// restores what played before).
+    #[test]
+    fn a_guide_block_published_while_a_start_prepares_refuses_its_commit() {
+        use crate::stores::fakes::playback_controllers_tests::{
+            FixtureStores,
+            seeded::{SeedOptions, run_seeded_async},
+            tile::block_beta,
+        };
+
+        run_seeded_async(SeedOptions::default(), |env| {
+            Box::pin(async move {
+                let fx = FixtureStores::new(Rc::clone(&env.runtime));
+                let ui = fx.owner;
+                let target = Target::live(env.source_id.0, &env.beta_key);
+                // Beta is guide row 1; a tile is surface 1.
+                let beta = driven(1, 1, Playback::Live, env.source_id, &env.beta_key, &target);
+
+                // Control: unblocked, the same start commits.
+                let (held, grant) = crate::root::live_tune::reserve_driven(ui, &beta, None)
+                    .unwrap_or_else(|_| panic!("the reservation was refused"));
+                assert!(
+                    crate::root::live_tune::commit_driven(ui, &beta, held, grant, None).is_ok()
+                );
+
+                let (held, grant) = crate::root::live_tune::reserve_driven(ui, &beta, None)
+                    .unwrap_or_else(|_| panic!("the reservation was refused"));
+                block_beta(&env).await;
+                assert!(matches!(
+                    crate::root::live_tune::commit_driven(ui, &beta, held, grant, None),
+                    Err(DrivenStop::Refused)
+                ));
+                assert!(
+                    env.runtime.viewing_reservation_revision(1).is_some(),
+                    "the caller releases it"
+                );
 
                 fx.dispose();
             })
@@ -2748,7 +2779,6 @@ mod tests {
                             request: Rc::clone(&request),
                             required: Target::live(env.source_id.0, "generated"),
                             waits: Waits::default(),
-                            prepared: None,
                         });
                     });
                 assert_eq!(queued(), 1);
