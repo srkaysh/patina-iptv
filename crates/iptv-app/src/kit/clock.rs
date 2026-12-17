@@ -162,9 +162,7 @@ fn sports_windows_with_offset(
 
 /// Remote guide minute for an absolute kickoff in the current schedule.
 pub(crate) fn minute_of(schedule: &dyn guide::Schedule, unix: i64) -> i32 {
-    unix.saturating_sub(schedule.epoch_unix())
-        .div_euclid(60)
-        .clamp(i64::from(i32::MIN), i64::from(i32::MAX)) as i32
+    guide::minute_at(schedule, unix)
 }
 
 #[cfg(test)]

@@ -51,6 +51,27 @@ impl Target {
             id: id.into(),
         }
     }
+
+    /// The parental target of an on-demand title: its own kind (movie, series
+    /// or episode), never the live channel that happens to share its id.
+    pub fn vod(key: &crate::vod::Key) -> Self {
+        Self {
+            source: key.source,
+            kind: match key.kind {
+                crate::vod::Kind::Movie => ContentKind::Movie,
+                crate::vod::Kind::Series => ContentKind::Series,
+                crate::vod::Kind::Episode => ContentKind::Episode,
+            },
+            id: key.id.clone(),
+        }
+    }
+
+    /// The parental target of a recording: the channel it was taken from. A
+    /// block or grant on that channel covers its recordings, so a recording is
+    /// asked for, played and exported under the channel's target.
+    pub fn recording(request: &crate::recording::Request) -> Self {
+        Self::live(request.source, request.channel.as_str())
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -294,6 +315,41 @@ mod tests {
         assert!(!access.granted(&Target::live(1, "synthetic-b"), 1));
         access.unblocked_channel_played();
         assert!(!access.granted(&target, 1));
+    }
+    #[test]
+    fn a_title_is_guarded_under_its_own_kind_and_never_as_a_channel() {
+        use crate::vod::{Key, Kind};
+        for (kind, expected) in [
+            (Kind::Movie, ContentKind::Movie),
+            (Kind::Series, ContentKind::Series),
+            (Kind::Episode, ContentKind::Episode),
+        ] {
+            let key = Key {
+                source: 3,
+                kind,
+                id: "synthetic-title".into(),
+            };
+            let target = Target::vod(&key);
+            assert_eq!(target.source, 3, "{kind:?}");
+            assert_eq!(target.kind, expected, "{kind:?}");
+            assert_eq!(target.id, "synthetic-title", "{kind:?}");
+            assert_ne!(target, Target::live(3, "synthetic-title"), "{kind:?}");
+        }
+    }
+    #[test]
+    fn a_recording_is_guarded_under_the_channel_it_was_taken_from() {
+        let request = crate::recording::Request {
+            source: 4,
+            channel: "synthetic-channel".into(),
+            channel_name: "Synthetic".into(),
+            title: "Synthetic program".into(),
+            start: 10,
+            end: 20,
+        };
+        assert_eq!(
+            Target::recording(&request),
+            Target::live(4, "synthetic-channel")
+        );
     }
     #[test]
     fn timed_unlocks_expire_at_the_boundary_and_explicit_lock_revokes_them() {

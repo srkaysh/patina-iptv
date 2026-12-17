@@ -85,22 +85,16 @@ impl VodPort for LiveVodPort {
     }
 
     fn parental_allowed(&self, key: &Key) -> bool {
-        self.runtime.parental_allowed(&Runtime::vod_target(key))
+        self.runtime.parental_allowed(&Target::vod(key))
     }
 
     fn parental_explicitly_blocked(&self, key: &Key) -> bool {
-        self.runtime
-            .parental_explicitly_blocked(&Runtime::vod_target(key))
+        self.runtime.parental_explicitly_blocked(&Target::vod(key))
     }
 
     fn parental_check(&self, key: Key) -> BoxFuture<bool> {
         let runtime = Rc::clone(&self.runtime);
-        Box::pin(async move {
-            runtime
-                .parental_check(&Runtime::vod_target(&key))
-                .await
-                .is_ok()
-        })
+        Box::pin(async move { runtime.parental_check(&Target::vod(&key)).await.is_ok() })
     }
 
     fn reserve_viewing(&self, surface: usize, source: SourceId) -> bool {
@@ -182,10 +176,6 @@ impl VodPort for LiveVodPort {
                 .await
                 .map_err(|error| message(&error, VodMessage::PlaybackUnavailable))
         })
-    }
-
-    fn vod_target(&self, key: &Key) -> Target {
-        Runtime::vod_target(key)
     }
 
     fn refresh_playlist(&self, source: SourceId) {
