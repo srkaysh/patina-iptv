@@ -267,6 +267,74 @@ fn manage_hidden_items_excludes_paused_leagues_and_teams() {
     });
 }
 
+/// Owner decision 24 (L-157): a game is hidden only when all its teams are
+/// hidden, in the wide layout and in the agenda alike.
+#[test]
+fn one_of_two_teams_hidden_is_still_listed_in_both_layouts() {
+    let juniper = TeamKey("juniper".into());
+    let birch = TeamKey("generated-birch".into());
+    let mut game = event("generated-two-team-live", -300, EventStatus::Live);
+    game.participants.push(Team {
+        key: birch.clone(),
+        name: "Birch".into(),
+        initials: "BI".into(),
+        short_name: None,
+    });
+    let mut solo = event("generated-one-team-live", -200, EventStatus::Live);
+    solo.participants.truncate(1);
+    let hiding = |teams: &[&TeamKey]| {
+        Some(BrowsePreferences {
+            hidden_teams: teams
+                .iter()
+                .map(|key| ((*key).clone(), key.0.clone()))
+                .collect(),
+            ..BrowsePreferences::default()
+        })
+    };
+    for (layout, agenda) in [("wide", (|| false) as fn() -> bool), ("agenda", || true)] {
+        let listed = |organization: Option<BrowsePreferences>| {
+            let mut keys = Vec::new();
+            let hooks = Hooks {
+                agenda,
+                organization,
+                ..Hooks::default()
+            };
+            with_store(hooks, |store| {
+                store.publish(Some(Snapshot {
+                    events: vec![game.clone(), solo.clone()],
+                    ..Snapshot::default()
+                }));
+                keys = store
+                    .group_events(&GroupKey::Today)
+                    .into_iter()
+                    .map(|event| event.key.0)
+                    .collect();
+            });
+            keys
+        };
+        assert_eq!(
+            listed(hiding(&[])),
+            ["generated-two-team-live", "generated-one-team-live"],
+            "{layout}: nothing hidden lists both games"
+        );
+        assert_eq!(
+            listed(hiding(&[&birch])),
+            ["generated-two-team-live", "generated-one-team-live"],
+            "{layout}: one of two teams hidden is still listed"
+        );
+        assert_eq!(
+            listed(hiding(&[&juniper])),
+            ["generated-two-team-live"],
+            "{layout}: a game whose only team is hidden leaves"
+        );
+        assert_eq!(
+            listed(hiding(&[&juniper, &birch])),
+            Vec::<String>::new(),
+            "{layout}: every team hidden leaves"
+        );
+    }
+}
+
 #[derive(Default)]
 struct Tasks(RefCell<Vec<BoxFuture<()>>>);
 
