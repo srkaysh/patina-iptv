@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Synthetic coverage of the Android smoke's wait on a refresh, and its network-event filter.
+"""Synthetic coverage of the Android smoke's wait on a refresh, its network-event filter and the emulator's display.
 
 The functions are cut out of tools/ci/android-smoke.sh and run in a shell whose
 log, clock and sleep are stubs, so each case is decided by the log it is given:
@@ -8,9 +8,12 @@ no real waiting, no timing assertion.
 import os
 from pathlib import Path
 import re
+import runpy
 import subprocess
+import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[2]
 SMOKE = (ROOT / "tools/ci/android-smoke.sh").read_text(encoding="utf-8")
@@ -115,6 +118,38 @@ class NetworkEvents(unittest.TestCase):
             "12-17 21:29:30.000   606   944 D ConnectivityService: [100 WIFI] validated",
         ):
             self.assertFalse(self.kept(line), line)
+
+
+@unittest.skipUnless(os.name == "posix", "Android smoke runs on Linux/macOS")
+class EmulatorDisplay(unittest.TestCase):
+    """The tablet emulator draws a quarter of the pixels at the same layout; the TV is untouched."""
+
+    @classmethod
+    def setUpClass(cls):
+        android = ROOT / "tools/ci/android"
+        with patch.object(sys, "path", [str(android), *sys.path]):
+            cls.config = staticmethod(runpy.run_path(str(android / "ci-emulator.py"))["avd_config"])
+
+    def keys(self, profile):
+        return dict(line.split("=", 1) for line in self.config(profile).split())
+
+    def test_the_tablet_keeps_its_layout_in_dp_at_a_quarter_of_the_pixels(self):
+        config = self.keys("pixel_tablet")
+        width, height, density = (int(config[f"hw.lcd.{key}"]) for key in ("width", "height", "density"))
+        # The profile's own 2560x1600 at 320 dpi, in dp.
+        self.assertEqual((width * 160 // density, height * 160 // density), (2560 * 160 // 320, 1600 * 160 // 320))
+        self.assertEqual(width * height * 4, 2560 * 1600)
+
+    def test_the_tv_keeps_its_profile_size(self):
+        config = self.keys("tv_1080p")
+        self.assertFalse([key for key in config if key.startswith("hw.lcd.")], config)
+
+    def test_both_profiles_keep_the_core_memory_and_disk_settings(self):
+        for profile in ("pixel_tablet", "tv_1080p"):
+            config = self.keys(profile)
+            self.assertEqual(config["hw.cpu.ncore"], "2")
+            self.assertEqual(config["hw.ramSize"], "4096M")
+            self.assertEqual(config["disk.dataPartition.size"], "4096M")
 
 
 if __name__ == "__main__":

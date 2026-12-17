@@ -23,6 +23,24 @@ ADB_GUARD = Path(__file__).with_name("adb.py")
 SMOKE = Path(__file__).resolve().parents[1] / "android-smoke.sh"
 
 
+# The Pixel Tablet profile is 2560x1600 at 320 dpi, drawn in software on a 4-vCPU
+# runner: its four render threads took as much CPU as the two guest cores (613 s
+# against 628 s over one smoke) and left the host saturated when the emulator's
+# Wi-Fi dropped under a running smoke (#1182). Half the pixels at half the
+# density is the same 1280x800 dp layout for a quarter of the drawing (165 s).
+# The TV profile is 1080p and keeps its own size.
+PROFILE_DISPLAY = {"pixel_tablet": (1280, 800, 160)}
+
+
+def avd_config(profile):
+    """The lines appended to a new AVD's config.ini."""
+    lines = ["hw.cpu.ncore=2", "hw.ramSize=4096M", "disk.dataPartition.size=4096M"]
+    if profile in PROFILE_DISPLAY:
+        width, height, density = PROFILE_DISPLAY[profile]
+        lines += [f"hw.lcd.width={width}", f"hw.lcd.height={height}", f"hw.lcd.density={density}"]
+    return "\n" + "\n".join(lines) + "\n"
+
+
 def prepare_sdk(sdk, target, env):
     tools = sdk / "cmdline-tools/latest/bin"
     image = f"system-images;android-36;{target};x86_64"
@@ -250,7 +268,7 @@ def main():
                         "--device", args.profile], env=env, input="no\n", text=True, check=True, timeout=60)
         config = Path(directory) / f"{name}.avd/config.ini"
         with config.open("a") as stream:
-            stream.write("\nhw.cpu.ncore=2\nhw.ramSize=4096M\ndisk.dataPartition.size=4096M\n")
+            stream.write(avd_config(args.profile))
 
         # Start ADB first so the emulator can read the runner's host key at boot.
         subprocess.run([sdk / "platform-tools/adb", "start-server"], env=env, check=True, timeout=30)
