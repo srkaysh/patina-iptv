@@ -447,16 +447,28 @@ fn score_privacy_constructions(file: &str, source: &str) -> Vec<String> {
         "Privacy::default",
         "Privacy::from",
         "Default::default() as",
+        // Spelled as a trait path, or through an alias or a derived default.
+        "Privacy as Default",
+        "Privacy as From",
+        "Privacy>::default",
+        "Privacy>::from",
     ] {
         for (at, _) in production.match_indices(pattern) {
             // `Privacy::default` also matches inside `ScorePrivacy::default`.
-            if pattern.starts_with("Privacy") && production[..at].ends_with("Score") {
+            if pattern.starts_with("Privacy::") && production[..at].ends_with("Score") {
                 continue;
             }
             problems.push(format!(
                 "{file} makes a score-privacy answer with {pattern}"
             ));
         }
+    }
+    // The test-only visible answer is for the stores' fakes and tests.
+    if production.contains("visible_privacy_for_tests")
+        && file != "root/sports_watch.rs"
+        && !file.contains("stores/fakes/")
+    {
+        problems.push(format!("{file} uses the test-only visible privacy"));
     }
     // Only the window's decision asks the table, and only the kit's label
     // projection asks for the no-context answer.
@@ -497,6 +509,10 @@ fn score_privacy_construction_check_catches_a_new_site() {
         "fn f() -> ScorePrivacy { ScorePrivacy::from(p) }",
         "fn f() { let p = window_privacy(&facts); }",
         "fn f() { let p = without_sports_context(); }",
+        // p1E's sites: a trait-path default, and a test-only helper in shipped code.
+        "fn f() -> ScorePrivacy { <ScorePrivacy as Default>::default() }",
+        "fn f() -> ScorePrivacy { <Privacy as From<u8>>::from(1) }",
+        "fn f() { let p = visible_privacy_for_tests(); }",
     ] {
         assert_eq!(
             score_privacy_constructions(other, made_up).len(),

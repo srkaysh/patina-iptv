@@ -312,7 +312,7 @@ mod tests {
         let hooks = FavoritesEditorHooks {
             current_guide_list: Rc::new(move || Rc::clone(&guide_list)),
             with_favorites: Rc::new(move |f| f(&fav_read.borrow())),
-            score_privacy: Rc::new(crate::kit::listing_labels::ScorePrivacy::default),
+            score_privacy: Rc::new(crate::root::sports_watch::visible_privacy_for_tests),
         };
         (FavoritesEditorStore::new(port, hooks), favorites)
     }

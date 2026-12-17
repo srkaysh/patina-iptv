@@ -14,17 +14,16 @@ use super::Scores;
 
 /// How much of a score a surface may show.
 ///
-/// Sealed: the only way to get one is [`window_privacy`] (the decision), or
-/// `Default` (visible, for hooks that have no window). Nothing outside this
-/// module can name a level, so no caller can make up an answer.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+/// Sealed: the only way to get one is [`window_privacy`] (the decision). There
+/// is no `Default`, no `From` and no public level, so no caller can make up an
+/// answer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Privacy(Level);
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Level {
     /// Scores are visible everywhere (the session shows scores and no Sports
     /// replay protects them).
-    #[default]
     Visible,
     /// Session scores are hidden outside active Sports playback (protects
     /// history lists).
@@ -169,24 +168,25 @@ mod tests {
         let shipped = &source[..source.find("#[cfg(test)]").unwrap()];
         let start = shipped.find("pub fn window_privacy").unwrap();
         let end = start + shipped[start..].find("\n}\n").unwrap();
-        for (at, _) in shipped.match_indices("Privacy(Level::") {
-            assert!(
-                (start..end).contains(&at),
-                "a Privacy is made outside window_privacy: {}",
-                &shipped[at.saturating_sub(40)..at + 30]
-            );
-        }
-        // The only struct-literal alternative: a derive-built default.
-        assert_eq!(Privacy::default(), window_privacy(&facts_visible()));
-    }
-
-    fn facts_visible() -> WindowFacts {
-        WindowFacts {
-            window: Window::Main,
-            session: Some(Scores::Visible),
-            replay_here: false,
-            replay_on_main: false,
-            sports_playback: false,
+        // Any level named outside the decision, bar the two readers (which
+        // compare `self.0`), is a way to make a Privacy: `Self(Level::X)`, a
+        // `fn probe() -> Self`, a constant.
+        let mut offset = 0;
+        for line in shipped.split_inclusive('\n') {
+            let at = offset;
+            offset += line.len();
+            let code = line.split("//").next().unwrap();
+            if code.contains("Level::") && !(start..end).contains(&at) && !code.contains("self.0") {
+                panic!("a level is named outside window_privacy: {line}");
+            }
+            for banned in ["Default", "impl From", "impl FromStr"] {
+                if !(start..end).contains(&at) {
+                    assert!(
+                        !code.contains(banned),
+                        "`{banned}` is another way to make a Privacy: {line}"
+                    );
+                }
+            }
         }
     }
 

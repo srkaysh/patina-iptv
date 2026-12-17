@@ -57,9 +57,9 @@ fn back_in_the_guide_leaves_only_at_the_rail() {
     let mut f = start(home, overlay());
     let app = &mut f.app;
     // Innermost first: each Back steps toward the rail, where the platform
-    // leaves. The first step is the guide hint's state (the fixture has just
-    // chosen a group, which raises it): predicting "leaves" while the hint is
-    // up fails here, which is how the hint term is covered.
+    // leaves. (The hint card is not up here: it is gone by the first Back. The
+    // prediction's hint, channel-list and picker terms cannot change its
+    // answer; `architecture::back_layers` and `browse::tests` prove why.)
     let mut stepped = 0;
     while back_or_prove_it_leaves(app, &format!("guide step {stepped}")) {
         stepped += 1;

@@ -61,6 +61,40 @@ fn back_reads_the_menu_in_two_places_that_differ_by_three_terms_l139() {
     );
 }
 
+/// The prediction's three extra terms cannot change its answer, and this pins
+/// why. `rail_root` needs `top_overlay` to be `None`:
+/// - the channel list and the multiview picker are overlays
+///   (`Overlay::ChannelList` and `Overlay::ChannelPicker` ask exactly these
+///   two functions), so while either is open `top` is `Some` and the
+///   prediction is already "stays";
+/// - the guide hint is up only while the guide has the focus (`browse::tests::
+///   the_hint_is_never_up_while_the_rail_has_the_focus`), and `rail_root`
+///   needs the rail.
+///
+/// If either mapping changes, the terms start to matter and the safety scenarios
+/// in `back_prediction.rs` must be extended to the new state.
+#[test]
+fn the_channel_list_and_the_picker_terms_are_overlays_so_the_prediction_already_stays() {
+    let overlays: String = read("src/shell/overlays.rs")
+        .chars()
+        .filter(|c| !c.is_whitespace())
+        .collect();
+    for arm in [
+        "Overlay::ChannelPicker=>crate::root::multiview::picker_is_open(owner),",
+        "Overlay::ChannelList=>crate::root::channels_list::is_open(owner),",
+    ] {
+        assert!(overlays.contains(arm), "{arm} is no longer an overlay arm");
+    }
+    let back: String = read("src/shell/back.rs")
+        .chars()
+        .filter(|c| !c.is_whitespace())
+        .collect();
+    assert!(
+        back.contains("letrail_root=top.is_none()&&"),
+        "rail_root no longer needs an empty overlay stack"
+    );
+}
+
 /// `Overlay::ALL`'s variants, topmost first.
 fn overlay_all(source: &str) -> Vec<String> {
     let from = source.find("pub(crate) const ALL").unwrap();
