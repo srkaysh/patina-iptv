@@ -541,19 +541,36 @@ fn the_sports_hub_asks_the_host_for_landscape_only_while_it_is_open() {
     let app = &mut fixture.app;
     let props: crate::rate_match::Props = Default::default();
     crate::rate_match::observe_props(app, props.clone());
-    let landscape =
-        |app: &Headless| crate::rate_match::prop(app, &props, "device-signals", "landscape");
-    assert_ne!(
-        landscape(app),
-        json!(true),
-        "not asked before the hub opens"
-    );
+    // The prop is state outside the screen: wait for it by value, never read
+    // it once after a screen wait (the effect that sets it commits on its own).
+    let observer = crate::rate_match::node(app, "device-signals");
+    let landscape = move |asked: bool| {
+        let props = props.clone();
+        move || {
+            props
+                .lock()
+                .unwrap()
+                .get(&observer)
+                .and_then(|p| p.get("landscape"))
+                .is_some_and(|v| *v == json!(asked))
+        }
+    };
     open_rail_item(app, "Sports hub");
     step(app.wait_for("id:sports-screen"));
-    assert_eq!(landscape(app), json!(true), "asked while the hub is open");
+    step(crate::isolated::wait_outside(
+        app,
+        "the app asks the host for landscape while the hub is open",
+        WAIT,
+        landscape(true),
+    ));
     step(app.back());
     step(app.wait_for_gone("id:sports-screen", WAIT));
-    assert_eq!(landscape(app), json!(false), "given back when it closes");
+    step(crate::isolated::wait_outside(
+        app,
+        "the app gives the orientation back when the hub closes",
+        WAIT,
+        landscape(false),
+    ));
 }
 
 #[test]

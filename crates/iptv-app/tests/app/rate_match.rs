@@ -26,7 +26,7 @@ pub(super) type Props = Arc<Mutex<HashMap<NodeId, HashMap<String, Value>>>>;
 const NOTICE: &str = "id:rate-match-notice";
 const PROMPT: &str = "id:keep-picture-mode";
 
-fn node(app: &Headless, test_id: &str) -> NodeId {
+pub(super) fn node(app: &Headless, test_id: &str) -> NodeId {
     app.screen()
         .layout_nodes()
         .into_iter()
