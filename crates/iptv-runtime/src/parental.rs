@@ -1057,7 +1057,6 @@ mod tests {
 }
 
 #[cfg(all(test, feature = "native"))]
-#[path = "parental/viewing_tests.rs"]
 mod viewing_tests;
 
 #[cfg(all(test, feature = "native"))]
