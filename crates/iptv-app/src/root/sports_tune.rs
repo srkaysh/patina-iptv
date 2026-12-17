@@ -897,23 +897,22 @@ fn leaving_on(surface: usize, playing: Option<Target>) -> Option<Target> {
 }
 
 /// The runtime's commit for a Sports start, on every surface: the grant, the
-/// content left and "an unblocked channel played". False when it refuses; the
-/// reservation is then still held, for the rejection to release.
+/// content left and "an unblocked channel played". `None` when it refuses; the
+/// reservation is then still held, for the rejection to release. Opening the
+/// game takes the [`Committed`] it returns, so a refusal cannot be carried on
+/// from.
 fn commit_start(
     owner: &Runtime,
     stage: Stage,
     viewing: &ViewingRequest<'_>,
     grant: Option<VerifiedGrant>,
     leaving: Option<&Target>,
-) -> bool {
+) -> Option<Committed> {
     let held = Held {
         surface: stage.surface,
         revision: Some(stage.revision),
     };
-    matches!(
-        owner.commit_viewing(held, viewing, grant, leaving),
-        Ok(Committed)
-    )
+    owner.commit_viewing(held, viewing, grant, leaving).ok()
 }
 
 fn prompt(request: Rc<Request>, required: Target, mut waits: Waits, prepared: Option<Prepared>) {
@@ -1086,9 +1085,11 @@ fn prepare(
                     prepared_playback,
                     &target,
                 );
-                if !commit_start(&request.owner, stage, &viewing, grant, leaving.as_ref()) {
+                let Some(committed) =
+                    commit_start(&request.owner, stage, &viewing, grant, leaving.as_ref())
+                else {
                     return false;
-                }
+                };
                 if request.destination == Destination::NewTile
                     && !crate::playback::multiview::commit_sports_tile(ui, channel, stage.surface)
                 {
@@ -1105,6 +1106,7 @@ fn prepare(
                         request.tune,
                         request.choice.clone(),
                         prepared,
+                        committed,
                     );
                     crate::root::sports_watch::admitted(
                         ui,
@@ -1118,6 +1120,7 @@ fn prepare(
                         channel,
                         request.choice.clone(),
                         prepared,
+                        committed,
                     );
                 }
                 true
@@ -1209,6 +1212,16 @@ mod parked_tests;
 mod tests {
     use super::*;
     use crate::root::live_tune::stage_active;
+
+    fn committed(
+        owner: &Runtime,
+        stage: Stage,
+        viewing: &ViewingRequest<'_>,
+        grant: Option<VerifiedGrant>,
+        leaving: Option<&Target>,
+    ) -> bool {
+        commit_start(owner, stage, viewing, grant, leaving).is_some()
+    }
 
     // Step B2: what a Sports start asks of the runtime, and what it does with the
     // answer. The rules themselves are the runtime's (`iptv-runtime`'s own
@@ -1305,8 +1318,9 @@ mod tests {
         surface: usize,
         target: &Target,
         grant: Option<&VerifiedGrant>,
+        playback: Playback,
     ) -> Stage {
-        let viewing = viewing_request(surface, env.source_id, &target.id, Playback::Live, target);
+        let viewing = viewing_request(surface, env.source_id, &target.id, playback, target);
         let Reserved::Held(held) = env.runtime.reserve_viewing_for(&viewing, grant) else {
             panic!("the reservation was refused")
         };
@@ -1331,12 +1345,12 @@ mod tests {
 
                 // With its grant, the channel opens and is unlocked.
                 let verified = grant(&env, &blocked).await;
-                let staged = stage(&env, 0, &blocked, Some(&verified));
+                let staged = stage(&env, 0, &blocked, Some(&verified), Playback::Live);
                 assert!(
                     !env.runtime.parental_allowed(&blocked),
                     "reserve activates nothing"
                 );
-                assert!(commit_start(
+                assert!(committed(
                     &env.runtime,
                     staged,
                     &viewing(0),
@@ -1350,9 +1364,15 @@ mod tests {
                 // the rejection to release (so the prior session is restored).
                 env.runtime.parental_lock();
                 assert!(env.runtime.release_viewing_revision(0, staged.revision));
-                let staged_again = stage(&env, 1, &blocked, Some(&grant(&env, &blocked).await));
+                let staged_again = stage(
+                    &env,
+                    1,
+                    &blocked,
+                    Some(&grant(&env, &blocked).await),
+                    Playback::Live,
+                );
                 env.runtime.parental_lock();
-                assert!(!commit_start(
+                assert!(!committed(
                     &env.runtime,
                     staged_again,
                     &viewing(1),
@@ -1381,42 +1401,6 @@ mod tests {
         run_seeded_async(SeedOptions::default(), |env| {
             Box::pin(async move {
                 let (blocked, open) = protected(&env, "every_time").await;
-                let unlock = async || {
-                    env.runtime
-                        .parental_grant(grant(&env, &blocked).await)
-                        .unwrap();
-                    assert!(env.runtime.parental_allowed(&blocked), "precondition");
-                };
-
-                // The main surface retires the channel it leaves.
-                unlock().await;
-                let staged = stage(&env, 0, &open, None);
-                let viewing = viewing_request(0, env.source_id, "chan-open", Playback::Live, &open);
-                assert!(commit_start(
-                    &env.runtime,
-                    staged,
-                    &viewing,
-                    None,
-                    Some(&blocked)
-                ));
-                assert!(!env.runtime.parental_allowed(&blocked));
-
-                // A tile starts an open live channel: the unlock goes (owner
-                // decision 20, 3a), though nothing is left.
-                unlock().await;
-                // One stream at once: the main reservation is given back first.
-                assert!(env.runtime.release_viewing_revision(0, staged.revision));
-                let tile = stage(&env, 1, &open, None);
-                let viewing = viewing_request(1, env.source_id, "chan-open", Playback::Live, &open);
-                assert!(commit_start(&env.runtime, tile, &viewing, None, None));
-                assert!(
-                    !env.runtime.parental_allowed(&blocked),
-                    "a tile re-locks too"
-                );
-                assert!(env.runtime.release_viewing_revision(1, tile.revision));
-
-                // An archive start of the open channel does not.
-                unlock().await;
                 let replay = Playback::CatchUp {
                     start: 60,
                     offset: 15,
@@ -1425,20 +1409,49 @@ mod tests {
                         end: 13_615,
                     }),
                 };
+                let unlock = async || {
+                    env.runtime
+                        .parental_grant(grant(&env, &blocked).await)
+                        .unwrap();
+                    assert!(env.runtime.parental_allowed(&blocked), "precondition");
+                };
+                let give_back = |surface: usize, staged: Stage| {
+                    assert!(
+                        env.runtime
+                            .release_viewing_revision(surface, staged.revision)
+                    );
+                };
+
+                // An archive start applies no "unblocked channel played", so
+                // only the content it leaves retires the unlock.
+                unlock().await;
+                let staged = stage(&env, 0, &open, None, replay);
                 let viewing = viewing_request(0, env.source_id, "chan-open", replay, &open);
-                let Reserved::Held(held) = env.runtime.reserve_viewing_for(&viewing, None) else {
-                    panic!("the archive reservation was refused")
-                };
-                let staged = Stage {
-                    surface: 0,
-                    revision: held.revision.unwrap(),
-                    prior: Default::default(),
-                };
-                assert!(commit_start(&env.runtime, staged, &viewing, None, None));
+                assert!(committed(&env.runtime, staged, &viewing, None, None));
+                assert!(env.runtime.parental_allowed(&blocked), "nothing was left");
+                give_back(0, staged);
+                let staged = stage(&env, 0, &open, None, replay);
+                assert!(committed(
+                    &env.runtime,
+                    staged,
+                    &viewing,
+                    None,
+                    Some(&blocked)
+                ));
+                assert!(!env.runtime.parental_allowed(&blocked), "the channel left");
+                give_back(0, staged);
+
+                // A live start of an open channel locks it too, on a tile
+                // (owner decision 20, 3a) though nothing is left.
+                unlock().await;
+                let tile = stage(&env, 1, &open, None, Playback::Live);
+                let viewing = viewing_request(1, env.source_id, "chan-open", Playback::Live, &open);
+                assert!(committed(&env.runtime, tile, &viewing, None, None));
                 assert!(
-                    env.runtime.parental_allowed(&blocked),
-                    "an archive start locks nothing"
+                    !env.runtime.parental_allowed(&blocked),
+                    "a tile re-locks too"
                 );
+                give_back(1, tile);
             })
         });
     }
@@ -1451,16 +1464,16 @@ mod tests {
         run_seeded_async(SeedOptions::default(), |env| {
             Box::pin(async move {
                 let (_, open) = protected(&env, "every_time").await;
-                let first = stage(&env, 0, &open, None);
-                let second = stage(&env, 0, &open, None);
+                let first = stage(&env, 0, &open, None, Playback::Live);
+                let second = stage(&env, 0, &open, None, Playback::Live);
                 let viewing = viewing_request(0, env.source_id, "chan-open", Playback::Live, &open);
-                assert!(!commit_start(&env.runtime, first, &viewing, None, None));
+                assert!(!committed(&env.runtime, first, &viewing, None, None));
                 assert_eq!(
                     env.runtime.viewing_reservation_revision(0),
                     Some(second.revision),
                     "the newer reservation is not released by the refused commit"
                 );
-                assert!(commit_start(&env.runtime, second, &viewing, None, None));
+                assert!(committed(&env.runtime, second, &viewing, None, None));
             })
         });
     }
