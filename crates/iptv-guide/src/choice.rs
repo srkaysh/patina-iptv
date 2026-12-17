@@ -220,6 +220,17 @@ mod tests {
     /// source incarnation; `logo` edits the first channel's record (not its
     /// key); `reversed` swaps the rows.
     fn guide(reversed: bool, incarnation: Option<&str>, logo: &str) -> EpgSchedule {
+        guide_with_id(reversed, incarnation, logo, "")
+    }
+
+    /// `guide` with the first channel's id replaced by `id` (not empty): the same
+    /// key (name and URL), another channel id.
+    fn guide_with_id(
+        reversed: bool,
+        incarnation: Option<&str>,
+        logo: &str,
+        id: &str,
+    ) -> EpgSchedule {
         let parsed = iptv_providers::m3u::parse_m3u(&format!(
             concat!(
                 "#EXTM3U\n",
@@ -235,6 +246,9 @@ mod tests {
             }
         ));
         let mut channels = parsed.channels.items;
+        if !id.is_empty() {
+            channels[0].id = iptv_providers::ContentId::from_stored(id);
+        }
         if reversed {
             channels.reverse();
         }
@@ -288,6 +302,27 @@ mod tests {
         assert_eq!(choice.remap(&guide(false, Some("second"), "")), None);
         assert_eq!(choice.remap(&iptv_core::guide::SyntheticSchedule), None);
         assert!(DelayedChoice::live(&before, "no such key".into()).is_none());
+    }
+
+    /// The channel id half of the live identity is the channel's key: a
+    /// schedule gives a channel its key from its id, so the key lookup has
+    /// already found the row with the captured channel id, and no guide can
+    /// hold a row with the same key and another id. A mutation that skips
+    /// the id in the comparison is therefore equivalent today; this test
+    /// fails the day key and id come apart, and the identity's own channel
+    /// check starts to matter.
+    #[test]
+    fn a_live_choices_key_is_its_identitys_channel_id() {
+        let before = guide(false, Some("first"), "");
+        let identity = live_identity(&before, 0).unwrap();
+        assert_eq!(
+            Some(identity.channel.as_str()),
+            before.channel_key(0).as_deref()
+        );
+        let other_id = guide_with_id(false, Some("first"), "", "generated-other");
+        assert_ne!(other_id.channel_key(0), before.channel_key(0));
+        let choice = DelayedChoice::live(&before, key(&before)).unwrap();
+        assert_eq!(choice.remap(&other_id), None, "another id is another key");
     }
 
     #[test]

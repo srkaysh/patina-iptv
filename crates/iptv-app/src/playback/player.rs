@@ -2464,6 +2464,18 @@ pub(crate) mod test_guides {
         incarnation: &str,
         logo: &str,
     ) -> EpgSchedule {
+        guide_with_id(reversed, epoch, incarnation, logo, "")
+    }
+
+    /// `guide_with_logo` with the first channel's provider id `id`: the same
+    /// key (name and URL), another channel id.
+    pub(crate) fn guide_with_id(
+        reversed: bool,
+        epoch: i64,
+        incarnation: &str,
+        logo: &str,
+        id: &str,
+    ) -> EpgSchedule {
         let parsed = iptv_providers::m3u::parse_m3u(&format!(
             concat!(
                 "#EXTM3U\n",
@@ -2479,6 +2491,9 @@ pub(crate) mod test_guides {
             }
         ));
         let mut channels = parsed.channels.items;
+        if !id.is_empty() {
+            channels[0].id = iptv_providers::ContentId::from_stored(id);
+        }
         if reversed {
             channels.reverse();
         }
