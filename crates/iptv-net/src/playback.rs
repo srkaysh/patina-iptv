@@ -3116,8 +3116,13 @@ mod tests {
         relay.shutdown().await;
     }
 
-    /// The relay's diagnostic line for its next ended response on `relay`.
-    async fn response_end(relay: &PlaybackRelay, level: log::Level) -> String {
+    /// The relay's diagnostic line for its next ended response on `relay`, among
+    /// the lines logged since `log` started (before the relay did).
+    async fn response_end(
+        log: &crate::test_log::Window,
+        relay: &PlaybackRelay,
+        level: log::Level,
+    ) -> String {
         let port = relay
             .url()
             .split('/')
@@ -3129,7 +3134,7 @@ mod tests {
         let prefix = format!("iptv relay {port}: response 200 ended after ");
         tokio::time::timeout(Duration::from_secs(5), async {
             loop {
-                if let Some(line) = crate::test_log::find(level, &prefix) {
+                if let Some(line) = log.find(level, &prefix) {
                     return line;
                 }
                 tokio::time::sleep(Duration::from_millis(10)).await;
@@ -3141,7 +3146,7 @@ mod tests {
 
     #[tokio::test]
     async fn the_log_says_why_a_relayed_stream_ended() {
-        crate::test_log::install();
+        let log = crate::test_log::window();
         let _ = rustls::crypto::ring::default_provider().install_default();
         let policy = || PlaybackPolicy {
             public_only: false,
@@ -3179,7 +3184,7 @@ mod tests {
             }
         });
         // A player hanging up within seconds (a seek, a zap) is routine.
-        let line = response_end(&relay, log::Level::Debug).await;
+        let line = response_end(&log, &relay, log::Level::Debug).await;
         assert!(
             line.ends_with(": the player closed its connection"),
             "{line}"
@@ -3208,7 +3213,7 @@ mod tests {
         provider.write_all(&packets).await.unwrap();
         drop(provider);
         reply.await.unwrap();
-        let line = response_end(&relay, log::Level::Debug).await;
+        let line = response_end(&log, &relay, log::Level::Debug).await;
         assert!(
             line.ends_with("and 11 KiB: the provider ended the response"),
             "{line}"
@@ -3244,7 +3249,9 @@ mod tests {
             "iptv relay {port}: response 200 ended after 14.0 s and 18 KiB: the provider finished its stated length"
         );
 
-        // A later relay on the same port.
+        // A later relay on the same port, in a test that took its window
+        // before starting the relay.
+        let log = crate::test_log::window();
         let _same_port = use_relay_port(port);
         let packets: Vec<u8> = (0..64)
             .flat_map(|_| [[0x47u8, 0x01, 0x00, 0x10].as_slice(), &[0xff; 184]].concat())
@@ -3276,7 +3283,7 @@ mod tests {
         provider.write_all(&packets).await.unwrap();
         drop(provider);
         reply.await.unwrap();
-        let line = response_end(&relay, log::Level::Debug).await;
+        let line = response_end(&log, &relay, log::Level::Debug).await;
         assert!(
             line.ends_with("and 11 KiB: the provider ended the response"),
             "{line}"
@@ -3726,7 +3733,7 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn non_live_chunked_response_keeps_15s_downstream_write_deadline() {
-        crate::test_log::install();
+        let log = crate::test_log::window();
         let _inline = use_inline_relay_runtime();
         let port = TEST_UPSTREAM_PORT;
         let mut upstream = crate::test_transport::Listener::bind(port);
@@ -3766,7 +3773,7 @@ mod tests {
             .unwrap();
         tokio::time::sleep(Duration::from_secs(16)).await;
         assert_eq!(relay.write_timeouts(), 1);
-        let line = response_end(&relay, log::Level::Info).await;
+        let line = response_end(&log, &relay, log::Level::Info).await;
         assert!(
             line.ends_with(": the player stopped reading for 15 s"),
             "{line}"
@@ -3998,7 +4005,7 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn unbounded_live_stream_still_enforces_bounded_idle_write_timeout() {
-        crate::test_log::install();
+        let log = crate::test_log::window();
         let _inline = use_inline_relay_runtime();
         let port = TEST_UPSTREAM_PORT;
         let mut upstream = crate::test_transport::Listener::bind(port);
@@ -4040,7 +4047,7 @@ mod tests {
         assert_eq!(relay.write_timeouts(), 0);
         tokio::time::sleep(Duration::from_secs(16)).await;
         assert_eq!(relay.write_timeouts(), 1);
-        let line = response_end(&relay, log::Level::Info).await;
+        let line = response_end(&log, &relay, log::Level::Info).await;
         assert!(
             line.ends_with(": the player stopped reading for 60 s"),
             "{line}"
