@@ -202,11 +202,11 @@ impl State {
     }
 
     fn claim_kickoff(&self, alarm: &Alarm, window: Interval, links: &EventLinks) -> bool {
-        let event = links.projected(&alarm.event).unwrap_or(&alarm.event);
+        let event = links.game_of(&alarm.event);
         let mut shown = self.shown_kickoffs.borrow_mut();
         shown.retain(|(kickoff, _)| *kickoff >= window.start());
         if shown.iter().any(|(kickoff, previous)| {
-            *kickoff == alarm.kickoff && links.projected(previous).unwrap_or(previous) == event
+            *kickoff == alarm.kickoff && links.game_of(previous) == event
         }) {
             return false;
         }
@@ -326,14 +326,7 @@ impl Runtime {
             .iter()
             .filter(|event| available.contains(&event.key))
             .map(|event| snapshot.reminder_event(event, now).into_owned())
-            .filter(|event| {
-                !matches!(
-                    event.status,
-                    iptv_core::sports::EventStatus::Canceled
-                        | iptv_core::sports::EventStatus::Postponed
-                        | iptv_core::sports::EventStatus::Final
-                )
-            })
+            .filter(|event| event.status.offers_reminder())
             .collect();
         let unscheduled: BTreeSet<_> = snapshot
             .events
@@ -341,12 +334,7 @@ impl Runtime {
             .filter(|event| {
                 ReminderPolicy::for_league(&event.league.0).cancel_when_time_unknown
                     && snapshot.fresh_fixture_event_keys().contains(&event.key)
-                    && (event.interval.is_none()
-                        || matches!(
-                            event.status,
-                            iptv_core::sports::EventStatus::Canceled
-                                | iptv_core::sports::EventStatus::Postponed
-                        ))
+                    && (event.interval.is_none() || event.status.is_called_off())
             })
             .map(|event| event.key.clone())
             .collect();
@@ -382,7 +370,7 @@ impl Runtime {
                     return Ok((Vec::new(), Vec::new()));
                 }
                 let preferences = store.reconcile_projected_sports_reminders(now, |key| {
-                    let visible = lookup_links.projected(key).unwrap_or(key);
+                    let visible = lookup_links.game_of(key);
                     let game = by_event.get(visible).copied().flatten()?;
                     let projected = (visible != key
                         && lookup_links.canonical(key) != Some(visible))
@@ -391,11 +379,7 @@ impl Runtime {
                 })?;
                 let (canceled, preferences): (Vec<_>, Vec<_>) =
                     preferences.into_iter().partition(|reminder| {
-                        unscheduled.contains(
-                            lookup_links
-                                .projected(&reminder.event)
-                                .unwrap_or(&reminder.event),
-                        )
+                        unscheduled.contains(lookup_links.game_of(&reminder.event))
                     });
                 if !canceled.is_empty() {
                     let keys: Vec<_> = canceled
@@ -435,7 +419,7 @@ impl Runtime {
             let mut alarms: Vec<_> = preferences
                 .iter()
                 .filter_map(|reminder| {
-                    let key = links.projected(&reminder.event).unwrap_or(&reminder.event);
+                    let key = links.game_of(&reminder.event);
                     let event = *by_event.get(key)?;
                     reminder.alarm(&as_original(event, &reminder.event), now, delivery)
                 })
@@ -470,10 +454,7 @@ impl Runtime {
             return Ok(None);
         };
         let snapshot = self.query_sports(window, now, control).await?;
-        let current = snapshot
-            .links
-            .projected(&saved.event)
-            .unwrap_or(&saved.event);
+        let current = snapshot.links.game_of(&saved.event);
         let available = snapshot.reminder_event_keys().contains(current)
             && snapshot
                 .events
@@ -500,10 +481,7 @@ impl Runtime {
             let Some((snapshot, saved)) = resolved.await? else {
                 return Ok(None);
             };
-            let key = snapshot
-                .links
-                .projected(&alarm.event)
-                .unwrap_or(&alarm.event);
+            let key = snapshot.links.game_of(&alarm.event);
             let event = snapshot.events.into_iter().find(|event| &event.key == key);
             Ok(event.filter(|event| {
                 alarm
@@ -679,10 +657,7 @@ fn alarm_observation<'a>(
     alarm: &Alarm,
     stage: Stage,
 ) -> Option<(&'a Event, ReminderTime)> {
-    let key = snapshot
-        .links
-        .projected(&alarm.event)
-        .unwrap_or(&alarm.event);
+    let key = snapshot.links.game_of(&alarm.event);
     let event = snapshot.events.iter().find(|event| &event.key == key)?;
     if stage == Stage::Advance
         && !snapshot.reminder_fixtures.contains_key(key)
@@ -854,11 +829,9 @@ async fn run_alarms(
         let mut aliases = Vec::new();
         if stage == Stage::Advance {
             let mut consolidated = false;
-            for (alias, target) in snapshot.links.projection_redirects() {
-                if target == &event {
-                    aliases.push(alias.clone());
-                    consolidated |= snapshot.links.canonical(alias) != Some(target);
-                }
+            for alias in snapshot.links.aliases_of(&event) {
+                aliases.push(alias.clone());
+                consolidated |= snapshot.links.canonical(alias) != Some(&event);
             }
             if !consolidated {
                 aliases.clear();

@@ -374,12 +374,8 @@ pub(crate) fn search_matches(ui: Owner, query: &str) -> Vec<SportsHit> {
                 });
             }
         }
-        let mut aliases = BTreeMap::<_, Vec<_>>::new();
-        for (original, canonical) in index.links.projection_redirects() {
-            if watches.contains_key(canonical) {
-                aliases.entry(canonical).or_default().push(original.clone());
-            }
-        }
+        let mut aliases = index.links.aliases_by_game();
+        aliases.retain(|game, _| watches.contains_key(game));
         events
             .into_iter()
             .map(|event| SportsHit {
@@ -388,7 +384,10 @@ pub(crate) fn search_matches(ui: Owner, query: &str) -> Vec<SportsHit> {
                     .fixture_event_label(&event.key)
                     .filter(|label| !iptv_presentation::sports::looks_scored(label))
                     .map(str::to_owned),
-                aliases: aliases.remove(&event.key).unwrap_or_default(),
+                aliases: aliases
+                    .remove(&event.key)
+                    .map(|originals| originals.into_iter().cloned().collect())
+                    .unwrap_or_default(),
                 roles: index.venue_roles(&event.key).try_into().unwrap_or_default(),
                 watch: watches
                     .get(&event.key)
@@ -589,18 +588,14 @@ pub(crate) fn install(ui: Owner, runtime: Rc<iptv_runtime::Runtime>) -> Option<S
                                 reminders.with(|prefs| {
                                     let original =
                                         &prefs.iter().find(|pref| pref.key == key)?.event;
-                                    let game =
-                                        snapshot.links.projected(original).unwrap_or(original);
+                                    let game = snapshot.links.game_of(original);
                                     Some(
                                         prefs
                                             .iter()
-                                            .filter_map(|pref| {
-                                                let event = snapshot
-                                                    .links
-                                                    .projected(&pref.event)
-                                                    .unwrap_or(&pref.event);
-                                                (event == game).then(|| pref.key.clone())
+                                            .filter(|pref| {
+                                                snapshot.links.game_of(&pref.event) == game
                                             })
+                                            .map(|pref| pref.key.clone())
                                             .collect(),
                                     )
                                 })

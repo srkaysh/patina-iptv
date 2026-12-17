@@ -3741,7 +3741,7 @@ fn user_navigation_before_delayed_reopen_publish_prevents_focus_theft() {
 
 #[test]
 fn a_reminder_is_offered_for_every_status_but_called_off_or_final() {
-    // Characterizes `reminder_status_allows` and its one caller `is_upcoming`
+    // Characterizes the reminder status set (then `reminder_status_allows`) and its caller `is_upcoming`
     // before the status sets move to iptv-core (logic plan wave 2).
     for (status, allowed) in [
         (EventStatus::Scheduled, true),
@@ -3751,7 +3751,7 @@ fn a_reminder_is_offered_for_every_status_but_called_off_or_final() {
         (EventStatus::Postponed, false),
         (EventStatus::Canceled, false),
     ] {
-        assert_eq!(super::reminder_status_allows(status), allowed, "{status:?}");
+        assert_eq!(status.offers_reminder(), allowed, "{status:?}");
         assert_eq!(
             super::is_upcoming(&event("generated-game", 600, status), NOW),
             allowed,

@@ -138,7 +138,7 @@ impl Snapshot {
     }
 
     fn canonical<'a>(&'a self, original: &'a EventKey) -> &'a EventKey {
-        self.links.projected(original).unwrap_or(original)
+        self.links.game_of(original)
     }
 
     fn evidence(&self) -> FixtureEvidence<'_> {
@@ -2307,7 +2307,7 @@ impl SportsStore {
                 && self.hooks.with(|hooks| (hooks.reminder_delivery)()) != Delivery::Unavailable
                 && let Some(time) = snapshot.reminder_time(event)
                 && time.interval().start() >= now
-                && reminder_status_allows(event.status)
+                && event.status.offers_reminder()
             {
                 actions.push(DetailsAction::Reminder(ReminderEdit::Add(
                     event.key.clone(),
@@ -2813,19 +2813,12 @@ fn neighbor(at: usize, count: usize, forward: bool) -> usize {
     }
 }
 
-fn reminder_status_allows(status: EventStatus) -> bool {
-    !matches!(
-        status,
-        EventStatus::Canceled | EventStatus::Final | EventStatus::Postponed
-    )
-}
-
 fn counts_as_kickoff(event: &Event) -> bool {
-    !matches!(event.status, EventStatus::Canceled | EventStatus::Postponed)
+    !event.status.is_called_off()
 }
 
 fn is_upcoming(event: &Event, now: i64) -> bool {
-    reminder_status_allows(event.status)
+    event.status.offers_reminder()
         && event
             .interval
             .is_some_and(|interval| interval.start() >= now)

@@ -1437,17 +1437,7 @@ fn answer_keys(ui: Owner, event: &EventKey) -> Vec<EventKey> {
     let Some(store) = crate::root::sports::store(ui) else {
         return vec![event.clone()];
     };
-    let snapshot = store.snapshot();
-    let selected = snapshot.links.projected(event).unwrap_or(event);
-    std::iter::once(selected)
-        .chain(
-            snapshot
-                .links
-                .projection_redirects()
-                .filter_map(|(original, target)| (target == selected).then_some(original)),
-        )
-        .cloned()
-        .collect()
+    store.snapshot().links.keys_of(event)
 }
 
 /// Whether the viewer confirmed `event` on `channel` on this TV, and the
@@ -1913,8 +1903,7 @@ pub(crate) fn live_games(ui: Owner) -> Option<LiveGames> {
             continue;
         }
         let active = playing.as_ref().filter(|game| {
-            snapshot.links.projected(&game.event).unwrap_or(&game.event) == &event.key
-                && allowed(&game.option)
+            snapshot.links.game_of(&game.event) == &event.key && allowed(&game.option)
         });
         let mut locked = false;
         let options: Vec<_> = snapshot
@@ -2061,8 +2050,7 @@ pub(crate) fn pick(ui: Owner, event: &EventKey) {
     if untracked(|| {
         let snapshot = store.snapshot();
         on_screen_game(ui).is_some_and(|(_, game)| {
-            snapshot.links.projected(&game.event).unwrap_or(&game.event)
-                == snapshot.links.projected(event).unwrap_or(event)
+            snapshot.links.game_of(&game.event) == snapshot.links.game_of(event)
         })
     }) {
         crate::root::panels::show_playing(ui);

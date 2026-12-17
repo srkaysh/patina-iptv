@@ -1,5 +1,5 @@
 use crate::live::Identity;
-use crate::sports::{Interval, Team};
+use crate::sports::{EventStatus, Interval, Team};
 
 use super::*;
 
