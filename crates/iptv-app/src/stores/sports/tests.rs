@@ -3763,3 +3763,23 @@ fn a_reminder_is_offered_for_every_status_but_called_off_or_final() {
         );
     }
 }
+
+#[test]
+fn only_a_game_that_is_not_called_off_counts_as_a_kickoff() {
+    // Characterizes `counts_as_kickoff` before the status sets move to
+    // iptv-core: Canceled and Postponed are called off, Final is not.
+    for (status, counts) in [
+        (EventStatus::Scheduled, true),
+        (EventStatus::Live, true),
+        (EventStatus::Unknown, true),
+        (EventStatus::Final, true),
+        (EventStatus::Postponed, false),
+        (EventStatus::Canceled, false),
+    ] {
+        assert_eq!(
+            super::counts_as_kickoff(&event("generated-game", 600, status)),
+            counts,
+            "{status:?}"
+        );
+    }
+}
