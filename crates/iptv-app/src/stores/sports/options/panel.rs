@@ -419,8 +419,9 @@ impl SportsStore {
     }
 
     fn trusted(self, choice: &Choice) -> bool {
-        choice.option.status == WatchStatus::Confirmed
-            || self.hooks.with(|hooks| (hooks.confirmed)(&choice.option))
+        channel_row::trusted(choice.option.status, || {
+            self.hooks.with(|hooks| (hooks.confirmed)(&choice.option))
+        })
     }
 
     fn playing_channels(self, event: &Event) -> Vec<Choice> {
@@ -562,16 +563,10 @@ impl SportsStore {
 
     fn channel_item(self, choice: &Choice) -> SportsItem {
         let channel = channel_id(&choice.option);
-        if self.watchable(choice) {
-            SportsItem::Watch(channel)
-        } else if !choice.in_schedule
-            && choice
-                .option
-                .confirms_live(&choice.option.event, self.now())
-        {
-            SportsItem::Switch(channel)
-        } else {
-            SportsItem::ChannelInfo(channel)
+        match self.offer(choice) {
+            channel_row::Offer::Watch => SportsItem::Watch(channel),
+            channel_row::Offer::Switch => SportsItem::Switch(channel),
+            channel_row::Offer::Info => SportsItem::ChannelInfo(channel),
         }
     }
 
