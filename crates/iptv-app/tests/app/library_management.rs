@@ -216,8 +216,9 @@ fn organization_playlist_policies_and_remote_bindings_are_editable_and_persisted
     assert_eq!(channels(&path, source)[0], "Local C");
     edit(&mut app, 0, "Use provider name", 4);
     assert_eq!(channels(&path, source)[0], "Local C");
-    edit(&mut app, 0, "Move earlier", 5);
-    assert_eq!(channels(&path, source)[0], "Local C");
+    // Moving the first row earlier changes nothing and writes nothing (decision
+    // 27), so it has no completion to wait for; the store test
+    // `an_edge_move_is_a_no_op_with_no_write_in_every_list` pins it.
     edit(&mut app, 0, "Move to last", 8);
     assert_eq!(channels(&path, source)[2], "Local C");
     edit(&mut app, 2, "Move earlier", 5);
