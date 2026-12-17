@@ -616,7 +616,7 @@ async fn commit_activates_the_grant_retires_the_leaving_channel_and_locks_for_a_
     assert_eq!(
         rig.owner
             .commit_viewing(held_a, &request_a, Some(grant_a), None),
-        Ok(Committed)
+        Ok(Committed::for_test())
     );
     assert!(rig.owner.parental_allowed(&rig.a));
     assert_eq!(rig.revision(0), held_a.revision, "the reservation stays");

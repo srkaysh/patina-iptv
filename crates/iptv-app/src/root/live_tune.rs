@@ -1239,7 +1239,7 @@ fn admit_and_reserve_for_play(
         can_wait,
     };
     match reserve(ui, step, grant).and_then(|admission| commit(ui, step, admission)) {
-        Ok(Committed) => PlayAdmission::Admitted,
+        Ok(_) => PlayAdmission::Admitted,
         Err(Stop::Done(stopped)) => stopped,
         Err(Stop::Pin { required, ticket }) => prompt(ui, step, ticket, required),
     }
@@ -1380,7 +1380,7 @@ fn settle(owner: &Runtime, step: Step<'_>, admission: Admission) -> Result<Commi
     } = admission;
     let request = viewing_request(step, &source, &target);
     match owner.commit_viewing(held, &request, grant, leaving.as_ref()) {
-        Ok(Committed) => Ok(Committed),
+        Ok(committed) => Ok(committed),
         Err(Refused::ParentalRequired(required)) => {
             // Releasing is by revision and idempotent; do not rely on the
             // runtime having done it.

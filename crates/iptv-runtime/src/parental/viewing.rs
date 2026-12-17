@@ -58,9 +58,26 @@ pub enum Reserved {
     CapacityFull,
 }
 
-/// A start whose commit went through.
+/// A start whose commit went through. Only [`Runtime::commit_viewing`] builds
+/// one, so a caller that holds it cannot have carried on from a refusal: the
+/// field is private, and the type has no other constructor outside tests.
+///
+/// ```compile_fail
+/// // No one else can build the proof that a commit went through.
+/// let _committed = iptv_runtime::parental::Committed(());
+/// ```
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Committed;
+pub struct Committed(());
+
+impl Committed {
+    /// A commit that never went through the runtime, for tests that open a
+    /// game without one.
+    #[cfg(feature = "test-support")]
+    #[doc(hidden)]
+    pub fn for_test() -> Self {
+        Self(())
+    }
+}
 
 /// Why [`Runtime::commit_viewing`] did not go through.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -176,7 +193,7 @@ impl Runtime {
         {
             self.parental_unblocked_channel_played();
         }
-        Ok(Committed)
+        Ok(Committed(()))
     }
 
     /// Gives back a reservation the caller's own checks refused. By revision:
@@ -234,7 +251,7 @@ impl Runtime {
             Reserved::ParentalRequired(target) => ViewingAdmission::ParentalRequired(target),
             Reserved::CapacityFull => ViewingAdmission::CapacityFull,
             Reserved::Held(held) => match self.commit_viewing(held, &request, grant, leaving) {
-                Ok(Committed) => ViewingAdmission::Admitted,
+                Ok(_) => ViewingAdmission::Admitted,
                 Err(Refused::ParentalRequired(target)) => {
                     self.release_viewing_reservation(held);
                     ViewingAdmission::ParentalRequired(target)

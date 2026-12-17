@@ -40,7 +40,16 @@ fn start_tile(ui: Owner, surface: usize, channel: usize, prepared: Prepared) {
         input: PlaySource::new("https://example.test/game.ts"),
         authority: prepared.authority,
     };
-    ui.run(|| start_game_on_tile(ui, surface, channel, prepared.choice, open, Committed));
+    ui.run(|| {
+        start_game_on_tile(
+            ui,
+            surface,
+            channel,
+            prepared.choice,
+            open,
+            Committed::for_test(),
+        )
+    });
 }
 
 /// Starts a prepared Sports game on the main surface (live), as the Sports
@@ -69,7 +78,7 @@ fn start_main(ui: Owner, channel: usize, prepared: Prepared) {
             tune,
             prepared.choice,
             open,
-            Committed,
+            Committed::for_test(),
         )
     });
 }
