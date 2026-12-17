@@ -1470,6 +1470,18 @@ impl Runtime {
     }
 }
 
+/// Applies the current streams-at-once setting to the admission limits now,
+/// where a settings change does it on a spawned task: for tests that must
+/// not race that task.
+#[cfg(all(test, feature = "native"))]
+impl Runtime {
+    pub(crate) async fn apply_stream_limits(&self) {
+        refresh_accounts(&self.services(), self.recordings.shared())
+            .await
+            .unwrap();
+    }
+}
+
 async fn refresh_accounts(
     services: &Services,
     state: &State,

@@ -1,6 +1,7 @@
 //! Authoritative parental access and credential operations. PIN hashing and
 //! durable retry accounting run only on the store worker, never the UI thread.
 pub(crate) mod gate;
+mod viewing;
 
 use crate::Runtime;
 pub use gate::{CommittedCredential, Error, VerifiedGrant, ViewingAdmission};
@@ -15,6 +16,7 @@ use std::{
         atomic::{AtomicU64, Ordering},
     },
 };
+pub use viewing::{Committed, Held, Refused, Reserved, ViewingKind, ViewingRequest};
 use zeroize::Zeroizing;
 
 /// Acknowledge a stale check after the window rejects its gate ticket.
@@ -93,14 +95,9 @@ fn apply_policy(state: &mut State, new: Policy) {
 fn policy(owner: &Runtime) -> Policy {
     policy_settings(&owner.settings())
 }
-/// Connection-accounting mode for a verified Sports candidate.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum SportsViewingKind {
-    /// A live input may share an existing provider stream.
-    Live,
-    /// Start-over and replay reserve an independent archive input.
-    Archive,
-}
+/// Connection-accounting mode for a verified Sports candidate: the two-phase
+/// calls' [`ViewingKind`] under its earlier name, until Sports moves onto them.
+pub type SportsViewingKind = ViewingKind;
 
 /// Which areas the configured parental PIN scope protects.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -454,56 +451,28 @@ impl Runtime {
         leaving: Option<&Target>,
         grant: Option<VerifiedGrant>,
     ) -> ViewingAdmission {
-        let verified = if let Some(target) = target {
-            if let Some(grant) = grant {
-                if grant.target() == target && self.grant_is_current(&grant) {
-                    Some(grant)
-                } else if self.parental_allowed(target) {
-                    None
-                } else {
-                    return ViewingAdmission::ParentalRequired(target.clone());
-                }
-            } else if !self.parental_allowed(target) {
-                return ViewingAdmission::ParentalRequired(target.clone());
+        let request = ViewingRequest {
+            surface,
+            source,
+            kind: if live {
+                ViewingKind::Live
             } else {
-                None
-            }
-        } else {
-            None
+                ViewingKind::Archive
+            },
+            target,
         };
-
-        if let Some((source_id, channel_key)) = source {
-            let reserved = if live {
-                self.reserve_live_viewing(surface, source_id, channel_key)
-            } else {
-                self.reserve_viewing(surface, source_id)
-            };
-            if !reserved {
-                return ViewingAdmission::CapacityFull;
-            }
+        match self.reserve_viewing_for(&request, grant.as_ref()) {
+            Reserved::ParentalRequired(target) => ViewingAdmission::ParentalRequired(target),
+            Reserved::CapacityFull => ViewingAdmission::CapacityFull,
+            Reserved::Held(held) => match self.commit_viewing(held, &request, grant, leaving) {
+                Ok(Committed) => ViewingAdmission::Admitted,
+                Err(Refused::ParentalRequired(target)) => {
+                    ViewingAdmission::ParentalRequired(target)
+                }
+                // Not reachable here: nothing runs between the two calls.
+                Err(Refused::Superseded) => ViewingAdmission::CapacityFull,
+            },
         }
-
-        if let Some(grant) = verified
-            && self.parental_grant(grant).is_err()
-            && let Some(target) = target
-        {
-            if source.is_some() {
-                self.release_viewing(surface);
-            }
-            return ViewingAdmission::ParentalRequired(target.clone());
-        }
-        if let Some(old) = leaving
-            && Some(old) != target
-        {
-            self.parental_content_left(old);
-        }
-        if live
-            && let Some(target) = target
-            && !self.parental_is_blocked(target)
-        {
-            self.parental_unblocked_channel_played();
-        }
-        ViewingAdmission::Admitted
     }
 
     /// Reserves transport for a Sports candidate without activating its PIN
@@ -1086,6 +1055,10 @@ mod tests {
         assert_eq!(store.parental_credential().unwrap().unwrap().failures, 0);
     }
 }
+
+#[cfg(all(test, feature = "native"))]
+#[path = "parental/viewing_tests.rs"]
+mod viewing_tests;
 
 #[cfg(all(test, feature = "native"))]
 mod source_tests {
