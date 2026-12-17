@@ -1,5 +1,5 @@
-//! Characterization of two closing-list rows (wave 1, decision 24), pinned as
-//! they are today; neither is changed here.
+//! Guards for two closing-list rows (wave 1, decision 24). L-139 is
+//! characterized as it is today; L-141 is a guard (owner decision 25).
 //!
 //! L-139: Back is read in two places that each ask "is a panel or menu over
 //! the guide?": the prediction that decides whether the platform's Back
@@ -9,7 +9,8 @@
 //! `back_prediction.rs`.
 //!
 //! L-141: the order the layers are mounted in (`ui_layers`, bottom first)
-//! against `Overlay::ALL` (topmost first), which the input routing follows.
+//! against `Overlay::ALL` (topmost first), which the input routing follows;
+//! they agree, and the guard fails if they stop.
 //! They disagree for Vod and Recordings.
 
 use std::path::Path;
@@ -130,69 +131,38 @@ fn mounted_bottom_first(source: &str) -> Vec<String> {
     seen
 }
 
+/// L-141, closed by owner decision 25: `Overlay::ALL` (topmost first) is the
+/// order `ui_layers` mounts the layers in (bottom first), so the layer that
+/// takes keys and Back is the one on top of the screen. Fails naming the first
+/// pair that disagrees. (Overlays `ui_layers` does not name, such as the
+/// Parental, startup-failure, quit and keep-picture layers and the channel
+/// list's `channels_view`, are not compared.)
 #[test]
-fn the_layers_are_mounted_in_a_different_order_than_overlay_all_for_vod_and_recordings_l141() {
+fn the_layers_are_mounted_in_the_order_overlay_all_declares_l141() {
     let layers = mounted_bottom_first(&read("src/shell/app.rs"));
-    // Pinned as mounted today (overlays that name themselves in `ui_layers`;
-    // the Parental, startup-failure, quit and keep-picture layers are mounted
-    // without naming their overlay, and the channel list's is `channels_view`).
-    assert_eq!(
-        layers,
-        [
-            "Sports",
-            "ChannelPicker",
-            "Search",
-            "Menu",
-            "Description",
-            "Chooser",
-            "FavoritesEditor",
-            "Settings",
-            "PlaylistMenu",
-            "Vod",
-            "Recordings",
-            "GuideAssign",
-            "Playlists",
-            "RemoteEditor",
-            "CustomGroups",
-            "Organization",
-            "GuideSources",
-            "GuideInspection",
-            "GuideRepair",
-            "Wizard",
-            "RestoreReview",
-            "DeviceSync",
-            "AppUpdate",
-            "CastPairing",
-            "Leave",
-        ]
+    assert!(
+        layers.len() >= 20,
+        "ui_layers names its overlays: {layers:?}"
     );
-    // Against `Overlay::ALL` (topmost first): every pair where the layer
-    // mounted higher is listed lower.
     let all = overlay_all(&read("src/kit/overlay.rs"));
     let rank = |name: &str| {
         all.iter()
             .position(|n| n == name)
-            .unwrap_or_else(|| panic!("{name} is not in Overlay::ALL"))
+            .unwrap_or_else(|| panic!("{name} is mounted in ui_layers but is not in Overlay::ALL"))
     };
     let mut disagreements = Vec::new();
     for (i, below) in layers.iter().enumerate() {
         for above in &layers[i + 1..] {
             if rank(above) > rank(below) {
-                disagreements.push(format!("{above} is mounted over {below}, ALL has it under"));
+                disagreements.push(format!(
+                    "{above} is mounted over {below} in ui_layers, but Overlay::ALL lists \
+                     {above} below {below}"
+                ));
             }
         }
     }
-    assert_eq!(
-        disagreements.len(),
-        16,
-        "Vod and Recordings are mounted below eight guide-management screens that \
-         Overlay::ALL puts below them: {disagreements:#?}"
-    );
     assert!(
-        disagreements
-            .iter()
-            .all(|line| line.ends_with("over Vod, ALL has it under")
-                || line.ends_with("over Recordings, ALL has it under")),
-        "{disagreements:#?}"
+        disagreements.is_empty(),
+        "ui_layers' mount order and Overlay::ALL disagree: {disagreements:#?}"
     );
 }
