@@ -156,6 +156,7 @@ fake-store	stores/settings_screen/vpn.rs	tests::blocked_banner_keys_dispatch_swi
 fake-store	stores/settings_screen/vpn.rs	tests::enter_link_and_custom_dns_flows_cover_validation_submit_and_cancel
 fake-store	stores/settings_screen/vpn.rs	tests::phone_setup_handles_start_failure_extend_fallback_incoming_and_expiry
 fake-store	stores/settings_screen/vpn.rs	tests::server_picker_import_cached_and_dns_picker_dpad_navigation
+fake-store	stores/vod.rs	tests::a_disposed_store_returns_to_no_title_for_the_label_as_for_the_handler
 fake-store	stores/vod.rs	tests::a_late_catalog_reply_cannot_replace_the_newly_opened_shelf
 fake-store	stores/vod.rs	tests::a_title_pin_request_names_the_titles_own_kind
 fake-store	stores/vod.rs	tests::blocking_details_refreshes_the_list_after_queued_progress_commits
