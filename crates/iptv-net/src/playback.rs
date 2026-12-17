@@ -72,6 +72,30 @@ thread_local! {
 
 #[cfg(test)]
 thread_local! {
+    /// A loopback port the next relays of this thread bind instead of an
+    /// ephemeral one, to start a relay on a port an earlier relay held.
+    static RELAY_PORT: std::cell::Cell<u16> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
+struct RelayPortGuard;
+
+#[cfg(test)]
+impl Drop for RelayPortGuard {
+    fn drop(&mut self) {
+        RELAY_PORT.with(|port| port.set(0));
+    }
+}
+
+/// Binds this thread's relays to loopback `port` until the guard is dropped.
+#[cfg(test)]
+fn use_relay_port(port: u16) -> RelayPortGuard {
+    RELAY_PORT.with(|slot| slot.set(port));
+    RelayPortGuard
+}
+
+#[cfg(test)]
+thread_local! {
     static ON_WORKER_START: std::cell::RefCell<Option<Box<dyn FnOnce() + Send>>> =
         const { std::cell::RefCell::new(None) };
 }
@@ -941,8 +965,12 @@ impl PlaybackRelay {
         let mut random = [0u8; 24];
         getrandom::fill(&mut random).map_err(io_error)?;
         let token: String = random.iter().map(|b| format!("{b:02x}")).collect();
+        #[cfg(test)]
+        let loopback_port = RELAY_PORT.with(std::cell::Cell::get);
+        #[cfg(not(test))]
+        let loopback_port = 0;
         let listener = TcpListener::bind(cast.map_or_else(
-            || SocketAddr::from(([127, 0, 0, 1], 0)),
+            || SocketAddr::from(([127, 0, 0, 1], loopback_port)),
             |network| network.listen,
         ))
         .map_err(io_error)?;
@@ -3185,6 +3213,75 @@ mod tests {
             line.ends_with("and 11 KiB: the provider ended the response"),
             "{line}"
         );
+    }
+
+    /// The log names a relay by its local port, and the operating system hands
+    /// a port to a later relay once an earlier one has closed it. The earlier
+    /// relay's line must not be taken for the later relay's own.
+    #[tokio::test]
+    async fn a_relay_on_a_reused_port_reads_only_its_own_ended_response() {
+        crate::test_log::install();
+        let _ = rustls::crypto::ring::default_provider().install_default();
+        let policy = || PlaybackPolicy {
+            public_only: false,
+            ..Default::default()
+        };
+        // An earlier relay, which logged the end of a response and closed.
+        let earlier =
+            PlaybackRelay::start_with_policy("http://127.0.0.1:9/old.ts", &[], policy()).unwrap();
+        let port = earlier
+            .url()
+            .split('/')
+            .nth(2)
+            .unwrap()
+            .rsplit(':')
+            .next()
+            .unwrap()
+            .parse::<u16>()
+            .unwrap();
+        earlier.shutdown().await;
+        log::debug!(
+            "iptv relay {port}: response 200 ended after 14.0 s and 18 KiB: the provider finished its stated length"
+        );
+
+        // A later relay on the same port.
+        let _same_port = use_relay_port(port);
+        let packets: Vec<u8> = (0..64)
+            .flat_map(|_| [[0x47u8, 0x01, 0x00, 0x10].as_slice(), &[0xff; 184]].concat())
+            .collect();
+        let head = b"HTTP/1.1 200 OK\r\nContent-Type: video/mp2t\r\nConnection: close\r\n\r\n";
+        let upstream = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let origin = upstream.local_addr().unwrap();
+        let relay =
+            PlaybackRelay::start_with_policy(&format!("http://{origin}/live.ts"), &[], policy())
+                .unwrap();
+        assert!(
+            relay.url().contains(&format!(":{port}/")),
+            "{}",
+            relay.url()
+        );
+        let local = Url::parse(relay.url())
+            .unwrap()
+            .socket_addrs(|| None)
+            .unwrap()[0];
+        let request = format!("GET {} HTTP/1.1\r\n\r\n", relay.url());
+        let reply = tokio::spawn(async move {
+            let mut player = TcpStream::connect(local).await.unwrap();
+            player.write_all(request.as_bytes()).await.unwrap();
+            let mut reply = Vec::new();
+            player.read_to_end(&mut reply).await.unwrap();
+        });
+        let (mut provider, _) = upstream_request(&upstream).await;
+        provider.write_all(head).await.unwrap();
+        provider.write_all(&packets).await.unwrap();
+        drop(provider);
+        reply.await.unwrap();
+        let line = response_end(&relay, log::Level::Debug).await;
+        assert!(
+            line.ends_with("and 11 KiB: the provider ended the response"),
+            "{line}"
+        );
+        relay.shutdown().await;
     }
 
     async fn raw_local_request(method: &'static str, target: String) -> String {
