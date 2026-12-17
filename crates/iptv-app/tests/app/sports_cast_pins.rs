@@ -314,9 +314,9 @@ fn a_sports_live_start_without_a_cast_target_opens_the_player() {
 }
 
 /// A cast request in flight (the handoff is held open) refuses a Sports start
-/// without a word; the same moment on Live TV says why.
+/// with the notice Live TV shows (B4b, 3b-i).
 #[test]
-fn a_sports_start_while_a_cast_request_is_busy_is_refused_silently() {
+fn a_sports_start_while_a_cast_request_is_busy_says_so() {
     let Some(home) = sports_home!() else { return };
     let tv = GeneratedTv::default();
     let (_server, mut fixture) = playing_local_a(home, &tv, None, false);
@@ -350,9 +350,15 @@ fn a_sports_start_while_a_cast_request_is_busy_is_refused_silently() {
         opens,
         "no player opens for a Sports start while a cast request is busy"
     );
+    // Sports says what Live TV says. Wait on the toast itself: the refusal is
+    // counted before the screen shows it (category 1).
+    wait_text(app, "toast-bubble", CAST_BUSY);
+
+    // Let that toast expire, so the control below is Live TV's own.
+    step(app.run_for(TOAST_LIFE));
     assert!(
         !app.screen().matches(TOAST).unwrap(),
-        "Sports refuses silently today, with no toast at all (B4b shows Live TV's busy toast)"
+        "control: the Sports toast has expired before the Live TV read"
     );
 
     // Control: the same moment on Live TV toasts, so the toast would have shown.

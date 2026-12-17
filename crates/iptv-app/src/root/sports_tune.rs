@@ -905,9 +905,10 @@ fn prompt(request: Rc<Request>, required: Target, mut waits: Waits) {
 }
 
 /// Sports' own cast rule: any cast target refuses a start, silently (B4b
-/// replaces it with Live TV's).
+/// replaces it with Live TV's, one rule at a time). A cast request in flight is
+/// already Live TV's: the same refusal, with its notice.
 fn cast_allows_local(ui: Owner, owner: &Runtime) -> bool {
-    !untracked(|| crate::root::cast::is_busy(ui))
+    crate::root::live_tune::cast_not_busy(ui)
         && owner.cast_target().is_none()
         && !crate::root::cast::refuse_local_playback(ui)
 }
