@@ -181,6 +181,15 @@ in the [audit evidence](test-stability-audit.md#follow-up-evidence).
   progress frame. In `combined_playlists.rs`, use `wait_for_import` for the
   newly imported row. Keep the original request held until the replacement
   publishes so the test still proves that the app replaced the pending import.
+- **A picked playlist file is kept in the background.** The wizard shows the
+  chosen file as `<name>, saving…` at once and `<name>` when its private copy
+  is kept; Add pressed meanwhile waits for the copy and then starts. Wait for
+  the completion signal on screen (`wait_for_gone("text:<name>, saving…")`
+  or the exact `text:<name>`), never for a longer wall-clock budget. To hold
+  the copy open, use `boundary_delay::hold_next("file_picks", "keep_file")`
+  and bound the wait for the hook with `wait_outside("the copy … held at
+  keep_file", …)` so a stuck path fails one test with a name
+  (`boundary_delay.rs`).
 - **Play Bar recording toggle.** The Record control is unavailable while Stop
   is pending. A system-clock test can let the Play Bar auto-hide before the
   completed job reaches the UI. In
