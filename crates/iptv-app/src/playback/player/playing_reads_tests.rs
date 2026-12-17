@@ -8,6 +8,7 @@ use std::rc::Rc;
 
 use nsh_core::prelude::*;
 
+use crate::kit::play_signal::PlaySignal;
 use crate::playback::player::resume::Early;
 use crate::stores::fakes::playback_controllers_tests::{
     FixtureStores, sample_job, sample_vod,
@@ -116,14 +117,14 @@ struct Rig {
 
 fn rig(ui: Owner, surface: usize) -> Rig {
     ui.run(|| {
-        let playing = signal(None);
+        let play = PlaySignal::new();
         let stream_key = signal(None);
         let main_key = signal(None);
         let vod = signal(None);
         let recorded = signal(None);
         let store = PlayerStore::new(
             surface,
-            playing,
+            play,
             stream_key,
             main_key,
             signal(None),
@@ -357,7 +358,7 @@ fn each_read_subscribes_to_exactly_these_inputs() {
         ("surface_channel_mode", |f| touch(f.surface_channel_mode())),
     ];
     type Change = fn(&Rig);
-    let changes: [(&str, Change); 7] = [
+    let changes: [(&str, Change); 8] = [
         ("playing", |r| {
             r.store.command(PlayerCommand::SetPlaying(Some(9)))
         }),
@@ -373,6 +374,16 @@ fn each_read_subscribes_to_exactly_these_inputs() {
         }),
         ("main_key", |r| r.main_key.set(Some("changed".to_owned()))),
         ("vod", |r| r.vod.set(Some(sample_vod("Generated movie")))),
+        // The movie's progress observed (`root::vod::observe`): the movie
+        // stays open, its payload is updated in place, and every update
+        // notifies.
+        ("vod_progress", |r| {
+            r.vod.update(|movie| {
+                if let Some((playing, _)) = movie {
+                    playing.progress.position_ms += 1_000;
+                }
+            })
+        }),
         ("recorded", |r| {
             r.recorded.set(Some(sample_job("Generated recording")))
         }),
@@ -383,7 +394,11 @@ fn each_read_subscribes_to_exactly_these_inputs() {
         Box::pin(async move {
             let fx = FixtureStores::new(Rc::clone(&env.runtime));
             let ui = fx.owner;
-            for (base, state) in [("nothing", State::Nothing), ("live", State::Live)] {
+            for (base, state) in [
+                ("nothing", State::Nothing),
+                ("live", State::Live),
+                ("movie", State::Vod),
+            ] {
                 for (name, read) in reads {
                     let mut reran = Vec::new();
                     for (input, change) in changes {
@@ -418,29 +433,89 @@ fn each_read_subscribes_to_exactly_these_inputs() {
 const EXPECTED_SUBSCRIPTIONS: &str = concat!(
     "nothing playing_channel: playing\n",
     "nothing is_paused: paused\n",
-    "nothing stream_key: stream_key vod recorded\n",
+    "nothing stream_key: stream_key vod vod_progress recorded\n",
     "nothing main_stream_key: main_key\n",
     "nothing main_channel_target: \n",
     "nothing can_cast_live: playing\n",
-    "nothing is_on_demand: vod recorded\n",
-    "nothing kind: playing playback vod recorded\n",
-    "nothing is_replay: playback vod recorded\n",
-    "nothing has_active_playback: playing vod recorded\n",
-    "nothing surface: playing playback vod recorded\n",
+    "nothing is_on_demand: vod vod_progress recorded\n",
+    "nothing kind: playing playback vod vod_progress recorded\n",
+    "nothing is_replay: playback vod vod_progress recorded\n",
+    "nothing has_active_playback: playing vod vod_progress recorded\n",
+    "nothing surface: playing playback vod vod_progress recorded\n",
     "nothing surface_channel_mode: playing playback\n",
     "live playing_channel: playing\n",
     "live is_paused: paused\n",
-    "live stream_key: stream_key vod recorded\n",
+    "live stream_key: stream_key vod vod_progress recorded\n",
     "live main_stream_key: main_key\n",
     "live main_channel_target: \n",
     "live can_cast_live: playing playback\n",
-    "live is_on_demand: vod recorded\n",
-    "live kind: playing playback vod recorded\n",
-    "live is_replay: playback vod recorded\n",
+    "live is_on_demand: vod vod_progress recorded\n",
+    "live kind: playing playback vod vod_progress recorded\n",
+    "live is_replay: playback vod vod_progress recorded\n",
     "live has_active_playback: playing\n",
-    "live surface: playing playback vod recorded\n",
+    "live surface: playing playback vod vod_progress recorded\n",
     "live surface_channel_mode: playing playback\n",
+    "movie playing_channel: playing\n",
+    "movie is_paused: paused\n",
+    "movie stream_key: vod_progress recorded\n",
+    "movie main_stream_key: main_key\n",
+    "movie main_channel_target: \n",
+    "movie can_cast_live: playing\n",
+    "movie is_on_demand: vod_progress recorded\n",
+    "movie kind: playing playback vod_progress recorded\n",
+    "movie is_replay: playback vod_progress recorded\n",
+    "movie has_active_playback: playing vod_progress recorded\n",
+    "movie surface: playing playback vod_progress recorded\n",
+    "movie surface_channel_mode: playing playback\n",
 );
+
+/// A start publishes its channel and mode as one write (`PlaySignal::show`):
+/// a reader of both runs once even when the mode and the row would land in
+/// separate rounds (each `ui.run` below is one round), where two writes run
+/// it twice; writing what is already shown notifies nobody.
+#[test]
+fn a_start_publishes_the_row_and_the_mode_as_one_write() {
+    run_seeded_async(SeedOptions::default(), |env| {
+        Box::pin(async move {
+            let fx = FixtureStores::new(Rc::clone(&env.runtime));
+            let ui = fx.owner;
+            let runs_after = |change: &dyn Fn(PlaySignal)| {
+                let play = PlaySignal::new();
+                let runs = Rc::new(Cell::new(0));
+                let count = Rc::clone(&runs);
+                ui.run(|| {
+                    effect(move || {
+                        touch(play.get());
+                        count.set(count.get() + 1);
+                    });
+                });
+                let first = runs.get();
+                change(play);
+                runs.get() - first
+            };
+            let catch_up = playback(Pb::CatchUp);
+            let show = |play: PlaySignal| ui.run(|| play.show(Some(2), catch_up));
+            assert_eq!(runs_after(&show), 1, "one write, one run");
+            assert_eq!(
+                runs_after(&|play| {
+                    ui.run(|| play.set_mode(catch_up));
+                    ui.run(|| play.set_row(Some(2)));
+                }),
+                2,
+                "the mode and the row as two writes are two runs"
+            );
+            assert_eq!(
+                runs_after(&|play| {
+                    show(play);
+                    show(play);
+                }),
+                1,
+                "the same value again notifies nobody"
+            );
+            fx.dispose();
+        })
+    });
+}
 
 /// Startup resume plays a channel before the guide has a row for it:
 /// `playing` stays `None`, so the reads see no channel and no playback while

@@ -90,7 +90,7 @@ pub(crate) fn build_player_store_with(listener: PlayerListener) -> (PlayerStore,
     provide_context(player);
     let store = PlayerStore::new(
         0,
-        signal(None),
+        player.stream(0).play,
         player.stream(0).key,
         player.main().key,
         player.main().channel_target,
@@ -118,7 +118,7 @@ pub(crate) fn build_secondary_player_store_with(
     provide_context(local);
     let store = PlayerStore::new(
         surface,
-        parent_player.stream(surface).channel,
+        parent_player.stream(surface).play,
         local.stream(surface).key,
         local.main().key,
         local.main().channel_target,
@@ -149,7 +149,7 @@ pub(crate) fn try_player(owner: Owner) -> Option<Player> {
 
 pub(crate) fn set_surface_channel(owner: Owner, surface: usize, channel: Option<usize>) {
     if let Some(p) = try_player(owner) {
-        p.stream(surface).channel.set(channel);
+        p.stream(surface).play.set_row(channel);
     }
 }
 
@@ -355,7 +355,7 @@ impl VideoCoord {
                 || p.recorded.with(Option::is_some)
                 || p.vod.with(Option::is_some)
         } else {
-            p.stream(surface).channel.get().is_some()
+            p.stream(surface).play.row().is_some()
         }
     }
 

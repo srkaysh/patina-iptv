@@ -18,6 +18,7 @@ use nsh_core::prelude::*;
 
 #[cfg(feature = "test-support")]
 use crate::cast_handoff_trace::{CastHandoffWrite, record_handoff_write};
+use crate::kit::play_signal::PlaySignal;
 use crate::kit::tune_ticket::TuneIntent;
 use crate::{Playback, SurfacePlay};
 
@@ -30,8 +31,7 @@ pub(crate) trait PicturePickerPort {
 #[derive(Clone, Copy)]
 pub(crate) struct PlaybackFacts {
     surface: usize,
-    playing: Signal<Option<usize>>,
-    playback: Signal<Playback>,
+    play: PlaySignal,
     paused: Signal<bool>,
     stream_key: Signal<Option<String>>,
     main_key: Signal<Option<String>>,
@@ -42,7 +42,7 @@ pub(crate) struct PlaybackFacts {
 
 impl PlaybackFacts {
     pub(crate) fn playing_channel(self) -> Option<usize> {
-        self.playing.get()
+        self.play.row()
     }
 
     pub(crate) fn is_paused(self) -> bool {
@@ -77,8 +77,8 @@ impl PlaybackFacts {
         self.surface == 0
             && !multiview_open()
             && !pip_in_window()
-            && self.playing.get().is_some()
-            && self.playback.get() == Playback::Live
+            && self.play.row().is_some()
+            && self.play.mode() == Playback::Live
     }
 
     /// Tracks only the on-demand signals, so effects that ask this do not
@@ -92,9 +92,10 @@ impl PlaybackFacts {
     /// mode, a movie, a recording); ask a narrower read (`is_on_demand`,
     /// `is_replay`) where a subscription must stay narrow.
     pub(crate) fn surface(self) -> SurfacePlay {
+        let play = self.play.get();
         SurfacePlay::new(
-            self.playing.get(),
-            self.playback.get(),
+            play.channel(),
+            play.playback(),
             self.vod.with(Option::is_some),
             self.recorded.with(Option::is_some),
         )
@@ -105,9 +106,10 @@ impl PlaybackFacts {
     /// recording flags without subscribing, so moving such a reader onto the
     /// value adds no rerun.
     pub(crate) fn surface_channel_mode(self) -> SurfacePlay {
+        let play = self.play.get();
         SurfacePlay::new(
-            self.playing.get(),
-            self.playback.get(),
+            play.channel(),
+            play.playback(),
             self.vod.with_untracked(Option::is_some),
             self.recorded.with_untracked(Option::is_some),
         )
@@ -117,11 +119,11 @@ impl PlaybackFacts {
     /// signals the old rule read (playback, then vod and recorded), so
     /// effects asking this do not rerun when the playing channel changes.
     pub(crate) fn is_replay(self) -> bool {
-        matches!(self.playback.get(), Playback::CatchUp { .. }) || self.is_on_demand()
+        matches!(self.play.mode(), Playback::CatchUp { .. }) || self.is_on_demand()
     }
 
     pub(crate) fn has_active_playback(self) -> bool {
-        self.playing.get().is_some() || self.is_on_demand()
+        self.play.row().is_some() || self.is_on_demand()
     }
 }
 
@@ -239,8 +241,7 @@ pub(crate) enum PlayerCommand {
 #[derive(Clone, Copy)]
 pub(crate) struct PlayerStore {
     player_surface: usize,
-    playing: Signal<Option<usize>>,
-    playback: Signal<Playback>,
+    play: PlaySignal,
     paused: Signal<bool>,
     player_status: Signal<String>,
     pending_zap: Signal<Option<ZapTarget>>,
@@ -259,7 +260,7 @@ impl PlayerStore {
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn new(
         surface: usize,
-        playing: Signal<Option<usize>>,
+        play: PlaySignal,
         stream_key: Signal<Option<String>>,
         main_key: Signal<Option<String>>,
         main_target: Signal<Option<iptv_core::live::ChannelTarget>>,
@@ -269,8 +270,7 @@ impl PlayerStore {
     ) -> Self {
         Self {
             player_surface: surface,
-            playing,
-            playback: signal(Playback::Live),
+            play,
             paused: signal(false),
             player_status: signal("idle".to_owned()),
             pending_zap: signal(None),
@@ -297,8 +297,7 @@ impl PlayerStore {
     pub(crate) fn facts(&self) -> PlaybackFacts {
         PlaybackFacts {
             surface: self.player_surface,
-            playing: self.playing,
-            playback: self.playback,
+            play: self.play,
             paused: self.paused,
             stream_key: self.stream_key,
             main_key: self.main_key,
@@ -309,19 +308,19 @@ impl PlayerStore {
     }
 
     pub(crate) fn playing(&self) -> Option<usize> {
-        self.playing.get()
+        self.play.row()
     }
 
     pub(crate) fn playing_untracked(&self) -> Option<usize> {
-        self.playing.get_untracked()
+        self.play.row_untracked()
     }
 
     pub(crate) fn playback(&self) -> Playback {
-        self.playback.get()
+        self.play.mode()
     }
 
     pub(crate) fn playback_untracked(&self) -> Playback {
-        self.playback.get_untracked()
+        self.play.mode_untracked()
     }
 
     pub(crate) fn paused(&self) -> bool {
@@ -367,14 +366,14 @@ impl PlayerStore {
     pub(crate) fn command(&self, cmd: PlayerCommand) {
         match cmd {
             PlayerCommand::SetPlaying(channel) => {
-                self.playing.set(channel);
+                self.play.set_row(channel);
                 #[cfg(feature = "test-support")]
                 record_handoff_write(match channel {
                     Some(_) => CastHandoffWrite::RemoteChannel(channel),
                     None => CastHandoffWrite::ClearPlaying,
                 });
             }
-            PlayerCommand::SetPlayback(playback) => self.playback.set(playback),
+            PlayerCommand::SetPlayback(playback) => self.play.set_mode(playback),
             PlayerCommand::SetPaused(paused) => {
                 self.paused.set(paused);
                 #[cfg(feature = "test-support")]
@@ -400,7 +399,7 @@ impl PlayerStore {
             PlayerCommand::ClearPendingZap => self.pending_zap.set(None),
             PlayerCommand::StartSecondaryAdmitted => {
                 self.interruptions.update(Interruptions::viewer_acted);
-                self.playback.set(Playback::Live);
+                self.play.set_mode(Playback::Live);
                 self.paused.set(false);
             }
             PlayerCommand::SetCastRemoteKey(key) => {
@@ -437,7 +436,7 @@ mod tests {
             assert_eq!(main.surface(), 0);
             assert_eq!(aux.surface(), 1);
 
-            player.stream(1).channel.set(Some(7));
+            player.stream(1).play.set_row(Some(7));
             assert_eq!(aux.playing_untracked(), Some(7));
             assert_eq!(main.playing_untracked(), None);
 
@@ -490,7 +489,7 @@ mod tests {
     ) -> PlayerStore {
         PlayerStore::new(
             0,
-            signal(None),
+            PlaySignal::new(),
             signal(None),
             signal(None),
             signal(None),

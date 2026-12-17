@@ -132,7 +132,7 @@ fn tile_reopened(claim: bool) -> (ErrorKind, Option<Waiting>) {
             show_the_playlist(&env).await;
             let fx = FixtureStores::new(Rc::clone(&env.runtime));
             root::player::command(fx.owner, PlayerCommand::SetPlaying(Some(0)));
-            fx.player.stream(1).channel.set(Some(1));
+            fx.player.stream(1).play.set_row(Some(1));
             fx.player
                 .stream(1)
                 .key
