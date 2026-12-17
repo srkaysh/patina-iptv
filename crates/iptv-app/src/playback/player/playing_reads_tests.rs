@@ -328,6 +328,11 @@ fn can_cast_live_by_surface_and_content() {
     });
 }
 
+/// Reads a value so an effect tracks it.
+fn touch<T>(value: T) {
+    std::hint::black_box(value);
+}
+
 /// Which signal reruns which read: for each accessor, the inputs whose change
 /// reruns an effect that reads it, from a state with nothing playing and from
 /// a live one. `is_on_demand` must not rerun on a channel or catch-up change
@@ -336,33 +341,23 @@ fn can_cast_live_by_surface_and_content() {
 fn each_read_subscribes_to_exactly_these_inputs() {
     type Read = fn(crate::stores::player::PlaybackFacts);
     let reads: [(&str, Read); 13] = [
-        ("playing_channel", |f| {
-            std::hint::black_box(f.playing_channel())
-        }),
+        ("playing_channel", |f| touch(f.playing_channel())),
         ("is_playing_live_untracked", |f| {
-            std::hint::black_box(f.is_playing_live_untracked(4))
+            touch(f.is_playing_live_untracked(4))
         }),
-        ("is_paused", |f| std::hint::black_box(f.is_paused())),
-        ("stream_key", |f| std::hint::black_box(f.stream_key())),
-        ("main_stream_key", |f| {
-            std::hint::black_box(f.main_stream_key())
-        }),
-        ("main_channel_target", |f| {
-            std::hint::black_box(f.main_channel_target())
-        }),
+        ("is_paused", |f| touch(f.is_paused())),
+        ("stream_key", |f| touch(f.stream_key())),
+        ("main_stream_key", |f| touch(f.main_stream_key())),
+        ("main_channel_target", |f| touch(f.main_channel_target())),
         ("can_cast_live", |f| {
-            std::hint::black_box(f.can_cast_live(|| false, || false))
+            touch(f.can_cast_live(|| false, || false))
         }),
-        ("is_on_demand", |f| std::hint::black_box(f.is_on_demand())),
-        ("kind", |f| std::hint::black_box(f.kind())),
-        ("is_replay", |f| std::hint::black_box(f.is_replay())),
-        ("has_active_playback", |f| {
-            std::hint::black_box(f.has_active_playback())
-        }),
-        ("surface", |f| std::hint::black_box(f.surface())),
-        ("surface_channel_mode", |f| {
-            std::hint::black_box(f.surface_channel_mode())
-        }),
+        ("is_on_demand", |f| touch(f.is_on_demand())),
+        ("kind", |f| touch(f.kind())),
+        ("is_replay", |f| touch(f.is_replay())),
+        ("has_active_playback", |f| touch(f.has_active_playback())),
+        ("surface", |f| touch(f.surface())),
+        ("surface_channel_mode", |f| touch(f.surface_channel_mode())),
     ];
     type Change = fn(&Rig);
     let changes: [(&str, Change); 7] = [
