@@ -119,7 +119,7 @@ pub(crate) fn reuse_guide(ui: Owner, channel: &Identity, register: impl FnOnce(T
             .and_then(|key| channel_identity(ui, &key))
             .as_ref()
             != Some(channel)
-        || crate::root::sports_tune::staged_on_main(ui)
+        || (ui.is_live() && LiveTuneEpoch::of(ui).is_some_and(|epoch| epoch.staged_on_main()))
     {
         return false;
     }
