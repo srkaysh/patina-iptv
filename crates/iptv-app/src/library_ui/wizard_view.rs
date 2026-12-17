@@ -301,6 +301,19 @@ fn choose_type(store: WizardStore, kit: Kit, touch: TouchHook) -> View {
     )
 }
 
+/// The field's value and error as the form shows them. A chosen file whose
+/// copy is still being written shows its name at once, with "saving…".
+fn field_state_shown(
+    store: WizardStore,
+    field: Field,
+) -> (String, Option<iptv_presentation::wizard::FieldError>) {
+    let (value, error) = store.field_state(field);
+    match (field, store.saving_file()) {
+        (Field::PlaylistFile, Some(name)) => (format!("{name}, {}", tr("saving…")), error),
+        _ => (value, error),
+    }
+}
+
 fn shown_value(field: Field, value: &str) -> String {
     if value.is_empty() {
         return String::new();
@@ -387,7 +400,7 @@ fn field_row(
     field: Field,
 ) -> View {
     let target = Target::Field(field);
-    let state = move || store.field_state(field);
+    let state = move || field_state_shown(store, field);
     let field_control = form_control(store, kit, touch, size, target)
         .test_id(match field {
             Field::PlaylistUrl => "wizard-field-PlaylistUrl",
@@ -476,6 +489,9 @@ fn form(store: WizardStore, kit: Kit, touch: TouchHook, kind: PlaylistKind) -> V
         let s = state();
         match (s.notice, s.failure) {
             (Some(Notice::ClipboardEmpty), _) => Some(tr("There is no text to paste.")),
+            (Some(Notice::FileNotSaved), _) => {
+                Some(tr("That file could not be saved. Choose it again."))
+            }
             (None, Some(f)) => Some(words::failure(kind, f)),
             (None, None) => None,
         }
