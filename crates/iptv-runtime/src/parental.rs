@@ -95,10 +95,6 @@ fn apply_policy(state: &mut State, new: Policy) {
 fn policy(owner: &Runtime) -> Policy {
     policy_settings(&owner.settings())
 }
-/// Connection-accounting mode for a verified Sports candidate: the two-phase
-/// calls' [`ViewingKind`] under its earlier name, until Sports moves onto them.
-pub type SportsViewingKind = ViewingKind;
-
 /// Which areas the configured parental PIN scope protects.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SettingsPinScope {
@@ -467,39 +463,12 @@ impl Runtime {
             Reserved::Held(held) => match self.commit_viewing(held, &request, grant, leaving) {
                 Ok(Committed) => ViewingAdmission::Admitted,
                 Err(Refused::ParentalRequired(target)) => {
+                    self.release_viewing_reservation(held);
                     ViewingAdmission::ParentalRequired(target)
                 }
                 // Not reachable here: nothing runs between the two calls.
                 Err(Refused::Superseded) => ViewingAdmission::CapacityFull,
             },
-        }
-    }
-
-    /// Reserves transport for a Sports candidate without activating its PIN
-    /// grant or retiring the previous content's authorization. The caller
-    /// commits the verified grant after final airing validation.
-    pub fn reserve_sports_viewing(
-        &self,
-        surface: usize,
-        source: iptv_library::SourceId,
-        key: &str,
-        kind: SportsViewingKind,
-        grant: Option<&VerifiedGrant>,
-    ) -> ViewingAdmission {
-        let target = Target::live(source.0, key);
-        if !grant.is_some_and(|grant| grant.target() == &target && self.grant_is_current(grant))
-            && !self.parental_allowed(&target)
-        {
-            return ViewingAdmission::ParentalRequired(target);
-        }
-        let reserved = match kind {
-            SportsViewingKind::Live => self.reserve_live_viewing(surface, source, key),
-            SportsViewingKind::Archive => self.reserve_viewing(surface, source),
-        };
-        if reserved {
-            ViewingAdmission::Admitted
-        } else {
-            ViewingAdmission::CapacityFull
         }
     }
 
@@ -794,6 +763,30 @@ mod tests {
     use crate::store_service::ParentalRepo;
     use iptv_store_sqlite::Store;
 
+    /// A reservation alone, as Sports takes one before it prepares its stream:
+    /// the PIN check and the lease, nothing activated.
+    pub(super) fn reserve_only(
+        owner: &Runtime,
+        surface: usize,
+        source: iptv_library::SourceId,
+        key: &str,
+        kind: ViewingKind,
+        grant: Option<&VerifiedGrant>,
+    ) -> ViewingAdmission {
+        let target = Target::live(source.0, key);
+        let request = ViewingRequest {
+            surface,
+            source: Some((source, key)),
+            kind,
+            target: Some(&target),
+        };
+        match owner.reserve_viewing_for(&request, grant) {
+            Reserved::Held(_) => ViewingAdmission::Admitted,
+            Reserved::ParentalRequired(target) => ViewingAdmission::ParentalRequired(target),
+            Reserved::CapacityFull => ViewingAdmission::CapacityFull,
+        }
+    }
+
     #[test]
     fn protection_setting_uses_the_current_grant_and_writable_settings() {
         use crate::model::SaveError;
@@ -1061,6 +1054,7 @@ mod viewing_tests;
 
 #[cfg(all(test, feature = "native"))]
 mod source_tests {
+    use super::tests::reserve_only;
     use super::*;
     use crate::imports::{self, Job, Purpose};
     use iptv_providers::{
@@ -2115,11 +2109,12 @@ mod source_tests {
             .await
             .unwrap();
         assert_eq!(
-            owner.reserve_sports_viewing(
+            reserve_only(
+                &owner,
                 0,
                 source_id,
                 "chan-b",
-                SportsViewingKind::Live,
+                ViewingKind::Live,
                 Some(&grant_b)
             ),
             ViewingAdmission::Admitted
@@ -2220,7 +2215,7 @@ mod source_tests {
     // Step B0, difference 3a. What an admission does to the parental state
     // besides the PIN check, by surface and by entry point. Live TV's
     // `admit_and_reserve_viewing` applies "an unblocked channel played" on
-    // every surface, a tile's included; `reserve_sports_viewing` never does
+    // every surface, a tile's included; a bare reservation (`reserve_viewing_for`) never does
     // (the app applies it for Sports on the main surface only, in
     // `sports_tune.rs`). A shared commit would change one of them.
     #[tokio::test(flavor = "current_thread")]
@@ -2272,11 +2267,12 @@ mod source_tests {
         // Sports: a reservation touches no parental state, on any surface.
         for surface in [0, 1] {
             assert_eq!(
-                owner.reserve_sports_viewing(
+                reserve_only(
+                    &owner,
                     surface,
                     source_id,
                     "chan-free",
-                    SportsViewingKind::Live,
+                    ViewingKind::Live,
                     None
                 ),
                 ViewingAdmission::Admitted
@@ -2305,7 +2301,7 @@ mod source_tests {
     async fn a_refused_sports_reservation_leaves_no_lease_for_a_locked_channel_or_full_streams() {
         let (owner, _dir, source_id, blocked, _free) = admission_fixture(0x69).await;
         assert_eq!(
-            owner.reserve_sports_viewing(0, source_id, "chan-a", SportsViewingKind::Live, None),
+            reserve_only(&owner, 0, source_id, "chan-a", ViewingKind::Live, None),
             ViewingAdmission::ParentalRequired(blocked)
         );
         assert_eq!(
@@ -2319,7 +2315,7 @@ mod source_tests {
             .set_setting("playlists.max_connections", iptv_settings::Value::Int(1))
             .unwrap();
         assert_eq!(
-            owner.reserve_sports_viewing(0, source_id, "chan-free", SportsViewingKind::Live, None),
+            reserve_only(&owner, 0, source_id, "chan-free", ViewingKind::Live, None),
             ViewingAdmission::CapacityFull
         );
         assert_eq!(

@@ -4,9 +4,10 @@
 //! Sports hub only while its channel is unlocked, and the window is
 //! `until_unblocked_channel` (playing an unblocked live channel locks it again).
 //!
-//! 3a (owner decision 20): today a Sports start on the main surface locks the
-//! protected channel again, as Live TV does; a Sports start on a tile does not,
-//! where a Live TV tile does. B2 flips the tile test.
+//! 3a (owner decision 20): a Sports start locks the protected channel again,
+//! on the main surface and on a tile, as Live TV does (B2 flipped the tile
+//! test, which pinned the old behaviour). A replay applies no "unblocked
+//! channel played", so only the content it leaves retires the unlock.
 //! Channels, games and the PIN are synthetic.
 
 use std::time::Duration;
@@ -112,7 +113,7 @@ fn a_sports_start_on_the_main_surface_locks_a_protected_channel_again() {
 }
 
 #[test]
-fn a_sports_start_on_a_tile_does_not_lock_a_protected_channel_again() {
+fn a_sports_start_on_a_tile_locks_a_protected_channel_again() {
     let Some(home) = sports_home!() else { return };
     let (_server, mut fixture) = unlocked_c(home);
     let app = &mut fixture.app;
@@ -133,7 +134,65 @@ fn a_sports_start_on_a_tile_does_not_lock_a_protected_channel_again() {
     step(app.back());
     step(app.wait_for_gone("id:sports-screen", WAIT));
 
-    // Today a Sports tile applies no "unblocked channel played"; with B2 (owner
-    // decision 20) this becomes `assert_summit_hidden`.
-    assert_summit_offered(app);
+    // A Sports tile applies "an unblocked channel played" like a Live TV tile
+    // and the main surface (owner decision 20, 3a).
+    assert_summit_hidden(app);
+}
+
+/// Local C is protected and, with `window`, stays unlocked after it is
+/// unlocked in the guide (C plays on the main surface).
+fn unlocked_c_with(home: crate::isolated::Home, window: &str, archive: bool) -> (Server, Fixture) {
+    let server = streams();
+    let mut fixture = launch_prepared(
+        home,
+        &server,
+        archive,
+        two_live_games(crate::support::now(), true),
+        |path, source| {
+            lock(&server, path, source, &["Local C".to_owned()]);
+            let file = path.parent().unwrap().join("settings.json");
+            let (mut settings, _) =
+                iptv_settings::Settings::from_json(&std::fs::read_to_string(&file).unwrap())
+                    .unwrap();
+            settings
+                .set(
+                    "parental.unlock_window",
+                    iptv_settings::Value::choice(window),
+                )
+                .unwrap();
+            std::fs::write(file, settings.to_json_string()).unwrap();
+        },
+        |_| {},
+    );
+    let app = &mut fixture.app;
+    let before = iptv_app::player_opens(0);
+    step(app.press("id:guide-ui >> label:/Local C/"));
+    step(app.run_for(DELAY));
+    unlock(app);
+    step(app.wait_for_gone("id:parental-layer >> text:Enter parental PIN", PIN_WAIT));
+    wait_open(app, before);
+    (server, fixture)
+}
+
+#[test]
+fn a_sports_replay_on_the_main_surface_retires_the_protected_channel_it_leaves() {
+    let Some(home) = sports_home!() else { return };
+    // Every time: the PIN's grant belongs to the channel it opened, and is
+    // spent when the viewer leaves that channel's content.
+    let (_server, mut fixture) = unlocked_c_with(home, "every_time", true);
+    let app = &mut fixture.app;
+    assert_summit_offered(app); // control: Local C is playing, unlocked
+
+    let before = iptv_app::player_opens(0);
+    open_loaded_hub(app);
+    select(app);
+    let replay = "id:sports-start-over >> role:button[Start from beginning]";
+    step(app.wait_for(replay));
+    step(app.press(replay));
+    step(app.run_for(DELAY));
+    wait_open(app, before);
+
+    // A replay applies no "unblocked channel played"; only the content it
+    // leaves (Local C) is retired.
+    assert_summit_hidden(app);
 }

@@ -69,7 +69,7 @@ pub enum Refused {
     /// belongs to whoever holds it now.
     Superseded,
     /// The grant went stale between the phases and the channel needs the PIN
-    /// again. The reservation was released.
+    /// again. The reservation is still held: the caller releases it.
     ParentalRequired(Target),
 }
 
@@ -124,18 +124,19 @@ impl Runtime {
     /// 2. A grant for the target that is current is activated even if the
     ///    channel is allowed. Without one (none, a stale one, or one for
     ///    another target) the channel must be allowed now; otherwise the
-    ///    reservation is released and the start refused
-    ///    ([`Refused::ParentalRequired`]), as when the channel was locked or
-    ///    protected after the reserve.
+    ///    start is refused ([`Refused::ParentalRequired`]), as when the
+    ///    channel was locked or protected after the reserve. The reservation
+    ///    is left to the caller to release
+    ///    ([`Runtime::release_viewing_reservation`]): a caller that restores
+    ///    what was playing before needs its release to be the one that
+    ///    counts.
     /// 3. `leaving`, if it is not the target, is retired ([`Runtime::parental_content_left`]).
     /// 4. A live start of a target that is not blocked locks per-use unlocks
     ///    ([`Runtime::parental_unblocked_channel_played`]).
     ///
-    /// Sports still decides its grant and its unblocked-channel rule in
-    /// `sports_tune.rs` (a stale grant for an allowed channel is not
-    /// activated; the unblocked rule applies to the main surface only) until
-    /// it moves onto this pair; [`Runtime::reserve_sports_viewing`] only
-    /// checks the PIN and reserves.
+    /// Live TV and Sports both end their start here, on every surface: a
+    /// Sports tile applies the unblocked-channel rule like a Live TV tile
+    /// (owner decision 20, 3a).
     pub fn commit_viewing(
         &self,
         held: Held,
@@ -160,7 +161,6 @@ impl Runtime {
                 _ => self.parental_allowed(target),
             };
             if !admitted {
-                self.release_viewing_reservation(held);
                 return Err(Refused::ParentalRequired(target.clone()));
             }
         }
