@@ -72,6 +72,7 @@ fn build_hooks(owner: Owner, listener: PlayerListener) -> PlayerHooks {
 
 /// A window nobody listens in (a test's, mostly): see
 /// [`build_player_store_with`] for one with a listener.
+#[cfg(test)]
 pub(crate) fn build_player_store() -> (PlayerStore, Player) {
     build_player_store_with(PlayerListener::default())
 }
@@ -94,6 +95,7 @@ pub(crate) fn build_player_store_with(listener: PlayerListener) -> (PlayerStore,
     (store, player)
 }
 
+#[cfg(test)]
 pub(crate) fn build_secondary_player_store(parent: Owner, surface: usize) -> (PlayerStore, Player) {
     build_secondary_player_store_with(parent, surface, PlayerListener::default())
 }
