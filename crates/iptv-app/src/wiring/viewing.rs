@@ -8,18 +8,12 @@ use iptv_runtime::model::SourceId;
 use nsh_core::prelude::Owner;
 
 /// Resolves the parental target for a live channel index in the active guide.
-pub(crate) fn live_target(owner: Owner, channel: usize) -> Option<Target> {
-    let key = crate::wiring::runtime_owner::schedule().channel_key(channel)?;
-    if crate::wiring::data::combined::active(&crate::wiring::runtime_owner::runtime()) {
-        let (source, id) =
-            crate::wiring::data::combined::owner(&crate::wiring::runtime_owner::runtime(), &key)?;
-        Some(Target::live(source.0, id))
-    } else {
-        Some(Target::live(
-            crate::root::shared::library_shown_untracked(owner)?.0,
-            key,
-        ))
-    }
+///
+/// The playlist that owns the channel and the channel's key inside it come
+/// from the one lookup both modes share (`combined::owner`).
+pub(crate) fn live_target(_owner: Owner, channel: usize) -> Option<Target> {
+    let (source, id) = reservation_source(channel)?;
+    Some(Target::live(source.0, id))
 }
 
 /// Resolves the `(SourceId, channel_key)` used for viewing capacity reservation.
@@ -33,12 +27,7 @@ pub(crate) fn reservation_source(channel: usize) -> Option<(SourceId, String)> {
 
 /// Reserves viewing capacity for `surface` on `channel`'s owning playlist.
 pub(crate) fn try_reserve_viewing(surface: usize, channel: usize, live: bool) -> bool {
-    let source = crate::wiring::runtime_owner::schedule()
-        .channel_key(channel)
-        .and_then(|key| {
-            crate::wiring::data::combined::owner(&crate::wiring::runtime_owner::runtime(), &key)
-        });
-    source.is_none_or(|(source, channel)| {
+    reservation_source(channel).is_none_or(|(source, channel)| {
         if live {
             crate::wiring::runtime_owner::runtime().reserve_live_viewing(surface, source, &channel)
         } else {

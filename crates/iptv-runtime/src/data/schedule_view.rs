@@ -551,6 +551,110 @@ pub(super) async fn leave_combined_to_single(owner: &Rc<crate::Runtime>, source:
     run_import(owner, stored, Purpose::Switch, false);
 }
 
+/// The guide held for `source`: its part of All playlists, or for a playlist
+/// alone the schedule on screen.
+fn source_guide(owner: &Runtime, source: SourceId, all: bool) -> Option<Rc<dyn Schedule>> {
+    if all {
+        combined::part(owner, source).map(|part| part as Rc<dyn Schedule>)
+    } else {
+        Some(owner.schedule())
+    }
+}
+
+fn epg(schedule: &dyn Schedule) -> Option<&EpgSchedule> {
+    schedule.as_any()?.downcast_ref()
+}
+
+struct Built {
+    schedule: EpgSchedule,
+    /// The organization revision the schedule was built with.
+    organized: u64,
+    started: crate::time::Instant,
+    /// From `started` until the catalog was organized.
+    built: Duration,
+}
+
+/// One import as a schedule: organized, playable and windowed, by the same
+/// steps for a playlist alone and in All playlists. `None` once `current`
+/// says newer work owns the guide.
+async fn build_schedule(
+    owner: &Rc<Runtime>,
+    imported: Imported,
+    held: Option<opening::Held>,
+    all: bool,
+    current: &impl Fn() -> bool,
+) -> Option<Built> {
+    let Imported {
+        groups,
+        channels,
+        playback,
+        guide,
+        now,
+        source,
+        ..
+    } = imported;
+    let started = crate::time::Instant::now();
+    let organized = organization::revision(owner);
+    let schedule = organization::build(owner, source, groups, channels, guide, now).await;
+    if !current() {
+        return None;
+    }
+    let built = started.elapsed();
+    let mut schedule = match playback {
+        Streams::New(context, allowed, authority) => {
+            if all {
+                combined::note_account_limit(owner, source, allowed);
+            } else {
+                owner.emit(RuntimeEvent::AccountStreams(allowed));
+            }
+            schedule
+                .with_playback(context)
+                .with_source_authority(Some(authority))
+        }
+        Streams::Current => {
+            let previous = source_guide(owner, source, all);
+            let previous = previous.as_deref().and_then(epg);
+            schedule
+                .with_shared_playback(previous.and_then(EpgSchedule::shared_playback))
+                .with_source_authority(previous.and_then(EpgSchedule::source_authority))
+        }
+    };
+    if let Some(lookup) = stored::description_lookup(owner, source) {
+        schedule = schedule.with_description_lookup(lookup);
+    }
+    // Its guide is the stored one's recent part (`stored::load_guide`), or
+    // only its first screen until that arrives.
+    schedule = match held {
+        Some(held) => schedule
+            .held_only(held.from, held.to)
+            .held_channels(held.keys),
+        None => pages::paged(owner, schedule, source, now).await,
+    };
+    current().then_some(Built {
+        schedule,
+        organized,
+        started,
+        built,
+    })
+}
+
+/// Applies organization edited since `organized`, before an install.
+async fn catch_up_organization(
+    owner: &Rc<Runtime>,
+    mut schedule: EpgSchedule,
+    source: SourceId,
+    mut organized: u64,
+    current: &impl Fn() -> bool,
+) -> EpgSchedule {
+    while current() && organization::revision(owner) != organized {
+        organized = organization::revision(owner);
+        if let Some(replacement) = organization::apply(owner, &schedule, source).await {
+            schedule = replacement;
+        }
+    }
+    schedule
+}
+
 pub(super) async fn show_combined(
     owner: &Rc<crate::Runtime>,
     imported: Box<Imported>,
@@ -569,50 +673,13 @@ pub(super) async fn show_combined(
             && crate::library::import_revision_is_current(owner, source, &revision)
             && crate::stored::guide_edit_revision(owner, source) == guide_revision
     };
-    let Imported {
-        groups,
-        channels,
-        playback,
-        guide,
-        now,
-        resume: can_resume,
-        ..
-    } = *imported;
-    let mut organization_revision = organization::revision(owner);
-    let mut schedule = organization::build(owner, source, groups, channels, guide, now).await;
-    if !current() {
-        return;
-    }
-    schedule = match playback {
-        Streams::New(context, allowed, authority) => {
-            combined::note_account_limit(owner, source, allowed);
-            schedule
-                .with_playback(context)
-                .with_source_authority(Some(authority))
-        }
-        Streams::Current => {
-            let (context, authority) = combined::part(owner, source)
-                .map(|s| (s.shared_playback(), s.source_authority()))
-                .unwrap_or_default();
-            schedule
-                .with_shared_playback(context)
-                .with_source_authority(authority)
-        }
-    };
-    if let Some(lookup) = stored::description_lookup(owner, source) {
-        schedule = schedule.with_description_lookup(lookup);
-    }
+    let can_resume = imported.resume;
     let first_screen = held.is_some();
-    schedule = match held {
-        Some(h) => schedule.held_only(h.from, h.to).held_channels(h.keys),
-        None => pages::paged(owner, schedule, source, now).await,
+    let Some(built) = build_schedule(owner, *imported, held, true, &current).await else {
+        return;
     };
-    while current() && organization::revision(owner) != organization_revision {
-        organization_revision = organization::revision(owner);
-        if let Some(replacement) = organization::apply(owner, &schedule, source).await {
-            schedule = replacement;
-        }
-    }
+    let schedule =
+        catch_up_organization(owner, built.schedule, source, built.organized, &current).await;
     if !current() {
         return;
     }
@@ -725,25 +792,6 @@ pub(super) async fn rebuild_combined_ready(owner: &Rc<crate::Runtime>) -> bool {
     installed
 }
 
-pub(super) async fn replace_combined_organization(
-    owner: &Rc<crate::Runtime>,
-    source: SourceId,
-    ticket: u64,
-) -> bool {
-    let Some(schedule) = combined::part(owner, source) else {
-        return false;
-    };
-    let Some(replacement) = organization::apply(owner, &schedule, source).await else {
-        return false;
-    };
-    let current = combined::part(owner, source).is_some_and(|s| s.same_catalog(&schedule));
-    if !current || !owner.organization_edit_current(source, ticket) {
-        return false;
-    }
-    combined::store_part(owner, source, Rc::new(replacement));
-    rebuild_combined_ready(owner).await
-}
-
 pub(super) fn resume_combined(owner: &Rc<crate::Runtime>) {
     if !crate::settings::flag(&owner.settings(), iptv_settings::keys::RESUME_LAST_CHANNEL)
         || owner.browser().playing
@@ -836,11 +884,8 @@ pub(super) fn reload_organization(
     owner.emit(crate::RuntimeEvent::LibraryChanged);
     let task = owner.clone();
     owner.spawn(async move {
-        let installed = if combined::active(&task) {
-            replace_combined_organization(&task, source, ticket).await
-        } else {
-            replace_single_organization(&task, source, ticket).await
-        };
+        let all = combined::active(&task);
+        let installed = replace_organization(&task, source, ticket, all).await;
         #[cfg(feature = "test-support")]
         if installed {
             crate::boundary_delay::wait_for_hold("organization", "installed").await;
@@ -854,34 +899,45 @@ pub(super) fn reload_organization(
     });
 }
 
-pub(super) async fn replace_single_organization(
-    owner: &Rc<crate::Runtime>,
+/// Re-applies `source`'s stored organization to its guide. A playlist alone
+/// commits it to the screen; All playlists replaces the part and rebuilds.
+async fn replace_organization(
+    owner: &Rc<Runtime>,
     source: SourceId,
     ticket: u64,
+    all: bool,
 ) -> bool {
-    if owner.catalog.shown_source() != Some(source) {
+    if !all && owner.catalog.shown_source() != Some(source) {
         return false;
     }
-    let schedule = owner.schedule();
-    let Some(epg) = schedule
-        .as_any()
-        .and_then(|s| s.downcast_ref::<EpgSchedule>())
-    else {
+    let Some(previous) = source_guide(owner, source, all) else {
         return false;
     };
-    let Some(replacement) = organization::apply(owner, epg, source).await else {
+    let Some(previous) = epg(&*previous) else {
         return false;
     };
-    commit_schedule(
-        owner,
-        ScheduleUpdate::Organization {
-            source,
-            ticket,
-            expected: epg,
-            schedule: Rc::new(replacement),
-        },
-        || {},
-    ) == CommitOutcome::Installed
+    let Some(replacement) = organization::apply(owner, previous, source).await else {
+        return false;
+    };
+    let replacement = Rc::new(replacement);
+    if !all {
+        return commit_schedule(
+            owner,
+            ScheduleUpdate::Organization {
+                source,
+                ticket,
+                expected: previous,
+                schedule: replacement,
+            },
+            || {},
+        ) == CommitOutcome::Installed;
+    }
+    let current = combined::part(owner, source).is_some_and(|s| s.same_catalog(previous));
+    if !current || !owner.organization_edit_current(source, ticket) {
+        return false;
+    }
+    combined::store_part(owner, source, replacement);
+    rebuild_combined_ready(owner).await
 }
 
 /// Puts `imported` on screen unless a newer import owns the guide.
@@ -979,76 +1035,28 @@ pub(super) async fn show_part(
     }
     crate::stored::note_shown(owner, Some(source));
     let channels = imported.channels.len();
-    let started = crate::time::Instant::now();
-    let Imported {
-        groups,
-        channels: catalog,
-        playback,
-        guide,
-        now,
-        resume: resumes,
-        ..
-    } = *imported;
-    let mut organization_revision = organization::revision(owner);
-    let schedule = organization::build(owner, source, groups, catalog, guide, now).await;
-    if owner.imports.generation.with(Cell::get) != generation
-        || combined::active(owner)
-        || crate::stored::guide_edit_revision(owner, source) != guide_revision
-    {
-        return;
-    }
-    let built = started.elapsed();
-    let mut schedule = match playback {
-        Streams::New(context, allowed, authority) => {
-            owner.emit(crate::RuntimeEvent::AccountStreams(allowed));
-            schedule
-                .with_playback(context)
-                .with_source_authority(Some(authority))
-        }
-        Streams::Current => {
-            let current = owner.schedule();
-            let shared = current
-                .as_any()
-                .and_then(|s| s.downcast_ref::<EpgSchedule>())
-                .and_then(EpgSchedule::shared_playback);
-            let authority = current
-                .as_any()
-                .and_then(|s| s.downcast_ref::<EpgSchedule>())
-                .and_then(EpgSchedule::source_authority);
-            schedule
-                .with_shared_playback(shared)
-                .with_source_authority(authority)
-        }
+    let resumes = imported.resume;
+    let current = || {
+        owner.imports.generation.with(Cell::get) == generation
+            && !combined::active(owner)
+            && crate::stored::guide_edit_revision(owner, source) == guide_revision
     };
-    if let Some(lookup) = stored::description_lookup(owner, source) {
-        schedule = schedule.with_description_lookup(lookup);
-    }
-    // Its guide is the stored one's recent part (`stored::load_guide`), or
-    // only its first screen until that arrives.
-    schedule = match held {
-        Some(held) => schedule
-            .held_only(held.from, held.to)
-            .held_channels(held.keys),
-        None => pages::paged(owner, schedule, source, now).await,
-    };
-    if owner.imports.generation.with(Cell::get) != generation
-        || combined::active(owner)
-        || crate::stored::guide_edit_revision(owner, source) != guide_revision
-    {
+    let Some(Built {
+        schedule,
+        organized,
+        started,
+        built,
+    }) = build_schedule(owner, *imported, held, false, &current).await
+    else {
         return;
-    }
+    };
     let wrapped = started.elapsed();
     log::info!("iptv data: guide switched to {channels} imported channels");
     let Some(install_favorites) = crate::favorites::prepare_source(owner, Some(source)).await
     else {
         return;
     };
-    while organization::revision(owner) != organization_revision {
-        organization_revision = organization::revision(owner);
-        if let Some(replacement) = organization::apply(owner, &schedule, source).await {
-            schedule = replacement;
-        }
-    }
+    let schedule = catch_up_organization(owner, schedule, source, organized, &current).await;
     let favorites = started.elapsed();
     let outcome = commit_schedule(
         owner,

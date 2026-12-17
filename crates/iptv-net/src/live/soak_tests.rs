@@ -952,7 +952,7 @@ fn test_policy() -> PlaybackPolicy {
 }
 
 async fn run_soak_scenario(seed: u64, transport: Transport, limit: usize, with_recording: bool) {
-    crate::test_log::install();
+    let log = crate::test_log::window();
     let _inline = use_inline_relay_runtime();
     let schedule = SoakSchedule::generate(seed, transport, limit);
     eprintln!(
@@ -1122,7 +1122,7 @@ async fn run_soak_scenario(seed: u64, transport: Transport, limit: usize, with_r
         assert!(
             gap >= Duration::from_secs(30),
             "Invariant 3 (30 s proactive reconnect floor) failed: seed={seed:#018x} two proactive reconnects at {t1_s}s and {t2_s}s (gap={gap:?} < 30s); logs={:?}; schedule: {}",
-            crate::test_log::all(log::Level::Info, "iptv stream:"),
+            log.all(log::Level::Info, "iptv stream:"),
             schedule.describe_around(t2_s),
         );
     }
@@ -1151,7 +1151,7 @@ async fn run_soak_scenario(seed: u64, transport: Transport, limit: usize, with_r
             "Invariant 4 (false-positive proactive reconnect during {:?}) failed: seed={seed:#018x} window=[{obs_start_s}s..{}s] reconnects at {bad_proactive:?}s; logs={:?}; schedule: {}",
             ev.kind,
             ev.end_s,
-            crate::test_log::all(log::Level::Info, "iptv stream:"),
+            log.all(log::Level::Info, "iptv stream:"),
             schedule.describe_around(obs_start_s),
         );
         if transport == Transport::Ts {
@@ -1165,7 +1165,7 @@ async fn run_soak_scenario(seed: u64, transport: Transport, limit: usize, with_r
                 "Invariant 4 (unexpected TS reconnect during {:?}) failed: seed={seed:#018x} window=[{obs_start_s}s..{}s] opens at {bad_opens:?}s; logs={:?}; schedule: {}",
                 ev.kind,
                 ev.end_s,
-                crate::test_log::all(log::Level::Info, "iptv stream:"),
+                log.all(log::Level::Info, "iptv stream:"),
                 schedule.describe_around(obs_start_s),
             );
         }
