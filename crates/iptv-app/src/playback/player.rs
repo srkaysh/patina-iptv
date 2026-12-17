@@ -53,6 +53,8 @@ use iptv_runtime::model::{
 mod opened;
 #[cfg(test)]
 mod playing_reads_tests;
+#[cfg(test)]
+mod written_state_tests;
 mod recover;
 pub(crate) mod resume;
 #[cfg(test)]
