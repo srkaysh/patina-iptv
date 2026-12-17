@@ -3,8 +3,11 @@
 //!
 //! Direct wait methods (`wait_for`, `wait_for_within`, `wait_for_gone`, and
 //! `wait_until`) scale their timeout deadlines by [`wait_scale`]. Methods
-//! advancing simulated time (`run_for`, `wait`, `fast_forward`) remain unscaled
-//! to preserve deterministic test advancement and playback timing.
+//! advancing simulated time (`run_for`, `wait`, `fast_forward`,
+//! `fast_forward_to`) remain unscaled to preserve deterministic test
+//! advancement and playback timing. To reach a wall-clock moment, never
+//! compute the jump from `clock().unix_ms()` by hand: use `fast_forward_to`,
+//! or `run_until_past` when an app timer set for that moment must run.
 //!
 //! A real-time wait (`wait_for`, `wait_for_within`, `wait_for_gone`,
 //! `wait_until`, `wait_outside`, `wait_for_dialog`) that times out while the
@@ -514,6 +517,55 @@ impl Headless {
             audit.check_pending("fast_forward", 3);
         }
         self.inner.fast_forward(time)
+    }
+
+    /// Jumps app time to the wall-clock moment `at_unix_ms` (milliseconds
+    /// since the Unix epoch, as the app clock's `unix_ms()` counts them), so a
+    /// test never does that arithmetic by hand.
+    ///
+    /// Guarantee: when this returns `Ok`, `clock().unix_ms() >= at_unix_ms`
+    /// and the clock stands no more than a few microseconds past it. The
+    /// jump is rounded up, never truncated to whole milliseconds, because the
+    /// app clock counts fractions of a millisecond and a step that lands
+    /// short of the mark leaves its timers unrun (category 3). Jumping to the
+    /// moment it already stands at is a no-op. A moment already past is an
+    /// error, and so is a value that is not a finite number; the clock is not
+    /// moved in either case.
+    ///
+    /// Only the wall clock is promised. A timer armed in the app's instants
+    /// for the same moment can come due a fraction of a millisecond later: to
+    /// see what such a timer does, follow with [`Headless::run_until_past`].
+    #[track_caller]
+    pub fn fast_forward_to(&mut self, at_unix_ms: f64) -> Result<(), String> {
+        if !at_unix_ms.is_finite() {
+            return Err(format!("fast_forward_to({at_unix_ms}): not a finite time"));
+        }
+        let clock = self.clock().clone();
+        let now = clock.unix_ms();
+        if now > at_unix_ms {
+            return Err(format!(
+                "fast_forward_to: the app is already past {at_unix_ms} ms, by {} ms",
+                now - at_unix_ms
+            ));
+        }
+        // The clock adds the jump to its origin in floating point, and a
+        // millisecond count in the trillions has a resolution of about
+        // 240 ns, so a jump rounded up to the nanosecond can still read one
+        // step short. Widen it by a nanosecond, then two, then four..., until
+        // the clock reads the moment (a microsecond at most).
+        let mut spare = 0_u64;
+        while clock.unix_ms() < at_unix_ms {
+            if spare > 2_048 {
+                return Err(format!(
+                    "fast_forward_to: the app clock reads {} ms after the jump to {at_unix_ms} ms",
+                    clock.unix_ms()
+                ));
+            }
+            let left_ns = ((at_unix_ms - clock.unix_ms()) * 1e6).ceil() as u64;
+            self.fast_forward(Duration::from_nanos(left_ns.max(1) + spare))?;
+            spare = (spare * 2).max(1);
+        }
+        Ok(())
     }
 
     /// A quiet UI can still have in-flight worker results.
@@ -1058,6 +1110,40 @@ impl Headless {
             return result.map_err(|err| self.enrich_wait_error(err, app_start));
         }
         self.run_until_raw(what, max_app_time, done)
+    }
+
+    /// Drives app time until the wall-clock moment `at_unix_ms` (see
+    /// [`Headless::fast_forward_to`]) has passed **and** `done` holds, at most
+    /// the time left to it and one [`PROGRESS_FRAME`] more. Use it when what
+    /// the test awaits is an app timer set for that moment: such a timer is
+    /// armed in the app's instants and can come due a fraction of a
+    /// millisecond after the moment's wall-clock reading, so a jump or a step
+    /// that ends exactly on it stops short with the timer due but never run
+    /// (category 3).
+    ///
+    /// Guarantee: when this returns `Ok`, `clock().unix_ms() >= at_unix_ms`
+    /// and `done` held on the screen at that point; it never returns before
+    /// the moment, whatever `done` says. A moment already past leaves one
+    /// frame of app time for `done`. On a system clock the same limit is
+    /// real time, scaled as [`Headless::run_until`] scales it. Errors as
+    /// `run_until` does.
+    pub fn run_until_past(
+        &mut self,
+        at_unix_ms: f64,
+        what: &str,
+        done: impl Fn(&Screen) -> bool,
+    ) -> Result<(), String> {
+        if !at_unix_ms.is_finite() {
+            return Err(format!(
+                "run_until_past({at_unix_ms}): not a finite time ({what})"
+            ));
+        }
+        let clock = self.clock().clone();
+        let left_ms = (at_unix_ms - clock.unix_ms()).max(0.0);
+        let limit = Duration::from_nanos((left_ms * 1e6).ceil() as u64) + PROGRESS_FRAME;
+        self.run_until(what, limit, |screen| {
+            clock.unix_ms() >= at_unix_ms && done(screen)
+        })
     }
 
     fn run_until_raw(

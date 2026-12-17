@@ -28,6 +28,13 @@ A test can pass every CI run while reading stale state or missing a late event.
    | Something on screen | `wait_for`, `wait_for_within`, `wait_for_gone`, `wait_until` |
    | Something outside the screen | `wait_outside` |
    | App time to pass | `run_for`, `run_until` (or `wait_for_import` for imports) |
+   | A wall-clock moment (a cutoff, a kick-off) | `fast_forward_to(at_unix_ms)` to reach it; `run_until_past(at_unix_ms, what, done)` when an app timer set for it must run |
+
+   Never work out that jump by hand from `clock().unix_ms()` (`left_ms as u64`):
+   the clock counts fractions of a millisecond, so truncating lands short, and
+   a timer armed for the moment can come due a fraction after it. The kit
+   rounds up and says in its doc comments what it promises; an architecture
+   check rejects `.unix_ms()` reads in the scenario tests.
 4. **Never wait on controls or text already mounted before the action.**
    - Wait for the previous overlay/spinner/toast to disappear (`wait_for_gone`), or for a unique post-transition identity, text, or count.
    - Beware permanent wrapper IDs (e.g. `id:parental-layer` stays mounted while its visibility toggles; wait for `id:parental-layer >> text:Enter parental PIN` or `id:parental-card` to leave instead).
