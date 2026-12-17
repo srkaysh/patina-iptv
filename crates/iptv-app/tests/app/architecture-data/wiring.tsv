@@ -64,6 +64,7 @@ registration	root/sports_tune.rs	provide	1
 registration	root/sports_watch.rs	pick	1
 registration	root/sports_watch.rs	previous	1
 registration	root/sports_watch.rs	provide	1
+registration	root/sports_watch/airing.rs	reopen	1
 registration	shell/app.rs	App	1
 registration	shell/app.rs	ready_app	6
 registration	shell/app.rs	ui_layers	1
