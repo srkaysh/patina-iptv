@@ -1923,4 +1923,3 @@ wiring/settings_wiring.rs	root::shared::SharedCommand
 wiring/settings_wiring.rs	root::shared::apply
 wiring/settings_wiring.rs	root::shared::settings_facts
 wiring/settings_wiring.rs	root::shared::settings_version
-wiring/viewing.rs	root::shared::library_shown_untracked

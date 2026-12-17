@@ -41,14 +41,12 @@ pub(crate) fn apply(ui: nsh_core::prelude::Owner, event: RuntimeEvent) -> bool {
                 crate::root::live_tune::enforce(ui);
             });
         }
-        RuntimeEvent::EarlyResume {
-            source,
-            combined,
-            done,
-        } => crate::wiring::tasks::spawn_in_app(async move {
-            let started = resume::early(ui, &source, combined).await;
-            let _ = done.send(started);
-        }),
+        RuntimeEvent::EarlyResume { source, last, done } => {
+            crate::wiring::tasks::spawn_in_app(async move {
+                let started = resume::early(ui, &source, last).await;
+                let _ = done.send(started);
+            })
+        }
         RuntimeEvent::Message(message) => crate::kit::toast::notify(&message),
         RuntimeEvent::SettingsSaveFailed(failure) => {
             crate::root::settings_screen::save_failed(failure)

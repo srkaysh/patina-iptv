@@ -23,7 +23,8 @@ pub async fn begin(owner: &Rc<crate::Runtime>, stored: &StoredSource) {
     }
     let shell = EpgSchedule::new(Vec::new(), GuideStore::default(), crate::time::now_unix());
     commit_schedule(owner, ScheduleUpdate::Catalog(Rc::new(shell)), || {});
-    resume(owner, stored.clone(), None).await;
+    let last = owner.load_last_watched(Some(stored.id));
+    resume(owner, stored.clone(), last).await;
 }
 
 /// Resolve the saved channel in All playlists before reading any guide pages.
@@ -34,10 +35,14 @@ pub(super) async fn resume_combined(owner: &Rc<crate::Runtime>, generation: u64)
     let Ok(Some(last)) = crate::commands::combined_resume(owner).await else {
         return;
     };
-    let Some((id, _)) = iptv_guide::combined::split_key(&last.channel) else {
+    let Some((id, key)) = iptv_guide::combined::split_key(&last.channel) else {
         return;
     };
     let id = SourceId(id);
+    let last = LastWatched {
+        channel: key.to_owned(),
+        group: last.group,
+    };
     if owner.browser_generation() != generation || !super::combined_includes(owner, id) {
         return;
     }
@@ -49,15 +54,11 @@ pub(super) async fn resume_combined(owner: &Rc<crate::Runtime>, generation: u64)
     }
 }
 
-async fn resume(
-    owner: &crate::Runtime,
-    source: StoredSource,
-    combined: Option<LastWatched>,
-) -> bool {
+async fn resume(owner: &crate::Runtime, source: StoredSource, last: Option<LastWatched>) -> bool {
     let (done, wait) = futures_channel::oneshot::channel();
     owner.emit(crate::RuntimeEvent::EarlyResume {
         source: Box::new(source),
-        combined,
+        last,
         done,
     });
     wait.await.unwrap_or(false)
