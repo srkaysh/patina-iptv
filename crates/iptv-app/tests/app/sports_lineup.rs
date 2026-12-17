@@ -24,9 +24,10 @@ const FEEDS: [&str; 2] = ["Local A", "Local B"];
 /// The verified channel of the current game beside two unverified feeds.
 const FEEDS_OTHER: &str = "Local B";
 
-/// A feed by its place in the snapshot's order, which the strip follows. The
-/// runtime orders two verified feeds of one source by channel id, a hash that
-/// covers the mock server's port, so which name comes first differs per run.
+/// A feed by its place in the hub's order. With no favorite and no plays, the
+/// channel number decides, and the playlist numbers Local A before Local B.
+/// Channel ids cannot stand in for that order: they are hashes that cover the
+/// mock server's port, so how two of them sort differs per run.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Feed {
     First,
@@ -53,15 +54,16 @@ struct Picks {
     strip_pick: Feed,
 }
 
-/// Two channels' names and ids, in the order the snapshot lists them.
-fn by_id(playlist: &std::path::Path, names: [&'static str; 2]) -> [(&'static str, String); 2] {
+/// Two channels' names and ids, in the playlist's order, which numbers them.
+fn listed(playlist: &std::path::Path, names: [&'static str; 2]) -> [(&'static str, String); 2] {
     let playlist = std::fs::read_to_string(playlist).unwrap();
     let channels = iptv_providers::m3u::parse_m3u(&playlist).channels.items;
     let mut feeds = names.map(|name| {
         let channel = channels.iter().find(|channel| channel.name == name);
         (name, channel.unwrap().id.as_str().to_owned())
     });
-    feeds.sort_by(|a, b| a.1.cmp(&b.1));
+    let at = names.map(|name| channels.iter().position(|channel| channel.name == name));
+    assert!(at[0] < at[1], "the playlist no longer lists {names:?} so");
     feeds
 }
 
@@ -146,7 +148,7 @@ fn picks(home: crate::isolated::Home, choice: Choice) -> Picks {
         false,
         two_feeds(crate::support::now()),
         |path, source| {
-            let feeds = order.get_or_init(|| by_id(&playlist, FEEDS));
+            let feeds = order.get_or_init(|| listed(&playlist, FEEDS));
             save(choice, feeds.clone().map(|feed| feed.1), path, source);
         },
         |_| {},
@@ -239,7 +241,7 @@ fn a_saved_team_channel_beats_a_preferred_mapping_everywhere() {
 }
 
 /// The verified game's fixture with `choice` saved, `lock_second` protecting
-/// the second feed. Returns the feeds' names, in snapshot order.
+/// the second feed. Returns the feeds' names, in the playlist's order.
 fn verified_game(
     home: crate::isolated::Home,
     server: &Server,
@@ -254,7 +256,7 @@ fn verified_game(
         false,
         two_feeds(crate::support::now()),
         |path, source| {
-            let feeds = order.get_or_init(|| by_id(&playlist, FEEDS));
+            let feeds = order.get_or_init(|| listed(&playlist, FEEDS));
             save(choice, feeds.clone().map(|feed| feed.1), path, source);
             if lock_second {
                 lock(server, path, source, &[feeds[1].0.to_owned()]);
@@ -324,7 +326,7 @@ fn unverified_game(
         false,
         two_candidates(crate::support::now()),
         |path, source| {
-            let feeds = order.get_or_init(|| by_id(&playlist, ["Local A", "Local C"]));
+            let feeds = order.get_or_init(|| listed(&playlist, ["Local A", "Local C"]));
             if mapped {
                 let league = Target::League(iptv_core::sports::LeagueKey("nba".into()));
                 prefer(path, source, feeds[1].1.clone(), league);
@@ -411,7 +413,7 @@ fn play_counts_move_the_strips_unverified_feed() {
         two_candidates(crate::support::now()),
         |path, source| {
             // The viewer has watched only the later listed of the two candidates.
-            let feeds = order.get_or_init(|| by_id(&playlist, ["Local A", "Local C"]));
+            let feeds = order.get_or_init(|| listed(&playlist, ["Local A", "Local C"]));
             let mut store = crate::isolated::open_database(path).unwrap();
             let lines = std::fs::read_to_string(&playlist).unwrap();
             let channels = iptv_providers::m3u::parse_m3u(&lines).channels.items;
@@ -483,7 +485,7 @@ fn with_scores_hidden_the_strip_takes_the_feed_that_can_replay() {
         two_feeds(crate::support::now()),
         |path, source| {
             order.get_or_init(|| {
-                let feeds = by_id(&playlist, FEEDS);
+                let feeds = listed(&playlist, FEEDS);
                 archive_the_second_feed(&playlist, path, source, feeds[1].0);
                 feeds
             });
@@ -556,7 +558,7 @@ fn team_row_picks(home: crate::isolated::Home, row: &str) -> (Feed, Feed) {
         false,
         two_feeds(crate::support::now()),
         |path, source| {
-            let [(_, first), (_, second)] = order.get_or_init(|| by_id(&playlist, FEEDS)).clone();
+            let [(_, first), (_, second)] = order.get_or_init(|| listed(&playlist, FEEDS)).clone();
             let mut store = crate::isolated::open_database(path).unwrap();
             let incarnation = store.source_incarnation(source).unwrap();
             let mut preferences = store.sports_browse_preferences().unwrap();
