@@ -2481,21 +2481,41 @@ mod vod_recovery_tests {
     }
 }
 
+/// Two generated M3U channels under one source authority, for the delayed
+/// choice's tests in this module and in `external_player`.
 #[cfg(test)]
-mod pending_archive_regressions {
-    use super::*;
+pub(crate) mod test_guides {
+    use iptv_guide::EpgSchedule;
     use iptv_providers::{
         SecretUrl,
         model::{M3uSourceConfig, SourceConfig},
     };
 
-    fn guide(reversed: bool, epoch: i64, incarnation: &str) -> EpgSchedule {
-        let parsed = iptv_providers::m3u::parse_m3u(concat!(
-            "#EXTM3U\n",
-            "#EXTINF:-1 tvg-id=\"generated-one\" catchup=\"shift\" catchup-days=\"3\",Generated one\n",
-            "https://example.test/one.ts\n",
-            "#EXTINF:-1 tvg-id=\"generated-two\" catchup=\"shift\" catchup-days=\"3\",Generated two\n",
-            "https://example.test/two.ts\n",
+    pub(crate) fn guide(reversed: bool, epoch: i64, incarnation: &str) -> EpgSchedule {
+        guide_with_logo(reversed, epoch, incarnation, "")
+    }
+
+    /// `guide` with a logo on the first channel: the same source, key and
+    /// channel id, a different channel record.
+    pub(crate) fn guide_with_logo(
+        reversed: bool,
+        epoch: i64,
+        incarnation: &str,
+        logo: &str,
+    ) -> EpgSchedule {
+        let parsed = iptv_providers::m3u::parse_m3u(&format!(
+            concat!(
+                "#EXTM3U\n",
+                "#EXTINF:-1 tvg-id=\"generated-one\" catchup=\"shift\" catchup-days=\"3\"{},Generated one\n",
+                "https://example.test/one.ts\n",
+                "#EXTINF:-1 tvg-id=\"generated-two\" catchup=\"shift\" catchup-days=\"3\",Generated two\n",
+                "https://example.test/two.ts\n",
+            ),
+            if logo.is_empty() {
+                String::new()
+            } else {
+                format!(" tvg-logo=\"{logo}\"")
+            }
         ));
         let mut channels = parsed.channels.items;
         if reversed {
@@ -2519,6 +2539,28 @@ mod pending_archive_regressions {
         )
         .with_source_authority(Some(std::sync::Arc::new(authority)))
     }
+
+    /// The same channels from a schedule without a stored source: no
+    /// resolution authority exists for any row.
+    pub(crate) fn unsourced_guide(epoch: i64) -> EpgSchedule {
+        let parsed = iptv_providers::m3u::parse_m3u(concat!(
+            "#EXTM3U\n",
+            "#EXTINF:-1 tvg-id=\"generated-one\" catchup=\"shift\" catchup-days=\"3\",Generated one\n",
+            "https://example.test/one.ts\n",
+        ));
+        EpgSchedule::from_catalog(
+            &parsed.groups,
+            &parsed.channels.items,
+            iptv_epg::GuideStore::default(),
+            epoch,
+        )
+    }
+}
+
+#[cfg(test)]
+mod pending_archive_regressions {
+    use super::test_guides::{guide, guide_with_logo};
+    use super::*;
 
     #[test]
     fn retired_window_cannot_publish_close_or_retry_an_archive_on_a_live_surface() {
@@ -2672,6 +2714,59 @@ mod pending_archive_regressions {
             assert!(stream.seek_target(&replaced, replay, 13).is_none());
             stream.key.set(reordered.channel_key(0));
             assert!(stream.seek_target(&reordered, replay, 13).is_none());
+        });
+        root.dispose();
+    }
+
+    /// The delayed-choice copies judge "the same channel" differently when
+    /// the provider only edits the channel's record (its logo) while the source
+    /// and the channel id stay: a live open and a restored playback compare the
+    /// whole resolution authority, a window-less archive choice only the
+    /// source, an exact-window archive choice the whole authority again, and
+    /// `resolve_live` (the PIN path's live choice) the durable live identity.
+    #[test]
+    fn an_edited_channel_record_is_the_same_choice_only_by_some_copies() {
+        let rt = nsh_core::element::Runtime::default();
+        let _entered = rt.enter();
+        let (root, ()) = nsh_core::element::create_root(|| {
+            let stream = Stream::new();
+            let epoch = 1_800_000_000;
+            let before = guide(false, epoch, "generated-original");
+            let renamed = guide_with_logo(
+                false,
+                epoch,
+                "generated-original",
+                "https://example.test/new.png",
+            );
+            assert_eq!(before.channel_key(0), renamed.channel_key(0));
+            stream.key.set(before.channel_key(0));
+
+            let live = OpenTarget::capture(stream, &before, Playback::Live).unwrap();
+            let by_identity = iptv_guide::combined::capture_live(&before, 0).unwrap();
+            let minute =
+                OpenTarget::Archive(PendingArchive::capture(&before, 0, -1800, 0, None).unwrap());
+            let window = Some(Archive {
+                start: epoch - 3600,
+                end: epoch - 3540,
+            });
+            let exact =
+                OpenTarget::Archive(PendingArchive::capture(&before, 0, -60, 0, window).unwrap());
+
+            // Observed on the old code (see the PR: a difference, not a choice).
+            assert_eq!(live.remap(&renamed), None, "live open: whole authority");
+            assert_eq!(
+                iptv_guide::combined::resolve_live(&renamed, &by_identity),
+                Some(0),
+                "live identity: source, incarnation and channel id"
+            );
+            assert!(
+                minute.remap(&renamed).is_some(),
+                "minute retry: same source"
+            );
+            assert!(
+                exact.remap(&renamed).is_none(),
+                "exact window: whole authority"
+            );
         });
         root.dispose();
     }

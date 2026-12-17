@@ -558,3 +558,70 @@ async fn connect_handoff(
 fn unavailable() {
     crate::kit::toast::notify(tr("Could not open this channel in an external player."));
 }
+
+#[cfg(test)]
+mod previous_playback_tests {
+    use super::*;
+    use crate::playback::player::{
+        PendingArchive, test_guides::guide, test_guides::guide_with_logo,
+    };
+
+    fn previous(schedule: &dyn Schedule, archive: Option<PendingArchive>) -> PreviousPlayback {
+        PreviousPlayback {
+            key: schedule.channel_key(0).unwrap(),
+            authority: Runtime::playback_authority(schedule, 0).unwrap(),
+            archive,
+            mode: ViewMode::Guide,
+        }
+    }
+
+    /// The restore after a failed handoff judges "the same channel" like the
+    /// delayed live open (`OpenTarget`): the key must find a row with the
+    /// same whole authority, and an archive choice must also remap.
+    #[test]
+    fn a_restore_names_the_same_channel_by_key_and_whole_authority() {
+        let epoch = 1_800_000_000;
+        let before = guide(false, epoch, "generated-original");
+        let live = previous(&before, None);
+        let minute = previous(
+            &before,
+            Some(PendingArchive::capture(&before, 0, -1800, 5, None).unwrap()),
+        );
+
+        // A reordered guide moves the row; the restore follows the key.
+        let reordered = guide(true, epoch + 86400, "generated-original");
+        assert_eq!(live.remap(&reordered), Some((1, Playback::Live)));
+        let (row, playback) = minute.remap(&reordered).unwrap();
+        assert_eq!(row, 1);
+        assert!(matches!(
+            playback,
+            Playback::CatchUp {
+                start: -3240,
+                offset: 5,
+                window: None
+            }
+        ));
+
+        // A recreated source is never the same channel.
+        let replaced = guide(true, epoch + 86400, "generated-replacement");
+        assert!(live.remap(&replaced).is_none());
+        assert!(minute.remap(&replaced).is_none());
+
+        // The provider edits the channel's record: the restore checks the
+        // whole authority before it looks at the archive choice, so both the
+        // live and the minute-based archive restore refuse. `OpenTarget`
+        // lets the minute-based archive choice go on (same source): a
+        // difference between the copies, see the PR.
+        let edited = guide_with_logo(
+            false,
+            epoch,
+            "generated-original",
+            "https://example.test/new.png",
+        );
+        assert!(live.remap(&edited).is_none());
+        assert!(minute.remap(&edited).is_none());
+
+        // A removed channel has no row.
+        assert!(live.remap(&iptv_core::guide::SyntheticSchedule).is_none());
+    }
+}
