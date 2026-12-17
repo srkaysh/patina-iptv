@@ -267,8 +267,9 @@ fn ready_app(
     });
     let chrome = crate::root::chrome::build_chrome_store(ui, shared.settings_facts());
     let tune_store = crate::stores::tune::TuneStore::new(0);
-    let (player_store, main_player) =
-        crate::root::player::build_player_store_with(crate::root::window_wiring::player_listener(ui));
+    let (player_store, main_player) = crate::root::player::build_player_store_with(
+        crate::root::window_wiring::player_listener(ui),
+    );
     let guide_store = crate::root::guide::build_guide_store(ui);
     let external_player_store = crate::root::external_player::build_external_player_store();
     let rt = runtime();
