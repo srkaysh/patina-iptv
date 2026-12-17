@@ -933,9 +933,6 @@ pub(crate) fn score_privacy(ui: Owner) -> iptv_presentation::sports::score_priva
     window_privacy(&facts)
 }
 
-/// The one reader of a window's score-privacy facts. The replay flag the
-/// window kind does not read is left false, and `sports_playback` is read by
-/// the caller that needs it.
 /// What hooks without a window answer in tests: scores visible. The decision
 /// is asked here like everywhere else, with facts that hide nothing.
 #[cfg(any(test, feature = "test-support"))]
@@ -949,6 +946,9 @@ pub(crate) fn visible_privacy_for_tests() -> iptv_presentation::sports::score_pr
     })
 }
 
+/// The one reader of a window's score-privacy facts. The replay flag the
+/// window kind does not read is left false, and `sports_playback` is read by
+/// the caller that needs it.
 fn window_facts(ui: Owner) -> WindowFacts {
     let main = crate::root::sports::main_window(ui);
     let window = if main.is_some() {
