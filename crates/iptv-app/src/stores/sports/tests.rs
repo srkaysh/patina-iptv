@@ -3656,6 +3656,63 @@ fn the_lineup_leaves_out_a_channel_that_is_not_available() {
 }
 
 #[test]
+fn a_saved_channel_leads_where_the_panel_pinned_the_other_teams() {
+    let teams = [TeamKey("juniper".into()), TeamKey("cedar".into())];
+    let mut live = event("generated", -900, EventStatus::Live);
+    live.participants.push(Team {
+        key: teams[1].clone(),
+        name: "Cedar".into(),
+        initials: "CE".into(),
+        short_name: None,
+    });
+    // Only the last two can play from kickoff, so only they contend. The panel
+    // ranks every channel and pins the first team's.
+    let first = choice(&live, "Generated First");
+    let mut second = choice(&live, "Generated Second");
+    second.start_over = true;
+    let mut mapped = choice(&live, "Generated Mapped");
+    mapped.start_over = true;
+    let mut preferences = BrowsePreferences::default();
+    let mut feeds = Vec::new();
+    for (team, saved) in teams.iter().zip([&first, &second]) {
+        preferences
+            .team_channels
+            .insert(team.clone(), saved.option.channel.clone());
+        feeds.push(iptv_runtime::sports::TeamFeed {
+            channel: saved.option.channel.clone(),
+            name: saved.option.name.clone(),
+            source: saved.source.clone(),
+            team: Some(team.clone()),
+        });
+    }
+    let rule = iptv_core::sports::mappings::Binding {
+        subject: iptv_core::sports::mappings::Subject {
+            source: 1,
+            incarnation: "fixture".into(),
+            item: iptv_core::sports::mappings::Item::Group("local".into()),
+        },
+        target: iptv_core::sports::mappings::Target::Team(teams[0].clone()),
+        priority: iptv_core::sports::mappings::Priority::Preferred,
+    };
+    with_store(
+        Hooks {
+            organization: Some(preferences),
+            ..Default::default()
+        },
+        |store| {
+            store.publish(Some(Snapshot {
+                events: vec![live.clone()],
+                options: vec![first.clone(), second.clone(), mapped.clone()],
+                team_feeds: feeds,
+                feed_rules: [(mapped.option.channel.clone(), vec![rule])].into(),
+                ..Snapshot::default()
+            }));
+            assert_eq!(store.lineup(&live.key, NOW).first(), Some(&second));
+        },
+    );
+}
+
+#[test]
 fn a_saved_team_channel_ranks_above_a_preferred_mapping() {
     let team = TeamKey("juniper".into());
     let live = event("generated", -600, EventStatus::Live);
