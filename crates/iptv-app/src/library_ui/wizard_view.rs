@@ -775,6 +775,7 @@ mod tests {
         assert_eq!(shown_value(Field::Password, ""), "");
         assert_eq!(shown_value(Field::Username, ""), "");
         assert_eq!(shown_value(Field::Password, "ab"), "••••");
+        assert_eq!(shown_value(Field::Username, "ab"), "••••");
         assert_eq!(shown_value(Field::Mac, "00:1A:79:00:00:01"), "•".repeat(16));
         assert_eq!(
             shown_value(Field::PlaylistFile, "/data/files/playlists/1/list.m3u"),
