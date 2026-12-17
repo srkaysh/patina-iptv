@@ -302,6 +302,13 @@ in the [audit evidence](test-stability-audit.md#follow-up-evidence).
   `fdatasync`: 13 flushes at 900 ms took 11.7 s before, one flush 0.9 s after
   (`a_staged_document_leaves_the_flushing_to_the_final_sync` guards the
   setting). Do not widen the wait.
+- **A generated player must not depend on the developer's host.** The fake
+  `vlc` in `archive_external.rs` runs with a replaced `HOME`. It failed with an
+  empty event log when `TMPDIR` was mounted `noexec` or `python3` was a shim
+  that needed the real `HOME`, and with `transport-error` when `http_proxy` was
+  set. Keep such a script beside the test binary, name a system interpreter,
+  bypass proxies for loopback requests and check that it runs before the
+  scenario waits on it.
 - **Read live recording metadata from the file handle.** In `two_roots.rs`,
   Windows directory enumeration can return an old size while the recorder
   still has the file open. Use the directory entry to find the partial file,
