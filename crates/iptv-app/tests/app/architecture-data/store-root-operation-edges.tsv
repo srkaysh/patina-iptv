@@ -338,7 +338,6 @@ playback/player.rs	root::player::player
 playback/player.rs	root::player::playing_untracked
 playback/player.rs	root::player::report
 playback/player.rs	root::player::surface
-playback/player.rs	root::player::surface_play_untracked
 playback/player.rs	root::player::try_player
 playback/player.rs	root::player_windows::WindowCommand
 playback/player.rs	root::player_windows::command
@@ -400,6 +399,16 @@ playback/player/watch_time.rs	root::player::playing
 playback/player/watch_time.rs	root::player::surface
 playback/player/watch_time.rs	root::player::try_player
 playback/player/watch_time.rs	root::shared::now_ms
+playback/player/written_state_tests.rs	root::live_tune::LiveTuneEpoch
+playback/player/written_state_tests.rs	root::live_tune::tune
+playback/player/written_state_tests.rs	root::player::PlayerCommand
+playback/player/written_state_tests.rs	root::player::build_secondary_player_store_with
+playback/player/written_state_tests.rs	root::player::command
+playback/player/written_state_tests.rs	root::player::playback_untracked
+playback/player/written_state_tests.rs	root::player::playing
+playback/player/written_state_tests.rs	root::player::playing_untracked
+playback/player/written_state_tests.rs	stores::fakes::playback_controllers_tests
+playback/player/written_state_tests.rs	stores::player::PlayerListener
 playback/player_keys.rs	root::channels_list::open
 playback/player_keys.rs	root::chrome::ChromeCommand
 playback/player_keys.rs	root::chrome::apply
