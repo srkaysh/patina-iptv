@@ -277,6 +277,16 @@ in the [audit evidence](test-stability-audit.md#follow-up-evidence).
   playback (Linux and Android). macOS and Windows go straight to internal
   playback. Check the captured channel and restart on every host. Wait for the
   fallback notice and its expiry only where the handoff can be attempted.
+- **A flush is a slow call on a loaded Windows runner; count them.** A
+  picked 210-byte playlist took 11.6 s to keep, so the wizard's 10 s wait for
+  its name timed out (`present_started_callers`). The write staged its
+  database with SQLite's default `synchronous=FULL`: thirteen flushes for one
+  tiny document, about 0.9 s each under the runner's parallel disk load.
+  Stage a file that is renamed into place after one explicit `sync_all` with
+  `synchronous=OFF`. To reproduce, preload a shim that delays `fsync` and
+  `fdatasync`: 13 flushes at 900 ms took 11.7 s before, one flush 0.9 s after
+  (`a_staged_document_leaves_the_flushing_to_the_final_sync` guards the
+  setting). Do not widen the wait.
 - **Read live recording metadata from the file handle.** In `two_roots.rs`,
   Windows directory enumeration can return an old size while the recorder
   still has the file open. Use the directory entry to find the partial file,
