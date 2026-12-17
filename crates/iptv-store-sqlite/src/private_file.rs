@@ -234,4 +234,25 @@ mod tests {
             .unwrap();
         assert_eq!(after, 0, "SQLite flushes the stage at every commit");
     }
+
+    /// The setting is the stage connection's alone: `synchronous` belongs to
+    /// a connection, and the store's own keeps what it was opened with.
+    #[test]
+    fn staging_a_document_leaves_the_stores_own_synchronous_setting_alone() {
+        let dir = tempfile::tempdir().unwrap();
+        let key = crate::DatabaseKey::from_bytes([0x51; 32]);
+        let store = Store::open_encrypted(dir.path().join("main"), &key).unwrap();
+        let setting = |store: &Store| -> i64 {
+            store
+                .conn
+                .pragma_query_value(None, "synchronous", |row| row.get(0))
+                .unwrap()
+        };
+        let before = setting(&store);
+        assert_ne!(before, 0, "the store opens with flushes on");
+        store
+            .write_private_file(&dir.path().join("playlist"), &mut b"#EXTM3U\n".as_slice())
+            .unwrap();
+        assert_eq!(setting(&store), before);
+    }
 }
