@@ -25,7 +25,7 @@ use nsh_core::prelude::{Owner, set_interval};
 
 use crate::Playback;
 use crate::kit::tune_ticket::{TuneGroup, TuneId, TuneIntent, TuneKind, TuneRequest};
-use crate::stores::player::PlayerTuneReport;
+use crate::stores::player::{PlayerListener, PlayerReport};
 use crate::stores::tune::{SelectionFacts, SelectionStep, TuneStore};
 use crate::stores::window::WindowSet;
 
@@ -606,26 +606,46 @@ pub(crate) fn selection_facts(ui: Owner) -> SelectionFacts {
         .selection()
 }
 
+/// What the window passes its player (`root::player::build_player_store_with`):
+/// its reports and requests to start come to the tune owner, and the tune
+/// store answers the two questions the player asks about the main surface's
+/// pending choice.
+pub(crate) fn player_listener(owner: Owner) -> PlayerListener {
+    let tune = move || owner.run(WindowSet::lookup).tune();
+    PlayerListener {
+        report: std::rc::Rc::new(move |report| on_player_report(owner, report)),
+        start: std::rc::Rc::new(move |intent| {
+            enter(owner, intent);
+        }),
+        staged_on_main: std::rc::Rc::new(move |session| {
+            tune().is_some_and(|tune| tune.staged_on_main(session))
+        }),
+        waiting_on_main: std::rc::Rc::new(move || {
+            tune().is_some_and(|tune| tune.main_request().is_some())
+        }),
+    }
+}
+
 /// What the player reports to the window's tune, carried out in the order the
 /// player made the reports. A report is a new event for the tune state: it
 /// steps the state as it is when the report arrives, and the effects an
 /// earlier, still-running step returned run to their end, each checking its
 /// own ticket (`drop_work`, `StageReleased`) instead of assuming the state it
 /// was decided in.
-pub(crate) fn on_player_report(ui: nsh_core::prelude::Owner, report: PlayerTuneReport) {
+pub(crate) fn on_player_report(ui: nsh_core::prelude::Owner, report: PlayerReport) {
     match report {
-        PlayerTuneReport::SessionPhase {
+        PlayerReport::SessionPhase {
             surface,
             session,
             phase,
         } => selection::observe(ui, surface, session, &phase),
-        PlayerTuneReport::SessionContinued {
+        PlayerReport::SessionContinued {
             surface,
             previous,
             next,
             kind,
         } => selection::continued(ui, surface, previous, next, kind),
-        PlayerTuneReport::LeftLive { surface } => {
+        PlayerReport::LeftLive { surface } => {
             if let Some(epoch) = LiveTuneEpoch::of(ui)
                 && epoch.surface == surface
             {
@@ -634,13 +654,13 @@ pub(crate) fn on_player_report(ui: nsh_core::prelude::Owner, report: PlayerTuneR
             // The tune retired first; the choice it left ends after it.
             selection::stop(ui, surface);
         }
-        PlayerTuneReport::Reopen {
+        PlayerReport::Reopen {
             surface,
             choice,
             playback,
             kind,
         } => crate::root::sports_tune::retry(ui, surface, *choice, playback, kind),
-        PlayerTuneReport::MainDisplaced { session } => {
+        PlayerReport::MainDisplaced { session } => {
             if let Some(epoch) = LiveTuneEpoch::of(ui) {
                 epoch.send(Event::DeferReauthorization { session });
             }
@@ -1522,7 +1542,7 @@ mod tests {
         let rt = nsh_core::element::Runtime::default();
         let _entered = rt.enter();
         let (ui, (epoch, player)) = create_root(|| {
-            let (store, player) = crate::root::player::build_player_store();
+            let (store, player) = crate::root::player::build_player_store_with(player_listener(Owner::current()));
             crate::stores::window::FixtureStores::default()
                 .with(store)
                 .provide();
@@ -1554,7 +1574,7 @@ mod tests {
         runtime_owner::with_runtime(runtime.clone(), || {
             let (ui, (epoch, _player)) = create_root(|| {
                 let epoch = LiveTuneEpoch::new(0);
-                let (store, player) = crate::root::player::build_player_store();
+                let (store, player) = crate::root::player::build_player_store_with(player_listener(Owner::current()));
                 let parental = ParentalStore::new(
                     StubParental { locked: false },
                     QueuePort(Rc::clone(&queue)),

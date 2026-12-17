@@ -7,47 +7,45 @@ use std::rc::Rc;
 
 use crate::playback::player::{reauthorize, stop, stop_surface};
 use crate::root::live_tune::MainChoice;
-use crate::root::player::TestTuneHooks;
 use crate::stores::fakes::playback_controllers_tests::{
     FixtureStores,
     seeded::{SeedOptions, run_seeded_async},
 };
-use crate::stores::player::PlayerTuneReport;
+use crate::stores::player::{PlayerListener, PlayerReport};
 use iptv_presentation::playback_health::Health;
-use nsh_core::prelude::provide_context;
 
 type Seen = Rc<RefCell<Vec<String>>>;
 
-fn describe(report: &PlayerTuneReport) -> String {
+fn describe(report: &PlayerReport) -> String {
     match report {
-        PlayerTuneReport::SessionPhase {
+        PlayerReport::SessionPhase {
             surface,
             session,
             phase,
         } => format!("phase {surface} {session} {phase:?}"),
-        PlayerTuneReport::SessionContinued {
+        PlayerReport::SessionContinued {
             surface,
             previous,
             next,
             kind,
         } => format!("continued {surface} {previous}->{next} {kind:?}"),
-        PlayerTuneReport::LeftLive { surface } => format!("left-live {surface}"),
-        PlayerTuneReport::Reopen { surface, kind, .. } => format!("reopen {surface} {kind:?}"),
-        PlayerTuneReport::MainDisplaced { session } => format!("main-displaced {session}"),
+        PlayerReport::LeftLive { surface } => format!("left-live {surface}"),
+        PlayerReport::Reopen { surface, kind, .. } => format!("reopen {surface} {kind:?}"),
+        PlayerReport::MainDisplaced { session } => format!("main-displaced {session}"),
     }
 }
 
 /// A fixture window whose player reports into `seen` instead of the tune.
-fn recording(fx: &FixtureStores) -> Seen {
+fn recording(
+    env: &crate::stores::fakes::playback_controllers_tests::seeded::SeededEnv,
+) -> (FixtureStores, Seen) {
     let seen: Seen = Rc::default();
     let sink = Rc::clone(&seen);
-    fx.owner.run(|| {
-        provide_context(TestTuneHooks {
-            report: Rc::new(move |report| sink.borrow_mut().push(describe(&report))),
-            entry: Rc::new(|_| {}),
-        });
+    let fx = FixtureStores::with_listener(Rc::clone(&env.runtime), move |wired| PlayerListener {
+        report: Rc::new(move |report| sink.borrow_mut().push(describe(&report))),
+        ..wired
     });
-    seen
+    (fx, seen)
 }
 
 /// Stop leaves live one way: the player says only that the surface left. It
@@ -58,8 +56,7 @@ fn recording(fx: &FixtureStores) -> Seen {
 fn stop_and_a_closing_tile_report_only_that_the_surface_left_live() {
     run_seeded_async(SeedOptions::default(), |env| {
         Box::pin(async move {
-            let fx = FixtureStores::new(Rc::clone(&env.runtime));
-            let seen = recording(&fx);
+            let (fx, seen) = recording(&env);
 
             stop(fx.owner);
             // Stop leaves live at its start and again when it closes the
@@ -80,8 +77,7 @@ fn stop_and_a_closing_tile_report_only_that_the_surface_left_live() {
 fn a_main_health_update_reports_its_phase_and_a_tiles_does_not() {
     run_seeded_async(SeedOptions::default(), |env| {
         Box::pin(async move {
-            let fx = FixtureStores::new(Rc::clone(&env.runtime));
-            let seen = recording(&fx);
+            let (fx, seen) = recording(&env);
             let mut session = 0;
             fx.player
                 .main()
@@ -114,8 +110,7 @@ fn a_main_health_update_reports_its_phase_and_a_tiles_does_not() {
 fn reauthorizing_the_main_surface_reports_the_move_to_its_new_session() {
     run_seeded_async(SeedOptions::default(), |env| {
         Box::pin(async move {
-            let fx = FixtureStores::new(Rc::clone(&env.runtime));
-            let seen = recording(&fx);
+            let (fx, seen) = recording(&env);
             let mut session = 0;
             fx.player
                 .main()
@@ -140,8 +135,7 @@ fn reauthorizing_the_main_surface_reports_the_move_to_its_new_session() {
 fn a_displaced_main_transport_reports_only_when_a_choice_waits() {
     run_seeded_async(SeedOptions::default(), |env| {
         Box::pin(async move {
-            let fx = FixtureStores::new(Rc::clone(&env.runtime));
-            let seen = recording(&fx);
+            let (fx, seen) = recording(&env);
             let choice = fx.owner.run(MainChoice::held);
             assert!(choice.waits(), "a choice waits");
             let mut session = 0;
@@ -184,4 +178,24 @@ fn a_displaced_main_transport_reports_only_when_a_choice_waits() {
             );
         })
     });
+}
+
+/// A window nobody listens in (`PlayerListener::default`) drops what its
+/// player reports and asks to start, and no choice is pending there. The
+/// questions the window's tune store would answer are all `false`.
+#[test]
+fn a_detached_player_drops_reports_and_requests_and_has_no_pending_choice() {
+    let rt = nsh_core::element::Runtime::default();
+    let _entered = rt.enter();
+    let (owner, ()) = nsh_core::element::create_root(|| {
+        let (store, _player) = crate::root::player::build_player_store();
+        crate::stores::window::FixtureStores::default()
+            .with(store)
+            .provide();
+    });
+    crate::root::player::report(owner, PlayerReport::LeftLive { surface: 0 });
+    crate::root::player::request_start(owner, crate::kit::tune_ticket::TuneIntent::GoLive);
+    assert!(!crate::root::player::main_choice_staged(owner));
+    assert!(!crate::root::player::main_choice_waiting(owner));
+    owner.dispose();
 }
