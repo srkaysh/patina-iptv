@@ -58,10 +58,7 @@ impl Reminder {
     fn alarm_for(&self, event: &Event, delivery: Delivery) -> Option<Alarm> {
         if self.event != event.key
             || delivery == Delivery::Unavailable
-            || matches!(
-                event.status,
-                EventStatus::Canceled | EventStatus::Postponed | EventStatus::Final
-            )
+            || !event.status.offers_reminder()
         {
             return None;
         }
@@ -130,3 +127,6 @@ impl AlarmChange {
         }
     }
 }
+
+#[cfg(test)]
+mod tests;

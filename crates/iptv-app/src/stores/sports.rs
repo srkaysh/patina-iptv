@@ -139,7 +139,7 @@ impl Snapshot {
     }
 
     fn canonical<'a>(&'a self, original: &'a EventKey) -> &'a EventKey {
-        self.links.projected(original).unwrap_or(original)
+        self.links.game_of(original)
     }
 
     fn evidence(&self) -> FixtureEvidence<'_> {
@@ -2828,7 +2828,7 @@ fn neighbor(at: usize, count: usize, forward: bool) -> usize {
 }
 
 fn counts_as_kickoff(event: &Event) -> bool {
-    !matches!(event.status, EventStatus::Canceled | EventStatus::Postponed)
+    !event.status.is_called_off()
 }
 
 fn is_upcoming(event: &Event, now: i64) -> bool {
