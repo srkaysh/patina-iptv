@@ -37,27 +37,10 @@ pub(crate) fn install() {
     });
 }
 
-/// The first line logged at `level` that starts with `prefix`.
-pub(crate) fn find(level: log::Level, prefix: &str) -> Option<String> {
-    LINES
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .iter()
-        .find(|line| line.level == level && line.message.starts_with(prefix))
-        .map(|line| line.message.clone())
-}
-
-/// All lines logged at `level` that start with `prefix`.
-pub(crate) fn all(level: log::Level, prefix: &str) -> Vec<String> {
-    LINES
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .iter()
-        .filter(|line| line.level == level && line.message.starts_with(prefix))
-        .map(|line| line.message.clone())
-        .collect()
-}
-
+/// The lines logged from one point on. Take it before the operation: the logs
+/// name a relay or input by its local port, and the operating system hands a
+/// port to a later one once an earlier one has closed it, so a search of the
+/// whole process's history can match a line of another test's.
 pub(crate) struct Window(usize);
 
 /// Start before the operation so a reused port cannot match old history.
@@ -67,6 +50,27 @@ pub(crate) fn window() -> Window {
 }
 
 impl Window {
+    /// The first line logged since the window started at `level` that starts
+    /// with `prefix`.
+    pub(crate) fn find(&self, level: log::Level, prefix: &str) -> Option<String> {
+        let lines = LINES.lock().unwrap_or_else(|e| e.into_inner());
+        lines[self.0..]
+            .iter()
+            .find(|line| line.level == level && line.message.starts_with(prefix))
+            .map(|line| line.message.clone())
+    }
+
+    /// All lines logged since the window started at `level` that start with
+    /// `prefix`.
+    pub(crate) fn all(&self, level: log::Level, prefix: &str) -> Vec<String> {
+        let lines = LINES.lock().unwrap_or_else(|e| e.into_inner());
+        lines[self.0..]
+            .iter()
+            .filter(|line| line.level == level && line.message.starts_with(prefix))
+            .map(|line| line.message.clone())
+            .collect()
+    }
+
     /// Require both messages from the same live task, in order.
     pub(crate) fn saw_in_order(&self, task: tokio::task::Id, first: &str, second: &str) -> bool {
         let lines = LINES.lock().unwrap_or_else(|e| e.into_inner());

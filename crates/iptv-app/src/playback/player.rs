@@ -656,25 +656,11 @@ impl Player {
         }
         let changed = self.remember_live_channel(&key);
         if changed || !keep_group {
-            let group = group.as_deref();
-            let runtime = crate::wiring::runtime_owner::runtime();
-            if crate::wiring::data::combined::active(&runtime) {
-                if let Some((source, local)) = crate::wiring::data::combined::owner(&runtime, &key)
-                {
-                    let local_group = group
-                        .and_then(iptv_guide::combined::split_key)
-                        .filter(|(group_source, _)| *group_source == source.0)
-                        .map(|(_, group)| group);
-                    save_last_channel(Some(source), &local, local_group);
-                }
-                runtime.save_combined_last_watched(&key, group);
-            } else {
-                save_last_channel(
-                    crate::root::shared::library_shown_untracked(ui),
-                    &key,
-                    group,
-                );
-            }
+            crate::wiring::runtime_owner::runtime().remember_last_watched(
+                crate::root::shared::library_shown_untracked(ui),
+                &key,
+                group.as_deref(),
+            );
         }
         if changed {
             crate::guide::favorites::played(&key);
@@ -2326,15 +2312,6 @@ fn load_last_channel(
 ) -> Option<iptv_runtime::model::LastWatched> {
     crate::wiring::runtime_owner::runtime().load_last_watched(source)
 }
-/// Queues the write: a zap never waits for the disk.
-fn save_last_channel(
-    source: Option<iptv_runtime::model::SourceId>,
-    key: &str,
-    group: Option<&str>,
-) {
-    crate::wiring::runtime_owner::runtime().save_last_watched(source, key, group);
-}
-
 /// Another playlist is about to be shown (`data.rs`): what plays and the
 /// channel history belong to the old one (channel keys are unique only
 /// within a playlist, so the new one may reuse the playing key).

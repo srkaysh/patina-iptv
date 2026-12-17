@@ -967,7 +967,7 @@ async fn an_ended_input_refuses_new_connections_rather_than_sending_nothing() {
 /// Opens a player connection on `port`'s input, lets `end` stop it after its
 /// first chunk, and returns the line the input logged for it.
 async fn player_connection_end(port: u16, end: impl FnOnce(&mut Buffer)) -> String {
-    crate::test_log::install();
+    let log = crate::test_log::window();
     let shared = Arc::new(Shared {
         buffer: Mutex::default(),
         changed: Notify::new(),
@@ -1011,7 +1011,8 @@ async fn player_connection_end(port: u16, end: impl FnOnce(&mut Buffer)) -> Stri
         .unwrap()
         .unwrap();
     let prefix = format!("iptv live input {port}: a player connection ended after ");
-    crate::test_log::find(log::Level::Info, &prefix).expect("the ended connection is logged")
+    log.find(log::Level::Info, &prefix)
+        .expect("the ended connection is logged")
 }
 
 #[tokio::test]
@@ -1035,7 +1036,7 @@ async fn the_log_says_why_a_player_connection_ended() {
 
 #[tokio::test]
 async fn a_waiting_player_gets_null_packets_and_keeps_its_connection() {
-    crate::test_log::install();
+    let log = crate::test_log::window();
     let shared = Arc::new(Shared {
         buffer: Mutex::default(),
         changed: Notify::new(),
@@ -1093,7 +1094,7 @@ async fn a_waiting_player_gets_null_packets_and_keeps_its_connection() {
     }
     assert_eq!(next.as_slice(), packet(2).as_slice());
     assert!(
-        crate::test_log::find(
+        log.find(
             log::Level::Info,
             "iptv live input 4103: new media arrived after "
         )
@@ -1388,7 +1389,7 @@ async fn a_progressive_ts_stream_reopens_when_the_provider_ends_a_response() {
 /// input reopens immediately without sleeping RETRY_DELAY.
 #[tokio::test]
 async fn a_progressive_ts_stream_reopens_without_delay_after_a_sustained_response() {
-    crate::test_log::install();
+    let log = crate::test_log::window();
     let listener = tokio::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
         .await
         .unwrap();
@@ -1462,7 +1463,7 @@ async fn a_progressive_ts_stream_reopens_without_delay_after_a_sustained_respons
     let port = reqwest::Url::parse(input.url()).unwrap().port().unwrap();
     let expected = format!("iptv live input {port}: the provider ended the response; reopening");
     assert!(
-        crate::test_log::find(log::Level::Info, &expected).is_some(),
+        log.find(log::Level::Info, &expected).is_some(),
         "expected log line starting with {expected:?}"
     );
     drop(reader);
@@ -1953,7 +1954,7 @@ async fn silent_hls_socket_triggers_in_place_reopen() {
 
 #[tokio::test]
 async fn hls_late_burst_after_twenty_seconds_causes_no_reconnect() {
-    crate::test_log::install();
+    let log = crate::test_log::window();
     let listener = tokio::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
         .await
         .unwrap();
@@ -2054,8 +2055,8 @@ async fn hls_late_burst_after_twenty_seconds_causes_no_reconnect() {
     let retry_log = format!("iptv live input {port}: a provider request failed; retrying");
     let stall_log = format!("iptv live input {port}: provider throughput stalled; reopening");
     assert!(
-        crate::test_log::find(log::Level::Info, &retry_log).is_none()
-            && crate::test_log::find(log::Level::Info, &stall_log).is_none(),
+        log.find(log::Level::Info, &retry_log).is_none()
+            && log.find(log::Level::Info, &stall_log).is_none(),
         "20 s late-burst must not trigger a reconnect"
     );
     drop(reader);
@@ -2338,7 +2339,7 @@ async fn playback_relay_cancel_inflight_closes_silent_upstream_immediately() {
 
 #[tokio::test]
 async fn hls_slow_first_byte_at_one_and_a_half_extinf_completes_without_abort() {
-    crate::test_log::install();
+    let log = crate::test_log::window();
     let listener = tokio::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
         .await
         .unwrap();
@@ -2416,7 +2417,7 @@ async fn hls_slow_first_byte_at_one_and_a_half_extinf_completes_without_abort() 
     assert_eq!(seg11_hits.load(Ordering::SeqCst), 1);
     let stall_log = format!("iptv live input {port}: provider throughput stalled; reopening");
     assert!(
-        crate::test_log::find(log::Level::Info, &stall_log).is_none(),
+        log.find(log::Level::Info, &stall_log).is_none(),
         "1.5x EXTINF slow first byte must not proactively abort"
     );
     drop(reader);
@@ -2968,7 +2969,7 @@ async fn live_serve_survives_bursty_backpressure_past_15s() {
 
 #[tokio::test(start_paused = true)]
 async fn live_serve_distinguishes_downstream_backpressure_from_provider_inactivity() {
-    crate::test_log::install();
+    let log = crate::test_log::window();
     let shared = Arc::new(Shared {
         buffer: Mutex::default(),
         changed: Notify::new(),
@@ -3023,7 +3024,7 @@ async fn live_serve_distinguishes_downstream_backpressure_from_provider_inactivi
     assert_eq!(next.as_slice(), packet(2).as_slice());
 
     assert!(
-        crate::test_log::find(
+        log.find(
             log::Level::Info,
             "iptv live input 4105: new media arrived after "
         )
@@ -3100,7 +3101,7 @@ async fn live_serve_enforces_bounded_write_timeout_and_abort_cancellation() {
 
 #[tokio::test(start_paused = true)]
 async fn live_serve_logs_provider_quiet_separately_when_provider_stalls() {
-    crate::test_log::install();
+    let log = crate::test_log::window();
     let shared = Arc::new(Shared {
         buffer: Mutex::default(),
         changed: Notify::new(),
@@ -3172,11 +3173,12 @@ async fn live_serve_logs_provider_quiet_separately_when_provider_stalls() {
     }
     assert_eq!(next.as_slice(), packet(2).as_slice());
 
-    let line = crate::test_log::find(
-        log::Level::Info,
-        "iptv live input 4108: new media arrived after ",
-    )
-    .expect("LONG_WAIT provider stall should log at Info");
+    let line = log
+        .find(
+            log::Level::Info,
+            "iptv live input 4108: new media arrived after ",
+        )
+        .expect("LONG_WAIT provider stall should log at Info");
     assert!(
         line.contains("reader wait (provider quiet 0.8 s)"),
         "log should measure provider quiet from the first subsequent chunk: {line}"
