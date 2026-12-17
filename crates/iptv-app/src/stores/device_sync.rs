@@ -886,10 +886,12 @@ impl DeviceSyncStore {
         let text = self.has_text.get_untracked();
         let can_scan = self.camera.get_untracked() != SyncCamera::Unavailable;
         let mut order = Vec::new();
-        let devices = self.nearby.with_untracked(|nearby| {
-            let ids = nearby.iter().map(|device| device.id.clone());
-            ids.map(SyncFocus::Device).collect::<Vec<_>>()
-        });
+        // Only the devices the screen draws: none once the search is over.
+        let devices = untracked(|| self.nearby())
+            .unwrap_or_default()
+            .into_iter()
+            .map(|device| SyncFocus::Device(device.id))
+            .collect::<Vec<_>>();
         match untracked(|| self.stage()) {
             SyncStage::Starting => {
                 order.extend(devices);
@@ -1266,6 +1268,7 @@ mod tests {
         });
         SyncStatus {
             nearby: nearby.collect(),
+            searching: true,
             ..SyncStatus::default()
         }
     }
@@ -1412,25 +1415,34 @@ mod tests {
         });
     }
 
-    /// Today's two answers differ once the search for devices is over: the
-    /// screen draws none, the focus order still walks them (wave 2, L-040:
-    /// the owner picks).
+    /// The screen draws no device once the search for them is over, so the
+    /// remote must not rest on one or walk onto it.
     #[test]
-    fn devices_listed_after_the_search_ends_keep_a_place_in_the_focus_order() {
-        with_store(CameraKind::None, |store, _| {
-            store.open_share();
-            report(store, sharing(None));
-            store.on_runtime_status(SyncStatus {
-                phase: sharing(None),
+    fn devices_listed_after_the_search_ends_leave_the_focus_order() {
+        with_store(CameraKind::None, |store, port| {
+            let over = |phase| SyncStatus {
+                phase,
                 searching: false,
                 ..found(&["study"])
-            });
+            };
+            let study = SyncFocus::Device("study".to_owned());
+
+            store.open_share();
+            report(store, sharing(None));
+            store.on_runtime_status(over(sharing(None)));
             assert!(store.nearby().is_none(), "the screen draws no device");
-            assert!(
-                store
-                    .order()
-                    .contains(&SyncFocus::Device("study".to_owned()))
-            );
+            assert!(!store.order().contains(&study));
+
+            // The focused device goes: the focus falls back to a drawn control.
+            store.open_import();
+            store.on_runtime_status(found(&["study"]));
+            assert_eq!(store.focus(), study);
+            port.calls();
+            store.on_runtime_status(over(SyncPhase::default()));
+            assert_eq!(store.focus(), SyncFocus::PasteCode);
+            assert!(!store.order().contains(&study));
+            store.key(Action::Select);
+            assert!(!port.calls().contains(&"device study".to_owned()));
         });
     }
 
