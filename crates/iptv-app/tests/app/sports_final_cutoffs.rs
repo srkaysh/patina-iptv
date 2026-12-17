@@ -83,7 +83,16 @@ fn check(here: &str, league: &str, kickoff: bool, league_tab: Option<&str>) {
     assert_final_focused(app, FINAL_ARROW);
     step(app.set_viewport(Size::new(px(1100.0), px(650.0))));
     assert_final_focused(app, FINAL_ARROW);
-    step(app.fast_forward(Duration::from_secs((cutoff - before - 1) as u64)));
+    // One second before the cutoff, whatever app time the launch and the hub's
+    // store reads already used: a manual clock moves while waits pass real
+    // time, and a store that answers late (`IPTV_TEST_BOUNDARY_DELAY_MS`)
+    // lets a wait carry it past a fixed jump (category 3).
+    let left_ms = cutoff as f64 * 1000.0 - 1000.0 - app.clock().unix_ms();
+    assert!(
+        left_ms > 0.0,
+        "the app is already past the cutoff: {left_ms} ms"
+    );
+    step(app.fast_forward(Duration::from_millis(left_ms as u64)));
     assert_final_focused(app, FINAL_ARROW);
     if let Some(league_tab) = league_tab {
         for tab in [league_tab, "Favorites", "Today"] {
