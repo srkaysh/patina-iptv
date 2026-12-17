@@ -20,7 +20,7 @@
 //!
 //! The contract is Android's (`PipHost.kt`): prop `pip` `{enter}` (a new
 //! count opens the window now; a count from before the first prop is no
-//! request), event `pip` `{supported, tv, active}` once the prop first
+//! request; a new `dismiss` count closes it), event `pip` `{supported, tv, active}` once the prop first
 //! arrives and whenever the window opens or closes, and event `pipAction`
 //! `{action: play|pause}` from the window's button. `supported` is
 //! `AVPictureInPictureController.isPictureInPictureSupported()`. Leaving
@@ -289,6 +289,8 @@ pub(super) struct Pip {
     seen: Cell<bool>,
     /// The last `enter` count seen.
     asked: Cell<u64>,
+    /// The last `dismiss` count seen.
+    dismissed: Cell<u64>,
     /// Asked for, not started or failed yet: since when.
     starting: Cell<Option<Instant>>,
     /// What `isPictureInPicturePossible` said last (logged on a change).
@@ -414,6 +416,7 @@ pub(super) fn set_prop(p: &Inner, value: Option<&Value>) {
         return;
     };
     let enter = value[PipProps::ENTER].as_u64().unwrap_or(0);
+    let dismiss = value[PipProps::DISMISS].as_u64().unwrap_or(0);
     let pip = &p.video.pip;
     if enter != pip.asked.get() || !pip.seen.get() {
         say!(
@@ -426,6 +429,7 @@ pub(super) fn set_prop(p: &Inner, value: Option<&Value>) {
     if !pip.seen.replace(true) {
         // A count from before this player is no request.
         pip.asked.set(enter);
+        pip.dismissed.set(dismiss);
         // Made now, so the button's request can start the window at once.
         if supported() && pip.host.borrow().is_none() {
             let host = Host::new(p);
@@ -442,6 +446,16 @@ pub(super) fn set_prop(p: &Inner, value: Option<&Value>) {
     if enter > pip.asked.get() {
         pip.asked.set(enter);
         start(p);
+    }
+    if dismiss > pip.dismissed.replace(dismiss) && pip.active.get() {
+        // The app has a screen to show that the window cannot: closing it
+        // reports `active: false` ([`stopped`]).
+        if let Some(host) = pip.host.borrow().as_ref() {
+            // SAFETY: AVKit's method on a live controller, on the main thread.
+            unsafe {
+                let _: () = msg_send![&*host.controller, stopPictureInPicture];
+            }
+        }
     }
 }
 

@@ -95,8 +95,16 @@ pub(crate) fn disabled_reason_untracked(
     store(owner).and_then(|s| s.disabled_reason_untracked(playing))
 }
 
-pub(crate) fn prop(owner: Owner, on_leave: OnLeave, playing: bool) -> (bool, u64) {
-    store(owner).map_or((false, 0), |s| s.prop(on_leave, playing))
+pub(crate) fn prop(owner: Owner, on_leave: OnLeave, playing: bool) -> (bool, u64, u64) {
+    store(owner).map_or((false, 0, 0), |s| s.prop(on_leave, playing))
+}
+
+pub(crate) fn system_window(owner: Owner) -> bool {
+    store(owner).is_some_and(PipStore::system_window)
+}
+
+pub(crate) fn dismiss(owner: Owner) -> bool {
+    store(owner).is_some_and(PipStore::dismiss)
 }
 
 pub(crate) fn configure_desktop(owner: Owner) {

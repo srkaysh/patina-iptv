@@ -22,6 +22,7 @@ use crate::stores::fakes::playback_controllers_tests::{
 };
 use crate::stores::player::PlayerListener;
 use crate::stores::shared::SharedCommand;
+use iptv_runtime::parental::Committed;
 
 /// What a Sports start hands the player, as the Sports side builds it.
 struct Prepared {
@@ -39,7 +40,7 @@ fn start_tile(ui: Owner, surface: usize, channel: usize, prepared: Prepared) {
         input: PlaySource::new("https://example.test/game.ts"),
         authority: prepared.authority,
     };
-    ui.run(|| start_game_on_tile(ui, surface, channel, prepared.choice, open));
+    ui.run(|| start_game_on_tile(ui, surface, channel, prepared.choice, open, Committed));
 }
 
 /// Starts a prepared Sports game on the main surface (live), as the Sports
@@ -60,7 +61,17 @@ fn start_main(ui: Owner, channel: usize, prepared: Prepared) {
             iptv_presentation::playback::LiveHistoryTiming::OnFirstReady,
         ),
     };
-    ui.run(|| start_game_on_main(ui, channel, Playback::Live, tune, prepared.choice, open));
+    ui.run(|| {
+        start_game_on_main(
+            ui,
+            channel,
+            Playback::Live,
+            tune,
+            prepared.choice,
+            open,
+            Committed,
+        )
+    });
 }
 
 /// Whether `surface`'s publication is a Sports game's.

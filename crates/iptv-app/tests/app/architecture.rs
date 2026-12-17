@@ -19,6 +19,7 @@ mod seams;
 mod source;
 mod stability;
 mod stores;
+mod tune_edges;
 
 use counts::*;
 use files::*;
