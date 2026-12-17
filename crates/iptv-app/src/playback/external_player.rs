@@ -78,7 +78,7 @@ pub(crate) fn stop(owner: Owner) {
     }
 }
 
-fn clear_pending_target(owner: Owner, ticket: Option<u64>) {
+pub(crate) fn clear_pending_target(owner: Owner, ticket: Option<u64>) {
     let Some(target) = crate::root::external_player::clear_pending(owner, ticket) else {
         return;
     };
