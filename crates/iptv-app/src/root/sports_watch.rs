@@ -31,6 +31,9 @@ use crate::root::sports_tune::SportsPlaybackAction;
 use crate::shell::input::InputOwner;
 use crate::stores::sports::ChoiceOrder;
 use crate::{Playback, ViewMode};
+use iptv_presentation::sports::score_privacy::{
+    Window, WindowFacts, replay_protected, window_privacy,
+};
 use iptv_presentation::sports::watching::{GameOnScreen, GameState, LiveGame, LiveGames, Sure};
 use iptv_presentation::sports::{MatchupLabels, matchup_title};
 
@@ -905,11 +908,39 @@ pub(crate) fn playing(ui: Owner) -> bool {
 /// and Recently Watched. A Sports replay or Watch from kickoff keeps scores
 /// hidden for that playback even while the session shows scores.
 pub(crate) fn score_privacy(ui: Owner) -> crate::kit::listing_labels::ScorePrivacy {
-    use crate::kit::listing_labels::ScorePrivacy;
-    if replay_protects_scores(ui) {
-        return ScorePrivacy::HiddenPlayback;
+    let mut facts = window_facts(ui);
+    // Read only when it can change the answer.
+    if !replay_protected(&facts)
+        && facts.session != Some(iptv_presentation::sports::Scores::Visible)
+    {
+        facts.sports_playback = sports_playback_active(ui);
     }
-    live_score_privacy(ui)
+    window_privacy(&facts).into()
+}
+
+/// The one reader of a window's score-privacy facts. The replay flag the
+/// window kind does not read is left false, and `sports_playback` is read by
+/// the caller that needs it.
+fn window_facts(ui: Owner) -> WindowFacts {
+    let main = crate::root::sports::main_window(ui);
+    let window = if main.is_some() {
+        Window::Player
+    } else if crate::root::player::surface(ui).is_some_and(|surface| surface != 0) {
+        Window::Tile
+    } else {
+        Window::Main
+    };
+    WindowFacts {
+        window,
+        session: crate::root::sports::store(ui).map(|store| store.scores(None)),
+        // A player window plays no replay of its own, but a replay playing in
+        // the main window stays hidden in every window (owner, 2026-12-16).
+        // Waiting on a PIN, verification or the switch delay leaves the
+        // current live stream on screen; publication binds the replay.
+        replay_on_main: main.is_some_and(|main| replay_game(main).is_some()),
+        replay_here: window == Window::Main && replay_game(ui).is_some(),
+        sports_playback: false,
+    }
 }
 
 /// The game panel over playback shields a protected replay's results. The
@@ -917,22 +948,6 @@ pub(crate) fn score_privacy(ui: Owner) -> crate::kit::listing_labels::ScorePriva
 /// playing, which stays hidden there (`SportsStore::scores`).
 pub(crate) fn game_panel_hides_results(ui: Owner) -> bool {
     !crate::root::sports::visible(ui) && replay_protects_scores(ui)
-}
-
-/// The session choice for live playback, before any replay shield: Shown
-/// is visible, Hidden hides history, or playback while a game plays.
-fn live_score_privacy(ui: Owner) -> crate::kit::listing_labels::ScorePrivacy {
-    use crate::kit::listing_labels::ScorePrivacy;
-    let hidden = crate::root::sports::store(ui)
-        .is_none_or(|store| store.scores(None) == iptv_presentation::sports::Scores::Hidden);
-    if !hidden {
-        return ScorePrivacy::Visible;
-    }
-    if sports_playback_active(ui) {
-        ScorePrivacy::HiddenPlayback
-    } else {
-        ScorePrivacy::HiddenHistory
-    }
 }
 
 /// The game whose replay protects scores on the main surface, if any.
@@ -944,17 +959,7 @@ pub(super) fn protected_replay_event(ui: Owner) -> Option<EventKey> {
 }
 
 pub(super) fn replay_protects_scores(ui: Owner) -> bool {
-    // A player window plays no replay of its own, but a replay playing in the
-    // main window stays hidden in every window (owner, 2026-12-16).
-    if let Some(main) = crate::root::sports::main_window(ui) {
-        return replay_game(main).is_some();
-    }
-    if crate::root::player::surface(ui).is_some_and(|surface| surface != 0) {
-        return false;
-    }
-    // Waiting on a PIN, verification or the switch delay leaves the
-    // current live stream on screen. Publication binds the replay.
-    replay_game(ui).is_some()
+    replay_protected(&window_facts(ui))
 }
 
 /// A replay plays in this window itself. A player window follows the main
