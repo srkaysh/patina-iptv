@@ -1694,6 +1694,7 @@ shell/ports/vod.rs	stores::vod::DetailsFailure
 shell/ports/vod.rs	stores::vod::VodMessage
 shell/ports/vod.rs	stores::vod::VodPort
 shell/ports/wizard.rs	stores::ports::BoxFuture
+shell/ports/wizard.rs	stores::wizard::ChosenPlaylistFile
 shell/ports/wizard.rs	stores::wizard::PickedPlaylistFile
 shell/ports/wizard.rs	stores::wizard::WizardImportUpdate
 shell/ports/wizard.rs	stores::wizard::WizardPort

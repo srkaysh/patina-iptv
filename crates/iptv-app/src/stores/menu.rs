@@ -645,8 +645,7 @@ impl MenuStore {
 
     fn program_origin(&self, target: &Target) -> Option<Origin> {
         let start = match target {
-            Target::Program { start, .. } => *start,
-            Target::Channel { program, .. } => program.start,
+            Target::Program { program, .. } | Target::Channel { program, .. } => program.start,
             Target::Group(_) | Target::Sports(_) => return None,
         };
         Some(Origin {
@@ -914,11 +913,13 @@ impl MenuStore {
             channel,
             program_start: program.start,
         };
+        let offset = (self.hooks().guide_offset)(&*schedule, channel);
         let rows = self.program_rows(origin, program, &list);
         (self.hooks().recording_action)(MenuRecordingAction::Remember(origin));
         let target = Target::Program {
             channel: key,
-            start: program.start,
+            program,
+            offset,
         };
         let mut menu = Menu::new(rows, target, list);
         menu.playing_context = playing_context;
@@ -1544,11 +1545,12 @@ impl MenuStore {
                 }
             }
             Target::Sports(_) => None,
-            Target::Program { start, .. } => {
+            Target::Program {
+                program, offset, ..
+            } => {
                 let origin = self.program_origin(&menu.target)?;
-                let program = origin_program(&*schedule, origin);
-                let mut rows = self.program_rows(origin, program, list);
-                if program.start != start {
+                let mut rows = self.program_rows(origin, origin_program(&*schedule, origin), list);
+                if !self.still_on(&*schedule, origin, program, offset) {
                     // A late page can replace this listing without changing
                     // the channel or group addressed by the other actions.
                     rows.retain(|row| {
@@ -1826,6 +1828,9 @@ impl MenuStore {
             self.row_context(item);
             return;
         }
+        if self.reopen_if_program_changed(item) {
+            return;
+        }
         self.sync_rows();
         if let Some((panel, _)) = self.sports_panel() {
             self.perform_sports(panel, item);
@@ -1955,6 +1960,66 @@ impl MenuStore {
         );
     }
 
+    /// A press on an action for the program a menu opened on, after the guide
+    /// moved off that program: nothing runs, and the same kind of menu opens on
+    /// what is on now, so the viewer sees why. Read before [`Self::sync_rows`],
+    /// which drops the pressed row.
+    fn reopen_if_program_changed(&self, item: MenuItem) -> bool {
+        use MenuItem::*;
+        let Some(menu) = self.menu.get_untracked() else {
+            return false;
+        };
+        let (program, offset) = match (&menu.target, item) {
+            (
+                Target::Program {
+                    program, offset, ..
+                },
+                StartFromBeginning | Record | StopRecording | CancelRecording | Description,
+            )
+            | (
+                Target::Channel {
+                    program, offset, ..
+                },
+                ProgramActions | RecordNow | StopRecording | CancelRecording,
+            ) => (*program, *offset),
+            _ => return false,
+        };
+        let offered = menu.rows.contains(&Row::Action {
+            item,
+            enabled: true,
+        });
+        // Under another catalog the channel key may name another source's
+        // channel: `sync_rows` closes that menu.
+        let catalog = self.catalog();
+        if !offered || self.menu_catalog.with(|opened| *opened != Some(catalog)) {
+            return false;
+        }
+        let Some(origin) = self.program_origin(&menu.target) else {
+            return false;
+        };
+        if self.still_on(&*self.port().schedule(), origin, program, offset) {
+            return false;
+        }
+        let open = if matches!(menu.target, Target::Program { .. }) {
+            Self::open_program_at
+        } else {
+            Self::open_channel_at
+        };
+        open(
+            self,
+            origin.channel,
+            origin.program_start,
+            menu.list,
+            menu.playing_context,
+        );
+        self.menu.update(|open| {
+            if let Some(open) = open {
+                open.parent = menu.parent;
+            }
+        });
+        true
+    }
+
     fn perform_sports(&self, panel: Panel, item: MenuItem) {
         let MenuItem::Sports(choice) = item else {
             return;
@@ -2031,15 +2096,7 @@ impl MenuStore {
             let Some(origin) = self.program_origin(&target) else {
                 return;
             };
-            let Target::Channel {
-                program, offset, ..
-            } = &target
-            else {
-                return;
-            };
-            let schedule = port.schedule();
-            if !self.still_on(&*schedule, origin, *program, *offset) {
-                self.open_channel_at(origin.channel, origin.program_start, list, playing_context);
+            if !matches!(target, Target::Channel { .. }) {
                 return;
             }
             self.open_program_at(origin.channel, origin.program_start, list, playing_context);
@@ -2050,9 +2107,7 @@ impl MenuStore {
             });
             return;
         }
-        if let Target::Channel {
-            program, offset, ..
-        } = target
+        if let Target::Channel { .. } = target
             && matches!(
                 item,
                 MenuItem::RecordNow | MenuItem::CancelRecording | MenuItem::StopRecording
@@ -2061,12 +2116,9 @@ impl MenuStore {
             let Some(origin) = self.program_origin(&target) else {
                 return;
             };
-            let schedule = port.schedule();
-            if !self.still_on(&*schedule, origin, program, offset)
-                || !(hooks.recording_action)(MenuRecordingAction::PerformChannel(origin, item))
-            {
-                self.open_channel_at(origin.channel, program.start, list, playing_context);
-                return;
+            // The recording changed under the menu: show what it offers now.
+            if !(hooks.recording_action)(MenuRecordingAction::PerformChannel(origin, item)) {
+                self.open_channel_at(origin.channel, origin.program_start, list, playing_context);
             }
             return;
         }
@@ -2160,12 +2212,9 @@ impl MenuStore {
                             (hooks.recording_action)(MenuRecordingAction::RecordOrigin(origin));
                         }
                         MenuItem::StopRecording | MenuItem::CancelRecording => {
-                            let program = origin_program(&*port.schedule(), origin);
-                            if program.start == origin.program_start {
-                                (hooks.recording_action)(MenuRecordingAction::PerformChannel(
-                                    origin, item,
-                                ));
-                            }
+                            (hooks.recording_action)(MenuRecordingAction::PerformChannel(
+                                origin, item,
+                            ));
                         }
                         MenuItem::Description => {
                             // The program menu captured this airing in open_program_at.
@@ -2175,8 +2224,7 @@ impl MenuStore {
                             let schedule = port.schedule();
                             let (now, _, _, _, _) = (hooks.guide_context)();
                             let program = origin_program(&*schedule, origin);
-                            if program.start == origin.program_start
-                                && program.can_replay(now, schedule.catchup_days(origin.channel))
+                            if program.can_replay(now, schedule.catchup_days(origin.channel))
                                 && (hooks.allow_guide_channel)(origin.channel)
                             {
                                 (hooks.select_archive)(

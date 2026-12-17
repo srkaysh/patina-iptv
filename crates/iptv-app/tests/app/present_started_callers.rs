@@ -160,6 +160,8 @@ fn replaying(home: &crate::isolated::Home) -> (crate::Headless, Live) {
     step(app.press("text:Playlist file"));
     step(app.wait_for("text:Choose a file…"));
     step(app.press("text:Choose a file…"));
+    // The name shows at once as "synthetic.m3u, saving…"; this exact text
+    // appears when the copy is kept, the signal this wait is for.
     step(app.wait_for("text:synthetic.m3u"));
     step(app.press("text:Add playlist"));
     step(app.wait_for_import("text:Playlist added"));
