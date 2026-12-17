@@ -964,6 +964,7 @@ fn a_committed_guide_change_rejects_a_prepared_sports_stream() {
             .unwrap()
     );
     assert!(has_text(app.screen(), "sports-focused-event", CURRENT_GAME));
+    let rejected = iptv_app::sports_rejections();
     drop(preparation);
     step(
         app.wait_outside("the Sports preparation resolved", WAIT, || {
@@ -984,6 +985,25 @@ fn a_committed_guide_change_rejects_a_prepared_sports_stream() {
     assert!(
         publications.iter().all(|url| url == &prior_url),
         "only the original channel may be published after the guide change: {publications:?}"
+    );
+    // The observer above locks the same list on the engine thread: release it
+    // before the engine runs again, or `assert_quiet` waits on it forever.
+    drop(publications);
+    // Step B0c: the refusal is silent today (Live TV says "Guide time changed.
+    // Choose the program again."; B4b makes Sports say it). The read comes
+    // after Sports has refused this airing (`sports_rejections`, not a quiet
+    // window: test-stability category 5), so a late toast would have shown by
+    // now; the seeded mutation that makes this refusal toast fails here.
+    step(
+        app.wait_outside("Sports refused the moved airing", WAIT, || {
+            iptv_app::sports_rejections() > rejected
+        }),
+    );
+    // The count is bumped mid-turn; this returns once that turn has ended.
+    step(app.run_for(Duration::ZERO));
+    assert!(
+        !app.screen().matches("id:toast-bubble").unwrap(),
+        "a rejected Sports airing says nothing today"
     );
 }
 

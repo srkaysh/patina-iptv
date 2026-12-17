@@ -6,6 +6,7 @@ use std::sync::{Arc, Mutex, Weak};
 
 static MAIN_TUNE_REQUESTS: AtomicU64 = AtomicU64::new(0);
 static DEFERRED_TILE_PROMPTS: AtomicU64 = AtomicU64::new(0);
+static SPORTS_REJECTIONS: AtomicU64 = AtomicU64::new(0);
 
 /// Number of live tune requests dispatched to the main surface.
 pub fn main_tune_requests() -> u64 {
@@ -15,6 +16,16 @@ pub fn main_tune_requests() -> u64 {
 /// Number of protected tile PIN prompts deferred while the main gate was busy.
 pub fn deferred_tile_prompts() -> u64 {
     DEFERRED_TILE_PROMPTS.load(Ordering::Acquire)
+}
+
+/// Number of Sports requests that were refused or cancelled: the moment Sports
+/// has decided "no", which a refusal made without a word leaves nowhere else to see.
+pub fn sports_rejections() -> u64 {
+    SPORTS_REJECTIONS.load(Ordering::Acquire)
+}
+
+pub(crate) fn record_sports_rejection() {
+    SPORTS_REJECTIONS.fetch_add(1, Ordering::Release);
 }
 
 pub(crate) fn record_deferred_tile_prompt() {
