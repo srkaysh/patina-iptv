@@ -136,6 +136,7 @@ pub fn subsection(section: Section, subsection: &str) -> &'static str {
         (_, "buffering") => tr("Buffering"),
         (_, "frame_rate") => tr("Frame rate"),
         (_, "external") => tr("Other players"),
+        (Section::Playback, "stacks") => tr("Channel stacks"),
         (_, "source") => tr("Replay source"),
 
         (_, "history") => tr("Watched"),
@@ -307,6 +308,10 @@ pub fn label(key: &str) -> &'static str {
         "playback.afr_resolution" => tr("May change the resolution"),
         "playback.afr_50_60_only" => tr("Only for 50 and 60 fps"),
         "playback.external_player" => tr("Play in another app"),
+        "playback.stack_auto_failover" => tr("Automatic source failover"),
+        "playback.stack_priority_mode" => tr("Channel stack priority"),
+        "playback.stack_probe_window" => tr("Stream quality probe duration"),
+        "playback.stack_scheduled_probe" => tr("Scheduled quality checks"),
         "catchup.scheme" => tr("Replay addresses"),
         "catchup.archive_days" => tr("Replay window"),
         "catchup.start_offset" => tr("Correct replay start by"),
@@ -485,6 +490,8 @@ pub fn choice(family: &str, variant: &str) -> String {
         ("card_style", "poster") => tr("Poster"),
         ("card_style", "landscape") => tr("Wide"),
         ("card_style", "compact") => tr("Compact"),
+        ("stack_priority_mode", "quality_first") => tr("Best buffer-free quality"),
+        ("stack_priority_mode", "manual") => tr("Custom order"),
         // Palettes: the theme's names (`blue_gray` → "Blue gray").
         ("accent" | "background", v) => return title(v),
         _ => "",

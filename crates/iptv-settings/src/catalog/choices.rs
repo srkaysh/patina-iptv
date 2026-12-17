@@ -246,6 +246,12 @@ pub static CARD_STYLE: Choices = Choices {
     variants: &["poster", "landscape", "compact"],
 };
 
+/// Priority strategy used inside a cross-provider channel stack.
+pub static STACK_PRIORITY_MODE: Choices = Choices {
+    family: "stack_priority_mode",
+    variants: &["quality_first", "manual"],
+};
+
 /// Every family, for integrity checks.
 pub static ALL: &[&Choices] = &[
     &ACCENT,
@@ -283,6 +289,7 @@ pub static ALL: &[&Choices] = &[
     &CLOCK,
     &PLAYLIST_OPENS,
     &CARD_STYLE,
+    &STACK_PRIORITY_MODE,
 ];
 
 /// Interface language suggestions. Locale settings remain text in storage so

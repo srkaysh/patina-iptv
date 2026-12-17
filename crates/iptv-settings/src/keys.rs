@@ -111,6 +111,12 @@ pub const TIMEBAR_STEP: DurationKey = DurationKey("catchup.timebar_step");
 // Search.
 pub const SEARCH_SHOW_HISTORY: BoolKey = BoolKey("search.show_history");
 
+// Cross-provider channel stacks.
+pub const STACK_AUTO_FAILOVER: BoolKey = BoolKey("playback.stack_auto_failover");
+pub const STACK_PRIORITY_MODE: EnumKey = EnumKey("playback.stack_priority_mode");
+pub const STACK_PROBE_WINDOW: DurationKey = DurationKey("playback.stack_probe_window");
+pub const STACK_SCHEDULED_PROBE: BoolKey = BoolKey("playback.stack_scheduled_probe");
+
 /// Every typed key with its expected type name, for the schema test.
 pub const ALL: &[(&str, &str)] = &[
     (LANGUAGE.0, "text"),
@@ -179,6 +185,10 @@ pub const ALL: &[(&str, &str)] = &[
     (GUIDE_NOW_LINE.0, "enum"),
     (GUIDE_STAY_ON_GUIDE.0, "bool"),
     (GUIDE_STAY_ON_LIST.0, "bool"),
+    (STACK_AUTO_FAILOVER.0, "bool"),
+    (STACK_PRIORITY_MODE.0, "enum"),
+    (STACK_PROBE_WINDOW.0, "duration"),
+    (STACK_SCHEDULED_PROBE.0, "bool"),
 ];
 
 pub const PLAYLISTS_INCLUDE_VOD: BoolKey = BoolKey("playlists.include_vod");

@@ -26,5 +26,6 @@ pub mod tracks;
 pub mod on_demand;
 pub mod organization;
 
+pub mod stacks;
 pub mod vod;
 pub mod vpn;

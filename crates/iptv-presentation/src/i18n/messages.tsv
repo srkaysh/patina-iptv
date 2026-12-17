@@ -2405,3 +2405,13 @@ Choose a guide source from another playlist to use here.	Elige una fuente de gu�
 Used by {playlists}	Usada por {playlists}	Utilisée par {playlists}	Verwendet von {playlists}	Usata da {playlists}	Usada por {playlists}	Используется в: {playlists}	由 {playlists} 使用	由 {playlists} 使用	{playlists} で使用中	{playlists}에서 사용 중
 saving…	guardando…	enregistrement…	wird gespeichert …	salvataggio…	a guardar…	сохранение…	正在保存…	正在儲存…	保存中…	저장 중…
 That file could not be saved. Choose it again.	No se pudo guardar ese archivo. Elígelo de nuevo.	Impossible d’enregistrer ce fichier. Choisissez-le à nouveau.	Die Datei konnte nicht gespeichert werden. Wähle sie erneut aus.	Impossibile salvare quel file. Sceglilo di nuovo.	Não foi possível guardar esse ficheiro. Escolha-o de novo.	Не удалось сохранить этот файл. Выберите его снова.	无法保存该文件。请重新选择。	無法儲存該檔案。請重新選擇。	そのファイルを保存できませんでした。もう一度選んでください。	그 파일을 저장하지 못했습니다. 다시 선택해 주세요.
+Channel stacks
+Automatic source failover
+Channel stack priority
+Stream quality probe duration
+Scheduled quality checks
+Best buffer-free quality
+Switch to another stream in the channel stack automatically if playback stalls or fails.
+How streams inside a channel stack are ordered: most buffer-free and highest quality first, or custom order.
+How long to sample each candidate stream when checking stability and quality.
+Periodically test backup streams in channel stacks in the background.

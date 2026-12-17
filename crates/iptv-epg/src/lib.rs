@@ -29,6 +29,7 @@ mod parser;
 mod settle;
 mod settled_source;
 mod snapshot;
+mod stack_match;
 mod store;
 mod strict;
 mod superscript;
@@ -46,6 +47,10 @@ pub use parser::{ParseOptions, ParseStats, ParseWarnings, ParsedXmltv, XmltvPars
 pub use settle::{ScheduleRules, Settled};
 pub use settled_source::SettledBuilder;
 pub use snapshot::{SnapshotError, VERSION as SNAPSHOT_VERSION};
+pub use stack_match::{
+    MatchBasis, StackCandidate, StackSuggestion, SuggestedMember, normalize_stack_key,
+    sort_suggestions, suggest_stacks,
+};
 pub use store::{
     EpgSource, GuideStore, IngestReport, NowNext, ProgramData, ProgramRef, ScheduleRef,
     SourceBuilder, StoreOptions,

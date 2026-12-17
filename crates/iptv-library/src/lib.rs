@@ -2,6 +2,7 @@
 #![forbid(unsafe_code)]
 
 mod records;
+pub mod stacks;
 use iptv_epg::UnixTime;
 use iptv_providers::{GroupId, SecretUrl};
 pub use records::{ChannelScope, CustomGroup, GuideSnapshot, StoredSource};

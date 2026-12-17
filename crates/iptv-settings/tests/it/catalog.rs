@@ -16,6 +16,60 @@ const PL: Scope = Scope::Playlist;
 const GR: Scope = Scope::Group;
 
 #[test]
+fn channel_stack_settings_defaults_and_round_trip() {
+    let mut settings = Settings::new();
+    let global = &Target::Global;
+    assert!(settings.bool(iptv_settings::keys::STACK_AUTO_FAILOVER, global));
+    assert_eq!(
+        settings.choice(iptv_settings::keys::STACK_PRIORITY_MODE, global),
+        "quality_first"
+    );
+    assert_eq!(
+        settings.duration_ms(iptv_settings::keys::STACK_PROBE_WINDOW, global),
+        5_000
+    );
+    assert!(!settings.bool(iptv_settings::keys::STACK_SCHEDULED_PROBE, global));
+
+    settings
+        .set(
+            iptv_settings::keys::STACK_AUTO_FAILOVER.as_str(),
+            Value::Bool(false),
+        )
+        .unwrap();
+    settings
+        .set(
+            iptv_settings::keys::STACK_PRIORITY_MODE.as_str(),
+            Value::choice("manual"),
+        )
+        .unwrap();
+    settings
+        .set(
+            iptv_settings::keys::STACK_PROBE_WINDOW.as_str(),
+            Value::secs(10),
+        )
+        .unwrap();
+    settings
+        .set(
+            iptv_settings::keys::STACK_SCHEDULED_PROBE.as_str(),
+            Value::Bool(true),
+        )
+        .unwrap();
+
+    let (restored, report) = Settings::from_json(&settings.to_json_string()).unwrap();
+    assert!(report.is_clean());
+    assert!(!restored.bool(iptv_settings::keys::STACK_AUTO_FAILOVER, global));
+    assert_eq!(
+        restored.choice(iptv_settings::keys::STACK_PRIORITY_MODE, global),
+        "manual"
+    );
+    assert_eq!(
+        restored.duration_ms(iptv_settings::keys::STACK_PROBE_WINDOW, global),
+        10_000
+    );
+    assert!(restored.bool(iptv_settings::keys::STACK_SCHEDULED_PROBE, global));
+}
+
+#[test]
 fn app_update_channel_defaults_to_stable_and_round_trips() {
     let settings = Settings::new();
     assert_eq!(
@@ -340,6 +394,15 @@ fn documented() -> Vec<(&'static str, ValueType, Scope, &'static str)> {
             GR,
             "",
         ),
+        ("playback.stack_auto_failover", boolean(true), GL, ""),
+        (
+            "playback.stack_priority_mode",
+            choice(&c::STACK_PRIORITY_MODE, "quality_first"),
+            GL,
+            "",
+        ),
+        ("playback.stack_probe_window", secs(2, 15, 1, 5), GL, ""),
+        ("playback.stack_scheduled_probe", boolean(false), GL, ""),
         // Catch-up.
         ("catchup.scheme", choice(&c::CATCHUP_SCHEME, "auto"), PL, ""),
         ("catchup.archive_days", days(0, 30, 1, 0), PL, ""),

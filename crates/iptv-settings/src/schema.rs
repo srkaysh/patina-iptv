@@ -121,6 +121,7 @@ impl Section {
                 "buffering",
                 "frame_rate",
                 "external",
+                "stacks",
             ],
             Section::Catchup => &["source", "seeking", "steps"],
             Section::History => &["history", "recent"],

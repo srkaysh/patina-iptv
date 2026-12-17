@@ -299,6 +299,34 @@ pub static PLAYBACK: &[Setting] = &[
         key("Hand streams to another installed player: never, for movies and series only, or always."),
     )
     .scope(Scope::Group),
+    // default: ours — cross-provider channel stack failover and quality probing.
+    playback(
+        "stacks",
+        crate::keys::STACK_AUTO_FAILOVER.as_str(),
+        boolean(true),
+        key("Switch to another stream in the channel stack automatically if playback stalls or fails."),
+    ),
+    // default: ours
+    playback(
+        "stacks",
+        crate::keys::STACK_PRIORITY_MODE.as_str(),
+        choice(&STACK_PRIORITY_MODE, "quality_first"),
+        key("How streams inside a channel stack are ordered: most buffer-free and highest quality first, or custom order."),
+    ),
+    // default: ours
+    playback(
+        "stacks",
+        crate::keys::STACK_PROBE_WINDOW.as_str(),
+        secs(2, 15, 1, 5),
+        key("How long to sample each candidate stream when checking stability and quality."),
+    ),
+    // default: ours
+    playback(
+        "stacks",
+        crate::keys::STACK_SCHEDULED_PROBE.as_str(),
+        boolean(false),
+        key("Periodically test backup streams in channel stacks in the background."),
+    ),
 ];
 
 pub static CATCHUP: &[Setting] = &[
