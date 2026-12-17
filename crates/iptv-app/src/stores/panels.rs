@@ -471,7 +471,7 @@ mod tests {
             }),
             channel_number: Rc::new(|_| None),
             channel_name: Rc::new(|_| String::new()),
-            score_privacy: Rc::new(crate::kit::listing_labels::ScorePrivacy::default),
+            score_privacy: Rc::new(crate::root::sports_watch::visible_privacy_for_tests),
             takes_swipes: Rc::new(|| false),
             touch_zap_apply: Rc::new(|_, _| {}),
             game: Rc::new(|| None),

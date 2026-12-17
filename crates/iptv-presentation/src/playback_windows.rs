@@ -240,6 +240,13 @@ impl<C: Clone + PartialEq> Workspace<C> {
     }
 }
 
+/// Whether another player window, or a tile beside the main player, can take
+/// a surface while player windows hold `held` of them. Every surface but the
+/// main one is theirs to hold.
+pub fn secondary_surface_free(held: usize) -> bool {
+    held < iptv_core::multiview::MAX_SURFACES - 1
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

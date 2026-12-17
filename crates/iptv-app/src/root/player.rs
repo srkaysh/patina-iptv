@@ -17,14 +17,19 @@ pub(crate) use crate::stores::player::{
 use crate::stores::window::WindowSet;
 use crate::{Playback, ViewMode};
 
+/// Surface `surface`'s `paused` prop. The main one's also says paused for a
+/// finished item in the system's picture-in-picture window.
+pub(crate) fn surface_paused(owner: Owner, surface: usize) -> bool {
+    (surface == 0 && (paused(owner) || crate::playback::pip::finished_in_system_window(owner)))
+        || crate::playback::multiview::paused(owner, surface)
+}
+
 fn build_hooks(owner: Owner, listener: PlayerListener) -> PlayerHooks {
     let coord = VideoCoord(owner);
     PlayerHooks {
         surface_rect: Rc::new(move |surface| layout_rect(owner, surface)),
         source_prop: Rc::new(move |surface| coord.source_prop(surface)),
-        surface_paused: Rc::new(move |surface| {
-            (surface == 0 && paused(owner)) || crate::playback::multiview::paused(owner, surface)
-        }),
+        surface_paused: Rc::new(move |surface| surface_paused(owner, surface)),
         surface_seek: Rc::new(move |surface| {
             try_player(owner).and_then(|p| p.stream(surface).seek.get())
         }),

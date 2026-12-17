@@ -1,7 +1,10 @@
 //! Protect decisions whose callers previously had to assemble the policy.
 //! Keep exceptions local to the function with a different responsibility.
 
+use super::round_two::source::test_only;
 use super::*;
+use syn::Expr;
+use syn::visit::{self, Visit};
 
 fn violations(file: &str, source: &str) -> Vec<String> {
     if file.ends_with("/tests.rs") || file.ends_with("_tests.rs") {
@@ -74,15 +77,12 @@ fn violations(file: &str, source: &str) -> Vec<String> {
         let allowed = matches!(
             (name, file, caller),
             // Editing a block needs its precise cause, even for hidden rows.
-            (
-                "channel_block",
-                "stores/menu.rs",
-                "directly_blocked" | "dispatch"
-            ) | (
-                "local_playback_restriction",
-                "stores/cast.rs",
-                "restriction_now"
-            )
+            ("channel_block", "stores/menu.rs", "block_reading")
+                | (
+                    "local_playback_restriction",
+                    "stores/cast.rs",
+                    "restriction_now"
+                )
         );
         if !allowed || !seen.insert((name, caller)) {
             problems.push(format!("{file}::{caller} uses {name} directly, {advice}"));
@@ -166,18 +166,21 @@ fn decision_checks_distinguish_delegation_from_raw_reads() {
     let menu = "stores/menu.rs";
     let cast = "stores/cast.rs";
     let consumer = "playback/example.rs";
-    let read = "fn dispatch() { schedule.channel_block(row); }";
+    let read = "fn block_reading() { schedule.channel_block(row); }";
     assert!(violations(menu, read).is_empty());
     assert!(violations("stores/sports/tests.rs", read).is_empty());
     assert!(violations("playback/example_tests.rs", read).is_empty());
     assert_eq!(violations(consumer, read).len(), 1);
     let qualified = "fn play() { Schedule::channel_block(schedule, row); }";
     assert_eq!(violations(consumer, qualified).len(), 1);
-    assert_eq!(violations(menu, &read.replace("dispatch", "play")).len(), 1);
+    assert_eq!(
+        violations(menu, &read.replace("block_reading", "play")).len(),
+        1
+    );
     assert_eq!(
         violations(
             menu,
-            "fn dispatch() { s.channel_block(a); s.channel_block(b); }"
+            "fn block_reading() { s.channel_block(a); s.channel_block(b); }"
         )
         .len(),
         1
@@ -431,11 +434,233 @@ fn score_privacy_check_distinguishes_delegation_from_assembly() {
     }
 }
 
-/// The external-player route reads once whether a start is a guide archive
-/// choice (`open_from`) and passes that on to
-/// `iptv_presentation::external_player::unresolved`. No other code under
-/// `stores/`, `root/` or `playback/` asks a `choice` for its presence, and the
-/// route's own file asks once.
+/// The score-privacy answer is sealed in `iptv_presentation::sports::score_privacy`
+/// (no public constructor, no `From`): shipped app code gets one only by asking
+/// the decision. This is the app's half of that lock (the compiler holds the
+/// struct's field; the module's own test holds the one construction site).
+fn score_privacy_constructions(file: &str, source: &str) -> Vec<String> {
+    if file.ends_with("/tests.rs") || file.ends_with("_tests.rs") {
+        return Vec::new();
+    }
+    let production = shipped(source);
+    let mut problems = Vec::new();
+    for pattern in [
+        "ScorePrivacy::default",
+        "ScorePrivacy::from",
+        "Privacy::default",
+        "Privacy::from",
+        "Default::default() as",
+        // Spelled as a trait path, or through an alias or a derived default.
+        "Privacy as Default",
+        "Privacy as From",
+        "Privacy>::default",
+        "Privacy>::from",
+    ] {
+        for (at, _) in production.match_indices(pattern) {
+            // `Privacy::default` also matches inside `ScorePrivacy::default`.
+            if pattern.starts_with("Privacy::") && production[..at].ends_with("Score") {
+                continue;
+            }
+            problems.push(format!(
+                "{file} makes a score-privacy answer with {pattern}"
+            ));
+        }
+    }
+    // The test-only visible answer is for the stores' fakes and tests.
+    if production.contains("visible_privacy_for_tests")
+        && file != "root/sports_watch.rs"
+        && !file.contains("stores/fakes/")
+    {
+        problems.push(format!("{file} uses the test-only visible privacy"));
+    }
+    // Only the window's decision asks the table, and only the kit's label
+    // projection asks for the no-context answer.
+    for (pattern, owner) in [
+        ("window_privacy(", "root/sports_watch.rs"),
+        ("without_sports_context(", "kit/listing_labels.rs"),
+    ] {
+        let called = production
+            .match_indices(pattern)
+            .any(|(at, _)| !production[..at].ends_with(|c: char| c.is_alphanumeric() || c == '_'));
+        if file != owner && called {
+            problems.push(format!("{file} asks {pattern} outside {owner}"));
+        }
+    }
+    problems
+}
+
+#[test]
+fn score_privacy_answers_come_only_from_the_decision() {
+    let (root, files) = app_sources();
+    let mut problems = Vec::new();
+    for file in files {
+        let source = std::fs::read_to_string(&file).unwrap();
+        problems.extend(score_privacy_constructions(
+            &file_name(&root, &file),
+            &source,
+        ));
+    }
+    assert!(problems.is_empty(), "{}", problems.join("\n"));
+}
+
+#[test]
+fn score_privacy_construction_check_catches_a_new_site() {
+    let other = "playback/example.rs";
+    for made_up in [
+        "fn f() -> ScorePrivacy { ScorePrivacy::default() }",
+        "fn f() -> Privacy { Privacy::default() }",
+        "fn f() -> ScorePrivacy { ScorePrivacy::from(p) }",
+        "fn f() { let p = window_privacy(&facts); }",
+        "fn f() { let p = without_sports_context(); }",
+        // p1E's sites: a trait-path default, and a test-only helper in shipped code.
+        "fn f() -> ScorePrivacy { <ScorePrivacy as Default>::default() }",
+        "fn f() -> ScorePrivacy { <Privacy as From<u8>>::from(1) }",
+        "fn f() { let p = visible_privacy_for_tests(); }",
+    ] {
+        assert_eq!(
+            score_privacy_constructions(other, made_up).len(),
+            1,
+            "{made_up}"
+        );
+    }
+    assert!(
+        score_privacy_constructions(
+            "root/sports_watch.rs",
+            "fn score_privacy() { window_privacy(&facts) }"
+        )
+        .is_empty()
+    );
+    assert!(
+        score_privacy_constructions(
+            "kit/listing_labels.rs",
+            "fn f() { without_sports_context() }"
+        )
+        .is_empty()
+    );
+    assert!(
+        score_privacy_constructions(other, "fn provide_window_privacy(f: F) {}").is_empty(),
+        "a longer name that ends the same is not the decision"
+    );
+    let tests_only = r#"
+        #[cfg(test)]
+        mod tests { fn f() { ScorePrivacy::default(); } }
+    "#;
+    assert!(score_privacy_constructions(other, tests_only).is_empty());
+}
+
+/// How a channel's or group's block reads (blocked, unblocked, "blocked by
+/// group") and what toggling it does are `iptv_core::organization::
+/// BlockReading`. A file reads the raw `Block` only where it hands the
+/// block to that function: the menu's `block_reading` and the editor's
+/// `block_state`.
+fn block_reading_violations(file: &str, source: &str) -> Vec<String> {
+    if file.ends_with("/tests.rs") || file.ends_with("_tests.rs") {
+        return Vec::new();
+    }
+    let production = shipped(source);
+    let tokens = rust_tokens(&production);
+    let functions = fn_items(&tokens);
+    let mut problems = Vec::new();
+    // A glob import would let `Group` be read without the spelled `Block::`.
+    if tokens.windows(3).any(|w| w == ["Block", "::", "*"]) {
+        problems.push(format!(
+            "{file} imports Block::*, ask iptv_core::organization::BlockReading"
+        ));
+    }
+    for (i, &name) in tokens.iter().enumerate() {
+        if !matches!(name, "None" | "Channel" | "Group")
+            || i < 2
+            || tokens[i - 1] != "::"
+            || tokens[i - 2] != "Block"
+        {
+            continue;
+        }
+        let caller = functions
+            .iter()
+            .rev()
+            .find(|f| (f.body.0..f.body.1).contains(&i))
+            .map_or("<module>", |f| f.name);
+        let allowed = matches!(
+            (file, caller),
+            ("stores/menu.rs", "block_reading") | ("stores/organization.rs", "block_state")
+        );
+        if !allowed {
+            problems.push(format!(
+                "{file}::{caller} reads Block::{name} directly, ask iptv_core::organization::BlockReading"
+            ));
+        }
+    }
+    problems
+}
+
+#[test]
+fn a_block_is_read_through_block_reading() {
+    let (root, files) = app_sources();
+    let mut problems = Vec::new();
+    for file in files {
+        let source = std::fs::read_to_string(&file).unwrap();
+        problems.extend(block_reading_violations(&file_name(&root, &file), &source));
+    }
+    assert!(problems.is_empty(), "{}", problems.join("\n"));
+}
+
+#[test]
+fn block_reading_check_distinguishes_the_readers_from_a_copy() {
+    let copy = "fn status(b: Block) { if b == Block::Group { x } }";
+    assert_eq!(
+        block_reading_violations("library_ui/organization_view.rs", copy).len(),
+        1
+    );
+    let channel = "fn f(b: Block) { match b { Block::None => 1, Block::Channel => 2, _ => 3 } }";
+    assert_eq!(
+        block_reading_violations("stores/play_bar.rs", channel).len(),
+        2
+    );
+    let reader = "fn block_reading() { schedule.channel_block(ch) == Block::Group }";
+    assert!(block_reading_violations("stores/menu.rs", reader).is_empty());
+    assert_eq!(
+        block_reading_violations("stores/menu.rs", &reader.replace("block_reading", "labels"))
+            .len(),
+        1
+    );
+    let glob = "use iptv_core::organization::Block::*;";
+    assert_eq!(
+        block_reading_violations("library_ui/organization_view.rs", glob).len(),
+        1
+    );
+    let state = "fn block_state() { Block::None }";
+    assert!(block_reading_violations("stores/organization.rs", state).is_empty());
+    assert_eq!(block_reading_violations("stores/menu.rs", state).len(), 1);
+    let shipped_only = r#"
+        fn f() { BlockReading::of(kind, state).toggle() }
+        // Block::Group
+        const LABEL: &str = "Block::Group";
+        #[cfg(test)]
+        mod tests { fn raw() { Block::Group; } }
+    "#;
+    assert!(block_reading_violations("stores/organization.rs", shipped_only).is_empty());
+}
+
+/// The external-player route (`playback/external_player.rs`) keeps two rules
+/// in one place each, in `iptv_presentation::external_player`:
+///
+/// - **L-013**, what a start that cannot go ahead ends as: `unresolved`. The
+///   route reads once whether a start is a guide archive choice (`open_from`)
+///   and passes it on. No `if`, `match` or `if let` chooses on that fact,
+///   and no `return`, `let` or function result holds both `Outcome::Handled`
+///   and `Outcome::Internal` (the rule written inline, whatever its shape).
+/// - **L-014**, whether clearing a handoff slot ends the parental transfer:
+///   `transfer_held`, read through `transfer_still_held`. A function that
+///   clears a slot (`clear_active`, `clear_pending`) and ends the transfer
+///   asks `transfer_still_held`, and only that function and `handoff_target`
+///   ask a session whether it `is_open`.
+///
+/// Outside the route's file, no code under `stores/`, `root/` or `playback/`
+/// that touches `external_player::` asks a `choice` for its presence.
+///
+/// What this cannot see: the rule written across two functions, one clearing
+/// and one ending the transfer, or the route's other early exits (the cast
+/// gate, which has a wider input and is a different rule, is allowed).
 fn external_route_violations(file: &str, source: &str) -> Vec<String> {
     if file.ends_with("/tests.rs") || file.ends_with("_tests.rs") {
         return Vec::new();
@@ -444,44 +669,268 @@ fn external_route_violations(file: &str, source: &str) -> Vec<String> {
     {
         return Vec::new();
     }
+    let route = file == "playback/external_player.rs";
     let production = shipped(source);
-    if !production.contains("external_player::") && file != "playback/external_player.rs" {
+    if !route && !production.contains("external_player::") {
         return Vec::new();
     }
-    let tokens = rust_tokens(&production);
-    let functions = fn_items(&tokens);
-    let mut reads = Vec::new();
-    for (i, window) in tokens.windows(3).enumerate() {
-        if window[0] == "choice" && window[1] == "." && matches!(window[2], "is_some" | "is_none") {
-            let caller = functions
-                .iter()
-                .rev()
-                .find(|f| (f.body.0..f.body.1).contains(&i))
-                .map_or("<module>", |f| f.name);
-            reads.push(caller);
-        }
-    }
-    if file == "playback/external_player.rs" {
-        if reads == ["open_from"] {
-            return Vec::new();
-        }
-        return vec![format!(
-            "{file} reads whether a start is an archive choice {} times (in {reads:?}); read it once in open_from and pass it to unresolved",
-            reads.len()
-        )];
-    }
-    reads
+    let syntax = syn::parse_file(source).unwrap_or_else(|e| panic!("{file}: {e}"));
+    let mut visitor = ExternalRoute {
+        route,
+        functions: Vec::new(),
+        presence_reads: Vec::new(),
+        problems: Vec::new(),
+    };
+    visitor.visit_file(&syntax);
+    let mut problems = visitor
+        .problems
         .into_iter()
-        .map(|caller| {
+        .map(|p| format!("{file}::{p}"))
+        .collect::<Vec<_>>();
+    if route {
+        if visitor.presence_reads != ["open_from"] {
+            problems.push(format!(
+                "{file} reads whether a start is an archive choice {} times (in {:?}); read it once in open_from and pass it to unresolved",
+                visitor.presence_reads.len(),
+                visitor.presence_reads
+            ));
+        }
+    } else {
+        problems.extend(visitor.presence_reads.into_iter().map(|caller| {
             format!(
                 "{file}::{caller} asks a choice whether it is present; the external route owns that"
             )
-        })
-        .collect()
+        }));
+    }
+    problems
+}
+
+struct Frame {
+    name: String,
+    calls: BTreeSet<String>,
+}
+
+struct ExternalRoute {
+    route: bool,
+    functions: Vec<Frame>,
+    presence_reads: Vec<String>,
+    problems: Vec<String>,
+}
+
+/// The `Outcome` variants an expression names.
+#[derive(Default)]
+struct OutcomeNames(BTreeSet<String>);
+
+impl<'ast> Visit<'ast> for OutcomeNames {
+    fn visit_expr_path(&mut self, path: &'ast syn::ExprPath) {
+        let segments = &path.path.segments;
+        if let [.., outcome, variant] = segments.iter().collect::<Vec<_>>().as_slice()
+            && outcome.ident == "Outcome"
+        {
+            self.0.insert(variant.ident.to_string());
+        }
+    }
+}
+
+fn holds_both_outcomes(expr: &Expr) -> bool {
+    let mut names = OutcomeNames::default();
+    names.visit_expr(expr);
+    names.0.contains("Handled") && names.0.contains("Internal")
+}
+
+/// The fact an `if`, `match` or `if let` chooses on, without `!`, `&`,
+/// parentheses, `is_some`/`is_none` or the `let` around it.
+fn scrutinee(expr: &Expr) -> &Expr {
+    match expr {
+        Expr::Paren(e) => scrutinee(&e.expr),
+        Expr::Reference(e) => scrutinee(&e.expr),
+        Expr::Unary(e) if matches!(e.op, syn::UnOp::Not(_)) => scrutinee(&e.expr),
+        Expr::Let(e) => scrutinee(&e.expr),
+        Expr::MethodCall(e) if e.method == "is_some" || e.method == "is_none" => {
+            scrutinee(&e.receiver)
+        }
+        other => other,
+    }
+}
+
+/// A pattern that takes something out of what it matches (`Some(choice)`),
+/// so the `if let` or `match` uses the choice rather than asking only whether
+/// there is one (`Some(_)`, `None`).
+fn binds(pat: &syn::Pat) -> bool {
+    struct Binds(bool);
+    impl<'ast> Visit<'ast> for Binds {
+        fn visit_pat_ident(&mut self, ident: &'ast syn::PatIdent) {
+            self.0 |= ident.ident != "None";
+        }
+    }
+    let mut binds = Binds(false);
+    binds.visit_pat(pat);
+    binds.0
+}
+
+fn names_the_choice(expr: &Expr) -> bool {
+    matches!(scrutinee(expr), Expr::Path(p)
+        if p.path.is_ident("choice") || p.path.is_ident("archive_choice"))
+}
+
+impl ExternalRoute {
+    fn here(&self) -> &str {
+        self.functions
+            .last()
+            .map_or("<module>", |f| f.name.as_str())
+    }
+
+    fn chooses(&mut self, expr: &Expr, uses_it: bool) {
+        if self.route && !uses_it && names_the_choice(expr) {
+            self.problems.push(format!(
+                "{} chooses on whether a start is an archive choice; pass it to unresolved instead",
+                self.here()
+            ));
+        }
+    }
+
+    fn function(&mut self, name: String, block: &syn::Block, visit: impl FnOnce(&mut Self)) {
+        self.functions.push(Frame {
+            name,
+            calls: BTreeSet::new(),
+        });
+        if self.route
+            && let Some(syn::Stmt::Expr(tail, None)) = block.stmts.last()
+            && holds_both_outcomes(tail)
+        {
+            self.problems.push(format!(
+                "{} ends in Handled and Internal together: the archive-or-live fallback written inline; use unresolved",
+                self.here()
+            ));
+        }
+        visit(self);
+        let frame = self.functions.pop().expect("a frame");
+        let clears = frame.calls.contains("clear_active") || frame.calls.contains("clear_pending");
+        if self.route
+            && clears
+            && frame.calls.contains("parental_end_transfer")
+            && !frame.calls.contains("transfer_still_held")
+        {
+            self.problems.push(format!(
+                "{} clears a handoff slot and ends the parental transfer without asking transfer_still_held",
+                frame.name
+            ));
+        }
+        if self.route
+            && frame.calls.contains("is_open")
+            && !matches!(
+                frame.name.as_str(),
+                "transfer_still_held" | "handoff_target"
+            )
+            && !frame.calls.contains("transfer_still_held")
+            && clears
+        {
+            self.problems.push(format!(
+                "{} asks a session whether it is open next to clearing a slot; the held rule is transfer_still_held",
+                frame.name
+            ));
+        }
+        if let Some(parent) = self.functions.last_mut() {
+            parent.calls.extend(frame.calls);
+        }
+    }
+}
+
+impl<'ast> Visit<'ast> for ExternalRoute {
+    fn visit_item_mod(&mut self, module: &'ast syn::ItemMod) {
+        if !test_only(&module.attrs) {
+            visit::visit_item_mod(self, module);
+        }
+    }
+
+    fn visit_item_impl(&mut self, item: &'ast syn::ItemImpl) {
+        if !test_only(&item.attrs) {
+            visit::visit_item_impl(self, item);
+        }
+    }
+
+    fn visit_item_fn(&mut self, item: &'ast syn::ItemFn) {
+        if test_only(&item.attrs) {
+            return;
+        }
+        self.function(item.sig.ident.to_string(), &item.block, |me| {
+            visit::visit_item_fn(me, item);
+        });
+    }
+
+    fn visit_impl_item_fn(&mut self, item: &'ast syn::ImplItemFn) {
+        if test_only(&item.attrs) {
+            return;
+        }
+        self.function(item.sig.ident.to_string(), &item.block, |me| {
+            visit::visit_impl_item_fn(me, item);
+        });
+    }
+
+    fn visit_expr_call(&mut self, call: &'ast syn::ExprCall) {
+        if let Expr::Path(path) = &*call.func
+            && let Some(last) = path.path.segments.last()
+            && let Some(frame) = self.functions.last_mut()
+        {
+            frame.calls.insert(last.ident.to_string());
+        }
+        visit::visit_expr_call(self, call);
+    }
+
+    fn visit_expr_method_call(&mut self, call: &'ast syn::ExprMethodCall) {
+        if let Some(frame) = self.functions.last_mut() {
+            frame.calls.insert(call.method.to_string());
+        }
+        if (call.method == "is_some" || call.method == "is_none")
+            && matches!(scrutinee(&call.receiver), Expr::Path(p) if p.path.is_ident("choice"))
+        {
+            let name = self.here().to_owned();
+            self.presence_reads.push(name);
+        }
+        visit::visit_expr_method_call(self, call);
+    }
+
+    fn visit_expr_if(&mut self, expr: &'ast syn::ExprIf) {
+        let uses = matches!(&*expr.cond, Expr::Let(l) if binds(&l.pat));
+        self.chooses(&expr.cond, uses);
+        visit::visit_expr_if(self, expr);
+    }
+
+    fn visit_expr_match(&mut self, expr: &'ast syn::ExprMatch) {
+        let uses = expr.arms.iter().any(|arm| binds(&arm.pat));
+        self.chooses(&expr.expr, uses);
+        visit::visit_expr_match(self, expr);
+    }
+
+    fn visit_expr_return(&mut self, expr: &'ast syn::ExprReturn) {
+        if self.route
+            && let Some(value) = &expr.expr
+            && holds_both_outcomes(value)
+        {
+            self.problems.push(format!(
+                "{} returns Handled and Internal together: the archive-or-live fallback written inline; use unresolved",
+                self.here()
+            ));
+        }
+        visit::visit_expr_return(self, expr);
+    }
+
+    fn visit_local(&mut self, local: &'ast syn::Local) {
+        if self.route
+            && let Some(init) = &local.init
+            && holds_both_outcomes(&init.expr)
+        {
+            self.problems.push(format!(
+                "{} binds Handled and Internal together: the archive-or-live fallback written inline; use unresolved",
+                self.here()
+            ));
+        }
+        visit::visit_local(self, local);
+    }
 }
 
 #[test]
-fn the_external_route_reads_its_archive_choice_once() {
+fn the_external_route_keeps_its_two_rules_in_one_place() {
     let (root, files) = app_sources();
     let mut problems = Vec::new();
     for file in files {
@@ -491,13 +940,76 @@ fn the_external_route_reads_its_archive_choice_once() {
     assert!(problems.is_empty(), "{}", problems.join("\n"));
 }
 
+/// The route's file as it stands, with its first `old` replaced by `new`.
+const ROUTE: &str = "playback/external_player.rs";
+
+fn the_route_with(source: &str, old: &str, new: &str) -> Vec<String> {
+    assert!(source.contains(old), "{old}");
+    external_route_violations(ROUTE, &source.replacen(old, new, 1))
+}
+
 #[test]
-fn external_route_check_catches_a_second_read_and_other_readers() {
-    let route = "playback/external_player.rs";
-    let once = "fn open_from() { let archive = choice.is_some(); }";
-    assert!(external_route_violations(route, once).is_empty());
-    let twice = "fn open_from() { let a = choice.is_some(); if choice.is_none() {} }";
-    assert_eq!(external_route_violations(route, twice).len(), 1);
+fn external_route_check_passes_the_route_and_catches_each_rewrite_of_its_rules() {
+    let real = include_str!("../../../src/playback/external_player.rs");
+    assert!(external_route_violations(ROUTE, real).is_empty());
+
+    // L-013 written inline: the shapes a rewrite takes.
+    let first = "return unresolved(archive_choice);";
+    for inline in [
+        "return if archive_choice { Outcome::Handled } else { Outcome::Internal };",
+        "return match &choice { Some(_) => Outcome::Handled, None => Outcome::Internal };",
+        "return choice.map_or(Outcome::Internal, |_| Outcome::Handled);",
+        "{ let outcome = if archive_choice { Outcome::Handled } else { Outcome::Internal }; return outcome; }",
+        "{ if archive_choice { return Outcome::Handled; } return Outcome::Internal; }",
+        "{ if !archive_choice { return Outcome::Internal; } return Outcome::Handled; }",
+        "{ if let Some(_) = choice { return Outcome::Handled; } return Outcome::Internal; }",
+    ] {
+        assert!(
+            !the_route_with(real, first, inline).is_empty(),
+            "not caught: {inline}"
+        );
+    }
+    // A second read of the choice's presence.
+    assert!(
+        !the_route_with(
+            real,
+            first,
+            "{ let _ = choice.is_none(); return unresolved(archive_choice); }"
+        )
+        .is_empty()
+    );
+
+    // L-014 written inline: a clearing that compares the slot itself.
+    let retired = "&& !transfer_still_held(owner, &handoff.target)";
+    assert!(
+        !the_route_with(
+            real,
+            retired,
+            "&& pending_target(owner).as_ref() != Some(&handoff.target)"
+        )
+        .is_empty()
+    );
+    let pending = "if !transfer_still_held(owner, &target) {";
+    assert!(
+        !the_route_with(
+            real,
+            pending,
+            "if pending_target(owner).as_ref() != Some(&target) {"
+        )
+        .is_empty()
+    );
+    assert!(
+        !the_route_with(
+            real,
+            pending,
+            "if !crate::root::external_player::active(owner).is_some_and(|a| a.transport.session.is_open()) {"
+        )
+        .is_empty()
+    );
+}
+
+#[test]
+fn external_route_check_reads_other_files_and_ignores_test_code() {
     let elsewhere = "fn next() { if choice.is_some() { external_player::open_archive(ui) } }";
     assert_eq!(
         external_route_violations("root/guide.rs", elsewhere).len(),
@@ -515,6 +1027,9 @@ fn external_route_check_catches_a_second_read_and_other_readers() {
         mod tests { fn t() { choice.is_some(); } }
     "#;
     assert!(external_route_violations("root/guide.rs", test_code).is_empty());
+    // Other files may end a transfer: only the route's slot clearings are one rule.
+    let other = "fn stop() { clear_active(); parental_end_transfer(); }";
+    assert!(external_route_violations("playback/cast.rs", other).is_empty());
 }
 
 /// "A delayed choice still names the same channel" is one function,

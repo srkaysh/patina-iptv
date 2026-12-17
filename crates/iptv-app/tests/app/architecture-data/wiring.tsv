@@ -54,12 +54,14 @@ effect	shell/app.rs	bind_window	1
 effect	shell/app.rs	guide_layer	2
 effect	shell/app.rs	install_secondary_window_stores	2
 effect	shell/app.rs	ready_app	12
+registration	root/live_tune/listener.rs	TuneListener::register	1
 registration	root/player.rs	build_player_store_with	1
 registration	root/player.rs	build_secondary_player_store_with	1
 registration	root/sports.rs	follow_main_window	1
 registration	root/sports.rs	install	5
 registration	root/sports.rs	share_with	3
 registration	root/sports.rs	watch_now	1
+registration	root/sports/watch_now_tests.rs	ok_on_a_row	1
 registration	root/sports_tune.rs	provide	1
 registration	root/sports_watch.rs	pick	1
 registration	root/sports_watch.rs	previous	1

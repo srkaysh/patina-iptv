@@ -60,11 +60,11 @@ pub(crate) fn sample_vod(title: &str) -> (Playing, PlaySource) {
     )
 }
 
-async fn wait_native_published(owner: Owner, stream: crate::playback::player::Stream) {
+pub(super) async fn wait_native_published(owner: Owner, stream: crate::playback::player::Stream) {
     wait_for_stream(owner, move || stream.native_published()).await;
 }
 
-async fn wait_for_stream(owner: Owner, ready: impl Fn() -> bool + Copy + 'static) {
+pub(super) async fn wait_for_stream(owner: Owner, ready: impl Fn() -> bool + Copy + 'static) {
     if untracked(ready) {
         return;
     }
@@ -130,6 +130,37 @@ fn on_demand_active_seekable_and_title_track_reactive_signals() {
             fx.player.vod.set(Some(sample_vod("Movie A")));
             assert_eq!(trace.borrow().last().unwrap().3, Some("Movie A".to_owned()));
 
+            fx.dispose();
+        })
+    });
+}
+
+#[test]
+fn replay_is_offered_only_for_an_ended_on_demand_title_on_a_published_stream() {
+    run_headless_async(|rt| {
+        Box::pin(async move {
+            let fx = FixtureStores::new(rt);
+            let ui = fx.owner;
+            let main = fx.player.main();
+            let offered = || untracked(|| on_demand::can_replay(ui));
+            main.finished.set(true);
+            assert!(!offered(), "nothing on demand");
+
+            let (job, source) = sample_job("Generated recording");
+            player::play_recording(ui, job, source, 0);
+            main.finished.set(true);
+            assert!(!main.native_published());
+            assert!(!offered(), "ended, but the stream is not published yet");
+
+            wait_native_published(ui, main).await;
+            main.finished.set(false);
+            assert!(!offered(), "published and still playing");
+            main.finished.set(true);
+            assert!(offered());
+
+            fx.player.recorded.set(None);
+            assert!(!offered(), "no longer on demand");
+            player::stop(ui);
             fx.dispose();
         })
     });

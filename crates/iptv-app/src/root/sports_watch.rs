@@ -24,18 +24,19 @@ use iptv_runtime::{
 use nsh_core::prelude::*;
 
 use crate::kit::i18n::{tr, trf};
+use crate::kit::listing_labels::PlaybackTitle;
 use crate::kit::sports_words::{SpokenMatchup, fixture_noun, label_with_lock};
 use crate::kit::tune_ticket::TuneId;
 use crate::root::live_tune::{PriorLive, channel_identity, played_live_key, tune_registered};
 use crate::root::sports_tune::SportsPlaybackAction;
 use crate::shell::input::InputOwner;
-use crate::stores::sports::ChoiceOrder;
+use crate::stores::sports::{Choice, ChoiceOrder};
 use crate::{Playback, ViewMode};
 use iptv_presentation::sports::score_privacy::{
     Window, WindowFacts, replay_protected, window_privacy,
 };
 use iptv_presentation::sports::watching::{GameOnScreen, GameState, LiveGame, LiveGames, Sure};
-use iptv_presentation::sports::{MatchupLabels, matchup_title};
+use iptv_presentation::sports::{MatchupLabels, Try, candidate, live_now, matchup_title};
 
 #[cfg(test)]
 #[path = "sports_watch/pending_order/tests.rs"]
@@ -568,6 +569,16 @@ fn registration(ui: Owner, selection: Selection) -> impl FnOnce(TuneId) {
     }
 }
 
+/// The game a press has handed to the player and is waiting for, and
+/// whether it will be asked about.
+#[cfg(test)]
+pub(crate) fn pending_choice_for_test(ui: Owner) -> Option<(EventKey, bool)> {
+    state(ui)?.pending.with_untracked(|slot| {
+        let selection = &slot.as_ref()?.selection;
+        Some((selection.game.event.clone(), selection.ask))
+    })
+}
+
 /// Disabling Sports may already have hidden its store. The window still
 /// owns the pending choice, and only that exact choice may be abandoned.
 pub(crate) fn abandon(ui: Owner) {
@@ -764,6 +775,53 @@ fn game_state_at(status: Option<EventStatus>, start: i64, now: i64) -> GameState
     }
 }
 
+/// A finished game has no listing on air, so only a replay has other channels
+/// to try.
+#[cfg(test)]
+#[test]
+fn a_replays_fallbacks_are_the_channels_that_can_replay() {
+    let channel = |id: &str| Choice {
+        option: WatchOption {
+            event: EventKey("generated".into()),
+            channel: Identity {
+                source: 1,
+                incarnation: "generated".into(),
+                channel: id.into(),
+            },
+            airing: iptv_core::sports::Interval::new(0, 100).expect("generated airing"),
+            revision: String::new(),
+            name: id.into(),
+            status: iptv_core::sports::WatchStatus::Possible,
+        },
+        source: "Generated".into(),
+        in_schedule: true,
+        start_over: true,
+        plays: 0,
+        number: None,
+        listing: None,
+    };
+    let [first, second] = [channel("first"), channel("second")];
+    let ranked = vec![first.clone(), second.clone()];
+    let tried = |archive| fallbacks(&first.option, ranked.clone(), archive, 200);
+    assert_eq!(tried(true), [first.option.clone(), second.option.clone()]);
+    assert_eq!(tried(false), std::slice::from_ref(&first.option));
+}
+
+/// Today's state of the game on screen keeps saying Live for one the source
+/// never reported, however long past its slot; the Live games strip drops it.
+#[cfg(test)]
+#[test]
+fn an_unreported_game_stays_live_on_screen_after_its_listing() {
+    for status in [
+        None,
+        Some(EventStatus::Unknown),
+        Some(EventStatus::Scheduled),
+    ] {
+        assert_eq!(game_state_at(status, 10, 100_000), GameState::Live);
+        assert_eq!(game_state_at(status, 10, 9), GameState::Upcoming);
+    }
+}
+
 #[cfg(test)]
 #[test]
 fn postponed_and_canceled_games_keep_their_status_after_the_listing_starts() {
@@ -921,7 +979,7 @@ pub(crate) fn playing(ui: Owner) -> bool {
 /// Shown means shown across live Sports playback, play bar tiles, Live games,
 /// and Recently Watched. A Sports replay or Watch from kickoff keeps scores
 /// hidden for that playback even while the session shows scores.
-pub(crate) fn score_privacy(ui: Owner) -> crate::kit::listing_labels::ScorePrivacy {
+pub(crate) fn score_privacy(ui: Owner) -> iptv_presentation::sports::score_privacy::Privacy {
     let mut facts = window_facts(ui);
     // Read only when it can change the answer.
     if !replay_protected(&facts)
@@ -929,7 +987,20 @@ pub(crate) fn score_privacy(ui: Owner) -> crate::kit::listing_labels::ScorePriva
     {
         facts.sports_playback = sports_playback_active(ui);
     }
-    window_privacy(&facts).into()
+    window_privacy(&facts)
+}
+
+/// What hooks without a window answer in tests: scores visible. The decision
+/// is asked here like everywhere else, with facts that hide nothing.
+#[cfg(any(test, feature = "test-support"))]
+pub(crate) fn visible_privacy_for_tests() -> iptv_presentation::sports::score_privacy::Privacy {
+    window_privacy(&WindowFacts {
+        window: Window::Main,
+        session: Some(iptv_presentation::sports::Scores::Visible),
+        replay_here: false,
+        replay_on_main: false,
+        sports_playback: false,
+    })
 }
 
 /// The one reader of a window's score-privacy facts. The replay flag the
@@ -1437,17 +1508,7 @@ fn answer_keys(ui: Owner, event: &EventKey) -> Vec<EventKey> {
     let Some(store) = crate::root::sports::store(ui) else {
         return vec![event.clone()];
     };
-    let snapshot = store.snapshot();
-    let selected = snapshot.links.projected(event).unwrap_or(event);
-    std::iter::once(selected)
-        .chain(
-            snapshot
-                .links
-                .projection_redirects()
-                .filter_map(|(original, target)| (target == selected).then_some(original)),
-        )
-        .cloned()
-        .collect()
+    store.snapshot().links.keys_of(event)
 }
 
 /// Whether the viewer confirmed `event` on `channel` on this TV, and the
@@ -1902,59 +1963,31 @@ pub(crate) fn live_games(ui: Owner) -> Option<LiveGames> {
     let mut elsewhere = 0;
     let mut elsewhere_matches = 0;
     for event in &snapshot.events {
-        // Live by its status, or by its scheduled time while the source
-        // has not said it finished, moved or was called off.
-        let live = event.status == EventStatus::Live
-            || (matches!(event.status, EventStatus::Scheduled | EventStatus::Unknown)
-                && event
-                    .interval
-                    .is_some_and(|interval| interval.contains(now)));
+        let live = live_now(event.status, event.interval, now);
         if !live || event.participants.is_empty() {
             continue;
         }
         let active = playing.as_ref().filter(|game| {
-            snapshot.links.projected(&game.event).unwrap_or(&game.event) == &event.key
-                && allowed(&game.option)
+            snapshot.links.game_of(&game.event) == &event.key && allowed(&game.option)
         });
-        let mut locked = false;
-        let options: Vec<_> = snapshot
-            .options
-            .iter()
-            .filter(|choice| {
-                choice.in_schedule
-                    && choice.option.event == event.key
-                    && choice.option.airing.contains(now)
-            })
-            .map(|choice| &choice.option)
-            .filter(|option| {
-                let allowed = allowed(option);
-                locked |= !allowed;
-                allowed
-            })
-            .collect();
+        let locked = snapshot.options.iter().any(|choice| {
+            choice.in_schedule
+                && choice.option.event == event.key
+                && choice.option.airing.contains(now)
+                && !allowed(&choice.option)
+        });
         let best = active
-            .map(|game| (&game.option, sure(ui, game)))
+            .map(|game| (game.option.clone(), sure(ui, game)))
             .or_else(|| {
-                options
-                    .iter()
-                    .copied()
-                    .find(|option| option.confirms_live(&event.key, now))
-                    .map(|option| (option, Sure::Verified))
-                    .or_else(|| {
-                        options
-                            .iter()
-                            .copied()
-                            .filter(|option| option.status == WatchStatus::Possible)
-                            .find(|option| is_confirmed(ui, &event.key, &option.channel))
-                            .map(|option| (option, Sure::Confirmed))
-                    })
-                    .or_else(|| {
-                        options
-                            .iter()
-                            .copied()
-                            .find(|option| option.status == WatchStatus::Possible)
-                            .map(|option| (option, Sure::Unsure))
-                    })
+                let option = store.lineup(&event.key, now).into_iter().next()?.option;
+                let sure = if option.status == WatchStatus::Confirmed {
+                    Sure::Verified
+                } else if is_confirmed(ui, &event.key, &option.channel) {
+                    Sure::Confirmed
+                } else {
+                    Sure::Unsure
+                };
+                Some((option, sure))
             });
         let Some((option, sure)) = best else {
             if !locked {
@@ -1982,7 +2015,7 @@ pub(crate) fn live_games(ui: Owner) -> Option<LiveGames> {
                     .map_or_else(|| matchup_title(matchup), |speech| speech.label()),
                 matchup: MatchupLabels::new(matchup),
                 title: crate::kit::sports_words::strip_matchup(matchup),
-                channel: channel_name(ui, option),
+                channel: channel_name(ui, &option),
                 sure,
                 playing: active.is_some(),
                 mine,
@@ -2019,21 +2052,32 @@ fn possible(ui: Owner, selected: &WatchOption, archive: bool) -> Vec<WatchOption
     let Some(store) = crate::root::sports::store(ui) else {
         return vec![selected.clone()];
     };
-    let now = now();
+    let ranked = store.choices(&selected.event, ChoiceOrder::PANEL);
+    fallbacks(selected, ranked, archive, now())
+}
+
+/// `selected`, then one airing of each other channel worth trying, in the
+/// panel's order: from the archive for a replay, on air otherwise.
+fn fallbacks(
+    selected: &WatchOption,
+    ranked: Vec<Choice>,
+    archive: bool,
+    now: i64,
+) -> Vec<WatchOption> {
+    let want = if archive { Try::Replay } else { Try::Now };
     let mut seen = vec![selected.channel.clone()];
     std::iter::once(selected.clone())
         .chain(
-            store
-                .choices(&selected.event, ChoiceOrder::PANEL)
+            ranked
                 .into_iter()
                 .filter(|choice| {
-                    choice.in_schedule
-                        && choice.option.status == WatchStatus::Possible
-                        && if archive {
-                            choice.start_over
-                        } else {
-                            choice.option.airing.contains(now)
-                        }
+                    candidate(
+                        &choice.option,
+                        choice.in_schedule,
+                        choice.start_over,
+                        now,
+                        want,
+                    )
                 })
                 .filter_map(|choice| {
                     let option = choice.option;
@@ -2047,7 +2091,6 @@ fn possible(ui: Owner, selected: &WatchOption, archive: bool) -> Vec<WatchOption
         .collect()
 }
 
-/// The selected candidate plays. The other distinct channels are offered after No.
 pub(crate) fn watch_possible(ui: Owner, option: WatchOption, from: From) -> bool {
     watch_unsure(ui, possible(ui, &option, false), 0, from)
 }
@@ -2061,28 +2104,20 @@ pub(crate) fn pick(ui: Owner, event: &EventKey) {
     if untracked(|| {
         let snapshot = store.snapshot();
         on_screen_game(ui).is_some_and(|(_, game)| {
-            snapshot.links.projected(&game.event).unwrap_or(&game.event)
-                == snapshot.links.projected(event).unwrap_or(event)
+            snapshot.links.game_of(&game.event) == snapshot.links.game_of(event)
         })
     }) {
         crate::root::panels::show_playing(ui);
         return;
     }
     let now = now();
-    let runtime = crate::wiring::runtime_owner::runtime();
-    let options: Vec<WatchOption> = store
-        .choices(event, ChoiceOrder::SNAPSHOT)
+    let lineup: Vec<WatchOption> = untracked(|| store.lineup(event, now))
         .into_iter()
-        .filter(|choice| {
-            choice.in_schedule
-                && choice.option.airing.contains(now)
-                && channel_allowed(&runtime, &choice.option.channel)
-        })
         .map(|choice| choice.option)
         .collect();
-    if let Some(option) = options
-        .iter()
-        .find(|option| option.confirms_live(event, now))
+    if let Some(option) = lineup
+        .first()
+        .filter(|option| option.confirms_live(event, now))
         && let Some(choice) = crate::root::sports::choice_for(ui, option)
     {
         watch(
@@ -2094,16 +2129,12 @@ pub(crate) fn pick(ui: Owner, event: &EventKey) {
         );
         return;
     }
-    let candidates: Vec<WatchOption> = options
+    // The order the tile named one from: the viewer's confirmed lead it.
+    let candidates: Vec<WatchOption> = lineup
         .into_iter()
         .filter(|option| option.status == WatchStatus::Possible)
         .collect();
-    // A channel the viewer confirmed plays first, without the card.
-    let at = candidates
-        .iter()
-        .position(|option| untracked(|| is_confirmed(ui, event, &option.channel)))
-        .unwrap_or(0);
-    watch_unsure(ui, candidates, at, From::Player);
+    watch_unsure(ui, candidates, 0, From::Player);
 }
 
 /// The kickoff notice's Watch: the game through its one path, full
@@ -2157,7 +2188,6 @@ mod tests {
     use std::rc::Rc;
 
     use super::*;
-    use crate::kit::listing_labels::ScorePrivacy;
     use crate::root::live_tune::LiveTuneEpoch;
     use crate::stores::fakes::playback_controllers_tests::{
         FixtureStores,
@@ -2165,6 +2195,39 @@ mod tests {
     };
     use crate::stores::player::PlayerCommand;
     use crate::stores::shared::SharedCommand;
+
+    /// The game over video is as sure as the guide's proof first, then the
+    /// viewer's answer: the game panel's tag names them the other way round
+    /// (`stores::sports::channel_row_tests`).
+    #[test]
+    fn the_guides_proof_is_named_before_the_viewers_answer() {
+        run_seeded_async(SeedOptions::default(), |env| {
+            Box::pin(async move {
+                let fx = FixtureStores::new(Rc::clone(&env.runtime));
+                let ui = fx.owner;
+                ui.run(|| {
+                    LiveTuneEpoch::new(0).provide();
+                    provide(ui);
+                });
+                let channel =
+                    iptv_guide::combined::live_identity(&*env.runtime.schedule(), 0).unwrap();
+                let mut game = sample_game("generated-answer", channel, false);
+                confirm(
+                    ui,
+                    &game.event,
+                    &game.option.channel,
+                    game.option.airing.end(),
+                );
+                assert!(is_confirmed(ui, &game.event, &game.option.channel));
+                assert!(sure(ui, &game) == Sure::Verified);
+                game.option.status = iptv_core::sports::WatchStatus::Possible;
+                assert!(sure(ui, &game) == Sure::Confirmed);
+                unconfirm(ui, &game.event, &game.option.channel);
+                assert!(sure(ui, &game) == Sure::Unsure);
+                fx.dispose();
+            })
+        });
+    }
 
     fn sample_game(event_id: &str, channel: Identity, from_hub: bool) -> Game {
         let t = now();
@@ -2188,6 +2251,65 @@ mod tests {
             candidates: Vec::new(),
             from_hub,
         }
+    }
+
+    /// A viewer's answer saved on one listing of a merged game is found, and
+    /// taken back, from every listing of that game, and never touches another
+    /// game. Runs through `answer_keys` with a published snapshot; the state is
+    /// settled before each read (the store is published inside the window and
+    /// the runtime answers are synchronous in-memory calls: no clock, wait or
+    /// shared state; docs/test-stability.md categories 1, 4 and 5 handled by
+    /// building the store before the first read).
+    #[test]
+    fn a_viewers_answer_follows_a_merged_game_across_its_listings() {
+        use crate::stores::sports::{Hooks, Snapshot, SportsStore};
+        run_seeded_async(SeedOptions::default(), |env| {
+            Box::pin(async move {
+                let fx = FixtureStores::new(Rc::clone(&env.runtime));
+                let ui = fx.owner;
+                let channel =
+                    iptv_guide::combined::live_identity(&*env.runtime.schedule(), 0).unwrap();
+                let canonical = EventKey("generated-game-canonical".into());
+                let alias = EventKey("generated-game-alias".into());
+                let other = EventKey("generated-game-other".into());
+                ui.run(|| {
+                    provide(ui);
+                    let t = iptv_core::sports::Interval::new(now() - 600, now() + 3_600)
+                        .expect("valid interval");
+                    let store = SportsStore::new(
+                        Hooks::default(),
+                        crate::stores::surfaces::SurfacesStore::new(),
+                        now(),
+                        t,
+                        t,
+                    );
+                    crate::root::sports::provide_test_hub(store);
+                    store.publish(Some(Snapshot {
+                        links: iptv_core::sports::identity::EventLinks::default()
+                            .with_projection([(alias.clone(), canonical.clone())].into()),
+                        ..Snapshot::default()
+                    }));
+                });
+                let until = now() + 3_600;
+                // Saved on the alias listing, read from the game and back.
+                confirm(ui, &alias, &channel, until);
+                confirm(ui, &other, &channel, until);
+                for asked in [&alias, &canonical] {
+                    assert!(is_confirmed(ui, asked, &channel), "asked as {asked:?}");
+                }
+                unconfirm(ui, &canonical, &channel);
+                assert!(
+                    !is_confirmed(ui, &alias, &channel),
+                    "the alias answer is taken back"
+                );
+                assert!(!is_confirmed(ui, &canonical, &channel));
+                assert!(
+                    is_confirmed(ui, &other, &channel),
+                    "another game is untouched"
+                );
+                fx.dispose();
+            })
+        });
     }
 
     #[test]
@@ -2235,6 +2357,67 @@ mod tests {
                 assert_eq!(channel_name(ui, &option), "Local B 2:1");
                 watch.pending.set(None);
                 assert_eq!(channel_name(ui, &option), "Local B 2:1");
+                fx.dispose();
+            })
+        });
+    }
+
+    #[test]
+    fn a_choice_waiting_to_start_protects_playback_labels_when_the_session_hides_scores() {
+        use crate::stores::sports::{Hooks, SportsControl, SportsStore};
+        use iptv_presentation::sports::Scores;
+        run_seeded_async(SeedOptions::default(), |env| {
+            Box::pin(async move {
+                let fx = FixtureStores::new(Rc::clone(&env.runtime));
+                let ui = fx.owner;
+                let channel =
+                    iptv_guide::combined::live_identity(&*env.runtime.schedule(), 0).unwrap();
+                let game = sample_game("generated-live", channel, true);
+                let option = game.option.clone();
+                let (epoch, store) = ui.run(|| {
+                    let epoch = LiveTuneEpoch::new(0);
+                    epoch.provide();
+                    provide(ui);
+                    let t = option.airing;
+                    let store = SportsStore::new(
+                        Hooks::default(),
+                        crate::stores::surfaces::SurfacesStore::new(),
+                        now(),
+                        t,
+                        t,
+                    );
+                    crate::root::sports::provide_test_hub(store);
+                    (epoch, store)
+                });
+                // Only the session choice differs between the two halves.
+                if store.scores(None) == Scores::Visible {
+                    store.control(SportsControl::Scores);
+                }
+                assert_eq!(store.scores(None), Scores::Hidden);
+                let watch = state(ui).unwrap();
+                let idle = score_privacy(ui);
+                assert!(idle.hides_history(), "hidden scores hide history");
+                assert!(
+                    !idle.hides_playback(),
+                    "with no Sports playback, playback labels are not protected"
+                );
+                watch.pending.set(Some(Pending {
+                    id: epoch.begin(LiveHistoryTiming::OnFirstReady).unwrap().id,
+                    selection: Selection {
+                        game,
+                        ask: false,
+                        overlap: false,
+                        fullscreen: Some(Fullscreen::Direct),
+                        replay: false,
+                    },
+                    prior_live: None,
+                }));
+                assert!(
+                    score_privacy(ui).hides_playback(),
+                    "a Sports choice waiting to start is Sports playback"
+                );
+                watch.pending.set(None);
+                assert!(!score_privacy(ui).hides_playback());
                 fx.dispose();
             })
         });
@@ -2308,7 +2491,7 @@ mod tests {
                     crate::root::sports::follow_main_window(Owner::current(), main);
                 });
                 assert!(state(window).is_none());
-                assert_ne!(score_privacy(window), ScorePrivacy::HiddenPlayback);
+                assert!(!score_privacy(window).hides_playback());
 
                 let game = sample_game("game-replay", identity, false);
                 let archive = iptv_guide::playback::Archive {
@@ -2340,10 +2523,9 @@ mod tests {
                 }));
 
                 // The replay is the main window's, and the window asks it.
-                assert_eq!(score_privacy(main), ScorePrivacy::HiddenPlayback);
-                assert_eq!(
-                    score_privacy(window),
-                    ScorePrivacy::HiddenPlayback,
+                assert!(score_privacy(main).hides_playback());
+                assert!(
+                    score_privacy(window).hides_playback(),
                     "a replay stays hidden in every window"
                 );
                 assert!(replay_playing_here(main));
@@ -2353,7 +2535,7 @@ mod tests {
                 );
 
                 state(main).expect("main watch").replay.set(None);
-                assert_ne!(score_privacy(window), ScorePrivacy::HiddenPlayback);
+                assert!(!score_privacy(window).hides_playback());
                 window.dispose();
             })
         });

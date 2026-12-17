@@ -1801,6 +1801,56 @@ mod tests {
     }
 
     #[test]
+    fn a_code_committed_for_a_closed_window_shows_in_the_main_window_after_its_pin() {
+        // The recovery code must not be lost with the window that asked for
+        // the change: the main window holds it as a notice, behind the PIN.
+        let rt = nsh_core::element::Runtime::default();
+        let _entered = rt.enter();
+        let queue = Rc::new(TestQueue::default());
+        let notices = FakeNotices::default();
+        let state = Rc::new(RefCell::new(FakeState {
+            has_pin: true,
+            check_error: Some(Error::Locked),
+            commit_code: Some("0123456789abcdef0123456789abcdef"),
+            ..Default::default()
+        }));
+        let make = || {
+            ParentalStore::new(
+                FakeParental(Rc::clone(&state)),
+                QueuePort(Rc::clone(&queue)),
+                notices.clone(),
+                FakeKeyboard::default(),
+                ParentalHooks::default(),
+            )
+        };
+        let (main_owner, main) = create_root(make);
+        let (owner, store) = create_root(|| make().with_fallback(main));
+        store.show(Target::settings(), Phase::New, || {});
+        enter(store, "2468");
+        enter(store, "2468");
+        assert!(store.committing());
+        owner.dispose();
+        queue.pump();
+        assert_eq!(
+            main.phase(),
+            Some(Phase::Unlock),
+            "the main window holds the notice behind the PIN"
+        );
+        assert_eq!(
+            main.recovery_code(),
+            "",
+            "private until the PIN is verified"
+        );
+        assert_eq!(state.borrow().grants, 0, "no grant is applied for it");
+        state.borrow_mut().verify_ok = true;
+        enter(main, "1234");
+        queue.pump();
+        assert_eq!(main.phase(), Some(Phase::RecoveryNotice));
+        assert_eq!(main.recovery_code(), "0123456789abcdef0123456789abcdef");
+        main_owner.dispose();
+    }
+
+    #[test]
     fn lock_now_retires_in_flight_grant_check() {
         with_grant_store(|store, queue, state, notices| {
             // Open the manage modal (0 blocks => index 0 is "Lock now").

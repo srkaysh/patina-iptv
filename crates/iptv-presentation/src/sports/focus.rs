@@ -1,5 +1,5 @@
 use iptv_core::sports::identity::EventLinks;
-use iptv_core::sports::{Event, EventKey, EventStatus, Interval, TeamKey};
+use iptv_core::sports::{Event, EventKey, Interval, TeamKey};
 use std::collections::BTreeSet;
 
 use crate::guide::Move;
@@ -60,10 +60,7 @@ impl Focus {
                 continue;
             }
             let playable_times = row.events.iter().copied().filter_map(|event| {
-                if matches!(
-                    event.status,
-                    EventStatus::Final | EventStatus::Postponed | EventStatus::Canceled
-                ) {
+                if !event.status.offers_reminder() {
                     return None;
                 }
                 Some((event, event.interval?))
@@ -100,7 +97,7 @@ impl Focus {
         let mut preferred_row = self.row.as_ref();
         let mut selected = self.event.as_ref();
         if let (Some(links), Some((origin_row, origin_event))) = (links, &self.original) {
-            let current = links.projected(origin_event).unwrap_or(origin_event);
+            let current = links.game_of(origin_event);
             if selected != Some(current) {
                 preferred_row = Some(origin_row);
                 selected = Some(current);
@@ -432,6 +429,30 @@ mod tests {
     }
 
     #[test]
+    fn entering_a_followed_row_skips_a_game_that_is_final_postponed_or_canceled() {
+        // Characterizes the status set in `select_followed` before it moves
+        // to `EventStatus` (logic plan wave 2).
+        let followed: BTreeSet<TeamKey> = [TeamKey("alder".into())].into();
+        for (status, selects) in [
+            (EventStatus::Scheduled, true),
+            (EventStatus::Live, true),
+            (EventStatus::Unknown, true),
+            (EventStatus::Final, false),
+            (EventStatus::Postponed, false),
+            (EventStatus::Canceled, false),
+        ] {
+            let events = [game("generated-game", &["alder", "birch"], 500, status)];
+            let rows = crate::sports::rows_with_absences(&events, &[]);
+            let mut focus = Focus::new(GroupKey::Following, 100);
+            assert_eq!(
+                focus.select_followed(&rows, &followed, 100),
+                selects,
+                "{status:?}"
+            );
+        }
+    }
+
+    #[test]
     fn rows_put_the_fans_teams_first_then_live_then_kickoff_then_bye_weeks() {
         let events = [
             game("later", &["alder", "birch"], 500, EventStatus::Scheduled),
@@ -466,6 +487,24 @@ mod tests {
         events[0].scores = Some([8, 0]);
         events[1].scores = Some([0, 1]);
         assert_eq!(order(&events, &[], &[], 750), expected);
+    }
+
+    /// Today's "live now" of the hub's order outside matchday leagues, which
+    /// the Live games strip answers differently: by interval, for any status
+    /// but Final, so a postponed game counts and a Live one past its slot
+    /// does not.
+    #[test]
+    fn rows_count_as_playing_by_their_slot_not_their_status() {
+        // Each game starts at its number; a later kickoff is at 900.
+        let next = game("next", &["birch"], 900, EventStatus::Scheduled);
+        let postponed = game("postponed", &["alder"], 700, EventStatus::Postponed);
+        assert_eq!(
+            order(&[next.clone(), postponed], &[], &[], 750),
+            ["alder", "birch"]
+        );
+        let mut over = game("over", &["cedar"], 100, EventStatus::Live);
+        over.interval = Interval::new(100, 200);
+        assert_eq!(order(&[over, next], &[], &[], 750), ["birch", "cedar"]);
     }
 
     #[test]

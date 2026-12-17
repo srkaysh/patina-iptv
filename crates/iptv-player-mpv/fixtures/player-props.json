@@ -22,7 +22,8 @@
     "auto": true,
     "enter": 3,
     "window": true,
-    "channels": false
+    "channels": false,
+    "dismiss": 2
   },
   "seek": {
     "token": 37,

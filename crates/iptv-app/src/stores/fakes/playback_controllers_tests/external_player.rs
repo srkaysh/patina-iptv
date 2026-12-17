@@ -395,6 +395,52 @@ fn a_channel_outside_the_group_is_consumed_for_an_archive_choice_and_plays_here_
     );
 }
 
+/// An archive choice whose list the guide has left cannot resolve: the entry
+/// point consumes it (`unresolved`), without starting anything. Not an exit of
+/// `open_from`, so it holds on every host.
+#[test]
+fn an_archive_choice_whose_list_is_gone_is_consumed_without_a_start() {
+    run_seeded_async(
+        SeedOptions {
+            external_player_group: true,
+        },
+        |env| {
+            Box::pin(async move {
+                let fx = FixtureStores::new(Rc::clone(&env.runtime));
+                let (ui, _guard) = in_the_external_group(&env, &fx);
+                let schedule = env.runtime.schedule();
+                let choice = crate::playback::archive_playback::Choice::captured_for_test(
+                    &*schedule,
+                    ListId::of(Entry::Group(0).index(), &*schedule),
+                    0,
+                    schedule.program_at(0, 0),
+                )
+                .expect("a captured choice");
+                drop(schedule);
+                assert!(
+                    choice.resolve(ui).is_some(),
+                    "it resolves where it was made"
+                );
+                // The guide moves to another list.
+                fx.guide.command(GuideCommand::RestoreCatalog {
+                    list: Rc::new(ChannelList::new(Entry::All.index(), vec![0, 1])),
+                    focus: Default::default(),
+                    default_row: false,
+                    opening: iptv_presentation::lists::Opening::Settled,
+                });
+                assert!(choice.resolve(ui).is_none(), "it no longer resolves");
+                let ticket = root::external_player::request_untracked(ui);
+                assert!(matches!(
+                    external_player::open_archive(ui, choice),
+                    external_player::Outcome::Handled
+                ));
+                assert_eq!(root::external_player::request_untracked(ui), ticket);
+                fx.dispose();
+            })
+        },
+    );
+}
+
 // The other five exits of `open_from` cannot be reached from this fixture, so
 // no test pins them: the channel's parental target and the group's owner are
 // the same runtime lookup of the shown source (`combined::owner`), which the
@@ -542,12 +588,25 @@ fn clearing_the_pending_handoff_ends_the_transfer_unless_an_open_session_holds_i
         false,
         external_player::cancel_pending
     ));
+    // `cancel_pending` also clears the retired session afterwards, which ends
+    // the transfer by itself; the pending clearing alone is what holds or not.
+    assert!(!survives(true, retired, false, |ui| {
+        external_player::clear_pending_target(ui, None)
+    }));
     // An open session does.
     #[cfg(any(target_os = "linux", target_os = "android"))]
-    assert!(survives(
-        true,
-        ExternalSession::open_for_test,
-        false,
-        external_player::cancel_pending
-    ));
+    {
+        assert!(survives(
+            true,
+            ExternalSession::open_for_test,
+            false,
+            external_player::cancel_pending
+        ));
+        assert!(survives(
+            true,
+            ExternalSession::open_for_test,
+            false,
+            |ui| external_player::clear_pending_target(ui, None)
+        ));
+    }
 }

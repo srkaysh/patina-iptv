@@ -817,12 +817,6 @@ impl CatalogRepo {
                 let kind = kind?;
                 let id = ContentId::from_stored(&item.id);
                 let group = GroupId::from_stored(&item.id);
-                let to = match edit {
-                    Edit::Earlier => MoveTarget::Step(-1),
-                    Edit::Later => MoveTarget::Step(1),
-                    Edit::Last => MoveTarget::Index(usize::MAX),
-                    _ => MoveTarget::Index(0),
-                };
                 match edit {
                     Edit::Visibility => match &kind {
                         StoredKind::Groups => store.hide_group(source, &group, !item.hidden)?,
@@ -832,23 +826,26 @@ impl CatalogRepo {
                         StoredKind::Groups => store.rename_group(source, &group, None)?,
                         _ => store.rename_channel(source, &id, None)?,
                     },
-                    Edit::Earlier | Edit::Later | Edit::First | Edit::Last => match &kind {
-                        StoredKind::Channels => {
-                            store.move_channel_to(source, &OrderScope::All, &id, to)?;
+                    Edit::Earlier | Edit::Later | Edit::First | Edit::Last => {
+                        let to = MoveTarget::of(edit).expect("a move edit has a target");
+                        match &kind {
+                            StoredKind::Channels => {
+                                store.move_channel_to(source, &OrderScope::All, &id, to)?;
+                            }
+                            StoredKind::GroupChannels(group) => {
+                                store.move_channel_to(
+                                    source,
+                                    &OrderScope::Group(group.clone()),
+                                    &id,
+                                    to,
+                                )?;
+                            }
+                            StoredKind::CustomChannels(group) => {
+                                store.move_in_custom_group_to(*group, &id, to)?;
+                            }
+                            StoredKind::Groups => store.move_group_to(source, &group, to)?,
                         }
-                        StoredKind::GroupChannels(group) => {
-                            store.move_channel_to(
-                                source,
-                                &OrderScope::Group(group.clone()),
-                                &id,
-                                to,
-                            )?;
-                        }
-                        StoredKind::CustomChannels(group) => {
-                            store.move_in_custom_group_to(*group, &id, to)?;
-                        }
-                        StoredKind::Groups => store.move_group_to(source, &group, to)?,
-                    },
+                    }
                     Edit::ResetOrder => match &kind {
                         StoredKind::Channels => {
                             store.reset_manual_order(source, &OrderScope::All)?

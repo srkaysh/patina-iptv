@@ -321,13 +321,13 @@ impl SportsSnapshot {
 
     /// Networks announced for a fresh fixture. These do not authorize playback.
     pub fn broadcast_networks(&self, event: &EventKey) -> &[String] {
-        let key = self.links.projected(event).unwrap_or(event);
+        let key = self.links.game_of(event);
         self.broadcast_networks.get(key).map_or(&[], Vec::as_slice)
     }
 
     /// A provider's bounded display title for a non-team event.
     pub fn fixture_event_label(&self, event: &EventKey) -> Option<&str> {
-        let key = self.links.projected(event).unwrap_or(event);
+        let key = self.links.game_of(event);
         self.fixture_event_labels.get(key).map(String::as_str)
     }
 
@@ -1321,9 +1321,7 @@ impl Runtime {
         let row = self
             .sports_guide_channel(&choice.option, schedule)
             .ok_or(InspectionError::ChannelMissing)?;
-        if schedule.channel_hidden(row)
-            || schedule.channel_block(row) != iptv_core::organization::Block::None
-        {
+        if !schedule.channel_usable(row) {
             return Err(InspectionError::PermissionDenied);
         }
         Ok(row)

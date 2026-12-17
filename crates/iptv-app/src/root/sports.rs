@@ -13,9 +13,10 @@ use std::{
 use futures_util::{StreamExt, stream};
 use iptv_core::sports::leagues::Schedule;
 use iptv_core::sports::reminders::Reminder;
-use iptv_core::sports::{EventKey, Interval, LeagueKey, WatchOption, WatchStatus};
+use iptv_core::sports::{EventKey, EventStatus, Interval, LeagueKey, WatchOption};
 use iptv_import::CancelToken;
 use iptv_presentation::search::{SportsHit, SportsWatch};
+use iptv_presentation::sports::channel_row::{self, Press};
 use iptv_presentation::sports::{GroupKey, Panel, Scores};
 use iptv_runtime::inspection::InspectionControl;
 use iptv_runtime::sports::fixtures::{FixtureConsent, FixtureError, FixtureScope};
@@ -350,6 +351,24 @@ pub(crate) fn set_search_index_for_test(ui: Owner, snapshot: SportsSnapshot) {
     index.set(Some(Rc::new(snapshot)));
 }
 
+/// The saved reminders on the same game as the one with `key`: the key of
+/// every preference whose event is shown as that game, `key` included. `None`
+/// when no saved reminder has `key`.
+fn reminders_on_one_game(
+    links: &iptv_core::sports::identity::EventLinks,
+    prefs: &[Reminder],
+    key: &iptv_core::sports::reminders::ReminderKey,
+) -> Option<Vec<iptv_core::sports::reminders::ReminderKey>> {
+    let game = links.game_of(&prefs.iter().find(|pref| &pref.key == key)?.event);
+    Some(
+        prefs
+            .iter()
+            .filter(|pref| links.game_of(&pref.event) == game)
+            .map(|pref| pref.key.clone())
+            .collect(),
+    )
+}
+
 pub(crate) fn search_matches(ui: Owner, query: &str) -> Vec<SportsHit> {
     if crate::root::player::surface(ui) != Some(0) {
         return Vec::new();
@@ -374,12 +393,8 @@ pub(crate) fn search_matches(ui: Owner, query: &str) -> Vec<SportsHit> {
                 });
             }
         }
-        let mut aliases = BTreeMap::<_, Vec<_>>::new();
-        for (original, canonical) in index.links.projection_redirects() {
-            if watches.contains_key(canonical) {
-                aliases.entry(canonical).or_default().push(original.clone());
-            }
-        }
+        let mut aliases = index.links.aliases_by_game();
+        aliases.retain(|game, _| watches.contains_key(game));
         events
             .into_iter()
             .map(|event| SportsHit {
@@ -388,7 +403,10 @@ pub(crate) fn search_matches(ui: Owner, query: &str) -> Vec<SportsHit> {
                     .fixture_event_label(&event.key)
                     .filter(|label| !iptv_presentation::sports::looks_scored(label))
                     .map(str::to_owned),
-                aliases: aliases.remove(&event.key).unwrap_or_default(),
+                aliases: aliases
+                    .remove(&event.key)
+                    .map(|originals| originals.into_iter().cloned().collect())
+                    .unwrap_or_default(),
                 roles: index.venue_roles(&event.key).try_into().unwrap_or_default(),
                 watch: watches
                     .get(&event.key)
@@ -587,22 +605,7 @@ pub(crate) fn install(ui: Owner, runtime: Rc<iptv_runtime::Runtime>) -> Option<S
                             .with(|snapshot| {
                                 let snapshot = snapshot.as_ref()?;
                                 reminders.with(|prefs| {
-                                    let original =
-                                        &prefs.iter().find(|pref| pref.key == key)?.event;
-                                    let game =
-                                        snapshot.links.projected(original).unwrap_or(original);
-                                    Some(
-                                        prefs
-                                            .iter()
-                                            .filter_map(|pref| {
-                                                let event = snapshot
-                                                    .links
-                                                    .projected(&pref.event)
-                                                    .unwrap_or(&pref.event);
-                                                (event == game).then(|| pref.key.clone())
-                                            })
-                                            .collect(),
-                                    )
+                                    reminders_on_one_game(&snapshot.links, prefs, &key)
                                 })
                             })
                             .unwrap_or_else(|| vec![key]);
@@ -687,9 +690,7 @@ pub(crate) fn install(ui: Owner, runtime: Rc<iptv_runtime::Runtime>) -> Option<S
                             return None;
                         }
                         let row = runtime.sports_guide_channel(&option, &*schedule)?;
-                        if schedule.channel_hidden(row)
-                            || !schedule.playback_eligibility(row).is_allowed()
-                        {
+                        if !schedule.channel_usable(row) {
                             return None;
                         }
                         Some(Choice {
@@ -764,10 +765,7 @@ pub(crate) fn install(ui: Owner, runtime: Rc<iptv_runtime::Runtime>) -> Option<S
                 &channel.channel,
             );
             if let Some(row) = channel_runtime.resolve_search_channel(&identity, &*schedule) {
-                return Some(
-                    !schedule.channel_hidden(row)
-                        && schedule.playback_eligibility(row).is_allowed(),
-                );
+                return Some(schedule.channel_usable(row));
             }
             // Only choices from another playlist can offer a playlist switch.
             channel_runtime
@@ -1424,54 +1422,59 @@ fn watch_now(
         }
         return;
     };
-    // Before kickoff by the fixture, as the panel says ("OK to watch this
-    // channel now"), even where the channel's listing already started.
+    // By the fixture, not the channel's listing, which may already have
+    // started.
     let now = now_unix();
-    let kicked_off = index.with(|index| {
-        index.as_ref().is_none_or(|index| {
-            index
-                .events
-                .iter()
-                .find(|event| event.key == option.event)
-                .and_then(|event| event.interval)
-                .is_none_or(|interval| interval.start() < now)
-        })
+    let (event, kickoff) = index.with(|index| {
+        index
+            .as_ref()
+            .and_then(|index| index.events.iter().find(|event| event.key == option.event))
+            .map_or((EventStatus::Unknown, None), |event| {
+                (event.status, event.interval.map(Interval::start))
+            })
     });
-    if action == PlaybackIntent::Live
-        && option.status == WatchStatus::Confirmed
-        && (!kicked_off || !option.confirms_live(&option.event, now))
-    {
-        // Before kickoff: the channel now, as any channel plays (PIN and
-        // all). The game is not on it yet, so it is not watched as one.
-        let runtime = crate::wiring::runtime_owner::runtime();
-        if let Some(row) = runtime.sports_option_current_row(&choice) {
-            crate::root::sports_watch::leave_pending(
+    let press = channel_row::press(
+        action == PlaybackIntent::Live,
+        option.status,
+        option.confirms_live(&option.event, now),
+        event,
+        kickoff,
+        now,
+    );
+    match press {
+        Press::BeforeKickoff | Press::ChannelOnly => {
+            // The channel now, as any channel plays (PIN and all). The game
+            // is not on it, so it is not watched as one.
+            let runtime = crate::wiring::runtime_owner::runtime();
+            if let Some(row) = runtime.sports_option_current_row(&choice) {
+                crate::root::sports_watch::leave_pending(
+                    ui,
+                    crate::root::sports_watch::Next::HandOffThenTune(row),
+                );
+            }
+        }
+        Press::Game => {
+            let key = option.event.clone();
+            watch(
                 ui,
-                crate::root::sports_watch::Next::HandOffThenTune(row),
+                choice,
+                match action {
+                    PlaybackIntent::Live => SportsPlaybackAction::WatchLive,
+                    PlaybackIntent::StartOver => SportsPlaybackAction::StartOver,
+                },
+                From::Panel,
+                move || {
+                    if let Some(Some(store)) = owner.try_with(|value| *value) {
+                        store.show_details(key, true);
+                        store.reload();
+                    }
+                },
             );
         }
-        return;
+        Press::Possible => {
+            watch_possible(ui, option, From::Panel);
+        }
     }
-    if option.status == WatchStatus::Confirmed || action == PlaybackIntent::StartOver {
-        let key = option.event.clone();
-        watch(
-            ui,
-            choice,
-            match action {
-                PlaybackIntent::Live => SportsPlaybackAction::WatchLive,
-                PlaybackIntent::StartOver => SportsPlaybackAction::StartOver,
-            },
-            From::Panel,
-            move || {
-                if let Some(Some(store)) = owner.try_with(|value| *value) {
-                    store.show_details(key, true);
-                    store.reload();
-                }
-            },
-        );
-        return;
-    }
-    watch_possible(ui, option, From::Panel);
 }
 
 /// Opens a game's panel over whatever is showing, video included. Returns
@@ -1520,10 +1523,69 @@ fn now_unix() -> i64 {
 }
 
 #[cfg(test)]
+mod watch_now_tests;
+
+#[cfg(test)]
 pub(super) fn provide_test_hub(store: SportsStore) {
     provide_context(SportsPreference {
         enabled: signal(true),
         watch_enabled: true,
     });
     provide_context(store);
+}
+
+#[cfg(test)]
+mod one_game_tests {
+    use super::*;
+    use iptv_core::sports::EventKey;
+    use iptv_core::sports::identity::EventLinks;
+    use iptv_core::sports::reminders::ReminderKey;
+
+    fn reminder(key: &str, event: &str) -> Reminder {
+        Reminder {
+            key: ReminderKey(key.into()),
+            event: EventKey(event.into()),
+            lead_seconds: 120,
+            revision: 1,
+        }
+    }
+
+    /// Cancelling one reminder on a merged game cancels every reminder on it,
+    /// whichever listing it was saved on, and none on another game. Pure table
+    /// (no clock, wait or shared state: docs/test-stability.md categories
+    /// 1-11 do not apply).
+    #[test]
+    fn cancelling_a_reminder_takes_every_reminder_on_the_same_game() {
+        let prefs = [
+            reminder("pref-other", "game-other"),
+            reminder("pref-alias", "game-alias"),
+            reminder("pref-canonical", "game-canonical"),
+        ];
+        let links = EventLinks::default().with_projection(
+            [(
+                EventKey("game-alias".into()),
+                EventKey("game-canonical".into()),
+            )]
+            .into(),
+        );
+        let both = Some(vec![
+            ReminderKey("pref-alias".into()),
+            ReminderKey("pref-canonical".into()),
+        ]);
+        for asked in ["pref-alias", "pref-canonical"] {
+            assert_eq!(
+                reminders_on_one_game(&links, &prefs, &ReminderKey(asked.into())),
+                both,
+                "asked as {asked}"
+            );
+        }
+        assert_eq!(
+            reminders_on_one_game(&links, &prefs, &ReminderKey("pref-other".into())),
+            Some(vec![ReminderKey("pref-other".into())])
+        );
+        assert_eq!(
+            reminders_on_one_game(&links, &prefs, &ReminderKey("pref-missing".into())),
+            None
+        );
+    }
 }

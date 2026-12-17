@@ -31,6 +31,8 @@ macro_rules! sports_home {
 const OTHER_GAME: &str = "Red Valley – Summit";
 const OTHER_GUIDE_TITLE: &str = "Red Valley vs Summit";
 
+#[path = "sports_admission_pins.rs"]
+mod admission_pins;
 #[path = "sports_lineup.rs"]
 mod lineup;
 #[path = "present_started_sports.rs"]
@@ -205,6 +207,29 @@ fn a_tablets_back_button_over_a_game_from_the_hub_returns_to_the_hub() {
     step(app.press("id:play-bar-back"));
     step(app.wait_for("id:sports-screen"));
     assert_eq!(iptv_app::player_opens(0), playing);
+}
+
+#[test]
+fn back_in_the_sports_hub_leaves_only_where_go_back_has_nothing_to_do() {
+    let Some(home) = sports_home!() else { return };
+    let server = streams();
+    let mut fixture = launch_prepared(
+        home,
+        &server,
+        false,
+        two_live_games(crate::support::now(), true),
+        |_, _| {},
+        |_| {},
+    );
+    let app = &mut fixture.app;
+    open_rail_item(app, "Sports hub");
+    step(app.wait_for("id:sports-screen"));
+    // The hub takes Back itself, then the guide under it does.
+    assert!(crate::back_prediction::back_or_prove_it_leaves(
+        app,
+        "the Sports hub"
+    ));
+    step(app.wait_for_gone("id:sports-screen", WAIT));
 }
 
 #[test]

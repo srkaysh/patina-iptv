@@ -3,6 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
+mod back_layers;
 mod counts;
 mod decisions;
 mod files;
@@ -18,6 +19,7 @@ mod seams;
 mod source;
 mod stability;
 mod stores;
+mod tune_edges;
 
 use counts::*;
 use files::*;

@@ -93,7 +93,7 @@ pub(crate) fn stop(owner: Owner) {
     }
 }
 
-fn clear_pending_target(owner: Owner, ticket: Option<u64>) {
+pub(crate) fn clear_pending_target(owner: Owner, ticket: Option<u64>) {
     let Some(target) = crate::root::external_player::clear_pending(owner, ticket) else {
         return;
     };
@@ -255,7 +255,7 @@ pub(crate) fn open_archive(
     choice: Rc<crate::playback::archive_playback::Choice>,
 ) -> Outcome {
     let Some((channel, program)) = choice.resolve(ui) else {
-        return Outcome::Handled;
+        return unresolved(true);
     };
     if !choice.external_context(ui) {
         return Outcome::Internal;

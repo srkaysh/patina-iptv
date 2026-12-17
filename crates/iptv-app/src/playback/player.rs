@@ -910,11 +910,7 @@ fn apply_pause(ui: Owner, requested: Option<bool>) {
     };
     let cast = cast_playback(ui);
     let local_paused = || crate::root::player::paused_untracked(ui);
-    let can_replay = || {
-        crate::playback::on_demand::active(ui)
-            && player.main().finished.get_untracked()
-            && player.main().accepts_native(None)
-    };
+    let can_replay = || untracked(|| crate::playback::on_demand::can_replay(ui));
     crate::playback::interruption::viewer_acted(ui);
     let Some(paused) = cast.route_pause(requested, local_paused, can_replay) else {
         return;

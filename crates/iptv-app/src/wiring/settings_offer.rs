@@ -339,10 +339,7 @@ pub fn offer(device: Device, key: &str) -> Offer {
         }
     }
     if key == "general.airplay_casting"
-        && !matches!(
-            host.platform,
-            iptv_core::capabilities::Platform::Linux | iptv_core::capabilities::Platform::Windows
-        )
+        && !iptv_presentation::capabilities::airplay_casting(host.platform)
     {
         return Offer::Hidden;
     }

@@ -1743,9 +1743,8 @@ impl VodStore {
                         self.reload(false);
                     } else if self.screen.with_untracked(|s| {
                         s.control == Control::Catalog
-                            && s.has_more
                             && s.focused_index()
-                                .is_some_and(|at| at + s.columns.max(1) >= s.cards.len())
+                                .is_some_and(|at| s.more_below(at, s.columns.max(1)))
                     }) {
                         self.reload(true);
                     }
@@ -1815,10 +1814,7 @@ impl VodStore {
                 });
                 let more = self.screen.with_untracked(|s| {
                     s.control == Control::Catalog
-                        && s.has_more
-                        && s.cards
-                            .last()
-                            .is_some_and(|c| Some(&c.key) == s.focused.as_ref())
+                        && s.focused_index().is_some_and(|at| s.more_below(at, 1))
                 });
                 if more {
                     self.reload(true);
@@ -3124,5 +3120,96 @@ mod tests {
             "stale trailer failure from closed screen must not leak onto reopened details"
         );
         owner.dispose();
+    }
+
+    /// An episode ending without autoplay opens the series details
+    /// (`vod_episode_end.rs`); Android's and the iPad's picture-in-picture
+    /// window cannot show them.
+    #[test]
+    fn the_series_details_opening_behind_the_picture_in_picture_window_dismiss_it() {
+        use crate::playback::pip;
+        use crate::stores::fakes::playback_controllers_tests::{
+            pip::enter_system_window, with_fixture,
+        };
+
+        with_fixture(|fx| {
+            let ui = fx.owner;
+            enter_system_window(ui);
+            let dismiss = move || pip::prop(ui, 0).expect("surface 0's prop").dismiss;
+            assert_eq!(dismiss(), 0);
+
+            fx.vod.screen.update(|s| s.open = true);
+            assert_eq!(dismiss(), 1, "the host is asked to close its window");
+
+            // The host's report: the app shows again, on the screen that opened.
+            pip::on_state(ui, true, false, false);
+            assert!(pip::ui_shown(ui));
+            assert_eq!(dismiss(), 1, "asked once");
+            fx.dispose();
+        });
+    }
+
+    /// Whether Down with the focus on card `at` of five asks for the next
+    /// page, on the poster grid or on a shelf's list.
+    fn down_loads_more(shelf: bool, at: usize, has_more: bool) -> bool {
+        let rt = nsh_core::element::Runtime::default();
+        let _entered = rt.enter();
+        let queue = Rc::new(TestQueue::default());
+        let cards: Vec<_> = ["a", "b", "c", "d", "e"].into_iter().map(card).collect();
+        let state = Rc::new(RefCell::new(FakeVodState {
+            cards: cards.clone(),
+            ..Default::default()
+        }));
+        let (owner, store) = create_root(|| {
+            VodStore::new(
+                FakeVodPort(Rc::clone(&state)),
+                QueuePort(Rc::clone(&queue)),
+                VodHooks::default(),
+            )
+        });
+        store.open(Kind::Movie);
+        queue.pump();
+        if shelf {
+            store.open_shelf(Shelf::ContinueWatching);
+            queue.pump();
+        }
+        store.screen.update(|s| {
+            assert_eq!(s.is_shelf(), shelf);
+            assert_eq!(s.cards.len(), 5);
+            s.has_more = has_more;
+            s.columns = 2;
+            s.control = Control::Catalog;
+            s.focused = Some(cards[at].key.clone());
+        });
+        // The port takes the held reply when the list is asked for.
+        let (_release, held) = futures_channel::oneshot::channel();
+        state.borrow_mut().list_reply = Some(held);
+        store.key(Action::MoveDown);
+        queue.pump();
+        let asked = state.borrow().list_reply.is_none();
+        owner.dispose();
+        asked
+    }
+
+    #[test]
+    fn down_on_the_last_row_of_the_poster_grid_loads_more() {
+        // Two columns, asked after the move: from the second card on, the
+        // focus ends with no loaded card below it.
+        assert_eq!(
+            [0, 1, 2, 3, 4].map(|at| down_loads_more(false, at, true)),
+            [false, true, true, true, true]
+        );
+        assert!(!down_loads_more(false, 4, false));
+    }
+
+    #[test]
+    fn down_onto_the_last_title_of_a_shelf_loads_more() {
+        // A row of one, whatever the grid's width: the move onto the last
+        // card, or a press on it.
+        assert_eq!(
+            [0, 1, 2, 3, 4].map(|at| down_loads_more(true, at, true)),
+            [false, false, false, true, true]
+        );
+        assert!(!down_loads_more(true, 4, false));
     }
 }
