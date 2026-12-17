@@ -1054,7 +1054,14 @@ fn prepare(
                 #[cfg(feature = "test-support")]
                 crate::test_support::playback::record_tune_request(stage.surface);
                 if stage.surface == 0 {
-                    player::start_sports_admitted(ui, channel, current, prepared, request.tune);
+                    crate::root::live_tune::start_main(
+                        ui,
+                        channel,
+                        current,
+                        crate::kit::tune_ticket::TuneGroup::Current,
+                        request.tune,
+                        Some(prepared),
+                    );
                     crate::root::sports_watch::admitted(
                         ui,
                         &request.choice.option,
@@ -1299,7 +1306,7 @@ mod tests {
                 assert!(crate::root::player::main_choice_waiting(ui));
                 crate::root::live_tune::on_player_report(
                     ui,
-                    crate::stores::player::PlayerTuneReport::MainDisplaced { session: parked },
+                    crate::stores::player::PlayerReport::MainDisplaced { session: parked },
                 );
                 assert!(staged_on_main(ui), "the parked session is on screen");
 
@@ -1313,6 +1320,51 @@ mod tests {
                 assert!(
                     !staged_on_main(ui),
                     "another session is on screen: nothing holds back a retry"
+                );
+                fx.dispose();
+            })
+        });
+    }
+
+    /// A main request that holds neither a stage nor a parked resume does not
+    /// hold back a retry of the main surface: only staged work or a parked
+    /// resume of the session on screen does (`staged_on_main`).
+    #[test]
+    fn a_main_request_without_a_stage_or_a_parked_resume_does_not_hold_back_a_retry() {
+        use crate::root::live_tune::LiveTuneEpoch;
+        use crate::stores::fakes::playback_controllers_tests::{
+            FixtureStores,
+            seeded::{SeedOptions, run_seeded_async},
+        };
+        use crate::stores::shared::SharedCommand;
+
+        run_seeded_async(SeedOptions::default(), |env| {
+            Box::pin(async move {
+                let fx = FixtureStores::new(Rc::clone(&env.runtime));
+                let ui = fx.owner;
+                crate::root::shared::apply(ui, SharedCommand::SetLibraryShown(Some(env.source_id)));
+                let epoch = ui.run(|| {
+                    let epoch = LiveTuneEpoch::new(0);
+                    epoch.provide();
+                    provide(ui);
+                    epoch
+                });
+                fx.player.main().health.update(|h| {
+                    h.start(true, 1_000);
+                });
+                let tune = epoch
+                    .begin(iptv_presentation::playback::LiveHistoryTiming::OnFirstReady)
+                    .expect("main tune");
+                assert!(install_test_pending(ui, &epoch, tune, None));
+                assert!(
+                    epoch.main_request().is_some(),
+                    "the main surface holds a request"
+                );
+                assert!(!epoch.has_deferred_reauthorization());
+                assert!(!staged_on_main(ui), "a request alone holds back no retry");
+                assert!(
+                    !crate::root::player::main_choice_staged(ui),
+                    "the player's question agrees"
                 );
                 fx.dispose();
             })
@@ -1359,7 +1411,7 @@ mod tests {
                 assert!(crate::root::player::main_choice_waiting(ui));
                 crate::root::live_tune::on_player_report(
                     ui,
-                    crate::stores::player::PlayerTuneReport::MainDisplaced {
+                    crate::stores::player::PlayerReport::MainDisplaced {
                         session: prior_session,
                     },
                 );
@@ -1598,7 +1650,7 @@ mod tests {
             FixtureStores,
             seeded::{SeedOptions, run_seeded_async},
         };
-        use crate::stores::player::PlayerTuneReport;
+        use crate::stores::player::PlayerReport;
         use crate::stores::shared::SharedCommand;
 
         run_seeded_async(SeedOptions::default(), move |env| {
@@ -1623,7 +1675,7 @@ mod tests {
                         tap_sent.set(tap_sent.get() + 1);
                         crate::root::live_tune::on_player_report(
                             ui,
-                            PlayerTuneReport::LeftLive { surface: 0 },
+                            PlayerReport::LeftLive { surface: 0 },
                         );
                         // At once: the state is already stepped when the
                         // report returns, before the effect finishes.
@@ -1819,7 +1871,7 @@ mod tests {
                     |id| started.set(Some(id)),
                 );
                 let id = started.get().expect("registered tune id");
-                assert_eq!(fx.player.starting_selection(), Some(id));
+                assert_eq!(fx.starting(), Some(id));
 
                 // Back asks for channel 0 again, and a cast request refuses it.
                 fx.cast.set_busy_for_test(true);

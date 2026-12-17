@@ -14,7 +14,8 @@ use iptv_core::guide::Schedule;
 use iptv_core::parental::Target;
 use iptv_guide::combined::{capture_live, resolve_live};
 use iptv_presentation::playback::tune::{Effect, Event, Kind as TuneKindWork, Why, Work};
-use iptv_presentation::playback::{LiveHistoryTiming, Reopen};
+use iptv_presentation::playback::{LiveHistoryTiming, Outcome, Reopen};
+use iptv_presentation::playback_health::Health;
 use iptv_runtime::Runtime;
 use iptv_runtime::model::{LiveViewingCapacity, StreamPurpose};
 use iptv_runtime::parental::{VerifiedGrant, ViewingAdmission};
@@ -24,16 +25,18 @@ use nsh_core::prelude::{Owner, set_interval};
 
 use crate::Playback;
 use crate::kit::tune_ticket::{TuneGroup, TuneId, TuneIntent, TuneKind, TuneRequest};
-use crate::stores::player::PlayerTuneReport;
-use crate::stores::tune::TuneStore;
+use crate::stores::player::{PlayerListener, PlayerReport};
+use crate::stores::tune::{SelectionFacts, SelectionStep, TuneStore};
 use crate::stores::window::WindowSet;
 
 mod selection;
+mod tile;
 pub(super) use selection::{
-    PriorLive, cancel, channel_identity, current_channel, played_live_key, previous_key,
-    ready_replay_key, reuse_guide, starting,
+    PriorLive, cancel, channel_identity, current_channel, played_live_key, ready_replay_key,
+    reuse_guide, start_main, starting,
 };
-pub(crate) use selection::{notify, previous_channel};
+pub(crate) use selection::{notify, previous_channel, previous_key};
+pub(crate) use tile::{Destination, tune_surface};
 
 pub(super) use iptv_presentation::playback::tune::Stage;
 
@@ -208,10 +211,11 @@ impl LiveTuneEpoch {
             for effect in effects {
                 match effect {
                     Effect::SupersedeSelection => {
-                        if let Some(player) = crate::root::player::try_player(self.owner) {
-                            // Ended handlers must only retire the old choice.
-                            notify(self.owner, player.supersede_selection());
-                        }
+                        // Ended handlers must only retire the old choice.
+                        notify(
+                            self.owner,
+                            self.store.select(SelectionStep::Supersede).outcome,
+                        );
                     }
                     Effect::DropWork { slot, ticket } => {
                         crate::root::sports_tune::drop_work(self.owner, slot, ticket);
@@ -253,10 +257,11 @@ impl LiveTuneEpoch {
                         crate::root::sports_tune::wake_deferred_tile_prompts(self.owner);
                     }
                     Effect::RequestSelection(ticket) => {
-                        if let Some(id) = self.id(ticket)
-                            && let Some(player) = crate::root::player::try_player(self.owner)
-                        {
-                            notify(self.owner, player.request_selection(id));
+                        if let Some(id) = self.id(ticket) {
+                            notify(
+                                self.owner,
+                                self.store.select(SelectionStep::Request(id)).outcome,
+                            );
                         }
                     }
                     Effect::CancelSelection(ticket) => {
@@ -297,6 +302,11 @@ impl LiveTuneEpoch {
         nsh_core::prelude::untracked(|| crate::playback::player::main_session(self.owner))
     }
 
+    /// What the main surface's choice answers about itself.
+    pub(crate) fn selection(self) -> SelectionFacts {
+        self.store.selection()
+    }
+
     /// Whether the window is still alive.
     pub(super) fn is_live(self) -> bool {
         self.owner.is_live()
@@ -304,13 +314,15 @@ impl LiveTuneEpoch {
 
     /// A second OK can promote an already published preview before Ready.
     /// Keep its choice alive, but still retire a different pending tune.
-    pub(crate) fn choose_live(self, channel: Option<usize>) {
+    fn choose_live(self, channel: Option<usize>) {
         let already_starting = self.surface == 0
             && channel.is_some_and(|channel| {
                 crate::root::player::facts(self.owner)
                     .is_some_and(|facts| facts.is_playing_live_untracked(channel))
-                    && crate::root::player::try_player(self.owner)
-                        .and_then(|player| player.starting_selection())
+                    && self
+                        .store
+                        .selection()
+                        .starting
                         .is_some_and(|id| self.continues(id))
             });
         self.send(Event::Watch {
@@ -321,7 +333,7 @@ impl LiveTuneEpoch {
 
     /// The channel on screen is the one the viewer returned to: its parked
     /// resume, if any, restores.
-    pub(crate) fn returned_to_current(self) {
+    pub(super) fn returned_to_current(self) {
         self.send(Event::ReturnedToCurrent);
     }
 
@@ -331,24 +343,24 @@ impl LiveTuneEpoch {
         self.store.parked().is_some()
     }
 
-    /// A switch delay can release a parked resume until another choice
-    /// takes over. A PIN or an admission in progress owns its own outcome.
-    pub(crate) fn on_switch_cancel(self) -> Option<impl FnOnce()> {
-        if !self.has_deferred_reauthorization() || self.waiting_for_admission() {
-            return None;
-        }
-        let ticket = self.store.ticket()?;
-        Some(move || {
-            let main_session = self.main_session();
-            self.send(Event::PendingEnded {
-                why: Why::DelayCancelled {
-                    ticket,
-                    waiting_for_admission: self.waiting_for_admission(),
-                    main_session,
-                },
+    /// [`switch_delay_ticket`] by the name the characterization tests ask.
+    #[cfg(test)]
+    fn on_switch_cancel(self) -> Option<u64> {
+        switch_delay_ticket(self.owner)
+    }
+
+    /// The switch delay armed under `ticket` is gone and nothing tuned: the
+    /// state releases the parked resume unless another choice took over.
+    fn switch_delay_cancelled(self, ticket: u64) {
+        let main_session = self.main_session();
+        self.send(Event::PendingEnded {
+            why: Why::DelayCancelled {
+                ticket,
+                waiting_for_admission: self.waiting_for_admission(),
                 main_session,
-            });
-        })
+            },
+            main_session,
+        });
     }
 
     /// Whether the main surface waits on staged work or a parked resume
@@ -404,17 +416,32 @@ impl LiveTuneEpoch {
     }
 
     pub(super) fn cancel_selection(self, id: TuneId) {
-        if id.is_main()
-            && let Some(player) = crate::root::player::try_player(self.owner)
-        {
-            notify(self.owner, player.cancel_selection(id));
+        if id.is_main() {
+            notify(
+                self.owner,
+                self.store.select(SelectionStep::Cancel(id)).outcome,
+            );
         }
     }
 
+    /// An already playing session of the main surface serves the waiting
+    /// choice `id`: `admitted` runs, then history and the outcome follow, in
+    /// that order.
     pub(super) fn reuse_selection(self, id: TuneId, admitted: impl FnOnce()) -> bool {
-        id.is_main()
-            && crate::root::player::try_player(self.owner)
-                .is_some_and(|player| player.reuse_selection(self.owner, id, admitted))
+        if !id.is_main() {
+            return false;
+        }
+        let Some(player) = crate::root::player::try_player(self.owner) else {
+            return false;
+        };
+        let session = player.main().health.with_untracked(Health::session);
+        let decision = self.store.select(SelectionStep::Reuse { id, session });
+        if decision.outcome != Some(Outcome::Reused(id)) {
+            return false;
+        }
+        admitted();
+        selection::apply(self.owner, decision);
+        true
     }
 
     /// A tune continues after a wait (a guide page, a capacity wait): a new
@@ -438,8 +465,9 @@ impl LiveTuneEpoch {
                 kind: TuneKind::Reopen(kind),
             });
         }
-        let player = crate::root::player::try_player(self.owner)?;
-        let starting = player.starting_selection().map(|id| {
+        crate::root::player::try_player(self.owner)?;
+        let facts = self.store.selection();
+        let starting = facts.starting.map(|id| {
             // A ticket of another window or surface is never ours.
             if self.owner == id.owner && Some(self.surface) == id.surface {
                 id.origin.get()
@@ -453,7 +481,7 @@ impl LiveTuneEpoch {
                 Reopen::Retry => TuneKindWork::Retry,
             },
             main_session: self.main_session(),
-            waiting_for_admission: player.waiting_for_admission(),
+            waiting_for_admission: facts.waiting.is_some(),
             starting,
         });
         Some(TuneRequest {
@@ -474,8 +502,7 @@ impl LiveTuneEpoch {
     }
 
     pub(super) fn waiting_for_admission(self) -> bool {
-        crate::root::player::try_player(self.owner)
-            .is_some_and(|player| player.waiting_for_admission())
+        self.store.selection().waiting.is_some()
     }
 
     pub(super) fn auxiliary(self, kind: TuneKind) -> Option<TuneRequest> {
@@ -538,71 +565,66 @@ impl LiveTuneEpoch {
     }
 }
 
-/// OK or a tap on the focused program: a live one plays (OK on the
-/// channel already playing goes full screen). An available replay plays
-/// from the archive. Other listings open their details.
-pub(crate) fn watch_focused(ui: nsh_core::prelude::Owner) {
-    let Some(surface) = crate::root::player::surface(ui) else {
+/// The ticket a switch delay armed now can release: set while a parked resume
+/// waits for the session on screen. A PIN or an admission in progress owns its
+/// own outcome.
+pub(crate) fn switch_delay_ticket(ui: nsh_core::prelude::Owner) -> Option<u64> {
+    let epoch = LiveTuneEpoch::of(ui)?;
+    if !epoch.has_deferred_reauthorization() || epoch.waiting_for_admission() {
+        return None;
+    }
+    epoch.store.ticket()
+}
+
+/// What browsing tells the window's tune.
+pub(crate) enum BrowseReport {
+    /// A channel was chosen: a pending tune for another one retires.
+    Chose(Option<usize>),
+    /// The viewer returned to the channel on screen.
+    ReturnedToCurrent,
+    /// A switch delay ended with nothing tuned; `ticket` is what
+    /// [`switch_delay_ticket`] answered when it was armed.
+    SwitchDelayCancelled { ticket: u64 },
+}
+
+/// The one entry for browsing into the window's tune. A window without a tune
+/// owner ignores it.
+pub(crate) fn on_browse(ui: nsh_core::prelude::Owner, report: BrowseReport) {
+    let Some(epoch) = LiveTuneEpoch::of(ui) else {
         return;
     };
-    let view = crate::guide::lists::view(ui);
-    let focus = crate::root::guide::focus(ui);
-    let (row, program, now) = (focus.channel, focus.program(&view), focus.now);
-    let Some(channel) = view.channel(row) else {
-        return;
-    };
-    let live = (crate::root::player::playback(ui) == Playback::Live)
-        .then(|| crate::root::player::playing(ui))
-        .flatten();
-    let mut selection = crate::guide::ProgramSelection::for_program(
-        &program,
-        now,
-        view.catchup_days(row),
-        channel,
-        live,
-    );
-    // A player window plays live only: a past program shows its details.
-    if surface != 0 && selection == crate::guide::ProgramSelection::Replay {
-        selection = crate::guide::ProgramSelection::Unavailable;
+    match report {
+        BrowseReport::Chose(channel) => epoch.choose_live(channel),
+        BrowseReport::ReturnedToCurrent => epoch.returned_to_current(),
+        BrowseReport::SwitchDelayCancelled { ticket } => epoch.switch_delay_cancelled(ticket),
     }
-    match crate::guide::lists::select_game_listing(
-        ui,
-        crate::guide::lists::GameListingEntry::GuideOk(selection),
-        channel,
-        program,
-    ) {
-        crate::guide::lists::GameListingRoute::Ordinary => {}
-        crate::guide::lists::GameListingRoute::Watched => return,
-        crate::guide::lists::GameListingRoute::Refused => {
-            selection = crate::guide::ProgramSelection::Unavailable;
-        }
-    }
-    if selection == crate::guide::ProgramSelection::AlreadyLive
-        && let Some(epoch) = LiveTuneEpoch::of(ui)
-    {
-        epoch.choose_live(Some(channel));
-        epoch.returned_to_current();
-    }
-    match selection {
-        crate::guide::ProgramSelection::AlreadyLive
-            if crate::playback::external_player::maybe_open(ui, channel, None) => {}
-        crate::guide::ProgramSelection::AlreadyLive => {
-            crate::root::panels::present_started(ui, crate::root::panels::Started::Watch);
-        }
-        crate::guide::ProgramSelection::Live => {
-            crate::playback::browse_playback::select(ui, channel)
-        }
-        crate::guide::ProgramSelection::Replay => {
-            let list = crate::root::guide::list_id_untracked(ui, &**view.catalog());
-            crate::playback::archive_playback::select(ui, list, channel, program, false);
-        }
-        crate::guide::ProgramSelection::Upcoming | crate::guide::ProgramSelection::Unavailable => {
-            let origin = iptv_presentation::menu::Origin {
-                channel,
-                program_start: program.start,
-            };
-            crate::root::menu::open_description(ui, origin);
-        }
+}
+
+/// What a test reads of the window's main choice.
+#[cfg(test)]
+pub(crate) fn selection_facts(ui: Owner) -> SelectionFacts {
+    LiveTuneEpoch::of(ui)
+        .expect("the window has a tune")
+        .selection()
+}
+
+/// What the window passes its player (`root::player::build_player_store_with`):
+/// its reports and requests to start come to the tune owner, and the tune
+/// store answers the two questions the player asks about the main surface's
+/// pending choice.
+pub(crate) fn player_listener(owner: Owner) -> PlayerListener {
+    let tune = move || owner.run(WindowSet::lookup).tune();
+    PlayerListener {
+        report: std::rc::Rc::new(move |report| on_player_report(owner, report)),
+        start: std::rc::Rc::new(move |intent| {
+            enter(owner, intent);
+        }),
+        staged_on_main: std::rc::Rc::new(move |session| {
+            tune().is_some_and(|tune| tune.staged_on_main(session))
+        }),
+        waiting_on_main: std::rc::Rc::new(move || {
+            tune().is_some_and(|tune| tune.main_request().is_some())
+        }),
     }
 }
 
@@ -612,23 +634,35 @@ pub(crate) fn watch_focused(ui: nsh_core::prelude::Owner) {
 /// earlier, still-running step returned run to their end, each checking its
 /// own ticket (`drop_work`, `StageReleased`) instead of assuming the state it
 /// was decided in.
-pub(crate) fn on_player_report(ui: nsh_core::prelude::Owner, report: PlayerTuneReport) {
+pub(crate) fn on_player_report(ui: nsh_core::prelude::Owner, report: PlayerReport) {
     match report {
-        PlayerTuneReport::Outcome(outcome) => notify(ui, outcome),
-        PlayerTuneReport::LeftLive { surface } => {
+        PlayerReport::SessionPhase {
+            surface,
+            session,
+            phase,
+        } => selection::observe(ui, surface, session, &phase),
+        PlayerReport::SessionContinued {
+            surface,
+            previous,
+            next,
+            kind,
+        } => selection::continued(ui, surface, previous, next, kind),
+        PlayerReport::LeftLive { surface } => {
             if let Some(epoch) = LiveTuneEpoch::of(ui)
                 && epoch.surface == surface
             {
                 epoch.leave();
             }
+            // The tune retired first; the choice it left ends after it.
+            selection::stop(ui, surface);
         }
-        PlayerTuneReport::Reopen {
+        PlayerReport::Reopen {
             surface,
             choice,
             playback,
             kind,
         } => crate::root::sports_tune::retry(ui, surface, *choice, playback, kind),
-        PlayerTuneReport::MainDisplaced { session } => {
+        PlayerReport::MainDisplaced { session } => {
             if let Some(epoch) = LiveTuneEpoch::of(ui) {
                 epoch.send(Event::DeferReauthorization { session });
             }
@@ -935,19 +969,7 @@ impl Tune {
             if let Some(epoch) = LiveTuneEpoch::of(ui) {
                 epoch.send(Event::SurfaceOwned);
             }
-            crate::playback::player::start_main_admitted(
-                ui,
-                channel,
-                playback,
-                self.group,
-                self.request,
-                || {
-                    crate::root::guide::command(
-                        ui,
-                        crate::root::guide::GuideCommand::ResetBrowsePlayback,
-                    );
-                },
-            );
+            selection::start_main(ui, channel, playback, self.group, self.request, None);
         }
         if let Some(reply) = self.reply {
             reply.deliver(channel);
@@ -1071,7 +1093,7 @@ pub(crate) fn admitted(
     }
 }
 
-pub(crate) enum PlayAdmission {
+enum PlayAdmission {
     Admitted,
     Pending,
     Rejected,
@@ -1084,17 +1106,6 @@ fn no_window_capacity(surface: usize) {
             "No provider connection available; stop another stream or check Streams at once",
         ),
     );
-}
-
-/// An auxiliary tile rolls back while its PIN is open. It has no main
-/// selection or live history to commit.
-pub(crate) fn admit_tile(
-    ui: Owner,
-    surface: usize,
-    channel: usize,
-    grant: Option<VerifiedGrant>,
-) -> PlayAdmission {
-    admit_and_reserve_for_play(ui, surface, channel, Playback::Live, grant, None, false)
 }
 
 /// Single synchronous admission-and-reservation gate for `Ui::play` and
@@ -1279,9 +1290,7 @@ fn prompt_for_tune(
             } else {
                 nsh_core::prelude::batch(|| {
                     if crate::root::multiview::restore_tile(ui, surface, channel) {
-                        crate::playback::player::start_surface_with_grant(
-                            ui, surface, channel, grant,
-                        );
+                        tune_surface(ui, Destination::Tile(surface), channel, grant);
                     }
                 });
             }
@@ -1522,7 +1531,7 @@ mod tests {
         let rt = nsh_core::element::Runtime::default();
         let _entered = rt.enter();
         let (ui, (epoch, player)) = create_root(|| {
-            let (store, player) = crate::root::player::build_player_store();
+            let (store, player) = crate::root::player::build_player_store_with(player_listener(Owner::current()));
             crate::stores::window::FixtureStores::default()
                 .with(store)
                 .provide();
@@ -1533,11 +1542,11 @@ mod tests {
         let request = epoch.begin(LiveHistoryTiming::OnFirstReady).unwrap();
         player.reset_watch_history();
         assert!(epoch.continues(request.id));
-        assert!(player.waiting_for_admission());
+        assert!(epoch.selection().waiting.is_some());
 
         crate::playback::player::source_left(ui, crate::playback::player::SourceLeft::Replaced);
         assert!(!epoch.continues(request.id));
-        assert!(!player.waiting_for_admission());
+        assert!(epoch.selection().waiting.is_none());
         ui.dispose();
     }
 
@@ -1552,9 +1561,9 @@ mod tests {
         let runtime = Rc::new(runtime_owner::new_runtime(directory.path().to_owned()));
         let queue = Rc::new(TestQueue::default());
         runtime_owner::with_runtime(runtime.clone(), || {
-            let (ui, (epoch, player)) = create_root(|| {
+            let (ui, (epoch, _player)) = create_root(|| {
                 let epoch = LiveTuneEpoch::new(0);
-                let (store, player) = crate::root::player::build_player_store();
+                let (store, player) = crate::root::player::build_player_store_with(player_listener(Owner::current()));
                 let parental = ParentalStore::new(
                     StubParental { locked: false },
                     QueuePort(Rc::clone(&queue)),
@@ -1595,10 +1604,10 @@ mod tests {
             let replacement = catalog(7, "replacement", false);
             assert_eq!(replacement.find_channel(&key), Some(0));
             runtime.set_test_schedule(Rc::new(replacement));
-            assert!(epoch.continues(id) && player.waiting_for_admission());
+            assert!(epoch.continues(id) && epoch.selection().waiting.is_some());
             queue.pump();
             assert!(!epoch.continues(id));
-            assert!(!player.waiting_for_admission());
+            assert!(epoch.selection().waiting.is_none());
             ui.dispose();
         });
     }
@@ -1838,5 +1847,311 @@ mod tests {
 
         sub_owner.dispose();
         main_owner.dispose();
+    }
+    /// `LiveTuneEpoch::on_switch_cancel` as `browse_playback::arm` uses it: a
+    /// switch delay is armed while a resume is parked, something clears the
+    /// delay (a menu opening takes the focus off the channel), and the timer
+    /// finds the delay gone. Each test names the order it pins, so a rewrite
+    /// that carries the same facts as data instead of a closure has to keep it.
+    mod switch_cancel {
+        use super::*;
+        use crate::playback::browse_playback::tests::catalog;
+        use crate::root::guide::GuideCommand;
+        use crate::stores::fakes::playback_controllers_tests::{FixtureStores, run_headless_timer};
+        use iptv_presentation::browse_playback::{Policy, Surface, Target as BrowseTarget};
+        use std::sync::{Arc, Mutex};
+        use std::time::Duration;
+
+        const DELAY_MS: u64 = 750;
+        /// The tests' own observation, taken after the delay's timer.
+        const OBSERVE_MS: u64 = DELAY_MS + 100;
+
+        /// What was true after the delay's timer ran.
+        #[derive(Clone, Copy, Debug)]
+        struct Seen {
+            restores: usize,
+            still_parked: bool,
+            delay_pending: bool,
+        }
+
+        type Observed = Arc<Mutex<Option<Seen>>>;
+
+        struct Armed {
+            ui: Owner,
+            epoch: LiveTuneEpoch,
+            /// The ticket the delay was armed under.
+            ticket: u64,
+            /// The session that is parked and on screen.
+            session: u64,
+            restores: Rc<Cell<usize>>,
+        }
+
+        /// A window with a main session on screen, its choice's resume parked
+        /// (the host deferred the reauthorization), no admission waiting, and a
+        /// switch delay running on a channel: the state `arm` finds.
+        fn parked_with_delay_running(fx: &FixtureStores) -> Armed {
+            let ui = fx.owner;
+            let epoch = ui.run(|| {
+                let epoch = LiveTuneEpoch::new(0);
+                epoch.provide();
+                epoch
+            });
+            let restores = Rc::new(Cell::new(0));
+            ui.run(|| {
+                nsh_core::prelude::provide_context(RestoreProbe(Rc::clone(&restores)));
+            });
+            let mut session = 0;
+            fx.player
+                .main()
+                .health
+                .update(|health| session = health.start(true, 1_000));
+            let tune = epoch.begin(LiveHistoryTiming::OnFirstReady).unwrap();
+            let ticket = tune.id.origin.get();
+            epoch.send(Event::Hold(Work {
+                ticket,
+                surface: tune.id.surface,
+                kind: TuneKindWork::Select,
+                stage: None,
+            }));
+            epoch.send(Event::DeferReauthorization { session });
+            // The choice is admitted and on screen: nothing waits for admission.
+            epoch.store.select(SelectionStep::Supersede);
+            assert!(epoch.has_parked_resume() && epoch.has_deferred_reauthorization());
+            assert!(epoch.is_current(ticket) && !epoch.waiting_for_admission());
+
+            let channel = capture_live(&catalog(7, "first", false), 0).unwrap();
+            let target = BrowseTarget {
+                channel,
+                source: Some(7),
+                surface: Surface::Overlay,
+            };
+            let policy = Policy {
+                autoplay: true,
+                delay_ms: DELAY_MS,
+                fullscreen_ms: 0,
+                stay: true,
+            };
+            let now = crate::root::shared::now_ms(ui);
+            crate::root::guide::command(
+                ui,
+                GuideCommand::BrowseFocus {
+                    target: Some(target),
+                    policy,
+                    now_ms: now,
+                    playing_live_key: None,
+                },
+            );
+            crate::root::guide::command(ui, GuideCommand::BrowseSelect(now));
+            assert!(crate::root::guide::browse_playback_untracked(ui).tune_pending());
+            Armed {
+                ui,
+                epoch,
+                ticket,
+                session,
+                restores,
+            }
+        }
+
+        /// Arms the timer as the guide does on any activity.
+        fn arm(armed: &Armed) {
+            crate::playback::browse_playback::activity(armed.ui);
+            assert_eq!(
+                crate::root::guide::browse_deadline_untracked(armed.ui),
+                Some(crate::root::shared::now_ms(armed.ui) + DELAY_MS)
+            );
+        }
+
+        /// A menu opening takes the focus off the channel: the preview delay
+        /// goes without a Tune effect.
+        fn menu_clears_the_delay(armed: &Armed) {
+            let ui = armed.ui;
+            crate::root::guide::command(
+                ui,
+                GuideCommand::BrowseFocus {
+                    target: None,
+                    policy: Policy::default(),
+                    now_ms: crate::root::shared::now_ms(ui),
+                    playing_live_key: None,
+                },
+            );
+            assert!(!crate::root::guide::browse_playback_untracked(ui).tune_pending());
+            assert_eq!(crate::root::guide::browse_deadline_untracked(ui), None);
+        }
+
+        /// Observes after the delay's own timer (the later alarm of the same
+        /// manual clock, so it runs after it).
+        fn observe_after_the_timer(armed: &Armed) -> Observed {
+            let seen: Observed = Arc::default();
+            let out = Arc::clone(&seen);
+            let (ui, epoch, restores) = (armed.ui, armed.epoch, Rc::clone(&armed.restores));
+            ui.run(|| {
+                drop(nsh_core::prelude::set_timeout(
+                    Duration::from_millis(OBSERVE_MS),
+                    move || {
+                        *out.lock().unwrap() = Some(Seen {
+                            restores: restores.get(),
+                            still_parked: epoch.has_parked_resume(),
+                            delay_pending: crate::root::guide::browse_playback_untracked(ui)
+                                .tune_pending(),
+                        });
+                    },
+                ));
+            });
+            seen
+        }
+
+        /// `restores`: how many times the parked resume was carried out.
+        /// `still_parked`: whether a resume is parked afterwards, when the
+        /// test claims it (a restore reopens the session, which parks it
+        /// again for its own admission, so a released resume claims nothing).
+        fn run(
+            restores: usize,
+            still_parked: Option<bool>,
+            why: &'static str,
+            scenario: impl FnOnce(&FixtureStores) -> Observed + Send + 'static,
+        ) {
+            run_headless_timer(Duration::from_millis(OBSERVE_MS + 100), move |runtime| {
+                let fx = FixtureStores::new(runtime);
+                let seen = scenario(&fx);
+                Box::new(move || {
+                    let seen = seen.lock().unwrap().expect("the observation timer ran");
+                    assert_eq!(seen.restores, restores, "{why}");
+                    if let Some(parked) = still_parked {
+                        assert_eq!(seen.still_parked, parked, "{why}: parked afterwards");
+                    }
+                    assert!(!seen.delay_pending, "{why}: the delay stayed cleared");
+                })
+            });
+        }
+
+        /// ORDER: the timer finds the delay gone (the menu cleared it after
+        /// the closure was made at arm time), checks the delay after its own
+        /// revalidation, and only then releases the parked resume, once, for
+        /// the session that is on screen.
+        #[test]
+        fn a_delay_cleared_by_a_menu_releases_the_parked_resume_once_when_its_timer_fires() {
+            run(
+                1,
+                None,
+                "the cancelled delay resumes the parked session",
+                |fx| {
+                    let armed = parked_with_delay_running(fx);
+                    arm(&armed);
+                    menu_clears_the_delay(&armed);
+                    assert_eq!(armed.restores.get(), 0, "not before the timer");
+                    assert!(armed.epoch.has_parked_resume(), "still parked until then");
+                    observe_after_the_timer(&armed)
+                },
+            );
+        }
+
+        /// ORDER: the closure carries the ticket read when the delay was
+        /// armed; a newer choice that replaced the tune in between has
+        /// advanced the generation, so the timer's release is refused (the
+        /// resume stays parked for the choice that now owns it). The resume
+        /// is still parked on the session on screen, so only the ticket
+        /// refuses it.
+        #[test]
+        fn a_delay_cleared_after_a_replacement_leaves_the_parked_resume_to_the_newer_choice() {
+            run(
+                0,
+                Some(true),
+                "a stale ticket does not release the resume",
+                |fx| {
+                    let armed = parked_with_delay_running(fx);
+                    arm(&armed);
+                    assert_eq!(armed.epoch.advance(), armed.ticket + 1);
+                    assert!(!armed.epoch.is_current(armed.ticket), "the ticket is stale");
+                    assert!(
+                        armed.epoch.has_parked_resume()
+                            && armed.epoch.has_deferred_reauthorization(),
+                        "the session on screen is still the parked one"
+                    );
+                    menu_clears_the_delay(&armed);
+                    observe_after_the_timer(&armed)
+                },
+            );
+        }
+
+        /// ORDER, at the timer: admission that began after the delay was armed
+        /// is read when the timer fires (not when the closure was made), and
+        /// it owns the outcome, so nothing is released.
+        #[test]
+        fn a_delay_cleared_while_admission_waits_by_the_timer_leaves_the_outcome_to_admission() {
+            run(
+                0,
+                Some(true),
+                "admission waiting at the timer owns the outcome",
+                |fx| {
+                    let armed = parked_with_delay_running(fx);
+                    arm(&armed);
+                    menu_clears_the_delay(&armed);
+                    // The same choice's admission starts waiting again (a PIN or a
+                    // capacity wait): same ticket, so only the flag refuses it.
+                    let id = armed
+                        .epoch
+                        .work_id(armed.epoch.main_request().unwrap())
+                        .unwrap();
+                    armed.epoch.store.select(SelectionStep::Request(id));
+                    assert!(armed.epoch.is_current(armed.ticket));
+                    assert!(armed.epoch.waiting_for_admission());
+                    observe_after_the_timer(&armed)
+                },
+            );
+        }
+
+        /// ORDER, at arm time: admission already waiting when the delay is
+        /// armed means no closure is made at all; admission finishing before
+        /// the timer does not bring one back, so nothing is released.
+        #[test]
+        fn a_delay_armed_while_admission_waits_never_releases_the_parked_resume() {
+            run(
+                0,
+                Some(true),
+                "no closure is made while admission waits",
+                |fx| {
+                    let armed = parked_with_delay_running(fx);
+                    let id = armed
+                        .epoch
+                        .work_id(armed.epoch.main_request().unwrap())
+                        .unwrap();
+                    armed.epoch.store.select(SelectionStep::Request(id));
+                    assert!(armed.epoch.on_switch_cancel().is_none());
+                    arm(&armed);
+                    menu_clears_the_delay(&armed);
+                    // Admission completes before the timer fires.
+                    armed.epoch.store.select(SelectionStep::Supersede);
+                    assert!(!armed.epoch.waiting_for_admission());
+                    assert!(armed.epoch.on_switch_cancel().is_some(), "now it would");
+                    observe_after_the_timer(&armed)
+                },
+            );
+        }
+
+        /// ORDER, at the timer: the session that is on screen is read when
+        /// the timer fires; if another session took the surface since, the
+        /// parked one is not released over it.
+        #[test]
+        fn a_delay_cleared_after_another_session_took_the_screen_releases_nothing() {
+            run(
+                0,
+                Some(true),
+                "the parked session is no longer the one on screen",
+                |fx| {
+                    let armed = parked_with_delay_running(fx);
+                    arm(&armed);
+                    menu_clears_the_delay(&armed);
+                    let mut next = 0;
+                    fx.player
+                        .main()
+                        .health
+                        .update(|health| next = health.start(true, 2_000));
+                    assert_ne!(next, armed.session);
+                    assert!(armed.epoch.is_current(armed.ticket));
+                    assert!(!armed.epoch.has_deferred_reauthorization());
+                    observe_after_the_timer(&armed)
+                },
+            );
+        }
     }
 }

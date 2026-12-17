@@ -12,7 +12,6 @@
 //! blocked one, or one the store no longer has starts as before, once the
 //! guide is shown (`player::source_ready`).
 
-use crate::kit::tune_ticket::TuneGroup;
 use iptv_core::playback::PlaySource;
 use iptv_guide::combined::{CombinedSchedule, qualified_key, split_key};
 use iptv_guide::playback::{Resolution, resolve};
@@ -144,12 +143,7 @@ pub(crate) fn start(ui: Owner, focus: GuideFocus, resolve: impl FnOnce() -> Opti
         if !player.resume_pending() {
             return;
         }
-        crate::playback::tune_entry::tune_channel(
-            ui,
-            channel,
-            Playback::Live,
-            TuneGroup::Saved(group.clone()),
-        );
+        crate::playback::tune_entry::resume_channel(ui, channel, group.clone());
         if crate::root::player::playing_untracked(ui) != Some(channel) {
             return;
         }
@@ -319,12 +313,7 @@ pub fn adopt(ui: nsh_core::prelude::Owner) -> bool {
     if !requested {
         // It closed meanwhile (stopped, or failed for good): start it as
         // the guide has it.
-        crate::playback::tune_entry::tune_channel(
-            ui,
-            channel,
-            Playback::Live,
-            TuneGroup::Saved(early.group),
-        );
+        crate::playback::tune_entry::resume_channel(ui, channel, early.group);
     }
     crate::root::panels::present_started(ui, crate::root::panels::Started::InPlace);
     true

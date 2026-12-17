@@ -330,9 +330,9 @@ pub fn retry_surface(
             );
             return;
         }
-        crate::root::player::report_to_tune(
+        crate::root::player::report(
             ui,
-            crate::stores::player::PlayerTuneReport::Reopen {
+            crate::stores::player::PlayerReport::Reopen {
                 surface,
                 choice: Box::new(attempt.choice),
                 playback: attempt.playback,
@@ -365,7 +365,15 @@ pub fn retry_surface(
         .health
         .update(|health| session = health.retry_now(now));
     if surface == 0 {
-        player.rebind_selection(ui, previous, session, Reopen::Retry);
+        crate::root::player::report(
+            ui,
+            crate::stores::player::PlayerReport::SessionContinued {
+                surface,
+                previous,
+                next: session,
+                kind: Reopen::Retry,
+            },
+        );
     }
     begin_recovery(surface);
     open(ui, surface, session, preference, seek_position);

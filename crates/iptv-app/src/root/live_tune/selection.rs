@@ -2,7 +2,7 @@
 
 use iptv_core::{live::Identity, parental::Target};
 use iptv_presentation::{
-    playback::{LiveHistoryTiming, Outcome},
+    playback::{Decision, LiveHistoryTiming, Outcome, Reopen},
     playback_health::Phase,
 };
 use nsh_core::prelude::{Owner, batch, untracked};
@@ -10,14 +10,16 @@ use nsh_core::prelude::{Owner, batch, untracked};
 use super::{Link, LiveTuneEpoch};
 use crate::{
     Playback,
-    kit::tune_ticket::{TuneGroup, TuneId, TuneIntent},
+    kit::tune_ticket::{TuneGroup, TuneId, TuneIntent, TuneKind, TuneRequest},
+    playback::player::PreparedSports,
+    stores::tune::{LiveHistory, SelectionStep},
 };
 use iptv_presentation::playback::tune::Event;
 
 /// The one trigger for what follows an outcome (the Sports follow-up and the
 /// deferred tile prompts). Every outcome reaches it here: the tune's own
-/// steps and the player's report. Nothing else calls `on_outcome`, so moving
-/// the selection out of the player moves only its callers.
+/// steps and what it makes of the player's reports. Nothing else calls
+/// `on_outcome`.
 /// The holder has already consumed this transition. Deliver it directly
 /// after releasing its borrow, including when admission finishes inline.
 pub(crate) fn notify(ui: Owner, outcome: Option<Outcome<TuneId>>) {
@@ -57,16 +59,35 @@ pub(crate) fn current_channel(ui: Owner) -> Option<Identity> {
 pub(crate) fn played_live_key(ui: Owner) -> Option<String> {
     let key = current_key(ui)?;
     let player = crate::root::player::try_player(ui)?;
+    let abandoned =
+        untracked(|| LiveTuneEpoch::of(ui)).and_then(|epoch| epoch.selection().abandoned);
     (crate::root::player::playback(ui) == Playback::Live
         && player
             .main()
             .health
-            .with(|health| health.played() && !player.abandoned(health.session())))
+            .with(|health| health.played() && abandoned != Some(health.session())))
     .then_some(key)
 }
 
+/// While a live start is provisional, Previous means the last channel that
+/// earned history. Otherwise use the one before it. The history is the
+/// player's, read as a tracked value; the start is the tune's.
 pub(crate) fn previous_key(ui: Owner) -> Option<String> {
-    crate::root::player::try_player(ui)?.previous_key()
+    let player = crate::root::player::try_player(ui)?;
+    let provisional =
+        untracked(|| LiveTuneEpoch::of(ui)).and_then(|epoch| epoch.selection().provisional);
+    player.with_history(|history| {
+        let current = history.current();
+        if provisional
+            .as_deref()
+            .is_some_and(|pending| Some(pending) != current)
+        {
+            current
+        } else {
+            history.previous()
+        }
+        .map(str::to_owned)
+    })
 }
 
 fn ready_key(ui: Owner) -> Option<String> {
@@ -87,7 +108,7 @@ pub(crate) fn ready_replay_key(ui: Owner) -> Option<String> {
 }
 
 pub(crate) fn starting(ui: Owner, id: TuneId) -> bool {
-    crate::root::player::try_player(ui).and_then(|player| player.starting_selection()) == Some(id)
+    LiveTuneEpoch::of(ui).and_then(|epoch| epoch.selection().starting) == Some(id)
 }
 
 /// Same-channel guide selections can use the already authorized live
@@ -154,14 +175,12 @@ pub(crate) fn cancel(ui: Owner, id: TuneId, prior: Option<PriorLive>) {
     let Some(epoch) = LiveTuneEpoch::of(ui).filter(|epoch| epoch.continues(id)) else {
         return;
     };
-    let Some(player) = crate::root::player::try_player(ui) else {
-        return;
-    };
     let session = crate::playback::player::main_session(ui);
     // C can still be waiting while the superseded B occupies the surface.
     // In that case Back restores A, just as it would during B's own start.
-    let displaced = player.starting_selection() == Some(id)
-        || session.is_some_and(|session| player.abandoned(session));
+    let facts = epoch.selection();
+    let displaced =
+        facts.starting == Some(id) || session.is_some_and(|session| facts.abandoned(session));
     // The prior channel, asked for by the state when the choice displaced
     // a stream: answers whether nothing replaced the displaced session.
     let try_prior = || {
@@ -178,9 +197,10 @@ pub(crate) fn cancel(ui: Owner, id: TuneId, prior: Option<PriorLive>) {
         }
         // A missing or newly locked preview must not let an abandoned source
         // publish. Never stop a replacement, including one waiting for a PIN.
+        let facts = epoch.selection();
         crate::playback::player::main_session(ui) == session
-            && !player.waiting_for_admission()
-            && player.starting_selection().is_none()
+            && facts.waiting.is_none()
+            && facts.starting.is_none()
     };
     epoch.send_with(
         Event::Back {
@@ -197,7 +217,7 @@ pub(crate) fn cancel(ui: Owner, id: TuneId, prior: Option<PriorLive>) {
 
 /// Prefer the remembered game on the previous live channel.
 pub(crate) fn previous_channel(ui: Owner) -> bool {
-    let Some(key) = crate::root::player::player(ui).previous_key() else {
+    let Some(key) = previous_key(ui) else {
         return false;
     };
     let Some(channel) = crate::wiring::runtime_owner::schedule().find_channel(&key) else {
@@ -224,4 +244,132 @@ pub(crate) fn previous_channel(ui: Owner) -> bool {
         );
     }
     started
+}
+
+/// Carries out what a selection step decided, after its borrow is released:
+/// the history entry it earned (the player writes it, if the channel is still
+/// on screen), then the outcome.
+pub(super) fn apply(ui: Owner, decision: Decision<TuneId, LiveHistory>) {
+    if let Some(LiveHistory {
+        key,
+        group,
+        keep_group,
+    }) = decision.history
+        && let Some(player) = crate::root::player::try_player(ui)
+    {
+        player.record_live_history(ui, key, group, keep_group);
+    }
+    notify(ui, decision.outcome);
+}
+
+/// The main surface's session reached `phase`: the choice bound to it
+/// completes or ends.
+pub(super) fn observe(ui: Owner, surface: usize, session: u64, phase: &Phase) {
+    if surface != 0 {
+        return;
+    }
+    if let Some(epoch) = LiveTuneEpoch::of(ui) {
+        apply(
+            ui,
+            epoch
+                .store
+                .select(SelectionStep::Observe { session, phase }),
+        );
+    }
+}
+
+/// An explicit reopening moved the choice to a new session: its Sports
+/// replay moves with it.
+pub(super) fn continued(ui: Owner, surface: usize, previous: u64, next: u64, kind: Reopen) {
+    if surface != 0 {
+        return;
+    }
+    if let Some(epoch) = LiveTuneEpoch::of(ui) {
+        epoch.store.select(SelectionStep::Rebind {
+            previous,
+            next,
+            kind,
+        });
+    }
+    crate::root::sports_watch::rebind_replay(ui, previous, next);
+}
+
+/// The main surface left live play: its choice ends, and so does its binding.
+pub(super) fn stop(ui: Owner, surface: usize) {
+    if surface != 0 {
+        return;
+    }
+    if let Some(epoch) = LiveTuneEpoch::of(ui) {
+        notify(ui, epoch.store.select(SelectionStep::Stop).outcome);
+    }
+}
+
+/// Starts the main surface: the player mints the session, the choice binds to
+/// it, the player opens it. The bind stays between the two, so a start that
+/// fails while it opens still ends the choice it was bound to.
+pub(crate) fn start_main(
+    ui: Owner,
+    channel: usize,
+    playback: Playback,
+    group: TuneGroup,
+    request: TuneRequest,
+    prepared: Option<PreparedSports>,
+) {
+    let Some(begun) = crate::playback::player::begin_main(ui, channel, playback, || {
+        crate::root::guide::command(ui, crate::root::guide::GuideCommand::ResetBrowsePlayback);
+    }) else {
+        return;
+    };
+    match request.kind {
+        TuneKind::Select(timing) => {
+            let history = begun
+                .key
+                .clone()
+                .filter(|_| begun.live())
+                .map(|key| live_history(ui, channel, group, key));
+            if let Some(epoch) = LiveTuneEpoch::of(ui) {
+                let step = SelectionStep::Bind {
+                    id: request.id,
+                    session: begun.session,
+                    timing,
+                    history,
+                };
+                apply(ui, epoch.store.select(step));
+                if !begun.live() && epoch.selection().starting == Some(request.id) {
+                    crate::root::sports_watch::bind_replay(ui, request.id);
+                }
+            }
+        }
+        TuneKind::Reopen(kind) => continued(ui, 0, begun.previous, begun.session, kind),
+    }
+    crate::playback::player::open_main(ui, begun, prepared);
+}
+
+fn live_history(ui: Owner, channel: usize, group: TuneGroup, key: String) -> LiveHistory {
+    let keep_group = matches!(group, TuneGroup::Continue);
+    let group = match group {
+        TuneGroup::Saved(group) => group,
+        TuneGroup::Current | TuneGroup::Zap | TuneGroup::Continue => {
+            use iptv_presentation::lists::Entry;
+
+            let view = untracked(|| crate::guide::lists::view(ui));
+            let catalog = &**view.catalog();
+            let group = if view.list().row_of(channel).is_some() {
+                match Entry::at(view.list().entry()) {
+                    Entry::Group(group) => Some(group),
+                    _ => None,
+                }
+            } else if matches!(group, TuneGroup::Zap) {
+                iptv_core::lists::group_of(catalog, channel)
+            } else {
+                None
+            };
+            group.map(|index| catalog.group_key(index))
+        }
+    };
+    LiveHistory {
+        key,
+        group,
+        keep_group,
+    }
 }
