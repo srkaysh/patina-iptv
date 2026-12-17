@@ -3,6 +3,7 @@ use crate::kit::tune_ticket::TuneGroup;
 use crate::{Playback, ViewMode, host, kit::i18n::tr};
 use iptv_core::guide::{Program, Schedule};
 use iptv_core::parental::Target;
+use iptv_guide::choice::DelayedChoice;
 use iptv_guide::playback::ResolutionAuthority;
 use iptv_presentation::external_player::{Handoff, transfer_held, unresolved};
 use iptv_presentation::lists::{Entry, ListId};
@@ -134,7 +135,8 @@ impl Drop for PendingHandoff {
 }
 
 struct PreviousPlayback {
-    key: String,
+    /// The live channel it was on: its key and the whole authority it had.
+    channel: DelayedChoice,
     authority: ResolutionAuthority,
     archive: Option<crate::playback::player::PendingArchive>,
     mode: ViewMode,
@@ -156,7 +158,7 @@ impl PreviousPlayback {
             )?),
         };
         Some(Self {
-            key: schedule.channel_key(channel)?,
+            channel: DelayedChoice::live(&*schedule, schedule.channel_key(channel)?)?,
             authority,
             archive,
             mode: crate::root::chrome::mode_untracked(ui),
@@ -164,10 +166,7 @@ impl PreviousPlayback {
     }
 
     fn remap(&self, schedule: &dyn Schedule) -> Option<(usize, Playback)> {
-        let channel = schedule.find_channel(&self.key)?;
-        if Runtime::playback_authority(schedule, channel).as_ref() != Some(&self.authority) {
-            return None;
-        }
+        let channel = self.channel.remap(schedule)?.row();
         match &self.archive {
             Some(archive) => archive.remap(schedule),
             None => Some((channel, Playback::Live)),
@@ -321,7 +320,10 @@ pub(crate) fn open_from(
     else {
         return unresolved(archive_choice);
     };
-    let Some(channel_key) = schedule.channel_key(channel) else {
+    let Some(same_channel) = schedule
+        .channel_key(channel)
+        .and_then(|key| DelayedChoice::live(&*schedule, key))
+    else {
         return unresolved(archive_choice);
     };
     if !available {
@@ -334,15 +336,13 @@ pub(crate) fn open_from(
     let clock = iptv_runtime::time::playback_clock(crate::kit::clock::wall_unix(), at);
     let epoch = schedule.epoch_unix();
     let epg_offset = epg.epg_offset_minutes(local);
-    let expected = authority.clone();
+    let expected = authority;
     let guarded = choice.clone();
     let resolve = move || {
         let schedule = crate::wiring::runtime_owner::schedule();
-        let channel = schedule.find_channel(&channel_key)?;
+        let channel = same_channel.remap(&*schedule)?.row();
         let (epg, local) = iptv_guide::combined::epg_channel(&*schedule, channel)?;
-        if epg.resolution_authority(local).as_ref() != Some(&authority)
-            || (archive.is_some() && epg.epg_offset_minutes(local) != epg_offset)
-        {
+        if archive.is_some() && epg.epg_offset_minutes(local) != epg_offset {
             return None;
         }
         let (archive, clock) = if let Some(choice) = &choice {
@@ -568,7 +568,7 @@ mod previous_playback_tests {
 
     fn previous(schedule: &dyn Schedule, archive: Option<PendingArchive>) -> PreviousPlayback {
         PreviousPlayback {
-            key: schedule.channel_key(0).unwrap(),
+            channel: DelayedChoice::live(schedule, schedule.channel_key(0).unwrap()).unwrap(),
             authority: Runtime::playback_authority(schedule, 0).unwrap(),
             archive,
             mode: ViewMode::Guide,
