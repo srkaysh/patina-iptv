@@ -154,9 +154,9 @@ fn wait_rejected(app: &mut Headless, before: u64) {
     step(app.run_for(Duration::ZERO));
 }
 
-/// Plays Local A from the guide in full screen, with the fake receiver
-/// installed for the process.
-fn playing_local_a(
+/// The guide with nothing playing, with the fake receiver installed for the
+/// process.
+fn launched(
     home: crate::isolated::Home,
     tv: &GeneratedTv,
     connections: Option<i64>,
@@ -164,7 +164,7 @@ fn playing_local_a(
 ) -> (Server, Fixture) {
     iptv_app::install_test_cast_port(Arc::new(tv.clone()));
     let server = streams();
-    let mut fixture = launch_prepared(
+    let fixture = launch_prepared(
         home,
         &server,
         archive,
@@ -190,6 +190,18 @@ fn playing_local_a(
         },
         |_| {},
     );
+    (server, fixture)
+}
+
+/// Plays Local A from the guide in full screen, with the fake receiver
+/// installed for the process.
+fn playing_local_a(
+    home: crate::isolated::Home,
+    tv: &GeneratedTv,
+    connections: Option<i64>,
+    archive: bool,
+) -> (Server, Fixture) {
+    let (server, mut fixture) = launched(home, tv, connections, archive);
     let app = &mut fixture.app;
     let before = iptv_app::player_opens(0);
     step(app.press("id:guide-row >> label:Local A"));
@@ -439,6 +451,73 @@ fn a_sports_tile_with_no_capacity_says_so() {
         !iptv_app::player_has_source(1),
         "no connection is free for a tile"
     );
+}
+
+const NO_CAPACITY_RECORDING: &str =
+    "No provider connection available while recording; stop a recording or check Streams at once";
+
+/// Records the guide's current program from its menu, with nothing playing,
+/// and waits until the store holds a running job: the recording then holds a
+/// provider connection of its own.
+fn record_from_the_guide(fixture: &mut Fixture) {
+    let app = &mut fixture.app;
+    step(app.wait_for("id:guide-header-program"));
+    crate::personalization::open_program_menu(app);
+    step(app.press("id:menu-panel >> label:Record"));
+    let path = fixture.path.clone();
+    step(crate::isolated::wait_outside(
+        &mut fixture.app,
+        "the recording is running",
+        WAIT,
+        || {
+            crate::isolated::open_database(&path).is_ok_and(|store| {
+                store.recording_jobs().is_ok_and(|jobs| {
+                    jobs.iter()
+                        .any(|job| job.status == iptv_core::recording::Status::Recording)
+                })
+            })
+        },
+    ));
+}
+
+/// A recording holds the account's one connection while nothing plays, so a
+/// Sports start finds none free and says so with the main surface's line
+/// (B4b, t-1; the tile pin above shares the branch).
+#[test]
+fn a_sports_main_start_while_a_recording_holds_the_account_says_so() {
+    let Some(home) = sports_home!() else { return };
+    let tv = GeneratedTv::default();
+    let (_server, mut fixture) = launched(home, &tv, Some(1), false);
+    record_from_the_guide(&mut fixture);
+    let app = &mut fixture.app;
+
+    open_loaded_hub(app);
+    let opens = iptv_app::player_opens(0);
+    let rejected = iptv_app::sports_rejections();
+    select(app);
+    wait_rejected(app, rejected);
+    wait_text(app, "toast-bubble", NO_CAPACITY_RECORDING);
+    assert_eq!(
+        iptv_app::player_opens(0),
+        opens,
+        "no player opens for a refused Sports start"
+    );
+}
+
+/// The control: with a second connection the same recording and the same
+/// Sports start open the game, so the refusal above is the account's.
+#[test]
+fn a_sports_main_start_with_a_recording_and_a_connection_to_spare_opens_the_player() {
+    let Some(home) = sports_home!() else { return };
+    let tv = GeneratedTv::default();
+    let (_server, mut fixture) = launched(home, &tv, Some(2), false);
+    record_from_the_guide(&mut fixture);
+    let app = &mut fixture.app;
+
+    open_loaded_hub(app);
+    let opens = iptv_app::player_opens(0);
+    select(app);
+    wait_open(app, opens);
 }
 
 /// Casting, a Sports game cannot be added as a tile: the hub's menu offers no

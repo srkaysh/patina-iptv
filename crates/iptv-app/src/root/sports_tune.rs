@@ -1071,9 +1071,9 @@ fn prepare(
         // The new admission proves the original event, source and exact airing.
         // Its row can move while the relay prepares the selected stream.
         let Some((channel, current)) = request.selection(&admission) else {
-            // The request is current (checked above), so the airing's row is
-            // what moved.
-            guide_time_changed();
+            // Revalidation and this lookup read the same guide and store in one
+            // continuation, so a moved airing fails revalidation first (the
+            // notice above); this arm is a race with a publish and says nothing.
             request.reject();
             return;
         };
