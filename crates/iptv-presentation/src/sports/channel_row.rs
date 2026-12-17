@@ -10,10 +10,7 @@ use iptv_core::sports::{EventStatus, WatchStatus};
 
 /// Whether a game can still be played: it was not called off and is not over.
 pub fn still_to_be_played(status: EventStatus) -> bool {
-    !matches!(
-        status,
-        EventStatus::Canceled | EventStatus::Final | EventStatus::Postponed
-    )
+    status.offers_reminder()
 }
 
 /// Whether a game is still before kickoff: it has a start that has not

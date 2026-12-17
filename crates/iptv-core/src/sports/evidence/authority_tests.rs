@@ -1,7 +1,7 @@
 use super::*;
 use crate::{
     live::Identity,
-    sports::{Interval, Team},
+    sports::{EventStatus, Interval, Team},
 };
 
 fn verified_fixture() -> (Event, Evidence) {

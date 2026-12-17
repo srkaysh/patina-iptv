@@ -247,3 +247,121 @@ fn channel() -> Identity {
 fn interval() -> Interval {
     Interval::new(0, 120).expect("generated airing")
 }
+
+// --- The keys of one game (logic plan wave 2, lane "alias") ----------------
+//
+// Four copies spelled this rule over the raw redirect tables: the Search
+// aliases (`root/sports.rs`), the cancel-a-reminder keys (`root/sports.rs`),
+// the viewer's answer keys (`root/sports_watch.rs`) and the advance alarm's
+// aliases (`iptv-runtime/src/sports/reminders.rs`). The expected values below
+// were first asserted against each copy as it was written (commit
+// "Characterize the four spellings ..."); now one set of helpers serves all.
+
+/// `a` is the displayed game; `b` and `c` redirect to it; `d` is a projected
+/// alias of it; `e` stands alone.
+fn merged_game() -> (EventLinks, [EventKey; 5]) {
+    let records = [
+        record("game-a", Some(1)),
+        record("game-b", Some(2)),
+        record("game-c", Some(3)),
+        record("game-e", Some(5)),
+    ];
+    let links = EventLinks::from_verified(
+        &records,
+        &[
+            link(&records[1], &records[0]),
+            link(&records[2], &records[0]),
+        ],
+    );
+    let d = EventKey("game-d".into());
+    let links = links.with_projection([(d.clone(), records[0].key.clone())].into());
+    let [a, b, c, e] = records.map(|record| record.key);
+    (links, [a, b, c, d, e])
+}
+
+fn aliases(links: &EventLinks, game: &EventKey) -> Vec<EventKey> {
+    links.aliases_of(game).cloned().collect()
+}
+
+#[test]
+fn search_lists_a_games_redirected_originals_before_its_projected_aliases() {
+    let (links, [a, b, c, d, e]) = merged_game();
+    assert_eq!(aliases(&links, &a), [b.clone(), c.clone(), d.clone()]);
+    assert_eq!(aliases(&links, &b), []);
+    assert_eq!(aliases(&links, &e), []);
+    let by_game = links.aliases_by_game();
+    assert_eq!(by_game.len(), 1);
+    assert_eq!(by_game[&a], [&b, &c, &d]);
+}
+
+#[test]
+fn a_viewers_answer_is_kept_under_the_game_and_every_alias_whichever_key_asked() {
+    let (links, [a, b, c, d, e]) = merged_game();
+    let all = [a.clone(), b.clone(), c.clone(), d.clone()];
+    for asked in &all {
+        assert_eq!(links.keys_of(asked), all, "asked as {asked:?}");
+    }
+    assert_eq!(links.keys_of(&e), std::slice::from_ref(&e));
+    let unknown = EventKey("game-unknown".into());
+    assert_eq!(links.keys_of(&unknown), [unknown]);
+}
+
+#[test]
+fn every_original_is_shown_as_the_game_it_belongs_to() {
+    let (links, [a, b, c, d, e]) = merged_game();
+    for original in [&a, &b, &c, &d] {
+        assert_eq!(links.game_of(original), &a, "{original:?}");
+    }
+    assert_eq!(links.game_of(&e), &e);
+    let unknown = EventKey("game-unknown".into());
+    assert_eq!(links.game_of(&unknown), &unknown);
+}
+
+#[test]
+fn the_advance_alarm_claims_aliases_only_when_a_projected_alias_consolidates_them() {
+    // The runtime keeps this extra condition; it reads the aliases from here.
+    fn claimed(links: &EventLinks, event: &EventKey) -> Vec<EventKey> {
+        let found: Vec<_> = links.aliases_of(event).collect();
+        let consolidated = found
+            .iter()
+            .any(|alias| links.canonical(alias) != Some(event));
+        if consolidated {
+            found.into_iter().cloned().collect()
+        } else {
+            Vec::new()
+        }
+    }
+    let (links, [a, b, c, d, _e]) = merged_game();
+    assert_eq!(claimed(&links, &a), [b, c, d]);
+    // With no projected alias, the redirected originals are dropped: the
+    // store's own redirect already keeps them under one key.
+    let records = [record("only-a", Some(1)), record("only-b", Some(2))];
+    let redirected = EventLinks::from_verified(&records, &[link(&records[1], &records[0])]);
+    assert_eq!(
+        aliases(&redirected, &records[0].key),
+        [records[1].key.clone()]
+    );
+    assert_eq!(claimed(&redirected, &records[0].key), []);
+}
+
+#[test]
+fn a_key_both_redirected_and_projected_is_an_alias_of_two_games_but_shown_as_one() {
+    // The one input where the forward form (`game_of`) and the reverse form
+    // (`aliases_of`) disagree. The runtime builder skips such keys for two of
+    // its three sources (`fixture_links.rs:455`, `:475`); the third
+    // (`display::consolidate`) is not checked here. Reported to the lead, not
+    // decided here.
+    let records = [
+        record("game-a", Some(1)),
+        record("game-b", Some(2)),
+        record("game-t", Some(9)),
+    ];
+    let both = EventLinks::from_verified(&records, &[link(&records[1], &records[0])])
+        .with_projection([(records[1].key.clone(), records[2].key.clone())].into());
+    let [a, b, t] = records.map(|record| record.key);
+    // Forward: `b` belongs to `a`.
+    assert_eq!(both.game_of(&b), &a);
+    // Reverse: `b` is an alias of both `a` and `t`.
+    assert_eq!(aliases(&both, &a), std::slice::from_ref(&b));
+    assert_eq!(aliases(&both, &t), [b]);
+}
