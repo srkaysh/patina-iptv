@@ -264,7 +264,7 @@ pub(crate) fn missing_handler(owner: nsh_core::prelude::Owner, list: ListId) {
     ));
 }
 
-fn open_from(
+pub(crate) fn open_from(
     ui: nsh_core::prelude::Owner,
     channel: usize,
     archive: Option<Program>,
