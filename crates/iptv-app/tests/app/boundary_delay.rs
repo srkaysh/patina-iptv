@@ -347,6 +347,80 @@ fn file_pick_arrives_after_input_step_settles() {
     );
 }
 
+/// A first-run wizard on the file form with one synthetic playlist to pick,
+/// at the "Choose a file…" control.
+fn wizard_at_the_file_picker() -> crate::headless::Headless {
+    use crate::headless::Headless;
+    use nsh_core::picker::PickedFile;
+    use nsh_core::{ImageData, Size, element::Root, prelude::*};
+    use nsh_engine::EngineConfig;
+
+    let playlist = "#EXTM3U\n#EXTINF:-1 group-title=\"News\",Held Copy Channel\nhttp://stream.example.test/one.m3u8\n";
+    let config = EngineConfig {
+        viewport: Size::new(px(1280.0), px(720.0)),
+        ..EngineConfig::new(Root::of::<iptv_app::App>())
+    };
+    let mut app = Headless::start_controlled(config).unwrap();
+    app.on_pick(move |_| {
+        vec![PickedFile::new(
+            "synthetic.m3u",
+            "audio/x-mpegurl",
+            ImageData::new(playlist.as_bytes().to_vec()),
+        )]
+    });
+    let step = |r: Result<(), String>| r.unwrap_or_else(|e| panic!("{e}"));
+    step(app.wait_for("id:wizard-welcome"));
+    step(app.press("id:wizard-welcome-add"));
+    step(app.press("id:wizard-source-type"));
+    step(app.wait_for("text:Playlist file"));
+    step(app.press("text:Playlist file"));
+    step(app.wait_for("text:Choose a file…"));
+    app
+}
+
+/// The copy of a chosen file is held open at its `keep_file` boundary: the
+/// wizard shows the name at once, and the hold's release is the completion
+/// signal the test waits for (docs/test-stability.md category 3).
+#[test]
+fn a_chosen_file_shows_its_name_at_once_while_its_copy_is_held() {
+    let Some(_home) = isolated!() else { return };
+    let mut app = wizard_at_the_file_picker();
+    let step = |r: Result<(), String>| r.unwrap_or_else(|e| panic!("{e}"));
+    let hold = iptv_runtime::boundary_delay::hold_next("file_picks", "keep_file");
+    step(app.press("text:Choose a file…"));
+    step(app.wait_outside(
+        "the copy of the chosen file held at keep_file",
+        std::time::Duration::from_secs(10),
+        || hold.is_entered(),
+    ));
+    step(app.wait_for("text:synthetic.m3u, saving…"));
+    hold.release();
+    // The label loses "saving…" only when the copy is kept.
+    step(app.wait_for_gone("text:synthetic.m3u, saving…", nsh_testing::WAIT));
+    step(app.wait_for("text:synthetic.m3u"));
+}
+
+#[test]
+fn add_pressed_while_the_copy_is_held_starts_when_the_copy_is_kept() {
+    let Some(_home) = isolated!() else { return };
+    let mut app = wizard_at_the_file_picker();
+    let step = |r: Result<(), String>| r.unwrap_or_else(|e| panic!("{e}"));
+    let hold = iptv_runtime::boundary_delay::hold_next("file_picks", "keep_file");
+    step(app.press("text:Choose a file…"));
+    step(app.wait_outside(
+        "the copy of the chosen file held at keep_file",
+        std::time::Duration::from_secs(10),
+        || hold.is_entered(),
+    ));
+    step(app.wait_for("text:synthetic.m3u, saving…"));
+    step(app.press("text:Add playlist"));
+    // Still on the form, still saving: Add waits for the copy, it neither
+    // starts an import nor drops the press.
+    step(app.wait_for("text:synthetic.m3u, saving…"));
+    hold.release();
+    step(app.wait_for_import("text:Playlist added"));
+}
+
 #[test]
 fn records_file_picks_hit_and_verifies_request_arrives_after_settle() {
     let dir = tempfile::tempdir().unwrap();
