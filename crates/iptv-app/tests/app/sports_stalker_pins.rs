@@ -54,7 +54,15 @@ const GENRES: &str = r#"{"js":[{"id":"1","title":"Generated","censored":0}]}"#;
 fn channels() -> String {
     let row = |id: u32, name: &str, number: u32, key: &str| {
         format!(
-            r#"{{"id":"{id}","name":"{name}","number":"{number}","cmd":"ffmpeg http://portal.example.test/link/{key}","tv_genre_id":"1","use_http_tmp_link":"1","use_load_balancing":"0","xmltv_id":"{key}"}}"#
+            concat!(
+                r#"{{"id":"{id}","name":"{name}","number":"{number}","#,
+                r#""cmd":"ffmpeg http://portal.example.test/link/{key}","tv_genre_id":"1","#,
+                r#""use_http_tmp_link":"1","use_load_balancing":"0","xmltv_id":"{key}"}}"#,
+            ),
+            id = id,
+            name = name,
+            number = number,
+            key = key,
         )
     };
     format!(
