@@ -60,8 +60,19 @@ pub(crate) struct Choice {
 }
 
 impl Choice {
+    /// A captured choice for the external-player route's tests.
+    #[cfg(test)]
+    pub(crate) fn captured_for_test(
+        schedule: &dyn Schedule,
+        list: ListId,
+        channel: usize,
+        program: Program,
+    ) -> Option<Rc<Self>> {
+        Self::capture(schedule, list, channel, program, false).map(Rc::new)
+    }
+
     pub(super) fn window(&self) -> Option<Archive> {
-        self.pending.window
+        self.pending.window()
     }
 
     fn capture(

@@ -104,6 +104,8 @@ pub enum Phase {
 pub enum Waiting {
     Loading,
     Buffering,
+    /// A recording holds the connection: retries go on until it is free.
+    Recording,
     /// Retry `attempt` of a stream (it played, or failed to start).
     Reconnecting {
         attempt: u32,

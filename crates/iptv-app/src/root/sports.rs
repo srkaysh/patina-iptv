@@ -690,9 +690,7 @@ pub(crate) fn install(ui: Owner, runtime: Rc<iptv_runtime::Runtime>) -> Option<S
                             return None;
                         }
                         let row = runtime.sports_guide_channel(&option, &*schedule)?;
-                        if schedule.channel_hidden(row)
-                            || !schedule.playback_eligibility(row).is_allowed()
-                        {
+                        if !schedule.channel_usable(row) {
                             return None;
                         }
                         Some(Choice {
@@ -767,10 +765,7 @@ pub(crate) fn install(ui: Owner, runtime: Rc<iptv_runtime::Runtime>) -> Option<S
                 &channel.channel,
             );
             if let Some(row) = channel_runtime.resolve_search_channel(&identity, &*schedule) {
-                return Some(
-                    !schedule.channel_hidden(row)
-                        && schedule.playback_eligibility(row).is_allowed(),
-                );
+                return Some(schedule.channel_usable(row));
             }
             // Only choices from another playlist can offer a playlist switch.
             channel_runtime

@@ -281,10 +281,17 @@ impl Incoming {
 }
 impl Data {
     pub(super) fn retained(&self, id: u64) -> bool {
+        self.viewed(id)
+            || self
+                .active
+                .values()
+                .any(|(lease, _)| lease.connection() == Some(id))
+    }
+    /// Whether a viewing surface, shown or suspended, holds the connection.
+    pub(super) fn viewed(&self, id: u64) -> bool {
         self.viewers
             .values()
             .chain(self.suspended_viewers.values())
-            .chain(self.active.values().map(|(lease, _)| lease))
             .any(|lease| lease.connection() == Some(id))
     }
     fn available(&self, id: u64) -> bool {
@@ -368,7 +375,7 @@ impl Data {
         let wanted = self.lease(source.0);
         if self.capacity_for(&wanted, replacing, input) {
             Available
-        } else if self.capacity_count(&wanted, replacing, input, false) {
+        } else if self.capacity_count(&wanted, replacing, input, false, true) {
             Closing
         } else {
             Full
@@ -531,6 +538,7 @@ impl Runtime {
                 Some(surface),
                 input.as_ref().map(|input| input.id),
                 false,
+                true,
             )
         {
             return false;
@@ -544,6 +552,35 @@ impl Runtime {
         drop(data);
         self.retire_previous_viewing(surface);
         true
+    }
+    /// After a refused reservation: whether `surface` would fit were no
+    /// recording, external player or Cast holding a connection, so that
+    /// waiting for one helps. `false` when other viewing alone is in the way.
+    /// `channel` is the live channel asked for, `None` for anything else.
+    pub fn viewing_fits_without_claims(
+        &self,
+        surface: usize,
+        source: SourceId,
+        channel: Option<&str>,
+    ) -> bool {
+        if self.recordings.is_detached() {
+            return false;
+        }
+        let data = self.recordings.shared().lock();
+        let input = channel.and_then(|channel| {
+            if data.force_fresh.contains(&surface) {
+                data.shared_for_other(source.0, channel, surface)
+            } else {
+                data.shared_for(source.0, channel)
+            }
+        });
+        data.capacity_count(
+            &data.lease(source.0),
+            Some(surface),
+            input.map(|input| input.id),
+            false,
+            false,
+        )
     }
     /// The streams at once `source` allows now, as admission counts them:
     /// Settings' number, or with Automatic its provider's reported

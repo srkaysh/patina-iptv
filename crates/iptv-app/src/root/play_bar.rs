@@ -250,11 +250,7 @@ impl PlayBarCoord {
     }
 
     fn play_again(self) -> bool {
-        crate::root::player::try_player(self.0).is_some_and(|player| {
-            crate::playback::on_demand::active(self.0)
-                && player.main().finished.get()
-                && player.main().native_published()
-        })
+        crate::playback::on_demand::can_replay(self.0)
     }
 
     fn explains(self, control: Control) -> bool {

@@ -1,6 +1,43 @@
 //! External playback request identities and transfer targets.
 
+use crate::lists::ListId;
 use iptv_core::parental::Target;
+
+/// What the external-player route does with a start: it took it, the caller
+/// plays here instead, or the caller plays here and offers to reset the
+/// group's missing player.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Outcome {
+    Handled,
+    Internal,
+    MissingHandler(ListId),
+}
+
+/// How a start ends when it cannot go ahead as a handoff (its channel is not
+/// in the group, or a lookup the handoff needs found nothing): a guide
+/// archive choice is consumed, so it never falls through to the live channel;
+/// a live start plays here.
+#[must_use]
+pub fn unresolved(archive_choice: bool) -> Outcome {
+    if archive_choice {
+        Outcome::Handled
+    } else {
+        Outcome::Internal
+    }
+}
+
+/// Whether a handoff slot still holds the parental transfer of `target` once
+/// another slot cleared: the pending handoff always, the active one only while
+/// its session is open. Each slot is the target it holds, and for the active
+/// one whether its session is open. The transfer ends when this is false.
+#[must_use]
+pub fn transfer_held(
+    target: &Target,
+    pending: Option<&Target>,
+    active: Option<(&Target, bool)>,
+) -> bool {
+    pending == Some(target) || active.is_some_and(|(held, open)| held == target && open)
+}
 
 #[derive(Clone, PartialEq, Eq)]
 pub struct Handoff {
@@ -102,5 +139,30 @@ mod tests {
             target: Target::live(3, "stale"),
         });
         assert_eq!(state.active().map(|active| &active.target), Some(&new));
+    }
+    #[test]
+    fn an_unresolved_start_is_consumed_for_an_archive_choice_and_plays_here_for_live() {
+        assert_eq!(unresolved(true), Outcome::Handled);
+        assert_eq!(unresolved(false), Outcome::Internal);
+    }
+
+    #[test]
+    fn the_transfer_is_held_by_a_pending_handoff_or_an_open_session_of_the_same_target() {
+        let target = Target::live(1, "held");
+        let other = Target::live(1, "other");
+        let held = |pending: Option<&Target>, active: Option<(&Target, bool)>| {
+            transfer_held(&target, pending, active)
+        };
+        assert!(!held(None, None));
+        assert!(held(Some(&target), None));
+        assert!(!held(Some(&other), None));
+        assert!(held(None, Some((&target, true))));
+        assert!(
+            !held(None, Some((&target, false))),
+            "a retired session holds nothing"
+        );
+        assert!(!held(None, Some((&other, true))));
+        assert!(held(Some(&target), Some((&target, false))));
+        assert!(held(Some(&other), Some((&target, true))));
     }
 }

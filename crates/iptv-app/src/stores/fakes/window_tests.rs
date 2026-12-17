@@ -204,6 +204,7 @@ fn WindowStoreFixture(props: WindowStoreFixtureProps) -> impl IntoElement {
         "disposed" => window_entry_points_discard_calls_after_the_owner_is_disposed(),
         "construction" => a_secondary_cannot_resolve_the_main_store_set(),
         "sports" => a_sibling_player_window_follows_settings_sports(),
+        "window-limit" => every_secondary_surface_held_closes_new_window_and_multiview(),
         "sports-off" => a_sibling_player_window_has_no_sports_when_settings_turn_them_off(),
         "absent-bindings" => moved_playback_bindings_handle_absent_stores(),
         "failed-first" => a_failed_test_holds_its_main_window(),
@@ -1513,6 +1514,13 @@ mod history_order {
     }
 }
 
+// Player windows are a desktop feature.
+#[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+#[test]
+fn w_every_secondary_surface_held_closes_new_window_and_multiview() {
+    run_window_store_fixture("window-limit");
+}
+
 #[test]
 fn w_a_sibling_player_window_follows_settings_sports() {
     run_window_store_fixture("sports");
@@ -1537,6 +1545,39 @@ fn a_sibling_player_window_follows_settings_sports() {
 /// run inside this synchronous fixture, so the off state is set up front.
 fn a_sibling_player_window_has_no_sports_when_settings_turn_them_off() {
     sibling_player_window(false);
+}
+
+/// New window and multiview's second tile both end when player windows
+/// hold every surface but the main one.
+fn every_secondary_surface_held_closes_new_window_and_multiview() {
+    let _main_window = one_main_window();
+    let directory = tempfile::tempdir().unwrap();
+    let ports = iptv_runtime::Ports::new(directory.path().to_owned(), |_| {
+        Ok(iptv_runtime::model::DatabaseKey::from_bytes([0x44; 32]))
+    });
+    let runtime = Rc::new(iptv_runtime::Runtime::new(ports));
+    crate::wiring::runtime_owner::with_runtime(runtime, || {
+        let (main, ()) = create_root(crate::shell::app::install_main_for_window_test);
+        root::player::command(main, root::player::PlayerCommand::SetPlaying(Some(0)));
+        let secondary = crate::playback::player::SURFACES - 1;
+        let mut new_window = Vec::new();
+        let mut second_tile = Vec::new();
+        for held in 0..=secondary {
+            assert_eq!(root::player_windows::session_count(main), held);
+            new_window.push(untracked(|| {
+                crate::playback::player_windows::can_open_window(main)
+            }));
+            second_tile
+                .push(untracked(|| crate::playback::multiview::availability(main)).available());
+            root::player_windows::admit_auxiliary(main, format!("generated-{held}"), |_| true);
+        }
+        let until_full: Vec<bool> = (0..=secondary).map(|held| held < secondary).collect();
+        assert_eq!(new_window, until_full, "New window");
+        assert_eq!(second_tile, until_full, "multiview");
+        // The app root holds process-wide diagnostics storage for this
+        // directory: release it before the next test's main window.
+        main.dispose();
+    });
 }
 
 /// Scores are hidden in this window's listings: the viewer's choice, with the

@@ -351,7 +351,13 @@ fn failed_guide_source_actions_follow_focus_inside_large_text_tv() {
         step(app.press_key("up"));
         check_focus(&mut app, label);
     }
-    step(app.wait_for_gone("text:Guide updated", Duration::from_secs(5)));
+    // The notice leaves on app time (its timer), which the real-time wait of
+    // `wait_for_gone` does not move: a slow store left it up (category 3).
+    step(app.run_until(
+        "the first Guide updated notice leaves",
+        Duration::from_secs(5),
+        |screen| !screen.matches("text:Guide updated").unwrap_or(true),
+    ));
     std::fs::write(&guide, xml).unwrap();
     step(app.press_key("enter"));
     step(app.wait_for_within("text:Guide updated", Duration::from_secs(5)));
@@ -532,7 +538,9 @@ fn multiview_picker_expansion_preserves_the_guides_category_and_saved_expansion(
 }
 
 /// A local M3U server that answers only once released.
-fn held_playlist(playlist: &'static str) -> (String, Arc<(Mutex<bool>, std::sync::Condvar)>) {
+pub(super) fn held_playlist(
+    playlist: &'static str,
+) -> (String, Arc<(Mutex<bool>, std::sync::Condvar)>) {
     use std::io::{BufRead, BufReader, Write};
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let url = format!("http://{}/synthetic.m3u", listener.local_addr().unwrap());

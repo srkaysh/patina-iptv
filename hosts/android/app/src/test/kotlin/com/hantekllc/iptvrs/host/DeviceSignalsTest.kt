@@ -1,5 +1,6 @@
 package com.hantekllc.iptvrs.host
 
+import android.content.pm.ActivityInfo
 import android.content.res.Configuration
 import android.view.InputDevice
 import org.junit.Assert.assertEquals
@@ -15,6 +16,74 @@ class DeviceSignalsTest {
         assertTrue(DeviceSignals.tv(Configuration.UI_MODE_TYPE_NORMAL, leanback = true))
         assertFalse(DeviceSignals.tv(Configuration.UI_MODE_TYPE_NORMAL, leanback = false))
         assertEquals("tv", DeviceSignals.form(tv = true, displaySmallestDp = 360))
+    }
+
+    @Test
+    fun sportsAsksForLandscapeOnEveryDeviceThatTurnsAndAPhoneKeepsItsOwn() {
+        val unspecified = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+        val sensor = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+        val user = ActivityInfo.SCREEN_ORIENTATION_USER_LANDSCAPE
+
+        fun want(
+            phone: Boolean,
+            tv: Boolean = false,
+            asked: Boolean = false,
+            windowed: Boolean = false,
+        ) = DeviceSignals.orientation(phone, tv, asked, windowed)
+        // Asked: a phone and a tablet both hold landscape on either side, past the rotation lock.
+        assertEquals(sensor, want(phone = true, asked = true))
+        assertEquals(sensor, want(phone = false, asked = true))
+        // Not asked: a phone follows the lock's landscape, a tablet rotates freely.
+        assertEquals(user, want(phone = true))
+        assertEquals(unspecified, want(phone = false))
+        // Windows that are not the screen, and TVs, are left alone.
+        assertEquals(unspecified, want(phone = true, asked = true, windowed = true))
+        assertEquals(unspecified, want(phone = false, asked = true, windowed = true))
+        assertEquals(unspecified, want(phone = false, tv = true, asked = true))
+    }
+
+    @Test
+    fun theOrientationRequestFollowsTheDeviceTheWindowAndTheAppsAsk() {
+        var windowed = false
+        var requested = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+        var requests = 0
+        val orientation =
+            ScreenOrientation(
+                windowed = { windowed },
+                current = { requested },
+                request = {
+                    requested = it
+                    requests++
+                },
+            )
+
+        fun expect(wanted: Int) = assertEquals(wanted, requested)
+        orientation.device(phone = false, tv = false)
+        expect(ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED)
+        assertEquals("nothing to change", 0, requests)
+        orientation.landscapeAsked(true)
+        expect(ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE)
+        // Split screen leaves the window alone; the whole screen asks again.
+        windowed = true
+        orientation.device(phone = false, tv = false)
+        expect(ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED)
+        windowed = false
+        orientation.device(phone = false, tv = false)
+        expect(ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE)
+        // Released: a tablet rotates freely, and a phone keeps its own landscape.
+        orientation.landscapeAsked(false)
+        expect(ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED)
+        orientation.device(phone = true, tv = false)
+        expect(ActivityInfo.SCREEN_ORIENTATION_USER_LANDSCAPE)
+        // The observer's later report of the form counts too.
+        orientation.phone(false)
+        expect(ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED)
+        orientation.phone(true)
+        expect(ActivityInfo.SCREEN_ORIENTATION_USER_LANDSCAPE)
+        // A TV is never asked to turn.
+        orientation.device(phone = false, tv = true)
+        orientation.landscapeAsked(true)
+        expect(ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED)
     }
 
     @Test

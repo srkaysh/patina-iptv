@@ -94,6 +94,8 @@ struct Displays {
     report: Signal<Option<ModeReport>>,
     /// What the app asks the host for: the `displayMode` prop.
     request: Signal<DisplayModeProps>,
+    /// What the app asks the host for: the `landscape` prop.
+    landscape: Signal<bool>,
 }
 
 type Reported = (Signal<Report>, Displays, Signal<Option<String>>);
@@ -127,6 +129,16 @@ pub(crate) fn request_display_mode(props: DisplayModeProps) {
         && displays.request.get_untracked() != props
     {
         displays.request.set(props);
+    }
+}
+
+/// Asks the host to hold the window in landscape (`true`) or to give the
+/// orientation back; nothing before the observer mounts.
+pub(crate) fn request_landscape(landscape: bool) {
+    if let Some(displays) = displays()
+        && displays.landscape.get_untracked() != landscape
+    {
+        displays.landscape.set(landscape);
     }
 }
 
@@ -342,6 +354,7 @@ pub(crate) fn bridge(on_host_event: impl Fn(&NativeEvent) + Copy + 'static) -> V
         facts: signal(None),
         report: signal(None),
         request: signal(DisplayModeProps::default()),
+        landscape: signal(false),
     };
     REPORTED.with(|cell| cell.set(Some((reported, displays, name))));
     let observed = observed();
@@ -362,6 +375,9 @@ pub(crate) fn bridge(on_host_event: impl Fn(&NativeEvent) + Copy + 'static) -> V
                     .accessibility_elements_hidden(true)
                     .prop(DeviceProp::DisplayMode.wire(), move || {
                         serde_json::json!(displays.request.get())
+                    })
+                    .prop(DeviceProp::Landscape.wire(), move || {
+                        serde_json::json!(displays.landscape.get())
                     })
                     .on_native_event(move |event: &NativeEvent| {
                         match DeviceEvent::decode(&event.name, &event.data) {
@@ -430,6 +446,7 @@ pub(crate) fn test_reporter() -> impl Fn(FormFactor, bool, bool) {
         facts: signal(None),
         report: signal(None),
         request: signal(DisplayModeProps::default()),
+        landscape: signal(false),
     };
     let previous = REPORTED.replace(Some((reported, displays, signal(None))));
     cleanup(move || REPORTED.set(previous));

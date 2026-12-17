@@ -1021,6 +1021,11 @@ impl Screen {
             .as_ref()
             .and_then(|key| self.cards.iter().position(|c| &c.key == key))
     }
+    /// Whether no loaded title is below card `at`, in rows of `row`, while
+    /// the list has more to load. A list that is not a grid has rows of one.
+    pub fn more_below(&self, at: usize, row: usize) -> bool {
+        self.has_more && at + row >= self.cards.len()
+    }
     /// Up/Down on categories previews that category. Returns whether the
     /// shell should fetch the changed query. The category key is source-qualified.
     pub fn browse_vertical(&mut self, step: isize) -> bool {
@@ -1074,7 +1079,7 @@ impl Screen {
                     } else {
                         Control::Search
                     };
-                } else if step > 0 && at + columns >= self.cards.len() && self.has_more {
+                } else if step > 0 && self.more_below(at, columns) {
                     self.pending_down = self.focused.clone();
                 } else {
                     self.move_focus(step * columns as isize);
