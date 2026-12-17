@@ -2,7 +2,6 @@ playback/archive_playback.rs	guide::favorites
 playback/browse_playback.rs	guide::lists
 playback/multiview.rs	guide::lists
 playback/player.rs	guide::favorites
-playback/player.rs	guide::lists
 playback/player/resume.rs	guide::favorites
 playback/player/resume.rs	guide::lists
 playback/player_keys.rs	guide::favorites

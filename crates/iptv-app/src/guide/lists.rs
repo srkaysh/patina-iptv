@@ -1036,7 +1036,7 @@ fn follow(ui: nsh_core::prelude::Owner, outcome: Outcome) {
             rebuild_in(ui, false, None, false, None);
         }
         Outcome::Committed if crate::root::guide::focus_untracked(ui).hint => arm_hint(ui),
-        Outcome::Watch => crate::root::live_tune::watch_focused(ui),
+        Outcome::Watch => crate::root::guide::watch_focused(ui),
         Outcome::ReturnToPlayer
             if nsh_core::prelude::untracked(|| crate::root::player::can_return(ui)) =>
         {

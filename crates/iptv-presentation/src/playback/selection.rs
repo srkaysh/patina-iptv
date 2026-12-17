@@ -104,9 +104,13 @@ impl<I: Copy + Eq, H> Selection<I, H> {
     /// A replacement was requested before this session ever won. Back
     /// during the next switch must not restore this abandoned transport.
     pub fn abandoned(&self, session: u64) -> bool {
-        self.bound
-            .as_ref()
-            .is_some_and(|bound| bound.session == session && bound.start == Start::Superseded)
+        self.superseded() == Some(session)
+    }
+
+    /// The session of the start a replacement abandoned, if one is bound.
+    pub fn superseded(&self) -> Option<u64> {
+        let bound = self.bound.as_ref()?;
+        (bound.start == Start::Superseded).then_some(bound.session)
     }
 
     pub fn supersede(&mut self) -> Option<Outcome<I>> {

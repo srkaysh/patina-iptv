@@ -1,5 +1,6 @@
 //! Adapter for presentation's cancelable live-preview policy.
 use crate::kit::tune_ticket::TuneGroup;
+use crate::root::live_tune::{BrowseReport, on_browse};
 use crate::{Playback, ViewMode};
 use iptv_core::guide::{Airing, Schedule};
 use iptv_guide::combined::{capture_live, resolve_live};
@@ -165,15 +166,12 @@ fn run(ui: Owner, selected: Option<usize>) {
     // Revalidate before using a queued identity. Making a choice retires an
     // earlier wait immediately, even if the new choice still has a delay.
     let target = current(ui);
-    let tune_epoch = crate::root::live_tune::LiveTuneEpoch::of(ui);
     if let Some(channel) = selected {
         // Never redirect an explicit choice to an unrelated focus or pending zap.
         if target.as_ref().and_then(resolve) != Some(channel) {
             return;
         }
-        if let Some(epoch) = tune_epoch {
-            epoch.choose_live(Some(channel));
-        }
+        on_browse(ui, BrowseReport::Chose(Some(channel)));
     }
     sync(ui, target);
     if selected.is_some() {
@@ -190,9 +188,7 @@ fn run(ui: Owner, selected: Option<usize>) {
             chosen,
         }) => {
             let channel = resolve(&target);
-            if let Some(epoch) = tune_epoch {
-                epoch.choose_live(channel);
-            }
+            on_browse(ui, BrowseReport::Chose(channel));
             let cancel_pending_zap = || {
                 crate::root::player::command(
                     ui,
@@ -223,10 +219,10 @@ fn run(ui: Owner, selected: Option<usize>) {
                         ui,
                         crate::root::guide::GuideCommand::SetBrowsePlayback(state),
                     );
-                } else if let Some(epoch) = tune_epoch {
+                } else {
                     // Zapping back to the current channel skips admission.
                     // Only the committed target can consume its parked resume.
-                    epoch.returned_to_current();
+                    on_browse(ui, BrowseReport::ReturnedToCurrent);
                 }
                 if target.surface == Surface::Player {
                     cancel_pending_zap();
@@ -249,9 +245,7 @@ fn run(ui: Owner, selected: Option<usize>) {
                     );
                 }
             } else {
-                if let Some(epoch) = tune_epoch {
-                    epoch.returned_to_current();
-                }
+                on_browse(ui, BrowseReport::ReturnedToCurrent);
                 if target.surface == Surface::Player {
                     cancel_pending_zap();
                 }
@@ -283,8 +277,7 @@ fn full(ui: nsh_core::prelude::Owner) {
 }
 fn arm(ui: nsh_core::prelude::Owner) {
     if let Some(at) = crate::root::guide::browse_deadline_untracked(ui) {
-        let on_cancel = crate::root::live_tune::LiveTuneEpoch::of(ui)
-            .and_then(|epoch| epoch.on_switch_cancel())
+        let cancel_ticket = crate::root::live_tune::switch_delay_ticket(ui)
             .filter(|_| crate::root::guide::browse_playback_untracked(ui).tune_pending());
         ui.run(|| {
             drop(set_timeout(
@@ -299,10 +292,10 @@ fn arm(ui: nsh_core::prelude::Owner) {
                     // Opening a menu can clear the delay without a Tune effect.
                     // Check after revalidation so a replacement or an admitted
                     // tune keeps control of the parked session.
-                    if let Some(resume) = on_cancel
+                    if let Some(ticket) = cancel_ticket
                         && !crate::root::guide::browse_playback_untracked(ui).tune_pending()
                     {
-                        resume();
+                        on_browse(ui, BrowseReport::SwitchDelayCancelled { ticket });
                     }
                 },
             ));
