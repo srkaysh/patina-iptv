@@ -37,6 +37,8 @@ pub(crate) fn failure_message(
         ErrorKind::Account => tr("The provider refused this account."),
         ErrorKind::StreamLimit => tr("No provider connection available; check Streams at once"),
         ErrorKind::HttpsDowngrade => tr("This provider redirected to an unencrypted connection."),
+        // True on a card with or without retries behind it.
+        ErrorKind::RecordingReserved => tr("A recording is using the connection."),
         ErrorKind::Http(404 | 410) => tr("The provider doesn't have this stream."),
         _ if kind.cause() == Cause::Refused => return refused_message(account_limit),
         ErrorKind::Http(_) => tr("The provider answered with an error."),
@@ -69,6 +71,7 @@ pub(crate) fn waiting_text(waiting: &Waiting) -> String {
     match waiting {
         Waiting::Loading => tr("Loading…").into(),
         Waiting::Buffering => tr("Buffering…").into(),
+        Waiting::Recording => tr("Waiting for the recording to free the connection").into(),
         Waiting::Reconnecting { .. } => tr("Reconnecting…").into(),
     }
 }
@@ -87,6 +90,10 @@ mod tests {
                 "This channel has no stream address.",
             ),
             (ErrorKind::Account, "The provider refused this account."),
+            (
+                ErrorKind::RecordingReserved,
+                "A recording is using the connection.",
+            ),
             (
                 ErrorKind::StreamLimit,
                 "No provider connection available; check Streams at once",

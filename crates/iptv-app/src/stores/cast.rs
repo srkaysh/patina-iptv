@@ -1216,7 +1216,11 @@ impl CastStore {
                         | ResolveFailure::TimedOut
                         | ResolveFailure::Portal(_) => Error::Unavailable,
                     })?;
-                check().await?;
+                // A network receiver is checked again just below with only
+                // a header edit between, so the first check would repeat it.
+                if !matches!(receiver, Target::Network(_)) {
+                    check().await?;
+                }
                 port.apply_user_agent(&mut source.headers);
                 let prepared = if let Target::Network(network) = &receiver {
                     let grant = check().await?;
@@ -1240,12 +1244,17 @@ impl CastStore {
                     let prepared = prepared.inspect_err(|error| {
                         evict_unavailable = *error == Error::Unavailable;
                     })?;
-                    check().await?;
                     Some(prepared)
                 } else {
                     None
                 };
                 if let Some((current_target, _)) = port.cast_target() {
+                    // Replacing the cast in progress stops it, which is
+                    // seen by the viewer: check first. With nothing to
+                    // replace, the check before the load follows at once.
+                    if prepared.is_some() {
+                        check().await?;
+                    }
                     store.stopping.replace(true);
                     let observed = if airplay && current_target == Target::AirPlay {
                         CastObservation {

@@ -283,6 +283,17 @@ mod tests {
     use super::*;
 
     #[test]
+    fn french_names_the_wait_for_a_recording_as_a_release_by_it() {
+        assert_eq!(
+            translate(
+                resolve("fr", None),
+                "Waiting for the recording to free the connection",
+            ),
+            "En attente de la libération de la connexion par l’enregistrement",
+        );
+    }
+
+    #[test]
     fn decimals_follow_the_language() {
         let of = |tag, value, digits| decimal(resolve(tag, None), value, digits);
         assert_eq!(of("en", 59.940_059_661_865_234, 3), "59.94");

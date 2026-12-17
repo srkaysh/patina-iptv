@@ -286,7 +286,7 @@ impl Data {
         self.capacity_for(&self.lease(source), replacing, input)
     }
     fn capacity_for(&self, wanted: &Lease, replacing: Option<usize>, input: Option<u64>) -> bool {
-        self.capacity_count(wanted, replacing, input, true)
+        self.capacity_count(wanted, replacing, input, true, true)
     }
     fn capacity_count(
         &self,
@@ -294,6 +294,8 @@ impl Data {
         replacing: Option<usize>,
         input: Option<u64>,
         count_retiring: bool,
+        // Recordings, the external player and Cast.
+        count_claims: bool,
     ) -> bool {
         let source = wanted.source;
         let same = |lease: &Lease| same_account(&lease.account, &wanted.account);
@@ -323,15 +325,22 @@ impl Data {
             .iter()
             .filter(|(surface, _)| Some(**surface) != replacing)
             .map(|(_, lease)| lease)
-            .chain(self.active.values().map(|(lease, _)| lease))
-            .chain(self.external_viewer.iter())
-            .chain(self.cast_viewers.values())
+            .chain(
+                self.active
+                    .values()
+                    .map(|(lease, _)| lease)
+                    .chain(self.external_viewer.iter())
+                    .chain(self.cast_viewers.values())
+                    .filter(move |_| count_claims),
+            )
             .chain(
                 self.inputs
                     .iter()
                     .filter(|(id, registered)| {
                         Some(**id) != superseded
                             && (count_retiring || (!registered.closing && self.retained(**id)))
+                            // A connection only a recording holds ends with it.
+                            && (count_claims || self.viewed(**id))
                     })
                     .map(|(_, input)| &input.lease),
             )

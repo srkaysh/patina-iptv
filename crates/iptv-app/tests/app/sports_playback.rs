@@ -554,6 +554,87 @@ fn open_nba_schedule(app: &mut Headless) {
     }));
 }
 
+/// Sports is for a wide window on every device that turns (owner,
+/// 2026-12-16): the app asks the host for landscape while the hub is on
+/// screen, and gives the orientation back when it closes.
+#[test]
+fn the_sports_hub_asks_the_host_for_landscape_only_while_it_is_open() {
+    fn here() {}
+    let Some(home) = crate::isolated::run_with_env(
+        std::any::type_name_of_val(&here),
+        &[
+            ("PATINA_SPORTS_HUB", "1"),
+            ("IPTV_TEST_DEVICE_SIGNALS", "1"),
+        ],
+    ) else {
+        return;
+    };
+    let server = streams();
+    let mut fixture = launch_with_guide(
+        home,
+        &server,
+        false,
+        iptv_app::generated_sports_guide(crate::support::now()),
+        |_| {},
+    );
+    let app = &mut fixture.app;
+    // Every change of the prop, in order: a release and a new request between
+    // two waits still show.
+    let asked = crate::recorded::Recorded::<Vec<bool>>::default();
+    let record = asked.clone();
+    let observer = crate::rate_match::node(app, "device-signals");
+    app.observe(move |_, batch| {
+        for item in &batch.items {
+            let MountItem::ComponentProps { id, props } = item else {
+                continue;
+            };
+            for (name, value) in props {
+                if *id == observer
+                    && name.as_ref() == "landscape"
+                    && let Some(value) = value.as_ref().and_then(|v| v.as_bool())
+                {
+                    record.record(|seen| seen.push(value));
+                }
+            }
+        }
+    });
+    let requested = |app: &mut Headless, what: &str, expected: &[bool]| {
+        let seen = asked.wait(app, what, WAIT, |seen| seen.len() >= expected.len());
+        assert_eq!(seen, expected, "{what}");
+    };
+    open_rail_item(app, "Sports hub");
+    wait_text(app, "sports-focused-event", CURRENT_GAME);
+    requested(app, "the hub asks for landscape", &[true]);
+    let opens = iptv_app::player_opens(0);
+    select(app);
+    wait_open(app, opens);
+    step(app.wait_for("id:sports-preview >> text:Preview · OK for full screen"));
+    select(app);
+    step(app.wait_for_gone("id:sports-screen", WAIT));
+    wait_text(app, "player-banner-game", CURRENT_GAME);
+    requested(
+        app,
+        "full screen gives the orientation back",
+        &[true, false],
+    );
+    // Back dismisses the playing panel, then returns to the hub.
+    step(app.back());
+    step(app.back());
+    step(app.wait_for("id:sports-screen"));
+    requested(
+        app,
+        "the hub asks again over the preview",
+        &[true, false, true],
+    );
+    step(app.back());
+    step(app.wait_for_gone("id:sports-screen", WAIT));
+    requested(
+        app,
+        "closing the hub gives the orientation back",
+        &[true, false, true, false],
+    );
+}
+
 #[test]
 fn portrait_tap_plays_a_game_and_more_options_leaves_the_preview_in_place() {
     fn here() {}
