@@ -30,11 +30,13 @@ use crate::stores::tune::{SelectionFacts, SelectionStep, TuneStore};
 use crate::stores::window::WindowSet;
 
 mod selection;
+mod tile;
 pub(super) use selection::{
     PriorLive, cancel, channel_identity, current_channel, played_live_key, ready_replay_key,
     reuse_guide, start_main, starting,
 };
 pub(crate) use selection::{notify, previous_channel, previous_key};
+pub(crate) use tile::{Destination, tune_surface};
 
 pub(super) use iptv_presentation::playback::tune::Stage;
 
@@ -1091,7 +1093,7 @@ pub(crate) fn admitted(
     }
 }
 
-pub(crate) enum PlayAdmission {
+enum PlayAdmission {
     Admitted,
     Pending,
     Rejected,
@@ -1104,17 +1106,6 @@ fn no_window_capacity(surface: usize) {
             "No provider connection available; stop another stream or check Streams at once",
         ),
     );
-}
-
-/// An auxiliary tile rolls back while its PIN is open. It has no main
-/// selection or live history to commit.
-pub(crate) fn admit_tile(
-    ui: Owner,
-    surface: usize,
-    channel: usize,
-    grant: Option<VerifiedGrant>,
-) -> PlayAdmission {
-    admit_and_reserve_for_play(ui, surface, channel, Playback::Live, grant, None, false)
 }
 
 /// Single synchronous admission-and-reservation gate for `Ui::play` and
@@ -1299,9 +1290,7 @@ fn prompt_for_tune(
             } else {
                 nsh_core::prelude::batch(|| {
                     if crate::root::multiview::restore_tile(ui, surface, channel) {
-                        crate::playback::player::start_surface_with_grant(
-                            ui, surface, channel, grant,
-                        );
+                        tune_surface(ui, Destination::Tile(surface), channel, grant);
                     }
                 });
             }

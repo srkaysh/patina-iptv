@@ -187,6 +187,8 @@ playback/interruption.rs	root::player::report_interruption
 playback/multiview.rs	root::chrome::ChromeCommand
 playback/multiview.rs	root::chrome::apply
 playback/multiview.rs	root::chrome::keys_shown
+playback/multiview.rs	root::live_tune::Destination
+playback/multiview.rs	root::live_tune::tune_surface
 playback/multiview.rs	root::multiview::MultiviewCommand
 playback/multiview.rs	root::multiview::MultiviewStep
 playback/multiview.rs	root::multiview::State
@@ -324,11 +326,6 @@ playback/player.rs	root::chrome::ChromeCommand
 playback/player.rs	root::chrome::apply
 playback/player.rs	root::guide::GuideCommand
 playback/player.rs	root::guide::command
-playback/player.rs	root::live_tune::PlayAdmission
-playback/player.rs	root::live_tune::admit_tile
-playback/player.rs	root::live_tune::tune_with_grant
-playback/player.rs	root::multiview::MultiviewCommand
-playback/player.rs	root::multiview::command
 playback/player.rs	root::player::PlayerCommand
 playback/player.rs	root::player::command
 playback/player.rs	root::player::main_choice_waiting
@@ -437,6 +434,8 @@ playback/player_windows.rs	root::guide::GuideCommand
 playback/player_windows.rs	root::guide::command
 playback/player_windows.rs	root::guide::focus_channel_untracked
 playback/player_windows.rs	root::guide::focus_now
+playback/player_windows.rs	root::live_tune::Destination
+playback/player_windows.rs	root::live_tune::tune_surface
 playback/player_windows.rs	root::menu::close_silent
 playback/player_windows.rs	root::multiview::session
 playback/player_windows.rs	root::organization::inline_layout
@@ -455,7 +454,6 @@ playback/player_windows.rs	root::player::player
 playback/player_windows.rs	root::player::playing_untracked
 playback/player_windows.rs	root::player::surface
 playback/player_windows.rs	root::player_windows::WindowCommand
-playback/player_windows.rs	root::player_windows::admit_auxiliary
 playback/player_windows.rs	root::player_windows::any_open
 playback/player_windows.rs	root::player_windows::command
 playback/player_windows.rs	root::player_windows::is_audible
@@ -682,6 +680,11 @@ root/live_tune/selection.rs	root::sports_watch::previous
 root/live_tune/selection.rs	root::sports_watch::rebind_replay
 root/live_tune/selection.rs	stores::tune::LiveHistory
 root/live_tune/selection.rs	stores::tune::SelectionStep
+root/live_tune/tile.rs	root::multiview::MultiviewCommand
+root/live_tune/tile.rs	root::multiview::command
+root/live_tune/tile.rs	root::player::playing_untracked
+root/live_tune/tile.rs	root::player::try_player
+root/live_tune/tile.rs	root::player_windows::admit_auxiliary
 root/media.rs	root::cast::volume
 root/media.rs	root::player_windows::WindowCommand
 root/media.rs	root::player_windows::audible

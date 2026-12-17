@@ -39,9 +39,7 @@ use nsh_core::platform::Lifecycle;
 use nsh_core::prelude::*;
 
 use crate::Playback;
-use crate::kit::tune_ticket::TuneGroup;
 use crate::playback::seek;
-use crate::root::live_tune::admit_tile;
 use crate::stores::player::PlayerReport;
 use crate::wiring::cast_playback::CastPlayback;
 use crate::wiring::runtime_owner::runtime;
@@ -99,7 +97,7 @@ pub(crate) fn start_secondary_admitted(owner: Owner, channel: usize) {
         return;
     };
     crate::root::player::command(owner, crate::root::player::PlayerCommand::CancelPendingZap);
-    if start_surface_admitted(owner, surface, channel) {
+    if open_tile(owner, surface, channel) {
         // Accepted: the viewer's playback now (`interruption.rs`).
         crate::root::player::command(
             owner,
@@ -110,6 +108,14 @@ pub(crate) fn start_secondary_admitted(owner: Owner, channel: usize) {
 
 pub(crate) fn main_session(ui: Owner) -> Option<u64> {
     surface_session(ui, 0)
+}
+
+/// The channel `surface` was last given.
+pub(crate) fn surface_channel(ui: Owner, surface: usize) -> Option<usize> {
+    crate::root::player::try_player(ui)?
+        .stream(surface)
+        .channel
+        .get_untracked()
 }
 
 pub(crate) fn surface_session(ui: Owner, surface: usize) -> Option<u64> {
@@ -1066,55 +1072,10 @@ fn early_guide_blocked(early: &resume::Early) -> bool {
         .is_some_and(|channel| !schedule.playback_eligibility(channel).is_allowed())
 }
 
-/// Surface `surface` (not 0) plays `channel` live, with a fresh health
-/// session; the channel history is the full-screen player's only.
-/// Returns false when the provider connection cannot be reserved.
-pub fn start_surface(ui: nsh_core::prelude::Owner, surface: usize, channel: usize) -> bool {
-    start_surface_with_grant(ui, surface, channel, None)
-}
-
-pub(crate) fn start_surface_with_grant(
-    ui: nsh_core::prelude::Owner,
-    surface: usize,
-    channel: usize,
-    grant: Option<iptv_runtime::parental::VerifiedGrant>,
-) -> bool {
-    let Some(player) = crate::root::player::try_player(ui) else {
-        return false;
-    };
-    if surface == 0 {
-        crate::root::live_tune::tune_with_grant(
-            ui,
-            channel,
-            Playback::Live,
-            grant,
-            TuneGroup::Current,
-            true,
-        );
-        return crate::root::player::playing_untracked(ui) == Some(channel);
-    }
-    let admission = if allow_guide_channel(channel) {
-        admit_tile(ui, surface, channel, grant)
-    } else {
-        crate::root::live_tune::PlayAdmission::Rejected
-    };
-    match admission {
-        crate::root::live_tune::PlayAdmission::Admitted => {
-            start_surface_admitted(ui, surface, channel)
-        }
-        crate::root::live_tune::PlayAdmission::Pending => true,
-        crate::root::live_tune::PlayAdmission::Rejected => {
-            let previous = player.stream(surface).channel.get_untracked();
-            crate::root::multiview::command(
-                ui,
-                crate::root::multiview::MultiviewCommand::RollbackSurface { surface, previous },
-            );
-            false
-        }
-    }
-}
-
-fn start_surface_admitted(ui: nsh_core::prelude::Owner, surface: usize, channel: usize) -> bool {
+/// An admitted tile or player window (not surface 0) plays `channel` live,
+/// with a fresh health session; the channel history is the full-screen
+/// player's only. Returns false when the window has no player.
+pub(crate) fn open_tile(ui: nsh_core::prelude::Owner, surface: usize, channel: usize) -> bool {
     let Some(player) = crate::root::player::try_player(ui) else {
         return false;
     };
@@ -2654,6 +2615,7 @@ mod pending_archive_regressions {
 
     #[test]
     fn retired_window_transport_cannot_route_to_the_main_player() {
+        use crate::kit::tune_ticket::TuneGroup;
         use crate::root::player::{
             PlayerCommand, build_player_store, build_secondary_player_store,
         };
