@@ -607,9 +607,9 @@ impl Store {
             .map(|g| g.group.id.clone())
             .collect();
         if let Some(at) = ids.iter().position(|g| g == id) {
-            let index = target.resolve(at);
+            let index = target.resolve(at, ids.len());
             let id = ids.remove(at);
-            ids.insert(index.min(ids.len()), id);
+            ids.insert(index, id);
         }
         let mut reordered = ids.into_iter();
         let ids: Vec<_> = groups
