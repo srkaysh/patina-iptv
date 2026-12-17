@@ -832,8 +832,9 @@ fn unblocked_custom_group_without_pin_needs_no_prompt() {
 
 /// A channel is blocked through its group when the group is blocked and the
 /// channel is not blocked itself. The blocking editor says so and refuses to
-/// toggle it; the channel menu's Block row reads "Block channel" and refuses
-/// the same toggle with the same notice (`stores::fakes::menu_rows_tests`).
+/// toggle it; the channel menu's Block row reads "Blocked by group" and is
+/// disabled (`stores::fakes::menu_rows_tests` has the rows; the last steps
+/// here read the row's accessibility name and state).
 #[test]
 fn a_channel_blocked_through_its_group_reads_blocked_by_group_and_cannot_be_toggled() {
     let Some(home) = isolated!() else { return };
@@ -853,6 +854,22 @@ fn a_channel_blocked_through_its_group_reads_blocked_by_group_and_cannot_be_togg
     assert!(
         app.screen()
             .matches("id:organization-row-0 >> text:Blocked by group")
+            .unwrap()
+    );
+
+    // The channel menu's row says the same and is disabled; its name is the
+    // reason.
+    step(app.press("id:organization-screen >> text:Close"));
+    step(app.wait_for_gone("id:organization-screen", Duration::from_secs(5)));
+    open_program_menu(app);
+    step(app.press("id:menu-panel >> text:Channel actions…"));
+    let row = "id:menu-panel >> role:menuitem[Blocked by group]";
+    step(app.wait_for(row));
+    let state = app.screen().accessibility_state(row).unwrap();
+    assert!(state.disabled, "the row is disabled: {state:?}");
+    assert!(
+        !app.screen()
+            .matches("id:menu-panel >> text:Block channel")
             .unwrap()
     );
 }
