@@ -358,7 +358,7 @@ root/player.rs	can_return	builder-or-workflow	-
 root/player.rs	command	entry-point	-
 root/player.rs	facts	builder-or-workflow	-
 root/player.rs	is_on_demand	fact	-
-root/player.rs	kind	builder-or-workflow	-
+root/player.rs	kind	forwarder	-
 root/player.rs	layout_rect	builder-or-workflow	-
 root/player.rs	main_choice_staged	builder-or-workflow	-
 root/player.rs	main_choice_waiting	decision	-

@@ -246,6 +246,7 @@ pub(crate) fn authorize_sports_listing(
 mod tests {
     use super::*;
     use crate::kit::playback_schedule::PlaybackSchedule;
+    use iptv_core::guide::Listing;
     use iptv_epg::{
         ChannelKey, EpgRef, FeedId, GuideStore, MatchKind, ProgramData, SourceBuilder, StoreOptions,
     };

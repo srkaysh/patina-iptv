@@ -139,9 +139,9 @@ playback/browse_playback.rs	root::panels::Started
 playback/browse_playback.rs	root::panels::present_started
 playback/browse_playback.rs	root::player::PlayerCommand
 playback/browse_playback.rs	root::player::command
-playback/browse_playback.rs	root::player::facts
 playback/browse_playback.rs	root::player::pending_zap
 playback/browse_playback.rs	root::player::surface_channel_mode
+playback/browse_playback.rs	root::player::surface_play_untracked
 playback/browse_playback.rs	root::player::touch_zapped_untracked
 playback/browse_playback.rs	root::shared::guide_data
 playback/browse_playback.rs	root::shared::library_catalog_shown
@@ -641,7 +641,6 @@ root/live_tune.rs	root::panels::command
 root/live_tune.rs	root::panels::present_started
 root/live_tune.rs	root::player::PlayerCommand
 root/live_tune.rs	root::player::command
-root/live_tune.rs	root::player::facts
 root/live_tune.rs	root::player::playing_untracked
 root/live_tune.rs	root::player::surface
 root/live_tune.rs	root::player::surface_play_untracked

@@ -19,7 +19,7 @@ use nsh_core::prelude::*;
 #[cfg(feature = "test-support")]
 use crate::cast_handoff_trace::{CastHandoffWrite, record_handoff_write};
 use crate::kit::tune_ticket::TuneIntent;
-use crate::{Playback, PlayingKind, SurfacePlay};
+use crate::{Playback, SurfacePlay};
 
 /// Runtime data used when saving a window's picture choice.
 pub(crate) trait PicturePickerPort {
@@ -421,6 +421,7 @@ mod tests {
     }
 
     use super::*;
+    use crate::PlayingKind;
 
     #[test]
     fn secondary_window_aliases_surface_channel_and_isolates_pause_and_seek() {
