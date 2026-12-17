@@ -532,7 +532,9 @@ fn multiview_picker_expansion_preserves_the_guides_category_and_saved_expansion(
 }
 
 /// A local M3U server that answers only once released.
-fn held_playlist(playlist: &'static str) -> (String, Arc<(Mutex<bool>, std::sync::Condvar)>) {
+pub(super) fn held_playlist(
+    playlist: &'static str,
+) -> (String, Arc<(Mutex<bool>, std::sync::Condvar)>) {
     use std::io::{BufRead, BufReader, Write};
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let url = format!("http://{}/synthetic.m3u", listener.local_addr().unwrap());

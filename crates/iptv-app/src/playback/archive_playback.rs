@@ -72,7 +72,7 @@ impl Choice {
     }
 
     pub(super) fn window(&self) -> Option<Archive> {
-        self.pending.window
+        self.pending.window()
     }
 
     fn capture(

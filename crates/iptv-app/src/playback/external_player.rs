@@ -3,6 +3,7 @@ use crate::kit::tune_ticket::TuneGroup;
 use crate::{Playback, ViewMode, host, kit::i18n::tr};
 use iptv_core::guide::{Program, Schedule};
 use iptv_core::parental::Target;
+use iptv_guide::choice::DelayedChoice;
 use iptv_guide::playback::ResolutionAuthority;
 use iptv_presentation::external_player::{Handoff, transfer_held, unresolved};
 use iptv_presentation::lists::{Entry, ListId};
@@ -134,9 +135,12 @@ impl Drop for PendingHandoff {
 }
 
 struct PreviousPlayback {
-    key: String,
+    /// What it was playing, judged like a delayed open: the same live identity
+    /// (or archive program), wherever its row is now.
+    choice: crate::playback::player::OpenTarget,
+    /// The channel's record when it was captured: the ids the parental
+    /// check and the handoff ask about.
     authority: ResolutionAuthority,
-    archive: Option<crate::playback::player::PendingArchive>,
     mode: ViewMode,
 }
 
@@ -156,22 +160,17 @@ impl PreviousPlayback {
             )?),
         };
         Some(Self {
-            key: schedule.channel_key(channel)?,
+            choice: crate::playback::player::OpenTarget::previous(
+                DelayedChoice::live(&*schedule, schedule.channel_key(channel)?)?,
+                archive,
+            ),
             authority,
-            archive,
             mode: crate::root::chrome::mode_untracked(ui),
         })
     }
 
     fn remap(&self, schedule: &dyn Schedule) -> Option<(usize, Playback)> {
-        let channel = schedule.find_channel(&self.key)?;
-        if Runtime::playback_authority(schedule, channel).as_ref() != Some(&self.authority) {
-            return None;
-        }
-        match &self.archive {
-            Some(archive) => archive.remap(schedule),
-            None => Some((channel, Playback::Live)),
-        }
+        self.choice.remap(schedule)
     }
 
     async fn restore(self, pending: &PendingHandoff, current: impl Fn() -> bool) {
@@ -321,7 +320,10 @@ pub(crate) fn open_from(
     else {
         return unresolved(archive_choice);
     };
-    let Some(channel_key) = schedule.channel_key(channel) else {
+    let Some(same_channel) = schedule
+        .channel_key(channel)
+        .and_then(|key| DelayedChoice::live(&*schedule, key))
+    else {
         return unresolved(archive_choice);
     };
     if !available {
@@ -334,57 +336,18 @@ pub(crate) fn open_from(
     let clock = iptv_runtime::time::playback_clock(crate::kit::clock::wall_unix(), at);
     let epoch = schedule.epoch_unix();
     let epg_offset = epg.epg_offset_minutes(local);
-    let expected = authority.clone();
+    let expected = authority;
     let guarded = choice.clone();
     let resolve = move || {
-        let schedule = crate::wiring::runtime_owner::schedule();
-        let channel = schedule.find_channel(&channel_key)?;
-        let (epg, local) = iptv_guide::combined::epg_channel(&*schedule, channel)?;
-        if epg.resolution_authority(local).as_ref() != Some(&authority)
-            || (archive.is_some() && epg.epg_offset_minutes(local) != epg_offset)
-        {
-            return None;
-        }
-        let (archive, clock) = if let Some(choice) = &choice {
-            let (selected, program) = choice.resolve_handoff(ui)?;
-            if selected != channel {
-                return None;
-            }
-            if let Some(window) = choice.window() {
-                let clock = iptv_runtime::time::playback_clock(
-                    crate::time::wall_unix(),
-                    Some(window.start),
-                );
-                return Some((
-                    epg.resolve_archive(local, window, 0, clock)?,
-                    epg.shared_playback(),
-                ));
-            }
-            let clock = iptv_runtime::time::playback_clock(
-                crate::time::wall_unix(),
-                Some(iptv_core::guide::unix_of(&*schedule, program.start)),
-            );
-            let offset = epg.minute(schedule.epoch_unix());
-            (
-                Some(Program {
-                    start: program.start + offset,
-                    end: program.end + offset,
-                }),
-                clock,
-            )
-        } else {
-            (
-                archive.map(|p| {
-                    let offset = epg.minute(epoch);
-                    Program {
-                        start: p.start + offset,
-                        end: p.end + offset,
-                    }
-                }),
-                clock,
-            )
-        };
-        Some((epg.resolve(local, archive, clock), epg.shared_playback()))
+        handoff_resolution(
+            ui,
+            &same_channel,
+            archive,
+            choice.as_deref(),
+            epg_offset,
+            epoch,
+            clock,
+        )
     };
     cancel_pending(ui);
     let ticket = crate::root::external_player::request_untracked(ui);
@@ -438,6 +401,68 @@ pub(crate) fn open_from(
         admitted,
     );
     Outcome::Handled
+}
+
+/// What the external handoff opens when it runs: the channel `same_channel`
+/// names now (by its live identity, owner decision 26, wherever its row is),
+/// resolved for the captured archive choice or live. `None` when the choice no
+/// longer names a channel here.
+fn handoff_resolution(
+    ui: nsh_core::prelude::Owner,
+    same_channel: &DelayedChoice,
+    archive: Option<Program>,
+    choice: Option<&crate::playback::archive_playback::Choice>,
+    epg_offset: i32,
+    epoch: i64,
+    clock: iptv_guide::playback::Clock,
+) -> Option<(
+    iptv_guide::playback::Resolution,
+    Option<Rc<iptv_guide::playback::PlaybackContext>>,
+)> {
+    let schedule = crate::wiring::runtime_owner::schedule();
+    let channel = same_channel.remap(&*schedule)?.row();
+    let (epg, local) = iptv_guide::combined::epg_channel(&*schedule, channel)?;
+    if archive.is_some() && epg.epg_offset_minutes(local) != epg_offset {
+        return None;
+    }
+    let (archive, clock) = if let Some(choice) = choice {
+        let (selected, program) = choice.resolve_handoff(ui)?;
+        if selected != channel {
+            return None;
+        }
+        if let Some(window) = choice.window() {
+            let clock =
+                iptv_runtime::time::playback_clock(crate::time::wall_unix(), Some(window.start));
+            return Some((
+                epg.resolve_archive(local, window, 0, clock)?,
+                epg.shared_playback(),
+            ));
+        }
+        let clock = iptv_runtime::time::playback_clock(
+            crate::time::wall_unix(),
+            Some(iptv_core::guide::unix_of(&*schedule, program.start)),
+        );
+        let offset = epg.minute(schedule.epoch_unix());
+        (
+            Some(Program {
+                start: program.start + offset,
+                end: program.end + offset,
+            }),
+            clock,
+        )
+    } else {
+        (
+            archive.map(|p| {
+                let offset = epg.minute(epoch);
+                Program {
+                    start: p.start + offset,
+                    end: p.end + offset,
+                }
+            }),
+            clock,
+        )
+    };
+    Some((epg.resolve(local, archive, clock), epg.shared_playback()))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -557,4 +582,146 @@ async fn connect_handoff(
 
 fn unavailable() {
     crate::kit::toast::notify(tr("Could not open this channel in an external player."));
+}
+
+#[cfg(test)]
+mod previous_playback_tests {
+    use super::*;
+    use crate::playback::player::{
+        PendingArchive, test_guides::guide, test_guides::guide_with_logo,
+    };
+
+    fn previous(schedule: &dyn Schedule, archive: Option<PendingArchive>) -> PreviousPlayback {
+        PreviousPlayback {
+            choice: crate::playback::player::OpenTarget::previous(
+                DelayedChoice::live(schedule, schedule.channel_key(0).unwrap()).unwrap(),
+                archive,
+            ),
+            authority: Runtime::playback_authority(schedule, 0).unwrap(),
+            mode: ViewMode::Guide,
+        }
+    }
+
+    /// The restore after a failed handoff judges "the same channel" like the
+    /// delayed live open (`OpenTarget`, owner decision 26): the key must find
+    /// a row with the same live identity (a provider's edit of the record's
+    /// other details keeps it), and an archive choice must also remap.
+    #[test]
+    fn a_restore_names_the_same_channel_by_key_and_live_identity() {
+        let epoch = 1_800_000_000;
+        let before = guide(false, epoch, "generated-original");
+        let live = previous(&before, None);
+        let minute = previous(
+            &before,
+            Some(PendingArchive::capture(&before, 0, -1800, 5, None).unwrap()),
+        );
+
+        // A reordered guide moves the row; the restore follows the key.
+        let reordered = guide(true, epoch + 86400, "generated-original");
+        assert_eq!(live.remap(&reordered), Some((1, Playback::Live)));
+        let (row, playback) = minute.remap(&reordered).unwrap();
+        assert_eq!(row, 1);
+        assert!(matches!(
+            playback,
+            Playback::CatchUp {
+                start: -3240,
+                offset: 5,
+                window: None
+            }
+        ));
+
+        // A recreated source is never the same channel.
+        let replaced = guide(true, epoch + 86400, "generated-replacement");
+        assert!(live.remap(&replaced).is_none());
+        assert!(minute.remap(&replaced).is_none());
+
+        // The provider edits the channel's record: the restore goes on, live
+        // and minute-based archive alike, as a delayed open does.
+        let edited = guide_with_logo(
+            false,
+            epoch,
+            "generated-original",
+            "https://example.test/new.png",
+        );
+        assert_eq!(live.remap(&edited), Some((0, Playback::Live)));
+        let (row, playback) = minute.remap(&edited).unwrap();
+        assert_eq!(row, 0);
+        assert!(matches!(
+            playback,
+            Playback::CatchUp {
+                start: -1800,
+                offset: 5,
+                window: None
+            }
+        ));
+
+        // A removed channel has no row.
+        assert!(live.remap(&iptv_core::guide::SyntheticSchedule).is_none());
+    }
+
+    /// The external handoff's resolve step (E2) judges the channel it opens
+    /// by its live identity (owner decision 26), after the PIN or a wait: a
+    /// provider's edit of the record's other details opens it, a reorder
+    /// follows the key, and a recreated source, another channel id (another
+    /// key) or a removed channel opens nothing.
+    #[cfg(feature = "test-support")]
+    #[test]
+    fn the_external_handoff_opens_the_channel_by_its_live_identity() {
+        use crate::playback::player::test_guides::guide_with_id;
+        use crate::wiring::runtime_owner;
+        let rt = nsh_core::element::Runtime::default();
+        let _entered = rt.enter();
+        let (ui, ()) = nsh_core::element::create_root(|| {});
+        let directory = tempfile::tempdir().unwrap();
+        let runtime = Rc::new(runtime_owner::new_runtime(directory.path().to_owned()));
+        runtime_owner::with_runtime(runtime.clone(), || {
+            let epoch = 1_800_000_000;
+            let before = guide(false, epoch, "generated-original");
+            let same_channel =
+                DelayedChoice::live(&before, before.channel_key(0).unwrap()).unwrap();
+            runtime.set_test_schedule(Rc::new(before));
+            let resolve = |schedule: iptv_guide::EpgSchedule| {
+                runtime.set_test_schedule(Rc::new(schedule));
+                handoff_resolution(
+                    ui,
+                    &same_channel,
+                    None,
+                    None,
+                    0,
+                    epoch,
+                    iptv_runtime::time::playback_clock(epoch, None),
+                )
+            };
+            assert!(resolve(guide(false, epoch, "generated-original")).is_some());
+            // A reordered guide moves the row; the key follows it.
+            assert!(resolve(guide(true, epoch, "generated-original")).is_some());
+            // A provider's edit of another detail keeps it the same channel.
+            let edited = guide_with_logo(
+                false,
+                epoch,
+                "generated-original",
+                "https://example.test/new.png",
+            );
+            assert!(resolve(edited).is_some());
+            // Another channel id is another key; a recreated source and a
+            // removed channel are not the same channel either.
+            let other_id = guide_with_id(false, epoch, "generated-original", "", "generated-other");
+            assert!(resolve(other_id).is_none());
+            assert!(resolve(guide(false, epoch, "generated-replacement")).is_none());
+            runtime.set_test_schedule(Rc::new(iptv_core::guide::SyntheticSchedule));
+            assert!(
+                handoff_resolution(
+                    ui,
+                    &same_channel,
+                    None,
+                    None,
+                    0,
+                    epoch,
+                    iptv_runtime::time::playback_clock(epoch, None),
+                )
+                .is_none()
+            );
+        });
+        ui.dispose();
+    }
 }
