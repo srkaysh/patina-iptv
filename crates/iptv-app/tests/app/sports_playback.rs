@@ -985,6 +985,19 @@ fn a_committed_guide_change_rejects_a_prepared_sports_stream() {
         publications.iter().all(|url| url == &prior_url),
         "only the original channel may be published after the guide change: {publications:?}"
     );
+    // The observer above locks the same list on the engine thread: release it
+    // before the engine runs again, or `assert_quiet` waits on it forever.
+    drop(publications);
+    // Step B0c: the refusal is silent today (Live TV says "Guide time changed.
+    // Choose the program again."; B4b makes Sports say it). The read comes
+    // after the previous channel's restored source and the quiet check below,
+    // so a late toast would have shown by now (test-stability category 5); the
+    // seeded mutation that makes this refusal toast fails here.
+    crate::AppHeadlessExt::assert_quiet(app, Duration::from_millis(250));
+    assert!(
+        !app.screen().matches("id:toast-bubble").unwrap(),
+        "a rejected Sports airing says nothing today"
+    );
 }
 
 #[test]
