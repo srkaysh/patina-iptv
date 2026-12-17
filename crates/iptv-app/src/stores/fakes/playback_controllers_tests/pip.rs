@@ -185,6 +185,10 @@ fn pip_queries_and_prop_track_mode_playing_and_settings() {
         prime_playing_fullscreen(&fx, 0);
         assert!(trace.borrow().last().unwrap().0);
         assert!(trace.borrow().last().unwrap().1);
+        assert!(
+            pip::prop(ui, 0).unwrap().channels,
+            "a live channel keeps the window's channel buttons"
+        );
         let before_settings = trace.borrow().len();
 
         // Bumping settings_version re-runs pip::prop(0).
@@ -256,6 +260,10 @@ fn picture_in_picture_opens_over_on_demand(recording: bool) {
         assert!(pip::can_enter(ui), "the button is offered");
         let auto = pip::prop(ui, 0).expect("surface 0's prop").auto;
         assert!(auto, "leaving the app opens the window now");
+        assert!(
+            !pip::prop(ui, 0).unwrap().channels,
+            "on demand has no channel buttons"
+        );
 
         pip::enter(ui);
         assert!(pip::in_window(ui), "the window opens");
