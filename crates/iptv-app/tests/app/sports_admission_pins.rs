@@ -8,13 +8,25 @@
 //! protected channel again, as Live TV does; a Sports start on a tile does not,
 //! where a Live TV tile does. B2 flips the tile test.
 //! Channels, games and the PIN are synthetic.
+//!
+//! Test stability (docs/test-stability.md): positive controls wait on the
+//! target (`wait_for_within`); every "hidden" / "still offered" read comes after
+//! the hub's list is loaded (a never-hidden sibling is awaited) and the UI is
+//! quiet (`assert_quiet`), because a mounted hub is not a populated one
+//! (category 1) and a negative read off a filling list passes vacuously
+//! (category 5). Bases are taken after the preceding wait (category 4). No
+//! sleeps, no clock-moving waits in loops; `back_to_guide`/`open_hub` loops use
+//! Back and a bounded count only.
 
 use std::time::Duration;
 
 use super::*;
+use crate::AppHeadlessExt;
 
 const PIN_WAIT: Duration = Duration::from_secs(20);
 const SUMMIT: &str = "id:sports-game >> text:Red Valley – Summit";
+const LAKE_CITY: &str = "id:sports-timeline >> role:cell[/^Northport – Lake City/]";
+const QUIET: Duration = Duration::from_millis(250);
 
 /// Local C is protected; the viewer unlocks it from the guide (C plays on the
 /// main surface), so its game is offered.
@@ -59,14 +71,36 @@ fn back_to_guide(app: &mut Headless) {
     panic!("Back did not restore the guide preview");
 }
 
-/// Whether the hub offers Red Valley – Summit (on the protected Local C).
-fn summit_is_offered(app: &mut Headless) -> bool {
+/// Opens the hub and returns once its list is on screen: Local B's game is
+/// never hidden, so it is the positive sibling to wait for before any read of
+/// Local C's game (test-stability category 1: a mounted container is not a
+/// populated one).
+fn open_loaded_hub(app: &mut Headless) {
     back_to_guide(app);
     open_hub(app);
     wait_text(app, "sports-focused-event", CURRENT_GAME);
-    let offered = app.screen().matches(SUMMIT).unwrap();
+    step(app.wait_for(LAKE_CITY));
+}
+
+fn close_hub(app: &mut Headless) {
     step(app.back());
     step(app.wait_for_gone("id:sports-screen", WAIT));
+}
+
+/// Waits until the hub offers Red Valley – Summit (on the protected Local C).
+fn wait_summit_offered(app: &mut Headless) {
+    open_loaded_hub(app);
+    step(app.wait_for_within(SUMMIT, WAIT));
+    close_hub(app);
+}
+
+/// A negative check, made only after the hub list is loaded and the UI is quiet
+/// (category 5: do not read "not there" off a list that may still be filling).
+fn summit_is_offered_once_quiet(app: &mut Headless) -> bool {
+    open_loaded_hub(app);
+    app.assert_quiet(QUIET);
+    let offered = app.screen().matches(SUMMIT).unwrap();
+    close_hub(app);
     offered
 }
 
@@ -75,7 +109,7 @@ fn a_sports_start_on_the_main_surface_locks_a_protected_channel_again() {
     let Some(home) = sports_home!() else { return };
     let (_server, mut fixture) = unlocked_c(home);
     let app = &mut fixture.app;
-    assert!(summit_is_offered(app), "control: unlocked, so offered");
+    wait_summit_offered(app); // control: unlocked, so offered
 
     let before = iptv_app::player_opens(0);
     open_hub(app);
@@ -86,7 +120,7 @@ fn a_sports_start_on_the_main_surface_locks_a_protected_channel_again() {
     step(app.wait_for_gone("id:sports-screen", WAIT));
 
     assert!(
-        !summit_is_offered(app),
+        !summit_is_offered_once_quiet(app),
         "an unblocked channel started by Sports on the main surface locks Local C again"
     );
 }
@@ -96,7 +130,7 @@ fn a_sports_start_on_a_tile_does_not_lock_a_protected_channel_again() {
     let Some(home) = sports_home!() else { return };
     let (_server, mut fixture) = unlocked_c(home);
     let app = &mut fixture.app;
-    assert!(summit_is_offered(app), "control: unlocked, so offered");
+    wait_summit_offered(app); // control: unlocked, so offered
 
     open_hub(app);
     wait_text(app, "sports-focused-event", CURRENT_GAME);
@@ -116,7 +150,7 @@ fn a_sports_start_on_a_tile_does_not_lock_a_protected_channel_again() {
     // Today a Sports tile applies no "unblocked channel played"; B2 flips this
     // to `!offered`, as a Live TV tile does.
     assert!(
-        summit_is_offered(app),
+        summit_is_offered_once_quiet(app),
         "a Sports tile leaves Local C unlocked (owner: this becomes locked again)"
     );
 }
