@@ -1312,7 +1312,12 @@ fn commit(ui: Owner, step: Step<'_>, admission: Admission) -> PlayAdmission {
     let request = viewing_request(step, &source, &target);
     match owner.commit_viewing(held, &request, grant, leaving.as_ref()) {
         Ok(Committed) => PlayAdmission::Admitted,
-        Err(Refused::ParentalRequired(required)) => prompt(ui, step, ticket, required),
+        Err(Refused::ParentalRequired(required)) => {
+            // Releasing is by revision and idempotent; do not rely on the
+            // runtime having done it.
+            owner.release_viewing_reservation(held);
+            prompt(ui, step, ticket, required)
+        }
         // A newer start holds the surface now.
         Err(Refused::Superseded) => PlayAdmission::Rejected,
     }
