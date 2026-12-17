@@ -5,7 +5,7 @@ use crate::kit::i18n::{clock_style, tr, trf};
 use iptv_library::{ImportErrorKind, Playlist};
 use iptv_presentation::library::details::{Form, Param};
 use iptv_presentation::library::playlists::{Act, Layer, Notice};
-use iptv_presentation::wizard::{FailureKind, ImportFailure, ImportProgress};
+use iptv_presentation::wizard::{FailureKind, ImportFailure, ImportProgress, Shown};
 use iptv_providers::model::SourceKind;
 
 /// Portable view of a playlist's in-flight or last-completed activity.
@@ -305,7 +305,7 @@ pub fn param_placeholder(p: Param, prefilled: bool) -> &'static str {
 /// without accounts or tokens.
 pub fn param_value(form: &Form, p: Param) -> String {
     let value = form.value(p);
-    if p.secret() {
+    if p.field().is_masked(Shown::Form) {
         "••••••••".to_owned()
     } else if p.is_link() {
         masked_link(&value)

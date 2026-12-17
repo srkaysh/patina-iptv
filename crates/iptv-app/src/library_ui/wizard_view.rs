@@ -5,7 +5,7 @@
 
 mod entry;
 
-use iptv_presentation::wizard::{Field, Notice, PlaylistKind, Target, WizardEvent};
+use iptv_presentation::wizard::{Field, Notice, PlaylistKind, Shown, Target, WizardEvent};
 use nsh_core::prelude::*;
 
 use crate::kit::facts::{Kit, TouchHook};
@@ -309,7 +309,7 @@ fn shown_value(field: Field, value: &str) -> String {
         // The file field holds the app's copy; its name is what matters.
         Field::PlaylistFile => value.rsplit(['/', '\\']).next().unwrap_or(value).to_owned(),
         Field::EpgUrl => crate::kit::guide_source::masked_link(value),
-        _ if field.is_secret() => "•".repeat(value.chars().count().clamp(4, 16)),
+        _ if field.is_masked(Shown::Form) => "•".repeat(value.chars().count().clamp(4, 16)),
         _ => value.to_owned(),
     }
 }
@@ -420,11 +420,7 @@ fn field_row(
             ui_kit::body(size, move || {
                 let value = shown_value(field, &state().0);
                 if value.is_empty() {
-                    if field == Field::Password && store.kind() == Some(PlaylistKind::Emby) {
-                        words::emby_password_hint().to_owned()
-                    } else {
-                        words::placeholder(field).to_owned()
-                    }
+                    words::wizard_placeholder(store.kind(), field).to_owned()
                 } else {
                     value
                 }
