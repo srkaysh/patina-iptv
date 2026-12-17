@@ -789,7 +789,7 @@ fn ready_app(
     bind_window(ui, menu, search);
     crate::root::sports::install(ui, Rc::clone(&rt));
     // Sports is for a wide window on every device that can turn (owner,
-    // 2026-12-16): the host holds landscape while the hub is on screen.
+    // 2026-12-16): ask the host for landscape while the hub is on screen.
     effect(move || crate::wiring::device::request_landscape(crate::root::sports::visible(ui)));
     effect(move || wizard.refresh_sports_availability());
     let controls = crate::wiring::playback_chrome::PlaybackChrome::new(chrome);

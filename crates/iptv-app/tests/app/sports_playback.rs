@@ -539,38 +539,61 @@ fn the_sports_hub_asks_the_host_for_landscape_only_while_it_is_open() {
         |_| {},
     );
     let app = &mut fixture.app;
-    let props: crate::rate_match::Props = Default::default();
-    crate::rate_match::observe_props(app, props.clone());
-    // The prop is state outside the screen: wait for it by value, never read
-    // it once after a screen wait (the effect that sets it commits on its own).
+    // Every change of the prop, in order: a release and a new request between
+    // two waits still show.
+    let asked = crate::recorded::Recorded::<Vec<bool>>::default();
+    let record = asked.clone();
     let observer = crate::rate_match::node(app, "device-signals");
-    let landscape = move |asked: bool| {
-        let props = props.clone();
-        move || {
-            props
-                .lock()
-                .unwrap()
-                .get(&observer)
-                .and_then(|p| p.get("landscape"))
-                .is_some_and(|v| *v == json!(asked))
+    app.observe(move |_, batch| {
+        for item in &batch.items {
+            let MountItem::ComponentProps { id, props } = item else {
+                continue;
+            };
+            for (name, value) in props {
+                if *id == observer
+                    && name.as_ref() == "landscape"
+                    && let Some(value) = value.as_ref().and_then(|v| v.as_bool())
+                {
+                    record.record(|seen| seen.push(value));
+                }
+            }
         }
+    });
+    let requested = |app: &mut Headless, what: &str, expected: &[bool]| {
+        let seen = asked.wait(app, what, WAIT, |seen| seen.len() >= expected.len());
+        assert_eq!(seen, expected, "{what}");
     };
     open_rail_item(app, "Sports hub");
-    step(app.wait_for("id:sports-screen"));
-    step(crate::isolated::wait_outside(
+    wait_text(app, "sports-focused-event", CURRENT_GAME);
+    requested(app, "the hub asks for landscape", &[true]);
+    let opens = iptv_app::player_opens(0);
+    select(app);
+    wait_open(app, opens);
+    step(app.wait_for("id:sports-preview >> text:Preview · OK for full screen"));
+    select(app);
+    step(app.wait_for_gone("id:sports-screen", WAIT));
+    wait_text(app, "player-banner-game", CURRENT_GAME);
+    requested(
         app,
-        "the app asks the host for landscape while the hub is open",
-        WAIT,
-        landscape(true),
-    ));
+        "full screen gives the orientation back",
+        &[true, false],
+    );
+    // Back dismisses the playing panel, then returns to the hub.
+    step(app.back());
+    step(app.back());
+    step(app.wait_for("id:sports-screen"));
+    requested(
+        app,
+        "the hub asks again over the preview",
+        &[true, false, true],
+    );
     step(app.back());
     step(app.wait_for_gone("id:sports-screen", WAIT));
-    step(crate::isolated::wait_outside(
+    requested(
         app,
-        "the app gives the orientation back when the hub closes",
-        WAIT,
-        landscape(false),
-    ));
+        "closing the hub gives the orientation back",
+        &[true, false, true, false],
+    );
 }
 
 #[test]

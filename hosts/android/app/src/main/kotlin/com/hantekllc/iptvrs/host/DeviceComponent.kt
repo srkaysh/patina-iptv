@@ -62,12 +62,12 @@ import java.util.concurrent.Executor
  * when the window regains the focus (back from the system's settings,
  * where the preference is set). Its `displayMode` prop ([DeviceProps]) asks
  * the activity's window for a display mode: [DisplayModeHost] executes it
- * and answers with `displayMode` events.
+ * and answers with `displayMode` events. Its `landscape` prop goes to the
+ * activity's [ScreenOrientation].
  */
 internal class DeviceComponent(
     private val context: NshComponentContext,
-    private val updatePhoneOrientation: (Boolean) -> Unit,
-    private val updateLandscapeAsked: (Boolean) -> Unit,
+    private val orientation: ScreenOrientation,
     private val displayModes: DisplayModeHost,
 ) : NshComponent {
     companion object {
@@ -250,7 +250,7 @@ internal class DeviceComponent(
             val formChanged = reported?.get("form") != form
             reported = next
             context.emit("device", next)
-            if (formChanged) updatePhoneOrientation(form == "phone")
+            if (formChanged) orientation.phone(form == "phone")
         }
     }
 
@@ -390,7 +390,7 @@ internal class DeviceComponent(
                 request?.let { displayModes.request(it.modeId, it.request) }
             }
 
-            override fun landscape(on: Boolean) = updateLandscapeAsked(on)
+            override val orientation = this@DeviceComponent.orientation
         }
 
     override fun setProp(
@@ -398,6 +398,47 @@ internal class DeviceComponent(
         value: Any?,
     ) {
         props.setProp(name, value)
+    }
+}
+
+/**
+ * What [DeviceSignals.orientation] is asked with, kept as each part changes,
+ * and the activity's request brought up to date with the answer.
+ */
+internal class ScreenOrientation(
+    private val windowed: () -> Boolean,
+    private val current: () -> Int,
+    private val request: (Int) -> Unit,
+) {
+    private var phone = false
+    private var tv = false
+    private var landscapeAsked = false
+
+    /** The device, as the activity reads it on each configuration change. */
+    fun device(
+        phone: Boolean,
+        tv: Boolean,
+    ) {
+        this.phone = phone
+        this.tv = tv
+        apply()
+    }
+
+    /** The form factor again, as the device observer reports a change of it. */
+    fun phone(phone: Boolean) {
+        this.phone = phone
+        apply()
+    }
+
+    /** The app's `landscape` prop (Sports is on screen). */
+    fun landscapeAsked(asked: Boolean) {
+        landscapeAsked = asked
+        apply()
+    }
+
+    private fun apply() {
+        val wanted = DeviceSignals.orientation(phone, tv, landscapeAsked, windowed())
+        if (current() != wanted) request(wanted)
     }
 }
 
@@ -433,8 +474,9 @@ internal object DeviceSignals {
     /**
      * The orientation the activity asks for. Nothing in multi-window and
      * picture in picture (the window is not the screen) and nothing on a TV.
-     * When the app asks for landscape (Sports) every other device holds it
-     * on either side whatever the rotation lock says; otherwise a phone
+     * When the app asks for landscape (Sports) every other device asks for it
+     * on either side whatever the rotation lock says (a request: Android 16
+     * and later ignores it on displays 600 dp and wider); otherwise a phone
      * follows the lock's landscape, and a tablet rotates freely.
      */
     fun orientation(
