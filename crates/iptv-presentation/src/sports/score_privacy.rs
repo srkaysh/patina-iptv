@@ -13,11 +13,17 @@
 use super::Scores;
 
 /// How much of a score a surface may show.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum Privacy {
+///
+/// Sealed: the only way to get one is [`window_privacy`] (the decision). There
+/// is no `Default`, no `From` and no public level, so no caller can make up an
+/// answer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Privacy(Level);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Level {
     /// Scores are visible everywhere (the session shows scores and no Sports
     /// replay protects them).
-    #[default]
     Visible,
     /// Session scores are hidden outside active Sports playback (protects
     /// history lists).
@@ -25,6 +31,18 @@ pub enum Privacy {
     /// Scores are hidden during active Sports playback or a Sports replay
     /// (protects playback labels, announcements and history lists).
     HiddenPlayback,
+}
+
+impl Privacy {
+    /// Playback labels, announcements and lists hide scores.
+    pub fn hides_playback(self) -> bool {
+        self.0 == Level::HiddenPlayback
+    }
+
+    /// History lists hide scores.
+    pub fn hides_history(self) -> bool {
+        self.0 != Level::Visible
+    }
 }
 
 /// Which window asks.
@@ -67,16 +85,28 @@ pub fn replay_protected(facts: &WindowFacts) -> bool {
 /// The decision for playback labels, announcements and lists in one window.
 pub fn window_privacy(facts: &WindowFacts) -> Privacy {
     if replay_protected(facts) {
-        return Privacy::HiddenPlayback;
+        return Privacy(Level::HiddenPlayback);
     }
     if facts.session == Some(Scores::Visible) {
-        return Privacy::Visible;
+        return Privacy(Level::Visible);
     }
     if facts.sports_playback {
-        Privacy::HiddenPlayback
+        Privacy(Level::HiddenPlayback)
     } else {
-        Privacy::HiddenHistory
+        Privacy(Level::HiddenHistory)
     }
+}
+
+/// The answer for a surface with no Sports context at all: it hides history,
+/// like a window without a Sports store ([`WindowFacts::session`] `None`).
+pub fn without_sports_context() -> Privacy {
+    window_privacy(&WindowFacts {
+        window: Window::Main,
+        session: None,
+        replay_here: false,
+        replay_on_main: false,
+        sports_playback: false,
+    })
 }
 
 /// What the app reads for the Sports hub, once per question.
@@ -129,6 +159,37 @@ pub fn preview_caption_generic(hub: &HubFacts) -> bool {
 
 #[cfg(test)]
 mod tests {
+    /// The one place a `Privacy` is made: [`window_privacy`] (and
+    /// [`without_sports_context`] through it). The sealed type has no other
+    /// constructor; this fails if a new site in the module makes one.
+    #[test]
+    fn only_the_decision_makes_a_privacy() {
+        let source = include_str!("score_privacy.rs");
+        let shipped = &source[..source.find("#[cfg(test)]").unwrap()];
+        let start = shipped.find("pub fn window_privacy").unwrap();
+        let end = start + shipped[start..].find("\n}\n").unwrap();
+        // Any level named outside the decision, bar the two readers (which
+        // compare `self.0`), is a way to make a Privacy: `Self(Level::X)`, a
+        // `fn probe() -> Self`, a constant.
+        let mut offset = 0;
+        for line in shipped.split_inclusive('\n') {
+            let at = offset;
+            offset += line.len();
+            let code = line.split("//").next().unwrap();
+            if code.contains("Level::") && !(start..end).contains(&at) && !code.contains("self.0") {
+                panic!("a level is named outside window_privacy: {line}");
+            }
+            for banned in ["Default", "impl From", "impl FromStr"] {
+                if !(start..end).contains(&at) {
+                    assert!(
+                        !code.contains(banned),
+                        "`{banned}` is another way to make a Privacy: {line}"
+                    );
+                }
+            }
+        }
+    }
+
     use super::*;
     use Scores::{Hidden, Visible};
 
@@ -163,9 +224,9 @@ mod tests {
             let facts = window(kind, Some(Visible), here, on_main, false);
             assert_eq!(replay_protected(&facts), protected, "{facts:?}");
             let expected = if protected {
-                Privacy::HiddenPlayback
+                Privacy(Level::HiddenPlayback)
             } else {
-                Privacy::Visible
+                Privacy(Level::Visible)
             };
             assert_eq!(window_privacy(&facts), expected, "{facts:?}");
         }
@@ -174,12 +235,12 @@ mod tests {
     #[test]
     fn hidden_scores_follow_playback_and_a_missing_store_hides_history() {
         for (session, playback, expected) in [
-            (Some(Visible), true, Privacy::Visible),
-            (Some(Visible), false, Privacy::Visible),
-            (Some(Hidden), true, Privacy::HiddenPlayback),
-            (Some(Hidden), false, Privacy::HiddenHistory),
-            (None, true, Privacy::HiddenPlayback),
-            (None, false, Privacy::HiddenHistory),
+            (Some(Visible), true, Privacy(Level::Visible)),
+            (Some(Visible), false, Privacy(Level::Visible)),
+            (Some(Hidden), true, Privacy(Level::HiddenPlayback)),
+            (Some(Hidden), false, Privacy(Level::HiddenHistory)),
+            (None, true, Privacy(Level::HiddenPlayback)),
+            (None, false, Privacy(Level::HiddenHistory)),
         ] {
             let facts = window(Window::Main, session, false, false, playback);
             assert_eq!(window_privacy(&facts), expected, "{facts:?}");

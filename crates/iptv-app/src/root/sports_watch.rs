@@ -24,6 +24,7 @@ use iptv_runtime::{
 use nsh_core::prelude::*;
 
 use crate::kit::i18n::{tr, trf};
+use crate::kit::listing_labels::PlaybackTitle;
 use crate::kit::sports_words::{SpokenMatchup, fixture_noun, label_with_lock};
 use crate::kit::tune_ticket::TuneId;
 use crate::root::live_tune::{PriorLive, channel_identity, played_live_key, tune_registered};
@@ -921,7 +922,7 @@ pub(crate) fn playing(ui: Owner) -> bool {
 /// Shown means shown across live Sports playback, play bar tiles, Live games,
 /// and Recently Watched. A Sports replay or Watch from kickoff keeps scores
 /// hidden for that playback even while the session shows scores.
-pub(crate) fn score_privacy(ui: Owner) -> crate::kit::listing_labels::ScorePrivacy {
+pub(crate) fn score_privacy(ui: Owner) -> iptv_presentation::sports::score_privacy::Privacy {
     let mut facts = window_facts(ui);
     // Read only when it can change the answer.
     if !replay_protected(&facts)
@@ -929,12 +930,25 @@ pub(crate) fn score_privacy(ui: Owner) -> crate::kit::listing_labels::ScorePriva
     {
         facts.sports_playback = sports_playback_active(ui);
     }
-    window_privacy(&facts).into()
+    window_privacy(&facts)
 }
 
 /// The one reader of a window's score-privacy facts. The replay flag the
 /// window kind does not read is left false, and `sports_playback` is read by
 /// the caller that needs it.
+/// What hooks without a window answer in tests: scores visible. The decision
+/// is asked here like everywhere else, with facts that hide nothing.
+#[cfg(any(test, feature = "test-support"))]
+pub(crate) fn visible_privacy_for_tests() -> iptv_presentation::sports::score_privacy::Privacy {
+    window_privacy(&WindowFacts {
+        window: Window::Main,
+        session: Some(iptv_presentation::sports::Scores::Visible),
+        replay_here: false,
+        replay_on_main: false,
+        sports_playback: false,
+    })
+}
+
 fn window_facts(ui: Owner) -> WindowFacts {
     let main = crate::root::sports::main_window(ui);
     let window = if main.is_some() {
@@ -2157,7 +2171,6 @@ mod tests {
     use std::rc::Rc;
 
     use super::*;
-    use crate::kit::listing_labels::ScorePrivacy;
     use crate::root::live_tune::LiveTuneEpoch;
     use crate::stores::fakes::playback_controllers_tests::{
         FixtureStores,
@@ -2241,6 +2254,67 @@ mod tests {
     }
 
     #[test]
+    fn a_choice_waiting_to_start_protects_playback_labels_when_the_session_hides_scores() {
+        use crate::stores::sports::{Hooks, SportsControl, SportsStore};
+        use iptv_presentation::sports::Scores;
+        run_seeded_async(SeedOptions::default(), |env| {
+            Box::pin(async move {
+                let fx = FixtureStores::new(Rc::clone(&env.runtime));
+                let ui = fx.owner;
+                let channel =
+                    iptv_guide::combined::live_identity(&*env.runtime.schedule(), 0).unwrap();
+                let game = sample_game("generated-live", channel, true);
+                let option = game.option.clone();
+                let (epoch, store) = ui.run(|| {
+                    let epoch = LiveTuneEpoch::new(0);
+                    epoch.provide();
+                    provide(ui);
+                    let t = option.airing;
+                    let store = SportsStore::new(
+                        Hooks::default(),
+                        crate::stores::surfaces::SurfacesStore::new(),
+                        now(),
+                        t,
+                        t,
+                    );
+                    crate::root::sports::provide_test_hub(store);
+                    (epoch, store)
+                });
+                // Only the session choice differs between the two halves.
+                if store.scores(None) == Scores::Visible {
+                    store.control(SportsControl::Scores);
+                }
+                assert_eq!(store.scores(None), Scores::Hidden);
+                let watch = state(ui).unwrap();
+                let idle = score_privacy(ui);
+                assert!(idle.hides_history(), "hidden scores hide history");
+                assert!(
+                    !idle.hides_playback(),
+                    "with no Sports playback, playback labels are not protected"
+                );
+                watch.pending.set(Some(Pending {
+                    id: epoch.begin(LiveHistoryTiming::OnFirstReady).unwrap().id,
+                    selection: Selection {
+                        game,
+                        ask: false,
+                        overlap: false,
+                        fullscreen: Some(Fullscreen::Direct),
+                        replay: false,
+                    },
+                    prior_live: None,
+                }));
+                assert!(
+                    score_privacy(ui).hides_playback(),
+                    "a Sports choice waiting to start is Sports playback"
+                );
+                watch.pending.set(None);
+                assert!(!score_privacy(ui).hides_playback());
+                fx.dispose();
+            })
+        });
+    }
+
+    #[test]
     fn delayed_seek_follows_a_reauthorized_replay_but_never_its_replacement() {
         run_seeded_async(SeedOptions::default(), |env| {
             Box::pin(async move {
@@ -2308,7 +2382,7 @@ mod tests {
                     crate::root::sports::follow_main_window(Owner::current(), main);
                 });
                 assert!(state(window).is_none());
-                assert_ne!(score_privacy(window), ScorePrivacy::HiddenPlayback);
+                assert!(!score_privacy(window).hides_playback());
 
                 let game = sample_game("game-replay", identity, false);
                 let archive = iptv_guide::playback::Archive {
@@ -2340,10 +2414,9 @@ mod tests {
                 }));
 
                 // The replay is the main window's, and the window asks it.
-                assert_eq!(score_privacy(main), ScorePrivacy::HiddenPlayback);
-                assert_eq!(
-                    score_privacy(window),
-                    ScorePrivacy::HiddenPlayback,
+                assert!(score_privacy(main).hides_playback());
+                assert!(
+                    score_privacy(window).hides_playback(),
                     "a replay stays hidden in every window"
                 );
                 assert!(replay_playing_here(main));
@@ -2353,7 +2426,7 @@ mod tests {
                 );
 
                 state(main).expect("main watch").replay.set(None);
-                assert_ne!(score_privacy(window), ScorePrivacy::HiddenPlayback);
+                assert!(!score_privacy(window).hides_playback());
                 window.dispose();
             })
         });
