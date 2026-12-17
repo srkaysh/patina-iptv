@@ -82,6 +82,19 @@ impl ExternalSession {
         }))
     }
 
+    /// A session whose relay is open, for the parental-transfer tests. The relay
+    /// listens on a loopback port and never connects upstream.
+    #[cfg(all(test, any(target_os = "linux", target_os = "android")))]
+    pub(crate) fn open_for_test() -> Self {
+        let (relay, _admission) = PlaybackRelay::start_external(
+            "http://127.0.0.1:9/synthetic.ts",
+            &[],
+            super::transport::policy_for(false, false),
+        )
+        .expect("a loopback relay");
+        Self::new(relay)
+    }
+
     #[cfg(test)]
     pub(crate) fn retired_for_test() -> Self {
         Self(Arc::new(Session {

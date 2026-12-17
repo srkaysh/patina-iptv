@@ -403,3 +403,151 @@ fn a_channel_outside_the_group_is_consumed_for_an_archive_choice_and_plays_here_
 // without a key already fails that lookup; a guide schedule is always an EPG
 // or combined one; and a source with no resolution authority cannot be
 // imported here.
+
+// --- Characterization of when a handoff slot ending ends the parental transfer
+// (closing-list L-014) ---
+//
+// Clearing one of the two slots (pending, active) ends the per-use grant of its
+// target unless the other slot still holds the same target. A pending slot
+// holds it always; an active slot only while its session is open. The grant is
+// the observable: `parental_allowed` for a blocked channel.
+
+/// A blocked live channel the viewer has just unlocked for one use.
+async fn unlocked_channel(env: &super::seeded::SeededEnv) -> Target {
+    use iptv_core::parental::{ContentKind, Pin};
+    let runtime = &env.runtime;
+    let pin = Pin::parse("2468").unwrap();
+    // The window's own parental store may move the epoch before the setup's
+    // settings grant applies, so the viewer unlocks settings with the PIN.
+    let _ = runtime.parental_change_pin(None, pin.clone()).await;
+    assert!(runtime.parental_has_pin());
+    runtime
+        .parental_authorize(Target::settings(), pin.clone())
+        .await
+        .unwrap();
+    runtime
+        .parental_enable_protection(ContentKind::Live)
+        .unwrap();
+    let authority = iptv_runtime::Runtime::playback_authority(&*runtime.schedule(), 0)
+        .expect("seeded authority");
+    let target = Target::live(authority.source(), authority.channel().id.as_str());
+    runtime
+        .parental_set_blocked(target.clone(), true)
+        .await
+        .unwrap();
+    runtime
+        .parental_authorize(target.clone(), pin)
+        .await
+        .unwrap();
+    assert!(runtime.parental_allowed(&target), "unlocked for one use");
+    target
+}
+
+/// The active slot holds `target` with this session; the pending slot too, if asked.
+fn slots(
+    ui: nsh_core::prelude::Owner,
+    target: &Target,
+    session: ExternalSession,
+    pending_too: bool,
+    authority: &iptv_guide::playback::ResolutionAuthority,
+    group: &str,
+) {
+    let ticket = root::external_player::request_untracked(ui);
+    let handoff = Handoff {
+        ticket,
+        target: target.clone(),
+    };
+    assert!(root::external_player::activate(
+        ui,
+        handoff,
+        ExternalTransport {
+            authority: authority.clone(),
+            group: group.to_owned(),
+            session,
+        }
+    ));
+    if pending_too {
+        root::external_player::mark_pending(ui, ticket, target.clone());
+    }
+}
+
+/// Runs `end` over the slots and says whether the viewer's unlock survived.
+fn survives(
+    pending_too: bool,
+    session: fn() -> ExternalSession,
+    pending_only: bool,
+    end: fn(nsh_core::prelude::Owner),
+) -> bool {
+    // The test body runs on the engine's thread, so the answer crosses by a
+    // cell of this call, never one shared with a test running beside it.
+    let out = std::sync::Arc::new(std::sync::Mutex::new(None));
+    let sent = std::sync::Arc::clone(&out);
+    run_seeded_async(
+        SeedOptions {
+            external_player_group: true,
+        },
+        move |env| {
+            Box::pin(async move {
+                let fx = FixtureStores::new(Rc::clone(&env.runtime));
+                let ui = fx.owner;
+                let target = unlocked_channel(&env).await;
+                let authority =
+                    iptv_runtime::Runtime::playback_authority(&*env.runtime.schedule(), 0)
+                        .expect("seeded authority");
+                if pending_only {
+                    let ticket = root::external_player::request_untracked(ui);
+                    root::external_player::mark_pending(ui, ticket, target.clone());
+                } else {
+                    slots(
+                        ui,
+                        &target,
+                        session(),
+                        pending_too,
+                        &authority,
+                        &env.group_id,
+                    );
+                }
+                end(ui);
+                let kept = env.runtime.parental_allowed(&target);
+                fx.dispose();
+                *sent.lock().unwrap() = Some(kept);
+            })
+        },
+    );
+    let kept = out.lock().unwrap().take();
+    kept.expect("the test ran")
+}
+
+#[test]
+fn clearing_a_retired_session_ends_the_transfer_unless_a_pending_handoff_holds_it() {
+    let retired = ExternalSession::retired_for_test;
+    assert!(!survives(false, retired, false, external_player::enforce));
+    assert!(survives(true, retired, false, external_player::enforce));
+}
+
+#[test]
+fn clearing_the_pending_handoff_ends_the_transfer_unless_an_open_session_holds_it() {
+    let retired = ExternalSession::retired_for_test;
+    // Nothing else holds the target.
+    assert!(!survives(
+        false,
+        retired,
+        true,
+        external_player::cancel_pending
+    ));
+    // A retired session does not hold it.
+    assert!(!survives(
+        true,
+        retired,
+        false,
+        external_player::cancel_pending
+    ));
+    // An open session does.
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    assert!(survives(
+        true,
+        ExternalSession::open_for_test,
+        false,
+        external_player::cancel_pending
+    ));
+}
