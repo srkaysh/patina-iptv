@@ -1,6 +1,7 @@
 //! The play bar's interactive timeline (`line`) with start/end times for
 //! catch-up and on-demand playback (press or drag seeks, `seek.rs`).
 
+use crate::kit::playback_schedule::PlaybackSchedule;
 use iptv_presentation::play_bar::Control;
 use nsh_core::platform::Idiom;
 use nsh_core::prelude::*;

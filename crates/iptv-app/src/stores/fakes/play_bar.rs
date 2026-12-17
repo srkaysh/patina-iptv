@@ -46,7 +46,7 @@ impl PlayBarPort for FakePlayBarPort {
 /// The classification of a window playing `channel` live, for fakes that set a
 /// playing channel: derive `playing_kind` from it so the two cannot disagree.
 pub(crate) fn live_kind(channel: Option<usize>) -> crate::PlayingKind {
-    crate::PlayingKind::classify(channel, Playback::Live, false, false)
+    crate::SurfacePlay::new(channel, Playback::Live, false, false).content()
 }
 
 pub(crate) fn hooks() -> PlayBarHooks {

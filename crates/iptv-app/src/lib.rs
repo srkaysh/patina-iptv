@@ -94,8 +94,8 @@ pub use test_support::playback::{
 #[cfg(feature = "test-support")]
 pub use test_support::sports_preferences::restored as sports_preferences_restored;
 pub use time::clock;
-pub(crate) use ui::PlayingKind;
 pub use ui::{Input, Playback, Stats, ViewMode, channel_name, drag_editing, in_archive, tint};
+pub(crate) use ui::{PlayingKind, SurfacePlay};
 pub use wiring::runtime_owner::schedule;
 
 /// The app's guide clock and its UI tick.

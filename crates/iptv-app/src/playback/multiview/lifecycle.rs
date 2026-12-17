@@ -81,8 +81,9 @@ pub fn follow(ui: nsh_core::prelude::Owner) -> bool {
 pub fn bind(ui: nsh_core::prelude::Owner) {
     effect(move || {
         let mode = crate::root::chrome::mode(ui);
-        let playing = crate::root::player::playing(ui);
-        let live = crate::root::player::playback(ui) == Playback::Live;
+        let play = crate::root::player::surface_channel_mode(ui);
+        let playing = play.channel();
+        let live = play.playback() == Playback::Live;
         untracked(|| {
             let state = crate::root::multiview::state(ui).map(|m| {
                 let watched = m.detour().and_then(|d| m.tiles().get(d)).map(|t| t.channel);
