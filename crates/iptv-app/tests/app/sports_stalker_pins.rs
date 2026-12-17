@@ -29,7 +29,10 @@
 use std::{
     io::{Read, Write},
     net::{TcpListener, TcpStream},
-    sync::{Arc, Mutex},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
 };
 
 use iptv_providers::{
@@ -37,6 +40,9 @@ use iptv_providers::{
     model::{ContentKind, MacAddress, Source, SourceConfig, StalkerCredentials},
     stalker::{parse_channel_page, parse_genres},
 };
+
+use nsh_core::{EventKind, EventPayload, MountItem, NodeId};
+use serde_json::json;
 
 use super::*;
 use crate::sports_playback::launch_timed_import;
@@ -64,6 +70,7 @@ fn channels() -> String {
 struct Portal {
     url: String,
     links: Arc<Mutex<[usize; 3]>>,
+    failing: Arc<AtomicBool>,
 }
 
 impl Portal {
@@ -73,14 +80,26 @@ impl Portal {
         let links = Arc::new(Mutex::new([0; 3]));
         let streams = ["/a.m3u8", "/b.m3u8", "/c.m3u8"].map(|path| server.url(path));
         let counted = Arc::clone(&links);
+        let failing = Arc::new(AtomicBool::new(false));
+        let switch = Arc::clone(&failing);
         std::thread::spawn(move || {
             for stream in listener.incoming().flatten() {
                 let counted = Arc::clone(&counted);
                 let streams = streams.clone();
-                std::thread::spawn(move || answer(stream, &counted, &streams));
+                let failing = Arc::clone(&switch);
+                std::thread::spawn(move || answer(stream, &counted, &streams, &failing));
             }
         });
-        Self { url, links }
+        Self {
+            url,
+            links,
+            failing,
+        }
+    }
+
+    /// From now on every link request is counted and then refused (HTTP 500).
+    fn refuse_links(&self) {
+        self.failing.store(true, Ordering::SeqCst);
     }
 
     /// How many link requests the portal has seen for `channel` (0 = A).
@@ -89,7 +108,12 @@ impl Portal {
     }
 }
 
-fn answer(mut stream: TcpStream, links: &Mutex<[usize; 3]>, streams: &[String; 3]) {
+fn answer(
+    mut stream: TcpStream,
+    links: &Mutex<[usize; 3]>,
+    streams: &[String; 3],
+    failing: &AtomicBool,
+) {
     let mut request = Vec::new();
     let mut buffer = [0; 2048];
     while !request.windows(4).any(|bytes| bytes == b"\r\n\r\n") {
@@ -124,6 +148,12 @@ fn answer(mut stream: TcpStream, links: &Mutex<[usize; 3]>, streams: &[String; 3
                 .position(|marker| path.contains(marker))
                 .expect("a link request for one of the generated channels");
             links.lock().unwrap()[channel] += 1;
+            if failing.load(Ordering::SeqCst) {
+                let _ = stream.write_all(
+                    b"HTTP/1.1 500 Internal Server Error\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                );
+                return;
+            }
             format!(r#"{{"js":{{"cmd":"ffmpeg {}"}}}}"#, streams[channel])
         }
         _ => r#"{"js":{}}"#.to_owned(),
@@ -224,18 +254,31 @@ fn launch_stalker(
 /// Returning to a remembered game through Right asks the PIN again (its
 /// channel was locked again by playing another one); the portal is asked for
 /// the stream only after the PIN, and then once.
-#[test]
-fn a_protected_tile_asks_the_pin_before_the_portal_for_its_stream() {
-    use nsh_core::{EventKind, EventPayload, MountItem, NodeId};
-    use serde_json::json;
+type Players = crate::recorded::Recorded<[Option<(NodeId, u64, String)>; 2]>;
+type Seen = (NodeId, u64, String);
 
-    let Some(home) = sports_home!() else { return };
-    let server = streams();
-    let portal = Portal::start(&server);
-    let mut fixture = launch_stalker(home, &server, &portal, &["Local C"], "until_restart");
-    let app = &mut fixture.app;
+fn send(app: &mut Headless, (id, token, _): &Seen, name: &str) {
+    let data = match name {
+        "state" => json!({"token": token, "state": "ready"}),
+        _ => json!({"token": token, "allowed": true}),
+    };
+    app.engine().control().dispatch_event(
+        *id,
+        EventKind::NativeEvent,
+        EventPayload::Native {
+            name: name.into(),
+            data,
+        },
+    );
+    app.settle();
+}
+
+/// Local B's game on the main player and Local C's on a tile beside it, both
+/// started through the portal, Local C unlocked until restart. Returns the
+/// recorded players, the two players, and the streams they were given.
+fn game_and_tile(app: &mut Headless, server: &Server) -> (Players, Seen, Seen, [String; 2]) {
     let main = crate::vod_library::player(app);
-    let players = crate::recorded::Recorded::<[Option<(NodeId, u64, String)>; 2]>::default();
+    let players = Players::default();
     let observed = players.clone();
     app.observe(move |_, batch| {
         for item in &batch.items {
@@ -254,21 +297,6 @@ fn a_protected_tile_asks_the_pin_before_the_portal_for_its_stream() {
             }
         }
     });
-    let send = |app: &mut Headless, (id, token, _): &(NodeId, u64, String), name: &str| {
-        let data = match name {
-            "state" => json!({"token": token, "state": "ready"}),
-            _ => json!({"token": token, "allowed": true}),
-        };
-        app.engine().control().dispatch_event(
-            *id,
-            EventKind::NativeEvent,
-            EventPayload::Native {
-                name: name.into(),
-                data,
-            },
-        );
-        app.settle();
-    };
 
     // Unlock Local C in the guide so the hub offers both games.
     let before_unlock = iptv_app::player_opens(0);
@@ -294,9 +322,20 @@ fn a_protected_tile_asks_the_pin_before_the_portal_for_its_stream() {
         })
         .map(Option::unwrap);
     send(app, &tile, "state");
+    (players, game, tile, expected)
+}
 
-    // The tile's own start asked the portal for Local C's link (4: the base
-    // is read after it, before the start that must not add one early).
+#[test]
+fn a_protected_tile_asks_the_pin_before_the_portal_for_its_stream() {
+    let Some(home) = sports_home!() else { return };
+    let server = streams();
+    let portal = Portal::start(&server);
+    let mut fixture = launch_stalker(home, &server, &portal, &["Local C"], "until_restart");
+    let app = &mut fixture.app;
+    let (players, game, tile, expected) = game_and_tile(app, &server);
+
+    // 4: the base is read after the tile's own start, before the start that
+    // must not add a request early.
     let before = portal.links(2);
     // Relock, then resume the tile: its start needs the PIN again.
     send(app, &game, "test.parental.lock");
@@ -320,4 +359,36 @@ fn a_protected_tile_asks_the_pin_before_the_portal_for_its_stream() {
             portal.links(2) == before + 1
         }),
     );
+}
+
+/// The PIN and the reservation come first; then the portal refuses the link.
+/// The start is rejected: the same event releases its reservation (pinned in
+/// `iptv-presentation`'s tune state) and tells the hub the airing failed, which
+/// is what the viewer sees. A start that gave up without rejecting would leave
+/// the reservation staged and the hub silent.
+#[test]
+fn a_failed_lookup_after_the_pin_shows_the_airing_as_unavailable() {
+    let Some(home) = sports_home!() else { return };
+    let server = streams();
+    let portal = Portal::start(&server);
+    let mut fixture = launch_stalker(home, &server, &portal, &["Local C"], "until_restart");
+    let app = &mut fixture.app;
+    let (_players, game, tile, _expected) = game_and_tile(app, &server);
+
+    let warning = "id:menu-panel >> text:This airing changed or is unavailable";
+    let before = portal.links(2);
+    send(app, &game, "test.parental.lock");
+    send(app, &tile, "reauthorize");
+    step(app.wait_for(PIN_PROMPT));
+    assert!(
+        !app.screen().matches(warning).unwrap(),
+        "control: nothing has failed yet"
+    );
+    portal.refuse_links();
+    unlock(app);
+    crate::parental::wait_for_unlock(app);
+    step(app.wait_outside("the refused link request", WAIT, || {
+        portal.links(2) == before + 1
+    }));
+    step(app.wait_for(warning));
 }
