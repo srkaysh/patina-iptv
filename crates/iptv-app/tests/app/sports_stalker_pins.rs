@@ -1,0 +1,248 @@
+//! Step B4a, part 2: a Sports start on a Stalker portal, pinned from the
+//! viewer's side. The portal is a synthetic local server that counts the link
+//! requests it receives per channel; the channels, games and the PIN are
+//! synthetic too.
+//!
+//! 3e (plan section 5): the PIN is asked before the portal is asked for the
+//! stream's address, so a viewer who cancels or fails the PIN costs the
+//! provider no request. B4a moves the lookup into the start's own between,
+//! after the reservation; this pin holds the order across that move.
+//!
+//! Test stability (docs/test-stability.md): the categories that apply, and how
+//! each is avoided.
+//!
+//! - 1 (a mounted view is not a loaded one) and 5 (a negative read passes
+//!   vacuously): the "no request before the PIN" read is made while the PIN
+//!   prompt is on screen, and has a positive control in the same scenario:
+//!   once the PIN is entered the same start asks the portal exactly once.
+//!   A lookup that ran before the prompt would have been counted by the time
+//!   the prompt shows (the prompt is the next step after it), so the negative
+//!   read needs no quiet window.
+//! - 4 (a base taken before the wait): the portal's count for the channel is
+//!   read before the start that is expected to change it.
+//! - 3 (the paused app clock): the wait for the request is `wait_outside` on
+//!   the portal's own counter (a real socket on a worker), not on app time.
+//! - isolation: the scenario runs in its own process (`sports_home!`).
+//!
+//! No sleeps, no retries, no longer timeouts.
+
+use std::{
+    io::{Read, Write},
+    net::{TcpListener, TcpStream},
+    sync::{Arc, Mutex},
+};
+
+use iptv_providers::{
+    HttpResponse,
+    model::{ContentKind, MacAddress, Source, SourceConfig, StalkerCredentials},
+    stalker::{parse_channel_page, parse_genres},
+};
+
+use super::*;
+use crate::sports_playback::launch_timed_import;
+
+const GENRES: &str = r#"{"js":[{"id":"1","title":"Generated","censored":0}]}"#;
+
+/// Three channels whose guide ids match the generated Sports guide. Their
+/// address is a temporary link: the portal is asked for it at each start.
+fn channels() -> String {
+    let row = |id: u32, name: &str, number: u32, key: &str| {
+        format!(
+            r#"{{"id":"{id}","name":"{name}","number":"{number}","cmd":"ffmpeg http://portal.example.test/link/{key}","tv_genre_id":"1","use_http_tmp_link":"1","use_load_balancing":"0","xmltv_id":"{key}"}}"#
+        )
+    };
+    format!(
+        r#"{{"js":{{"total_items":"3","max_page_items":"14","data":[{},{},{}]}}}}"#,
+        row(100, "Local A", 1, "a"),
+        row(101, "Local B", 2, "b"),
+        row(102, "Local C", 3, "c"),
+    )
+}
+
+/// A local portal: answers the handshake, the lineup and each link request
+/// with the channel's real (local) stream, and counts the link requests.
+struct Portal {
+    url: String,
+    links: Arc<Mutex<[usize; 3]>>,
+}
+
+impl Portal {
+    fn start(server: &Server) -> Self {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let links = Arc::new(Mutex::new([0; 3]));
+        let streams = ["/a.m3u8", "/b.m3u8", "/c.m3u8"].map(|path| server.url(path));
+        let counted = Arc::clone(&links);
+        std::thread::spawn(move || {
+            for stream in listener.incoming().flatten() {
+                let counted = Arc::clone(&counted);
+                let streams = streams.clone();
+                std::thread::spawn(move || answer(stream, &counted, &streams));
+            }
+        });
+        Self { url, links }
+    }
+
+    /// How many link requests the portal has seen for `channel` (0 = A).
+    fn links(&self, channel: usize) -> usize {
+        self.links.lock().unwrap()[channel]
+    }
+}
+
+fn answer(mut stream: TcpStream, links: &Mutex<[usize; 3]>, streams: &[String; 3]) {
+    let mut request = Vec::new();
+    let mut buffer = [0; 2048];
+    while !request.windows(4).any(|bytes| bytes == b"\r\n\r\n") {
+        match stream.read(&mut buffer) {
+            Ok(0) | Err(_) => return,
+            Ok(n) => request.extend_from_slice(&buffer[..n]),
+        }
+    }
+    let request = String::from_utf8_lossy(&request);
+    let path = request.split_whitespace().nth(1).unwrap_or("");
+    let action = path
+        .split_once('?')
+        .into_iter()
+        .flat_map(|(_, query)| query.split('&'))
+        .find_map(|pair| pair.strip_prefix("action="))
+        .unwrap_or("");
+    let library = path.contains("type=vod") || path.contains("type=series");
+    let body = match action {
+        // Movies and shows: an empty library, well formed.
+        "get_categories" if library => r#"{"js":[]}"#.to_owned(),
+        "get_ordered_list" if library => {
+            r#"{"js":{"total_items":"0","max_page_items":"14","data":[]}}"#.to_owned()
+        }
+        "handshake" => r#"{"js":{"token":"generated-token","random":"generated-random"}}"#.into(),
+        "get_profile" => r#"{"js":{"status":0,"watchdog_timeout":60}}"#.to_owned(),
+        "get_genres" => GENRES.to_owned(),
+        "get_ordered_list" => channels(),
+        "create_link" => {
+            let path = path.replace("%2F", "/").replace("%2f", "/");
+            let channel = ["link/a", "link/b", "link/c"]
+                .iter()
+                .position(|marker| path.contains(marker))
+                .expect("a link request for one of the generated channels");
+            links.lock().unwrap()[channel] += 1;
+            format!(r#"{{"js":{{"cmd":"ffmpeg {}"}}}}"#, streams[channel])
+        }
+        _ => r#"{"js":{}}"#.to_owned(),
+    };
+    let _ = write!(
+        stream,
+        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        body.len()
+    );
+}
+
+/// The Sports fixture with its playlist replaced by the portal's lineup:
+/// the same three channels and guide, the named ones behind the PIN.
+fn launch_stalker(
+    home: crate::isolated::Home,
+    server: &Server,
+    portal: &Portal,
+    locked: &[&str],
+) -> Fixture {
+    let portal_url = format!("{}/portal.php", portal.url);
+    let locked: Vec<String> = locked.iter().map(|name| (*name).to_owned()).collect();
+    launch_timed_import(
+        home,
+        server,
+        two_live_games(crate::support::now(), false),
+        move |path, source| {
+            // Live channels only (the portal's movies and shows are not part
+            // of this scenario), with the PIN protecting them.
+            let file = path.parent().unwrap().join("settings.json");
+            let (mut settings, _) =
+                iptv_settings::Settings::from_json(&std::fs::read_to_string(&file).unwrap())
+                    .unwrap();
+            settings
+                .set("playlists.include_vod", iptv_settings::Value::Bool(false))
+                .unwrap();
+            // The PIN protects live channels, and playing an unblocked one
+            // locks the others again (as `lock` sets up for the M3U lineup).
+            settings
+                .set("parental.live_enabled", iptv_settings::Value::Bool(true))
+                .unwrap();
+            settings
+                .set(
+                    "parental.unlock_window",
+                    iptv_settings::Value::choice("until_unblocked_channel"),
+                )
+                .unwrap();
+            std::fs::write(file, settings.to_json_string()).unwrap();
+            let mut store = crate::isolated::open_database(path).unwrap();
+            let name = store.source(source).unwrap().expect("stored").source.name;
+            store
+                .update_source(
+                    source,
+                    &Source {
+                        name,
+                        config: SourceConfig::Stalker(StalkerCredentials {
+                            portal_url,
+                            mac: MacAddress::parse("00:1A:79:00:00:43").unwrap(),
+                            serial: None,
+                            device_id: None,
+                            device_id2: None,
+                            signature: None,
+                            signature2: None,
+                            login: None,
+                            password: None,
+                        }),
+                    },
+                )
+                .unwrap();
+            let groups = parse_genres(&HttpResponse::ok(GENRES), ContentKind::Live).unwrap();
+            let page = parse_channel_page(&HttpResponse::ok(channels())).unwrap();
+            store
+                .replace_catalog(source, &groups.items, &page.items.items, &[], &[])
+                .unwrap();
+            // A Stalker channel resolves only once the app has a portal
+            // session, which the startup refresh opens.
+            store
+                .set_source_policy(source, iptv_store_sqlite::SourcePolicy::default())
+                .unwrap();
+            set_pin(&mut store);
+            for channel in &page.items.items {
+                // The fixture waits for the favourites' stars in the guide.
+                store.set_favorite(source, &channel.id, true).unwrap();
+                if locked.contains(&channel.name) {
+                    store
+                        .set_parental_blocked(
+                            &iptv_core::parental::Target::live(source.0, channel.id.as_str()),
+                            true,
+                        )
+                        .unwrap();
+                }
+            }
+        },
+        |_| {},
+    )
+}
+
+/// Returning to a remembered game through Right asks the PIN again (its
+/// channel was locked again by playing another one); the portal is asked for
+/// the stream only after the PIN, and then once.
+#[test]
+fn a_sports_start_asks_the_pin_before_the_portal_for_its_stream() {
+    let Some(home) = sports_home!() else { return };
+    let server = streams();
+    let portal = Portal::start(&server);
+    let mut fixture = launch_stalker(home, &server, &portal, &["Local B", "Local C"]);
+    let app = &mut fixture.app;
+    play_locked_summit(app);
+    // Local C is the third channel. Its first link was the guide's own play.
+    let before = portal.links(2);
+    let opens = leave_summit_and_try_right(app);
+    assert_eq!(
+        portal.links(2),
+        before,
+        "the portal was asked for the stream before the PIN"
+    );
+    resume_summit_after_pin(app, opens);
+    step(
+        app.wait_outside("the portal's link for the game", WAIT, || {
+            portal.links(2) == before + 1
+        }),
+    );
+}
