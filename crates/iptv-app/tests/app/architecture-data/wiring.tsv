@@ -54,7 +54,7 @@ effect	shell/app.rs	App	1
 effect	shell/app.rs	bind_window	1
 effect	shell/app.rs	guide_layer	2
 effect	shell/app.rs	install_secondary_window_stores	2
-effect	shell/app.rs	ready_app	12
+effect	shell/app.rs	ready_app	13
 registration	root/player.rs	build_player_store	1
 registration	root/player.rs	build_secondary_player_store	1
 registration	root/sports.rs	follow_main_window	1
