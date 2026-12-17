@@ -13,12 +13,6 @@ pub struct Feed {
     pub mapped: bool,
     /// It is a team's feed, saved or detected from the broadcaster.
     pub preferred: bool,
-    /// It can also play from kickoff.
-    pub start_over: bool,
-    /// OK on it asks: watch live, or from the start?
-    pub asks: bool,
-    /// Its place in the order the listings came in.
-    pub listed: Option<usize>,
 }
 
 /// The feeds a choice is made among, from each live feed's `asks`: those
@@ -28,30 +22,21 @@ pub fn contenders(asks: &[bool]) -> Vec<usize> {
     (0..asks.len()).filter(|&at| asks[at] || !any).collect()
 }
 
-/// The feed that leads. `ranked` are the [`contenders`] in the panel's order:
-/// the pinned one; else the panel's first when a mapping rule names any of
-/// them; else a team's feed; else the first listed, or, when one can play
-/// from kickoff, the first ranked that asks.
+/// The feed that leads. `ranked` are the [`contenders`] in the hub's order
+/// (favorite, plays, number), which the failover also follows: the pinned
+/// one; else the first when a mapping rule names any of them; else a team's
+/// feed; else the first.
 pub fn lead(ranked: &[Feed]) -> Option<usize> {
     let at = |wanted: fn(&Feed) -> bool| ranked.iter().position(wanted);
     if let Some(pinned) = at(|feed| feed.pinned) {
         return Some(pinned);
     }
-    if ranked.iter().any(|feed| feed.mapped) {
-        return Some(0);
-    }
-    if let Some(preferred) = at(|feed| feed.preferred) {
+    if !ranked.iter().any(|feed| feed.mapped)
+        && let Some(preferred) = at(|feed| feed.preferred)
+    {
         return Some(preferred);
     }
-    if ranked.iter().any(|feed| feed.start_over) {
-        return (0..ranked.len()).min_by_key(|&at| !ranked[at].asks);
-    }
-    ranked
-        .iter()
-        .enumerate()
-        .filter_map(|(at, feed)| Some((feed.listed?, at)))
-        .min()
-        .map(|(_, at)| at)
+    (!ranked.is_empty()).then_some(0)
 }
 
 /// When a channel nobody verified is to be tried.
@@ -84,13 +69,28 @@ pub fn candidate(
         }
 }
 
-/// Whether the Live games strip lists a game: live by its status, or by its
-/// scheduled time while the source has not said it finished, moved or was
-/// called off.
+/// How long past its slot a game can still be on: room for overtime.
+pub const OVERTIME_SECONDS: i64 = 3 * 60 * 60;
+
+/// The status to show for a game: the source's, except that one with no
+/// report (scheduled or unknown) is live from the start of its slot until
+/// [`OVERTIME_SECONDS`] after it (owner decision 28). Labels only: it never
+/// stops playback.
+pub fn shown_status(status: EventStatus, interval: Option<Interval>, now: i64) -> EventStatus {
+    let unreported = matches!(status, EventStatus::Scheduled | EventStatus::Unknown);
+    let on = interval.is_some_and(|slot| {
+        slot.start() <= now && now < slot.end().saturating_add(OVERTIME_SECONDS)
+    });
+    if unreported && on {
+        EventStatus::Live
+    } else {
+        status
+    }
+}
+
+/// Whether a game is being played now, by its [`shown_status`].
 pub fn live_now(status: EventStatus, interval: Option<Interval>, now: i64) -> bool {
-    status == EventStatus::Live
-        || (matches!(status, EventStatus::Scheduled | EventStatus::Unknown)
-            && interval.is_some_and(|interval| interval.contains(now)))
+    shown_status(status, interval, now) == EventStatus::Live
 }
 
 #[cfg(test)]
@@ -99,54 +99,41 @@ mod tests {
     use iptv_core::live::Identity;
     use iptv_core::sports::EventKey;
 
-    fn feed(listed: usize) -> Feed {
-        Feed {
-            listed: Some(listed),
-            ..Feed::default()
-        }
+    fn feed() -> Feed {
+        Feed::default()
     }
 
     #[test]
     fn a_pinned_feed_beats_a_mapped_one_wherever_it_ranks() {
         let mapped = Feed {
             mapped: true,
-            ..feed(0)
+            ..feed()
         };
         let pinned = Feed {
             pinned: true,
             preferred: true,
-            ..feed(1)
+            ..feed()
         };
         assert_eq!(lead(&[mapped, pinned]), Some(1));
     }
 
     #[test]
-    fn a_mapping_rule_leaves_the_panels_order_over_a_teams_feed() {
+    fn a_mapping_rule_leaves_the_hubs_order_over_a_teams_feed() {
         let mapped = Feed {
             mapped: true,
-            ..feed(1)
+            ..feed()
         };
         let preferred = Feed {
             preferred: true,
-            ..feed(0)
+            ..feed()
         };
         assert_eq!(lead(&[mapped, preferred]), Some(0));
-        assert_eq!(lead(&[feed(0), preferred]), Some(1));
+        assert_eq!(lead(&[feed(), preferred]), Some(1));
     }
 
     #[test]
-    fn with_nothing_saved_the_first_listed_feed_leads_unless_one_replays() {
-        assert_eq!(lead(&[feed(1), feed(0)]), Some(1));
-        let replays = Feed {
-            start_over: true,
-            ..feed(1)
-        };
-        assert_eq!(lead(&[replays, feed(0)]), Some(0));
-        let asks = Feed {
-            asks: true,
-            ..replays
-        };
-        assert_eq!(lead(&[feed(0), asks]), Some(1));
+    fn with_nothing_saved_the_first_ranked_feed_leads() {
+        assert_eq!(lead(&[feed(), feed()]), Some(0));
         assert_eq!(lead(&[]), None);
     }
 
@@ -187,11 +174,13 @@ mod tests {
     }
 
     #[test]
-    fn a_game_is_live_by_its_status_or_by_its_slot_while_unreported() {
+    fn a_game_is_live_by_its_status_or_until_overtime_while_unreported() {
         let slot = Interval::new(100, 200);
         for status in [EventStatus::Scheduled, EventStatus::Unknown] {
-            assert!(live_now(status, slot, 150));
-            assert!(!live_now(status, slot, 250));
+            assert!(!live_now(status, slot, 99));
+            assert!(live_now(status, slot, 100));
+            assert!(live_now(status, slot, 200 + OVERTIME_SECONDS - 1));
+            assert!(!live_now(status, slot, 200 + OVERTIME_SECONDS));
             assert!(!live_now(status, None, 150));
         }
         assert!(live_now(EventStatus::Live, None, 250));

@@ -90,6 +90,9 @@ pub use test_support::pages::{mount_page_state, page_state_names};
 pub use test_support::playback::{
     PlaybackContinuation, main_tune_requests, watch_playback_continuation,
 };
+/// Whether the hub has the saved Sports preferences (headless tests).
+#[cfg(feature = "test-support")]
+pub use test_support::sports_preferences::restored as sports_preferences_restored;
 pub use time::clock;
 pub(crate) use ui::PlayingKind;
 pub use ui::{Input, Playback, Stats, ViewMode, channel_name, drag_editing, in_archive, tint};

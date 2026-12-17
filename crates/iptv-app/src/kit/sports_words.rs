@@ -4,7 +4,9 @@ use iptv_core::sports::leagues::{self, FinishedLabel, GameNoun};
 use iptv_core::sports::{
     Event, EventStatus, Interval, LeagueKey, Matchup, WatchStatus, profile::MatchupOrder,
 };
-use iptv_presentation::sports::{Scores, event_title, looks_scored, matchup_title};
+use iptv_presentation::sports::{
+    Scores, event_title, live_now, looks_scored, matchup_title, shown_status,
+};
 
 use crate::kit::i18n::{tr, trf};
 
@@ -297,8 +299,8 @@ impl SpokenMatchup {
     }
 }
 
-pub(crate) fn event_time_for_league(event: &Event, scores: Scores) -> String {
-    let status = match event.status {
+pub(crate) fn event_time_for_league(event: &Event, scores: Scores, now: i64) -> String {
+    let status = match shown_status(event.status, event.interval, now) {
         EventStatus::Scheduled => tr("Upcoming"),
         EventStatus::Live => tr("Live"),
         EventStatus::Final => finished_label(Some(&event.league)),
@@ -392,7 +394,7 @@ pub(crate) fn group_label(group: &iptv_presentation::sports::GroupKey) -> String
 pub(crate) fn panel_state_for_league(event: &Event, now: i64) -> String {
     use crate::kit::clock::{date_only, time_only};
     let start = event.interval.map(|interval| interval.start());
-    match (event.status, start) {
+    match (shown_status(event.status, event.interval, now), start) {
         (status @ (EventStatus::Live | EventStatus::Scheduled), Some(start)) => {
             let status = tr(if status == EventStatus::Live {
                 "Live"
@@ -484,7 +486,7 @@ pub(crate) fn game_guide_empty(at: i64) -> String {
 }
 
 pub(crate) fn look_for_game_at(event: &Event, now: i64) -> Option<i64> {
-    if event.status == EventStatus::Live
+    if live_now(event.status, event.interval, now)
         && !leagues::matchup_for(&event.league.0).anchor_live_guide_at_kickoff
     {
         Some(now)
@@ -837,7 +839,7 @@ mod league_wording_tests {
             event.league = LeagueKey(league.into());
             in_language(locale, || {
                 assert_eq!(
-                    event_time_for_league(&event, Scores::Hidden),
+                    event_time_for_league(&event, Scores::Hidden, 0),
                     format!("{label} · {when}"),
                     "{locale}/{league}"
                 );
@@ -889,6 +891,31 @@ mod league_wording_tests {
                     "Ещё 21 матч в прямом эфире недоступен на ваших каналах",
                 ]
             );
+        });
+    }
+
+    #[test]
+    fn a_game_with_no_report_is_worded_as_live_during_its_slot() {
+        use iptv_core::sports::{Event, EventKey, EventStatus, Interval, LeagueKey};
+        let mut event = Event {
+            key: EventKey("generated-unreported".into()),
+            league: LeagueKey("generated-league".into()),
+            participants: Vec::new(),
+            interval: Interval::new(1_000, 4_600),
+            status: EventStatus::Scheduled,
+            scores: None,
+        };
+        in_language("en", || {
+            for status in [EventStatus::Scheduled, EventStatus::Unknown] {
+                event.status = status;
+                for said in [
+                    panel_state_for_league(&event, 2_000),
+                    event_time_for_league(&event, Scores::Hidden, 2_000),
+                ] {
+                    assert!(said.starts_with("Live"), "{status:?}: {said}");
+                }
+                assert_eq!(look_for_game_at(&event, 2_000), Some(2_000));
+            }
         });
     }
 }

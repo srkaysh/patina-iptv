@@ -428,6 +428,10 @@ use the guide's context menu.
 - **Now:** a score shown for one game stays on only until the fan leaves
   Sports, while **Show scores** in the header stays on for the current session
   (defaulting to hidden on a fresh launch).
+- **Now:** a game's reported status says more than the clock: a live game
+  stays live past its slot, and a postponed or canceled one is not playing
+  inside it. A game with no report is **Live** from the start of its slot until
+  three hours after it ends. This changes what Sports says, never playback.
 - **Now:** rows run the fan's teams first, then live games, then by kickoff,
   then covered empty rows. Two saved teams live both come first, in kickoff
   order (`iptv_presentation::sports::order_rows`). With complete schedule

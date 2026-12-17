@@ -1322,9 +1322,9 @@ fn game(
         let time = game.with(|event| {
             let facts =
                 store.channel_facts(&event.key, crate::stores::sports::ChoiceOrder::SNAPSHOT);
-            let time = facts
-                .finished
-                .unwrap_or_else(|| hub_event_time(event, store.scores(Some(&event.key))));
+            let time = facts.finished.unwrap_or_else(|| {
+                hub_event_time(event, store.scores(Some(&event.key)), store.now())
+            });
             if confirmed.get() {
                 format!("{time} · {}", tr("Confirmed by you"))
             } else {
