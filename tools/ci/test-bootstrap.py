@@ -8,6 +8,7 @@ from pathlib import Path
 import re
 import shutil
 import subprocess
+import sys
 import tempfile
 import textwrap
 import tomllib
@@ -157,6 +158,18 @@ class StaticBootstrapContractTests(unittest.TestCase):
         self.assertTrue(ps1_plan["windows"])
         self.assertFalse(ps1_plan["host"])
         self.assertTrue(ps1_plan["helpers_full"])
+
+
+def host_tool(name):
+    """The host file to link as `name` into a fake PATH directory.
+
+    `python3` is the interpreter running this test, resolved to the real
+    binary: the PATH lookup can be a version manager's shim (mise, pyenv)
+    that resolves nothing outside the shell it was set up in. Every other
+    tool is looked up on PATH, as before."""
+    if name in ("python3", "python"):
+        return os.path.realpath(sys.executable)
+    return shutil.which(name)
 
 
 @unittest.skipUnless(os.name == "posix" and shutil.which("bash"), "bootstrap.sh requires POSIX Bash")
@@ -496,7 +509,7 @@ class BootstrapPosixTests(unittest.TestCase):
         no_rustup_bin = self.tmp / "no-rustup-bin"
         no_rustup_bin.mkdir()
         for util in ("bash", "sh", "uname", "id", "sed", "tr", "grep", "cat", "dirname", "basename", "pwd", "head", "git", "curl", "python3"):
-            found = shutil.which(util)
+            found = host_tool(util)
             if found:
                 (no_rustup_bin / util).symlink_to(found)
         self.install_base_stubs()
@@ -571,7 +584,7 @@ class BootstrapPosixTests(unittest.TestCase):
         mac_bin = self.tmp / "mac-bin"
         mac_bin.mkdir()
         for util in ("bash", "sh", "uname", "id", "sed", "tr", "grep", "cat", "dirname", "pwd", "head", "git", "curl"):
-            found = shutil.which(util)
+            found = host_tool(util)
             if found:
                 (mac_bin / util).symlink_to(found)
         for stub in ("rustup", "cargo", "sudo"):
@@ -626,7 +639,7 @@ class BootstrapPosixTests(unittest.TestCase):
         no_curl_bin = self.tmp / "no-curl-bin"
         no_curl_bin.mkdir()
         for util in ("bash", "sh", "uname", "id", "sed", "tr", "grep", "cat", "dirname", "basename", "pwd", "head", "git", "python3", "env", "chmod"):
-            found = shutil.which(util)
+            found = host_tool(util)
             if found:
                 (no_curl_bin / util).symlink_to(found)
         for stub in ("dpkg", "dpkg-query", "sudo", "rustup", "cargo"):
@@ -987,7 +1000,7 @@ class BootstrapPosixTests(unittest.TestCase):
         mac_bin = self.tmp / "mac-brew-bin"
         mac_bin.mkdir()
         for util in ("bash", "sh", "uname", "id", "sed", "tr", "grep", "cat", "dirname", "pwd", "head", "git", "curl", "python3"):
-            if found := shutil.which(util):
+            if found := host_tool(util):
                 (mac_bin / util).symlink_to(found)
 
         def write_exec(path, script):
@@ -1039,7 +1052,7 @@ class BootstrapPosixTests(unittest.TestCase):
         shasum_bin = self.tmp / "shasum-bin"
         shasum_bin.mkdir()
         for util in ("bash", "sh"):
-            if found := shutil.which(util):
+            if found := host_tool(util):
                 (shasum_bin / util).symlink_to(found)
 
         def write_exec(path, script):
