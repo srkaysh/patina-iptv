@@ -4,6 +4,7 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 use std::rc::Rc;
 
 use iptv_core::organization::{Block, BlockKind, Blocks, Edit as CoreEdit, Item, Sort};
+use iptv_core::reorder::MoveTarget;
 use iptv_library::{OrganizationScope as Kind, Playlist, SourceId};
 use iptv_nav::Action;
 use iptv_presentation::lists::ListId;
@@ -875,7 +876,10 @@ impl OrganizationStore {
         let Some(s) = self.state(|s| (!s.saving).then(|| s.clone())).flatten() else {
             return;
         };
-        if s.favorites() && matches!(edit, Edit::Earlier | Edit::Later | Edit::First | Edit::Last) {
+        let step = edit.edit().and_then(MoveTarget::of);
+        if s.favorites()
+            && let Some(step) = step
+        {
             let Some(item) = s.editor.focused().cloned() else {
                 return;
             };
@@ -883,12 +887,7 @@ impl OrganizationStore {
             let Some(at) = keys.iter().position(|key| key == &item.id) else {
                 return;
             };
-            let to = match edit {
-                Edit::Earlier => at.saturating_sub(1),
-                Edit::Later => (at + 1).min(keys.len().saturating_sub(1)),
-                Edit::First => 0,
-                _ => keys.len().saturating_sub(1),
-            };
+            let to = step.resolve(at, keys.len());
             (self.hooks().reorder_favorite)(&item.id, to);
             self.finish(
                 &s,
@@ -982,19 +981,14 @@ impl OrganizationStore {
             return;
         }
         if (s.editor.sort != Sort::Manual || scope_kind == Kind::Groups)
-            && matches!(edit, Edit::Earlier | Edit::Later | Edit::First | Edit::Last)
+            && let Some(step) = step
         {
             let original: Vec<_> = s.editor.items.iter().map(|item| item.id.clone()).collect();
             let mut order = original.clone();
             let Some(at) = s.editor.focus_index() else {
                 return;
             };
-            let to = match edit {
-                Edit::Earlier => at.saturating_sub(1),
-                Edit::Later => (at + 1).min(order.len() - 1),
-                Edit::First => 0,
-                _ => order.len() - 1,
-            };
+            let to = step.resolve(at, order.len());
             if at == to {
                 return;
             }

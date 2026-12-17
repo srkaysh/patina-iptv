@@ -20,28 +20,16 @@ use crate::{SourceId, Store};
 
 pub use iptv_library::{CustomGroupId, OrderScope};
 
+pub use iptv_core::reorder::MoveTarget;
+
 /// A position resolved on the writer, against the same IDs it rewrites.
-#[derive(Clone, Copy, Debug)]
-pub enum MoveTarget {
-    Index(usize),
-    Step(isize),
-}
-impl MoveTarget {
-    pub(crate) fn resolve(self, current: usize) -> usize {
-        match self {
-            Self::Index(index) => index,
-            Self::Step(step) => current.saturating_add_signed(step),
-        }
-    }
-    fn in_list(self, list: &[String], present: &HashSet<String>, id: &str) -> usize {
-        match self {
-            Self::Index(index) => index,
-            Self::Step(_) => self.resolve(
-                list.iter()
-                    .filter(|key| present.contains(*key))
-                    .position(|key| key == id)
-                    .unwrap_or(0),
-            ),
+fn in_list(target: MoveTarget, list: &[String], present: &HashSet<String>, id: &str) -> usize {
+    let rows = list.iter().filter(|key| present.contains(*key));
+    let len = rows.clone().count();
+    match target {
+        MoveTarget::Index(_) => target.resolve(0, len),
+        MoveTarget::Step(_) => {
+            target.resolve(rows.clone().position(|key| key == id).unwrap_or(0), len)
         }
     }
 }
@@ -245,7 +233,7 @@ impl Store {
         let mut list = stored_order(&tx, source, scope)?;
         let listed: HashSet<String> = list.iter().cloned().collect();
         list.extend(current.into_iter().filter(|c| !listed.contains(c)));
-        let index = target.in_list(&list, &present, id.as_str());
+        let index = in_list(target, &list, &present, id.as_str());
         if !move_to(&mut list, &present, id.as_str(), index) {
             return Ok(false);
         }
@@ -702,7 +690,7 @@ impl Store {
         let source = group_source(&tx, group)?;
         let mut list = members(&tx, group)?;
         let present = present_ids(&tx, source)?;
-        let index = target.in_list(&list, &present, id.as_str());
+        let index = in_list(target, &list, &present, id.as_str());
         if !move_to(&mut list, &present, id.as_str(), index) {
             return Ok(false);
         }
