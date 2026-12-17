@@ -619,7 +619,7 @@ fn ok_on_the_first_teams_row_and_the_strip() {
     let Some(home) = sports_home!() else { return };
     assert_eq!(
         team_row_picks(home, "Northport"),
-        (Feed::Second, Feed::First)
+        (Feed::Second, Feed::Second)
     );
 }
 
@@ -628,7 +628,7 @@ fn ok_on_the_second_teams_row_and_the_strip() {
     let Some(home) = sports_home!() else { return };
     assert_eq!(
         team_row_picks(home, "Lake City"),
-        (Feed::First, Feed::First)
+        (Feed::First, Feed::Second)
     );
 }
 
@@ -691,9 +691,7 @@ fn a_channel_confirmed_from_the_guide_and_the_strip() {
     // The strip is up: the game playing has its tile.
     let playing = "id:recent-strip >> label:/Red Valley versus Summit, Live, Local C, Playing/";
     step(app.wait_for(playing));
-    assert!(
-        !app.screen()
-            .matches("id:recent-strip >> label:/Northport versus Lake City/")
-            .unwrap()
-    );
+    // And the other has a tile on the channel the viewer confirmed.
+    let confirmed = "id:recent-strip >> label:/Northport versus Lake City, Live, Local B, /";
+    assert!(app.screen().matches(confirmed).unwrap());
 }
