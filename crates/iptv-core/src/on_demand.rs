@@ -101,6 +101,18 @@ mod tests {
     }
 
     #[test]
+    fn the_resume_minimum_is_exactly_five_seconds_for_both_kinds() {
+        // Literals, not the constant: changing the number must fail here.
+        for make in [Progress::observed, Progress::observed_recording] {
+            assert_eq!(make(4_999, Some(HOUR), false).resume_ms(), 0);
+            assert_eq!(make(5_000, Some(HOUR), false).resume_ms(), 5_000);
+            assert!(!make(4_999, Some(HOUR), false).unfinished());
+            assert!(make(5_000, Some(HOUR), false).unfinished());
+        }
+        assert_eq!(CONTINUE_MIN_MS, 5_000);
+    }
+
+    #[test]
     fn resume_needs_five_seconds_for_both_kinds_and_length_zero_means_unknown() {
         for make in [Progress::observed, Progress::observed_recording] {
             assert_eq!(make(CONTINUE_MIN_MS - 1, Some(HOUR), false).resume_ms(), 0);

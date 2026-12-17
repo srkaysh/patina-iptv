@@ -59,6 +59,17 @@ impl Timeline {
 mod tests {
     use super::*;
     #[test]
+    fn the_timeline_point_follows_the_kind_it_is_asked_for() {
+        use iptv_core::on_demand::Tail;
+        let mut timeline = Timeline::default();
+        let two_hours = 7_200_000;
+        // Five minutes left: finished for a film, not for a recording.
+        timeline.observe(0, two_hours - 300_000, Some(two_hours), true);
+        assert!(timeline.progress(Tail::Title, false).completed);
+        assert!(!timeline.progress(Tail::Recording, false).completed);
+    }
+
+    #[test]
     fn stale_observations_cannot_undo_a_seek_and_repeated_seeks_have_new_identity() {
         let mut timeline = Timeline::default();
         timeline.observe(0, 1000, Some(100_000), true);
