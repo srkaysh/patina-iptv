@@ -169,6 +169,10 @@ fake-store	stores/vod.rs	tests::returning_from_details_refreshes_the_list_after_
 fake-store	stores/vod.rs	tests::stale_pin_for_select_and_retry_play_is_rejected_after_close_reopen_or_dispose
 fake-store	stores/vod.rs	tests::trailer_opens_and_notices_belong_to_the_current_details
 fake-store	stores/vod.rs	tests::trailer_reply_after_close_and_reopen_same_details_does_not_surface_stale_notice
+fake-store	stores/wizard.rs	tests::a_chosen_file_shows_its_name_while_the_copy_is_pending_and_add_waits_for_it
+fake-store	stores/wizard.rs	tests::a_failed_copy_says_so_and_adds_nothing
+fake-store	stores/wizard.rs	tests::a_second_choice_before_the_first_copy_ends_replaces_it_in_either_order
+fake-store	stores/wizard.rs	tests::closing_the_wizard_while_the_copy_is_pending_drops_the_copy
 fake-store	stores/wizard.rs	tests::delayed_form_actions_cannot_change_a_new_draft
 fake-store	stores/wizard.rs	tests::editing_clipboard_and_import_lifecycle_work_end_to_end
 fake-store	stores/wizard.rs	tests::failed_import_exposes_failure_state
