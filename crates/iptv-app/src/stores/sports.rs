@@ -2832,4 +2832,6 @@ fn is_upcoming(event: &Event, now: i64) -> bool {
 }
 
 #[cfg(test)]
+mod channel_row_tests;
+#[cfg(test)]
 mod tests;

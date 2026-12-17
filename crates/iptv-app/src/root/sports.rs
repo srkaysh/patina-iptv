@@ -1520,6 +1520,9 @@ fn now_unix() -> i64 {
 }
 
 #[cfg(test)]
+mod watch_now_tests;
+
+#[cfg(test)]
 pub(super) fn provide_test_hub(store: SportsStore) {
     provide_context(SportsPreference {
         enabled: signal(true),
