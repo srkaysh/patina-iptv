@@ -1430,7 +1430,7 @@ fn open(
                     ui,
                     0,
                     session,
-                    ErrorKind::Http(429),
+                    ErrorKind::RecordingReserved,
                     crate::kit::i18n::tr("Provider connection reserved for recording").into(),
                 ),
                 Err(error) => {
@@ -1589,7 +1589,7 @@ fn open_early_resume(ui: Owner, player: Player, surface: usize, session: u64) {
                 ui,
                 0,
                 session,
-                ErrorKind::Http(429),
+                ErrorKind::RecordingReserved,
                 crate::kit::i18n::tr("Provider connection reserved for recording").into(),
             );
         }
@@ -1616,7 +1616,7 @@ fn open_allowed(ui: Owner, player: Player, surface: usize, session: u64) {
             ui,
             surface,
             session,
-            ErrorKind::Http(429),
+            ErrorKind::RecordingReserved,
             crate::kit::i18n::tr("Provider connection reserved for recording").into(),
         );
         return;
