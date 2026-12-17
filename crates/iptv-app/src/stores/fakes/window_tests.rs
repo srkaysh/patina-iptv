@@ -1528,6 +1528,9 @@ fn every_secondary_surface_held_closes_new_window_and_multiview() {
         let until_full: Vec<bool> = (0..=secondary).map(|held| held < secondary).collect();
         assert_eq!(new_window, until_full, "New window");
         assert_eq!(second_tile, until_full, "multiview");
+        // The app root holds process-wide diagnostics storage for this
+        // directory: release it before the next test's main window.
+        main.dispose();
     });
 }
 
