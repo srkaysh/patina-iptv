@@ -2662,7 +2662,7 @@ fn a_failed_refresh_retires_focused_absence_and_restores_game_focus() {
 }
 
 #[test]
-fn an_unreported_game_past_its_listing_shows_the_ended_channel_and_no_notice() {
+fn an_unreported_game_past_its_listing_says_the_listing_ended() {
     with_store(Hooks::default(), |store| {
         let game = event("generated-unreported", -1_800, EventStatus::Scheduled);
         let mut expired = choice(&game, "Generated Expired");
@@ -2673,11 +2673,11 @@ fn an_unreported_game_past_its_listing_shows_the_ended_channel_and_no_notice() {
             ..Snapshot::default()
         }));
         let first = store.channel_facts(&game.key, ChoiceOrder::PANEL).first;
+        assert_eq!(first, None);
         assert_eq!(
-            first.map(|(name, _)| name),
-            Some("Generated Expired".into())
+            store.channel_notice(&game),
+            Some(ChannelNotice::ListingEnded)
         );
-        assert_eq!(store.channel_notice(&game), None);
     });
 }
 

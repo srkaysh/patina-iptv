@@ -595,18 +595,17 @@ mod tests {
         assert_eq!(focus.event.as_ref(), Some(&events[0].key));
     }
 
-    /// Today the hub ignores an unreported game once its slot ends.
     #[test]
-    fn an_unreported_game_past_its_slot_is_not_playing_in_the_hub() {
+    fn an_unreported_game_past_its_slot_is_still_playing_in_the_hub() {
         let followed: BTreeSet<TeamKey> = [TeamKey("alder".into())].into();
         for status in [EventStatus::Scheduled, EventStatus::Unknown] {
             let events = [game("generated-game", &["alder"], 100, status)];
             let rows = crate::sports::rows_with_absences(&events, &[]);
             let mut focus = Focus::new(GroupKey::Following, 750);
-            assert!(!focus.select_followed(&rows, &followed, 750), "{status:?}");
+            assert!(focus.select_followed(&rows, &followed, 750), "{status:?}");
         }
         let over = game("over", &["cedar"], 100, EventStatus::Scheduled);
         let next = game("next", &["birch"], 900, EventStatus::Scheduled);
-        assert_eq!(order(&[over, next], &[], &[], 750), ["birch", "cedar"]);
+        assert_eq!(order(&[over, next], &[], &[], 750), ["cedar", "birch"]);
     }
 }

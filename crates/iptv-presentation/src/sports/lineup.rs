@@ -69,13 +69,28 @@ pub fn candidate(
         }
 }
 
-/// Whether the Live games strip lists a game: live by its status, or by its
-/// scheduled time while the source has not said it finished, moved or was
-/// called off.
+/// How long past its slot a game can still be on: room for overtime.
+pub const OVERTIME_SECONDS: i64 = 3 * 60 * 60;
+
+/// The status to show for a game: the source's, except that one with no
+/// report (scheduled or unknown) is live from the start of its slot until
+/// [`OVERTIME_SECONDS`] after it (owner decision 28). Labels only: it never
+/// stops playback.
+pub fn shown_status(status: EventStatus, interval: Option<Interval>, now: i64) -> EventStatus {
+    let unreported = matches!(status, EventStatus::Scheduled | EventStatus::Unknown);
+    let on = interval.is_some_and(|slot| {
+        slot.start() <= now && now < slot.end().saturating_add(OVERTIME_SECONDS)
+    });
+    if unreported && on {
+        EventStatus::Live
+    } else {
+        status
+    }
+}
+
+/// Whether a game is being played now, by its [`shown_status`].
 pub fn live_now(status: EventStatus, interval: Option<Interval>, now: i64) -> bool {
-    status == EventStatus::Live
-        || (matches!(status, EventStatus::Scheduled | EventStatus::Unknown)
-            && interval.is_some_and(|interval| interval.contains(now)))
+    shown_status(status, interval, now) == EventStatus::Live
 }
 
 #[cfg(test)]
@@ -159,11 +174,13 @@ mod tests {
     }
 
     #[test]
-    fn a_game_is_live_by_its_status_or_by_its_slot_while_unreported() {
+    fn a_game_is_live_by_its_status_or_until_overtime_while_unreported() {
         let slot = Interval::new(100, 200);
         for status in [EventStatus::Scheduled, EventStatus::Unknown] {
-            assert!(live_now(status, slot, 150));
-            assert!(!live_now(status, slot, 250));
+            assert!(!live_now(status, slot, 99));
+            assert!(live_now(status, slot, 100));
+            assert!(live_now(status, slot, 200 + OVERTIME_SECONDS - 1));
+            assert!(!live_now(status, slot, 200 + OVERTIME_SECONDS));
             assert!(!live_now(status, None, 150));
         }
         assert!(live_now(EventStatus::Live, None, 250));

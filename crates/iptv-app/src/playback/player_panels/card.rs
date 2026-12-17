@@ -547,6 +547,7 @@ fn state_word(game: &PanelGame) -> &'static str {
     match game.fixture.state {
         GameState::Live => crate::kit::i18n::tr("Live"),
         GameState::Final => crate::kit::sports_words::finished_label(game.league.as_ref()),
+        GameState::Unreported => "",
         GameState::Upcoming => crate::kit::i18n::tr("Upcoming"),
         GameState::Postponed => crate::kit::i18n::tr("Postponed"),
         GameState::Canceled => crate::kit::i18n::tr("Canceled"),
@@ -561,16 +562,21 @@ fn game_status(game: &PanelGame) -> String {
         Sure::Confirmed => crate::kit::sports_words::channel_confirmed(),
         Sure::Unsure => return state.to_owned(),
     };
-    format!("{state} · {sure}")
+    joined(state, sure)
+}
+
+/// The two, without a separator for a state that has no word.
+fn joined(state: &str, rest: &str) -> String {
+    if state.is_empty() {
+        rest.to_owned()
+    } else {
+        format!("{state} · {rest}")
+    }
 }
 
 fn banner_status(game: &PanelGame) -> String {
     if game.fixture.sure == Sure::Unsure {
-        format!(
-            "{} · {}",
-            state_word(game),
-            crate::kit::i18n::tr("Not verified")
-        )
+        joined(state_word(game), crate::kit::i18n::tr("Not verified"))
     } else {
         game_status(game)
     }

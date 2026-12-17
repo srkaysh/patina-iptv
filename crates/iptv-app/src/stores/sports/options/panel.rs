@@ -1128,9 +1128,9 @@ impl SportsStore {
                 .find(|choice| self.channel_tag(choice) == PanelTag::Confirmed)
         });
         let use_viewer_channel = viewer_channel.is_some();
-        let live = event
-            .as_ref()
-            .is_some_and(|event| event.status == EventStatus::Live);
+        let live = event.as_ref().is_some_and(|event| {
+            iptv_presentation::sports::live_now(event.status, event.interval, self.now())
+        });
         let now = self.now();
         let first = viewer_channel
             .or_else(|| {

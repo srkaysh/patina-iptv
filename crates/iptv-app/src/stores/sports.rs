@@ -1315,7 +1315,7 @@ impl SportsStore {
                 .options
                 .iter()
                 .filter(|choice| &choice.option.event == key && self.choice_available(choice));
-            if event.status == EventStatus::Live {
+            if sports::live_now(event.status, event.interval, now) {
                 let mut listings = choices
                     .clone()
                     .filter_map(|choice| choice.listing.is_some().then_some(choice.option.airing));

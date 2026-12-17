@@ -3,7 +3,7 @@
 use iptv_core::sports::{Event, EventStatus, leagues::Schedule};
 use iptv_presentation::{
     browse::RailItem,
-    sports::{Absence, GroupKey, fit_matchup},
+    sports::{Absence, GroupKey, fit_matchup, live_now},
 };
 use nsh_core::prelude::*;
 
@@ -39,7 +39,7 @@ fn agenda_entries(store: SportsStore) -> Vec<Entry> {
         .partition(|absence| followed.contains(&absence.team.key));
     let (saved_live, slate): (Vec<_>, Vec<_>) = events.into_iter().partition(|event| {
         group == GroupKey::Today
-            && event.status == EventStatus::Live
+            && live_now(event.status, event.interval, store.now())
             && Schedule::for_league(&event.league.0).followed_matchday
             && event
                 .participants
@@ -480,7 +480,7 @@ fn card(store: SportsStore, kit: Kit, touch: TouchHook, size: Scale, event: Even
                             .channel_facts(&event.key, ChoiceOrder::SNAPSHOT)
                             .finished
                             .unwrap_or_else(|| {
-                                hub_event_time(&event, store.scores(Some(&event.key)))
+                                hub_event_time(&event, store.scores(Some(&event.key)), store.now())
                             });
                         if let Some(label) = availability.get() {
                             format!("{time} · {label}")
@@ -553,7 +553,11 @@ fn card(store: SportsStore, kit: Kit, touch: TouchHook, size: Scale, event: Even
                                 .channel_facts(&event.key, ChoiceOrder::SNAPSHOT)
                                 .finished
                                 .unwrap_or_else(|| {
-                                    hub_event_time(&event, store.scores(Some(&event.key)))
+                                    hub_event_time(
+                                        &event,
+                                        store.scores(Some(&event.key)),
+                                        store.now(),
+                                    )
                                 })
                         }))
                         .child(when(
@@ -791,7 +795,7 @@ mod tests {
     }
 
     #[test]
-    fn todays_agenda_pins_a_followed_match_by_its_reported_status_only() {
+    fn todays_agenda_pins_a_followed_match_being_played() {
         use iptv_runtime::sports::SportsFollows;
 
         let runtime = Runtime::default();
@@ -824,7 +828,7 @@ mod tests {
                 participants: vec![team(name), team(key)],
                 scores: None,
             };
-            for (status, pinned) in [(EventStatus::Live, true), (EventStatus::Scheduled, false)] {
+            for (status, pinned) in [(EventStatus::Live, true), (EventStatus::Scheduled, true)] {
                 store.publish(Some(Snapshot {
                     events: vec![
                         game("earlier", 100, "harbor", EventStatus::Scheduled),
