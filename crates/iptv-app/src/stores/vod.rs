@@ -563,7 +563,7 @@ impl VodStore {
     // --- Cross-store queries/mutations used by root coordinators ---
 
     pub(crate) fn returns_to(self, key: &Key) -> bool {
-        self.screen.with(|s| s.returns_to(key))
+        self.is_live() && self.screen.with(|s| s.returns_to(key))
     }
 
     pub(crate) fn returns_to_untracked(self, key: &Key) -> bool {
@@ -1923,6 +1923,34 @@ mod tests {
         store.close();
         store.enforce_parental(|_| false);
         assert!(!store.returns_to_untracked(&key_a));
+    }
+
+    /// Back's label asks a tracked question and the handler an untracked
+    /// one: both must say no once the store's window is gone.
+    #[test]
+    fn a_disposed_store_returns_to_no_title_for_the_label_as_for_the_handler() {
+        let rt = nsh_core::element::Runtime::default();
+        let _entered = rt.enter();
+        let (owner, store) = create_root(|| {
+            VodStore::new(
+                FakeVodPort(Rc::default()),
+                QueuePort(Rc::default()),
+                VodHooks::default(),
+            )
+        });
+        let details = show();
+        let key = details.item.key.clone();
+        // The details are open, then the title plays full screen over them.
+        store.return_from_player(details, &key, false);
+        store.screen.update(Screen::hand_to_player);
+        assert!(
+            store.returns_to_untracked(&key),
+            "the handler, while it lives"
+        );
+        assert!(store.returns_to(&key), "the label, while it lives");
+        owner.dispose();
+        assert!(!store.returns_to_untracked(&key), "the handler");
+        assert!(!store.returns_to(&key), "the label");
     }
 
     fn show() -> Details {
