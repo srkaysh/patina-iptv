@@ -1496,7 +1496,7 @@ fn a_sibling_player_window_has_no_sports_when_settings_turn_them_off() {
 /// Scores are hidden in this window's listings: the viewer's choice, with the
 /// replay shield (a replay stays hidden in every window).
 fn scores_hidden(window: Owner) -> bool {
-    root::sports_watch::score_privacy(window) != crate::kit::listing_labels::ScorePrivacy::Visible
+    root::sports_watch::score_privacy(window).hides_history()
 }
 
 fn sibling_player_window(sports_on: bool) {
