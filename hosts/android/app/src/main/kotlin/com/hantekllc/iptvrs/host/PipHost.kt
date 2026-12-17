@@ -31,11 +31,12 @@ import kotlin.math.roundToInt
  * there, so the app offers no control or setting for it.
  *
  * The app's side (`crates/iptv-app/src/playback/pip.rs`), through that player:
- * - prop `pip` `{auto, enter, channels}`: `auto`, whether leaving the activity (Home,
+ * - prop `pip` `{auto, enter, channels, dismiss}`: `auto`, whether leaving the activity (Home,
  *   recents) opens the window now (Android 12+: the system's auto-enter;
  *   before: [userLeaving]); a new `enter` count opens it now ([enter]);
  *   `channels`, whether the window has previous and next channel buttons
- *   (a movie, an episode or a recording has none);
+ *   (a movie, an episode or a recording has none); a new `dismiss` count
+ *   closes the window: the app has a screen to show that it cannot;
  * - event `pip` `{supported, tv, active}` once the prop first arrives and
  *   whenever the window opens or closes;
  * - event `pipAction` `{action: play|pause|next|previous}`: the window's
@@ -65,6 +66,9 @@ class PipHost(
 
     /** The last `enter` count seen. */
     private var asked = 0L
+
+    /** The last `dismiss` count seen. */
+    private var dismissed = 0L
     private var aspect = Rational(16, 9)
     private var paused = false
 
@@ -97,6 +101,7 @@ class PipHost(
             main = player
             // A count from before this player is no request.
             asked = enter
+            dismissed = pip.dismiss
             player.picture.post { report() }
             player.view().addOnLayoutChangeListener(moved)
             player.picture.addOnLayoutChangeListener(moved)
@@ -105,8 +110,11 @@ class PipHost(
         channels = pip.channels
         val wanted = enter > asked
         asked = maxOf(asked, enter)
+        val unwanted = pip.dismiss > dismissed
+        dismissed = maxOf(dismissed, pip.dismiss)
         update()
         if (wanted) enter()
+        if (unwanted) dismiss()
     }
 
     /** `player`'s `paused` prop (the window's play/pause button). */
@@ -146,6 +154,15 @@ class PipHost(
         } catch (e: IllegalStateException) {
             Log.w(TAG, "iptv pip: cannot enter (${e.javaClass.simpleName})")
         }
+    }
+
+    /**
+     * The app asked to close the window ([setProp]'s `dismiss`). Moving the
+     * task back is how an activity leaves its own window: the activity
+     * stops, and the app shows what opened when the viewer returns to it.
+     */
+    private fun dismiss() {
+        if (activity.isInPictureInPictureMode) activity.moveTaskToBack(true)
     }
 
     /**

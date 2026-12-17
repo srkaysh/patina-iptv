@@ -3125,4 +3125,31 @@ mod tests {
         );
         owner.dispose();
     }
+
+    /// An episode ending without autoplay opens the series details
+    /// (`vod_episode_end.rs`); Android's and the iPad's picture-in-picture
+    /// window cannot show them.
+    #[test]
+    fn the_series_details_opening_behind_the_picture_in_picture_window_dismiss_it() {
+        use crate::playback::pip;
+        use crate::stores::fakes::playback_controllers_tests::{
+            pip::enter_system_window, with_fixture,
+        };
+
+        with_fixture(|fx| {
+            let ui = fx.owner;
+            enter_system_window(ui);
+            let dismiss = move || pip::prop(ui, 0).expect("surface 0's prop").dismiss;
+            assert_eq!(dismiss(), 0);
+
+            fx.vod.screen.update(|s| s.open = true);
+            assert_eq!(dismiss(), 1, "the host is asked to close its window");
+
+            // The host's report: the app shows again, on the screen that opened.
+            pip::on_state(ui, true, false, false);
+            assert!(pip::ui_shown(ui));
+            assert_eq!(dismiss(), 1, "asked once");
+            fx.dispose();
+        });
+    }
 }
