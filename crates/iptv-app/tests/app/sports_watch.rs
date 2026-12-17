@@ -1255,6 +1255,72 @@ fn a_protected_verified_tile_prompts_after_the_main_game_reopens() {
     assert_eq!(iptv_app::player_opens(1), opens[1] + 1);
 }
 
+/// A tile's game is Sports' to reopen. A lost connection must not be
+/// reconnected as an ordinary channel: the airing may have ended or changed,
+/// so the tile shows that the channel is unavailable instead.
+#[test]
+fn a_verified_tile_that_loses_its_stream_is_not_reconnected_as_a_channel() {
+    use nsh_core::{EventKind, EventPayload, MountItem, NodeId};
+    use serde_json::json;
+    let Some(home) = sports_home!() else { return };
+    let server = streams();
+    let mut fixture = launch(&server, home, true, &["Local A"]);
+    let app = &mut fixture.app;
+    let main = crate::vod_library::player(app);
+    let tile = crate::recorded::Recorded::<Option<(NodeId, u64)>>::default();
+    let observed = tile.clone();
+    app.observe(move |_, batch| {
+        for item in &batch.items {
+            if let MountItem::ComponentProps { id, props } = item
+                && *id != main
+            {
+                for (name, value) in props {
+                    if name.as_ref() == "source"
+                        && let Some(token) = value.as_ref().and_then(|v| v["token"].as_u64())
+                    {
+                        observed.record(|latest| *latest = Some((*id, token)));
+                    }
+                }
+            }
+        }
+    });
+    let before = iptv_app::player_opens(0);
+    open_rail_item(app, "Sports hub");
+    wait_text(app, "sports-focused-event", CURRENT_GAME);
+    select(app);
+    wait_open(app, before);
+    step(app.long_press("id:sports-game >> text:Red Valley – Summit >> nth=0"));
+    step(app.press("id:menu-panel >> role:menuitem[Add Local C live to multiview]"));
+    step(app.run_for(DELAY));
+    let (node, token) = tile
+        .wait(app, "the tile's game published", WAIT, Option::is_some)
+        .expect("a tile source");
+    let send = |app: &mut Headless, name: &str, data: serde_json::Value| {
+        app.engine().control().dispatch_event(
+            node,
+            EventKind::NativeEvent,
+            EventPayload::Native {
+                name: name.into(),
+                data,
+            },
+        );
+        app.settle();
+    };
+    send(app, "state", json!({"token": token, "state": "ready"}));
+    let opens = iptv_app::player_opens(1);
+
+    send(
+        app,
+        "error",
+        json!({"token": token, "code": "ERROR_CODE_IO_NETWORK_CONNECTION_FAILED"}),
+    );
+    // The reconnect's backoff comes due.
+    step(app.run_for(std::time::Duration::from_secs(5)));
+
+    step(app.wait_for("id:multiview-tile >> text:This channel has no stream address."));
+    assert_eq!(iptv_app::player_opens(1), opens);
+}
+
 fn reauthorize_verified_tile(home: crate::isolated::Home, pin: bool) {
     use nsh_core::{EventKind, EventPayload, MountItem, NodeId};
     use serde_json::json;
