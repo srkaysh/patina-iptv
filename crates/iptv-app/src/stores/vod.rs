@@ -1743,9 +1743,8 @@ impl VodStore {
                         self.reload(false);
                     } else if self.screen.with_untracked(|s| {
                         s.control == Control::Catalog
-                            && s.has_more
                             && s.focused_index()
-                                .is_some_and(|at| at + s.columns.max(1) >= s.cards.len())
+                                .is_some_and(|at| s.more_below(at, s.columns.max(1)))
                     }) {
                         self.reload(true);
                     }
@@ -1815,10 +1814,7 @@ impl VodStore {
                 });
                 let more = self.screen.with_untracked(|s| {
                     s.control == Control::Catalog
-                        && s.has_more
-                        && s.cards
-                            .last()
-                            .is_some_and(|c| Some(&c.key) == s.focused.as_ref())
+                        && s.focused_index().is_some_and(|at| s.more_below(at, 1))
                 });
                 if more {
                     self.reload(true);
