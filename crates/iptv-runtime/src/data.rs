@@ -89,6 +89,8 @@ use std::rc::Rc;
 use tokio::sync::mpsc::unbounded_channel;
 
 #[cfg(all(test, feature = "native"))]
+mod pipeline_tests;
+#[cfg(all(test, feature = "native"))]
 mod playlist_lifecycle_tests {
     use super::*;
     use crate::imports::GuideRead;
