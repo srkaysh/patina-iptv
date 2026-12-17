@@ -1114,12 +1114,14 @@ enum Starter<'a> {
     /// A multiview tile: the guide's block only.
     Tile,
     /// A start its caller drives (a Sports game): the caller brings the
-    /// source and the target, opens its own PIN prompt, keeps its own cast
-    /// rule and answers its own capacity. The pipeline gives it the guide's
-    /// block, the reservation and the commit, and takes no tune ticket.
+    /// source and the target and opens its own PIN prompt. The pipeline gives
+    /// it the guide's block, the reservation, the commit and the capacity
+    /// notice, and takes no tune ticket. A live main start the caller hands to
+    /// the cast device (`cast`) reserves no provider stream, as a tune does.
     Driven {
         source: (iptv_library::SourceId, &'a str),
         target: &'a Target,
+        cast: bool,
     },
 }
 
@@ -1187,15 +1189,21 @@ fn viewing_kind(playback: Playback) -> ViewingKind {
     }
 }
 
-/// The cast checks of a tune, each refusal with its notice.
-fn cast_allows(ui: Owner, playback: Playback) -> bool {
+/// A cast request in flight refuses a start, with the notice.
+pub(crate) fn cast_not_busy(ui: Owner) -> bool {
     if nsh_core::prelude::untracked(|| crate::root::cast::is_busy(ui)) {
         crate::kit::toast::notify(crate::kit::i18n::tr(
             "Wait for the current cast request to finish.",
         ));
         return false;
     }
-    playback == Playback::Live || !crate::root::cast::refuse_local_playback(ui)
+    true
+}
+
+/// The cast checks of a tune, each refusal with its notice.
+pub(crate) fn cast_allows(ui: Owner, playback: Playback) -> bool {
+    cast_not_busy(ui)
+        && (playback == Playback::Live || !crate::root::cast::refuse_local_playback(ui))
 }
 
 /// The checks a start must pass, run by both phases so no caller can skip the
@@ -1306,8 +1314,8 @@ fn reserve(ui: Owner, step: Step<'_>, grant: Option<VerifiedGrant>) -> Result<Ad
     }
 
     // A driven start brings its source and names what it leaves when it commits.
-    let (leaving, source) = if let Starter::Driven { source, .. } = starter {
-        (None, Some((source.0, source.1.to_owned())))
+    let (leaving, source) = if let Starter::Driven { source, cast, .. } = starter {
+        (None, (!cast).then(|| (source.0, source.1.to_owned())))
     } else {
         let casting_live =
             surface == 0 && playback == Playback::Live && owner.cast_target().is_some();
@@ -1394,6 +1402,9 @@ pub(crate) struct Driven<'a> {
     pub(crate) playback: Playback,
     pub(crate) source: (iptv_library::SourceId, &'a str),
     pub(crate) target: &'a Target,
+    /// A live main start handed to the cast device: no provider stream of its
+    /// own is reserved (the cast store takes its own).
+    pub(crate) cast: bool,
 }
 
 /// Why a driven start stopped.
@@ -1412,7 +1423,7 @@ impl Driven<'_> {
     pub(crate) fn request(&self) -> ViewingRequest<'_> {
         ViewingRequest {
             surface: self.surface,
-            source: Some(self.source),
+            source: (!self.cast).then_some(self.source),
             kind: viewing_kind(self.playback),
             target: Some(self.target),
         }
@@ -1442,7 +1453,7 @@ impl Driven<'_> {
     ) -> Admission {
         Admission {
             held,
-            source: Some((self.source.0, self.source.1.to_owned())),
+            source: (!self.cast).then(|| (self.source.0, self.source.1.to_owned())),
             target: Some(self.target.clone()),
             leaving,
             grant,
@@ -1458,6 +1469,7 @@ impl Driven<'_> {
             starter: Starter::Driven {
                 source: self.source,
                 target: self.target,
+                cast: self.cast,
             },
             can_wait: false,
         }
@@ -1502,20 +1514,21 @@ pub(crate) fn commit_driven(
 }
 
 fn capacity_full(step: Step<'_>) -> PlayAdmission {
-    // A driven start answers its own capacity, silently today (B4b gives it
-    // these notices).
-    if matches!(step.starter, Starter::Driven { .. }) {
-        return PlayAdmission::Rejected;
-    }
-    if step.surface != 0 {
-        let secondary = step.tune().is_some();
-        no_window_capacity(if secondary { step.surface } else { 0 });
+    capacity_notice(step.surface, step.tune().is_some());
+    PlayAdmission::Rejected
+}
+
+/// The notice for a start with no free provider connection: a window's own
+/// (`secondary`: a tune on another window) or the main surface's toast, which
+/// names a recording as the likely holder.
+pub(crate) fn capacity_notice(surface: usize, secondary: bool) {
+    if surface != 0 {
+        no_window_capacity(if secondary { surface } else { 0 });
     } else {
         crate::kit::toast::notify(crate::kit::i18n::tr(
             "No provider connection available while recording; stop a recording or check Streams at once",
         ));
     }
-    PlayAdmission::Rejected
 }
 
 /// Opens the PIN prompt for a start either phase turned back.

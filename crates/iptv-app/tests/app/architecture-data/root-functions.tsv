@@ -162,6 +162,9 @@ root/live_tune.rs	LiveTuneEpoch::waiting_for_admission	builder-or-workflow	-
 root/live_tune.rs	LiveTuneEpoch::work_id	builder-or-workflow	-
 root/live_tune.rs	admitted	builder-or-workflow	-
 root/live_tune.rs	bind	command	-
+root/live_tune.rs	capacity_notice	forwarder	-
+root/live_tune.rs	cast_allows	builder-or-workflow	-
+root/live_tune.rs	cast_not_busy	forwarder	-
 root/live_tune.rs	cast_return	builder-or-workflow	-
 root/live_tune.rs	cast_set_paused	builder-or-workflow	-
 root/live_tune.rs	cast_stop_local	builder-or-workflow	-

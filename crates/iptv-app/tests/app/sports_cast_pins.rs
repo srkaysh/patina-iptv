@@ -62,6 +62,8 @@ const CAST_BUSY: &str = "Wait for the current cast request to finish.";
 struct GeneratedTv {
     hold: Arc<Mutex<Option<tokio::sync::oneshot::Receiver<()>>>>,
     admitted: Arc<AtomicBool>,
+    /// The URL of every source the receiver was asked to prepare, in order.
+    prepared: Arc<Mutex<Vec<String>>>,
 }
 
 impl GeneratedTv {
@@ -87,10 +89,11 @@ impl Port for GeneratedTv {
     fn prepare(
         &self,
         _receiver: Receiver,
-        _source: Source,
+        source: Source,
         _configured_provider: bool,
         _pairing: PairingPrompt,
     ) -> Task<'_, Box<dyn Prepared>> {
+        self.prepared.lock().unwrap().push(source.media.url.clone());
         Box::pin(async move {
             let held = self.hold.lock().unwrap().take();
             if let Some(held) = held {
@@ -151,9 +154,9 @@ fn wait_rejected(app: &mut Headless, before: u64) {
     step(app.run_for(Duration::ZERO));
 }
 
-/// Plays Local A from the guide in full screen, with the fake receiver
-/// installed for the process.
-fn playing_local_a(
+/// The guide with nothing playing, with the fake receiver installed for the
+/// process.
+fn launched(
     home: crate::isolated::Home,
     tv: &GeneratedTv,
     connections: Option<i64>,
@@ -161,7 +164,7 @@ fn playing_local_a(
 ) -> (Server, Fixture) {
     iptv_app::install_test_cast_port(Arc::new(tv.clone()));
     let server = streams();
-    let mut fixture = launch_prepared(
+    let fixture = launch_prepared(
         home,
         &server,
         archive,
@@ -187,6 +190,18 @@ fn playing_local_a(
         },
         |_| {},
     );
+    (server, fixture)
+}
+
+/// Plays Local A from the guide in full screen, with the fake receiver
+/// installed for the process.
+fn playing_local_a(
+    home: crate::isolated::Home,
+    tv: &GeneratedTv,
+    connections: Option<i64>,
+    archive: bool,
+) -> (Server, Fixture) {
+    let (server, mut fixture) = launched(home, tv, connections, archive);
     let app = &mut fixture.app;
     let before = iptv_app::player_opens(0);
     step(app.press("id:guide-row >> label:Local A"));
@@ -257,7 +272,7 @@ fn open_loaded_hub(app: &mut Headless) {
 }
 
 #[test]
-fn a_sports_live_start_with_a_cast_target_is_refused_silently() {
+fn a_sports_live_start_with_a_cast_target_is_handed_to_the_device() {
     let Some(home) = sports_home!() else { return };
     let tv = GeneratedTv::default();
     let (_server, mut fixture) = playing_local_a(home, &tv, None, false);
@@ -283,22 +298,37 @@ fn a_sports_live_start_with_a_cast_target_is_refused_silently() {
     open_loaded_hub(app);
     let opens = iptv_app::player_opens(0);
     let rejected = iptv_app::sports_rejections();
+    let handed = tv.prepared.lock().unwrap().len();
     select(app);
-    wait_rejected(app, rejected);
+    // The guide's switch delay is a timer on the paused app clock: move it
+    // once, then wait for the receiver.
+    step(app.run_for(DELAY));
+    step(crate::isolated::wait_outside(
+        app,
+        "the receiver is asked to prepare the game",
+        WAIT,
+        || tv.prepared.lock().unwrap().len() > handed && !iptv_app::cast_busy(),
+    ));
 
     assert_eq!(
         iptv_app::player_opens(0),
         opens,
         "no local player opens for a Sports start while a cast target is present"
     );
+    assert_eq!(
+        iptv_app::sports_rejections(),
+        rejected,
+        "Sports did not refuse the start: it handed it to the device"
+    );
+    let prepared = tv.prepared.lock().unwrap().clone();
     assert!(
-        !app.screen().matches(TOAST).unwrap(),
-        "Sports refuses silently today (B4b hands a live main start to the cast device)"
+        prepared.last().is_some_and(|url| url.contains("b.m3u8")),
+        "the device was handed the game's channel, not the one that played: {prepared:?}"
     );
 }
 
 /// The same Sports start with no cast target opens the player: the control
-/// that makes the refusal above a refusal and not a start that never ran.
+/// that makes "no local player" above a handoff and not a start that never ran.
 #[test]
 fn a_sports_live_start_without_a_cast_target_opens_the_player() {
     let Some(home) = sports_home!() else { return };
@@ -314,9 +344,9 @@ fn a_sports_live_start_without_a_cast_target_opens_the_player() {
 }
 
 /// A cast request in flight (the handoff is held open) refuses a Sports start
-/// without a word; the same moment on Live TV says why.
+/// with the notice Live TV shows (B4b, 3b-i).
 #[test]
-fn a_sports_start_while_a_cast_request_is_busy_is_refused_silently() {
+fn a_sports_start_while_a_cast_request_is_busy_says_so() {
     let Some(home) = sports_home!() else { return };
     let tv = GeneratedTv::default();
     let (_server, mut fixture) = playing_local_a(home, &tv, None, false);
@@ -350,9 +380,15 @@ fn a_sports_start_while_a_cast_request_is_busy_is_refused_silently() {
         opens,
         "no player opens for a Sports start while a cast request is busy"
     );
+    // Sports says what Live TV says. Wait on the toast itself: the refusal is
+    // counted before the screen shows it (category 1).
+    wait_text(app, "toast-bubble", CAST_BUSY);
+
+    // Let that toast expire, so the control below is Live TV's own.
+    step(app.run_for(TOAST_LIFE));
     assert!(
         !app.screen().matches(TOAST).unwrap(),
-        "Sports refuses silently today, with no toast at all (B4b shows Live TV's busy toast)"
+        "control: the Sports toast has expired before the Live TV read"
     );
 
     // Control: the same moment on Live TV toasts, so the toast would have shown.
@@ -396,10 +432,10 @@ fn a_sports_tile_with_a_free_connection_publishes() {
 }
 
 /// With one connection, in use by the main surface, a Sports tile is refused
-/// without a word. (Live TV offers no tile at all when no connection is free,
-/// so it has no toast to compare with here; the control is the test above.)
+/// with Live TV's no-capacity notice (B4b, t-1). The control is the test above:
+/// with a second connection the same steps publish the tile.
 #[test]
-fn a_sports_tile_with_no_capacity_is_refused_silently() {
+fn a_sports_tile_with_no_capacity_says_so() {
     let Some(home) = sports_home!() else { return };
     let tv = GeneratedTv::default();
     let (_server, mut fixture) = playing_local_a(home, &tv, Some(1), false);
@@ -410,14 +446,78 @@ fn a_sports_tile_with_no_capacity_is_refused_silently() {
     let rejected = iptv_app::sports_rejections();
     add_local_b_tile(app);
     wait_rejected(app, rejected);
+    wait_text(app, "toast-bubble", NO_CAPACITY);
     assert!(
         !iptv_app::player_has_source(1),
         "no connection is free for a tile"
     );
-    assert!(
-        !app.screen().matches(TOAST).unwrap(),
-        "Sports refuses silently today (B4b shows Live TV's capacity toast: {NO_CAPACITY})"
+}
+
+const NO_CAPACITY_RECORDING: &str =
+    "No provider connection available while recording; stop a recording or check Streams at once";
+
+/// Records the guide's current program from its menu, with nothing playing,
+/// and waits until the store holds a running job: the recording then holds a
+/// provider connection of its own.
+fn record_from_the_guide(fixture: &mut Fixture) {
+    let app = &mut fixture.app;
+    step(app.wait_for("id:guide-header-program"));
+    crate::personalization::open_program_menu(app);
+    step(app.press("id:menu-panel >> label:Record"));
+    let path = fixture.path.clone();
+    step(crate::isolated::wait_outside(
+        &mut fixture.app,
+        "the recording is running",
+        WAIT,
+        || {
+            crate::isolated::open_database(&path).is_ok_and(|store| {
+                store.recording_jobs().is_ok_and(|jobs| {
+                    jobs.iter()
+                        .any(|job| job.status == iptv_core::recording::Status::Recording)
+                })
+            })
+        },
+    ));
+}
+
+/// A recording holds the account's one connection while nothing plays, so a
+/// Sports start finds none free and says so with the main surface's line
+/// (B4b, t-1; the tile pin above shares the branch).
+#[test]
+fn a_sports_main_start_while_a_recording_holds_the_account_says_so() {
+    let Some(home) = sports_home!() else { return };
+    let tv = GeneratedTv::default();
+    let (_server, mut fixture) = launched(home, &tv, Some(1), false);
+    record_from_the_guide(&mut fixture);
+    let app = &mut fixture.app;
+
+    open_loaded_hub(app);
+    let opens = iptv_app::player_opens(0);
+    let rejected = iptv_app::sports_rejections();
+    select(app);
+    wait_rejected(app, rejected);
+    wait_text(app, "toast-bubble", NO_CAPACITY_RECORDING);
+    assert_eq!(
+        iptv_app::player_opens(0),
+        opens,
+        "no player opens for a refused Sports start"
     );
+}
+
+/// The control: with a second connection the same recording and the same
+/// Sports start open the game, so the refusal above is the account's.
+#[test]
+fn a_sports_main_start_with_a_recording_and_a_connection_to_spare_opens_the_player() {
+    let Some(home) = sports_home!() else { return };
+    let tv = GeneratedTv::default();
+    let (_server, mut fixture) = launched(home, &tv, Some(2), false);
+    record_from_the_guide(&mut fixture);
+    let app = &mut fixture.app;
+
+    open_loaded_hub(app);
+    let opens = iptv_app::player_opens(0);
+    select(app);
+    wait_open(app, opens);
 }
 
 /// Casting, a Sports game cannot be added as a tile: the hub's menu offers no
@@ -454,12 +554,11 @@ fn a_sports_tile_is_not_offered_while_a_cast_target_is_present() {
 
 const START_OVER: &str = "id:sports-start-over >> role:button[Start from beginning]";
 
-/// Casting, a Sports replay (Start from beginning) is refused without a word,
-/// as Live TV refuses catch-up locally; without a cast target the same press
-/// opens the player. B4b keeps the refusal and routes it through
-/// `refuse_local_playback`, whose notice then shows.
+/// Casting, a Sports replay (Start from beginning) is refused locally, as Live
+/// TV refuses catch-up: through `refuse_local_playback`, whose notice shows
+/// (B4b, 3b-ii). Without a cast target the same press opens the player.
 #[test]
-fn a_sports_replay_with_a_cast_target_is_refused_silently() {
+fn a_sports_replay_with_a_cast_target_is_refused_with_the_notice() {
     let Some(home) = sports_home!() else { return };
     let tv = GeneratedTv::default();
     let (_server, mut fixture) = playing_local_a(home, &tv, None, true);
@@ -490,9 +589,10 @@ fn a_sports_replay_with_a_cast_target_is_refused_silently() {
         opens,
         "no local player opens for a replay while a cast target is present"
     );
-    assert!(
-        !app.screen().matches(TOAST).unwrap(),
-        "Sports refuses silently today (B4b shows the notice of `refuse_local_playback`)"
+    wait_text(
+        app,
+        "toast-bubble",
+        "Stop casting before starting local playback.",
     );
 }
 

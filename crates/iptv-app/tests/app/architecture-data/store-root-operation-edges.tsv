@@ -1087,13 +1087,15 @@ root/sports/watch_now_tests.rs	root::sports_watch::pending_choice_for_test
 root/sports/watch_now_tests.rs	root::sports_watch::provide
 root/sports/watch_now_tests.rs	stores::fakes::playback_controllers_tests
 root/sports/watch_now_tests.rs	stores::shared::SharedCommand
+root/sports_tune.rs	root::cast::change
 root/sports_tune.rs	root::cast::is_busy
-root/sports_tune.rs	root::cast::refuse_local_playback
 root/sports_tune.rs	root::live_tune::Driven
 root/sports_tune.rs	root::live_tune::DrivenStop
 root/sports_tune.rs	root::live_tune::Link
 root/sports_tune.rs	root::live_tune::LiveTuneEpoch
 root/sports_tune.rs	root::live_tune::Stage
+root/sports_tune.rs	root::live_tune::capacity_notice
+root/sports_tune.rs	root::live_tune::cast_allows
 root/sports_tune.rs	root::live_tune::commit_driven
 root/sports_tune.rs	root::live_tune::reserve_driven
 root/sports_tune.rs	root::multiview::tile_on
