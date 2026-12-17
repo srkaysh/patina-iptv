@@ -74,15 +74,12 @@ fn violations(file: &str, source: &str) -> Vec<String> {
         let allowed = matches!(
             (name, file, caller),
             // Editing a block needs its precise cause, even for hidden rows.
-            (
-                "channel_block",
-                "stores/menu.rs",
-                "directly_blocked" | "dispatch"
-            ) | (
-                "local_playback_restriction",
-                "stores/cast.rs",
-                "restriction_now"
-            )
+            ("channel_block", "stores/menu.rs", "block_reading")
+                | (
+                    "local_playback_restriction",
+                    "stores/cast.rs",
+                    "restriction_now"
+                )
         );
         if !allowed || !seen.insert((name, caller)) {
             problems.push(format!("{file}::{caller} uses {name} directly, {advice}"));
@@ -166,18 +163,21 @@ fn decision_checks_distinguish_delegation_from_raw_reads() {
     let menu = "stores/menu.rs";
     let cast = "stores/cast.rs";
     let consumer = "playback/example.rs";
-    let read = "fn dispatch() { schedule.channel_block(row); }";
+    let read = "fn block_reading() { schedule.channel_block(row); }";
     assert!(violations(menu, read).is_empty());
     assert!(violations("stores/sports/tests.rs", read).is_empty());
     assert!(violations("playback/example_tests.rs", read).is_empty());
     assert_eq!(violations(consumer, read).len(), 1);
     let qualified = "fn play() { Schedule::channel_block(schedule, row); }";
     assert_eq!(violations(consumer, qualified).len(), 1);
-    assert_eq!(violations(menu, &read.replace("dispatch", "play")).len(), 1);
+    assert_eq!(
+        violations(menu, &read.replace("block_reading", "play")).len(),
+        1
+    );
     assert_eq!(
         violations(
             menu,
-            "fn dispatch() { s.channel_block(a); s.channel_block(b); }"
+            "fn block_reading() { s.channel_block(a); s.channel_block(b); }"
         )
         .len(),
         1
