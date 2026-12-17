@@ -619,11 +619,12 @@ async fn commit_activates_the_grant_retires_the_leaving_channel_and_locks_for_a_
 }
 
 /// A grant that went stale between the phases for a channel that needs the
-/// PIN: commit refuses and releases the surface (what the atomic call did
-/// when activation failed). A stale grant for a channel that is allowed now
+/// PIN: commit refuses and leaves the reservation to its caller (the atomic
+/// call releases it, as it always did when activation failed; Sports releases
+/// it through its own rejection, which then restores what played before). A stale grant for a channel that is allowed now
 /// is ignored, and a grant for another target is never used.
 #[tokio::test(flavor = "current_thread")]
-async fn a_grant_that_went_stale_between_the_phases_releases_the_surface() {
+async fn a_grant_that_went_stale_between_the_phases_is_refused_and_the_caller_releases() {
     let rig = rig("until_restart").await;
     let grant_a = rig.grant(&rig.a).await;
     let request_a = rig.request(0, &rig.a, ViewingKind::Live);
@@ -635,7 +636,13 @@ async fn a_grant_that_went_stale_between_the_phases_releases_the_surface() {
             .commit_viewing(held_a, &request_a, Some(grant_a), None),
         Err(Refused::ParentalRequired(rig.a.clone()))
     );
-    assert_eq!(rig.revision(0), None, "the surface was released");
+    assert_eq!(
+        rig.revision(0),
+        held_a.revision,
+        "commit leaves the reservation to the caller"
+    );
+    assert!(rig.owner.release_viewing_reservation(held_a));
+    assert_eq!(rig.revision(0), None);
     assert!(!rig.owner.parental_allowed(&rig.a));
 
     // Allowed by the time of the commit: the stale grant is ignored.
@@ -693,7 +700,8 @@ async fn a_channel_locked_after_the_reserve_is_refused_when_there_is_no_grant_fo
         rig.owner.commit_viewing(held_a, &request_a, None, None),
         Err(Refused::ParentalRequired(rig.a.clone()))
     );
-    assert_eq!(rig.revision(0), None, "the surface was released");
+    assert_eq!(rig.revision(0), held_a.revision, "the caller releases");
+    assert!(rig.owner.release_viewing_reservation(held_a));
     assert!(!rig.owner.parental_allowed(&rig.a));
 
     // A grant for another channel does not stand in for it.
@@ -707,7 +715,8 @@ async fn a_channel_locked_after_the_reserve_is_refused_when_there_is_no_grant_fo
             .commit_viewing(held_a, &request_a, Some(grant_b), None),
         Err(Refused::ParentalRequired(rig.a.clone()))
     );
-    assert_eq!(rig.revision(0), None);
+    assert_eq!(rig.revision(0), held_a.revision);
+    assert!(rig.owner.release_viewing_reservation(held_a));
     assert!(
         !rig.owner.parental_allowed(&rig.b),
         "the other grant was not used"
@@ -722,6 +731,8 @@ async fn a_channel_locked_after_the_reserve_is_refused_when_there_is_no_grant_fo
             .commit_viewing(held_open, &open_request, None, None),
         Err(Refused::ParentalRequired(rig.open.clone()))
     );
+    assert_eq!(rig.revision(0), held_open.revision);
+    assert!(rig.owner.release_viewing_reservation(held_open));
     assert_eq!(rig.revision(0), None);
 
     // Control: still allowed at the commit, no grant needed.

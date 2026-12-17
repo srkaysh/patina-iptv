@@ -467,6 +467,7 @@ impl Runtime {
             Reserved::Held(held) => match self.commit_viewing(held, &request, grant, leaving) {
                 Ok(Committed) => ViewingAdmission::Admitted,
                 Err(Refused::ParentalRequired(target)) => {
+                    self.release_viewing_reservation(held);
                     ViewingAdmission::ParentalRequired(target)
                 }
                 // Not reachable here: nothing runs between the two calls.
