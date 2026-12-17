@@ -2583,7 +2583,7 @@ fn group_rename_and_reset_forward_menu_open_incarnation_and_fail_closed_when_mis
 }
 
 /// Whether a channel menu is still on the program it opened on, read three
-/// ways: by its rows, by More options and by Record now.
+/// ways: by its rows, by More options and by each recording action.
 #[component]
 fn ChannelMenuAiringFixture() -> impl IntoElement {
     // (what changed after the menu opened, the reply, the guide offset)
@@ -2592,7 +2592,15 @@ fn ChannelMenuAiringFixture() -> impl IntoElement {
         ("program", CatalogReply::ProgramReplaced, 0),
         ("offset", CatalogReply::Pending, 30),
     ];
-    for (changed, reply, moved) in changes {
+    let actions = [
+        MenuItem::RecordNow,
+        MenuItem::StopRecording,
+        MenuItem::CancelRecording,
+    ];
+    for (recording, (changed, reply, moved)) in actions
+        .into_iter()
+        .flat_map(|action| changes.map(|change| (action, change)))
+    {
         let open = || {
             let port = RecordedMenuPort::default();
             let (log, seen) = (Rc::clone(&port.log), Rc::clone(&port.reply));
@@ -2604,7 +2612,7 @@ fn ChannelMenuAiringFixture() -> impl IntoElement {
                 ALL,
                 false,
                 false,
-                Some(MenuItem::RecordNow),
+                Some(recording),
                 false,
                 None,
             );
@@ -2628,11 +2636,11 @@ fn ChannelMenuAiringFixture() -> impl IntoElement {
         };
         let same = changed == "nothing";
 
-        // The rows, when they are next read: Record now is offered and More
-        // options enabled only for the program the menu opened on.
+        // The rows, when they are next read: the recording action is offered and
+        // More options enabled only for the program the menu opened on.
         let (store, _) = open();
         store.sync_rows();
-        assert_eq!(has(store, MenuItem::RecordNow), same, "rows, {changed}");
+        assert_eq!(has(store, recording), same, "rows, {recording:?} {changed}");
         let more = record(store)
             .rows
             .iter()
@@ -2660,20 +2668,21 @@ fn ChannelMenuAiringFixture() -> impl IntoElement {
             assert!(again, "More options, {changed}");
         }
 
-        // Record now: recorded, else nothing is and the menu reopens.
+        // The recording action: it runs, else nothing does and the menu reopens
+        // on what is on now, offering the action for it.
         let (store, log) = open();
-        store.perform(
-            MenuItem::RecordNow,
-            crate::stores::menu::MenuActivation::SELECT,
-        );
-        let recorded = log
+        store.perform(recording, crate::stores::menu::MenuActivation::SELECT);
+        let ran = log
             .borrow()
             .iter()
             .any(|call| call.contains("PerformChannel"));
-        assert_eq!(recorded, same, "Record now, {changed}: {:?}", log.borrow());
-        assert_eq!(store.is_menu_open(), !same, "Record now, {changed}");
+        assert_eq!(ran, same, "{recording:?}, {changed}: {:?}", log.borrow());
+        assert_eq!(store.is_menu_open(), !same, "{recording:?}, {changed}");
         if !same {
-            assert!(has(store, MenuItem::RecordNow), "Record now, {changed}");
+            assert!(
+                has(store, recording),
+                "{recording:?}, {changed}: the menu did not reopen"
+            );
         }
     }
     text("Channel menu airing verified")
