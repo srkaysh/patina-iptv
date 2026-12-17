@@ -374,6 +374,14 @@ fn a_protected_tile_asks_the_pin_before_the_portal_for_its_stream() {
 /// `iptv-presentation`'s tune state) and tells the hub the airing failed, which
 /// is what the viewer sees. A start that gave up without rejecting would leave
 /// the reservation staged and the hub silent.
+///
+/// The notice outlasts the hub's rebuild. The rejection reloads the hub, and
+/// the game's channel is still locked (the PIN counts at the commit the failure
+/// prevented), so the rebuilt hub no longer lists the game; the notice must
+/// stay on screen anyway. The test reads it again once the rebuild of that
+/// reload has landed (test-stability category 1: the wait is on the hub's own
+/// counters, not on a quiet window; category 5: the screen is read after the
+/// rebuild is applied, and the notice was read present before it).
 #[test]
 fn a_failed_lookup_after_the_pin_shows_the_airing_as_unavailable() {
     let Some(home) = sports_home!() else { return };
@@ -385,6 +393,7 @@ fn a_failed_lookup_after_the_pin_shows_the_airing_as_unavailable() {
 
     let warning = "id:menu-panel >> text:This airing changed or is unavailable";
     let before = portal.links(2);
+    let reloaded = iptv_app::sports_hub_reloaded();
     send(app, &game, "test.parental.lock");
     send(app, &tile, "reauthorize");
     step(app.wait_for(PIN_PROMPT));
@@ -398,5 +407,15 @@ fn a_failed_lookup_after_the_pin_shows_the_airing_as_unavailable() {
     step(app.wait_outside("the refused link request", WAIT, || {
         portal.links(2) == before + 1
     }));
+    // The rejection reloads the hub: wait for the reload it asked for, then for
+    // the rebuild of that reload to be applied.
+    step(app.wait_outside("the rejection's hub reload", WAIT, || {
+        iptv_app::sports_hub_reloaded() > reloaded
+    }));
+    let asked = iptv_app::sports_hub_reloaded();
+    step(app.wait_outside("the hub's rebuild landed", WAIT, || {
+        iptv_app::sports_hub_landed() >= asked
+    }));
+    step(app.run_for(DELAY));
     step(app.wait_for(warning));
 }

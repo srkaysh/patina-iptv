@@ -88,7 +88,8 @@ pub use test_support::pages::{mount_page_state, page_state_names};
 #[cfg(feature = "test-support")]
 #[doc(hidden)]
 pub use test_support::playback::{
-    PlaybackContinuation, main_tune_requests, sports_rejections, watch_playback_continuation,
+    PlaybackContinuation, main_tune_requests, sports_hub_landed, sports_hub_reloaded,
+    sports_rejections, watch_playback_continuation,
 };
 pub use time::clock;
 pub(crate) use ui::PlayingKind;

@@ -7,6 +7,8 @@ use std::sync::{Arc, Mutex, Weak};
 static MAIN_TUNE_REQUESTS: AtomicU64 = AtomicU64::new(0);
 static DEFERRED_TILE_PROMPTS: AtomicU64 = AtomicU64::new(0);
 static SPORTS_REJECTIONS: AtomicU64 = AtomicU64::new(0);
+static SPORTS_HUB_RELOADED: AtomicU64 = AtomicU64::new(0);
+static SPORTS_HUB_LANDED: AtomicU64 = AtomicU64::new(0);
 
 /// Number of live tune requests dispatched to the main surface.
 pub fn main_tune_requests() -> u64 {
@@ -22,6 +24,25 @@ pub fn deferred_tile_prompts() -> u64 {
 /// has decided "no", which a refusal made without a word leaves nowhere else to see.
 pub fn sports_rejections() -> u64 {
     SPORTS_REJECTIONS.load(Ordering::Acquire)
+}
+
+/// The rebuild number the latest reload of the Sports hub asked for.
+pub fn sports_hub_reloaded() -> u64 {
+    SPORTS_HUB_RELOADED.load(Ordering::Acquire)
+}
+
+/// The rebuild number the latest published hub snapshot answered. It reaches
+/// [`sports_hub_reloaded`] once the hub has taken the rebuild of its last reload.
+pub fn sports_hub_landed() -> u64 {
+    SPORTS_HUB_LANDED.load(Ordering::Acquire)
+}
+
+pub(crate) fn record_sports_hub_reload(request: u64) {
+    SPORTS_HUB_RELOADED.store(request, Ordering::Release);
+}
+
+pub(crate) fn record_sports_hub_landed(request: u64) {
+    SPORTS_HUB_LANDED.fetch_max(request, Ordering::Release);
 }
 
 pub(crate) fn record_sports_rejection() {

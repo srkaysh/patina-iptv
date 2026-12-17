@@ -1111,6 +1111,8 @@ pub(crate) fn install(ui: Owner, runtime: Rc<iptv_runtime::Runtime>) -> Option<S
         }
         let token = CancelToken::new();
         *cancel.borrow_mut() = Some(token.clone());
+        #[cfg(feature = "test-support")]
+        let request_refresh = untracked(|| store.refresh_id());
         let follow_revision = store.follow_revision();
         let mut requests = FixtureRequests {
             pending: windows
@@ -1174,7 +1176,9 @@ pub(crate) fn install(ui: Owner, runtime: Rc<iptv_runtime::Runtime>) -> Option<S
                         if is_active {
                             refresh_search();
                         }
-                    })
+                    });
+                    #[cfg(feature = "test-support")]
+                    crate::test_support::playback::record_sports_hub_landed(request_refresh);
                 });
             };
 
