@@ -1,7 +1,7 @@
 //! Step B0: the tune's calls into Sports, frozen.
 //!
 //! `root/live_tune*` is the tune owner. Owner decision 20 (2026-12-16): the
-//! tune names nothing in `sports_*`. Today it names nine items, listed with
+//! tune names nothing in `sports_*`. Today it names ten items, listed with
 //! the PR that turns each around (`coupling-next/step-b/plan.md`, section 6).
 //! This test pins that exact list: a new reference fails it (stop condition 9),
 //! and each turning PR deletes its entries here, until B5 leaves the list
@@ -18,20 +18,29 @@ use super::*;
 const FROZEN: &[(&str, &str, &str)] = &[
     ("sports_tune", "drop_work", "BL"),
     ("sports_tune", "provide", "BL (test-only today)"),
-    ("sports_tune", "retry", "S4"),
     ("sports_tune", "staged_on_main", "B3"),
     ("sports_tune", "wake_deferred_tile_prompts", "BL"),
     (
         "sports_watch",
         "bind_replay",
-        "BL (added by 5b: the archive binds to the main session)",
+        "BL (5b: the archive binds to the main session)",
+    ),
+    (
+        "sports_watch",
+        "holds",
+        "BL (S4: the opener question in `player_listener`)",
     ),
     ("sports_watch", "on_outcome", "BL"),
     ("sports_watch", "previous", "BL"),
     (
         "sports_watch",
         "rebind_replay",
-        "BL (added by 5b: a reopening moves the replay to the new session)",
+        "BL (5b: a reopening moves the replay)",
+    ),
+    (
+        "sports_watch",
+        "reopen",
+        "BL (S4: replaced sports_tune::retry, in `player_listener`)",
     ),
 ];
 
