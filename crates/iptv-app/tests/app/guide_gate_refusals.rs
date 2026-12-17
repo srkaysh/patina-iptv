@@ -19,7 +19,7 @@ use nsh_engine::EngineConfig;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 const BANNER: &str = "id:player-banner";
-const REFUSED: &str = "text:Unblock this channel to play it.";
+pub(crate) const REFUSED: &str = "text:Unblock this channel to play it.";
 
 /// Blocks row `row` of the blocked-channel editor (0 = Local A, 1 = Local B)
 /// and waits until the guide has installed the new playback policy, as the
@@ -40,7 +40,7 @@ fn block_row(app: &mut crate::Headless, row: usize) {
     step(app.back());
 }
 
-fn block_local_b(app: &mut crate::Headless) {
+pub(crate) fn block_local_b(app: &mut crate::Headless) {
     block_row(app, 1);
 }
 
