@@ -1018,6 +1018,74 @@ mod tests {
 
     #[test]
     #[cfg(feature = "native")]
+    fn the_alarm_plan_drops_finished_or_called_off_games_and_unschedules_called_off_ones() {
+        // Characterizes the two status tests in `schedule_sports_reminders`
+        // (the plan's events: Canceled, Postponed and Final are dropped; the
+        // unscheduled set: Canceled and Postponed) before the status sets move
+        // to iptv-core (logic plan wave 2).
+        use crate::{Ports, model::DatabaseKey};
+        use iptv_core::sports::LeagueKey;
+
+        let league = LeagueKey("premier-league".into());
+        let kickoff = Interval::new(3_600, 10_800).unwrap();
+        for (status, in_plan, unscheduled) in [
+            (EventStatus::Scheduled, true, false),
+            (EventStatus::Live, true, false),
+            (EventStatus::Unknown, true, false),
+            (EventStatus::Final, false, false),
+            (EventStatus::Postponed, false, true),
+            (EventStatus::Canceled, false, true),
+        ] {
+            let directory = tempfile::tempdir().unwrap();
+            let mut ports = Ports::new(directory.path().into(), |_| {
+                Ok(DatabaseKey::from_bytes([0x69; 32]))
+            });
+            ports.sports_reminder_delivery = Delivery::Foreground;
+            let runtime = Rc::new(Runtime::new(ports));
+            // The plan is read before any task runs: drop them unrun.
+            runtime.bind_tasks(|_task| {}, |_| Box::pin(std::future::ready(())));
+            runtime.start_services();
+            let key = EventKey("generated-called-off-fixture".into());
+            let mut snapshot = SportsSnapshot {
+                window: Some(kickoff),
+                events: vec![Event {
+                    key: key.clone(),
+                    league: league.clone(),
+                    participants: Vec::new(),
+                    interval: Some(kickoff),
+                    status,
+                    scores: None,
+                }],
+                fixture_events: [key.clone()].into(),
+                fresh_fixture_events: [key.clone()].into(),
+                ..Default::default()
+            };
+            snapshot
+                .complete_fixture_windows
+                .insert(league.clone(), kickoff);
+
+            runtime.schedule_sports_reminders(&snapshot, 1_000);
+
+            {
+                let plan = runtime.sports_state().reminders.active.borrow();
+                let plan = plan.as_ref().expect("a published window makes a plan");
+                assert_eq!(
+                    plan.events.iter().any(|(event, _)| event == &key),
+                    in_plan,
+                    "{status:?}: in the plan"
+                );
+                assert_eq!(
+                    plan.unscheduled.contains(&key),
+                    unscheduled,
+                    "{status:?}: unscheduled"
+                );
+            }
+            assert!(runtime.drain_services(), "{status:?}: services drain");
+        }
+    }
+
+    #[test]
+    #[cfg(feature = "native")]
     fn fixture_only_publication_keeps_the_verified_alarm_plan() {
         use crate::{Ports, model::DatabaseKey};
 
