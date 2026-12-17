@@ -105,33 +105,7 @@ impl Store {
         );
         let result = (|| {
             let mut conn = self.open_staging_connection(path)?;
-            conn.execute_batch("PRAGMA journal_mode=DELETE; CREATE TABLE private_chunks(ordinal INTEGER PRIMARY KEY, bytes BLOB NOT NULL); CREATE TABLE private_metadata(length INTEGER NOT NULL);")?;
-            let tx = conn.transaction()?;
-            let mut buffer = vec![0; CHUNK];
-            let mut ordinal = 0i64;
-            let mut length = 0u64;
-            loop {
-                let count = input
-                    .read(&mut buffer)
-                    .map_err(|_| StoreError::Unavailable("cannot read private document input"))?;
-                if count == 0 {
-                    break;
-                }
-                tx.execute(
-                    "INSERT INTO private_chunks VALUES(?1,?2)",
-                    params![ordinal, &buffer[..count]],
-                )?;
-                ordinal += 1;
-                length = length
-                    .checked_add(count as u64)
-                    .ok_or(StoreError::Unavailable("private document too large"))?;
-            }
-            tx.execute(
-                "INSERT INTO private_metadata VALUES(?1)",
-                [i64::try_from(length)
-                    .map_err(|_| StoreError::Unavailable("private document too large"))?],
-            )?;
-            tx.commit()?;
+            stage_document(&mut conn, input)?;
             drop(conn);
             std::fs::OpenOptions::new()
                 .write(true)
@@ -169,6 +143,44 @@ impl Store {
         })
     }
 }
+/// Writes the document's chunks into a fresh database.
+///
+/// Nothing reads the stage until the caller's explicit `sync_all` has
+/// finished and the file is renamed into place, and a failed write removes
+/// it. SQLite's own flushes of the stage (thirteen for a 210-byte document)
+/// buy nothing. On a loaded Windows runner each took close to a second, and a
+/// picked playlist took 11.6 s to keep (docs/test-stability.md category 11).
+fn stage_document(conn: &mut Connection, input: &mut impl Read) -> Result<()> {
+    conn.pragma_update(None, "synchronous", "OFF")?;
+    conn.execute_batch("PRAGMA journal_mode=DELETE; CREATE TABLE private_chunks(ordinal INTEGER PRIMARY KEY, bytes BLOB NOT NULL); CREATE TABLE private_metadata(length INTEGER NOT NULL);")?;
+    let tx = conn.transaction()?;
+    let mut buffer = vec![0; CHUNK];
+    let mut ordinal = 0i64;
+    let mut length = 0u64;
+    loop {
+        let count = input
+            .read(&mut buffer)
+            .map_err(|_| StoreError::Unavailable("cannot read private document input"))?;
+        if count == 0 {
+            break;
+        }
+        tx.execute(
+            "INSERT INTO private_chunks VALUES(?1,?2)",
+            params![ordinal, &buffer[..count]],
+        )?;
+        ordinal += 1;
+        length = length
+            .checked_add(count as u64)
+            .ok_or(StoreError::Unavailable("private document too large"))?;
+    }
+    tx.execute(
+        "INSERT INTO private_metadata VALUES(?1)",
+        [i64::try_from(length)
+            .map_err(|_| StoreError::Unavailable("private document too large"))?],
+    )?;
+    tx.commit()?;
+    Ok(())
+}
 // Files, keys and child processes: native only.
 #[cfg(all(test, not(target_family = "wasm")))]
 mod tests {
@@ -200,5 +212,26 @@ mod tests {
         )
         .unwrap();
         assert!(wrong.read_private_file(&path).is_err());
+    }
+
+    /// A tiny document is staged without SQLite flushing it: the one flush
+    /// that matters is the explicit `sync_all` before the rename. Each flush
+    /// took close to a second on a loaded Windows runner, and a tiny picked
+    /// playlist took 11.6 s to keep (docs/test-stability.md category 11).
+    /// SQLite asks for a flush at every commit unless `synchronous` is OFF.
+    #[test]
+    fn a_staged_document_leaves_the_flushing_to_the_final_sync() {
+        let dir = tempfile::tempdir().unwrap();
+        crate::initialize_sqlite().unwrap();
+        let mut conn = Connection::open(dir.path().join("stage")).unwrap();
+        let before: i64 = conn
+            .pragma_query_value(None, "synchronous", |row| row.get(0))
+            .unwrap();
+        assert_ne!(before, 0, "a new connection already skips its flushes");
+        stage_document(&mut conn, &mut b"#EXTM3U\n".as_slice()).unwrap();
+        let after: i64 = conn
+            .pragma_query_value(None, "synchronous", |row| row.get(0))
+            .unwrap();
+        assert_eq!(after, 0, "SQLite flushes the stage at every commit");
     }
 }
