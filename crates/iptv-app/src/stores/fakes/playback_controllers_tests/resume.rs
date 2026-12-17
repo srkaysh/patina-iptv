@@ -217,9 +217,9 @@ fn resume_adopt_batches_key_history_playing_and_early_clear_then_shows_banner() 
                 Playback::Live,
                 crate::kit::tune_ticket::TuneGroup::Current,
             );
-            assert_eq!(fx.player.previous_key(), Some(env.beta_key));
+            assert_eq!(fx.previous_key(), Some(env.beta_key));
             fx.player.reset_watch_history();
-            assert_eq!(fx.player.previous_key(), None);
+            assert_eq!(fx.previous_key(), None);
             assert_eq!(main.key.get_untracked(), Some(env.alpha_key));
 
             fx.dispose();

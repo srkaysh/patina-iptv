@@ -437,12 +437,13 @@ fn the_tile_menu_is_a_side_panel_with_pause_and_search_and_add() {
     step(app.wait_for(&format!("{TILE} >> text:/Test Channel Four$/")));
 }
 
-#[test]
-fn canceling_a_main_tile_pin_keeps_the_playing_channel_in_the_grid() {
+/// A grid playing "Generated One" with "Generated Three" as the second tile,
+/// and "Generated Two" behind the PIN. The stream server lives as long as the
+/// returned handle.
+fn pin_grid(home: &crate::isolated::Home) -> (Headless, crate::support::Server) {
     use crate::personalization::step;
     use iptv_providers::model::{M3uSourceConfig, Source, SourceConfig};
 
-    let Some(home) = isolated!() else { return };
     crate::browse_fixture::two_step_preview_with(home.path(), |settings| {
         settings
             .set("parental.live_enabled", iptv_settings::Value::Bool(true))
@@ -518,6 +519,15 @@ fn canceling_a_main_tile_pin_keeps_the_playing_channel_in_the_grid() {
         iptv_app::player_has_source(1) && iptv_app::player_opens(1) > initial[1]
     }));
     step(app.wait_for_gone("id:multiview-picker", IMPORT));
+    (app, streams)
+}
+
+#[test]
+fn canceling_a_main_tile_pin_keeps_the_playing_channel_in_the_grid() {
+    use crate::personalization::step;
+
+    let Some(home) = isolated!() else { return };
+    let (mut app, _streams) = pin_grid(&home);
     let opened = [iptv_app::player_opens(0), iptv_app::player_opens(1)];
 
     let one = "id:multiview-ui >> role:button[/^Generated One$/]";
@@ -589,6 +599,64 @@ fn canceling_a_main_tile_pin_keeps_the_playing_channel_in_the_grid() {
     step(app.wait_for("id:multiview-ui >> role:button[/^Generated Two · muted$/]"));
     assert_eq!(tiles(&app), 2);
     assert_eq!(iptv_app::player_opens(1), opened[1]);
+}
+
+/// A tile's refusal leaves the grid as it was while the PIN is open and after
+/// Cancel; approval starts the tile once and leaves the main stream alone.
+#[test]
+fn a_pin_protected_second_tile_opens_once_after_approval_only() {
+    use crate::personalization::step;
+
+    let Some(home) = isolated!() else { return };
+    let (mut app, _streams) = pin_grid(&home);
+    let opened = [iptv_app::player_opens(0), iptv_app::player_opens(1)];
+    let one = "id:multiview-ui >> role:button[/^Generated One/]";
+    let three = "id:multiview-ui >> role:button[/^Generated Three/]";
+    let two = "id:multiview-ui >> role:button[/^Generated Two/]";
+    let replace = |app: &mut Headless| {
+        step(app.press(three));
+        step(app.press("id:multiview-menu >> text:Change channel"));
+        step(app.press("id:multiview-picker >> text:/Generated Two$/"));
+        step(app.wait_for_within("id:parental-layer >> text:Enter parental PIN", IMPORT));
+    };
+    step(app.press(three));
+    step(app.press("id:multiview-menu >> text:Pause"));
+    step(app.wait_for(PAUSED));
+
+    replace(&mut app);
+    // The prompt covers the tiles' buttons: the tile stays, still paused, and
+    // nothing opens.
+    assert_eq!(tiles(&app), 2);
+    assert!(app.screen().matches(PAUSED).unwrap());
+    assert_eq!(
+        [iptv_app::player_opens(0), iptv_app::player_opens(1)],
+        opened
+    );
+    step(app.press("id:parental-cancel"));
+    step(app.wait_for_gone("id:parental-layer >> text:Enter parental PIN", IMPORT));
+    assert_eq!(tiles(&app), 2);
+    assert!(app.screen().matches(one).unwrap());
+    assert!(app.screen().matches(three).unwrap());
+    assert!(!app.screen().matches(two).unwrap());
+    assert!(app.screen().matches(PAUSED).unwrap());
+    assert_eq!(
+        [iptv_app::player_opens(0), iptv_app::player_opens(1)],
+        opened
+    );
+
+    replace(&mut app);
+    crate::resume_favorites::unlock(&mut app);
+    step(app.wait_outside("the approved tile opened", IMPORT, || {
+        iptv_app::player_opens(1) > opened[1]
+    }));
+    step(app.wait_for(two));
+    assert_eq!(tiles(&app), 2);
+    assert!(!app.screen().matches(three).unwrap());
+    assert!(!app.screen().matches(PAUSED).unwrap());
+    assert_eq!(
+        [iptv_app::player_opens(0), iptv_app::player_opens(1)],
+        [opened[0], opened[1] + 1]
+    );
 }
 
 #[test]

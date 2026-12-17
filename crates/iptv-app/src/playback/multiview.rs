@@ -533,7 +533,12 @@ fn apply_step(ui: nsh_core::prelude::Owner, step: MultiviewStep) {
                 if picked && surface == 0 {
                     crate::root::multiview::pick_main_tile(ui, result.before[0], channel);
                 } else {
-                    crate::playback::player::start_surface(ui, surface, channel);
+                    crate::root::live_tune::tune_surface(
+                        ui,
+                        crate::root::live_tune::Destination::Tile(surface),
+                        channel,
+                        None,
+                    );
                 }
             }
             None => {
