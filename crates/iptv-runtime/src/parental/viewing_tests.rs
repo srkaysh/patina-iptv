@@ -3,8 +3,9 @@
 //! (parental unlocks, the surface's reservation revision). Channels, the
 //! source and the PIN are synthetic.
 //!
-//! Part 1 pins `admit_and_reserve_viewing` as it was before it became a
-//! reserve and a commit, and still is. Part 2 pins the two phases themselves.
+//! Part 1 pins a reserve and a commit called back to back (what Live TV does,
+//! `reserve_and_commit_viewing` in `viewing.rs`) as `admit_and_reserve_viewing` did before
+//! B5 removed it. Part 2 pins the two phases themselves.
 
 use super::*;
 use iptv_providers::{
@@ -93,7 +94,7 @@ impl Rig {
             .unwrap()
     }
 
-    /// `admit_and_reserve_viewing` on `surface` for `target`, a live channel
+    /// `reserve_and_commit_viewing` on `surface` for `target`, a live channel
     /// of the rig's source.
     fn admit(
         &self,
@@ -103,7 +104,7 @@ impl Rig {
         leaving: Option<&Target>,
         grant: Option<VerifiedGrant>,
     ) -> ViewingAdmission {
-        self.owner.admit_and_reserve_viewing(
+        self.owner.reserve_and_commit_viewing(
             surface,
             Some((self.id, key_of(target))),
             live,
@@ -175,7 +176,7 @@ fn key_of(target: &Target) -> &str {
     &target.id
 }
 
-// ---- 1. admit_and_reserve_viewing today -------------------------------------
+// ---- 1. reserve then commit, back to back -------------------------------------
 
 /// Content left is retired once, and only for a different target: the
 /// previous channel's per-use unlock goes when the target differs and stays
@@ -235,7 +236,7 @@ async fn only_a_live_open_channel_counts_as_an_unblocked_channel_played() {
 
     assert_eq!(
         rig.owner
-            .admit_and_reserve_viewing(0, None, true, None, None, None),
+            .reserve_and_commit_viewing(0, None, true, None, None, None),
         ViewingAdmission::Admitted
     );
     assert!(
@@ -330,7 +331,7 @@ async fn admission_replaces_the_surfaces_reservation_and_a_refusal_leaves_it() {
 
     assert_eq!(
         rig.owner
-            .admit_and_reserve_viewing(0, None, true, None, None, None),
+            .reserve_and_commit_viewing(0, None, true, None, None, None),
         ViewingAdmission::Admitted
     );
     assert_eq!(rig.revision(0), Some(second), "no source, no reservation");

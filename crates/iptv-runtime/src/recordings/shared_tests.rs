@@ -2037,7 +2037,7 @@ async fn live_admission_waits_for_an_unretained_input_then_reserves_only_one_slo
     let capacity = || owner.live_viewing_capacity(Some(2), source, "generated-next");
     assert_eq!(capacity(), Full);
     let admit = |surface| {
-        owner.admit_and_reserve_viewing(
+        owner.reserve_and_commit_viewing(
             surface,
             Some((source, "generated-next")),
             true,
