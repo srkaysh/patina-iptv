@@ -183,6 +183,41 @@ mod tests {
     }
 
     #[test]
+    fn an_idle_clubs_league_counts_a_dated_game_unless_it_is_called_off() {
+        // Characterizes the called-off test in `playing_teams` for every
+        // status before the status sets move to iptv-core.
+        let league = LeagueKey("premier-league".into());
+        let window = span(100, 200);
+        for (status, playing) in [
+            (EventStatus::Scheduled, true),
+            (EventStatus::Live, true),
+            (EventStatus::Final, true),
+            (EventStatus::Unknown, true),
+            (EventStatus::Postponed, false),
+            (EventStatus::Canceled, false),
+        ] {
+            let game = Event {
+                status,
+                interval: Some(window),
+                ..game(&league)
+            };
+            let team = &game.participants[0].key;
+            let facts = FixtureEvidence {
+                events: std::slice::from_ref(&game),
+                fixture_events: &BTreeSet::new(),
+                suppressed_fixtures: &[],
+                official_times: &BTreeMap::new(),
+                complete_windows: &[(league.clone(), window)].into(),
+            };
+            assert_eq!(
+                facts.playing_teams(&league, window).contains(team),
+                playing,
+                "{status:?}"
+            );
+        }
+    }
+
+    #[test]
     fn an_idle_club_is_not_necessarily_on_a_bye() {
         let league = LeagueKey("premier-league".into());
         let window = span(100, 200);
