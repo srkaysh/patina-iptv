@@ -4,7 +4,7 @@
 //! synthetic too.
 //!
 //! 3e (plan section 5): the PIN is asked before the portal is asked for the
-//! stream's address, so a viewer who cancels or fails the PIN costs the
+//! stream's address (here a protected tile that resumes behind a new PIN), so a viewer who cancels or fails the PIN costs the
 //! provider no request. B4a moves the lookup into the start's own between,
 //! after the reservation; this pin holds the order across that move.
 //!
@@ -142,13 +142,14 @@ fn launch_stalker(
     server: &Server,
     portal: &Portal,
     locked: &[&str],
+    unlock_window: &'static str,
 ) -> Fixture {
     let portal_url = format!("{}/portal.php", portal.url);
     let locked: Vec<String> = locked.iter().map(|name| (*name).to_owned()).collect();
     launch_timed_import(
         home,
         server,
-        two_live_games(crate::support::now(), false),
+        two_live_games(crate::support::now(), true),
         move |path, source| {
             // Live channels only (the portal's movies and shows are not part
             // of this scenario), with the PIN protecting them.
@@ -159,15 +160,15 @@ fn launch_stalker(
             settings
                 .set("playlists.include_vod", iptv_settings::Value::Bool(false))
                 .unwrap();
-            // The PIN protects live channels, and playing an unblocked one
-            // locks the others again (as `lock` sets up for the M3U lineup).
+            // The PIN protects live channels; how long an unlock lasts is the
+            // scenario's choice.
             settings
                 .set("parental.live_enabled", iptv_settings::Value::Bool(true))
                 .unwrap();
             settings
                 .set(
                     "parental.unlock_window",
-                    iptv_settings::Value::choice("until_unblocked_channel"),
+                    iptv_settings::Value::choice(unlock_window),
                 )
                 .unwrap();
             std::fs::write(file, settings.to_json_string()).unwrap();
@@ -224,24 +225,98 @@ fn launch_stalker(
 /// channel was locked again by playing another one); the portal is asked for
 /// the stream only after the PIN, and then once.
 #[test]
-fn a_sports_start_asks_the_pin_before_the_portal_for_its_stream() {
+fn a_protected_tile_asks_the_pin_before_the_portal_for_its_stream() {
+    use nsh_core::{EventKind, EventPayload, MountItem, NodeId};
+    use serde_json::json;
+
     let Some(home) = sports_home!() else { return };
     let server = streams();
     let portal = Portal::start(&server);
-    let mut fixture = launch_stalker(home, &server, &portal, &["Local B", "Local C"]);
+    let mut fixture = launch_stalker(home, &server, &portal, &["Local C"], "until_restart");
     let app = &mut fixture.app;
-    play_locked_summit(app);
-    // Local C is the third channel. Its first link was the guide's own play.
+    let main = crate::vod_library::player(app);
+    let players = crate::recorded::Recorded::<[Option<(NodeId, u64, String)>; 2]>::default();
+    let observed = players.clone();
+    app.observe(move |_, batch| {
+        for item in &batch.items {
+            if let MountItem::ComponentProps { id, props } = item {
+                for (name, value) in props {
+                    if name.as_ref() == "source"
+                        && let Some(source) = value.as_ref()
+                        && let Some(token) = source["token"].as_u64()
+                        && let Some(url) = crate::support::upstream_source(source)["url"].as_str()
+                    {
+                        observed.record(|players| {
+                            players[usize::from(*id != main)] = Some((*id, token, url.to_owned()))
+                        });
+                    }
+                }
+            }
+        }
+    });
+    let send = |app: &mut Headless, (id, token, _): &(NodeId, u64, String), name: &str| {
+        let data = match name {
+            "state" => json!({"token": token, "state": "ready"}),
+            _ => json!({"token": token, "allowed": true}),
+        };
+        app.engine().control().dispatch_event(
+            *id,
+            EventKind::NativeEvent,
+            EventPayload::Native {
+                name: name.into(),
+                data,
+            },
+        );
+        app.settle();
+    };
+
+    // Unlock Local C in the guide so the hub offers both games.
+    let before_unlock = iptv_app::player_opens(0);
+    step(app.press("id:guide-ui >> label:/Local C/"));
+    step(app.run_for(DELAY));
+    unlock(app);
+    step(app.wait_for_gone(PIN_PROMPT, WAIT));
+    wait_open(app, before_unlock);
+
+    let before = iptv_app::player_opens(0);
+    open_rail_item(app, "Sports hub");
+    wait_text(app, "sports-focused-event", CURRENT_GAME);
+    select(app);
+    wait_open(app, before);
+    step(app.long_press("id:sports-game >> text:Red Valley – Summit >> nth=0"));
+    step(app.press("id:menu-panel >> role:menuitem[Add Local C live to multiview]"));
+    step(app.run_for(DELAY));
+    let expected = [server.url("/b.m3u8"), server.url("/c.m3u8")];
+    let [game, tile] = players
+        .wait(app, "both games published", WAIT, |p| {
+            p[0].as_ref().is_some_and(|(_, _, url)| url == &expected[0])
+                && p[1].as_ref().is_some_and(|(_, _, url)| url == &expected[1])
+        })
+        .map(Option::unwrap);
+    send(app, &tile, "state");
+
+    // The tile's own start asked the portal for Local C's link (4: the base
+    // is read after it, before the start that must not add one early).
     let before = portal.links(2);
-    let opens = leave_summit_and_try_right(app);
+    // Relock, then resume the tile: its start needs the PIN again.
+    send(app, &game, "test.parental.lock");
+    send(app, &tile, "reauthorize");
+    step(app.wait_for(PIN_PROMPT));
     assert_eq!(
         portal.links(2),
         before,
-        "the portal was asked for the stream before the PIN"
+        "the portal was asked for the tile's stream before the PIN"
     );
-    resume_summit_after_pin(app, opens);
+    unlock(app);
+    crate::parental::wait_for_unlock(app);
+    let next_tile = players.wait(app, "the tile resumes after the PIN", WAIT, |p| {
+        p[1].as_ref().is_some_and(|(id, token, url)| {
+            *id == tile.0 && *token != tile.1 && url == &expected[1]
+        })
+    });
+    send(app, next_tile[1].as_ref().unwrap(), "state");
     step(
-        app.wait_outside("the portal's link for the game", WAIT, || {
+        app.wait_outside("the portal's link for the tile", WAIT, || {
             portal.links(2) == before + 1
         }),
     );
