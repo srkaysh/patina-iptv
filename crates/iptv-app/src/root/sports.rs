@@ -350,6 +350,24 @@ pub(crate) fn set_search_index_for_test(ui: Owner, snapshot: SportsSnapshot) {
     index.set(Some(Rc::new(snapshot)));
 }
 
+/// The saved reminders on the same game as the one with `key`: the key of
+/// every preference whose event is shown as that game, `key` included. `None`
+/// when no saved reminder has `key`.
+fn reminders_on_one_game(
+    links: &iptv_core::sports::identity::EventLinks,
+    prefs: &[Reminder],
+    key: &iptv_core::sports::reminders::ReminderKey,
+) -> Option<Vec<iptv_core::sports::reminders::ReminderKey>> {
+    let game = links.game_of(&prefs.iter().find(|pref| &pref.key == key)?.event);
+    Some(
+        prefs
+            .iter()
+            .filter(|pref| links.game_of(&pref.event) == game)
+            .map(|pref| pref.key.clone())
+            .collect(),
+    )
+}
+
 pub(crate) fn search_matches(ui: Owner, query: &str) -> Vec<SportsHit> {
     if crate::root::player::surface(ui) != Some(0) {
         return Vec::new();
@@ -586,18 +604,7 @@ pub(crate) fn install(ui: Owner, runtime: Rc<iptv_runtime::Runtime>) -> Option<S
                             .with(|snapshot| {
                                 let snapshot = snapshot.as_ref()?;
                                 reminders.with(|prefs| {
-                                    let original =
-                                        &prefs.iter().find(|pref| pref.key == key)?.event;
-                                    let game = snapshot.links.game_of(original);
-                                    Some(
-                                        prefs
-                                            .iter()
-                                            .filter(|pref| {
-                                                snapshot.links.game_of(&pref.event) == game
-                                            })
-                                            .map(|pref| pref.key.clone())
-                                            .collect(),
-                                    )
+                                    reminders_on_one_game(&snapshot.links, prefs, &key)
                                 })
                             })
                             .unwrap_or_else(|| vec![key]);
@@ -1521,4 +1528,60 @@ pub(super) fn provide_test_hub(store: SportsStore) {
         watch_enabled: true,
     });
     provide_context(store);
+}
+
+#[cfg(test)]
+mod one_game_tests {
+    use super::*;
+    use iptv_core::sports::EventKey;
+    use iptv_core::sports::identity::EventLinks;
+    use iptv_core::sports::reminders::ReminderKey;
+
+    fn reminder(key: &str, event: &str) -> Reminder {
+        Reminder {
+            key: ReminderKey(key.into()),
+            event: EventKey(event.into()),
+            lead_seconds: 120,
+            revision: 1,
+        }
+    }
+
+    /// Cancelling one reminder on a merged game cancels every reminder on it,
+    /// whichever listing it was saved on, and none on another game. Pure table
+    /// (no clock, wait or shared state: docs/test-stability.md categories
+    /// 1-11 do not apply).
+    #[test]
+    fn cancelling_a_reminder_takes_every_reminder_on_the_same_game() {
+        let prefs = [
+            reminder("pref-other", "game-other"),
+            reminder("pref-alias", "game-alias"),
+            reminder("pref-canonical", "game-canonical"),
+        ];
+        let links = EventLinks::default().with_projection(
+            [(
+                EventKey("game-alias".into()),
+                EventKey("game-canonical".into()),
+            )]
+            .into(),
+        );
+        let both = Some(vec![
+            ReminderKey("pref-alias".into()),
+            ReminderKey("pref-canonical".into()),
+        ]);
+        for asked in ["pref-alias", "pref-canonical"] {
+            assert_eq!(
+                reminders_on_one_game(&links, &prefs, &ReminderKey(asked.into())),
+                both,
+                "asked as {asked}"
+            );
+        }
+        assert_eq!(
+            reminders_on_one_game(&links, &prefs, &ReminderKey("pref-other".into())),
+            Some(vec![ReminderKey("pref-other".into())])
+        );
+        assert_eq!(
+            reminders_on_one_game(&links, &prefs, &ReminderKey("pref-missing".into())),
+            None
+        );
+    }
 }

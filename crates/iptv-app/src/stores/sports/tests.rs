@@ -2138,6 +2138,53 @@ fn the_next_game_of_a_team_on_a_bye_puts_its_reminder_first() {
     );
 }
 
+/// Characterizes the idle club's next game (`options/panel.rs`, the third
+/// caller of the old `reminder_status_allows`): only a game that is not
+/// called off and not finished is offered as the next game's reminder. Passes
+/// on the old code; changes no product behaviour. Pure store test over a
+/// published snapshot at a fixed `NOW` (docs/test-stability.md: no wait,
+/// clock or shared state).
+#[test]
+fn an_idle_clubs_next_game_is_never_a_finished_or_called_off_game() {
+    for (status, offered) in [
+        (EventStatus::Scheduled, true),
+        (EventStatus::Unknown, true),
+        (EventStatus::Final, false),
+        (EventStatus::Postponed, false),
+        (EventStatus::Canceled, false),
+    ] {
+        with_store(
+            Hooks {
+                reminder_delivery: Rc::new(|| Delivery::Foreground),
+                ..Hooks::default()
+            },
+            |store| {
+                let league = LeagueKey("nfl".into());
+                let mut next = event("next", 8 * 86_400, status);
+                next.league = league.clone();
+                let window = interval(-600, 10 * 86_400);
+                store.set_time(NOW, interval(-600, 7_200), window);
+                store.publish(Some(Snapshot {
+                    events: vec![next.clone()],
+                    options: vec![choice(&next, "Generated Local 7")],
+                    reminder_events: BTreeSet::from([next.key.clone()]),
+                    official_reminder_times: [(next.key.clone(), next.interval.unwrap())].into(),
+                    complete_fixture_windows: [(league.clone(), window)].into(),
+                    directory: [(league.clone(), next.participants.clone())].into(),
+                    ..Snapshot::default()
+                }));
+                let absence = store.absences(&GroupKey::League(league)).remove(0);
+                let lines = panel_lines(store, &Panel::Absence(absence));
+                assert_eq!(
+                    lines[1].1.starts_with("Next: "),
+                    offered,
+                    "{status:?}: {lines:?}"
+                );
+            },
+        );
+    }
+}
+
 #[test]
 fn a_covered_nba_empty_row_only_keeps_the_followed_team() {
     use iptv_core::sports::leagues::EmptyRows;

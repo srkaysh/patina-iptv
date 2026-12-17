@@ -1082,6 +1082,52 @@ mod tests {
         assert!(!verified.is_canceled());
     }
 
+    /// A merged game shows its kickoff notice once: the second listing's alarm
+    /// at the same kickoff is refused, another kickoff or another game is not.
+    /// Pure in-memory state, no clock or task (docs/test-stability.md: none
+    /// of the categories apply). Pins `claim_kickoff`, whose game lookup no
+    /// other test reached.
+    #[test]
+    fn a_merged_game_shows_its_kickoff_notice_once() {
+        use iptv_core::sports::reminders::ReminderKey;
+
+        let state = State::default();
+        let canonical = EventKey("generated-game-canonical".into());
+        let alias = EventKey("generated-game-alias".into());
+        let other = EventKey("generated-game-other".into());
+        let links =
+            EventLinks::default().with_projection([(alias.clone(), canonical.clone())].into());
+        let window = Interval::new(0, 20_000).unwrap();
+        let alarm = |key: &str, event: &EventKey, kickoff: i64| Alarm {
+            key: ReminderKey(key.into()),
+            event: event.clone(),
+            revision: 1,
+            kickoff,
+            due_at: kickoff - 600,
+            delivery: Delivery::Foreground,
+        };
+        assert!(state.claim_kickoff(&alarm("one", &alias, 1_000), window, &links));
+        assert!(
+            !state.claim_kickoff(&alarm("two", &canonical, 1_000), window, &links),
+            "the other listing of the same game at the same kickoff"
+        );
+        assert!(
+            state.claim_kickoff(&alarm("two", &canonical, 5_000), window, &links),
+            "a later kickoff of the game"
+        );
+        // The same, the other way round: the game's own listing first.
+        let state = State::default();
+        assert!(state.claim_kickoff(&alarm("one", &canonical, 1_000), window, &links));
+        assert!(
+            !state.claim_kickoff(&alarm("two", &alias, 1_000), window, &links),
+            "the alias listing after the game's own"
+        );
+        assert!(
+            state.claim_kickoff(&alarm("three", &other, 1_000), window, &links),
+            "another game at the same kickoff"
+        );
+    }
+
     #[test]
     fn a_failed_preference_read_releases_only_the_plan_that_started_it() {
         let state = State::default();

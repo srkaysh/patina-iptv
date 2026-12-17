@@ -2178,6 +2178,65 @@ mod tests {
         }
     }
 
+    /// A viewer's answer saved on one listing of a merged game is found, and
+    /// taken back, from every listing of that game, and never touches another
+    /// game. Runs through `answer_keys` with a published snapshot; the state is
+    /// settled before each read (the store is published inside the window and
+    /// the runtime answers are synchronous in-memory calls: no clock, wait or
+    /// shared state; docs/test-stability.md categories 1, 4 and 5 handled by
+    /// building the store before the first read).
+    #[test]
+    fn a_viewers_answer_follows_a_merged_game_across_its_listings() {
+        use crate::stores::sports::{Hooks, Snapshot, SportsStore};
+        run_seeded_async(SeedOptions::default(), |env| {
+            Box::pin(async move {
+                let fx = FixtureStores::new(Rc::clone(&env.runtime));
+                let ui = fx.owner;
+                let channel =
+                    iptv_guide::combined::live_identity(&*env.runtime.schedule(), 0).unwrap();
+                let canonical = EventKey("generated-game-canonical".into());
+                let alias = EventKey("generated-game-alias".into());
+                let other = EventKey("generated-game-other".into());
+                ui.run(|| {
+                    provide(ui);
+                    let t = iptv_core::sports::Interval::new(now() - 600, now() + 3_600)
+                        .expect("valid interval");
+                    let store = SportsStore::new(
+                        Hooks::default(),
+                        crate::stores::surfaces::SurfacesStore::new(),
+                        now(),
+                        t,
+                        t,
+                    );
+                    crate::root::sports::provide_test_hub(store);
+                    store.publish(Some(Snapshot {
+                        links: iptv_core::sports::identity::EventLinks::default()
+                            .with_projection([(alias.clone(), canonical.clone())].into()),
+                        ..Snapshot::default()
+                    }));
+                });
+                let until = now() + 3_600;
+                // Saved on the alias listing, read from the game and back.
+                confirm(ui, &alias, &channel, until);
+                confirm(ui, &other, &channel, until);
+                for asked in [&alias, &canonical] {
+                    assert!(is_confirmed(ui, asked, &channel), "asked as {asked:?}");
+                }
+                unconfirm(ui, &canonical, &channel);
+                assert!(
+                    !is_confirmed(ui, &alias, &channel),
+                    "the alias answer is taken back"
+                );
+                assert!(!is_confirmed(ui, &canonical, &channel));
+                assert!(
+                    is_confirmed(ui, &other, &channel),
+                    "another game is untouched"
+                );
+                fx.dispose();
+            })
+        });
+    }
+
     #[test]
     fn pending_replay_does_not_hide_the_live_channel_before_admission() {
         use crate::stores::sports::{Hooks, SportsControl, SportsStore};
