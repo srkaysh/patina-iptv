@@ -167,6 +167,15 @@ impl Interval {
         self.end
     }
 
+    /// Whether this is exactly the window `start..end` in Unix seconds. An archive
+    /// window authorizes a replay only when it is the airing itself, to the
+    /// second. This is not the guide-minute match
+    /// ([`crate::guide::program_is_airing`]), which asks which program the airing
+    /// is.
+    pub fn spans(self, start: i64, end: i64) -> bool {
+        self.start == start && self.end == end
+    }
+
     /// Duration in seconds.
     pub fn duration(self) -> i64 {
         self.end - self.start

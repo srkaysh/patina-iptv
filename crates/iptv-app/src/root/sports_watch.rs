@@ -818,9 +818,8 @@ fn replay_game(ui: Owner) -> Option<Game> {
         let Replay { session, game, .. } = replay.as_ref()?;
         (*session == current
             && game.option.channel == channel
-            && game.option.airing.start() == window.start
-            && game.option.airing.end() == window.end)
-            .then(|| game.clone())
+            && game.option.airing.spans(window.start, window.end))
+        .then(|| game.clone())
     })
 }
 
@@ -1313,9 +1312,7 @@ pub(crate) fn watch_guide_listing(
                     .is_some_and(|option| option == selection.game.option);
                 let airing = selection.game.option.airing;
                 if still_listed
-                    && window.is_some_and(|window| {
-                        window.start == airing.start() && window.end == airing.end()
-                    })
+                    && window.is_some_and(|window| airing.spans(window.start, window.end))
                 {
                     tune_listing(
                         ui,

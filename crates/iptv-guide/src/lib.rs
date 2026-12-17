@@ -631,7 +631,7 @@ impl EpgSchedule {
 
     /// The guide minute `t` falls in.
     pub fn minute(&self, t: UnixTime) -> i32 {
-        (t - self.epoch).div_euclid(60) as i32
+        iptv_core::guide::minute_in(self.epoch, t)
     }
 
     /// Unix time of guide `minute`.
