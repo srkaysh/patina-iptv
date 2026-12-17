@@ -7,7 +7,7 @@
 //! A game (Sports) adds to both: the matchup as the title, its state, the
 //! channel and how sure Patina is that it shows the game.
 
-use crate::playback::archive_playback::PlaybackSchedule;
+use crate::kit::playback_schedule::PlaybackSchedule;
 use iptv_core::guide::{Airing, Listing, Program};
 use iptv_core::sports::leagues::GameNoun;
 use iptv_presentation::panels::Line;

@@ -359,7 +359,6 @@ root/player.rs	command	entry-point	-
 root/player.rs	facts	builder-or-workflow	-
 root/player.rs	is_on_demand	fact	-
 root/player.rs	kind	builder-or-workflow	-
-root/player.rs	kind_untracked	fact	-
 root/player.rs	layout_rect	builder-or-workflow	-
 root/player.rs	main_choice_staged	builder-or-workflow	-
 root/player.rs	main_choice_waiting	decision	-
@@ -381,6 +380,9 @@ root/player.rs	seek_target	fact	-
 root/player.rs	seek_target_untracked	fact	-
 root/player.rs	set_surface_channel	command	-
 root/player.rs	surface	fact	-
+root/player.rs	surface_channel_mode	fact	-
+root/player.rs	surface_play	builder-or-workflow	-
+root/player.rs	surface_play_untracked	fact	-
 root/player.rs	touch_zapped_untracked	fact	-
 root/player.rs	try_player	builder-or-workflow	-
 root/player_windows.rs	admit_auxiliary	forwarder	-

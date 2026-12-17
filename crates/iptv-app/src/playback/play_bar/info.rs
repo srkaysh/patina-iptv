@@ -11,7 +11,7 @@ use crate::kit::fonts::{
 };
 use crate::kit::i18n::tr;
 use crate::kit::scale::font_px;
-use crate::playback::archive_playback::PlaybackSchedule;
+use crate::kit::playback_schedule::PlaybackSchedule;
 use crate::stores::play_bar::PlayBarStore;
 use crate::theme::{RADIUS, RESTING_ALPHA, TEXT_SECONDARY_ALPHA};
 use crate::tint;

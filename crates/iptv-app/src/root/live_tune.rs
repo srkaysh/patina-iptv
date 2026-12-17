@@ -317,8 +317,7 @@ impl LiveTuneEpoch {
     fn choose_live(self, channel: Option<usize>) {
         let already_starting = self.surface == 0
             && channel.is_some_and(|channel| {
-                crate::root::player::facts(self.owner)
-                    .is_some_and(|facts| facts.is_playing_live_untracked(channel))
+                crate::root::player::surface_play_untracked(self.owner).plays_live(channel)
                     && self
                         .store
                         .selection()
@@ -1025,7 +1024,7 @@ pub(crate) fn cast_return(
 /// Plays a recent channel live, full screen, focusing it in the guide and showing its banner.
 pub(crate) fn play_recent(ui: nsh_core::prelude::Owner, channel: usize) {
     crate::guide::lists::show_channel(ui, channel);
-    if !crate::root::player::facts(ui).is_some_and(|f| f.is_playing_live_untracked(channel)) {
+    if !crate::root::player::surface_play_untracked(ui).plays_live(channel) {
         tune(ui, channel, Playback::Live, TuneGroup::Current);
     }
     crate::root::chrome::apply(

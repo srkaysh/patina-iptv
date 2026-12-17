@@ -45,15 +45,6 @@ impl PlaybackFacts {
         self.playing.get()
     }
 
-    pub(crate) fn is_playing_live_untracked(self, channel: usize) -> bool {
-        self.surface_untracked().plays_live(channel)
-    }
-
-    /// [`PlaybackFacts::surface`], read without subscribing.
-    pub(crate) fn surface_untracked(self) -> SurfacePlay {
-        untracked(|| self.surface())
-    }
-
     pub(crate) fn is_paused(self) -> bool {
         self.paused.get()
     }
@@ -120,11 +111,6 @@ impl PlaybackFacts {
             self.vod.with_untracked(Option::is_some),
             self.recorded.with_untracked(Option::is_some),
         )
-    }
-
-    /// The one classification of the current playback (tracked).
-    pub(crate) fn kind(self) -> PlayingKind {
-        self.surface().content()
     }
 
     /// Replay controls apply: catch-up, a recording or VOD. Reads only the
@@ -543,7 +529,7 @@ mod tests {
             let facts = store.facts();
             // (has playback, on demand, replay, castable as plain live)
             let answers = || {
-                let kind = untracked(|| facts.kind());
+                let kind = untracked(|| facts.surface().content());
                 assert_eq!(kind.is_on_demand(), facts.is_on_demand());
                 (
                     facts.has_active_playback(),
@@ -558,7 +544,10 @@ mod tests {
 
             store.command(PlayerCommand::SetPlaying(Some(4)));
             assert_eq!(answers(), (true, false, false, true), "live");
-            assert_eq!(untracked(|| facts.kind()), PlayingKind::Live { channel: 4 });
+            assert_eq!(
+                untracked(|| facts.surface().content()),
+                PlayingKind::Live { channel: 4 }
+            );
 
             store.command(PlayerCommand::SetPlayback(Playback::CatchUp {
                 start: 600,
@@ -575,7 +564,10 @@ mod tests {
             vod.set(None);
             recorded.set(Some(sample_job("Generated recording")));
             assert_eq!(answers(), (true, true, true, false), "recording");
-            assert_eq!(untracked(|| facts.kind()), PlayingKind::Recording);
+            assert_eq!(
+                untracked(|| facts.surface().content()),
+                PlayingKind::Recording
+            );
         });
         owner.dispose();
     }

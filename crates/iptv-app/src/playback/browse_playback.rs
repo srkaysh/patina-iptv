@@ -266,7 +266,7 @@ fn run(ui: Owner, selected: Option<usize>) {
     arm(ui);
 }
 fn playing_live(owner: Owner, channel: usize) -> bool {
-    crate::root::player::facts(owner).is_some_and(|facts| facts.is_playing_live_untracked(channel))
+    crate::root::player::surface_play_untracked(owner).plays_live(channel)
 }
 
 fn full(ui: nsh_core::prelude::Owner) {

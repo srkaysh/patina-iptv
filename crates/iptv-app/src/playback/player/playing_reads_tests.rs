@@ -203,8 +203,8 @@ fn the_spellings_of_plays_live_agree_on_what_the_starts_produce() {
                 put(fx.player_store, fx.player.vod, fx.player.recorded, state);
                 untracked(|| {
                     (
-                        facts.is_playing_live_untracked(4),
-                        facts.kind().live_channel() == Some(4),
+                        untracked(|| facts.surface()).plays_live(4),
+                        facts.surface().content().live_channel() == Some(4),
                         facts.can_cast_live(|| false, || false),
                         crate::playback::player::target(ui, 0) == Some((4, Playback::Live)),
                     )
@@ -240,8 +240,8 @@ fn the_spellings_of_plays_live_disagree_only_on_inconsistent_inputs() {
                 put(fx.player_store, fx.player.vod, fx.player.recorded, state);
                 untracked(|| {
                     (
-                        facts.is_playing_live_untracked(4),
-                        facts.kind().live_channel() == Some(4),
+                        untracked(|| facts.surface()).plays_live(4),
+                        facts.surface().content().live_channel() == Some(4),
                         facts.can_cast_live(|| false, || false),
                         crate::playback::player::target(ui, 0) == Some((4, Playback::Live)),
                     )
@@ -343,7 +343,7 @@ fn each_read_subscribes_to_exactly_these_inputs() {
     let reads: [(&str, Read); 13] = [
         ("playing_channel", |f| touch(f.playing_channel())),
         ("is_playing_live_untracked", |f| {
-            touch(f.is_playing_live_untracked(4))
+            touch(untracked(|| f.surface()).plays_live(4))
         }),
         ("is_paused", |f| touch(f.is_paused())),
         ("stream_key", |f| touch(f.stream_key())),
@@ -353,7 +353,7 @@ fn each_read_subscribes_to_exactly_these_inputs() {
             touch(f.can_cast_live(|| false, || false))
         }),
         ("is_on_demand", |f| touch(f.is_on_demand())),
-        ("kind", |f| touch(f.kind())),
+        ("kind", |f| touch(f.surface().content())),
         ("is_replay", |f| touch(f.is_replay())),
         ("has_active_playback", |f| touch(f.has_active_playback())),
         ("surface", |f| touch(f.surface())),
@@ -462,12 +462,12 @@ fn an_early_stream_is_nothing_to_the_reads_until_the_guide_adopts_it() {
             early_stream.set(Some(early));
             let facts = fx.player_store.facts();
             untracked(|| {
-                assert_eq!(facts.kind(), PlayingKind::Nothing);
+                assert_eq!(facts.surface().content(), PlayingKind::Nothing);
                 assert_eq!(facts.playing_channel(), None);
                 assert!(!facts.has_active_playback());
                 assert!(!facts.is_on_demand() && !facts.is_replay());
                 assert!(!facts.can_cast_live(|| false, || false));
-                assert!(!facts.is_playing_live_untracked(0));
+                assert!(!untracked(|| facts.surface()).plays_live(0));
                 assert!(facts.main_stream_key().is_some());
             });
             assert!(crate::playback::player::resume::source(fx.owner).is_some());
