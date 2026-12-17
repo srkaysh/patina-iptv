@@ -339,11 +339,7 @@ fn player_window(
                 return iptv_player_mpv::pip_window::TITLE.to_owned();
             }
             crate::root::shared::guide_data(ui);
-            let Some(channel) = crate::root::player::player(ui)
-                .stream(surface)
-                .play
-                .row()
-            else {
+            let Some(channel) = crate::root::player::player(ui).stream(surface).play.row() else {
                 return "Patina".to_owned();
             };
             let channel = crate::kit::listing_labels::channel_label(
