@@ -58,7 +58,7 @@ struct Picks {
 fn listed(playlist: &std::path::Path, names: [&'static str; 2]) -> [(&'static str, String); 2] {
     let playlist = std::fs::read_to_string(playlist).unwrap();
     let channels = iptv_providers::m3u::parse_m3u(&playlist).channels.items;
-    let mut feeds = names.map(|name| {
+    let feeds = names.map(|name| {
         let channel = channels.iter().find(|channel| channel.name == name);
         (name, channel.unwrap().id.as_str().to_owned())
     });
