@@ -2403,7 +2403,12 @@ mod tests {
                 root::shared::apply(ui, SharedCommand::SetLibraryShown(Some(env.source_id)));
 
                 assert!(
-                    resume::early(ui, &env.stored, None).await,
+                    resume::early(
+                        ui,
+                        &env.stored,
+                        env.runtime.load_last_watched(Some(env.source_id))
+                    )
+                    .await,
                     "expected startup resume::early to start seeded Beta channel"
                 );
                 assert!(
