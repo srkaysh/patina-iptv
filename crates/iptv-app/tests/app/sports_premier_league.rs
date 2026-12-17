@@ -410,6 +410,10 @@ fn premier_league_first_ten_minutes_and_no_archive_both_preview_first() {
     open_hub(app, MAIN);
     league_agenda(app);
     let before = iptv_app::player_opens(0);
+    // A game's channel evidence arrives with the analysis read: until then
+    // every card says "Not on your channels" and OK opens its panel instead
+    // of playing it (a slow store shows the placeholder for long).
+    step(app.wait_for_gone("id:sports-agenda-events >> text:Not on your channels", WAIT));
     choose_game(app, game);
     step(app.run_for(DELAY));
     wait_open(app, before);
