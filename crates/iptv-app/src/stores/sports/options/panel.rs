@@ -451,7 +451,13 @@ impl SportsStore {
     }
 
     fn playable_candidate(self, choice: &Choice) -> bool {
-        choice.option.status == WatchStatus::Possible && self.watchable(choice)
+        sports::candidate(
+            &choice.option,
+            choice.in_schedule,
+            choice.start_over,
+            self.now(),
+            sports::Try::Now,
+        )
     }
 
     /// How many current guide channels can be tried when the game has no verified channel.
@@ -465,9 +471,13 @@ impl SportsStore {
         choices
             .iter()
             .filter(|choice| {
-                choice.in_schedule
-                    && choice.option.status == WatchStatus::Possible
-                    && (choice.start_over || choice.option.airing.contains(now))
+                sports::candidate(
+                    &choice.option,
+                    choice.in_schedule,
+                    choice.start_over,
+                    now,
+                    sports::Try::Either,
+                )
             })
             .map(|choice| {
                 let channel = &choice.option.channel;
