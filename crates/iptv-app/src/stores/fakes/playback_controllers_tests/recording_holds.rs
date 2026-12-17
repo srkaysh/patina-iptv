@@ -142,7 +142,9 @@ fn an_early_resume_reopened_while_the_connection_is_held_waits_for_the_recording
                 .save_last_channel(Some(env.source_id), &env.beta_key);
             let fx = FixtureStores::new(Rc::clone(&env.runtime));
             root::player::command(fx.owner, PlayerCommand::SetPlayback(Playback::Live));
-            assert!(resume::early(fx.owner, &env.stored, None).await);
+            // What the runtime hands the early resume for a playlist alone.
+            let last = env.runtime.load_last_watched(Some(env.source_id));
+            assert!(resume::early(fx.owner, &env.stored, last).await);
             fx.player.main().health.update(|health| {
                 health.resolved(0);
                 health.on_state(PlayerState::Ready, 0);
