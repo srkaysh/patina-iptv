@@ -324,6 +324,11 @@ wire_enum! {
     /// One prop of the device observer.
     pub enum DeviceProp {
         DisplayMode = "displayMode",
+        /// A bool: the app asks for the window in landscape (Sports, owner
+        /// 2026-12-16), whatever the rotation lock says; false gives the
+        /// orientation back. A request only: a host that cannot rotate, and
+        /// Android 16 or later on a display 600 dp and wider, may ignore it.
+        Landscape = "landscape",
     }
 }
 
@@ -606,5 +611,6 @@ mod tests {
             serde_json::to_value(DisplayModeProps::default()).unwrap(),
             json!({ "modeId": null, "request": 0 })
         );
+        assert_eq!(fixture["landscape"], json!(true));
     }
 }
