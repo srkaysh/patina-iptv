@@ -2793,8 +2793,22 @@ fn replay_privacy_on_initial_failure_from_the_sports_guide() {
     );
 }
 
+/// Today's behaviour (logic plan L-032): the game guide's list drops hidden
+/// rows only, so a channel blocked while it is open stays listed, and choosing
+/// it is refused.
+#[test]
+fn a_channel_blocked_in_the_game_guide_stays_listed_and_choosing_it_is_refused() {
+    fn here() {}
+    play_from_the_sports_guide(
+        std::any::type_name_of_val(&here),
+        false,
+        GuideListings::BlockedAfterOpening,
+    );
+}
+
 #[derive(Clone, Copy)]
 enum GuideListings {
+    BlockedAfterOpening,
     Basketball,
     ScoredRetry,
     OtherSport,
@@ -2817,7 +2831,7 @@ fn play_from_the_sports_guide(test: &str, archive: bool, listings: GuideListings
     let retry = matches!(listings, GuideListings::ScoredRetry);
     let basketball = matches!(
         listings,
-        GuideListings::Basketball | GuideListings::ScoredRetry
+        GuideListings::Basketball | GuideListings::ScoredRetry | GuideListings::BlockedAfterOpening
     );
     let playlist = home.path().join("synthetic.m3u");
     let guide = iptv_app::generated_sports_guide(now)
@@ -2931,7 +2945,9 @@ fn play_from_the_sports_guide(test: &str, archive: bool, listings: GuideListings
     wait_text(app, "guide-game-title", CURRENT_GAME);
     let listing = "id:guide-ui >> role:cell[/NBA Basketball/]";
     match listings {
-        GuideListings::Basketball | GuideListings::ScoredRetry => {
+        GuideListings::Basketball
+        | GuideListings::ScoredRetry
+        | GuideListings::BlockedAfterOpening => {
             step(app.wait_for(listing));
             assert!(app.screen().accessibility_state(listing).unwrap().selected);
             assert!(!app.screen().matches("id:guide-game-notice").unwrap());
@@ -2965,6 +2981,33 @@ fn play_from_the_sports_guide(test: &str, archive: bool, listings: GuideListings
         return;
     }
     let opens = iptv_app::player_opens(0);
+    if matches!(listings, GuideListings::BlockedAfterOpening) {
+        // Hold the lane that reads the Sports snapshot, so the options the
+        // list opened with are still the ones it is rebuilt from.
+        let (held, release) = iptv_app::hold_analysis();
+        let mut entered = false;
+        step(app.wait_outside("Sports analysis worker held", WAIT, || {
+            entered = entered || held.try_recv().is_ok();
+            entered
+        }));
+        crate::guide_gate_refusals::block_local_b(app);
+        wait_text(app, "guide-game-title", CURRENT_GAME);
+        assert!(app.screen().matches(listing).unwrap(), "still listed");
+        assert!(!app.screen().matches("id:guide-game-notice").unwrap());
+        step(app.press(listing));
+        step(app.wait_for(crate::guide_gate_refusals::REFUSED));
+        assert_eq!(iptv_app::player_opens(0), opens, "nothing was opened");
+        assert!(!app.screen().matches("id:game-check").unwrap());
+        assert!(
+            app.screen().matches(listing).unwrap(),
+            "listed after the block"
+        );
+        // The refresh does drop it, so the hold is what kept it listed.
+        release.send(()).unwrap();
+        step(app.wait_for("id:guide-game-notice"));
+        step(app.wait_for_gone(listing, WAIT));
+        return;
+    }
     let speech = archive.then(|| record_announcements(app));
     if archive {
         step(app.press_key("m"));

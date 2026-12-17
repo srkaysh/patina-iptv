@@ -794,6 +794,160 @@ mod tests {
         owner.dispose();
     }
 
+    const NOW: i64 = 1_800_000_000;
+
+    fn span(start: i64, end: i64) -> Interval {
+        Interval::new(NOW + start, NOW + end).unwrap()
+    }
+
+    #[derive(Clone, PartialEq, Props)]
+    struct AvailabilityProps {
+        ended: bool,
+    }
+
+    /// The hub header, the agenda card and the timeline of one live match that
+    /// another channel might be showing, with or without a guide listing that
+    /// has already ended.
+    #[component]
+    fn AvailabilityViews(props: AvailabilityProps) -> impl IntoElement {
+        use crate::kit::facts::{InputFacts, ThemeFacts};
+
+        crate::kit::viewport::provide(Size::new(px(1280.0), px(800.0)));
+        let kit = Kit::new(
+            ThemeFacts::new(signal(crate::theme::Theme::default())),
+            InputFacts::new(signal(crate::Input::Pointer)),
+        );
+        let touch = TouchHook::new(|| {});
+        let size = Scale::new();
+        let league = LeagueKey("premier-league".into());
+        let team = |name: &str| Team {
+            key: TeamKey(format!("premier-league/{}", name.to_lowercase())),
+            name: name.into(),
+            initials: name[..2].to_uppercase(),
+            short_name: None,
+        };
+        let event = Event {
+            key: EventKey("generated-match".into()),
+            league: league.clone(),
+            participants: vec![team("Juniper"), team("Alder")],
+            interval: Some(span(-1_800, 5_400)),
+            status: EventStatus::Live,
+            scores: None,
+        };
+        let choice = |channel: &str, airing, listing: Option<&str>| Choice {
+            option: WatchOption {
+                event: event.key.clone(),
+                channel: Identity {
+                    source: 1,
+                    incarnation: "generated-lineup".into(),
+                    channel: channel.into(),
+                },
+                airing,
+                revision: "revision-1".into(),
+                name: channel.into(),
+                status: WatchStatus::Possible,
+            },
+            source: "Generated lineup".into(),
+            in_schedule: true,
+            start_over: false,
+            plays: 0,
+            number: Some(7),
+            listing: listing.map(str::to_owned),
+        };
+        let mut options = vec![choice("Generated Other", span(-1_800, 5_400), None)];
+        if props.ended {
+            options.push(choice(
+                "Generated Listed",
+                span(-1_800, -60),
+                Some("Generated listing"),
+            ));
+        }
+        let window = span(-7_200, 21_600);
+        let store = SportsStore::new(
+            Hooks {
+                channel_available: std::rc::Rc::new(|_| Some(true)),
+                ..Hooks::default()
+            },
+            crate::stores::surfaces::SurfacesStore::new(),
+            NOW,
+            span(-7_200, 7_200),
+            window,
+        );
+        store.show(false);
+        store.publish(Some(Snapshot {
+            events: vec![event.clone()],
+            options,
+            complete_fixture_windows: [(league.clone(), window)].into(),
+            fixture_events: [event.key.clone()].into(),
+            ..Snapshot::default()
+        }));
+        store.select_group(GroupKey::League(league));
+        view()
+            .absolute()
+            .inset_0()
+            .child(super::super::header_details(store, kit, touch, size))
+            .child(super::card(store, kit, touch, size, event))
+            .child(super::super::timeline::grid(store, kit, touch, size))
+    }
+
+    /// Today's behaviour (logic plan L-033, L-100): when a live match's listing
+    /// has ended, the hub header and the agenda card say so instead of the
+    /// candidate count, and the timeline shows the count and no notice.
+    #[test]
+    fn an_ended_listing_replaces_the_count_in_the_header_and_card_but_not_on_the_timeline() {
+        const ENDED: &str = "The guide listing has ended";
+        const COUNT: &str = "Not sure which channel · 1 might be showing it";
+        for ended in [false, true] {
+            let root = nsh_core::element::Root::new::<AvailabilityViews>(move || {
+                AvailabilityProps { ended }
+            });
+            let mut app = crate::test_support::headless::Headless::start_controlled(
+                nsh_engine::EngineConfig::new(root),
+            )
+            .unwrap();
+            app.wait_for("id:sports-watch-state").unwrap();
+            app.wait_for("id:sports-agenda-watch-state").unwrap();
+            app.wait_for("id:sports-game").unwrap();
+            let screen = app.screen();
+            let says = if ended { ENDED } else { COUNT };
+            let text_of = |id: &str| {
+                screen
+                    .layout_nodes()
+                    .into_iter()
+                    .find(|node| node.test_id.as_deref() == Some(id))
+                    .and_then(|node| node.text)
+                    .map(|text| text.text.text.to_string())
+            };
+            assert_eq!(
+                text_of("sports-watch-state").as_deref(),
+                Some(says),
+                "header, ended = {ended}"
+            );
+            assert_eq!(
+                text_of("sports-agenda-watch-state").as_deref(),
+                Some(says),
+                "agenda card, ended = {ended}"
+            );
+            // The timeline: each game cell still speaks the count, and the
+            // only places the notice is written are the header and the card.
+            assert!(
+                screen
+                    .matches("label:/^Juniper – Alder · .*1 might be showing it/")
+                    .unwrap(),
+                "timeline count, ended = {ended}"
+            );
+            assert!(
+                !screen.matches(&format!("label:/{ENDED}/")).unwrap(),
+                "no spoken label carries the notice, ended = {ended}"
+            );
+            assert_eq!(
+                screen.count(&format!("text:{ENDED}")).unwrap(),
+                if ended { 2 } else { 0 },
+                "header and card only, ended = {ended}"
+            );
+        }
+    }
+
     #[test]
     fn todays_agenda_pins_a_followed_match_being_played() {
         use iptv_runtime::sports::SportsFollows;

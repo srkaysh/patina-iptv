@@ -706,3 +706,68 @@ fn volume(store: PlayBarStore) -> View {
         // On top, for touches' places along the whole bar.
         .child(view().absolute().inset_0().on_touch(set))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::stores::play_bar::PlayBarHooks;
+    use nsh_core::element::Root;
+    use std::rc::Rc;
+
+    struct NoTimers;
+
+    impl crate::stores::play_bar::PlayBarPort for NoTimers {
+        fn now_ms(&self) -> u64 {
+            0
+        }
+
+        fn schedule_timeout(&self, _: std::time::Duration, _: Box<dyn FnOnce()>) {}
+    }
+
+    #[component]
+    fn FinishedTitleButton() -> impl IntoElement {
+        use crate::kit::facts::{InputFacts, ThemeFacts};
+
+        crate::kit::viewport::provide(Size::new(px(1280.0), px(800.0)));
+        let kit = Kit::new(
+            ThemeFacts::new(signal(crate::theme::Theme::default())),
+            InputFacts::new(signal(crate::Input::Pointer)),
+        );
+        // A finished title: play again is offered and no cast is paused.
+        let store = PlayBarStore::new(
+            NoTimers,
+            PlayBarHooks {
+                control_shown: Rc::new(|_| true),
+                control_enabled: Rc::new(|_| true),
+                control_label: Rc::new(|_| "Play again"),
+                play_again: Rc::new(|| true),
+                ..crate::stores::fakes::play_bar::hooks()
+            },
+        );
+        assert_eq!(icon(store, Control::PlayPause, None), Icon::Play);
+        button(
+            store,
+            kit,
+            TouchHook::new(|| {}),
+            Control::PlayPause,
+            computed(Layout::default),
+        )
+    }
+
+    /// Today's behaviour (logic plan L-031): the icon also reads "play again",
+    /// the pressed state only "cast paused".
+    #[test]
+    fn a_finished_title_draws_play_and_still_reports_pressed() {
+        let root = Root::of::<FinishedTitleButton>();
+        let mut app = crate::test_support::headless::Headless::start_controlled(
+            nsh_engine::EngineConfig::new(root),
+        )
+        .unwrap();
+        app.wait_for("id:play-bar-play-pause").unwrap();
+        let state = app
+            .screen()
+            .accessibility_state("id:play-bar-play-pause")
+            .unwrap();
+        assert_eq!(state.pressed, Some(nsh_core::Checked::True));
+    }
+}
