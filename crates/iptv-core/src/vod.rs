@@ -54,42 +54,7 @@ pub struct Card {
     pub duration_secs: Option<u32>,
     pub progress: Progress,
 }
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct Progress {
-    pub position_ms: u64,
-    pub duration_ms: Option<u64>,
-    pub completed: bool,
-}
-impl Progress {
-    pub fn observed(position_ms: u64, duration_ms: Option<u64>, ended: bool) -> Self {
-        // Finished once 95% has played, with no cap in seconds (owner
-        // decision 2026-12-16): a film stopped in its credits is finished.
-        let completed = ended
-            || duration_ms
-                .is_some_and(|d| d > 0 && u128::from(position_ms) * 100 >= u128::from(d) * 95);
-        Self {
-            position_ms: duration_ms.map_or(position_ms, |d| position_ms.min(d)),
-            duration_ms,
-            completed,
-        }
-    }
-    pub fn resume_ms(self) -> u64 {
-        if self.unfinished() {
-            self.position_ms
-        } else {
-            0
-        }
-    }
-    /// Whether this saved point belongs in Continue watching: started for at
-    /// least [`CONTINUE_MIN_MS`] and not completed (the store applies the
-    /// same rule in SQL).
-    pub fn unfinished(self) -> bool {
-        !self.completed && self.position_ms >= CONTINUE_MIN_MS
-    }
-}
-/// Progress shorter than this resumes from the start and is not listed in
-/// Continue watching.
-pub const CONTINUE_MIN_MS: u64 = 5_000;
+pub use crate::on_demand::{CONTINUE_MIN_MS, Progress};
 /// A cross-source discovery shelf: movies and series from every enabled
 /// playlist in one list.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
