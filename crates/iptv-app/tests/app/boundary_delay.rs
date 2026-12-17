@@ -347,6 +347,100 @@ fn file_pick_arrives_after_input_step_settles() {
     );
 }
 
+/// A first-run wizard on the file form with one synthetic playlist to pick,
+/// at the "Choose a file…" control.
+fn wizard_at_the_file_picker() -> crate::headless::Headless {
+    use crate::headless::Headless;
+    use nsh_core::picker::PickedFile;
+    use nsh_core::{ImageData, Size, element::Root, prelude::*};
+    use nsh_engine::EngineConfig;
+
+    let playlist = "#EXTM3U\n#EXTINF:-1 group-title=\"News\",Held Copy Channel\nhttp://stream.example.test/one.m3u8\n";
+    let config = EngineConfig {
+        viewport: Size::new(px(1280.0), px(720.0)),
+        ..EngineConfig::new(Root::of::<iptv_app::App>())
+    };
+    let mut app = Headless::start_controlled(config).unwrap();
+    app.on_pick(move |_| {
+        vec![PickedFile::new(
+            "synthetic.m3u",
+            "audio/x-mpegurl",
+            ImageData::new(playlist.as_bytes().to_vec()),
+        )]
+    });
+    let step = |r: Result<(), String>| r.unwrap_or_else(|e| panic!("{e}"));
+    step(app.wait_for("id:wizard-welcome"));
+    step(app.press("id:wizard-welcome-add"));
+    step(app.press("id:wizard-source-type"));
+    step(app.wait_for("text:Playlist file"));
+    step(app.press("text:Playlist file"));
+    step(app.wait_for("text:Choose a file…"));
+    app
+}
+
+/// The copy of a chosen file is held open at its `keep_file` boundary: the
+/// wizard shows the name at once, and the hold's release is the completion
+/// signal the test waits for (docs/test-stability.md category 3).
+#[test]
+fn a_chosen_file_shows_its_name_at_once_while_its_copy_is_held() {
+    let Some(_home) = isolated!() else { return };
+    let mut app = wizard_at_the_file_picker();
+    let step = |r: Result<(), String>| r.unwrap_or_else(|e| panic!("{e}"));
+    let hold = iptv_runtime::boundary_delay::hold_next("file_picks", "keep_file");
+    step(app.press("text:Choose a file…"));
+    step(app.wait_outside(
+        "the copy of the chosen file held at keep_file",
+        std::time::Duration::from_secs(10),
+        || hold.is_entered(),
+    ));
+    step(app.wait_for("text:synthetic.m3u, saving…"));
+    hold.release();
+    // `text:` matches the whole text, so the bare name appears only once the
+    // copy is kept: a positive signal that cannot pass before the label ever
+    // showed "saving…".
+    step(app.wait_for("text:synthetic.m3u"));
+}
+
+#[test]
+fn add_pressed_while_the_copy_is_held_starts_when_the_copy_is_kept() {
+    let Some(_home) = isolated!() else { return };
+    let mut app = wizard_at_the_file_picker();
+    let step = |r: Result<(), String>| r.unwrap_or_else(|e| panic!("{e}"));
+    let hold = iptv_runtime::boundary_delay::hold_next("file_picks", "keep_file");
+    step(app.press("text:Choose a file…"));
+    step(app.wait_outside(
+        "the copy of the chosen file held at keep_file",
+        std::time::Duration::from_secs(10),
+        || hold.is_entered(),
+    ));
+    step(app.wait_for("text:synthetic.m3u, saving…"));
+    step(app.press("text:Add playlist"));
+    // Nothing on screen proves a press was waited on rather than ignored, and
+    // a negative check right after the press could pass before the press is
+    // handled. The import that starts only after the release is the signal;
+    // that Add waits in the wizard's state is proved by the presentation and
+    // store tests (`add_pressed_while_the_copy_is_written_starts_when_it_arrives`).
+    hold.release();
+    step(app.wait_for_import("text:Playlist added"));
+}
+
+/// A copy that cannot be written says so and leaves the file field empty.
+/// The private directory's `playlists` entry is a plain file, so the copy
+/// fails for a real reason in the real host; the message is the completion
+/// signal (docs/test-stability.md category 3).
+#[test]
+fn a_chosen_file_that_cannot_be_kept_says_so() {
+    let Some(home) = isolated!() else { return };
+    let mut app = wizard_at_the_file_picker();
+    let step = |r: Result<(), String>| r.unwrap_or_else(|e| panic!("{e}"));
+    std::fs::write(home.data_dir().join("playlists"), b"not a directory")
+        .expect("block the private playlists directory");
+    step(app.press("text:Choose a file…"));
+    step(app.wait_for("text:That file could not be saved. Choose it again."));
+    // The same update that shows the message clears the saving label.
+    assert!(!app.shows("synthetic.m3u, saving…"));
+}
+
 #[test]
 fn records_file_picks_hit_and_verifies_request_arrives_after_settle() {
     let dir = tempfile::tempdir().unwrap();
