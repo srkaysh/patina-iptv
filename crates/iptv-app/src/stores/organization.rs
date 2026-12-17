@@ -1459,6 +1459,10 @@ mod tests {
         favorite_writes: RefCell<Vec<Vec<String>>>,
         renamed: RefCell<Vec<(SourceId, Kind, String, String)>>,
         renamed_incarnations: RefCell<Vec<String>>,
+        moved_favorites: RefCell<Vec<(String, usize)>>,
+        saved_orders: RefCell<Vec<(Kind, Vec<String>, Vec<String>)>>,
+        stored_edits: RefCell<Vec<CoreEdit>>,
+        set_blocks: RefCell<Vec<(BlockKind, String, bool)>>,
     }
 
     impl FakeState {
@@ -1531,12 +1535,16 @@ mod tests {
         fn save_organization_order(
             &self,
             _source: SourceId,
-            _kind: Kind,
-            _original: Vec<String>,
-            _order: Vec<String>,
+            kind: Kind,
+            original: Vec<String>,
+            order: Vec<String>,
             _expected_sort: Sort,
             _from_custom: bool,
         ) -> BoxFuture<Result<(), ()>> {
+            self.0
+                .saved_orders
+                .borrow_mut()
+                .push((kind, original, order));
             Box::pin(async { Ok(()) })
         }
         fn edit_organization(
@@ -1545,9 +1553,10 @@ mod tests {
             _kind: Kind,
             _items: Vec<Item>,
             _item: Item,
-            _edit: CoreEdit,
+            edit: CoreEdit,
             _selected: BTreeSet<String>,
         ) -> BoxFuture<Result<(), ()>> {
+            self.0.stored_edits.borrow_mut().push(edit);
             Box::pin(async { Ok(()) })
         }
         fn set_organization_sort(
@@ -1573,10 +1582,11 @@ mod tests {
         fn set_guide_block(
             &self,
             _source: SourceId,
-            _kind: BlockKind,
-            _id: String,
-            _blocked: bool,
+            kind: BlockKind,
+            id: String,
+            blocked: bool,
         ) -> BoxFuture<Result<(), ()>> {
+            self.0.set_blocks.borrow_mut().push((kind, id, blocked));
             Box::pin(async { Ok(()) })
         }
         fn guide_blocks(&self, _source: SourceId) -> BoxFuture<Result<Blocks, ()>> {
@@ -1646,6 +1656,7 @@ mod tests {
 
     fn editor(state: &Rc<FakeState>) -> OrganizationStore {
         let s1 = Rc::clone(state);
+        let moved = Rc::clone(state);
         OrganizationStore::new(
             FakePort(Rc::clone(state)),
             FakePort(Rc::clone(state)),
@@ -1653,7 +1664,9 @@ mod tests {
             FakePort(Rc::clone(state)),
             OrganizationHooks {
                 settings_guarded: Rc::new(|done| done()),
-                reorder_favorite: Rc::new(|_, _| {}),
+                reorder_favorite: Rc::new(move |id, to| {
+                    moved.moved_favorites.borrow_mut().push((id.to_owned(), to));
+                }),
                 prepare_playlist_reorder: Rc::new(move || {
                     s1.prepared_playlist_reorder
                         .set(s1.prepared_playlist_reorder.get() + 1);
@@ -2136,5 +2149,221 @@ mod tests {
             }
         });
         root.dispose();
+    }
+
+    // ---- What each edit does, per copy (characterization before the routing
+    // moves into one function). ----
+
+    /// Four generated rows `a`..`d`, the editor open on `kind` with `focus`.
+    fn open_rows(
+        state: &Rc<FakeState>,
+        kind: Kind,
+        sort: Sort,
+        blocks: Blocks,
+        focus: &str,
+    ) -> OrganizationStore {
+        state.loaded.replace(Some(Items {
+            rows: ["a", "b", "c", "d"]
+                .map(|id| Item {
+                    id: id.into(),
+                    name: id.into(),
+                    hidden: false,
+                })
+                .to_vec(),
+            sort,
+            blocks,
+        }));
+        let store = editor(state);
+        store.open(SourceId(1), kind, Some(focus.into()));
+        state.drain();
+        store
+    }
+
+    fn keys(ids: &[&str]) -> Vec<String> {
+        ids.iter().map(|id| (*id).to_owned()).collect()
+    }
+
+    #[test]
+    fn a_favorite_move_asks_the_favorites_writer_for_the_target_position() {
+        let rt = nsh_core::element::Runtime::default();
+        let _entered = rt.enter();
+        let (_root, ()) = create_root(|| {
+            let cases = [
+                ("b", Edit::Earlier, 0),
+                ("c", Edit::Earlier, 1),
+                ("b", Edit::Later, 2),
+                ("c", Edit::First, 0),
+                ("b", Edit::Last, 3),
+                // At the edge the writer is still asked, for the position the
+                // row already has (the ordered-list copy does nothing there).
+                ("a", Edit::Earlier, 0),
+                ("d", Edit::Later, 3),
+                ("a", Edit::First, 0),
+                ("d", Edit::Last, 3),
+            ];
+            for (focus, edit, to) in cases {
+                let state = Rc::new(FakeState::default());
+                state.favorite_keys.replace(keys(&["a", "b", "c", "d"]));
+                let store = open_rows(
+                    &state,
+                    Kind::Favorites,
+                    Sort::Manual,
+                    Blocks::default(),
+                    focus,
+                );
+                store.perform(edit);
+                state.drain();
+                assert_eq!(
+                    *state.moved_favorites.borrow(),
+                    [(focus.to_owned(), to)],
+                    "{focus} {edit:?}"
+                );
+                assert!(state.saved_orders.borrow().is_empty());
+                assert!(state.stored_edits.borrow().is_empty());
+            }
+        });
+    }
+
+    #[test]
+    fn a_move_in_an_ordered_list_saves_the_whole_order_and_does_nothing_at_the_edge() {
+        let rt = nsh_core::element::Runtime::default();
+        let _entered = rt.enter();
+        let (_root, ()) = create_root(|| {
+            // Groups are always saved as an order; channels are too once the
+            // list is sorted by something other than hand.
+            let lists = [(Kind::Groups, Sort::Manual), (Kind::Channels, Sort::Name)];
+            let cases: [(&str, Edit, Option<&[&str]>); 9] = [
+                ("b", Edit::Earlier, Some(&["b", "a", "c", "d"])),
+                ("c", Edit::Later, Some(&["a", "b", "d", "c"])),
+                ("c", Edit::First, Some(&["c", "a", "b", "d"])),
+                ("b", Edit::Last, Some(&["a", "c", "d", "b"])),
+                ("a", Edit::Earlier, None),
+                ("d", Edit::Later, None),
+                ("a", Edit::First, None),
+                ("d", Edit::Last, None),
+                ("c", Edit::Earlier, Some(&["a", "c", "b", "d"])),
+            ];
+            for (kind, sort) in lists {
+                for (focus, edit, saved) in cases {
+                    let state = Rc::new(FakeState::default());
+                    let store = open_rows(&state, kind.clone(), sort, Blocks::default(), focus);
+                    store.perform(edit);
+                    state.drain();
+                    let expected: Vec<_> = saved
+                        .map(|order| (kind.clone(), keys(&["a", "b", "c", "d"]), keys(order)))
+                        .into_iter()
+                        .collect();
+                    assert_eq!(
+                        *state.saved_orders.borrow(),
+                        expected,
+                        "{kind:?} {sort:?} {focus} {edit:?}"
+                    );
+                    assert!(state.moved_favorites.borrow().is_empty());
+                    assert!(state.stored_edits.borrow().is_empty());
+                }
+            }
+        });
+    }
+
+    #[test]
+    fn a_move_in_a_hand_ordered_channel_list_is_left_to_the_writer_to_place() {
+        let rt = nsh_core::element::Runtime::default();
+        let _entered = rt.enter();
+        let (_root, ()) = create_root(|| {
+            for (focus, edit, core) in [
+                ("b", Edit::Earlier, CoreEdit::Earlier),
+                ("b", Edit::Later, CoreEdit::Later),
+                ("b", Edit::First, CoreEdit::First),
+                ("b", Edit::Last, CoreEdit::Last),
+                // No position is computed here, so an edge move is sent too.
+                ("a", Edit::Earlier, CoreEdit::Earlier),
+                ("d", Edit::Last, CoreEdit::Last),
+            ] {
+                let state = Rc::new(FakeState::default());
+                let store = open_rows(
+                    &state,
+                    Kind::Channels,
+                    Sort::Manual,
+                    Blocks::default(),
+                    focus,
+                );
+                store.perform(edit);
+                state.drain();
+                assert_eq!(*state.stored_edits.borrow(), [core], "{focus} {edit:?}");
+                assert!(state.saved_orders.borrow().is_empty());
+                assert!(state.moved_favorites.borrow().is_empty());
+            }
+        });
+    }
+
+    #[test]
+    fn blocking_toggles_a_direct_block_and_refuses_a_channel_blocked_by_its_group() {
+        let rt = nsh_core::element::Runtime::default();
+        let _entered = rt.enter();
+        let (_root, ()) = create_root(|| {
+            let channel_blocks = Blocks {
+                channels: HashSet::from(["a".to_owned()]),
+                members: HashSet::from(["b".to_owned()]),
+                ..Blocks::default()
+            };
+            // (focus, what it does, what it says): a is blocked itself, b
+            // only by its group, c not at all.
+            for (focus, expected, notice) in [
+                (
+                    "a",
+                    Some((BlockKind::Channel, "a", false)),
+                    StoreNotice::ParentalUnblocked,
+                ),
+                ("b", None, StoreNotice::ChannelBlockedByGroup),
+                (
+                    "c",
+                    Some((BlockKind::Channel, "c", true)),
+                    StoreNotice::ParentalBlocked,
+                ),
+            ] {
+                let state = Rc::new(FakeState::default());
+                let store = open_rows(
+                    &state,
+                    Kind::Channels,
+                    Sort::Manual,
+                    channel_blocks.clone(),
+                    focus,
+                );
+                store.perform(Edit::Blocking);
+                state.drain();
+                let set: Vec<_> = expected
+                    .map(|(kind, id, blocked)| (kind, id.to_owned(), blocked))
+                    .into_iter()
+                    .collect();
+                assert_eq!(*state.set_blocks.borrow(), set, "{focus}");
+                assert_eq!(*state.notices.borrow(), [notice], "{focus}");
+            }
+            // A group is blocked or not, never "by a group".
+            let group_blocks = Blocks {
+                groups: HashSet::from(["a".to_owned()]),
+                ..Blocks::default()
+            };
+            for (focus, blocked, notice) in [
+                ("a", false, StoreNotice::ParentalUnblocked),
+                ("b", true, StoreNotice::ParentalBlocked),
+            ] {
+                let state = Rc::new(FakeState::default());
+                let store = open_rows(
+                    &state,
+                    Kind::Groups,
+                    Sort::Manual,
+                    group_blocks.clone(),
+                    focus,
+                );
+                store.perform(Edit::Blocking);
+                state.drain();
+                assert_eq!(
+                    *state.set_blocks.borrow(),
+                    [(BlockKind::Group, focus.to_owned(), blocked)],
+                    "{focus}"
+                );
+                assert_eq!(*state.notices.borrow(), [notice], "{focus}");
+            }
+        });
     }
 }
