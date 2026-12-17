@@ -266,7 +266,7 @@ fn run(ui: Owner, selected: Option<usize>) {
     arm(ui);
 }
 fn playing_live(owner: Owner, channel: usize) -> bool {
-    crate::root::player::facts(owner).is_some_and(|facts| facts.is_playing_live_untracked(channel))
+    crate::root::player::surface_play_untracked(owner).plays_live(channel)
 }
 
 fn full(ui: nsh_core::prelude::Owner) {
@@ -331,9 +331,7 @@ pub fn bind(ui: nsh_core::prelude::Owner) {
         }
         let target = current(ui);
         let p = policy_for(ui, target.as_ref());
-        let playing = crate::root::player::playing(ui)
-            .and_then(|c| crate::wiring::runtime_owner::schedule().channel_key(c));
-        let live = crate::root::player::playback(ui) == Playback::Live;
+        let playing_live_key = live_key(crate::root::player::surface_channel_mode(ui));
         untracked(|| {
             crate::root::guide::command(
                 ui,
@@ -341,12 +339,20 @@ pub fn bind(ui: nsh_core::prelude::Owner) {
                     target,
                     policy: p,
                     now_ms: crate::root::shared::now_ms(ui),
-                    playing_live_key: live.then_some(playing).flatten(),
+                    playing_live_key,
                 },
             );
             arm(ui);
         });
     });
+}
+
+/// The key of the channel playing live on the surface: the preview the
+/// browse timer counts as already tuned. A catch-up or nothing has none.
+fn live_key(play: crate::SurfacePlay) -> Option<String> {
+    play.channel()
+        .filter(|_| play.playback() == Playback::Live)
+        .and_then(|c| crate::wiring::runtime_owner::schedule().channel_key(c))
 }
 
 /// The channel a full-screen zap waits to tune (`guide.switch_delay`):
@@ -797,5 +803,41 @@ mod classification_tests {
             assert_eq!(runs.get(), 1, "playing_live must read state untracked");
         });
         owner.dispose();
+    }
+}
+
+#[cfg(test)]
+mod live_key_tests {
+    use super::*;
+    use crate::root::player::PlayerCommand;
+    use crate::stores::fakes::playback_controllers_tests::with_fixture;
+
+    /// The browse timer counts only a channel playing live as the tuned
+    /// preview: a catch-up of the same channel, or nothing, is not. No
+    /// clock, timer or file: each test owns its fixture (`docs/test-stability.md`).
+    #[test]
+    fn only_a_channel_playing_live_is_the_tuned_preview() {
+        with_fixture(|fx| {
+            let ui = fx.owner;
+            let key = crate::wiring::runtime_owner::schedule()
+                .channel_key(1)
+                .expect("a generated channel key");
+            let here = || live_key(crate::root::player::surface_channel_mode(ui));
+            assert_eq!(here(), None, "nothing plays");
+
+            crate::root::player::command(ui, PlayerCommand::SetPlaying(Some(1)));
+            assert_eq!(here(), Some(key), "live");
+
+            crate::root::player::command(
+                ui,
+                PlayerCommand::SetPlayback(Playback::CatchUp {
+                    start: 600,
+                    offset: 0,
+                    window: None,
+                }),
+            );
+            assert_eq!(here(), None, "the same channel in catch-up");
+            fx.dispose();
+        });
     }
 }

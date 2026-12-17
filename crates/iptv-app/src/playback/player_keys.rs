@@ -38,9 +38,9 @@ pub(crate) fn remap(
     if !matches!(ctx, Context::Player | Context::Controls) {
         return action;
     }
-    let kind = crate::root::player::kind_untracked(*ui);
-    let on_demand = kind.is_on_demand();
-    let replay = kind.is_replay();
+    let play = crate::root::player::surface_play_untracked(*ui);
+    let on_demand = play.is_on_demand();
+    let replay = play.is_replay();
     let action = if replay && ctx == Context::Player {
         seek_key(seek_scheme(), key, action)
     } else {
@@ -59,7 +59,7 @@ pub(crate) fn remap(
 /// Whether `key` seeks now (in a replay, under the panels' Player context):
 /// it then has no long press, so holding it repeats the step.
 pub(crate) fn seeks(owner: Owner, ctx: Context, key: RemoteKey) -> bool {
-    let replay = crate::root::player::kind_untracked(owner).is_replay();
+    let replay = crate::root::player::surface_play_untracked(owner).is_replay();
     replay && ctx == Context::Player && seek_arrows(seek_scheme()).contains(&key)
 }
 
@@ -70,7 +70,7 @@ fn seek_scheme() -> &'static str {
 /// Seeking in a replay: whether OK plays and pauses (the arrows seek, as
 /// in a media player) instead of showing the card.
 fn ok_pauses(owner: Owner) -> bool {
-    let replay = crate::root::player::kind_untracked(owner).is_replay();
+    let replay = crate::root::player::surface_play_untracked(owner).is_replay();
     replay && !seek_arrows(seek_scheme()).is_empty()
 }
 

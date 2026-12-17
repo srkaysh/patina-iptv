@@ -19,7 +19,7 @@ use nsh_core::prelude::*;
 #[cfg(feature = "test-support")]
 use crate::cast_handoff_trace::{CastHandoffWrite, record_handoff_write};
 use crate::kit::tune_ticket::TuneIntent;
-use crate::{Playback, PlayingKind};
+use crate::{Playback, SurfacePlay};
 
 /// Runtime data used when saving a window's picture choice.
 pub(crate) trait PicturePickerPort {
@@ -43,11 +43,6 @@ pub(crate) struct PlaybackFacts {
 impl PlaybackFacts {
     pub(crate) fn playing_channel(self) -> Option<usize> {
         self.playing.get()
-    }
-
-    pub(crate) fn is_playing_live_untracked(self, channel: usize) -> bool {
-        self.playing.get_untracked() == Some(channel)
-            && self.playback.get_untracked() == Playback::Live
     }
 
     pub(crate) fn is_paused(self) -> bool {
@@ -92,13 +87,29 @@ impl PlaybackFacts {
         self.recorded.with(Option::is_some) || self.vod.with(Option::is_some)
     }
 
-    /// The one classification of the current playback (tracked).
-    pub(crate) fn kind(self) -> PlayingKind {
-        PlayingKind::classify(
+    /// What this surface plays: the one value every read of "what plays"
+    /// derives from. Tracks all four inputs (the channel row, the playback
+    /// mode, a movie, a recording); ask a narrower read (`is_on_demand`,
+    /// `is_replay`) where a subscription must stay narrow.
+    pub(crate) fn surface(self) -> SurfacePlay {
+        SurfacePlay::new(
             self.playing.get(),
             self.playback.get(),
             self.vod.with(Option::is_some),
             self.recorded.with(Option::is_some),
+        )
+    }
+
+    /// [`PlaybackFacts::surface`] for readers that only ever followed the
+    /// channel row and the mode: it tracks those two and reads the movie and
+    /// recording flags without subscribing, so moving such a reader onto the
+    /// value adds no rerun.
+    pub(crate) fn surface_channel_mode(self) -> SurfacePlay {
+        SurfacePlay::new(
+            self.playing.get(),
+            self.playback.get(),
+            self.vod.with_untracked(Option::is_some),
+            self.recorded.with_untracked(Option::is_some),
         )
     }
 
@@ -410,6 +421,7 @@ mod tests {
     }
 
     use super::*;
+    use crate::PlayingKind;
 
     #[test]
     fn secondary_window_aliases_surface_channel_and_isolates_pause_and_seek() {
@@ -518,7 +530,7 @@ mod tests {
             let facts = store.facts();
             // (has playback, on demand, replay, castable as plain live)
             let answers = || {
-                let kind = untracked(|| facts.kind());
+                let kind = untracked(|| facts.surface().content());
                 assert_eq!(kind.is_on_demand(), facts.is_on_demand());
                 (
                     facts.has_active_playback(),
@@ -533,7 +545,10 @@ mod tests {
 
             store.command(PlayerCommand::SetPlaying(Some(4)));
             assert_eq!(answers(), (true, false, false, true), "live");
-            assert_eq!(untracked(|| facts.kind()), PlayingKind::Live { channel: 4 });
+            assert_eq!(
+                untracked(|| facts.surface().content()),
+                PlayingKind::Live { channel: 4 }
+            );
 
             store.command(PlayerCommand::SetPlayback(Playback::CatchUp {
                 start: 600,
@@ -550,7 +565,10 @@ mod tests {
             vod.set(None);
             recorded.set(Some(sample_job("Generated recording")));
             assert_eq!(answers(), (true, true, true, false), "recording");
-            assert_eq!(untracked(|| facts.kind()), PlayingKind::Recording);
+            assert_eq!(
+                untracked(|| facts.surface().content()),
+                PlayingKind::Recording
+            );
         });
         owner.dispose();
     }
@@ -568,7 +586,7 @@ mod tests {
             for playback in [Playback::Live, catch_up] {
                 for vod in [false, true] {
                     for recorded in [false, true] {
-                        let kind = PlayingKind::classify(playing, playback, vod, recorded);
+                        let kind = SurfacePlay::new(playing, playback, vod, recorded).content();
                         assert_eq!(kind == PlayingKind::Recording, recorded, "{kind:?}");
                     }
                 }
@@ -585,7 +603,9 @@ mod tests {
             offset: 0,
             window: None,
         };
-        let classify = PlayingKind::classify;
+        let classify = |playing, playback, vod, recorded| {
+            SurfacePlay::new(playing, playback, vod, recorded).content()
+        };
         assert_eq!(
             classify(None, Playback::Live, false, false),
             PlayingKind::Nothing

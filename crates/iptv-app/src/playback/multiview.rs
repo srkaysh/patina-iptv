@@ -328,13 +328,14 @@ pub fn open(ui: nsh_core::prelude::Owner) {
         resume(ui);
         return;
     }
-    let Some(channel) = crate::root::player::playing_untracked(ui) else {
+    let play = crate::root::player::surface_play_untracked(ui);
+    let Some(channel) = play.channel() else {
         return;
     };
     if untracked(|| session(ui)) {
         return;
     }
-    if crate::root::player::playback_untracked(ui) != Playback::Live {
+    if play.playback() != Playback::Live {
         crate::playback::tune_entry::tune_channel(ui, channel, Playback::Live, TuneGroup::Continue);
     }
     crate::root::player::command(ui, crate::root::player::PlayerCommand::SetPaused(false));

@@ -17,6 +17,7 @@ external-catalog = []
 [dependencies]
 iptv-core.workspace = true
 iptv-epg.workspace = true
+iptv-guide.workspace = true
 iptv-providers.workspace = true
 iptv-library.workspace = true
 iptv-search.workspace = true

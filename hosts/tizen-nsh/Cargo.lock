@@ -2762,6 +2762,7 @@ version = "0.2.5-beta.3"
 dependencies = [
  "iptv-core",
  "iptv-epg",
+ "iptv-guide",
  "iptv-library",
  "iptv-providers",
  "iptv-search",

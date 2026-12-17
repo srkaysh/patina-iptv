@@ -15,7 +15,7 @@ pub(crate) use crate::stores::player::{
     PlaybackFacts, PlayerCommand, PlayerHooks, PlayerListener, PlayerReport, PlayerStore,
 };
 use crate::stores::window::WindowSet;
-use crate::{Playback, ViewMode};
+use crate::{Playback, SurfacePlay, ViewMode};
 
 /// Surface `surface`'s `paused` prop. The main one's also says paused for a
 /// finished item in the system's picture-in-picture window.
@@ -168,6 +168,29 @@ pub(crate) fn facts(owner: Owner) -> Option<PlaybackFacts> {
     store(owner).map(|s| s.facts())
 }
 
+/// What this window's main surface plays (tracked): `Nothing`-like without a
+/// player. See [`PlaybackFacts::surface`].
+pub(crate) fn surface_play(owner: Owner) -> SurfacePlay {
+    facts(owner).map_or(
+        SurfacePlay::new(None, Playback::Live, false, false),
+        PlaybackFacts::surface,
+    )
+}
+
+/// [`surface_play`] tracking only the channel row and the mode (see
+/// [`PlaybackFacts::surface_channel_mode`]).
+pub(crate) fn surface_channel_mode(owner: Owner) -> SurfacePlay {
+    facts(owner).map_or(
+        SurfacePlay::new(None, Playback::Live, false, false),
+        PlaybackFacts::surface_channel_mode,
+    )
+}
+
+/// [`surface_play`], read without subscribing.
+pub(crate) fn surface_play_untracked(owner: Owner) -> SurfacePlay {
+    untracked(|| surface_play(owner))
+}
+
 pub(crate) fn playing(owner: Owner) -> Option<usize> {
     store(owner).and_then(|s| s.playing())
 }
@@ -183,11 +206,7 @@ pub(crate) fn is_on_demand(owner: Owner) -> bool {
 
 /// The one classification of this window's playback (`Nothing` without a player).
 pub(crate) fn kind(owner: Owner) -> crate::PlayingKind {
-    facts(owner).map_or(crate::PlayingKind::Nothing, PlaybackFacts::kind)
-}
-
-pub(crate) fn kind_untracked(owner: Owner) -> crate::PlayingKind {
-    untracked(|| kind(owner))
+    facts(owner).map_or(crate::PlayingKind::Nothing, |f| f.surface().content())
 }
 
 pub(crate) fn playback(owner: Owner) -> Playback {

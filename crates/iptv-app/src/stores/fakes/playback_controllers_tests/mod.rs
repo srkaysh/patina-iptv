@@ -14,6 +14,7 @@ mod recording_holds;
 mod recover;
 mod resume;
 pub(crate) mod seeded;
+mod surface_readers;
 mod tile;
 mod watch_time;
 
