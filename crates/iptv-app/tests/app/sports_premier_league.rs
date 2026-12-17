@@ -926,6 +926,64 @@ fn premier_league_failure_card_tries_another_verified_channel() {
     step(app.wait_for("id:player-banner >> text:/Crown Sports Main Event/"));
 }
 
+/// A reauthorization reopens the game the viewer chose. Another verified
+/// channel is offered to "Try again" on the failure card, never taken by the
+/// host asking to authorize the same stream again.
+#[test]
+fn premier_league_reauthorizing_a_failed_game_stays_on_its_channel() {
+    fn here() {}
+    let scenario = PremierLeagueScenario::Matchday;
+    let Some(home) = isolated(std::any::type_name_of_val(&here), scenario) else {
+        return;
+    };
+    let (mut fixture, _, _server) = launch_matchday(home, scenario, "THU");
+    let app = &mut fixture.app;
+    let main = crate::vod_library::player(app);
+    let published = crate::recorded::Recorded::<Option<(u64, String)>>::default();
+    let observed = published.clone();
+    app.observe(move |_, batch| {
+        for item in &batch.items {
+            if let nsh_core::MountItem::ComponentProps { id, props } = item
+                && *id == main
+            {
+                for (name, value) in props {
+                    if name.as_ref() == "source"
+                        && let Some(source) = value.as_ref()
+                        && let Some(token) = source["token"].as_u64()
+                        && let Some(url) = crate::support::upstream_source(source)["url"].as_str()
+                    {
+                        observed.record(|latest| *latest = Some((token, url.to_owned())));
+                    }
+                }
+            }
+        }
+    });
+    open_hub(app, MAIN);
+    league_agenda(app);
+    step(app.wait_for(
+        "id:sports-agenda-events >> role:button[Riverhall Borough – Barrowfen Mariners]",
+    ));
+    open_panel(app, MAIN);
+    let before = iptv_app::player_opens(0);
+    step(app.press("id:menu-panel >> role:menuitem[/^Pinnacle Network/]"));
+    wait_open(app, before);
+    wait_text(app, "player-banner-game", MAIN);
+    let (token, url) = published
+        .wait(app, "the chosen channel published", WAIT, Option::is_some)
+        .expect("a published source");
+    crate::cov_data_player::send(app, "error", json!({"code": "ERROR_CODE_DECODING_FAILED"}));
+    // The other verified channel is there to be taken.
+    wait_text(app, "player-retry", "Try Crown Sports Main Event");
+
+    crate::cov_data_player::send(app, "reauthorize", json!({"token": token, "allowed": true}));
+    let (_, reopened) = published
+        .wait(app, "the game reauthorized", WAIT, |latest| {
+            latest.as_ref().is_some_and(|(next, _)| *next != token)
+        })
+        .expect("a republished source");
+    assert_eq!(reopened, url, "reauthorization changed the channel");
+}
+
 // The screen's description is a separate field from an accessibility hint.
 // Capture the latter by node so a different search result cannot satisfy it.
 fn search_hints(
