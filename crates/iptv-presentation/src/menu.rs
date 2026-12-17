@@ -14,6 +14,15 @@ use crate::sports::Panel;
 use iptv_core::guide::{Airing, Program};
 use iptv_library::SourceId;
 
+/// Whether a channel menu is still on the program it opened on: the same
+/// airing, at the same guide offset. Each pair is (program, offset): as the
+/// menu opened, and as the guide has it now. The rows, More options and
+/// Record now act on the program only while this holds.
+#[must_use]
+pub fn still_on_program(opened: (Program, i32), now: (Program, i32)) -> bool {
+    opened == now
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum MenuItem {
     // Global.
@@ -732,6 +741,25 @@ mod tests {
             let before = menu.clone();
             menu.move_focus(0);
             assert_eq!(menu, before);
+        }
+    }
+}
+
+#[cfg(test)]
+mod airing_tests {
+    use super::*;
+
+    #[test]
+    fn a_menu_stays_on_its_program_only_at_the_same_airing_and_offset() {
+        let program = |start, end| Program { start, end };
+        let opened = (program(60, 120), 0);
+        assert!(still_on_program(opened, (program(60, 120), 0)));
+        for now in [
+            (program(60, 180), 0),
+            (program(0, 120), 0),
+            (program(60, 120), 30),
+        ] {
+            assert!(!still_on_program(opened, now), "{now:?}");
         }
     }
 }

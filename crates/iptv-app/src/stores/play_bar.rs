@@ -66,15 +66,7 @@ pub(crate) enum StripPick {
     Clear,
 }
 
-/// Typed destination for the play bar's back button (no prose).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum BackDestination {
-    Multiview,
-    Recordings,
-    Movies,
-    Shows,
-    Guide,
-}
+pub(crate) use iptv_presentation::play_bar::BackDestination;
 
 /// Cross-owner hooks for [`PlayBarStore`].
 #[derive(Clone)]

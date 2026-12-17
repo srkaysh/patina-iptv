@@ -886,6 +886,7 @@ root/play_bar.rs	root::shared::favorites_contains
 root/play_bar.rs	root::shared::guide_data
 root/play_bar.rs	root::shared::list_version
 root/play_bar.rs	root::sports::open_game_panel
+root/play_bar.rs	root::sports::preview_waits
 root/play_bar.rs	root::sports_watch::details_event
 root/play_bar.rs	root::sports_watch::live_games
 root/play_bar.rs	root::sports_watch::on_screen
@@ -896,7 +897,6 @@ root/play_bar.rs	root::sports_watch::replay_labels
 root/play_bar.rs	root::sports_watch::replay_playing_here
 root/play_bar.rs	root::sports_watch::score_privacy
 root/play_bar.rs	root::vod::returns_to
-root/play_bar.rs	stores::play_bar::BackDestination
 root/play_bar.rs	stores::play_bar::PlayBarCommand
 root/play_bar.rs	stores::play_bar::PlayBarHooks
 root/play_bar.rs	stores::play_bar::PlayBarStore
@@ -1043,6 +1043,7 @@ root/sports.rs	root::sports_watch::abandon
 root/sports.rs	root::sports_watch::abandon_unstarted
 root/sports.rs	root::sports_watch::details_event
 root/sports.rs	root::sports_watch::game_panel_hides_results
+root/sports.rs	root::sports_watch::hub_game
 root/sports.rs	root::sports_watch::is_confirmed
 root/sports.rs	root::sports_watch::leave_pending
 root/sports.rs	root::sports_watch::playing
@@ -1376,6 +1377,7 @@ shell/back.rs	root::panels::channel_number_active
 shell/back.rs	root::panels::command
 shell/back.rs	root::panels::shown
 shell/back.rs	root::panels::take_channel_number
+shell/back.rs	root::play_bar::back_from
 shell/back.rs	root::play_bar::hide
 shell/back.rs	root::play_bar::shows
 shell/back.rs	root::player::PlayerCommand
