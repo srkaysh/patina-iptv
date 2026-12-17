@@ -1390,7 +1390,7 @@ impl SportsStore {
                     event.league == absence.league
                         && (!schedule.next_fixture_for_idle_club
                             || snapshot.fresh_fixture_events.contains(&event.key))
-                        && reminder_status_allows(event.status)
+                        && channel_row::still_to_be_played(event.status)
                         && snapshot
                             .reminder_time(event)
                             .is_some_and(|time| (first..end).contains(&time.interval().start()))

@@ -2317,7 +2317,7 @@ impl SportsStore {
                 && self.hooks.with(|hooks| (hooks.reminder_delivery)()) != Delivery::Unavailable
                 && let Some(time) = snapshot.reminder_time(event)
                 && time.interval().start() >= now
-                && reminder_status_allows(event.status)
+                && channel_row::still_to_be_played(event.status)
             {
                 actions.push(DetailsAction::Reminder(ReminderEdit::Add(
                     event.key.clone(),
@@ -2825,13 +2825,6 @@ fn neighbor(at: usize, count: usize, forward: bool) -> usize {
     } else {
         at.saturating_sub(1).min(last)
     }
-}
-
-fn reminder_status_allows(status: EventStatus) -> bool {
-    !matches!(
-        status,
-        EventStatus::Canceled | EventStatus::Final | EventStatus::Postponed
-    )
 }
 
 fn counts_as_kickoff(event: &Event) -> bool {

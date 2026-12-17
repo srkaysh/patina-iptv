@@ -8,13 +8,18 @@
 
 use iptv_core::sports::{EventStatus, WatchStatus};
 
-/// Whether a game is still before kickoff: it has a start that has not
-/// passed, and it can still be played.
-pub fn before_kickoff(status: EventStatus, kickoff: Option<i64>, now: i64) -> bool {
+/// Whether a game can still be played: it was not called off and is not over.
+pub fn still_to_be_played(status: EventStatus) -> bool {
     !matches!(
         status,
         EventStatus::Canceled | EventStatus::Final | EventStatus::Postponed
-    ) && start_ahead(kickoff, now)
+    )
+}
+
+/// Whether a game is still before kickoff: it has a start that has not
+/// passed, and it is [`still_to_be_played`].
+pub fn before_kickoff(status: EventStatus, kickoff: Option<i64>, now: i64) -> bool {
+    still_to_be_played(status) && start_ahead(kickoff, now)
 }
 
 fn start_ahead(kickoff: Option<i64>, now: i64) -> bool {
