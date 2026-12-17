@@ -1269,7 +1269,7 @@ fn vod_reopen_position(
 
 /// The subject of one asynchronous parental check. A matching row number
 /// cannot prove that the channel is still the one that passed the check.
-struct OpenTarget(iptv_guide::choice::DelayedChoice);
+pub(crate) struct OpenTarget(iptv_guide::choice::DelayedChoice);
 
 impl OpenTarget {
     fn capture(stream: Stream, schedule: &dyn Schedule, playback: Playback) -> Option<Self> {
@@ -1284,10 +1284,25 @@ impl OpenTarget {
     }
 
     fn archive(choice: PendingArchive) -> Self {
-        Self(iptv_guide::choice::DelayedChoice::Archive(choice.0))
+        Self(iptv_guide::choice::DelayedChoice::Archive(Box::new(
+            choice.0,
+        )))
     }
 
-    fn remap(&self, schedule: &dyn Schedule) -> Option<(usize, Playback)> {
+    /// The choice the restore after a failed handoff re-checks: what was
+    /// playing, an archive program or else the live channel `live`. It
+    /// follows the same rule as a delayed open.
+    pub(crate) fn previous(
+        live: iptv_guide::choice::DelayedChoice,
+        archive: Option<PendingArchive>,
+    ) -> Self {
+        match archive {
+            Some(archive) => Self::archive(archive),
+            None => Self(live),
+        }
+    }
+
+    pub(crate) fn remap(&self, schedule: &dyn Schedule) -> Option<(usize, Playback)> {
         self.0.remap(schedule).map(target_of)
     }
 }
@@ -2648,14 +2663,14 @@ mod pending_archive_regressions {
         root.dispose();
     }
 
-    /// The delayed-choice copies judge "the same channel" differently when
-    /// the provider only edits the channel's record (its logo) while the source
-    /// and the channel id stay: a live open and a restored playback compare the
-    /// whole resolution authority, a window-less archive choice only the
-    /// source, an exact-window archive choice the whole authority again, and
-    /// `resolve_live` (the PIN path's live choice) the durable live identity.
+    /// A provider's edit of a channel's record (its logo) while the source and
+    /// the channel id stay keeps a live choice the same channel (owner
+    /// decision 26: judged by the live identity, as the PIN path's
+    /// `resolve_live` always did), and so a window-less archive choice. An
+    /// archive choice for an exact listing still needs the whole authority:
+    /// the decision does not cover it.
     #[test]
-    fn an_edited_channel_record_is_the_same_choice_only_by_some_copies() {
+    fn an_edited_channel_record_keeps_a_live_choice_but_not_an_exact_listing() {
         let rt = nsh_core::element::Runtime::default();
         let _entered = rt.enter();
         let (root, ()) = nsh_core::element::create_root(|| {
@@ -2682,8 +2697,11 @@ mod pending_archive_regressions {
             let exact =
                 OpenTarget::archive(PendingArchive::capture(&before, 0, -60, 0, window).unwrap());
 
-            // Observed on the old code (see the PR: a difference, not a choice).
-            assert_eq!(live.remap(&renamed), None, "live open: whole authority");
+            assert_eq!(
+                live.remap(&renamed),
+                Some((0, Playback::Live)),
+                "live open: live identity"
+            );
             assert_eq!(
                 iptv_guide::combined::resolve_live(&renamed, &by_identity),
                 Some(0),

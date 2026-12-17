@@ -135,10 +135,12 @@ impl Drop for PendingHandoff {
 }
 
 struct PreviousPlayback {
-    /// The live channel it was on: its key and the whole authority it had.
-    channel: DelayedChoice,
+    /// What it was playing, judged like a delayed open: the same live identity
+    /// (or archive program), wherever its row is now.
+    choice: crate::playback::player::OpenTarget,
+    /// The channel's record when it was captured: the ids the parental
+    /// check and the handoff ask about.
     authority: ResolutionAuthority,
-    archive: Option<crate::playback::player::PendingArchive>,
     mode: ViewMode,
 }
 
@@ -158,19 +160,17 @@ impl PreviousPlayback {
             )?),
         };
         Some(Self {
-            channel: DelayedChoice::live(&*schedule, schedule.channel_key(channel)?)?,
+            choice: crate::playback::player::OpenTarget::previous(
+                DelayedChoice::live(&*schedule, schedule.channel_key(channel)?)?,
+                archive,
+            ),
             authority,
-            archive,
             mode: crate::root::chrome::mode_untracked(ui),
         })
     }
 
     fn remap(&self, schedule: &dyn Schedule) -> Option<(usize, Playback)> {
-        let channel = self.channel.remap(schedule)?.row();
-        match &self.archive {
-            Some(archive) => archive.remap(schedule),
-            None => Some((channel, Playback::Live)),
-        }
+        self.choice.remap(schedule)
     }
 
     async fn restore(self, pending: &PendingHandoff, current: impl Fn() -> bool) {
@@ -568,18 +568,21 @@ mod previous_playback_tests {
 
     fn previous(schedule: &dyn Schedule, archive: Option<PendingArchive>) -> PreviousPlayback {
         PreviousPlayback {
-            channel: DelayedChoice::live(schedule, schedule.channel_key(0).unwrap()).unwrap(),
+            choice: crate::playback::player::OpenTarget::previous(
+                DelayedChoice::live(schedule, schedule.channel_key(0).unwrap()).unwrap(),
+                archive,
+            ),
             authority: Runtime::playback_authority(schedule, 0).unwrap(),
-            archive,
             mode: ViewMode::Guide,
         }
     }
 
     /// The restore after a failed handoff judges "the same channel" like the
-    /// delayed live open (`OpenTarget`): the key must find a row with the
-    /// same whole authority, and an archive choice must also remap.
+    /// delayed live open (`OpenTarget`, owner decision 26): the key must find
+    /// a row with the same live identity (a provider's edit of the record's
+    /// other details keeps it), and an archive choice must also remap.
     #[test]
-    fn a_restore_names_the_same_channel_by_key_and_whole_authority() {
+    fn a_restore_names_the_same_channel_by_key_and_live_identity() {
         let epoch = 1_800_000_000;
         let before = guide(false, epoch, "generated-original");
         let live = previous(&before, None);
@@ -607,19 +610,25 @@ mod previous_playback_tests {
         assert!(live.remap(&replaced).is_none());
         assert!(minute.remap(&replaced).is_none());
 
-        // The provider edits the channel's record: the restore checks the
-        // whole authority before it looks at the archive choice, so both the
-        // live and the minute-based archive restore refuse. `OpenTarget`
-        // lets the minute-based archive choice go on (same source): a
-        // difference between the copies, see the PR.
+        // The provider edits the channel's record: the restore goes on, live
+        // and minute-based archive alike, as a delayed open does.
         let edited = guide_with_logo(
             false,
             epoch,
             "generated-original",
             "https://example.test/new.png",
         );
-        assert!(live.remap(&edited).is_none());
-        assert!(minute.remap(&edited).is_none());
+        assert_eq!(live.remap(&edited), Some((0, Playback::Live)));
+        let (row, playback) = minute.remap(&edited).unwrap();
+        assert_eq!(row, 0);
+        assert!(matches!(
+            playback,
+            Playback::CatchUp {
+                start: -1800,
+                offset: 5,
+                window: None
+            }
+        ));
 
         // A removed channel has no row.
         assert!(live.remap(&iptv_core::guide::SyntheticSchedule).is_none());

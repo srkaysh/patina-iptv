@@ -13,7 +13,7 @@
 
 use iptv_core::guide::{Schedule, unix_of};
 
-use crate::combined::epg_channel;
+use crate::combined::{epg_channel, live_identity};
 use crate::playback::{Archive, ArchiveCheck, ResolutionAuthority};
 
 /// The resolution authority of `channel` in `schedule`, if it comes from a
@@ -170,13 +170,15 @@ impl PendingArchive {
 /// What a viewer chose, to be checked again after a delay.
 #[derive(Clone)]
 pub enum DelayedChoice {
-    /// A live channel: its key and the authority it had.
+    /// A live channel: its key and the live identity it had (source,
+    /// incarnation and channel id), so a provider's edit of the channel's
+    /// other details keeps it the same channel.
     Live {
         key: String,
-        authority: Option<ResolutionAuthority>,
+        identity: Option<iptv_core::live::Identity>,
     },
     /// A guide program to replay.
-    Archive(PendingArchive),
+    Archive(Box<PendingArchive>),
 }
 
 impl DelayedChoice {
@@ -185,16 +187,16 @@ impl DelayedChoice {
         let row = schedule.find_channel(&key)?;
         Some(Self::Live {
             key,
-            authority: authority_of(schedule, row),
+            identity: live_identity(schedule, row),
         })
     }
 
     /// The choice still names its channel: where it plays now.
     pub fn remap(&self, schedule: &dyn Schedule) -> Option<Remapped> {
         match self {
-            Self::Live { key, authority } => {
+            Self::Live { key, identity } => {
                 let row = schedule.find_channel(key)?;
-                (authority_of(schedule, row).as_ref() == authority.as_ref()).then_some(Remapped {
+                (live_identity(schedule, row) == *identity).then_some(Remapped {
                     row,
                     catch_up: None,
                 })
@@ -263,7 +265,7 @@ mod tests {
     }
 
     #[test]
-    fn a_live_choice_names_the_channel_by_key_and_whole_authority() {
+    fn a_live_choice_names_the_channel_by_key_and_live_identity() {
         let before = guide(false, Some("first"), "");
         let choice = DelayedChoice::live(&before, key(&before)).unwrap();
         let live = |row| {
@@ -275,10 +277,15 @@ mod tests {
         assert_eq!(choice.remap(&before), live(0));
         // A reordered catalog moves the row; the key follows it.
         assert_eq!(choice.remap(&guide(true, Some("first"), "")), live(1));
-        // Another incarnation of the source, a record edit and a removed channel
-        // are never the same channel.
+        // A provider's edit of the record's other details (a new logo) keeps
+        // it the same channel (owner decision 26).
+        assert_eq!(
+            choice.remap(&guide(false, Some("first"), "new.png")),
+            live(0)
+        );
+        // Another incarnation of the source and a removed channel are never
+        // the same channel.
         assert_eq!(choice.remap(&guide(false, Some("second"), "")), None);
-        assert_eq!(choice.remap(&guide(false, Some("first"), "new.png")), None);
         assert_eq!(choice.remap(&iptv_core::guide::SyntheticSchedule), None);
         assert!(DelayedChoice::live(&before, "no such key".into()).is_none());
     }
