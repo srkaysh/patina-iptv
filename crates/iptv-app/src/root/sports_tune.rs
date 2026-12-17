@@ -2,7 +2,7 @@
 
 use std::{cell::Cell, rc::Rc, time::Duration};
 
-use iptv_core::{parental::Target, playback::PlaySource};
+use iptv_core::parental::Target;
 use iptv_guide::playback::{Archive, Resolution, ResolutionAuthority};
 use iptv_presentation::playback::tune::{Event, Kind as WorkKind, Why, Work};
 use iptv_presentation::playback::{LiveHistoryTiming, Reopen};
@@ -80,7 +80,6 @@ struct DeferredTilePrompt {
     request: Rc<Request>,
     required: Target,
     waits: Waits,
-    prepared: Option<Prepared>,
 }
 
 impl Pending {
@@ -236,14 +235,7 @@ fn drain_deferred_tile_prompts(ui: Owner) {
         })
         .flatten();
     if let Some(deferred) = next {
-        ui.run(|| {
-            prompt(
-                deferred.request,
-                deferred.required,
-                deferred.waits,
-                deferred.prepared,
-            )
-        });
+        ui.run(|| prompt(deferred.request, deferred.required, deferred.waits));
     }
 }
 
@@ -622,11 +614,11 @@ fn dispatch(request: Rc<Request>, delayed: bool) {
     let likely_promotion = request.destination == Destination::Main
         && playing_action(ui, &request.choice) == Some(request.action);
     if delay_ms == 0 || request.reopen || likely_promotion {
-        verify(request, None, Waits::default(), None);
+        verify(request, None, Waits::default());
     } else {
         ui.run(|| {
             let _task = set_timeout(Duration::from_millis(delay_ms), move || {
-                verify(request, None, Waits::default(), None);
+                verify(request, None, Waits::default());
             });
         });
     }
@@ -638,12 +630,7 @@ struct Waits {
     capacity_waited: bool,
 }
 
-fn verify(
-    request: Rc<Request>,
-    grant: Option<VerifiedGrant>,
-    waits: Waits,
-    prepared: Option<Prepared>,
-) {
+fn verify(request: Rc<Request>, grant: Option<VerifiedGrant>, waits: Waits) {
     if !request.current() {
         return;
     }
@@ -654,7 +641,7 @@ fn verify(
         }
         let ui = request.ui;
         match result {
-            Ok(admission) => ui.run(|| admit(request, admission, grant, waits, prepared)),
+            Ok(admission) => ui.run(|| admit(request, admission, grant, waits)),
             Err(_) => request.reject(),
         }
     });
@@ -681,10 +668,15 @@ fn same_opening(prepared: Playback, current: Playback) -> bool {
     }
 }
 
-struct Prepared {
+/// What `admit` settled about the stream to open: the airing's playback and
+/// authority, the guide row it was read from, and the guide's own answer for the
+/// stream. A provider lookup (a Stalker link) is not made here: the PIN comes
+/// first (3e), so the lookup is `prepare`'s, after the reservation.
+struct Opening {
     playback: Playback,
     authority: ResolutionAuthority,
-    source: PlaySource,
+    channel: usize,
+    resolution: Resolution,
 }
 
 fn admit(
@@ -692,7 +684,6 @@ fn admit(
     admission: SportsAdmission,
     grant: Option<VerifiedGrant>,
     mut waits: Waits,
-    prepared: Option<Prepared>,
 ) {
     let Some((channel, playback)) = request.selection(&admission) else {
         request.reject();
@@ -759,7 +750,7 @@ fn admit(
                 );
                 crate::wiring::tasks::spawn_in_app(async move {
                     wait.await;
-                    verify(request, grant, waits, prepared);
+                    verify(request, grant, waits);
                 });
                 return;
             }
@@ -770,55 +761,15 @@ fn admit(
         }
     }
 
-    if grant.is_none() && !owner.parental_allowed(&target) {
-        if waits.pin_requested {
-            request.reject();
-        } else {
-            prompt(request, target, waits, prepared);
-        }
-        return;
-    }
-
-    let source_input = match prepared {
-        Some(prepared)
-            if prepared.authority == authority && same_opening(prepared.playback, playback) =>
-        {
-            prepared.source
-        }
-        Some(_) => {
+    // The guide's own answer for the stream. The PIN is the reservation's
+    // (`reserve_driven` answers `Pin`), and a provider lookup follows it in
+    // `prepare`: no request to the provider before the PIN.
+    let resolution = match player::guide_stream_resolution(&*schedule, channel, playback) {
+        Some(Resolution::Unavailable(_)) | None => {
             request.reject();
             return;
         }
-        None => match player::guide_stream_resolution(&*schedule, channel, playback) {
-            Some(Resolution::Play(source)) => source,
-            Some(resolution @ Resolution::StalkerLink(_)) => {
-                let lookup = owner.resolve_stream(
-                    request.destination.purpose(),
-                    resolution,
-                    Runtime::playback_context(&*schedule, channel),
-                );
-                crate::wiring::tasks::spawn_in_app(async move {
-                    match lookup.await {
-                        Ok(source) => verify(
-                            request,
-                            grant,
-                            waits,
-                            Some(Prepared {
-                                playback,
-                                authority,
-                                source,
-                            }),
-                        ),
-                        Err(_) => request.reject(),
-                    }
-                });
-                return;
-            }
-            Some(Resolution::Unavailable(_)) | None => {
-                request.reject();
-                return;
-            }
-        },
+        Some(resolution) => resolution,
     };
 
     let Some(prior_session) = player::surface_session(ui, request.destination.slot()) else {
@@ -850,24 +801,16 @@ fn admit(
                 admission,
                 stage,
                 grant,
-                Prepared {
+                Opening {
                     playback,
                     authority,
-                    source: source_input,
+                    channel,
+                    resolution,
                 },
             );
         }
         Err(DrivenStop::Pin(required)) if !waits.pin_requested => {
-            prompt(
-                request,
-                required,
-                waits,
-                Some(Prepared {
-                    playback,
-                    authority,
-                    source: source_input,
-                }),
-            );
+            prompt(request, required, waits);
         }
         Err(DrivenStop::Refused | DrivenStop::Pin(_)) => {
             request.reject();
@@ -901,7 +844,7 @@ fn leaving_on(surface: usize, playing: Option<Target>) -> Option<Target> {
     playing.filter(|_| surface == 0)
 }
 
-fn prompt(request: Rc<Request>, required: Target, mut waits: Waits, prepared: Option<Prepared>) {
+fn prompt(request: Rc<Request>, required: Target, mut waits: Waits) {
     let Some(parental) = request.ui.run(WindowSet::lookup).parental() else {
         request.reject();
         return;
@@ -921,7 +864,6 @@ fn prompt(request: Rc<Request>, required: Target, mut waits: Waits, prepared: Op
                     request,
                     required,
                     waits,
-                    prepared,
                 });
                 #[cfg(feature = "test-support")]
                 crate::test_support::playback::record_deferred_tile_prompt();
@@ -949,7 +891,7 @@ fn prompt(request: Rc<Request>, required: Target, mut waits: Waits, prepared: Op
             if let Some(guard) = &grant_guard {
                 guard.release();
             }
-            verify(request, grant, waits, prepared);
+            verify(request, grant, waits);
         },
         move || {
             if let Some(guard) = &cancel_guard {
@@ -979,20 +921,46 @@ fn prepare(
     admission: SportsAdmission,
     stage: Stage,
     grant: Option<VerifiedGrant>,
-    prepared: Prepared,
+    prepared: Opening,
 ) {
     let owner = &request.owner;
     let option = admission.option();
     let source_id = SourceId(option.channel.source);
     let channel_key = option.channel.channel.clone();
-    let mut input = prepared.source;
-    owner.apply_user_agent(&mut input.headers);
-    input.allow_https_downgrade = owner.allows_https_downgrade();
+    // The provider lookup, if the stream needs one, starts here: after the PIN
+    // and the reservation, in the row `admit` read it from.
+    let (ready, lookup) = match prepared.resolution {
+        Resolution::Play(source) => (Some(source), None),
+        resolution => (
+            None,
+            Some(owner.resolve_stream(
+                request.destination.purpose(),
+                resolution,
+                Runtime::playback_context(&*owner.schedule(), prepared.channel),
+            )),
+        ),
+    };
 
     let live = prepared.playback == Playback::Live;
     let prepared_playback = prepared.playback;
     let continuation = async move {
         let owner = &request.owner;
+        let looked_up = match (ready, lookup) {
+            (Some(source), _) => Some(source),
+            (None, Some(lookup)) => lookup.await.ok(),
+            (None, None) => None,
+        };
+        if !request.current() {
+            request.finish();
+            request.late(stage);
+            return;
+        }
+        let Some(mut input) = looked_up else {
+            request.reject();
+            return;
+        };
+        owner.apply_user_agent(&mut input.headers);
+        input.allow_https_downgrade = owner.allows_https_downgrade();
         let source = if live {
             owner
                 .prepare_live_source(
@@ -2811,7 +2779,6 @@ mod tests {
                             request: Rc::clone(&request),
                             required: Target::live(env.source_id.0, "generated"),
                             waits: Waits::default(),
-                            prepared: None,
                         });
                     });
                 assert_eq!(queued(), 1);
