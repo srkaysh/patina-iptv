@@ -3609,6 +3609,76 @@ fn ok_takes_the_listed_feed_where_the_panel_ranks_the_favorite_first() {
 }
 
 #[test]
+fn a_channel_the_viewer_confirmed_leads_the_lineup_over_play_counts() {
+    with_store(
+        Hooks {
+            confirmed: Rc::new(|option| option.name == "Generated Confirmed"),
+            ..Default::default()
+        },
+        |store| {
+            let live = event("generated", -600, EventStatus::Live);
+            let mut played = choice(&live, "Generated Played");
+            played.option.status = WatchStatus::Possible;
+            played.plays = 9;
+            let mut confirmed = choice(&live, "Generated Confirmed");
+            confirmed.option.status = WatchStatus::Possible;
+            store.publish(Some(Snapshot {
+                events: vec![live.clone()],
+                options: vec![played.clone(), confirmed.clone()],
+                ..Snapshot::default()
+            }));
+            assert_eq!(store.lineup(&live.key, NOW), [confirmed, played]);
+        },
+    );
+}
+
+#[test]
+fn a_saved_team_channel_ranks_above_a_preferred_mapping() {
+    let team = TeamKey("juniper".into());
+    let live = event("generated", -600, EventStatus::Live);
+    let mapped = choice(&live, "Generated Mapped");
+    let saved = choice(&live, "Generated Saved");
+    let mut preferences = BrowsePreferences::default();
+    preferences
+        .team_channels
+        .insert(team.clone(), saved.option.channel.clone());
+    with_store(
+        Hooks {
+            organization: Some(preferences),
+            ..Default::default()
+        },
+        |store| {
+            let feed = iptv_runtime::sports::TeamFeed {
+                channel: saved.option.channel.clone(),
+                name: saved.option.name.clone(),
+                source: saved.source.clone(),
+                team: Some(team.clone()),
+            };
+            let rule = iptv_core::sports::mappings::Binding {
+                subject: iptv_core::sports::mappings::Subject {
+                    source: 1,
+                    incarnation: "fixture".into(),
+                    item: iptv_core::sports::mappings::Item::Group("local".into()),
+                },
+                target: iptv_core::sports::mappings::Target::Team(team.clone()),
+                priority: iptv_core::sports::mappings::Priority::Preferred,
+            };
+            store.publish(Some(Snapshot {
+                events: vec![live.clone()],
+                options: vec![mapped.clone(), saved.clone()],
+                team_feeds: vec![feed],
+                feed_rules: [(mapped.option.channel.clone(), vec![rule])].into(),
+                ..Snapshot::default()
+            }));
+            assert_eq!(
+                store.choices(&live.key, ChoiceOrder::PANEL),
+                [saved.clone(), mapped.clone()]
+            );
+        },
+    );
+}
+
+#[test]
 fn a_preferred_live_only_feed_keeps_the_hidden_scores_start_over_prompt() {
     with_store(Hooks::default(), |store| {
         let live = event("generated", -600, EventStatus::Live);

@@ -368,6 +368,9 @@ fn a_preferred_mapping_moves_the_strips_unverified_feed() {
     );
 }
 
+/// End to end only: playing the channel to confirm it also gives it a play
+/// count, which ranks it. That confirming alone leads is pinned by the store's
+/// `a_channel_the_viewer_confirmed_leads_the_lineup_over_play_counts`.
 #[test]
 fn the_feed_the_viewer_confirmed_leads_the_strip() {
     let Some(home) = sports_home!() else { return };
