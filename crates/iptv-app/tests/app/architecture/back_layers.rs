@@ -1,5 +1,5 @@
-//! Characterization of two closing-list rows (wave 1, decision 24), pinned as
-//! they are today; neither is changed here.
+//! Guards for two closing-list rows (wave 1, decision 24). L-139 is
+//! characterized as it is today; L-141 is a guard (owner decision 25).
 //!
 //! L-139: Back is read in two places that each ask "is a panel or menu over
 //! the guide?": the prediction that decides whether the platform's Back
@@ -9,8 +9,9 @@
 //! `back_prediction.rs`.
 //!
 //! L-141: the order the layers are mounted in (`ui_layers`, bottom first)
-//! against `Overlay::ALL` (topmost first), which the input routing follows.
-//! They disagree for Vod and Recordings.
+//! against `Overlay::ALL` (topmost first), which the input routing follows;
+//! they agree, and the guard fails if they stop (it follows every overlay but
+//! the update notice, which shares the update screen's layer).
 
 use std::path::Path;
 
@@ -111,88 +112,116 @@ fn overlay_all(source: &str) -> Vec<String> {
         .collect()
 }
 
-/// Overlays named in `ui_layers`, in the order they are first mounted
-/// (bottom first).
+/// Layers `ui_layers` mounts without naming their overlay: the mount call,
+/// and the overlay it is.
+const MOUNTED_BY_CALL: [(&str, &str); 5] = [
+    ("parental_view::layer(", "Parental"),
+    (
+        "startup_recovery_view::store_failure_layer(",
+        "StoreStartupFailure",
+    ),
+    ("quit_confirm_view::layer(", "QuitConfirm"),
+    ("rate_match::layer(", "KeepPictureMode"),
+    ("channels_view::layer(", "ChannelList"),
+];
+
+/// Overlays that are not a layer of their own in `ui_layers`: the update
+/// notice is drawn by the same layer as the update screen (`AppUpdate`).
+const NOT_A_LAYER_OF_UI_LAYERS: [&str; 1] = ["AppUpdateNotice"];
+
+/// `source` with `//` comments and `/* */` comments removed, so a comment
+/// naming an overlay is not read as a mount.
+fn without_comments(source: &str) -> String {
+    let mut out = String::new();
+    let mut rest = source;
+    while let Some(at) = rest.find(['/']) {
+        out.push_str(&rest[..at]);
+        rest = &rest[at..];
+        if rest.starts_with("//") {
+            rest = &rest[rest.find('\n').unwrap_or(rest.len())..];
+        } else if rest.starts_with("/*") {
+            rest = &rest[rest.find("*/").map_or(rest.len(), |end| end + 2)..];
+        } else {
+            out.push('/');
+            rest = &rest[1..];
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
+/// The overlays `ui_layers` mounts, in the order they are first mounted
+/// (bottom first): by the `Overlay::X` it names, or by its mount call
+/// (`MOUNTED_BY_CALL`).
 fn mounted_bottom_first(source: &str) -> Vec<String> {
     let from = source.find("fn ui_layers(").unwrap();
     let body = &source[from..];
-    let body = &body[..body.find("\n}\n").unwrap()];
-    let mut seen: Vec<String> = Vec::new();
+    let body = without_comments(&body[..body.find("\n}\n").unwrap()]);
+    let mut found: Vec<(usize, String)> = Vec::new();
     for (at, _) in body.match_indices("Overlay::") {
         let name: String = body[at + "Overlay::".len()..]
             .chars()
             .take_while(|c| c.is_alphanumeric())
             .collect();
-        if name != "ALL" && !seen.contains(&name) {
+        if name != "ALL" {
+            found.push((at, name));
+        }
+    }
+    for (call, name) in MOUNTED_BY_CALL {
+        let at = body
+            .find(call)
+            .unwrap_or_else(|| panic!("ui_layers no longer mounts {name} by {call}"));
+        found.push((at, name.to_string()));
+    }
+    found.sort();
+    let mut seen: Vec<String> = Vec::new();
+    for (_, name) in found {
+        if !seen.contains(&name) {
             seen.push(name);
         }
     }
     seen
 }
 
+/// L-141, closed by owner decision 25: `Overlay::ALL` (topmost first) is the
+/// order `ui_layers` mounts the layers in (bottom first), so the layer that
+/// takes keys and Back is the one on top of the screen. Fails naming the first
+/// pair that disagrees. Every overlay in `ALL` is compared except the ones in
+/// `NOT_A_LAYER_OF_UI_LAYERS`, so a layer that stops being found (renamed,
+/// moved behind a helper) fails here instead of dropping out of the check.
 #[test]
-fn the_layers_are_mounted_in_a_different_order_than_overlay_all_for_vod_and_recordings_l141() {
+fn the_layers_are_mounted_in_the_order_overlay_all_declares_l141() {
     let layers = mounted_bottom_first(&read("src/shell/app.rs"));
-    // Pinned as mounted today (overlays that name themselves in `ui_layers`;
-    // the Parental, startup-failure, quit and keep-picture layers are mounted
-    // without naming their overlay, and the channel list's is `channels_view`).
-    assert_eq!(
-        layers,
-        [
-            "Sports",
-            "ChannelPicker",
-            "Search",
-            "Menu",
-            "Description",
-            "Chooser",
-            "FavoritesEditor",
-            "Settings",
-            "PlaylistMenu",
-            "Vod",
-            "Recordings",
-            "GuideAssign",
-            "Playlists",
-            "RemoteEditor",
-            "CustomGroups",
-            "Organization",
-            "GuideSources",
-            "GuideInspection",
-            "GuideRepair",
-            "Wizard",
-            "RestoreReview",
-            "DeviceSync",
-            "AppUpdate",
-            "CastPairing",
-            "Leave",
-        ]
-    );
-    // Against `Overlay::ALL` (topmost first): every pair where the layer
-    // mounted higher is listed lower.
     let all = overlay_all(&read("src/kit/overlay.rs"));
+    let mut expected: Vec<&String> = all
+        .iter()
+        .filter(|name| !NOT_A_LAYER_OF_UI_LAYERS.contains(&name.as_str()))
+        .collect();
+    let mut compared: Vec<&String> = layers.iter().collect();
+    expected.sort();
+    compared.sort();
+    assert_eq!(
+        compared, expected,
+        "the overlays compared are every overlay but NOT_A_LAYER_OF_UI_LAYERS"
+    );
     let rank = |name: &str| {
         all.iter()
             .position(|n| n == name)
-            .unwrap_or_else(|| panic!("{name} is not in Overlay::ALL"))
+            .unwrap_or_else(|| panic!("{name} is mounted in ui_layers but is not in Overlay::ALL"))
     };
     let mut disagreements = Vec::new();
     for (i, below) in layers.iter().enumerate() {
         for above in &layers[i + 1..] {
             if rank(above) > rank(below) {
-                disagreements.push(format!("{above} is mounted over {below}, ALL has it under"));
+                disagreements.push(format!(
+                    "{above} is mounted over {below} in ui_layers, but Overlay::ALL lists \
+                     {above} below {below}"
+                ));
             }
         }
     }
-    assert_eq!(
-        disagreements.len(),
-        16,
-        "Vod and Recordings are mounted below eight guide-management screens that \
-         Overlay::ALL puts below them: {disagreements:#?}"
-    );
     assert!(
-        disagreements
-            .iter()
-            .all(|line| line.ends_with("over Vod, ALL has it under")
-                || line.ends_with("over Recordings, ALL has it under")),
-        "{disagreements:#?}"
+        disagreements.is_empty(),
+        "ui_layers' mount order and Overlay::ALL disagree: {disagreements:#?}"
     );
 }

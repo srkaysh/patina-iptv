@@ -81,6 +81,46 @@ pub enum BlockKind {
     Group,
 }
 
+/// How the block of a channel or group reads to the viewer, from its kind
+/// and its [`Block`]. A channel can be blocked itself or only through its
+/// group; a group is blocked or not.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BlockReading {
+    Unblocked,
+    Blocked,
+    /// A channel blocked only through its group.
+    ByGroup,
+}
+
+impl BlockReading {
+    pub fn of(kind: BlockKind, block: Block) -> Self {
+        match (kind, block) {
+            (_, Block::None) => Self::Unblocked,
+            (BlockKind::Channel, Block::Group) => Self::ByGroup,
+            _ => Self::Blocked,
+        }
+    }
+
+    /// What a toggle of this entry's own block does.
+    pub fn toggle(self) -> BlockToggle {
+        match self {
+            Self::ByGroup => BlockToggle::BlockedByGroup,
+            Self::Unblocked => BlockToggle::Set { blocked: true },
+            Self::Blocked => BlockToggle::Set { blocked: false },
+        }
+    }
+}
+
+/// The outcome of toggling the block of a channel or group.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BlockToggle {
+    /// Its group blocks the channel: the channel's own block cannot be
+    /// toggled until the group is unblocked.
+    BlockedByGroup,
+    /// Block or unblock the entry itself.
+    Set { blocked: bool },
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Item {
     pub id: String,
@@ -101,4 +141,30 @@ pub enum Edit {
     ShowSelected,
     HideAll,
     ShowAll,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_block_reads_and_toggles_by_kind_and_state() {
+        // (kind, block, reading, toggle)
+        use BlockKind::{Channel, Group};
+        use BlockReading::{Blocked, ByGroup, Unblocked};
+        let set = |blocked| BlockToggle::Set { blocked };
+        for (kind, block, reading, toggle) in [
+            (Channel, Block::None, Unblocked, set(true)),
+            (Channel, Block::Channel, Blocked, set(false)),
+            // Only through its group: the channel's own block is refused.
+            (Channel, Block::Group, ByGroup, BlockToggle::BlockedByGroup),
+            // A group is blocked itself or not, never by a group.
+            (Group, Block::None, Unblocked, set(true)),
+            (Group, Block::Group, Blocked, set(false)),
+            (Group, Block::Channel, Blocked, set(false)),
+        ] {
+            assert_eq!(BlockReading::of(kind, block), reading, "{kind:?} {block:?}");
+            assert_eq!(reading.toggle(), toggle, "{kind:?} {block:?}");
+        }
+    }
 }

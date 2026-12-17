@@ -91,11 +91,12 @@ impl Overlay {
         }
     }
 
-    /// Every overlay, topmost layer first.
+    /// Every overlay, topmost layer first: the order `ui_layers` mounts them
+    /// in, reversed (guarded by `architecture::back_layers`).
     pub(crate) const ALL: [Overlay; 31] = [
-        Overlay::QuitConfirm,
         Overlay::Leave,
         Overlay::KeepPictureMode,
+        Overlay::QuitConfirm,
         Overlay::StoreStartupFailure,
         Overlay::Parental,
         Overlay::CastPairing,
@@ -104,8 +105,6 @@ impl Overlay {
         Overlay::DeviceSync,
         Overlay::RestoreReview,
         Overlay::Wizard,
-        Overlay::Recordings,
-        Overlay::Vod,
         Overlay::GuideRepair,
         Overlay::GuideInspection,
         Overlay::GuideSources,
@@ -114,6 +113,8 @@ impl Overlay {
         Overlay::RemoteEditor,
         Overlay::Playlists,
         Overlay::GuideAssign,
+        Overlay::Recordings,
+        Overlay::Vod,
         Overlay::PlaylistMenu,
         Overlay::Settings,
         Overlay::FavoritesEditor,
@@ -231,6 +232,31 @@ mod tests {
             Overlay::top(|overlay| [Overlay::Settings, Overlay::GuideAssign].contains(&overlay)),
             Some(Overlay::GuideAssign),
         );
+        // Vod and Recordings are under the guide-management screens, as drawn.
+        for above in [
+            Overlay::GuideAssign,
+            Overlay::Playlists,
+            Overlay::GuideRepair,
+        ] {
+            for below in [Overlay::Vod, Overlay::Recordings] {
+                assert_eq!(
+                    Overlay::top(|overlay| [below, above].contains(&overlay)),
+                    Some(above),
+                );
+            }
+        }
+        assert_eq!(
+            Overlay::top(|overlay| [Overlay::Vod, Overlay::Recordings].contains(&overlay)),
+            Some(Overlay::Recordings),
+        );
+        // The quit confirmation is under the keep-picture-mode prompt and the
+        // question before leaving, as drawn.
+        for above in [Overlay::KeepPictureMode, Overlay::Leave] {
+            assert_eq!(
+                Overlay::top(|overlay| [Overlay::QuitConfirm, above].contains(&overlay)),
+                Some(above),
+            );
+        }
     }
 
     #[test]
