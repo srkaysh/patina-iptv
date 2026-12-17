@@ -1200,7 +1200,13 @@ needs at the current text size, not from the device type.
   20 → 14), with the system font scale still on top. For now a phone (smallest
   width under 600 dp, not a TV) runs in landscape (#168), either side as the
   rotation lock allows, until portrait has its own design. Tablets, an unfolded
-  phone and TVs rotate freely.
+  phone and TVs rotate freely. The one exception is Sports (owner, 2026-12-16):
+  while its hub is on screen the app asks the host for landscape (the device
+  observer's `landscape` prop) and Android holds it on either side past the
+  rotation lock, on phones and tablets alike; a TV, split screen and picture in
+  picture are left alone, and the app gives the orientation back when the hub
+  closes. Windows a host cannot turn (a desktop window, iPad for now) keep the
+  portrait agenda layout when they are taller than wide.
 - **Now:** the guide's header (`iptv_app::layout::GuideHeader`) puts its date and
   time ruler under the preview and focused program in Compact, and in Medium where
   the program needs more room. The preview stays top left and shrinks to leave
