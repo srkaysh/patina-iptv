@@ -334,6 +334,12 @@ fn score_privacy_violations(file: &str, source: &str) -> Vec<String> {
             ("replay_protects_scores" | "live_score_privacy" | "score_safe_listing", _) => {
                 "ask root::sports_watch for the whole decision"
             }
+            // The hub's facts: read once, in `SportsStore::hub_facts` and
+            // `event_facts`, and passed to the table in
+            // `iptv_presentation::sports::score_privacy`.
+            ("hide_playback_results" | "replay_event" | "replay_shields", _) => {
+                "read the hub's facts through SportsStore::hub_facts or event_facts"
+            }
             _ => continue,
         };
         let caller = functions
@@ -347,7 +353,16 @@ fn score_privacy_violations(file: &str, source: &str) -> Vec<String> {
         let allowed = matches!(
             (name, file, caller),
             ("replay_protects_scores", "root/play_bar.rs", "details")
-        );
+        ) || (matches!(name, "hide_playback_results" | "replay_event")
+            && match file {
+                // The hooks' declaration, their defaults and the two readers.
+                "stores/sports.rs" => {
+                    matches!(caller, "hub_facts" | "event_facts" | "default" | "<module>")
+                }
+                // The hooks' wiring in the window.
+                "root/sports.rs" => true,
+                _ => false,
+            });
         if !allowed {
             problems.push(format!("{file}::{caller} uses {name} directly, {advice}"));
         }
@@ -382,6 +397,25 @@ fn score_privacy_check_distinguishes_delegation_from_assembly() {
     assert_eq!(
         score_privacy_violations("root/play_bar.rs", &details.replace("details", "show")).len(),
         1
+    );
+    let hub = "fn feed_label() { if (hooks.hide_playback_results)() && (hooks.replay_event)().is_none() {} }";
+    assert_eq!(
+        score_privacy_violations("stores/sports/options/panel.rs", hub).len(),
+        2
+    );
+    assert_eq!(
+        score_privacy_violations("screens/sports_view.rs", hub).len(),
+        2
+    );
+    let reader = "fn hub_facts() { ((hooks.hide_playback_results)(), (hooks.replay_event)()) }";
+    assert!(score_privacy_violations("stores/sports.rs", reader).is_empty());
+    assert_eq!(
+        score_privacy_violations(
+            "stores/sports.rs",
+            &reader.replace("hub_facts", "scores_for")
+        )
+        .len(),
+        2
     );
     let delegated = r#"
         // privacy.hides_playback()

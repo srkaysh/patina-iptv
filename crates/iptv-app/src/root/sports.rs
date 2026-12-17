@@ -187,12 +187,21 @@ pub(crate) fn visible(ui: Owner) -> bool {
         && crate::root::chrome::mode(ui) == crate::ViewMode::Guide
 }
 
+/// Whether Back from the video goes to the Sports hub: the hub is open under
+/// it, or it shows a game started there.
+pub(crate) fn preview_waits(ui: Owner) -> bool {
+    // Back in a player window never follows the main window's open hub.
+    crate::root::player::surface(ui) == Some(0)
+        && store(ui).is_some_and(|store| {
+            store.is_open() || (crate::root::sports_watch::hub_game(ui).is_some() && offered(ui))
+        })
+}
+
 /// Back from full screen: to the Sports hub, with the video carrying on
 /// in its preview, while the hub is open or a game started from it plays
 /// (`sports_watch`). The hub focuses the game playing.
 pub(crate) fn restore_preview(ui: Owner) -> bool {
-    // Back in a player window never follows the main window's open hub.
-    if crate::root::player::surface(ui) != Some(0) {
+    if !preview_waits(ui) {
         return false;
     }
     let Some(store) = store(ui) else {
@@ -200,9 +209,6 @@ pub(crate) fn restore_preview(ui: Owner) -> bool {
     };
     let playing = crate::root::sports_watch::returns_to_hub(ui);
     if !store.is_open() {
-        if playing.is_none() || !offered(ui) {
-            return false;
-        }
         open_hub(ui, false);
     }
     crate::root::sports_watch::abandon(ui);

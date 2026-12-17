@@ -336,6 +336,7 @@ root/pip.rs	request	command	-
 root/pip.rs	supported	decision	-
 root/pip.rs	ui_shown	fact	-
 root/play_bar.rs	activate	builder-or-workflow	-
+root/play_bar.rs	back_from	builder-or-workflow	-
 root/play_bar.rs	bind	builder-or-workflow	-
 root/play_bar.rs	build_play_bar_store	builder-or-workflow	-
 root/play_bar.rs	captures	decision	-
@@ -499,6 +500,7 @@ root/sports.rs	offered	builder-or-workflow	-
 root/sports.rs	open	command	-
 root/sports.rs	open_game_panel	builder-or-workflow	-
 root/sports.rs	open_reminder	builder-or-workflow	-
+root/sports.rs	preview_waits	builder-or-workflow	-
 root/sports.rs	restore_preview	builder-or-workflow	-
 root/sports.rs	return_from_game_guide	builder-or-workflow	-
 root/sports.rs	search_matches	builder-or-workflow	-
@@ -541,6 +543,7 @@ root/sports_watch.rs	confirm	forwarder	-
 root/sports_watch.rs	details_event	builder-or-workflow	-
 root/sports_watch.rs	game_panel_hides_results	builder-or-workflow	-
 root/sports_watch.rs	hide	forwarder	-
+root/sports_watch.rs	hub_game	builder-or-workflow	-
 root/sports_watch.rs	is_confirmed	builder-or-workflow	-
 root/sports_watch.rs	key	builder-or-workflow	-
 root/sports_watch.rs	kickoff	builder-or-workflow	-
@@ -559,8 +562,8 @@ root/sports_watch.rs	question	builder-or-workflow	-
 root/sports_watch.rs	rebind_replay	forwarder	-
 root/sports_watch.rs	replay_labels	builder-or-workflow	-
 root/sports_watch.rs	replay_playing_here	builder-or-workflow	-
-root/sports_watch.rs	replay_protects_scores	builder-or-workflow	-
-root/sports_watch.rs	returns_to_hub	builder-or-workflow	-
+root/sports_watch.rs	replay_protects_scores	forwarder	-
+root/sports_watch.rs	returns_to_hub	forwarder	-
 root/sports_watch.rs	score_privacy	builder-or-workflow	-
 root/sports_watch.rs	seek_replay	builder-or-workflow	-
 root/sports_watch.rs	stop_rejected_candidate	builder-or-workflow	-

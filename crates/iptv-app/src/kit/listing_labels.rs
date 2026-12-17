@@ -33,6 +33,17 @@ pub(crate) enum ScorePrivacy {
     HiddenPlayback,
 }
 
+impl From<iptv_presentation::sports::score_privacy::Privacy> for ScorePrivacy {
+    fn from(privacy: iptv_presentation::sports::score_privacy::Privacy) -> Self {
+        use iptv_presentation::sports::score_privacy::Privacy;
+        match privacy {
+            Privacy::Visible => Self::Visible,
+            Privacy::HiddenHistory => Self::HiddenHistory,
+            Privacy::HiddenPlayback => Self::HiddenPlayback,
+        }
+    }
+}
+
 impl ScorePrivacy {
     pub(crate) fn hides_playback(self) -> bool {
         self == Self::HiddenPlayback

@@ -33,6 +33,8 @@ const OTHER_GUIDE_TITLE: &str = "Red Valley vs Summit";
 
 #[path = "sports_admission_pins.rs"]
 mod admission_pins;
+#[path = "sports_lineup.rs"]
+mod lineup;
 #[path = "present_started_sports.rs"]
 mod present_started;
 #[path = "sports_state_regressions.rs"]
@@ -177,6 +179,34 @@ fn texts(app: &Headless, id: &str) -> Vec<String> {
         .filter(|node| !node.hidden && node.test_id.as_deref() == Some(id))
         .filter_map(|node| node.text.map(|text| text.text.text.to_string()))
         .collect()
+}
+
+#[test]
+fn a_tablets_back_button_over_a_game_from_the_hub_returns_to_the_hub() {
+    let Some(home) = sports_home!() else { return };
+    let server = streams();
+    let mut fixture = launch_prepared(
+        home,
+        &server,
+        false,
+        two_live_games(crate::support::now(), true),
+        |_, _| {},
+        |config| {
+            config.environment.idiom = nsh_core::platform::Idiom::Pad;
+            config.viewport =
+                nsh_core::Size::new(nsh_core::prelude::px(1180.0), nsh_core::prelude::px(820.0));
+        },
+    );
+    let app = &mut fixture.app;
+    let playing = watch_from_the_hub(app);
+    if !app.screen().matches("id:play-bar-back").unwrap() {
+        step(app.press("id:video"));
+    }
+    step(app.wait_for("id:play-bar-back"));
+    crate::tablet_journey::back_says(app, "Sports");
+    step(app.press("id:play-bar-back"));
+    step(app.wait_for("id:sports-screen"));
+    assert_eq!(iptv_app::player_opens(0), playing);
 }
 
 #[test]

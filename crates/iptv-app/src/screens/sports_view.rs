@@ -327,10 +327,7 @@ fn preview_card(
                                 "Preview · OK for full screen"
                             })
                             .to_owned()
-                        } else if !fixture_art
-                            && (store.scores(None) == Scores::Hidden
-                                || store.hub_header().preview_shielded)
-                        {
+                        } else if !fixture_art && store.hub_header().generic_caption {
                             tr("Current preview").to_owned()
                         } else {
                             label()
