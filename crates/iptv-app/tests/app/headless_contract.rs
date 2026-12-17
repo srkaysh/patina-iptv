@@ -65,6 +65,43 @@ fn ShortTimerApp() -> impl IntoElement {
     }))
 }
 
+/// How long [`LongTimerApp`]'s timer runs: far more app time than a wait that
+/// passes real time can carry the clock through before a test reads it.
+const LONG_TIMER_MS: u64 = 60_000;
+
+/// An app with one long timer, armed as it mounts.
+#[component]
+fn LongTimerApp() -> impl IntoElement {
+    let fired = signal(false);
+    let _timer = set_timeout(Duration::from_millis(LONG_TIMER_MS), move || {
+        fired.set(true);
+    });
+    view().child(text(move || {
+        if fired.get() {
+            "Timer fired"
+        } else {
+            "Waiting"
+        }
+    }))
+}
+
+/// The app clock's wall time at which [`LongTimerApp`]'s timer comes due, as
+/// the engine says it, not as the test works it out: a manual clock moves
+/// while a first wait passes real time, and the engine arms a timer from its
+/// own frame time, which can stand a frame behind the clock.
+fn long_timer_due_ms(app: &mut Headless) -> f64 {
+    app.wait_for("text:Waiting").unwrap();
+    let left = app
+        .next_app_timer()
+        .expect("the engine has the timer pending");
+    assert!(
+        left > Duration::from_millis(LONG_TIMER_MS / 2)
+            && left <= Duration::from_millis(LONG_TIMER_MS),
+        "the next app timer is the long timer, due in {left:?}"
+    );
+    app.clock().unix_ms() + left.as_secs_f64() * 1000.0
+}
+
 #[component]
 fn StaticApp() -> impl IntoElement {
     view().child(text("Steady"))
@@ -690,19 +727,17 @@ fn fast_forward_to_the_moment_it_stands_at_moves_nothing_and_a_past_moment_fails
 
 #[test]
 fn run_until_past_runs_a_timer_due_a_fraction_after_the_moment() {
-    // The app's 10 ms timer is armed as it mounts, at app time zero, so it
-    // comes due 10 ms after the clock's origin.
-    let origin_ms = 123.456_789;
-    let due_ms = origin_ms + 10.0;
-    let mut control = fractional_clock_app(Root::of::<ShortTimerApp>(), 123_456_789);
+    // Control: the due moment read from the app is the moment the timer runs.
+    let mut control = fractional_clock_app(Root::of::<LongTimerApp>(), 123_456_789);
+    let due_ms = long_timer_due_ms(&mut control);
+    control.fast_forward_to(due_ms - 0.001).unwrap();
     control.wait_for("text:Waiting").unwrap();
-    assert!((control.clock().unix_ms() - origin_ms).abs() < 1e-6);
     control.fast_forward_to(due_ms + 0.001).unwrap();
     control.wait_for("text:Timer fired").unwrap();
 
     // A moment a fraction of a millisecond before the timer comes due.
-    let mut app = fractional_clock_app(Root::of::<ShortTimerApp>(), 123_456_789);
-    app.wait_for("text:Waiting").unwrap();
+    let mut app = fractional_clock_app(Root::of::<LongTimerApp>(), 123_456_789);
+    let due_ms = long_timer_due_ms(&mut app);
     let at = due_ms - 0.000_5;
     app.fast_forward_to(at).unwrap();
     assert!(app.clock().unix_ms() >= at);
@@ -739,14 +774,18 @@ fn run_until_past_does_not_return_before_the_moment_and_stops_a_frame_after_it()
         err.contains("never happened in 350 ms of app time"),
         "unexpected error: {err}"
     );
-    assert_eq!(
-        app.clock().now().saturating_duration_since(start),
-        Duration::from_millis(350),
-        "the limit is the time left and one frame"
+    let moved = app.clock().now().saturating_duration_since(start);
+    assert!(
+        (Duration::from_millis(350)..Duration::from_millis(350) + Duration::from_micros(10))
+            .contains(&moved),
+        "the limit is the time left and one frame, moved {moved:?}"
     );
 
-    // A moment already past leaves one frame for `done`.
-    let mut app = fractional_clock_app(Root::of::<ShortTimerApp>(), 123_456_789);
+    // A moment already past leaves one frame for `done`: the timer, due 50 ms
+    // after the jump, runs within it.
+    let mut app = fractional_clock_app(Root::of::<LongTimerApp>(), 123_456_789);
+    let due_ms = long_timer_due_ms(&mut app);
+    app.fast_forward_to(due_ms - 50.0).unwrap();
     app.wait_for("text:Waiting").unwrap();
     let at = app.clock().unix_ms() - 5.0;
     app.run_until_past(at, "the timer fires", |screen| screen.shows("Timer fired"))
