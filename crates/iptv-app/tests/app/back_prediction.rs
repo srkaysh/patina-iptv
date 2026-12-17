@@ -26,6 +26,8 @@ fn snapshot(app: &mut Headless) -> (Vec<String>, bool) {
         .screen()
         .texts()
         .into_iter()
+        // The input-timing readout counts every key, Escape included.
+        .filter(|text| !text.starts_with("keys "))
         .map(str::to_owned)
         .collect();
     (texts, iptv_app::player_has_source(0))
