@@ -2370,13 +2370,23 @@ impl SportsStore {
         if let Some(event) = &event {
             let participants = &event.participants;
             let followed = &snapshot.follows.teams;
+            // A game stays listed while one of its teams is shown, so the
+            // menu of a layout that names no team must not pick a hidden one.
+            let preferences = self.organization.get();
+            let shown = |entry: &&iptv_core::sports::Team| {
+                preferences
+                    .as_ref()
+                    .is_none_or(|preferences| !preferences.hidden_teams.contains_key(&entry.key))
+            };
             let target = team
                 .and_then(|key| participants.iter().find(|entry| &entry.key == key))
                 .or_else(|| {
                     participants
                         .iter()
+                        .filter(shown)
                         .find(|entry| followed.contains(&entry.key))
                 })
+                .or_else(|| participants.iter().find(shown))
                 .or_else(|| participants.first());
             if let Some(target) = target {
                 let state = toggle_follow(followed.contains(&target.key));

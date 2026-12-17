@@ -390,22 +390,22 @@ fn the_game_menu_targets_a_team_that_is_still_shown() {
     };
     assert_eq!(
         target(&[], &[]),
-        [hidden.clone()],
+        std::slice::from_ref(&hidden),
         "nothing hidden: the first team"
     );
     assert_eq!(
         target(&[&hidden], &[]),
-        [shown.clone()],
+        std::slice::from_ref(&shown),
         "the first team hidden: the other"
     );
     assert_eq!(
         target(&[&hidden], &[&hidden]),
-        [shown.clone()],
+        std::slice::from_ref(&shown),
         "a followed team that is hidden is not the target"
     );
     assert_eq!(
         target(&[&hidden], &[&shown]),
-        [shown],
+        std::slice::from_ref(&shown),
         "the followed team still shown stays the target"
     );
 }

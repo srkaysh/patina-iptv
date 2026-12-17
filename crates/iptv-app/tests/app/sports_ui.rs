@@ -660,6 +660,17 @@ fn the_compact_rail_reveals_remote_focus_and_team_options_preserve_game_details(
     step(app.press("id:sports-agenda-groups >> role:tab[NBA]"));
     step(app.wait_for(options));
     step(app.wait_for("role:button[Bayview – Red Valley]"));
+
+    // The agenda names no team, so the game's menu must pick the one still
+    // shown: Team options is about Summit, and hiding it, the last team,
+    // is what removes the game.
+    step(app.press(options));
+    wait_text(&mut app, "menu-title", "Northport – Summit");
+    step(app.press(team));
+    wait_text(&mut app, "menu-title", "Summit");
+    step(app.press(hide));
+    step(app.wait_for_gone(options, Duration::from_secs(3)));
+    step(app.wait_for("role:button[Bayview – Red Valley]"));
 }
 
 #[test]
