@@ -431,6 +431,92 @@ fn score_privacy_check_distinguishes_delegation_from_assembly() {
     }
 }
 
+/// The external-player route reads once whether a start is a guide archive
+/// choice (`open_from`) and passes that on to
+/// `iptv_presentation::external_player::unresolved`. No other code under
+/// `stores/`, `root/` or `playback/` asks a `choice` for its presence, and the
+/// route's own file asks once.
+fn external_route_violations(file: &str, source: &str) -> Vec<String> {
+    if file.ends_with("/tests.rs") || file.ends_with("_tests.rs") {
+        return Vec::new();
+    }
+    if !(file.starts_with("stores/") || file.starts_with("root/") || file.starts_with("playback/"))
+    {
+        return Vec::new();
+    }
+    let production = shipped(source);
+    if !production.contains("external_player::") && file != "playback/external_player.rs" {
+        return Vec::new();
+    }
+    let tokens = rust_tokens(&production);
+    let functions = fn_items(&tokens);
+    let mut reads = Vec::new();
+    for (i, window) in tokens.windows(3).enumerate() {
+        if window[0] == "choice" && window[1] == "." && matches!(window[2], "is_some" | "is_none") {
+            let caller = functions
+                .iter()
+                .rev()
+                .find(|f| (f.body.0..f.body.1).contains(&i))
+                .map_or("<module>", |f| f.name);
+            reads.push(caller);
+        }
+    }
+    if file == "playback/external_player.rs" {
+        if reads == ["open_from"] {
+            return Vec::new();
+        }
+        return vec![format!(
+            "{file} reads whether a start is an archive choice {} times (in {reads:?}); read it once in open_from and pass it to unresolved",
+            reads.len()
+        )];
+    }
+    reads
+        .into_iter()
+        .map(|caller| {
+            format!(
+                "{file}::{caller} asks a choice whether it is present; the external route owns that"
+            )
+        })
+        .collect()
+}
+
+#[test]
+fn the_external_route_reads_its_archive_choice_once() {
+    let (root, files) = app_sources();
+    let mut problems = Vec::new();
+    for file in files {
+        let source = std::fs::read_to_string(&file).unwrap();
+        problems.extend(external_route_violations(&file_name(&root, &file), &source));
+    }
+    assert!(problems.is_empty(), "{}", problems.join("\n"));
+}
+
+#[test]
+fn external_route_check_catches_a_second_read_and_other_readers() {
+    let route = "playback/external_player.rs";
+    let once = "fn open_from() { let archive = choice.is_some(); }";
+    assert!(external_route_violations(route, once).is_empty());
+    let twice = "fn open_from() { let a = choice.is_some(); if choice.is_none() {} }";
+    assert_eq!(external_route_violations(route, twice).len(), 1);
+    let elsewhere = "fn next() { if choice.is_some() { external_player::open_archive(ui) } }";
+    assert_eq!(
+        external_route_violations("root/guide.rs", elsewhere).len(),
+        1
+    );
+    assert_eq!(
+        external_route_violations("stores/guide.rs", elsewhere).len(),
+        1
+    );
+    let unrelated = "fn next() { if choice.is_some() { go() } }";
+    assert!(external_route_violations("root/guide.rs", unrelated).is_empty());
+    let test_code = r#"
+        fn shipped() { external_player::x(); }
+        #[cfg(test)]
+        mod tests { fn t() { choice.is_some(); } }
+    "#;
+    assert!(external_route_violations("root/guide.rs", test_code).is_empty());
+}
+
 /// Cast's raw facts a file must not read: Cast answers through
 /// `CastStore::destination` (the play bar's Cast and AirPlay buttons) and
 /// `CastStore::transport_owner` (who answers the transport keys).
