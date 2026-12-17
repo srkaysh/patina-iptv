@@ -670,7 +670,6 @@ root/live_tune/selection.rs	root::player::playback
 root/live_tune/selection.rs	root::player::playing
 root/live_tune/selection.rs	root::player::try_player
 root/live_tune/selection.rs	root::shared::data_version
-root/live_tune/selection.rs	root::sports_tune::staged_on_main
 root/live_tune/selection.rs	root::sports_tune::wake_deferred_tile_prompts
 root/live_tune/selection.rs	root::sports_watch::bind_replay
 root/live_tune/selection.rs	root::sports_watch::on_outcome

@@ -1,6 +1,7 @@
 //! Live-tune root coordinator: pairs parental verification (`ParentalStore`),
-//! atomic runtime admission + capacity reservation
-//! (`Runtime::admit_and_reserve_viewing`), and playback start across surfaces.
+//! the two-phase admission pipeline (`guards`, `reserve`, `commit` over
+//! `Runtime::reserve_viewing_for` and `commit_viewing`), and playback start
+//! across surfaces.
 //!
 //! A denied, capacity-full, superseded, or late-returning tune never revokes
 //! the previous channel's parental unlock or starts playback on another
@@ -18,7 +19,9 @@ use iptv_presentation::playback::{LiveHistoryTiming, Outcome, Reopen};
 use iptv_presentation::playback_health::Health;
 use iptv_runtime::Runtime;
 use iptv_runtime::model::{LiveViewingCapacity, StreamPurpose};
-use iptv_runtime::parental::{VerifiedGrant, ViewingAdmission};
+use iptv_runtime::parental::{
+    Committed, Held, Refused, Reserved, VerifiedGrant, ViewingKind, ViewingRequest,
+};
 #[cfg(test)]
 use nsh_core::prelude::use_context;
 use nsh_core::prelude::{Owner, set_interval};
@@ -871,13 +874,7 @@ impl Tune {
         };
         #[cfg(feature = "test-support")]
         crate::test_support::playback::record_tune_request(surface);
-        if nsh_core::prelude::untracked(|| crate::root::cast::is_busy(ui)) {
-            crate::kit::toast::notify(crate::kit::i18n::tr(
-                "Wait for the current cast request to finish.",
-            ));
-            return PlayAdmission::Rejected;
-        }
-        if playback != Playback::Live && crate::root::cast::refuse_local_playback(ui) {
+        if !cast_allows(ui, playback) {
             return PlayAdmission::Rejected;
         }
         crate::playback::external_player::cancel_pending(ui);
@@ -1108,15 +1105,74 @@ fn no_window_capacity(surface: usize) {
     );
 }
 
+/// One start, as the admission pipeline sees it.
+#[derive(Clone, Copy)]
+struct Step<'a> {
+    surface: usize,
+    channel: usize,
+    playback: Playback,
+    /// The tune a delayed answer continues; `None` for a multiview tile.
+    tune: Option<&'a Tune>,
+    /// Whether a secondary window may still wait for a closing slot.
+    can_wait: bool,
+}
+
+/// What [`reserve`] holds for [`commit`].
+struct Admission {
+    held: Held,
+    source: Option<(iptv_library::SourceId, String)>,
+    target: Option<Target>,
+    /// The channel surface 0 leaves, when it changes.
+    leaving: Option<Target>,
+    grant: Option<VerifiedGrant>,
+    /// Keeps a PIN prompt tied to this start.
+    ticket: u64,
+}
+
+fn viewing_request<'a>(
+    step: Step<'_>,
+    source: &'a Option<(iptv_library::SourceId, String)>,
+    target: &'a Option<Target>,
+) -> ViewingRequest<'a> {
+    ViewingRequest {
+        surface: step.surface,
+        source: source.as_ref().map(|(s, k)| (*s, k.as_str())),
+        kind: if matches!(step.playback, Playback::Live) {
+            ViewingKind::Live
+        } else {
+            ViewingKind::Archive
+        },
+        target: target.as_ref(),
+    }
+}
+
+/// The cast checks of a tune, each refusal with its notice.
+fn cast_allows(ui: Owner, playback: Playback) -> bool {
+    if nsh_core::prelude::untracked(|| crate::root::cast::is_busy(ui)) {
+        crate::kit::toast::notify(crate::kit::i18n::tr(
+            "Wait for the current cast request to finish.",
+        ));
+        return false;
+    }
+    playback == Playback::Live || !crate::root::cast::refuse_local_playback(ui)
+}
+
+/// The checks a start must pass, run by both phases so no caller can skip the
+/// re-check. They change nothing; a refusal shows its notice. A tile has no
+/// cast check, only the guide's block.
+fn guards(ui: Owner, step: Step<'_>) -> bool {
+    (step.tune.is_none() || cast_allows(ui, step.playback))
+        && crate::playback::player::allow_guide_channel(step.channel)
+}
+
 /// Single synchronous admission-and-reservation gate for `Ui::play` and
-/// `player::start_surface`.
+/// `player::start_surface`: [`reserve`], then [`commit`] with nothing between.
 ///
-/// Returns `Admitted` only when parental admission and viewing capacity reservation
-/// both succeed on `surface` (atomically consuming `grant` and leaving the
-/// previous channel on surface 0 if different). On
-/// [`ViewingAdmission::ParentalRequired`], opens the window's parental prompt
-/// in grant-handoff mode and retries with the resulting [`VerifiedGrant`] if
-/// the tune is still current.
+/// Returns `Admitted` only when parental admission and viewing capacity
+/// reservation both succeed on `surface` (consuming `grant` and leaving the
+/// previous channel on surface 0 if different). When the PIN is needed, opens
+/// the window's parental prompt in grant-handoff mode and retries with the
+/// resulting [`VerifiedGrant`] if the tune is still current.
 fn admit_and_reserve_for_play(
     ui: nsh_core::prelude::Owner,
     surface: usize,
@@ -1126,6 +1182,37 @@ fn admit_and_reserve_for_play(
     tune: Option<&Tune>,
     can_wait: bool,
 ) -> PlayAdmission {
+    let step = Step {
+        surface,
+        channel,
+        playback,
+        tune,
+        can_wait,
+    };
+    match reserve(ui, step, grant) {
+        Ok(admission) => commit(ui, step, admission),
+        Err(stopped) => stopped,
+    }
+}
+
+/// Phase one: the guards, a secondary window's capacity pre-wait, then the
+/// runtime's PIN check and reservation. `Err` is a start that stops here:
+/// refused, or pending a slot or a PIN.
+fn reserve(
+    ui: Owner,
+    step: Step<'_>,
+    grant: Option<VerifiedGrant>,
+) -> Result<Admission, PlayAdmission> {
+    if !guards(ui, step) {
+        return Err(PlayAdmission::Rejected);
+    }
+    let Step {
+        surface,
+        channel,
+        playback,
+        tune,
+        can_wait,
+    } = step;
     let tune_epoch = LiveTuneEpoch::of(ui);
     // A tile's authorization cannot consume the main tune's continuation.
     let auxiliary = tune.is_none();
@@ -1168,11 +1255,11 @@ fn admit_and_reserve_for_play(
                             ui.run(|| tune.dispatch(ui, channel, playback, grant, false));
                         }
                     });
-                    return PlayAdmission::Pending;
+                    return Err(PlayAdmission::Pending);
                 }
                 LiveViewingCapacity::Full | LiveViewingCapacity::Closing => {
                     no_window_capacity(surface);
-                    return PlayAdmission::Rejected;
+                    return Err(PlayAdmission::Rejected);
                 }
             }
         }
@@ -1192,56 +1279,100 @@ fn admit_and_reserve_for_play(
         None
     };
 
-    match owner.admit_and_reserve_viewing(
-        surface,
-        source.as_ref().map(|(s, k)| (*s, k.as_str())),
-        matches!(playback, Playback::Live),
-        target.as_ref(),
-        leaving.as_ref(),
-        grant,
-    ) {
-        ViewingAdmission::Admitted => PlayAdmission::Admitted,
-        ViewingAdmission::CapacityFull if surface != 0 => {
-            no_window_capacity(if secondary { surface } else { 0 });
-            PlayAdmission::Rejected
-        }
-        ViewingAdmission::CapacityFull => {
-            crate::kit::toast::notify(crate::kit::i18n::tr(
-                "No provider connection available while recording; stop a recording or check Streams at once",
-            ));
-            PlayAdmission::Rejected
-        }
-        ViewingAdmission::ParentalRequired(required) => {
-            let scope =
-                tune.and_then(|t| t.reply.as_ref().map(|r| (r.current.clone(), t.request.id)));
-            let still_current = move || {
-                if let Some((current, id)) = &scope
-                    && !current()
-                {
-                    if ui.is_live() {
-                        retire(ui, *id);
-                    }
-                    return false;
-                }
-                tune_epoch.is_none_or(|epoch| {
-                    if auxiliary {
-                        epoch.auxiliary_current(ticket)
-                    } else {
-                        epoch.is_current(ticket)
-                    }
-                })
-            };
-            prompt_for_tune(
-                ui,
-                surface,
-                required,
-                channel,
-                playback,
-                tune,
-                still_current,
-            )
-        }
+    match owner.reserve_viewing_for(&viewing_request(step, &source, &target), grant.as_ref()) {
+        Reserved::Held(held) => Ok(Admission {
+            held,
+            source,
+            target,
+            leaving,
+            grant,
+            ticket,
+        }),
+        Reserved::CapacityFull => Err(capacity_full(step)),
+        Reserved::ParentalRequired(required) => Err(prompt(ui, step, ticket, required)),
     }
+}
+
+/// Phase two: the guards again, then the runtime's grant and parental
+/// bookkeeping.
+fn commit(ui: Owner, step: Step<'_>, admission: Admission) -> PlayAdmission {
+    let owner = crate::wiring::runtime_owner::runtime();
+    let Admission {
+        held,
+        source,
+        target,
+        leaving,
+        grant,
+        ticket,
+    } = admission;
+    if !guards(ui, step) {
+        owner.release_viewing_reservation(held);
+        return PlayAdmission::Rejected;
+    }
+    let request = viewing_request(step, &source, &target);
+    match owner.commit_viewing(held, &request, grant, leaving.as_ref()) {
+        Ok(Committed) => PlayAdmission::Admitted,
+        Err(Refused::ParentalRequired(required)) => {
+            // Releasing is by revision and idempotent; do not rely on the
+            // runtime having done it.
+            owner.release_viewing_reservation(held);
+            prompt(ui, step, ticket, required)
+        }
+        // A newer start holds the surface now.
+        Err(Refused::Superseded) => PlayAdmission::Rejected,
+    }
+}
+
+fn capacity_full(step: Step<'_>) -> PlayAdmission {
+    if step.surface != 0 {
+        let secondary = step.tune.is_some();
+        no_window_capacity(if secondary { step.surface } else { 0 });
+    } else {
+        crate::kit::toast::notify(crate::kit::i18n::tr(
+            "No provider connection available while recording; stop a recording or check Streams at once",
+        ));
+    }
+    PlayAdmission::Rejected
+}
+
+/// Opens the PIN prompt for a start either phase turned back.
+fn prompt(ui: Owner, step: Step<'_>, ticket: u64, required: Target) -> PlayAdmission {
+    let Step {
+        surface,
+        channel,
+        playback,
+        tune,
+        ..
+    } = step;
+    let tune_epoch = LiveTuneEpoch::of(ui);
+    let auxiliary = tune.is_none();
+    let scope = tune.and_then(|t| t.reply.as_ref().map(|r| (r.current.clone(), t.request.id)));
+    let still_current = move || {
+        if let Some((current, id)) = &scope
+            && !current()
+        {
+            if ui.is_live() {
+                retire(ui, *id);
+            }
+            return false;
+        }
+        tune_epoch.is_none_or(|epoch| {
+            if auxiliary {
+                epoch.auxiliary_current(ticket)
+            } else {
+                epoch.is_current(ticket)
+            }
+        })
+    };
+    prompt_for_tune(
+        ui,
+        surface,
+        required,
+        channel,
+        playback,
+        tune,
+        still_current,
+    )
 }
 
 fn prompt_for_tune(
