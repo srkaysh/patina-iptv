@@ -3584,6 +3584,30 @@ fn team_feeds_bulk_save_individual_override_and_reset_keep_trust_first() {
     );
 }
 
+/// With nothing saved, OK takes the first listed feed while the panel's
+/// order, which the failover follows, puts the favorite first.
+#[test]
+fn ok_takes_the_listed_feed_where_the_panel_ranks_the_favorite_first() {
+    with_store(
+        Hooks {
+            favorite_channel: Rc::new(|option| option.name == "Generated Favorite"),
+            ..Default::default()
+        },
+        |store| {
+            let live = event("generated", -600, EventStatus::Live);
+            let listed = choice(&live, "Generated Listed");
+            let favorite = choice(&live, "Generated Favorite");
+            store.publish(Some(Snapshot {
+                events: vec![live.clone()],
+                options: vec![listed.clone(), favorite.clone()],
+                ..Snapshot::default()
+            }));
+            assert_eq!(store.preferred_live_choice(&live.key), Some(listed));
+            assert_eq!(store.choices(&live.key, ChoiceOrder::PANEL)[0], favorite);
+        },
+    );
+}
+
 #[test]
 fn a_preferred_live_only_feed_keeps_the_hidden_scores_start_over_prompt() {
     with_store(Hooks::default(), |store| {

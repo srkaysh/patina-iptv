@@ -764,6 +764,17 @@ fn game_state_at(status: Option<EventStatus>, start: i64, now: i64) -> GameState
     }
 }
 
+/// Today's state of the game on screen keeps saying Live for one the source
+/// never reported, however long past its slot; the Live games strip drops it.
+#[cfg(test)]
+#[test]
+fn an_unreported_game_stays_live_on_screen_after_its_listing() {
+    for status in [None, Some(EventStatus::Unknown), Some(EventStatus::Scheduled)] {
+        assert_eq!(game_state_at(status, 10, 100_000), GameState::Live);
+        assert_eq!(game_state_at(status, 10, 9), GameState::Upcoming);
+    }
+}
+
 #[cfg(test)]
 #[test]
 fn postponed_and_canceled_games_keep_their_status_after_the_listing_starts() {
