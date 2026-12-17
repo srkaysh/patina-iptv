@@ -17,6 +17,8 @@ pub(crate) mod sports_fixture;
 #[cfg(feature = "test-support")]
 pub(crate) mod sports_nba_fixture;
 #[cfg(feature = "test-support")]
+pub(crate) mod sports_preferences;
+#[cfg(feature = "test-support")]
 pub(crate) mod sports_premier_league_fixture;
 #[cfg(feature = "test-support")]
 pub(crate) mod sports_setup_fixture;

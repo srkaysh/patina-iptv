@@ -87,16 +87,10 @@ fn check(here: &str, league: &str, kickoff: bool, league_tab: Option<&str>) {
     // One second before the cutoff, whatever app time the launch and the hub's
     // store reads already used: a manual clock moves while waits pass real
     // time, and a store that answers late (`IPTV_TEST_BOUNDARY_DELAY_MS`)
-    // lets a wait carry it past a fixed jump (category 3). The clock counts
-    // fractions of a millisecond, so round up: truncating lands short of the
-    // mark, and the step of one second below then stops just short of the
-    // cutoff, with its timer due but never run.
-    let left_ms = cutoff as f64 * 1000.0 - 1000.0 - app.clock().unix_ms();
-    assert!(
-        left_ms > 0.0,
-        "the app is already past the cutoff: {left_ms} ms"
-    );
-    step(app.fast_forward(Duration::from_millis(left_ms.ceil() as u64)));
+    // lets a wait carry it past a fixed jump (category 3). The kit does the
+    // arithmetic and never lands short of the moment.
+    let before_ms = cutoff as f64 * 1000.0 - 1000.0;
+    step(app.fast_forward_to(before_ms));
     assert_final_focused(app, FINAL_ARROW);
     if let Some(league_tab) = league_tab {
         for tab in [league_tab, "Favorites", "Today"] {
@@ -105,13 +99,12 @@ fn check(here: &str, league: &str, kickoff: bool, league_tab: Option<&str>) {
         }
     }
     // The cutoff's timer is armed in the app's instants and can come due a
-    // fraction of a millisecond after the cutoff's wall-clock second, so a
-    // step of exactly one second can stop short of it with the timer due but
-    // never run. Drive app time until the final gives way, a little over the
-    // one second left at most (category 3).
-    step(app.run_until(
+    // fraction of a millisecond after the cutoff's wall-clock second, so the
+    // test drives app time until the cutoff has passed and the final has given
+    // way (category 3).
+    step(app.run_until_past(
+        cutoff as f64 * 1000.0,
         "focused game against Elm Rovers",
-        Duration::from_millis(1_100),
         |screen| focused(screen, "Elm Rovers"),
     ));
     if let Some(league_tab) = league_tab {

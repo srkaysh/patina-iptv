@@ -156,20 +156,10 @@ pub fn order_rows(rows: &mut [Row<'_>], favorites: &BTreeSet<TeamKey>, now: i64)
         let matchday = row.events.first().is_some_and(|event| {
             iptv_core::sports::leagues::Schedule::for_league(&event.league.0).followed_matchday
         });
-        let live = row.events.iter().find(|event| {
-            if matchday
-                && matches!(
-                    event.status,
-                    EventStatus::Live | EventStatus::Postponed | EventStatus::Canceled
-                )
-            {
-                return event.status == EventStatus::Live;
-            }
-            event.status != iptv_core::sports::EventStatus::Final
-                && event
-                    .interval
-                    .is_some_and(|interval| interval.contains(now))
-        });
+        let live = row
+            .events
+            .iter()
+            .find(|event| lineup::live_now(event.status, event.interval, now));
         let next = row
             .events
             .iter()

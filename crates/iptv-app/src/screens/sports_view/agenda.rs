@@ -3,7 +3,7 @@
 use iptv_core::sports::{Event, EventStatus, leagues::Schedule};
 use iptv_presentation::{
     browse::RailItem,
-    sports::{Absence, GroupKey, fit_matchup},
+    sports::{Absence, GroupKey, fit_matchup, live_now},
 };
 use nsh_core::prelude::*;
 
@@ -39,7 +39,7 @@ fn agenda_entries(store: SportsStore) -> Vec<Entry> {
         .partition(|absence| followed.contains(&absence.team.key));
     let (saved_live, slate): (Vec<_>, Vec<_>) = events.into_iter().partition(|event| {
         group == GroupKey::Today
-            && event.status == EventStatus::Live
+            && live_now(event.status, event.interval, store.now())
             && Schedule::for_league(&event.league.0).followed_matchday
             && event
                 .participants
@@ -480,7 +480,7 @@ fn card(store: SportsStore, kit: Kit, touch: TouchHook, size: Scale, event: Even
                             .channel_facts(&event.key, ChoiceOrder::SNAPSHOT)
                             .finished
                             .unwrap_or_else(|| {
-                                hub_event_time(&event, store.scores(Some(&event.key)))
+                                hub_event_time(&event, store.scores(Some(&event.key)), store.now())
                             });
                         if let Some(label) = availability.get() {
                             format!("{time} · {label}")
@@ -553,7 +553,11 @@ fn card(store: SportsStore, kit: Kit, touch: TouchHook, size: Scale, event: Even
                                 .channel_facts(&event.key, ChoiceOrder::SNAPSHOT)
                                 .finished
                                 .unwrap_or_else(|| {
-                                    hub_event_time(&event, store.scores(Some(&event.key)))
+                                    hub_event_time(
+                                        &event,
+                                        store.scores(Some(&event.key)),
+                                        store.now(),
+                                    )
                                 })
                         }))
                         .child(when(
@@ -942,5 +946,61 @@ mod tests {
                 "header and card only, ended = {ended}"
             );
         }
+    }
+
+    #[test]
+    fn todays_agenda_pins_a_followed_match_being_played() {
+        use iptv_runtime::sports::SportsFollows;
+
+        let runtime = Runtime::default();
+        let _entered = runtime.enter();
+        let (owner, ()) = create_root(|| {
+            let today = Interval::new(0, 86_400).unwrap();
+            let store = SportsStore::new(
+                Hooks {
+                    agenda: || true,
+                    ..Hooks::default()
+                },
+                crate::stores::surfaces::SurfacesStore::new(),
+                4_000,
+                today,
+                today,
+            );
+            store.show(false);
+            let league = LeagueKey("premier-league".into());
+            let team = |name: &str| Team {
+                key: TeamKey(format!("premier-league:{name}")),
+                name: name.to_owned(),
+                initials: "GE".to_owned(),
+                short_name: None,
+            };
+            let game = |key: &str, at, name, status| Event {
+                key: EventKey(key.to_owned()),
+                league: league.clone(),
+                interval: Interval::new(at, at + 3_600),
+                status,
+                participants: vec![team(name), team(key)],
+                scores: None,
+            };
+            for (status, pinned) in [(EventStatus::Live, true), (EventStatus::Scheduled, true)] {
+                store.publish(Some(Snapshot {
+                    events: vec![
+                        game("earlier", 100, "harbor", EventStatus::Scheduled),
+                        game("followed", 3_000, "cedar", status),
+                    ],
+                    follows: SportsFollows {
+                        teams: [team("cedar").key].into(),
+                        ..SportsFollows::default()
+                    },
+                    ..Snapshot::default()
+                }));
+                store.select_group(GroupKey::Today);
+                let first = agenda_entries(store).into_iter().next();
+                let first_is_followed =
+                    matches!(first, Some(Entry::Game(event)) if event.key.0 == "followed");
+                assert_eq!(first_is_followed, pinned, "{status:?}");
+            }
+        });
+        owner.dispose();
     }
 }

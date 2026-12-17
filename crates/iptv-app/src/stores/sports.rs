@@ -1315,7 +1315,7 @@ impl SportsStore {
                 .options
                 .iter()
                 .filter(|choice| &choice.option.event == key && self.choice_available(choice));
-            if event.status == EventStatus::Live {
+            if sports::live_now(event.status, event.interval, now) {
                 let mut listings = choices
                     .clone()
                     .filter_map(|choice| choice.listing.is_some().then_some(choice.option.airing));
@@ -2548,7 +2548,6 @@ impl SportsStore {
             .iter()
             .map(|t| schedule_team_key(&event.league, t))
             .collect();
-        let listed = self.choices(key, ChoiceOrder::SNAPSHOT);
         let feeds: Vec<sports::Feed> = ranked
             .iter()
             .map(|choice| {
@@ -2565,9 +2564,6 @@ impl SportsStore {
                     )
                     .is_some(),
                     preferred: team_feed.is_some(),
-                    start_over: choice.start_over,
-                    asks: self.asks_at(choice, now),
-                    listed: listed.iter().position(|entry| entry == choice),
                 }
             })
             .collect();

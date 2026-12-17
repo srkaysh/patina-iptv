@@ -1250,3 +1250,58 @@ fn stability_ratchet_detectors_handle_comments_and_paths() {
     "#;
     assert_eq!(standard_clock_reads(nav_source), vec!["Instant"]);
 }
+
+/// Reads of the app clock's wall time (`.unix_ms()`) in `source`.
+fn wall_clock_reads(source: &str) -> usize {
+    let tokens = rust_tokens_with_strings(source);
+    tokens
+        .windows(3)
+        .filter(|w| w[0] == "." && w[1] == "unix_ms" && w[2] == "(")
+        .count()
+}
+
+/// A test that works out a jump in app time from `clock().unix_ms()` by hand
+/// (`left_ms as u64`) truncates a fractional millisecond and lands short, and
+/// a timer set for the moment can still come due a fraction after it
+/// (`sports_final_cutoffs` failed on Windows that way). Reach a wall-clock
+/// moment with `Headless::fast_forward_to`, or `Headless::run_until_past`
+/// when an app timer set for it must run. Only the kit's own contract tests
+/// read the clock's wall time.
+#[test]
+fn tests_reach_a_wall_clock_moment_through_the_kit() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/app");
+    let mut files = Vec::new();
+    sources(&root, &mut files);
+    files.sort();
+    let mut violations = Vec::new();
+    for file in files {
+        let name = file_name(&root, &file);
+        if name == "headless_contract.rs" || is_architecture_source(&name) {
+            continue;
+        }
+        let source = std::fs::read_to_string(&file).unwrap();
+        let reads = wall_clock_reads(&source);
+        if reads > 0 {
+            violations.push(format!("tests/app/{name}: {reads} read(s) of `.unix_ms()`"));
+        }
+    }
+    assert!(
+        violations.is_empty(),
+        "do not do app-time arithmetic from `clock().unix_ms()` by hand; use \
+         `Headless::fast_forward_to` or `Headless::run_until_past`:\n{}",
+        violations.join("\n")
+    );
+}
+
+#[test]
+fn wall_clock_read_detector_counts_calls_not_words() {
+    let source = r#"
+        // let ms = app.clock().unix_ms();
+        let left = cutoff as f64 * 1000.0 - app.clock().unix_ms();
+        let text = "app.clock().unix_ms()";
+        let now = clock . unix_ms ();
+        let field = state.unix_ms;
+        fn unix_ms() {}
+    "#;
+    assert_eq!(wall_clock_reads(source), 2);
+}

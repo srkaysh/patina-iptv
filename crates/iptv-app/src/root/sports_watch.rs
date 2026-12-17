@@ -13,7 +13,8 @@
 //! on this installation ([`confirm`], [`unconfirm`], [`is_confirmed`]).
 
 use iptv_core::sports::{
-    Event, EventKey, EventStatus, Matchup, VenueRole, WatchOption, WatchStatus, leagues::GameNoun,
+    Event, EventKey, EventStatus, Interval, Matchup, VenueRole, WatchOption, WatchStatus,
+    leagues::GameNoun,
 };
 use iptv_core::{live::Identity, parental::Target};
 use iptv_presentation::playback::{LiveHistoryTiming, Outcome};
@@ -36,7 +37,9 @@ use iptv_presentation::sports::score_privacy::{
     Window, WindowFacts, replay_protected, window_privacy,
 };
 use iptv_presentation::sports::watching::{GameOnScreen, GameState, LiveGame, LiveGames, Sure};
-use iptv_presentation::sports::{MatchupLabels, Try, candidate, live_now, matchup_title};
+use iptv_presentation::sports::{
+    MatchupLabels, OVERTIME_SECONDS, Try, candidate, live_now, matchup_title, shown_status,
+};
 
 #[cfg(test)]
 #[path = "sports_watch/pending_order/tests.rs"]
@@ -54,8 +57,6 @@ pub(crate) use airing::{
 #[cfg(test)]
 mod airing_orders_tests;
 
-/// How long an answer outlasts the game's listing: room for overtime.
-const OVERTIME_SECONDS: i64 = 3 * 60 * 60;
 /// The channels whose game the window remembers, newest last.
 const REMEMBERED: usize = 16;
 
@@ -757,21 +758,32 @@ fn event(ui: Owner, key: &EventKey) -> Option<Event> {
 }
 
 fn game_state(ui: Owner, game: &Game) -> GameState {
+    let event = event(ui, &game.event);
     game_state_at(
-        event(ui, &game.event).map(|event| event.status),
-        game.option.airing.start(),
+        event.as_ref().map(|event| event.status),
+        event.and_then(|event| event.interval),
+        game.option.airing,
         now(),
     )
 }
 
-fn game_state_at(status: Option<EventStatus>, start: i64, now: i64) -> GameState {
+/// `slot` is the game's scheduled time, `airing` its listing on this channel.
+fn game_state_at(
+    status: Option<EventStatus>,
+    slot: Option<Interval>,
+    airing: Interval,
+    now: i64,
+) -> GameState {
+    let slot = slot.unwrap_or(airing);
+    let status = status.map(|status| shown_status(status, Some(slot), now));
     match status {
         Some(EventStatus::Final) => GameState::Final,
         Some(EventStatus::Live) => GameState::Live,
         Some(EventStatus::Postponed) => GameState::Postponed,
         Some(EventStatus::Canceled) => GameState::Canceled,
-        _ if now < start => GameState::Upcoming,
-        _ => GameState::Live,
+        _ if now < airing.start() => GameState::Upcoming,
+        _ if now < slot.end().saturating_add(OVERTIME_SECONDS) => GameState::Live,
+        _ => GameState::Unreported,
     }
 }
 
@@ -807,30 +819,46 @@ fn a_replays_fallbacks_are_the_channels_that_can_replay() {
     assert_eq!(tried(false), std::slice::from_ref(&first.option));
 }
 
-/// Today's state of the game on screen keeps saying Live for one the source
-/// never reported, however long past its slot; the Live games strip drops it.
 #[cfg(test)]
 #[test]
-fn an_unreported_game_stays_live_on_screen_after_its_listing() {
+fn an_unreported_game_is_live_on_screen_until_overtime_ends() {
+    let airing = Interval::new(10, 20).expect("generated airing");
+    let end = 20 + OVERTIME_SECONDS;
     for status in [
         None,
         Some(EventStatus::Unknown),
         Some(EventStatus::Scheduled),
     ] {
-        assert_eq!(game_state_at(status, 10, 100_000), GameState::Live);
-        assert_eq!(game_state_at(status, 10, 9), GameState::Upcoming);
+        let at = |now| game_state_at(status, None, airing, now);
+        assert_eq!(at(9), GameState::Upcoming);
+        assert_eq!(at(end - 1), GameState::Live);
+        assert_eq!(at(end), GameState::Unreported);
     }
+    // The game's own slot bounds it, not the channel's longer listing.
+    let slot = Interval::new(10, 15);
+    let at = game_state_at(None, slot, airing, 15 + OVERTIME_SECONDS);
+    assert_eq!(at, GameState::Unreported);
 }
 
 #[cfg(test)]
 #[test]
 fn postponed_and_canceled_games_keep_their_status_after_the_listing_starts() {
     assert_eq!(
-        game_state_at(Some(EventStatus::Postponed), 10, 20),
+        game_state_at(
+            Some(EventStatus::Postponed),
+            None,
+            Interval::new(10, 30).expect("generated airing"),
+            20
+        ),
         GameState::Postponed
     );
     assert_eq!(
-        game_state_at(Some(EventStatus::Canceled), 10, 20),
+        game_state_at(
+            Some(EventStatus::Canceled),
+            None,
+            Interval::new(10, 30).expect("generated airing"),
+            20
+        ),
         GameState::Canceled
     );
 }

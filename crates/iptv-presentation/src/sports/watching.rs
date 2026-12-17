@@ -24,6 +24,8 @@ pub enum GameState {
     Live,
     /// Over.
     Final,
+    /// Long past its slot with no report: not said to be anything.
+    Unreported,
     /// Rescheduled without a current playable time.
     Postponed,
     /// Called off.

@@ -59,6 +59,8 @@ impl SportsStore {
                 self.organization.set(Some(Rc::new(preferences)));
                 self.reconcile();
             });
+            #[cfg(feature = "test-support")]
+            crate::test_support::sports_preferences::record_restored();
         } else if first_read {
             self.reconcile();
         }

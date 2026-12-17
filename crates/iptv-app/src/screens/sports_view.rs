@@ -6,7 +6,7 @@ mod timeline;
 use iptv_core::sports::leagues::GameNoun;
 use iptv_core::sports::{Event, EventStatus, LeagueKey, WatchStatus, leagues};
 use iptv_presentation::browse::RailItem;
-use iptv_presentation::sports::{GroupKey, Scores};
+use iptv_presentation::sports::{GroupKey, Scores, shown_status};
 use nsh_core::element::ImageSrc;
 use nsh_core::prelude::*;
 
@@ -366,9 +366,9 @@ fn channel_notice_text(notice: ChannelNotice) -> &'static str {
     }
 }
 
-fn hub_event_time(event: &Event, scores: Scores) -> String {
+fn hub_event_time(event: &Event, scores: Scores, now: i64) -> String {
     if event.status != EventStatus::Postponed {
-        return event_time_for_league(event, scores);
+        return event_time_for_league(event, scores, now);
     }
     let status = crate::kit::sports_words::postponed_pending();
     let Some(kickoff) = event.interval.map(|range| kickoff_time(range.start())) else {
@@ -545,9 +545,9 @@ fn header_time(event: &Event, scores: Scores, now: i64) -> String {
     use crate::kit::clock::{date_only, time_only};
 
     if event.status == EventStatus::Postponed {
-        return hub_event_time(event, scores);
+        return hub_event_time(event, scores, now);
     }
-    let status = match event.status {
+    let status = match shown_status(event.status, event.interval, now) {
         EventStatus::Scheduled => tr("Upcoming"),
         EventStatus::Live => tr("Live"),
         EventStatus::Final => crate::kit::sports_words::finished_label(Some(&event.league)),
@@ -962,7 +962,7 @@ mod tests {
                 assert_eq!(header_time(&event, Scores::Hidden, 0), finish);
                 // Agenda and timeline use the same status and score masking.
                 assert_eq!(
-                    hub_event_time(&event, Scores::Hidden),
+                    hub_event_time(&event, Scores::Hidden, 0),
                     format!("{finish} · {unknown}")
                 );
             });
@@ -1044,5 +1044,27 @@ mod tests {
             assert!(has_timeline_content(store));
         });
         owner.dispose();
+    }
+
+    #[test]
+    fn a_game_with_no_report_is_headed_live_during_its_slot() {
+        use crate::kit::i18n::in_language;
+        use iptv_core::sports::{Event, EventKey, EventStatus, LeagueKey};
+
+        let mut event = Event {
+            key: EventKey("generated-unreported".into()),
+            league: LeagueKey("generated-league".into()),
+            participants: Vec::new(),
+            interval: iptv_core::sports::Interval::new(1_000, 4_600),
+            status: EventStatus::Scheduled,
+            scores: None,
+        };
+        in_language("en", || {
+            for status in [EventStatus::Scheduled, EventStatus::Unknown] {
+                event.status = status;
+                let said = header_time(&event, Scores::Hidden, 2_000);
+                assert!(said.starts_with("Live"), "{said}");
+            }
+        });
     }
 }
