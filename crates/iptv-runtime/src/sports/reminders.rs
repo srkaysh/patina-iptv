@@ -202,11 +202,11 @@ impl State {
     }
 
     fn claim_kickoff(&self, alarm: &Alarm, window: Interval, links: &EventLinks) -> bool {
-        let event = links.projected(&alarm.event).unwrap_or(&alarm.event);
+        let event = links.game_of(&alarm.event);
         let mut shown = self.shown_kickoffs.borrow_mut();
         shown.retain(|(kickoff, _)| *kickoff >= window.start());
         if shown.iter().any(|(kickoff, previous)| {
-            *kickoff == alarm.kickoff && links.projected(previous).unwrap_or(previous) == event
+            *kickoff == alarm.kickoff && links.game_of(previous) == event
         }) {
             return false;
         }
@@ -326,14 +326,7 @@ impl Runtime {
             .iter()
             .filter(|event| available.contains(&event.key))
             .map(|event| snapshot.reminder_event(event, now).into_owned())
-            .filter(|event| {
-                !matches!(
-                    event.status,
-                    iptv_core::sports::EventStatus::Canceled
-                        | iptv_core::sports::EventStatus::Postponed
-                        | iptv_core::sports::EventStatus::Final
-                )
-            })
+            .filter(|event| event.status.offers_reminder())
             .collect();
         let unscheduled: BTreeSet<_> = snapshot
             .events
@@ -341,12 +334,7 @@ impl Runtime {
             .filter(|event| {
                 ReminderPolicy::for_league(&event.league.0).cancel_when_time_unknown
                     && snapshot.fresh_fixture_event_keys().contains(&event.key)
-                    && (event.interval.is_none()
-                        || matches!(
-                            event.status,
-                            iptv_core::sports::EventStatus::Canceled
-                                | iptv_core::sports::EventStatus::Postponed
-                        ))
+                    && (event.interval.is_none() || event.status.is_called_off())
             })
             .map(|event| event.key.clone())
             .collect();
@@ -382,7 +370,7 @@ impl Runtime {
                     return Ok((Vec::new(), Vec::new()));
                 }
                 let preferences = store.reconcile_projected_sports_reminders(now, |key| {
-                    let visible = lookup_links.projected(key).unwrap_or(key);
+                    let visible = lookup_links.game_of(key);
                     let game = by_event.get(visible).copied().flatten()?;
                     let projected = (visible != key
                         && lookup_links.canonical(key) != Some(visible))
@@ -391,11 +379,7 @@ impl Runtime {
                 })?;
                 let (canceled, preferences): (Vec<_>, Vec<_>) =
                     preferences.into_iter().partition(|reminder| {
-                        unscheduled.contains(
-                            lookup_links
-                                .projected(&reminder.event)
-                                .unwrap_or(&reminder.event),
-                        )
+                        unscheduled.contains(lookup_links.game_of(&reminder.event))
                     });
                 if !canceled.is_empty() {
                     let keys: Vec<_> = canceled
@@ -435,7 +419,7 @@ impl Runtime {
             let mut alarms: Vec<_> = preferences
                 .iter()
                 .filter_map(|reminder| {
-                    let key = links.projected(&reminder.event).unwrap_or(&reminder.event);
+                    let key = links.game_of(&reminder.event);
                     let event = *by_event.get(key)?;
                     reminder.alarm(&as_original(event, &reminder.event), now, delivery)
                 })
@@ -470,10 +454,7 @@ impl Runtime {
             return Ok(None);
         };
         let snapshot = self.query_sports(window, now, control).await?;
-        let current = snapshot
-            .links
-            .projected(&saved.event)
-            .unwrap_or(&saved.event);
+        let current = snapshot.links.game_of(&saved.event);
         let available = snapshot.reminder_event_keys().contains(current)
             && snapshot
                 .events
@@ -500,10 +481,7 @@ impl Runtime {
             let Some((snapshot, saved)) = resolved.await? else {
                 return Ok(None);
             };
-            let key = snapshot
-                .links
-                .projected(&alarm.event)
-                .unwrap_or(&alarm.event);
+            let key = snapshot.links.game_of(&alarm.event);
             let event = snapshot.events.into_iter().find(|event| &event.key == key);
             Ok(event.filter(|event| {
                 alarm
@@ -679,10 +657,7 @@ fn alarm_observation<'a>(
     alarm: &Alarm,
     stage: Stage,
 ) -> Option<(&'a Event, ReminderTime)> {
-    let key = snapshot
-        .links
-        .projected(&alarm.event)
-        .unwrap_or(&alarm.event);
+    let key = snapshot.links.game_of(&alarm.event);
     let event = snapshot.events.iter().find(|event| &event.key == key)?;
     if stage == Stage::Advance
         && !snapshot.reminder_fixtures.contains_key(key)
@@ -854,11 +829,9 @@ async fn run_alarms(
         let mut aliases = Vec::new();
         if stage == Stage::Advance {
             let mut consolidated = false;
-            for (alias, target) in snapshot.links.projection_redirects() {
-                if target == &event {
-                    aliases.push(alias.clone());
-                    consolidated |= snapshot.links.canonical(alias) != Some(target);
-                }
+            for alias in snapshot.links.aliases_of(&event) {
+                aliases.push(alias.clone());
+                consolidated |= snapshot.links.canonical(alias) != Some(&event);
             }
             if !consolidated {
                 aliases.clear();
@@ -1018,6 +991,74 @@ mod tests {
 
     #[test]
     #[cfg(feature = "native")]
+    fn the_alarm_plan_drops_finished_or_called_off_games_and_unschedules_called_off_ones() {
+        // Characterizes the two status tests in `schedule_sports_reminders`
+        // (the plan's events: Canceled, Postponed and Final are dropped; the
+        // unscheduled set: Canceled and Postponed) before the status sets move
+        // to iptv-core (logic plan wave 2).
+        use crate::{Ports, model::DatabaseKey};
+        use iptv_core::sports::LeagueKey;
+
+        let league = LeagueKey("premier-league".into());
+        let kickoff = Interval::new(3_600, 10_800).unwrap();
+        for (status, in_plan, unscheduled) in [
+            (EventStatus::Scheduled, true, false),
+            (EventStatus::Live, true, false),
+            (EventStatus::Unknown, true, false),
+            (EventStatus::Final, false, false),
+            (EventStatus::Postponed, false, true),
+            (EventStatus::Canceled, false, true),
+        ] {
+            let directory = tempfile::tempdir().unwrap();
+            let mut ports = Ports::new(directory.path().into(), |_| {
+                Ok(DatabaseKey::from_bytes([0x69; 32]))
+            });
+            ports.sports_reminder_delivery = Delivery::Foreground;
+            let runtime = Rc::new(Runtime::new(ports));
+            // The plan is read before any task runs: drop them unrun.
+            runtime.bind_tasks(|_task| {}, |_| Box::pin(std::future::ready(())));
+            runtime.start_services();
+            let key = EventKey("generated-called-off-fixture".into());
+            let mut snapshot = SportsSnapshot {
+                window: Some(kickoff),
+                events: vec![Event {
+                    key: key.clone(),
+                    league: league.clone(),
+                    participants: Vec::new(),
+                    interval: Some(kickoff),
+                    status,
+                    scores: None,
+                }],
+                fixture_events: [key.clone()].into(),
+                fresh_fixture_events: [key.clone()].into(),
+                ..Default::default()
+            };
+            snapshot
+                .complete_fixture_windows
+                .insert(league.clone(), kickoff);
+
+            runtime.schedule_sports_reminders(&snapshot, 1_000);
+
+            {
+                let plan = runtime.sports_state().reminders.active.borrow();
+                let plan = plan.as_ref().expect("a published window makes a plan");
+                assert_eq!(
+                    plan.events.iter().any(|(event, _)| event == &key),
+                    in_plan,
+                    "{status:?}: in the plan"
+                );
+                assert_eq!(
+                    plan.unscheduled.contains(&key),
+                    unscheduled,
+                    "{status:?}: unscheduled"
+                );
+            }
+            assert!(runtime.drain_services(), "{status:?}: services drain");
+        }
+    }
+
+    #[test]
+    #[cfg(feature = "native")]
     fn fixture_only_publication_keeps_the_verified_alarm_plan() {
         use crate::{Ports, model::DatabaseKey};
 
@@ -1039,6 +1080,52 @@ mod tests {
 
         runtime.schedule_sports_reminders(&degraded, 1);
         assert!(!verified.is_canceled());
+    }
+
+    /// A merged game shows its kickoff notice once: the second listing's alarm
+    /// at the same kickoff is refused, another kickoff or another game is not.
+    /// Pure in-memory state, no clock or task (docs/test-stability.md: none
+    /// of the categories apply). Pins `claim_kickoff`, whose game lookup no
+    /// other test reached.
+    #[test]
+    fn a_merged_game_shows_its_kickoff_notice_once() {
+        use iptv_core::sports::reminders::ReminderKey;
+
+        let state = State::default();
+        let canonical = EventKey("generated-game-canonical".into());
+        let alias = EventKey("generated-game-alias".into());
+        let other = EventKey("generated-game-other".into());
+        let links =
+            EventLinks::default().with_projection([(alias.clone(), canonical.clone())].into());
+        let window = Interval::new(0, 20_000).unwrap();
+        let alarm = |key: &str, event: &EventKey, kickoff: i64| Alarm {
+            key: ReminderKey(key.into()),
+            event: event.clone(),
+            revision: 1,
+            kickoff,
+            due_at: kickoff - 600,
+            delivery: Delivery::Foreground,
+        };
+        assert!(state.claim_kickoff(&alarm("one", &alias, 1_000), window, &links));
+        assert!(
+            !state.claim_kickoff(&alarm("two", &canonical, 1_000), window, &links),
+            "the other listing of the same game at the same kickoff"
+        );
+        assert!(
+            state.claim_kickoff(&alarm("two", &canonical, 5_000), window, &links),
+            "a later kickoff of the game"
+        );
+        // The same, the other way round: the game's own listing first.
+        let state = State::default();
+        assert!(state.claim_kickoff(&alarm("one", &canonical, 1_000), window, &links));
+        assert!(
+            !state.claim_kickoff(&alarm("two", &alias, 1_000), window, &links),
+            "the alias listing after the game's own"
+        );
+        assert!(
+            state.claim_kickoff(&alarm("three", &other, 1_000), window, &links),
+            "another game at the same kickoff"
+        );
     }
 
     #[test]

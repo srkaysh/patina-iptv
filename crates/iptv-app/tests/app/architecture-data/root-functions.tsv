@@ -328,12 +328,14 @@ root/pip.rs	configure_desktop	command	-
 root/pip.rs	configure_unsupported	command	-
 root/pip.rs	disabled_reason	entry-point	Both windows build panels; an absent or closed window needs its original answer.
 root/pip.rs	disabled_reason_untracked	decision	-
+root/pip.rs	dismiss	fact	-
 root/pip.rs	in_window	fact	-
 root/pip.rs	in_window_untracked	fact	-
 root/pip.rs	offered_in_strip	builder-or-workflow	-
 root/pip.rs	prop	fact	-
 root/pip.rs	request	command	-
 root/pip.rs	supported	decision	-
+root/pip.rs	system_window	fact	-
 root/pip.rs	ui_shown	fact	-
 root/play_bar.rs	activate	builder-or-workflow	-
 root/play_bar.rs	back_from	builder-or-workflow	-
@@ -388,6 +390,7 @@ root/player.rs	seek_target	fact	-
 root/player.rs	seek_target_untracked	fact	-
 root/player.rs	set_surface_channel	command	-
 root/player.rs	surface	fact	-
+root/player.rs	surface_paused	builder-or-workflow	-
 root/player.rs	touch_zapped_untracked	fact	-
 root/player.rs	try_player	builder-or-workflow	-
 root/player_windows.rs	admit_auxiliary	forwarder	-

@@ -1,16 +1,21 @@
-//! Picture in picture: the playing channel in a small window over other
-//! apps, video only. The state is `iptv_presentation::pip`.
+//! Picture in picture: what plays (a channel, a movie, an episode or a
+//! recording) in a small window over other apps, video only. The state is
+//! `iptv_presentation::pip`.
 //!
 //! **Android phones and tablets**: a system window. It opens from the
 //! control strip's button, or by itself when the viewer leaves the app
-//! (Home) while a channel plays full screen (not the guide's preview) and
-//! `player.pip_on_leave` allows it. The window's buttons
-//! play/pause and change channel; a tap on it brings the app back full
+//! (Home) while something plays full screen (not the guide's preview) and
+//! `player.pip_on_leave` allows it. The window's buttons play/pause and,
+//! for a channel only, change channel; a finished movie or recording shows
+//! Play, which starts it again. A tap on it brings the app back full
 //! screen; closing it stops playback (the host stops its players when the
 //! activity stops, as for Home without it). The host's side is surface
 //! 0's `tv.player` (`video.rs`):
-//! - prop `pip` `{auto, enter}`: `auto`, whether leaving the app opens the
-//!   window now; a new `enter` (a count) opens it now;
+//! - prop `pip` `{auto, enter, window, channels, dismiss}`: `auto`, whether
+//!   leaving the app opens the window now; a new `enter` (a count) opens it
+//!   now; `channels`, whether it has the channel buttons; a new `dismiss`
+//!   (a count) closes it: an episode ended without autoplay, and the series
+//!   details that opened are behind it;
 //! - event `pip` `{supported, tv, active}`: once mounted, and whenever the
 //!   window opens or closes;
 //! - event `pipAction` `{action: play|pause|next|previous}`: its buttons.
@@ -39,12 +44,13 @@
 //! compact picture-in-picture window (`pip_window.rs`,
 //! `iptv_presentation::pip_window`), the main one and every player window
 //! alike. Only its video shows, filling it, with the compact controls over
-//! it: the same player and stream, nothing left behind. Back (its ⇱, a
+//! it: the same player and stream, nothing left behind. It has the channel
+//! buttons only while a channel plays. Back (its ⇱, a
 //! double click on it, Escape or Back in it) brings the window back where
 //! and as it was, the video full screen; its ✕, or the system closing it,
 //! stops its playback: the main window comes back on its guide, a player
-//! window closes (never surface zero). Multiview, or nothing playing any
-//! more, ends it too.
+//! window closes (never surface zero). Multiview, nothing playing any
+//! more, or the series details opening, end it too.
 //!
 //! As the window opens, the panels, the play bar, the channel list and
 //! any chooser or menu close, and multiview leaves to its active tile,
@@ -108,11 +114,45 @@ pub fn can_enter(ui: nsh_core::prelude::Owner) -> bool {
     crate::root::pip::can_enter(ui, playing(ui))
 }
 
+/// A finished movie or recording is in the system's window: its button
+/// follows the `paused` prop, which then says paused, so it shows Play and
+/// one press starts the item again (reading subscribes).
+pub(crate) fn finished_in_system_window(ui: Owner) -> bool {
+    crate::root::pip::system_window(ui)
+        && crate::playback::on_demand::active(ui)
+        && crate::root::player::try_player(ui).is_some_and(|p| p.main().finished.get())
+}
+
+/// The movies and shows screen is open. Opening over the window (the ended
+/// episode's series details), it is the app asking to be seen.
+fn vod_open(ui: Owner) -> bool {
+    crate::wiring::navigation::overlay_open(ui, |o| o == crate::kit::overlay::Overlay::Vod)
+}
+
+/// Android's and the iPad's window show only the video, so the series
+/// details opening behind it ask the host to close it.
+fn watch_system_window(ui: Owner) {
+    let was = std::cell::Cell::new(false);
+    effect(move || {
+        let open = vod_open(ui);
+        if !was.replace(open) && open && untracked(|| crate::root::pip::dismiss(ui)) {
+            log::info!("iptv pip: asked the host to close the window");
+        }
+    });
+}
+
 /// The desktops: their window can (Android's host reports its own), and
 /// closes when nothing plays any more, multiview opens or the series
-/// details open over it.
+/// details open over it. The system's window (Android's, the iPad's) is
+/// asked to close when the series details open behind it.
 pub fn bind(ui: nsh_core::prelude::Owner) {
-    if !crate::host::DESKTOP {
+    bind_for(ui, crate::host::DESKTOP);
+}
+
+/// [`bind`] as a `desktop` host's or not.
+pub(crate) fn bind_for(ui: Owner, desktop: bool) {
+    watch_system_window(ui);
+    if !desktop {
         // Android and the iPad report through their persistent player. Other
         // hosts have no native PiP implementation to acknowledge
         // availability later.
@@ -126,13 +166,9 @@ pub fn bind(ui: nsh_core::prelude::Owner) {
     // leaves to its tile.
     let was = std::cell::Cell::new(false);
     effect(move || {
-        // The movies and shows screen opening over the window (the ended
-        // episode's series details) is the app asking to be seen.
         let gone = !crate::root::player::has_active_playback(ui)
             || crate::playback::multiview::is_open(ui)
-            || crate::wiring::navigation::overlay_open(ui, |o| {
-                o == crate::kit::overlay::Overlay::Vod
-            });
+            || vod_open(ui);
         let became = !was.replace(gone) && gone;
         if became && crate::root::pip::in_window_untracked(ui) {
             log::info!("iptv pip: nothing for the window to show");
@@ -215,7 +251,7 @@ fn report(ui: nsh_core::prelude::Owner, active: bool) {
     on_state(ui, true, false, active);
 }
 
-/// Surface `surface`'s `pip` prop: `{auto, enter, window, channels}` for surface 0,
+/// Surface `surface`'s `pip` prop: `{auto, enter, window, channels, dismiss}` for surface 0,
 /// null for the others. `window` is always false now: a desktop's compact
 /// window is the player's own, so no other view draws it.
 pub fn prop(ui: nsh_core::prelude::Owner, surface: usize) -> Option<iptv_player_mpv::PipProps> {
@@ -225,12 +261,13 @@ pub fn prop(ui: nsh_core::prelude::Owner, surface: usize) -> Option<iptv_player_
     crate::root::shared::settings_version(ui);
     let on_leave = OnLeave::from_key(crate::wiring::settings::choice(PIP_ON_LEAVE));
     let playing = playing(ui);
-    let (auto, enter) = crate::root::pip::prop(ui, on_leave, playing);
+    let (auto, enter, dismiss) = crate::root::pip::prop(ui, on_leave, playing);
     Some(iptv_player_mpv::PipProps {
         auto,
         enter,
         window: false,
         channels: !crate::root::player::is_on_demand(ui),
+        dismiss,
     })
 }
 

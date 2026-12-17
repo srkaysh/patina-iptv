@@ -1,5 +1,5 @@
 use iptv_core::sports::identity::EventLinks;
-use iptv_core::sports::{Event, EventKey, EventStatus, Interval, TeamKey};
+use iptv_core::sports::{Event, EventKey, Interval, TeamKey};
 use std::collections::BTreeSet;
 
 use crate::guide::Move;
@@ -60,10 +60,7 @@ impl Focus {
                 continue;
             }
             let playable_times = row.events.iter().copied().filter_map(|event| {
-                if matches!(
-                    event.status,
-                    EventStatus::Final | EventStatus::Postponed | EventStatus::Canceled
-                ) {
+                if !event.status.offers_reminder() {
                     return None;
                 }
                 Some((event, event.interval?))
@@ -100,7 +97,7 @@ impl Focus {
         let mut preferred_row = self.row.as_ref();
         let mut selected = self.event.as_ref();
         if let (Some(links), Some((origin_row, origin_event))) = (links, &self.original) {
-            let current = links.projected(origin_event).unwrap_or(origin_event);
+            let current = links.game_of(origin_event);
             if selected != Some(current) {
                 preferred_row = Some(origin_row);
                 selected = Some(current);
@@ -429,6 +426,30 @@ mod tests {
                 other => format!("{other:?}"),
             })
             .collect()
+    }
+
+    #[test]
+    fn entering_a_followed_row_skips_a_game_that_is_final_postponed_or_canceled() {
+        // Characterizes the status set in `select_followed` before it moves
+        // to `EventStatus` (logic plan wave 2).
+        let followed: BTreeSet<TeamKey> = [TeamKey("alder".into())].into();
+        for (status, selects) in [
+            (EventStatus::Scheduled, true),
+            (EventStatus::Live, true),
+            (EventStatus::Unknown, true),
+            (EventStatus::Final, false),
+            (EventStatus::Postponed, false),
+            (EventStatus::Canceled, false),
+        ] {
+            let events = [game("generated-game", &["alder", "birch"], 500, status)];
+            let rows = crate::sports::rows_with_absences(&events, &[]);
+            let mut focus = Focus::new(GroupKey::Following, 100);
+            assert_eq!(
+                focus.select_followed(&rows, &followed, 100),
+                selects,
+                "{status:?}"
+            );
+        }
     }
 
     #[test]

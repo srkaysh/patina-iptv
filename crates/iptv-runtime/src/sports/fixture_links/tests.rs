@@ -762,3 +762,80 @@ fn a_display_order_change_does_not_invalidate_a_fixture_airing() {
     };
     assert!(fixture_current(proof, &Retrieval::new([&refreshed])));
 }
+
+#[test]
+fn a_called_off_fixture_never_supplies_scores_to_a_local_listing() {
+    // Characterizes the called-off status test in `verified_mapping` before
+    // the status sets move to iptv-core (logic plan wave 2).
+    for (status, mapped) in [
+        (EventStatus::Scheduled, true),
+        (EventStatus::Live, true),
+        (EventStatus::Final, true),
+        (EventStatus::Unknown, true),
+        (EventStatus::Postponed, false),
+        (EventStatus::Canceled, false),
+    ] {
+        let shown = game("generated-local", ["local-a", "local-b"]);
+        let primary = option("generated-primary", shown.clone());
+        let identity = FixtureRef {
+            provider: "generated-provider".into(),
+            sport: "generated-sport".into(),
+            league: "generated-league".into(),
+            event: "generated-upstream".into(),
+        };
+        let mut imported = game("generated-fixture", ["fixture-a", "fixture-b"]);
+        imported.scores = Some([23, 17]);
+        imported.status = status;
+        let fixture = fixtures::FixtureRecord {
+            identity: identity.clone(),
+            event: imported,
+            matchup_names: Vec::new(),
+            matchup_abbreviations: Vec::new(),
+            event_label: None,
+            roles: Vec::new(),
+            season: None,
+            edition: None,
+            broadcasts: Vec::new(),
+            logos: Vec::new(),
+            directory_logos: Vec::new(),
+            completed_at: None,
+        };
+        let approval = FixtureLinkApproval::new(
+            identity,
+            &primary,
+            ["fixture-a", "fixture-b"].map(|key| TeamKey(key.into())),
+            "generated-review".into(),
+        )
+        .unwrap()
+        .row;
+        let mut snapshot = SportsSnapshot {
+            events: vec![shown.clone()],
+            options: vec![primary],
+            fixture_approvals: vec![approval],
+            ..SportsSnapshot::default()
+        };
+        project(
+            &mut snapshot,
+            fixtures::Observations::collect([(
+                LeagueKey("generated-league".into()),
+                fixtures::FixtureSnapshot {
+                    records: vec![fixture],
+                    coverage: fixtures::FixtureCoverage::Complete,
+                    covered_interval: None,
+                    observed_at: Some(11_000),
+                },
+            )]),
+            11_000,
+        );
+        let local = snapshot
+            .events
+            .iter()
+            .find(|event| event.key == shown.key)
+            .expect("the local game stays published");
+        assert_eq!(
+            local.scores.is_some(),
+            mapped,
+            "{status:?}: scores reach the local game only from a game that is not called off"
+        );
+    }
+}

@@ -42,6 +42,9 @@ wire_struct! {
         /// a movie, an episode or a recording): the system window offers
         /// those buttons only then.
         CHANNELS => channels: bool = "channels",
+        /// A count of the app's requests to close the system's window: a
+        /// higher one is a new request.
+        DISMISS => dismiss: u64 = "dismiss",
     }
 }
 

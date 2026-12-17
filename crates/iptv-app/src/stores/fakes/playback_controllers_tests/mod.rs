@@ -8,7 +8,7 @@ mod media;
 mod multiview;
 mod on_demand;
 pub(crate) use on_demand::{sample_job, sample_vod};
-mod pip;
+pub(crate) mod pip;
 mod present;
 mod recover;
 mod resume;

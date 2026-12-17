@@ -1,5 +1,6 @@
 //! Native-independent Sports guide rows, focus and timeline.
 
+pub mod channel_row;
 pub mod editions;
 mod focus;
 pub mod matching_health;
@@ -455,5 +456,41 @@ mod matchup_tests {
         assert_eq!(labels.compact_title(fit(30)), "Mountaineers – Thunderbirds");
         assert_eq!(labels.compact_title(fit(11)), "SCVM · NCMT");
         assert_eq!(team_code(&event.participants[0]).as_deref(), Some("NCMT"));
+    }
+}
+
+#[cfg(test)]
+mod called_off_order_tests {
+    use super::*;
+    use iptv_core::sports::EventKey;
+
+    /// Today's order, pinned for the report: outside a followed-matchday
+    /// league, a called-off game still counts as its team's next kickoff.
+    #[test]
+    fn a_called_off_game_still_orders_its_team_by_its_start() {
+        let game = |team: &str, start: i64, status| Event {
+            key: EventKey(format!("generated-{team}")),
+            league: LeagueKey("generated-league".into()),
+            participants: vec![Team {
+                key: TeamKey(team.into()),
+                name: team.into(),
+                initials: team.into(),
+                short_name: None,
+            }],
+            interval: Interval::new(start, start + 3_600),
+            status,
+            scores: None,
+        };
+        let events = [
+            game("aster", 2_000, EventStatus::Scheduled),
+            game("birch", 1_000, EventStatus::Canceled),
+        ];
+        let mut ordered = rows(&events);
+        order_rows(&mut ordered, &BTreeSet::new(), 0);
+        let teams: Vec<_> = ordered
+            .iter()
+            .filter_map(|row| Some(row.team?.name.as_str()))
+            .collect();
+        assert_eq!(teams, ["birch", "aster"]);
     }
 }
