@@ -51,12 +51,12 @@ use iptv_runtime::model::{
 };
 
 mod opened;
+#[cfg(test)]
+mod playing_reads_tests;
 mod recover;
 pub(crate) mod resume;
 #[cfg(test)]
 mod tune_reports_tests;
-#[cfg(test)]
-mod playing_reads_tests;
 pub(crate) mod watch_time;
 
 use opened::{OpenIdentity, OpenedSource};
@@ -704,10 +704,8 @@ impl Player {
 /// says, the others their channel live.
 pub fn target(owner: Owner, surface: usize) -> Option<(usize, Playback)> {
     if surface == 0 {
-        Some((
-            crate::root::player::playing_untracked(owner)?,
-            crate::root::player::playback_untracked(owner),
-        ))
+        let play = crate::root::player::surface_play_untracked(owner);
+        Some((play.channel()?, play.playback()))
     } else {
         let channel = crate::root::player::try_player(owner)?
             .stream(surface)
@@ -1276,10 +1274,7 @@ pub(crate) fn reauthorize(ui: nsh_core::prelude::Owner, surface: usize, allowed:
     }
     let previous = stream.health.with_untracked(Health::session);
     if surface == 0 && crate::root::player::main_choice_waiting(ui) {
-        crate::root::player::report(
-            ui,
-            PlayerReport::MainDisplaced { session: previous },
-        );
+        crate::root::player::report(ui, PlayerReport::MainDisplaced { session: previous });
         return;
     }
     if crate::root::player::opener_reopens(ui, surface, previous, Reopen::Reauthorize) {

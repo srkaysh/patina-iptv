@@ -727,7 +727,13 @@ mod tests {
                 matches!(playback_kind.get(), Playback::CatchUp { .. }) || on_demand.get()
             });
             hooks.playing_kind = Rc::new(move || {
-                crate::SurfacePlay::new(playing_channel.get(), playback_kind.get(), on_demand.get(), false).content()
+                crate::SurfacePlay::new(
+                    playing_channel.get(),
+                    playback_kind.get(),
+                    on_demand.get(),
+                    false,
+                )
+                .content()
             });
             hooks.playing_channel = Rc::new(move || playing_channel.get());
             hooks.catalog = Rc::new(|| Rc::new(SyntheticSchedule) as Rc<dyn Schedule>);

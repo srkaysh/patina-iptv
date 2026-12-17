@@ -120,7 +120,12 @@ impl SurfacePlay {
     /// `channel` is the playing row and plays live (a movie or recording open
     /// beside it does not change this answer).
     pub fn plays_live(self, channel: usize) -> bool {
-        self.channel == Some(channel) && self.playback == Playback::Live
+        self.plays(channel, Playback::Live)
+    }
+
+    /// `channel` is the playing row, in exactly this mode.
+    pub fn plays(self, channel: usize, playback: Playback) -> bool {
+        self.channel == Some(channel) && self.playback == playback
     }
 
     /// Some channel plays live (what casting asks, on surface 0).
@@ -154,6 +159,26 @@ mod tests {
         assert_eq!(play(Some(2), catch_up(), false, false), Content::CatchUp);
         assert_eq!(play(Some(2), catch_up(), true, false), Content::Vod);
         assert_eq!(play(Some(2), catch_up(), true, true), Content::Recording);
+    }
+
+    #[test]
+    fn the_narrow_questions_agree_with_the_classification() {
+        for channel in [None, Some(3)] {
+            for playback in [Playback::Live, catch_up()] {
+                for vod in [false, true] {
+                    for recorded in [false, true] {
+                        let play = SurfacePlay::new(channel, playback, vod, recorded);
+                        let content = play.content();
+                        assert_eq!(play.is_replay(), content.is_replay());
+                        assert_eq!(play.is_on_demand(), content.is_on_demand());
+                        assert_eq!(
+                            play.has_active_playback(),
+                            channel.is_some() || vod || recorded
+                        );
+                    }
+                }
+            }
+        }
     }
 
     #[test]

@@ -244,8 +244,7 @@ pub(crate) fn select(
         crate::playback::tune_entry::tune_channel(ui, channel, playback, TuneGroup::Current);
         if ui.is_live()
             && main.health.with_untracked(|health| health.session()) != session
-            && crate::root::player::playing_untracked(ui) == Some(channel)
-            && crate::root::player::playback_untracked(ui) == playback
+            && crate::root::player::surface_play_untracked(ui).plays(channel, playback)
         {
             crate::root::panels::present_started(ui, crate::root::panels::Started::Watch);
             if let Some(list) = missing_handler {

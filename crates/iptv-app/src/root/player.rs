@@ -166,6 +166,15 @@ pub(crate) fn surface_play(owner: Owner) -> SurfacePlay {
     )
 }
 
+/// [`surface_play`] tracking only the channel row and the mode (see
+/// [`PlaybackFacts::surface_channel_mode`]).
+pub(crate) fn surface_channel_mode(owner: Owner) -> SurfacePlay {
+    facts(owner).map_or(
+        SurfacePlay::new(None, Playback::Live, false, false),
+        PlaybackFacts::surface_channel_mode,
+    )
+}
+
 /// [`surface_play`], read without subscribing.
 pub(crate) fn surface_play_untracked(owner: Owner) -> SurfacePlay {
     untracked(|| surface_play(owner))
@@ -187,10 +196,6 @@ pub(crate) fn is_on_demand(owner: Owner) -> bool {
 /// The one classification of this window's playback (`Nothing` without a player).
 pub(crate) fn kind(owner: Owner) -> crate::PlayingKind {
     facts(owner).map_or(crate::PlayingKind::Nothing, PlaybackFacts::kind)
-}
-
-pub(crate) fn kind_untracked(owner: Owner) -> crate::PlayingKind {
-    untracked(|| kind(owner))
 }
 
 pub(crate) fn playback(owner: Owner) -> Playback {

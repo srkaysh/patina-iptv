@@ -130,10 +130,11 @@ struct PreviousPlayback {
 
 impl PreviousPlayback {
     fn capture(ui: nsh_core::prelude::Owner) -> Option<Self> {
-        let channel = crate::root::player::playing_untracked(ui)?;
+        let play = crate::root::player::surface_play_untracked(ui);
+        let channel = play.channel()?;
         let schedule = crate::wiring::runtime_owner::schedule();
         let authority = Runtime::playback_authority(&*schedule, channel)?;
-        let archive = match crate::root::player::playback_untracked(ui) {
+        let archive = match play.playback() {
             Playback::Live => None,
             Playback::CatchUp {
                 start,
@@ -176,8 +177,7 @@ impl PreviousPlayback {
         }
         let ui = pending.ui;
         if !current()
-            || crate::root::player::playing_untracked(ui).is_some()
-            || crate::playback::on_demand::active(ui)
+            || crate::root::player::surface_play_untracked(ui).has_active_playback()
             || crate::root::external_player::active(ui).is_some()
         {
             return;

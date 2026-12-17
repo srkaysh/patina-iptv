@@ -108,7 +108,6 @@ fn hooks() -> PlayerHooks {
 /// A store over signals the test holds, for `surface`.
 struct Rig {
     store: PlayerStore,
-    playing: Signal<Option<usize>>,
     stream_key: Signal<Option<String>>,
     main_key: Signal<Option<String>>,
     vod: Vod,
@@ -134,7 +133,6 @@ fn rig(ui: Owner, surface: usize) -> Rig {
         );
         Rig {
             store,
-            playing,
             stream_key,
             main_key,
             vod,
@@ -337,22 +335,34 @@ fn can_cast_live_by_surface_and_content() {
 #[test]
 fn each_read_subscribes_to_exactly_these_inputs() {
     type Read = fn(crate::stores::player::PlaybackFacts);
-    let reads: [(&str, Read); 11] = [
-        ("playing_channel", |f| drop(f.playing_channel())),
+    let reads: [(&str, Read); 13] = [
+        ("playing_channel", |f| {
+            std::hint::black_box(f.playing_channel())
+        }),
         ("is_playing_live_untracked", |f| {
-            drop(f.is_playing_live_untracked(4))
+            std::hint::black_box(f.is_playing_live_untracked(4))
         }),
-        ("is_paused", |f| drop(f.is_paused())),
-        ("stream_key", |f| drop(f.stream_key())),
-        ("main_stream_key", |f| drop(f.main_stream_key())),
-        ("main_channel_target", |f| drop(f.main_channel_target())),
+        ("is_paused", |f| std::hint::black_box(f.is_paused())),
+        ("stream_key", |f| std::hint::black_box(f.stream_key())),
+        ("main_stream_key", |f| {
+            std::hint::black_box(f.main_stream_key())
+        }),
+        ("main_channel_target", |f| {
+            std::hint::black_box(f.main_channel_target())
+        }),
         ("can_cast_live", |f| {
-            drop(f.can_cast_live(|| false, || false))
+            std::hint::black_box(f.can_cast_live(|| false, || false))
         }),
-        ("is_on_demand", |f| drop(f.is_on_demand())),
-        ("kind", |f| drop(f.kind())),
-        ("is_replay", |f| drop(f.is_replay())),
-        ("has_active_playback", |f| drop(f.has_active_playback())),
+        ("is_on_demand", |f| std::hint::black_box(f.is_on_demand())),
+        ("kind", |f| std::hint::black_box(f.kind())),
+        ("is_replay", |f| std::hint::black_box(f.is_replay())),
+        ("has_active_playback", |f| {
+            std::hint::black_box(f.has_active_playback())
+        }),
+        ("surface", |f| std::hint::black_box(f.surface())),
+        ("surface_channel_mode", |f| {
+            std::hint::black_box(f.surface_channel_mode())
+        }),
     ];
     type Change = fn(&Rig);
     let changes: [(&str, Change); 7] = [
@@ -425,6 +435,8 @@ const EXPECTED_SUBSCRIPTIONS: &str = concat!(
     "nothing kind: playing playback vod recorded\n",
     "nothing is_replay: playback vod recorded\n",
     "nothing has_active_playback: playing vod recorded\n",
+    "nothing surface: playing playback vod recorded\n",
+    "nothing surface_channel_mode: playing playback\n",
     "live playing_channel: playing\n",
     "live is_playing_live_untracked: \n",
     "live is_paused: paused\n",
@@ -436,6 +448,8 @@ const EXPECTED_SUBSCRIPTIONS: &str = concat!(
     "live kind: playing playback vod recorded\n",
     "live is_replay: playback vod recorded\n",
     "live has_active_playback: playing\n",
+    "live surface: playing playback vod recorded\n",
+    "live surface_channel_mode: playing playback\n",
 );
 
 /// Startup resume plays a channel before the guide has a row for it:

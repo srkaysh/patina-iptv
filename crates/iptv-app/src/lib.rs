@@ -91,8 +91,8 @@ pub use test_support::playback::{
     PlaybackContinuation, main_tune_requests, watch_playback_continuation,
 };
 pub use time::clock;
-pub(crate) use ui::{PlayingKind, SurfacePlay};
 pub use ui::{Input, Playback, Stats, ViewMode, channel_name, drag_editing, in_archive, tint};
+pub(crate) use ui::{PlayingKind, SurfacePlay};
 pub use wiring::runtime_owner::schedule;
 
 /// The app's guide clock and its UI tick.

@@ -698,13 +698,11 @@ pub(crate) fn enter_after(
         } => gated_tune(ui, channel, playback, group, before),
         TuneIntent::LastChannel => previous_channel(ui),
         TuneIntent::GoLive => {
-            let Some(channel) = crate::root::player::playing_untracked(ui) else {
+            let play = crate::root::player::surface_play_untracked(ui);
+            let Some(channel) = play.channel() else {
                 return false;
             };
-            if !matches!(
-                crate::root::player::playback_untracked(ui),
-                Playback::CatchUp { .. }
-            ) {
+            if !matches!(play.playback(), Playback::CatchUp { .. }) {
                 return false;
             }
             if !gated_tune(ui, channel, Playback::Live, TuneGroup::Continue, || true) {
@@ -1531,7 +1529,8 @@ mod tests {
         let rt = nsh_core::element::Runtime::default();
         let _entered = rt.enter();
         let (ui, (epoch, player)) = create_root(|| {
-            let (store, player) = crate::root::player::build_player_store_with(player_listener(Owner::current()));
+            let (store, player) =
+                crate::root::player::build_player_store_with(player_listener(Owner::current()));
             crate::stores::window::FixtureStores::default()
                 .with(store)
                 .provide();
@@ -1563,7 +1562,8 @@ mod tests {
         runtime_owner::with_runtime(runtime.clone(), || {
             let (ui, (epoch, _player)) = create_root(|| {
                 let epoch = LiveTuneEpoch::new(0);
-                let (store, player) = crate::root::player::build_player_store_with(player_listener(Owner::current()));
+                let (store, player) =
+                    crate::root::player::build_player_store_with(player_listener(Owner::current()));
                 let parental = ParentalStore::new(
                     StubParental { locked: false },
                     QueuePort(Rc::clone(&queue)),

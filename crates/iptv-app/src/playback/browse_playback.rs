@@ -331,9 +331,11 @@ pub fn bind(ui: nsh_core::prelude::Owner) {
         }
         let target = current(ui);
         let p = policy_for(ui, target.as_ref());
-        let playing = crate::root::player::playing(ui)
+        let play = crate::root::player::surface_channel_mode(ui);
+        let playing = play
+            .channel()
             .and_then(|c| crate::wiring::runtime_owner::schedule().channel_key(c));
-        let live = crate::root::player::playback(ui) == Playback::Live;
+        let live = play.playback() == Playback::Live;
         untracked(|| {
             crate::root::guide::command(
                 ui,

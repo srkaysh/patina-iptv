@@ -109,6 +109,19 @@ impl PlaybackFacts {
         )
     }
 
+    /// [`PlaybackFacts::surface`] for readers that only ever followed the
+    /// channel row and the mode: it tracks those two and reads the movie and
+    /// recording flags without subscribing, so moving such a reader onto the
+    /// value adds no rerun.
+    pub(crate) fn surface_channel_mode(self) -> SurfacePlay {
+        SurfacePlay::new(
+            self.playing.get(),
+            self.playback.get(),
+            self.vod.with_untracked(Option::is_some),
+            self.recorded.with_untracked(Option::is_some),
+        )
+    }
+
     /// The one classification of the current playback (tracked).
     pub(crate) fn kind(self) -> PlayingKind {
         self.surface().content()

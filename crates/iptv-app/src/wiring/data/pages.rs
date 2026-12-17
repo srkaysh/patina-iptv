@@ -16,10 +16,8 @@ thread_local! {
 pub fn bind(ui: nsh_core::prelude::Owner) {
     effect(move || {
         crate::root::shared::data_version(ui);
-        let archive = match (
-            crate::root::player::playing(ui),
-            crate::root::player::playback(ui),
-        ) {
+        let play = crate::root::player::surface_channel_mode(ui);
+        let archive = match (play.channel(), play.playback()) {
             (Some(channel), Playback::CatchUp { start, window, .. }) => {
                 Some((channel, start, window))
             }
