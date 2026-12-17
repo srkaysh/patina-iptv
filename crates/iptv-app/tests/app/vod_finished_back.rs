@@ -24,6 +24,36 @@ fn the_back_button_answers_on_its_center_after_a_movie_ends_under_the_bar() {
 }
 
 #[test]
+fn back_over_the_movies_screen_and_a_movie_leaves_only_where_go_back_has_nothing_to_do() {
+    let Some(home) = isolated!() else { return };
+    let server = Server::start(&[("/player_api.php", SERIES_INFO.into())]);
+    seed_movie(&home, &server);
+    let mut config = EngineConfig {
+        viewport: Size::new(px(1280.0), px(800.0)),
+        ..EngineConfig::new(Root::of::<iptv_app::App>())
+    };
+    config.environment.idiom = nsh_core::platform::Idiom::Pad;
+    let mut app = Headless::start_controlled(config).unwrap();
+    step(app.wait_for_within("text:Generated group", Duration::from_secs(20)));
+    crate::browse_fixture::open_rail_item(&mut app, "Movies");
+    step(app.wait_for("id:vod-screen"));
+    step(app.press("label:/^Generated Aurora ·/"));
+    step(app.wait_for("text:Play from beginning"));
+    // Back from the movie's details, then the list, then whatever is under
+    // them: every step either acts or leaves nothing for `go_back` to do.
+    assert!(crate::back_prediction::back_or_prove_it_leaves(
+        &mut app,
+        "a movie's details"
+    ));
+    for step_index in 0..3 {
+        crate::back_prediction::back_or_prove_it_leaves(
+            &mut app,
+            &format!("after the movie's details, step {step_index}"),
+        );
+    }
+}
+
+#[test]
 fn dedicated_pause_keeps_a_finished_movie_closed() {
     let Some(home) = isolated!() else { return };
     finished_movie(home, true);

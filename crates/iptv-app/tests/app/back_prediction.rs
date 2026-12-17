@@ -37,7 +37,7 @@ fn snapshot(app: &mut Headless) -> (Vec<String>, bool) {
 /// (the handler ran and `go_back` acted). `false`: the platform leaves, and
 /// then Escape must change nothing.
 #[track_caller]
-fn back_or_prove_it_leaves(app: &mut Headless, state: &str) -> bool {
+pub(crate) fn back_or_prove_it_leaves(app: &mut Headless, state: &str) -> bool {
     if app.back().is_ok() {
         return true;
     }
@@ -57,7 +57,9 @@ fn back_in_the_guide_leaves_only_at_the_rail() {
     let mut f = start(home, overlay());
     let app = &mut f.app;
     // Innermost first: each Back steps toward the rail, where the platform
-    // leaves.
+    // leaves. The first step is the guide hint's state (the fixture has just
+    // chosen a group, which raises it): predicting "leaves" while the hint is
+    // up fails here, which is how the hint term is covered.
     let mut stepped = 0;
     while back_or_prove_it_leaves(app, &format!("guide step {stepped}")) {
         stepped += 1;
@@ -86,4 +88,40 @@ fn back_over_playing_video_leaves_only_where_go_back_has_nothing_to_do() {
     for step_index in 0..6 {
         back_or_prove_it_leaves(app, &format!("over the video, step {step_index}"));
     }
+}
+
+#[test]
+fn back_over_the_rail_screens_leaves_only_where_go_back_has_nothing_to_do() {
+    let Some(home) = isolated!() else { return };
+    let mut f = start(home, overlay());
+    let app = &mut f.app;
+    crate::browse_fixture::open_rail_item(app, "Recordings");
+    step(app.wait_for("id:recordings-screen"));
+    // The screen takes Back itself.
+    assert!(
+        back_or_prove_it_leaves(app, "the Recordings screen"),
+        "Recordings: Back is the screen's"
+    );
+    step(app.wait_for_gone("id:recordings-screen", Duration::from_secs(5)));
+}
+
+#[test]
+fn back_over_the_multiview_picker_leaves_only_where_go_back_has_nothing_to_do() {
+    let Some(home) = isolated!() else { return };
+    let mut settings = overlay();
+    settings
+        .set("playlists.max_connections", Value::Int(2))
+        .unwrap();
+    let mut f = start(home, settings);
+    let app = &mut f.app;
+    step(app.press_key("enter"));
+    step(app.run_for(Duration::from_millis(500)));
+    if !app.screen().matches("id:play-bar-back").unwrap() {
+        step(app.press("id:video"));
+    }
+    step(app.wait_for("id:play-bar-back"));
+    step(app.press("id:app-ui >> label:Multiview"));
+    step(app.wait_for("id:multiview-picker"));
+    assert!(back_or_prove_it_leaves(app, "the multiview picker"));
+    step(app.wait_for_gone("id:multiview-picker", Duration::from_secs(5)));
 }
