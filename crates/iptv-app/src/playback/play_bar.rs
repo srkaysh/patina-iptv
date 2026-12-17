@@ -411,7 +411,6 @@ fn button(
     let cast_is_busy = hooks.cast_is_busy.clone();
     let cast_paused_intent = hooks.cast_paused_intent.clone();
     let chooser_is_more = hooks.chooser_is_more.clone();
-    let cast_paused = hooks.cast_paused.clone();
     let recording_active_state = hooks.recording_active.clone();
     let recording_active_color = hooks.recording_active.clone();
     let control_label_hook = hooks.control_label.clone();
@@ -442,7 +441,8 @@ fn button(
             has_popup: control == Control::More,
             expanded: (control == Control::More).then(|| chooser_is_more()),
             pressed: match control {
-                Control::PlayPause => Some(if cast_paused() {
+                // Pressed goes with the Pause icon.
+                Control::PlayPause => Some(if icon(store, control, None) == Icon::Play {
                     Checked::False
                 } else {
                     Checked::True
@@ -726,6 +726,16 @@ mod tests {
 
     #[component]
     fn FinishedTitleButton() -> impl IntoElement {
+        play_pause(true)
+    }
+
+    #[component]
+    fn PlayingTitleButton() -> impl IntoElement {
+        play_pause(false)
+    }
+
+    /// The play button of a title that has finished, or of one still playing.
+    fn play_pause(finished: bool) -> View {
         use crate::kit::facts::{InputFacts, ThemeFacts};
 
         crate::kit::viewport::provide(Size::new(px(1280.0), px(800.0)));
@@ -733,18 +743,20 @@ mod tests {
             ThemeFacts::new(signal(crate::theme::Theme::default())),
             InputFacts::new(signal(crate::Input::Pointer)),
         );
-        // A finished title: play again is offered and no cast is paused.
+        // A finished title offers play again; no cast is paused either way.
+        let play_again: Rc<dyn Fn() -> bool> = Rc::new(move || finished);
         let store = PlayBarStore::new(
             NoTimers,
             PlayBarHooks {
                 control_shown: Rc::new(|_| true),
                 control_enabled: Rc::new(|_| true),
                 control_label: Rc::new(|_| "Play again"),
-                play_again: Rc::new(|| true),
+                play_again,
                 ..crate::stores::fakes::play_bar::hooks()
             },
         );
-        assert_eq!(icon(store, Control::PlayPause, None), Icon::Play);
+        let drawn = if finished { Icon::Play } else { Icon::Pause };
+        assert_eq!(icon(store, Control::PlayPause, None), drawn);
         button(
             store,
             kit,
@@ -754,20 +766,28 @@ mod tests {
         )
     }
 
-    /// Today's behaviour (logic plan L-031): the icon also reads "play again",
-    /// the pressed state only "cast paused".
-    #[test]
-    fn a_finished_title_draws_play_and_still_reports_pressed() {
-        let root = Root::of::<FinishedTitleButton>();
+    fn reported_pressed(root: Root) -> Option<nsh_core::Checked> {
         let mut app = crate::test_support::headless::Headless::start_controlled(
             nsh_engine::EngineConfig::new(root),
         )
         .unwrap();
         app.wait_for("id:play-bar-play-pause").unwrap();
-        let state = app
-            .screen()
+        app.screen()
             .accessibility_state("id:play-bar-play-pause")
-            .unwrap();
-        assert_eq!(state.pressed, Some(nsh_core::Checked::True));
+            .unwrap()
+            .pressed
+    }
+
+    /// Pressed goes with the Pause icon: a button that draws Play is not.
+    #[test]
+    fn a_finished_title_draws_play_and_does_not_report_pressed() {
+        assert_eq!(
+            reported_pressed(Root::of::<PlayingTitleButton>()),
+            Some(nsh_core::Checked::True)
+        );
+        assert_eq!(
+            reported_pressed(Root::of::<FinishedTitleButton>()),
+            Some(nsh_core::Checked::False)
+        );
     }
 }
