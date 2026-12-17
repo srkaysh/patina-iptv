@@ -14,7 +14,7 @@ use crate::stores::fakes::playback_controllers_tests::{
     seeded::{SeedOptions, run_seeded_async},
 };
 use crate::stores::player::{PlayerCommand, PlayerHooks, PlayerListener, PlayerStore};
-use crate::{Playback, PlayingKind};
+use crate::{Playback, PlayingKind, SurfacePlay};
 
 /// The three playback inputs the classification tells apart.
 #[derive(Clone, Copy, Debug)]
@@ -43,7 +43,7 @@ fn playback(pb: Pb) -> Playback {
     }
 }
 
-/// `PlayingKind::classify` over every input: 2 playing x 3 playback x 2 vod
+/// The classification over every input: 2 playing x 3 playback x 2 vod
 /// x 2 recorded. The order recorded > vod > catch-up > live > nothing is
 /// written out row by row, including the inconsistent inputs, so it is
 /// pinned before anything derives it again.
@@ -79,7 +79,7 @@ fn classify_answers_every_combination() {
     ];
     for (playing, pb, vod, recorded, expected) in table {
         assert_eq!(
-            PlayingKind::classify(playing, playback(pb), vod, recorded),
+            SurfacePlay::new(playing, playback(pb), vod, recorded).content(),
             expected,
             "playing {playing:?}, {pb:?}, vod {vod}, recorded {recorded}"
         );

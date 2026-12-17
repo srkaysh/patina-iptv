@@ -15,7 +15,7 @@ pub(crate) use crate::stores::player::{
     PlaybackFacts, PlayerCommand, PlayerHooks, PlayerListener, PlayerReport, PlayerStore,
 };
 use crate::stores::window::WindowSet;
-use crate::{Playback, ViewMode};
+use crate::{Playback, SurfacePlay, ViewMode};
 
 fn build_hooks(owner: Owner, listener: PlayerListener) -> PlayerHooks {
     let coord = VideoCoord(owner);
@@ -155,6 +155,20 @@ pub(crate) fn can_return(owner: Owner) -> bool {
 
 pub(crate) fn facts(owner: Owner) -> Option<PlaybackFacts> {
     store(owner).map(|s| s.facts())
+}
+
+/// What this window's main surface plays (tracked): `Nothing`-like without a
+/// player. See [`PlaybackFacts::surface`].
+pub(crate) fn surface_play(owner: Owner) -> SurfacePlay {
+    facts(owner).map_or(
+        SurfacePlay::new(None, Playback::Live, false, false),
+        PlaybackFacts::surface,
+    )
+}
+
+/// [`surface_play`], read without subscribing.
+pub(crate) fn surface_play_untracked(owner: Owner) -> SurfacePlay {
+    untracked(|| surface_play(owner))
 }
 
 pub(crate) fn playing(owner: Owner) -> Option<usize> {

@@ -7,6 +7,7 @@
 //! A game (Sports) adds to both: the matchup as the title, its state, the
 //! channel and how sure Patina is that it shows the game.
 
+use crate::playback::archive_playback::PlaybackSchedule;
 use iptv_core::guide::{Airing, Listing, Program};
 use iptv_core::sports::leagues::GameNoun;
 use iptv_presentation::panels::Line;
@@ -876,12 +877,13 @@ mod tests {
                         matches!(playback_kind.get(), Playback::CatchUp { .. }) || on_demand.get()
                     }),
                     playing_kind: Rc::new(move || {
-                        crate::PlayingKind::classify(
+                        crate::SurfacePlay::new(
                             playing_channel.get(),
                             playback_kind.get(),
                             on_demand.get(),
                             false,
                         )
+                        .content()
                     }),
                     playing_channel: Rc::new(move || playing_channel.get()),
                     ..hooks()

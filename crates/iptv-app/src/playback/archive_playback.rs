@@ -7,10 +7,19 @@ use iptv_guide::playback::Archive;
 use iptv_presentation::lists::{ChannelList, ListId};
 use std::rc::Rc;
 
-impl Playback {
+/// What the guide says about the playing program, for a [`Playback`] (which
+/// lives in presentation and cannot carry guide lookups itself).
+pub(crate) trait PlaybackSchedule: Sized {
     /// Use the selected bounds for the replay timeline even when its guide cell
     /// now belongs to a different programme.
-    pub(super) fn program(
+    fn program(self, schedule: &dyn Schedule, channel: usize, now: impl FnOnce() -> i32)
+    -> Program;
+
+    fn listing(self, schedule: &dyn Schedule, channel: usize, program: Program) -> Option<Listing>;
+}
+
+impl PlaybackSchedule for Playback {
+    fn program(
         self,
         schedule: &dyn Schedule,
         channel: usize,
@@ -33,12 +42,7 @@ impl Playback {
         }
     }
 
-    pub(super) fn listing(
-        self,
-        schedule: &dyn Schedule,
-        channel: usize,
-        program: Program,
-    ) -> Option<Listing> {
+    fn listing(self, schedule: &dyn Schedule, channel: usize, program: Program) -> Option<Listing> {
         let Playback::CatchUp {
             window: Some(window),
             ..

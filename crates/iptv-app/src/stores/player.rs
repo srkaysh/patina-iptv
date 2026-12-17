@@ -19,7 +19,7 @@ use nsh_core::prelude::*;
 #[cfg(feature = "test-support")]
 use crate::cast_handoff_trace::{CastHandoffWrite, record_handoff_write};
 use crate::kit::tune_ticket::TuneIntent;
-use crate::{Playback, PlayingKind};
+use crate::{Playback, PlayingKind, SurfacePlay};
 
 /// Runtime data used when saving a window's picture choice.
 pub(crate) trait PicturePickerPort {
@@ -46,8 +46,12 @@ impl PlaybackFacts {
     }
 
     pub(crate) fn is_playing_live_untracked(self, channel: usize) -> bool {
-        self.playing.get_untracked() == Some(channel)
-            && self.playback.get_untracked() == Playback::Live
+        self.surface_untracked().plays_live(channel)
+    }
+
+    /// [`PlaybackFacts::surface`], read without subscribing.
+    pub(crate) fn surface_untracked(self) -> SurfacePlay {
+        untracked(|| self.surface())
     }
 
     pub(crate) fn is_paused(self) -> bool {
@@ -92,14 +96,22 @@ impl PlaybackFacts {
         self.recorded.with(Option::is_some) || self.vod.with(Option::is_some)
     }
 
-    /// The one classification of the current playback (tracked).
-    pub(crate) fn kind(self) -> PlayingKind {
-        PlayingKind::classify(
+    /// What this surface plays: the one value every read of "what plays"
+    /// derives from. Tracks all four inputs (the channel row, the playback
+    /// mode, a movie, a recording); ask a narrower read (`is_on_demand`,
+    /// `is_replay`) where a subscription must stay narrow.
+    pub(crate) fn surface(self) -> SurfacePlay {
+        SurfacePlay::new(
             self.playing.get(),
             self.playback.get(),
             self.vod.with(Option::is_some),
             self.recorded.with(Option::is_some),
         )
+    }
+
+    /// The one classification of the current playback (tracked).
+    pub(crate) fn kind(self) -> PlayingKind {
+        self.surface().content()
     }
 
     /// Replay controls apply: catch-up, a recording or VOD. Reads only the
@@ -564,7 +576,9 @@ mod tests {
             offset: 0,
             window: None,
         };
-        let classify = PlayingKind::classify;
+        let classify = |playing, playback, vod, recorded| {
+            SurfacePlay::new(playing, playback, vod, recorded).content()
+        };
         assert_eq!(
             classify(None, Playback::Live, false, false),
             PlayingKind::Nothing
