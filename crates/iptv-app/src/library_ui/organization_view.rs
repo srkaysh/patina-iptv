@@ -5,7 +5,7 @@
 
 use std::rc::Rc;
 
-use iptv_core::organization::{Block, BlockKind};
+use iptv_core::organization::BlockReading;
 use iptv_library::OrganizationScope as Kind;
 use iptv_presentation::organization::{Action as Edit, LEAVE_CHOICES, Mode, Open, Placement};
 use iptv_presentation::reorder::LeaveChoice;
@@ -19,7 +19,7 @@ use crate::kit::reorder_drag::{self, DragCallbacks, DragList, order_outline_kit}
 use crate::kit::scale::Scale;
 use crate::kit::ui_kit;
 use crate::kit::ui_kit::entry::{KitSheet, panel_kit};
-use crate::stores::organization::{OrganizationStore, block_kind, block_state, is_contents_hidden};
+use crate::stores::organization::{OrganizationStore, block_reading, is_contents_hidden};
 
 fn label(edit: Edit, hidden: bool, blocked: bool, groups: bool) -> &'static str {
     match edit {
@@ -201,12 +201,12 @@ fn item_row(
                 if s.editor.reorder.is_some() || s.editor.mode == Mode::Visibility {
                     return Some(String::new());
                 }
-                let blocked = block_state(s, &i.id);
+                let reading = block_reading(s, &i.id);
                 if s.editor.mode == Mode::Blocking {
-                    let status = match blocked {
-                        Block::None => tr("Unblocked"),
-                        Block::Channel => tr("Blocked"),
-                        Block::Group => tr("Blocked by group"),
+                    let status = match reading {
+                        BlockReading::Unblocked => tr("Unblocked"),
+                        BlockReading::Blocked => tr("Blocked"),
+                        BlockReading::ByGroup => tr("Blocked by group"),
                     };
                     return Some(status.to_owned());
                 }
@@ -216,7 +216,7 @@ fn item_row(
                 } else {
                     tr("Visible")
                 };
-                let shown = if blocked != Block::None {
+                let shown = if reading != BlockReading::Unblocked {
                     trf("{state} · Blocked", &[("state", shown.into())])
                 } else {
                     shown.to_owned()
@@ -406,13 +406,12 @@ fn action_row(
                 .read_screen(|s| {
                     let current_edit = s.editor.actions().get(at.index()).copied()?;
                     let item = s.editor.focused()?;
-                    let blocked = match (block_kind(s.kind()?), block_state(s, &item.id)) {
-                        (BlockKind::Channel, Block::Group) if current_edit == Edit::Blocking => {
-                            return Some(tr("Blocked by group"));
-                        }
-                        (_, Block::None) => false,
-                        _ => true,
-                    };
+                    s.kind()?;
+                    let reading = block_reading(s, &item.id);
+                    if reading == BlockReading::ByGroup && current_edit == Edit::Blocking {
+                        return Some(tr("Blocked by group"));
+                    }
+                    let blocked = reading != BlockReading::Unblocked;
                     Some(label(
                         current_edit,
                         item.hidden,

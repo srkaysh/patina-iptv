@@ -4,7 +4,9 @@
 use std::rc::Rc;
 
 use iptv_core::guide::{Airing, GroupName, Program, Schedule};
-use iptv_core::organization::{Block, BlockKind, GroupPreference, GroupPreferences};
+use iptv_core::organization::{
+    Block, BlockKind, BlockReading, BlockToggle, GroupPreference, GroupPreferences,
+};
 use iptv_core::parental::Target as ParentalTarget;
 use iptv_library::{ChannelScope, OrganizationScope as Kind};
 use iptv_nav::Action;
@@ -670,16 +672,22 @@ impl MenuStore {
         still_on_program((program, offset), now)
     }
 
-    fn directly_blocked(&self, list: &ListId, item: MenuItem, channel: Option<usize>) -> bool {
+    /// How the block of the channel or group a Block row names reads.
+    fn block_reading(&self, list: &ListId, item: MenuItem, channel: Option<usize>) -> BlockReading {
         let schedule = self.port().schedule();
         match item {
-            MenuItem::BlockChannel => {
-                channel.is_some_and(|ch| schedule.channel_block(ch) == Block::Channel)
-            }
+            MenuItem::BlockChannel => BlockReading::of(
+                BlockKind::Channel,
+                channel.map_or(Block::None, |ch| schedule.channel_block(ch)),
+            ),
             MenuItem::BlockGroup => {
-                matches!(list.resolve(&*schedule).map(Entry::at), Some(Entry::Group(group)) if schedule.group_blocked(group))
+                let blocked = matches!(list.resolve(&*schedule).map(Entry::at), Some(Entry::Group(group)) if schedule.group_blocked(group));
+                BlockReading::of(
+                    BlockKind::Group,
+                    if blocked { Block::Group } else { Block::None },
+                )
             }
-            _ => false,
+            _ => BlockReading::Unblocked,
         }
     }
 
@@ -1658,7 +1666,8 @@ impl MenuStore {
                         } else {
                             let favorite = item == MenuItem::ToggleFavorite
                                 && channel.is_some_and(|ch| (hooks.is_favorite)(ch));
-                            let blocked = self.directly_blocked(&menu.list, item, channel);
+                            let blocked = self.block_reading(&menu.list, item, channel)
+                                == BlockReading::Blocked;
                             let t = if let Some(pref) = self.preference_label(item, &menu.list) {
                                 pref
                             } else {
@@ -2082,19 +2091,18 @@ impl MenuStore {
                 }
             }
             MenuItem::BlockChannel | MenuItem::BlockGroup => {
-                if item == MenuItem::BlockChannel
-                    && channel.is_some_and(|ch| port.schedule().channel_block(ch) == Block::Group)
-                {
+                let BlockToggle::Set { blocked } =
+                    self.block_reading(&list, item, channel).toggle()
+                else {
                     self.notices().notify(StoreNotice::ChannelBlockedByGroup);
                     return;
-                }
+                };
                 if let Some(t) = self.block_target(item, channel, scope.as_ref()) {
                     let kind = if item == MenuItem::BlockGroup {
                         BlockKind::Group
                     } else {
                         BlockKind::Channel
                     };
-                    let blocked = !self.directly_blocked(&list, item, channel);
                     (hooks.organization_action)(MenuOrgAction::SetBlock {
                         source: SourceId(t.source),
                         kind,

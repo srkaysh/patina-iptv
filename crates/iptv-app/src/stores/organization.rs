@@ -3,7 +3,9 @@
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::rc::Rc;
 
-use iptv_core::organization::{Block, BlockKind, Blocks, Edit as CoreEdit, Item, Sort};
+use iptv_core::organization::{
+    Block, BlockKind, BlockReading, BlockToggle, Blocks, Edit as CoreEdit, Item, Sort,
+};
 use iptv_core::reorder::MoveTarget;
 use iptv_library::{OrganizationScope as Kind, Playlist, SourceId};
 use iptv_nav::Action;
@@ -161,6 +163,14 @@ pub(crate) fn block_state(state: &Open, id: &str) -> Block {
         BlockKind::Group => Block::None,
         BlockKind::Channel => state.blocks.channel(id),
     }
+}
+
+/// How the block of row `id` of the open list reads: the one place the
+/// editor's block inputs (the list's kind and the loaded blocks) are read.
+pub(crate) fn block_reading(state: &Open, id: &str) -> BlockReading {
+    state.kind().map_or(BlockReading::Unblocked, |kind| {
+        BlockReading::of(block_kind(kind), block_state(state, id))
+    })
 }
 
 pub(crate) fn is_contents_hidden(screen: &Open) -> bool {
@@ -927,13 +937,12 @@ impl OrganizationStore {
         match edit {
             Edit::Blocking => {
                 let kind = block_kind(&scope_kind);
-                let blocked = block_state(&s, &item.id);
-                if kind == BlockKind::Channel && blocked == Block::Group {
+                let BlockToggle::Set { blocked } = block_reading(&s, &item.id).toggle() else {
                     self.notices().notify(StoreNotice::ChannelBlockedByGroup);
                     return;
-                }
+                };
                 self.update(Open::begin_block);
-                self.set_block(source, kind, item.id, blocked == Block::None);
+                self.set_block(source, kind, item.id, blocked);
                 return;
             }
             Edit::Channels => {
