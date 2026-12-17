@@ -570,7 +570,7 @@ mod tests {
             channel_number: Rc::new(|_| None),
             tile_number: Rc::new(|_| 0),
             channel_name: Rc::new(|_| String::new()),
-            score_privacy: Rc::new(crate::kit::listing_labels::ScorePrivacy::default),
+            score_privacy: Rc::new(crate::root::sports_watch::visible_privacy_for_tests),
             recent_channels: Rc::new(Vec::new),
             live_games: Rc::new(|| None),
             game: Rc::new(|| None),

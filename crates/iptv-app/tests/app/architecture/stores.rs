@@ -998,3 +998,43 @@ fn the_play_bar_asks_whether_replay_is_offered() {
         }],
     });
 }
+
+/// Logic plan wave 2, lane "alias": the keys of one game are read through
+/// `EventLinks::{game_of, aliases_of, aliases_by_game, keys_of}`, never rebuilt
+/// from the raw redirect tables in a store or the window root.
+///
+/// `projected` and `projection_redirects` are still public (the runtime reads
+/// them), so the check is a Zero over the whole of `stores` and `root`. No
+/// shipped file outside that scope names them, so the positive control is a
+/// synthetic file in `screens/`: it proves the matcher sees both spellings.
+#[test]
+fn game_aliases_are_read_through_event_links() {
+    let (root, files) = app_sources();
+    let mut sources: Vec<seams::Source> = files
+        .iter()
+        .map(|file| seams::Source {
+            name: file_name(&root, file),
+            text: std::fs::read_to_string(file).unwrap(),
+        })
+        .collect();
+    sources.push(seams::Source {
+        name: "screens/alias_control.rs".to_owned(),
+        text: "fn control(links: &EventLinks, key: &EventKey) { \
+               let _ = links.projected(key); \
+               let _ = links.projection_redirects(); }"
+            .to_owned(),
+    });
+    let named = [".projected", ".projection_redirects"].map(|api| seams::Named {
+        api,
+        expected_in: &["screens/alias_control.rs"],
+    });
+    let result = seams::zero_references(
+        &sources,
+        &seams::Zero {
+            label: "the game alias reads",
+            scope: &["stores/**", "root/**"],
+            names: &named,
+        },
+    );
+    assert_eq!(result, Ok(()));
+}

@@ -209,6 +209,21 @@ pub enum EventStatus {
     Unknown,
 }
 
+impl EventStatus {
+    /// The game will not be played at its listed time: canceled, or
+    /// postponed. A called-off game is never a kickoff, never supplies
+    /// scores to a listing, and never makes a feed watchable.
+    pub fn is_called_off(self) -> bool {
+        matches!(self, Self::Canceled | Self::Postponed)
+    }
+
+    /// A kickoff reminder can still be set or fire for a game in this
+    /// status: not called off, and not finished.
+    pub fn offers_reminder(self) -> bool {
+        !self.is_called_off() && self != Self::Final
+    }
+}
+
 /// Discovered sports fixture, regardless of whether a local feed carries it.
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Event {
@@ -388,5 +403,29 @@ impl WatchOption {
     /// Whether this evidence confirms the selected event at the instant of live playback.
     pub fn confirms_live(&self, event: &EventKey, now: i64) -> bool {
         self.status == WatchStatus::Confirmed && &self.event == event && self.airing.contains(now)
+    }
+}
+
+#[cfg(test)]
+mod status_tests {
+    use super::EventStatus::{self, *};
+
+    /// The two status sets every copy used to spell on its own (logic plan
+    /// wave 2): called off = Canceled, Postponed; reminder offered = neither
+    /// of those and not Final. Pure table: no clock, wait or shared state.
+    #[test]
+    fn called_off_and_reminder_sets_cover_every_status() {
+        let table: [(EventStatus, bool, bool); 6] = [
+            (Scheduled, false, true),
+            (Live, false, true),
+            (Unknown, false, true),
+            (Final, false, false),
+            (Postponed, true, false),
+            (Canceled, true, false),
+        ];
+        for (status, called_off, reminder) in table {
+            assert_eq!(status.is_called_off(), called_off, "{status:?}: called off");
+            assert_eq!(status.offers_reminder(), reminder, "{status:?}: reminder");
+        }
     }
 }

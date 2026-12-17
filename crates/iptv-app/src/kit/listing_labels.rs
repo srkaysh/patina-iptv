@@ -20,40 +20,17 @@ pub(crate) fn numbered(number: Option<u32>, name: &str) -> String {
     number.map_or_else(|| name.to_owned(), |number| format!("{number}  {name}"))
 }
 
-/// Score-privacy decision owned by `root::sports_watch::score_privacy`.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(crate) enum ScorePrivacy {
-    /// Scores are visible everywhere (session `Show scores` is on and no Sports replay is active).
-    #[default]
-    Visible,
-    /// Session scores are hidden outside active Sports playback (protects history lists).
-    HiddenHistory,
-    /// Scores are hidden during active Sports playback or a Sports replay
-    /// (protects playback labels, announcements, and history lists).
-    HiddenPlayback,
+/// Score-privacy decision owned by `iptv_presentation::sports::score_privacy`
+/// (sealed there: only `window_privacy` makes one).
+pub(crate) use iptv_presentation::sports::score_privacy::Privacy as ScorePrivacy;
+
+/// What the kit adds to the decision: whether a programme title may show.
+pub(crate) trait PlaybackTitle {
+    fn playback_title_visible(self, title: &str) -> bool;
 }
 
-impl From<iptv_presentation::sports::score_privacy::Privacy> for ScorePrivacy {
-    fn from(privacy: iptv_presentation::sports::score_privacy::Privacy) -> Self {
-        use iptv_presentation::sports::score_privacy::Privacy;
-        match privacy {
-            Privacy::Visible => Self::Visible,
-            Privacy::HiddenHistory => Self::HiddenHistory,
-            Privacy::HiddenPlayback => Self::HiddenPlayback,
-        }
-    }
-}
-
-impl ScorePrivacy {
-    pub(crate) fn hides_playback(self) -> bool {
-        self == Self::HiddenPlayback
-    }
-
-    pub(crate) fn hides_history(self) -> bool {
-        self != Self::Visible
-    }
-
-    pub(crate) fn playback_title_visible(self, title: &str) -> bool {
+impl PlaybackTitle for ScorePrivacy {
+    fn playback_title_visible(self, title: &str) -> bool {
         !self.hides_playback() || !programme_title_looks_scored(title)
     }
 }
@@ -246,8 +223,10 @@ pub(crate) fn programme_title_looks_scored(title: &str) -> bool {
 }
 
 fn score_privacy() -> ScorePrivacy {
-    use_context::<SportsScores>()
-        .map_or(ScorePrivacy::HiddenHistory, |context| context.privacy.get())
+    use_context::<SportsScores>().map_or_else(
+        iptv_presentation::sports::score_privacy::without_sports_context,
+        |context| context.privacy.get(),
+    )
 }
 
 /// Search follows the session, except that the game a Sports replay is
@@ -339,6 +318,34 @@ pub(crate) fn browser_entry_name(entry: usize, schedule: &dyn Schedule) -> Strin
 
 #[cfg(test)]
 mod tests {
+    /// The three answers, made the only way callers can: asking the decision.
+    mod levels {
+        use super::ScorePrivacy;
+        use iptv_presentation::sports::{
+            Scores,
+            score_privacy::{Window, WindowFacts, window_privacy},
+        };
+
+        fn ask(session: Option<Scores>, replay_here: bool) -> ScorePrivacy {
+            window_privacy(&WindowFacts {
+                window: Window::Main,
+                session,
+                replay_here,
+                replay_on_main: replay_here,
+                sports_playback: false,
+            })
+        }
+        pub(super) fn visible() -> ScorePrivacy {
+            ask(Some(Scores::Visible), false)
+        }
+        pub(super) fn hidden_history() -> ScorePrivacy {
+            ask(Some(Scores::Hidden), false)
+        }
+        pub(super) fn hidden_playback() -> ScorePrivacy {
+            ask(Some(Scores::Visible), true)
+        }
+    }
+
     use super::*;
 
     const SCORED: &str = "Local Sports 24-17";
@@ -355,11 +362,7 @@ mod tests {
         let runtime = Runtime::default();
         let _entered = runtime.enter();
         let (root, ()) = create_root(|| {
-            provide_sports_scores(
-                |_| Scores::Visible,
-                || ScorePrivacy::Visible,
-                |name| name == SCORED,
-            );
+            provide_sports_scores(|_| Scores::Visible, levels::visible, |name| name == SCORED);
             check();
         });
         root.dispose();
@@ -369,16 +372,16 @@ mod tests {
     fn the_compact_play_bar_name_is_blank_whenever_scores_are_hidden() {
         with_sports_scores(|| {
             assert_eq!(
-                compact_channel_name(SCORED.into(), ScorePrivacy::Visible),
+                compact_channel_name(SCORED.into(), levels::visible()),
                 SCORED
             );
-            for privacy in [ScorePrivacy::HiddenHistory, ScorePrivacy::HiddenPlayback] {
+            for privacy in [levels::hidden_history(), levels::hidden_playback()] {
                 assert!(compact_channel_name(SCORED.into(), privacy).is_empty());
             }
             for privacy in [
-                ScorePrivacy::Visible,
-                ScorePrivacy::HiddenHistory,
-                ScorePrivacy::HiddenPlayback,
+                levels::visible(),
+                levels::hidden_history(),
+                levels::hidden_playback(),
             ] {
                 assert_eq!(compact_channel_name(PLAIN.into(), privacy), PLAIN);
             }
@@ -388,9 +391,13 @@ mod tests {
     #[test]
     fn the_next_title_is_strict_for_sports_and_protected_playback() {
         with_sports_scores(|| {
-            use ScorePrivacy::{HiddenHistory, HiddenPlayback, Visible};
+            let (visible, hidden_history, hidden_playback) = (
+                levels::visible(),
+                levels::hidden_history(),
+                levels::hidden_playback(),
+            );
             // Plain playback shows the listing text as it is, gaps included.
-            for privacy in [Visible, HiddenHistory] {
+            for privacy in [visible, hidden_history] {
                 assert_eq!(
                     next_title(title(SCORED), false, false, privacy).as_deref(),
                     Some(SCORED)
@@ -402,24 +409,24 @@ mod tests {
             }
             // A game or replay on screen asks for a real title that follows.
             assert_eq!(
-                next_title(title(SCORED), true, true, Visible).as_deref(),
+                next_title(title(SCORED), true, true, visible).as_deref(),
                 Some(SCORED)
             );
-            assert_eq!(next_title(title(PLAIN), false, true, Visible), None);
-            assert_eq!(next_title(Some(Listing::Gap), true, true, Visible), None);
-            assert_eq!(next_title(title("  "), true, true, Visible), None);
+            assert_eq!(next_title(title(PLAIN), false, true, visible), None);
+            assert_eq!(next_title(Some(Listing::Gap), true, true, visible), None);
+            assert_eq!(next_title(title("  "), true, true, visible), None);
             // Protected playback is strict on its own and drops a scored title.
             for strict in [false, true] {
                 assert_eq!(
-                    next_title(title(SCORED), true, strict, HiddenPlayback),
+                    next_title(title(SCORED), true, strict, hidden_playback),
                     None
                 );
                 assert_eq!(
-                    next_title(title(PLAIN), true, strict, HiddenPlayback).as_deref(),
+                    next_title(title(PLAIN), true, strict, hidden_playback).as_deref(),
                     Some(PLAIN)
                 );
                 assert_eq!(
-                    next_title(title(PLAIN), false, strict, HiddenPlayback),
+                    next_title(title(PLAIN), false, strict, hidden_playback),
                     None
                 );
             }
@@ -429,9 +436,13 @@ mod tests {
     #[test]
     fn a_history_listing_hides_a_scored_title_while_history_is_protected() {
         with_sports_scores(|| {
-            use ScorePrivacy::{HiddenHistory, HiddenPlayback, Visible};
-            assert_eq!(history_listing(title(SCORED), Visible), title(SCORED));
-            for privacy in [HiddenHistory, HiddenPlayback] {
+            let (visible, hidden_history, hidden_playback) = (
+                levels::visible(),
+                levels::hidden_history(),
+                levels::hidden_playback(),
+            );
+            assert_eq!(history_listing(title(SCORED), visible), title(SCORED));
+            for privacy in [hidden_history, hidden_playback] {
                 assert_eq!(history_listing(title(SCORED), privacy), Some(Listing::Gap));
                 assert_eq!(history_listing(title(PLAIN), privacy), title(PLAIN));
                 assert_eq!(history_listing(None, privacy), None);
@@ -458,18 +469,18 @@ mod tests {
                         Scores::Visible
                     }
                 },
-                || ScorePrivacy::HiddenPlayback,
+                levels::hidden_playback,
                 move |s| s == title,
             );
             let other = iptv_core::sports::EventKey("other".into());
             assert_eq!(sports_scores_for(&other), Scores::Visible);
             assert_eq!(sports_scores_for(&replayed), Scores::Hidden);
             let (secondary, ()) = create_root(|| {
-                let preference = signal(ScorePrivacy::Visible);
+                let preference = signal(levels::visible());
                 provide_window_privacy(move || preference.get());
                 assert_eq!(history_title(title.into(), true), title);
                 assert_eq!(history_channel(name.into(), true), name);
-                preference.set(ScorePrivacy::HiddenHistory);
+                preference.set(levels::hidden_history());
                 assert!(history_title(title.into(), true).is_empty());
                 assert_ne!(history_channel(name.into(), true), name);
             });
@@ -499,54 +510,50 @@ mod tests {
                     Some(Listing::Title("Northport 2-1 Lake City (FT)".to_owned()));
 
                 assert_eq!(
-                    channel_label(scored_ch, Some(5), ScorePrivacy::Visible),
+                    channel_label(scored_ch, Some(5), levels::visible()),
                     "5  Local Sports 24-17"
                 );
                 assert_eq!(
-                    channel_label(scored_ch, Some(5), ScorePrivacy::HiddenHistory),
+                    channel_label(scored_ch, Some(5), levels::hidden_history()),
                     "5  Local Sports 24-17"
                 );
                 assert_eq!(
-                    channel_label(scored_ch, Some(5), ScorePrivacy::HiddenPlayback),
+                    channel_label(scored_ch, Some(5), levels::hidden_playback()),
                     "Channel 5"
                 );
 
                 assert_eq!(
-                    list_channel_label(scored_ch, Some(5), true, ScorePrivacy::Visible),
+                    list_channel_label(scored_ch, Some(5), true, levels::visible()),
                     "5  Local Sports 24-17"
                 );
                 assert_eq!(
-                    list_channel_label(scored_ch, Some(5), true, ScorePrivacy::HiddenHistory),
+                    list_channel_label(scored_ch, Some(5), true, levels::hidden_history()),
                     "Channel 5"
                 );
                 assert_eq!(
-                    list_channel_label(scored_ch, Some(5), false, ScorePrivacy::HiddenHistory),
+                    list_channel_label(scored_ch, Some(5), false, levels::hidden_history()),
                     "5  Local Sports 24-17"
                 );
 
                 assert_eq!(
-                    listing_with_privacy(scored_listing.clone(), true, ScorePrivacy::Visible),
+                    listing_with_privacy(scored_listing.clone(), true, levels::visible()),
                     "Northport 2-1 Lake City (FT)"
                 );
                 assert_eq!(
-                    listing_with_privacy(scored_listing.clone(), true, ScorePrivacy::HiddenHistory),
+                    listing_with_privacy(scored_listing.clone(), true, levels::hidden_history()),
                     ""
                 );
                 assert_eq!(
-                    listing_with_privacy(
-                        scored_listing.clone(),
-                        false,
-                        ScorePrivacy::HiddenHistory
-                    ),
+                    listing_with_privacy(scored_listing.clone(), false, levels::hidden_history()),
                     "Northport 2-1 Lake City (FT)"
                 );
                 assert_eq!(
-                    listing_with_privacy(scored_listing, false, ScorePrivacy::HiddenPlayback),
+                    listing_with_privacy(scored_listing, false, levels::hidden_playback()),
                     ""
                 );
 
                 assert_eq!(
-                    playback_channel(Some(5), scored_ch, Some("Channel 5"), ScorePrivacy::Visible),
+                    playback_channel(Some(5), scored_ch, Some("Channel 5"), levels::visible()),
                     "5  Local Sports 24-17"
                 );
                 assert_eq!(
@@ -554,7 +561,7 @@ mod tests {
                         Some(5),
                         scored_ch,
                         Some("Channel 5"),
-                        ScorePrivacy::HiddenPlayback
+                        levels::hidden_playback()
                     ),
                     "Channel 5"
                 );
