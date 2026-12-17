@@ -757,6 +757,7 @@ fn admit(
                 return;
             }
             LiveViewingCapacity::Closing | LiveViewingCapacity::Full => {
+                crate::root::live_tune::capacity_notice(surface, false);
                 request.reject();
                 return;
             }

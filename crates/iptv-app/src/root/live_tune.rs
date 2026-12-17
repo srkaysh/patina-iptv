@@ -1508,20 +1508,21 @@ pub(crate) fn commit_driven(
 }
 
 fn capacity_full(step: Step<'_>) -> PlayAdmission {
-    // A driven start answers its own capacity, silently today (B4b gives it
-    // these notices).
-    if matches!(step.starter, Starter::Driven { .. }) {
-        return PlayAdmission::Rejected;
-    }
-    if step.surface != 0 {
-        let secondary = step.tune().is_some();
-        no_window_capacity(if secondary { step.surface } else { 0 });
+    capacity_notice(step.surface, step.tune().is_some());
+    PlayAdmission::Rejected
+}
+
+/// The notice for a start with no free provider connection: a window's own
+/// (`secondary`: a tune on another window) or the main surface's toast, which
+/// names a recording as the likely holder.
+pub(crate) fn capacity_notice(surface: usize, secondary: bool) {
+    if surface != 0 {
+        no_window_capacity(if secondary { surface } else { 0 });
     } else {
         crate::kit::toast::notify(crate::kit::i18n::tr(
             "No provider connection available while recording; stop a recording or check Streams at once",
         ));
     }
-    PlayAdmission::Rejected
 }
 
 /// Opens the PIN prompt for a start either phase turned back.

@@ -402,10 +402,10 @@ fn a_sports_tile_with_a_free_connection_publishes() {
 }
 
 /// With one connection, in use by the main surface, a Sports tile is refused
-/// without a word. (Live TV offers no tile at all when no connection is free,
-/// so it has no toast to compare with here; the control is the test above.)
+/// with Live TV's no-capacity notice (B4b, t-1). The control is the test above:
+/// with a second connection the same steps publish the tile.
 #[test]
-fn a_sports_tile_with_no_capacity_is_refused_silently() {
+fn a_sports_tile_with_no_capacity_says_so() {
     let Some(home) = sports_home!() else { return };
     let tv = GeneratedTv::default();
     let (_server, mut fixture) = playing_local_a(home, &tv, Some(1), false);
@@ -416,13 +416,10 @@ fn a_sports_tile_with_no_capacity_is_refused_silently() {
     let rejected = iptv_app::sports_rejections();
     add_local_b_tile(app);
     wait_rejected(app, rejected);
+    wait_text(app, "toast-bubble", NO_CAPACITY);
     assert!(
         !iptv_app::player_has_source(1),
         "no connection is free for a tile"
-    );
-    assert!(
-        !app.screen().matches(TOAST).unwrap(),
-        "Sports refuses silently today (B4b shows Live TV's capacity toast: {NO_CAPACITY})"
     );
 }
 
