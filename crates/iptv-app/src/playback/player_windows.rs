@@ -46,7 +46,8 @@ pub fn can_open(owner: Owner, channel: usize) -> bool {
     }
     let windows = crate::root::player_windows::session_count(owner);
     // Every window holds a surface; only the playing ones hold a stream.
-    windows < crate::playback::player::SURFACES - 1 && live_stream_fits(None, channel)
+    iptv_presentation::playback_windows::secondary_surface_free(windows)
+        && live_stream_fits(None, channel)
 }
 
 /// Whether one more stream of `channel` (on a new surface, or `replacing`
@@ -65,7 +66,9 @@ fn live_stream_fits(replacing: Option<usize>, channel: usize) -> bool {
 pub fn can_open_window(owner: Owner) -> bool {
     crate::host::PLAYER_POPUPS
         && !multiview_open(owner)
-        && crate::root::player_windows::session_count(owner) < crate::playback::player::SURFACES - 1
+        && iptv_presentation::playback_windows::secondary_surface_free(
+            crate::root::player_windows::session_count(owner),
+        )
 }
 
 thread_local! {

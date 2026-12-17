@@ -3,6 +3,7 @@
 pub mod channel_row;
 pub mod editions;
 mod focus;
+mod lineup;
 pub mod matching_health;
 mod panel;
 pub mod reminders;
@@ -17,6 +18,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use iptv_core::sports::{Event, EventStatus, Interval, LeagueKey, Matchup, Team, TeamKey};
 
 pub use focus::Focus;
+pub use lineup::*;
 pub use panel::{
     ChannelRank, Follow, Panel, PanelLine, PanelOutcome, PanelRows, PanelTag, rank_channels,
 };

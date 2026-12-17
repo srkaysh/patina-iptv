@@ -970,6 +970,57 @@ fn the_parental_reply_flow_has_one_reader() {
     });
 }
 
+/// Which feed of a live game leads is `iptv_presentation::sports::lead`, read
+/// through `SportsStore::live_choice`: nothing else in the app ranks feeds by
+/// the saved mapping rules.
+#[test]
+fn only_the_sports_store_reads_the_mapping_rules_that_order_feeds() {
+    // Every shipped file but the owner. A `.rs` entry names exactly one file,
+    // so a new file anywhere in the app is covered.
+    let others: Vec<String> = seams::shipped_names()
+        .into_iter()
+        .filter(|name| name != "stores/sports.rs")
+        .collect();
+    let scope: Vec<&str> = others.iter().map(String::as_str).collect();
+    seams::assert_zero(&seams::Zero {
+        label: "the live-game lineup",
+        scope: &scope,
+        names: &[seams::Named {
+            api: "iptv_core::sports::mappings::priority",
+            expected_in: &["stores/sports.rs"],
+        }],
+    });
+}
+
+/// "A new start may use this row" is one question, `Schedule::channel_usable`.
+/// The root and the stores ask it; reading the hidden flag there again is how
+/// a copy would forget the guide block.
+#[test]
+fn the_root_and_stores_ask_whether_a_row_is_usable() {
+    seams::assert_zero(&seams::Zero {
+        label: "the usable-row rule",
+        scope: &["root/**", "stores/**"],
+        names: &[seams::Named {
+            api: ".channel_hidden",
+            expected_in: &["guide/lists.rs", "shell/input/number.rs"],
+        }],
+    });
+}
+
+/// Play again is one question, `on_demand::can_replay`: neither the bar nor
+/// the toggle may read the publication itself.
+#[test]
+fn the_play_bar_asks_whether_replay_is_offered() {
+    seams::assert_zero(&seams::Zero {
+        label: "the replay-again rule",
+        scope: &["root/play_bar.rs"],
+        names: &[seams::Named {
+            api: ".native_published",
+            expected_in: &["playback/on_demand.rs"],
+        }],
+    });
+}
+
 /// Logic plan wave 2, lane "alias": the keys of one game are read through
 /// `EventLinks::{game_of, aliases_of, aliases_by_game, keys_of}`, never rebuilt
 /// from the raw redirect tables in a store or the window root.
