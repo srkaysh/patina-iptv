@@ -926,7 +926,7 @@ fn recording_views_leave_command_policy_to_presentation() {
 
 /// The PIN reply flow has one reader (`stores/parental.rs`), which runs the
 /// effects the machine names; no other tree builds a request, a reply or a
-/// prompt, or reaches into the dialog beneath it. The fields are private
+/// prompt. The dialog beneath it and the machine's fields are private
 /// (the compiler's half of this lock); this is the other half, for a copy
 /// that would reach the machine's types from outside its store.
 #[test]
@@ -943,7 +943,6 @@ fn the_parental_reply_flow_has_one_reader() {
     ]
     .iter()
     .map(|name| (format!("{MACHINE}{name}"), &["stores/parental.rs"][..]))
-    .chain([(format!("{MACHINE}Dialog"), &[][..])])
     .collect();
     let named: Vec<seams::Named> = names
         .iter()
