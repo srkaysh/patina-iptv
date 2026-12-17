@@ -5,6 +5,7 @@ mod focus;
 pub mod matching_health;
 mod panel;
 pub mod reminders;
+pub mod score_privacy;
 mod timeline;
 pub mod watching;
 
