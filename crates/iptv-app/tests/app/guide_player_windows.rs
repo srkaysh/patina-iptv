@@ -149,6 +149,52 @@ fn a_player_windows_star_offers_undo_in_that_window() {
     step(app.wait_for(star));
 }
 
+#[test]
+fn a_player_window_stays_open_when_its_channel_leaves_the_guide() {
+    let Some(home) = isolated!() else { return };
+    let file = home.path().join("generated.m3u");
+    let (mut app, props, _server) = launch_source(&home, crate::personalization::M3U, Some(&file));
+    step(app.wait_for("id:guide-row >> text:Local A"));
+    step(app.right_click("id:guide-row >> text:Local B"));
+    open_in_new_window(&mut app);
+    step(
+        app.wait_outside("the window plays", Duration::from_secs(5), || {
+            iptv_app::player_has_source(1) && has_published_source(&props, 1)
+        }),
+    );
+
+    // The playlist update removes the channel the window plays.
+    let text = std::fs::read_to_string(&file).unwrap();
+    let kept: Vec<&str> = text.split_inclusive('\n').collect();
+    let at = kept
+        .iter()
+        .position(|line| line.trim_end().ends_with(",Local B"))
+        .unwrap();
+    std::fs::write(&file, [&kept[..at], &kept[at + 2..]].concat().concat()).unwrap();
+    step(app.open_playlist_actions("Generated guide"));
+    step(app.wait_for_import("id:playlist-actions-list >> text:Refresh now"));
+    step(app.press("id:playlist-actions-list >> text:Refresh now"));
+
+    // The import's progress loop sleeps on app time.
+    step(
+        app.run_until("the window's player stops", Duration::from_secs(10), |_| {
+            !iptv_app::player_has_source(1)
+        }),
+    );
+    app.settle();
+    assert!(
+        app.window_state("player-window-1").unwrap().is_some(),
+        "the window stays open"
+    );
+    let guide = "id:auxiliary-player-1 >> id:guide-row";
+    step(app.wait_for(&format!("{guide} >> text:Local A")));
+    assert!(
+        !app.screen()
+            .matches(&format!("{guide} >> text:Local B"))
+            .unwrap()
+    );
+}
+
 /// The generated three-channel playlist (three streams at once), on a
 /// 1920×1080 desktop whose headless host acknowledges each load; the props
 /// each native view was given, by node.
@@ -159,6 +205,16 @@ fn launch(home: &crate::isolated::Home) -> (crate::Headless, Props, crate::suppo
 fn launch_with_playlist(
     home: &crate::isolated::Home,
     playlist: &str,
+) -> (crate::Headless, Props, crate::support::Server) {
+    launch_source(home, playlist, None)
+}
+
+/// With `file`, the playlist is an M3U file there that a refresh reads again;
+/// without, a catalog playlist that offers Movies and Shows.
+fn launch_source(
+    home: &crate::isolated::Home,
+    playlist: &str,
+    file: Option<&std::path::Path>,
 ) -> (crate::Headless, Props, crate::support::Server) {
     let root = home.data_dir();
     std::fs::create_dir_all(&root).unwrap();
@@ -171,7 +227,10 @@ fn launch_with_playlist(
         .add_source(&Source {
             name: "Generated guide".into(),
             config: SourceConfig::M3u(M3uSourceConfig {
-                location: SecretUrl::new("http://playlist.example.test/generated.m3u"),
+                location: SecretUrl::new(file.map_or_else(
+                    || "http://playlist.example.test/generated.m3u".into(),
+                    |file| file.to_string_lossy().into_owned(),
+                )),
                 user_agent: None,
                 referrer: None,
                 origin: None,
@@ -182,6 +241,9 @@ fn launch_with_playlist(
     // without DNS. The headless host below acknowledges the published loads.
     let server = crate::support::Server::start(&[]);
     let playlist = playlist.replace("http://example.test/", &server.url("/"));
+    if let Some(file) = file {
+        std::fs::write(file, &playlist).unwrap();
+    }
     let parsed = iptv_providers::m3u::parse_m3u(&playlist);
     store
         .replace_catalog(source, &parsed.groups, &parsed.channels.items, &[], &[])
@@ -198,7 +260,9 @@ fn launch_with_playlist(
     store.set_active_source(source).unwrap();
     drop(store);
     // As an Xtream Codes playlist it offers Movies and Shows.
-    crate::personalization::as_catalog_playlist(&root.join("iptv.sqlite"), source);
+    if file.is_none() {
+        crate::personalization::as_catalog_playlist(&root.join("iptv.sqlite"), source);
+    }
     // This fixture intentionally plays three independent synthetic channels.
     settings
         .set("playlists.max_connections", iptv_settings::Value::Int(3))

@@ -1171,8 +1171,37 @@ pub async fn prepare_source(
     owner: &std::rc::Rc<super::Runtime>,
     source: Option<SourceId>,
 ) -> Option<impl FnOnce() + use<>> {
+    prepare(owner, Some(source?)).await
+}
+
+/// The enabled playlists' recent channels, and the favorites list if it
+/// has not been read yet.
+pub async fn prepare_combined(
+    owner: &std::rc::Rc<super::Runtime>,
+) -> Option<impl FnOnce() + use<>> {
+    prepare(owner, None).await
+}
+
+/// What the store holds for the lists about to be shown.
+struct ViewData {
+    /// The enabled playlists, in All playlists; empty for a playlist alone.
+    sources: Vec<SourceId>,
+    /// Recent channels, as catalog keys.
+    recent: Vec<String>,
+    /// Unknown leaves what was last learned.
+    has_vod: Option<bool>,
+    any_vod: Option<bool>,
+    uids: Vec<(SourceId, String)>,
+}
+
+/// Reads what `source` alone (or with `None`, All playlists) shows. The
+/// returned closure installs it, together with that view's schedule.
+async fn prepare(
+    owner: &std::rc::Rc<super::Runtime>,
+    source: Option<SourceId>,
+) -> Option<impl FnOnce() + use<>> {
+    use iptv_guide::combined::qualified_key;
     let generation = owner.imports.generation.get();
-    let id = source?;
     let services = owner.services();
     let history_revision = owner
         .organization
@@ -1182,12 +1211,29 @@ pub async fn prepare_source(
     let after_writes = unsaved(owner).load(Ordering::Acquire) > 0;
     let loaded = if after_writes && !flush_history(owner).await {
         Err(UNSAVED_EDITS)
+    } else if let Some(id) = source {
+        let read = owner.services().favorites().source_data(id, after_writes);
+        read.await.map(|data| ViewData {
+            sources: Vec::new(),
+            recent: data.recent,
+            has_vod: Some(data.has_vod),
+            any_vod: data.any_vod,
+            uids: data.uids,
+        })
     } else {
-        owner
-            .services()
-            .favorites()
-            .source_data(id, after_writes)
-            .await
+        let read = owner.services().favorites().combined_data(after_writes);
+        read.await.map(|data| ViewData {
+            recent: data
+                .recent
+                .into_iter()
+                .filter(|(source, _)| data.sources.contains(source))
+                .map(|(source, key)| qualified_key(source.0, &key))
+                .collect(),
+            sources: data.sources,
+            has_vod: data.has_vod,
+            any_vod: data.has_vod,
+            uids: data.uids,
+        })
     };
     if !services.is_current() || owner.imports.generation.get() != generation {
         return None;
@@ -1205,100 +1251,32 @@ pub async fn prepare_source(
     if !services.is_current() || owner.imports.generation.get() != generation {
         return None;
     }
-    let (has_vod, any_vod, recent, uids) =
-        (loaded.has_vod, loaded.any_vod, loaded.recent, loaded.uids);
     let owner = owner.clone();
     Some(move || {
-        let changed = owner.organization.favorites().with(|state| {
+        owner.organization.favorites().with(|state| {
             let mut state = state.borrow_mut();
-            state.has_vod = has_vod;
-            state.learn_uids(uids);
+            state.learn_uids(loaded.uids);
+            if let Some(has_vod) = loaded.has_vod {
+                state.has_vod = has_vod;
+            }
             if services.is_current()
-                && let Some(any_vod) = any_vod
+                && let Some(any_vod) = loaded.any_vod
             {
                 apply_vod_availability(&mut state, &request, any_vod);
             }
-            if state.source == source {
-                return false;
-            }
+            let replaced = match source {
+                Some(_) => state.source != source,
+                None => state.combined_sources != loaded.sources,
+            };
             state.source = source;
-            state.combined_sources.clear();
-            state.recent = Recent::from_keys(
-                recent
-                    .into_iter()
-                    .filter(|_| state.history_revision == history_revision),
-            );
-            true
-        });
-        // A refresh may have dropped or restored channels.
-        let _ = changed;
-        count_missing(&owner);
-    })
-}
-
-/// The enabled playlists' recent channels, and the favorites list if it
-/// has not been read yet.
-pub async fn prepare_combined(
-    owner: &std::rc::Rc<super::Runtime>,
-) -> Option<impl FnOnce() + use<>> {
-    let history_revision = owner
-        .organization
-        .favorites()
-        .with(|state| state.borrow().history_revision);
-    let generation = owner.imports.generation.get();
-    let services = owner.services();
-    let request = begin_vod_request(owner);
-    use iptv_guide::combined::qualified_key;
-    let after_writes = unsaved(owner).load(Ordering::Acquire) > 0;
-    if after_writes && !flush_history(owner).await {
-        return None;
-    }
-    let loaded = owner
-        .services()
-        .favorites()
-        .combined_data(after_writes)
-        .await;
-    if !services.is_current() || owner.imports.generation.get() != generation {
-        return None;
-    }
-    let Ok(loaded) = loaded else {
-        return None;
-    };
-    if !ensure_loaded(owner).await {
-        log::warn!("iptv favorites: the saved favorites could not be read");
-    }
-    if !services.is_current() || owner.imports.generation.get() != generation {
-        return None;
-    }
-    let (ids, recent, has_vod, uids) = (loaded.sources, loaded.recent, loaded.has_vod, loaded.uids);
-    let owner = owner.clone();
-    Some(move || {
-        let changed = owner.organization.favorites().with(|state| {
-            let mut state = state.borrow_mut();
-            let previous = state.combined_sources.clone();
-            state.learn_uids(uids);
-            let changed = state.source.is_some() || previous != ids;
-            state.source = None;
-            state.combined_sources = ids.clone();
-            if previous != ids && state.history_revision == history_revision {
-                state.recent = Recent::from_keys(
-                    recent
-                        .into_iter()
-                        .filter(|(source, _)| ids.contains(source))
-                        .map(|(source, key)| qualified_key(source.0, &key)),
-                );
+            state.combined_sources = loaded.sources;
+            // History cleared meanwhile: another playlist must not keep the
+            // old one's recent channels; All playlists keeps what it has.
+            let unchanged = state.history_revision == history_revision;
+            if replaced && (unchanged || source.is_some()) {
+                state.recent = Recent::from_keys(loaded.recent.into_iter().filter(|_| unchanged));
             }
-            // Every enabled playlist is on screen.
-            if let Some(has_vod) = has_vod {
-                state.has_vod = has_vod;
-                if services.is_current() {
-                    apply_vod_availability(&mut state, &request, has_vod);
-                }
-            }
-            changed
         });
-        // A refresh may have dropped or restored channels.
-        let _ = changed;
         count_missing(&owner);
     })
 }
@@ -3160,6 +3138,51 @@ mod store_tests {
             .call(|store| store.all_favorites())
             .await
             .unwrap()
+    }
+
+    /// One preparation serves a playlist alone and All playlists: each
+    /// installs its own view, and history cleared meanwhile empties the
+    /// recent channels of a playlist alone but leaves those of All playlists.
+    #[test]
+    fn preparation_installs_a_playlist_alone_and_all_playlists() {
+        run(async |owner| {
+            let alpha = playlist(&owner, "Alpha", &["a1"]).await;
+            let beta = playlist(&owner, "Beta", &["b1"]).await;
+            show_combined(&owner, &[alpha, beta], &[(alpha, "a1"), (beta, "b1")]);
+            assert!(ensure_loaded(&owner).await);
+            played(&owner, &qualified_key(alpha.0, "a1"));
+            played(&owner, &qualified_key(beta.0, "b1"));
+            assert!(flush(&owner).await);
+            let view = || {
+                owner.organization.favorites().with(|state| {
+                    let state = state.borrow();
+                    let mut recent = state.recent.keys().to_vec();
+                    recent.sort();
+                    (state.source, state.combined_sources.clone(), recent)
+                })
+            };
+            let revise = || {
+                owner
+                    .organization
+                    .favorites()
+                    .with(|state| state.borrow_mut().history_revision += 1);
+            };
+
+            prepare_source(&owner, Some(alpha)).await.unwrap()();
+            assert_eq!(view(), (Some(alpha), vec![], vec!["a1".to_owned()]));
+            prepare_combined(&owner).await.unwrap()();
+            let both = vec![qualified_key(alpha.0, "a1"), qualified_key(beta.0, "b1")];
+            assert_eq!(view(), (None, vec![alpha, beta], both.clone()));
+
+            let install = prepare_source(&owner, Some(beta)).await.unwrap();
+            revise();
+            install();
+            assert_eq!(view(), (Some(beta), vec![], vec![]));
+            let install = prepare_combined(&owner).await.unwrap();
+            revise();
+            install();
+            assert_eq!(view(), (None, vec![alpha, beta], vec![]));
+        });
     }
 
     /// Stars, unstars, single moves and overlapping saves of two views:

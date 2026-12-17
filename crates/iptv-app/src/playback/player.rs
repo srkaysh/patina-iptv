@@ -29,7 +29,7 @@ use iptv_guide::EpgSchedule;
 use iptv_guide::playback::{
     Archive, ArchiveCheck, Clock, Resolution, ResolutionAuthority, Unavailable,
 };
-use iptv_presentation::playback::{ChannelHistory, Decision, Outcome, Reopen, Selection};
+use iptv_presentation::playback::{ChannelHistory, Reopen};
 use iptv_presentation::playback_health::Health;
 use iptv_presentation::playback_health::Retry;
 use iptv_presentation::player_info::StreamFormat as Format;
@@ -39,10 +39,8 @@ use nsh_core::platform::Lifecycle;
 use nsh_core::prelude::*;
 
 use crate::Playback;
-use crate::kit::tune_ticket::{TuneGroup, TuneId, TuneKind, TuneRequest};
 use crate::playback::seek;
-use crate::root::live_tune::admit_tile;
-use crate::stores::player::PlayerTuneReport;
+use crate::stores::player::PlayerReport;
 use crate::wiring::cast_playback::CastPlayback;
 use crate::wiring::runtime_owner::runtime;
 use crate::wiring::viewing::live_target;
@@ -52,31 +50,22 @@ use iptv_runtime::model::{
     EMBY_SIGN_IN, EMBY_UNREACHABLE, ImportErrorKind, ResolveFailure, StreamPurpose,
 };
 
-mod airing;
+mod opened;
 mod recover;
 pub(crate) mod resume;
 #[cfg(test)]
 mod tune_reports_tests;
 pub(crate) mod watch_time;
 
-pub(crate) use airing::has_sports_publication;
-use airing::{AiringPlayback, OpenIdentity, SportsAttempt};
-pub(crate) use airing::{
-    can_reuse_sports, mark_sports_event, sports_event_playing, sports_replay_kickoff,
+use opened::{OpenIdentity, OpenedSource};
+pub(crate) use opened::{
+    played_native_session, ready_session, retriable_failure_session, with_open_identity,
 };
-pub(crate) use recover::sports_retry_channel;
 use recover::{fail, watch_stall};
 pub use recover::{failed, on_error, on_state, retry, retry_surface, surface_failed};
 
 #[cfg(feature = "test-support")]
 use crate::test_support::playback::{PlaybackContinuation, acknowledge};
-
-/// A Sports choice records live history only when its native source plays.
-struct LiveHistory {
-    key: String,
-    group: Option<String>,
-    keep_group: bool,
-}
 
 #[cfg(debug_assertions)]
 fn synthetic_url(schedule: &dyn Schedule, channel: usize, playback: Playback) -> Option<String> {
@@ -106,7 +95,7 @@ pub(crate) fn start_secondary_admitted(owner: Owner, channel: usize) {
         return;
     };
     crate::root::player::command(owner, crate::root::player::PlayerCommand::CancelPendingZap);
-    if start_surface_admitted(owner, surface, channel) {
+    if open_tile(owner, surface, channel) {
         // Accepted: the viewer's playback now (`interruption.rs`).
         crate::root::player::command(
             owner,
@@ -117,6 +106,14 @@ pub(crate) fn start_secondary_admitted(owner: Owner, channel: usize) {
 
 pub(crate) fn main_session(ui: Owner) -> Option<u64> {
     surface_session(ui, 0)
+}
+
+/// The channel `surface` was last given.
+pub(crate) fn surface_channel(ui: Owner, surface: usize) -> Option<usize> {
+    crate::root::player::try_player(ui)?
+        .stream(surface)
+        .channel
+        .get_untracked()
 }
 
 pub(crate) fn surface_session(ui: Owner, surface: usize) -> Option<u64> {
@@ -139,81 +136,31 @@ pub(crate) fn restore_after_sports_stage(ui: Owner, previous: u64) {
     if !stream.is_current(previous) {
         return;
     }
-    if let Some(attempt) = airing::attempt(ui, stream, previous) {
-        reauthorize_airing(ui, 0, attempt);
-    } else {
+    // Restoring a displaced transport must not earn the history entry
+    // reserved for an explicit Try again on a superseded channel.
+    if !crate::root::player::opener_reopens(ui, 0, previous, Reopen::Reauthorize) {
         reauthorize(ui, 0, source_allowed(ui, player, 0));
     }
 }
 
-// Restoring a displaced transport must not earn the history entry
-// reserved for an explicit Try again on a superseded channel.
-fn reauthorize_airing(ui: Owner, surface: usize, attempt: SportsAttempt) {
-    crate::root::player::report_to_tune(
-        ui,
-        PlayerTuneReport::Reopen {
-            surface,
-            choice: Box::new(attempt.choice),
-            playback: attempt.playback,
-            kind: Reopen::Reauthorize,
-        },
-    );
-}
-
-/// Starts an already-admitted channel on the main player surface.
-pub(crate) fn start_main_admitted(
-    owner: Owner,
-    channel: usize,
-    playback: Playback,
-    group: TuneGroup,
-    request: TuneRequest,
-    reset_browse: impl FnOnce(),
-) {
-    start_main(owner, channel, playback, group, request, reset_browse, None);
-}
-
-/// The verified airing and the transport already prepared for its commit.
-pub(crate) struct PreparedSports {
-    pub(crate) choice: iptv_runtime::sports::SportsOption,
+/// A transport someone else prepared for the viewer's choice: the source to
+/// publish and the identity it was resolved with. The player never learns
+/// whose choice it is.
+pub(crate) struct PreparedOpen {
     pub(crate) source: PlaySource,
     pub(crate) input: PlaySource,
     pub(crate) authority: iptv_guide::playback::ResolutionAuthority,
 }
 
-/// Commits a prepared Sports airing on the existing main player.
-pub(crate) fn start_sports_admitted(
-    owner: Owner,
-    channel: usize,
-    playback: Playback,
-    prepared: PreparedSports,
-    request: TuneRequest,
-) {
-    start_main(
-        owner,
-        channel,
-        playback,
-        TuneGroup::Current,
-        request,
-        || {
-            crate::root::guide::command(
-                owner,
-                crate::root::guide::GuideCommand::ResetBrowsePlayback,
-            )
-        },
-        Some(prepared),
-    );
-}
-
-/// Starts a freshly admitted Sports tile without touching the main player.
-pub(crate) fn start_sports_tile(
+/// Starts a freshly admitted, already prepared tile without touching the
+/// main player. The session it opened, for the caller's own record of it.
+pub(crate) fn start_tile_prepared(
     ui: Owner,
     surface: usize,
     channel: usize,
-    prepared: PreparedSports,
-) {
-    let Some(player) = crate::root::player::try_player(ui) else {
-        return;
-    };
+    prepared: PreparedOpen,
+) -> Option<u64> {
+    let player = crate::root::player::try_player(ui)?;
     let stream = player.stream(surface);
     let now = crate::root::shared::now_ms(ui);
     let mut session = 0;
@@ -226,26 +173,44 @@ pub(crate) fn start_sports_tile(
     stream
         .channel_target
         .set(iptv_guide::combined::capture_live(&*schedule, channel));
-    stream.airing.with(|airing| airing.start(session));
-    commit_sports_source(ui, player, surface, session, Playback::Live, prepared);
+    stream.opened.with(|opened| opened.start(session));
+    commit_prepared_source(ui, player, surface, session, prepared);
+    Some(session)
 }
 
-fn start_main(
+/// A start of the main surface that has minted its session and not yet
+/// opened it. The tune binds its choice to `session` between the two
+/// ([`begin_main`], [`open_main`]); the player never names that choice.
+pub(crate) struct Begun {
+    /// The session the player's health minted for this start.
+    pub(crate) session: u64,
+    /// The session on screen before it (`0` if none).
+    pub(crate) previous: u64,
+    pub(crate) playback: Playback,
+    /// The playing channel's key, as the schedule names it.
+    pub(crate) key: Option<String>,
+}
+
+impl Begun {
+    pub(crate) fn live(&self) -> bool {
+        self.playback == Playback::Live
+    }
+}
+
+/// Starts an already-admitted channel on the main player surface up to its
+/// session: leaves what played, publishes the channel and mints the session.
+/// `None` when the window has no player.
+pub(crate) fn begin_main(
     owner: Owner,
     channel: usize,
     playback: Playback,
-    group: TuneGroup,
-    request: TuneRequest,
     reset_browse: impl FnOnce(),
-    prepared: Option<PreparedSports>,
-) {
+) -> Option<Begun> {
     use crate::root::player::{PlayerCommand, command};
     #[cfg(test)]
     use admitted_start_tests::{StartPhase, observe};
 
-    let Some(player) = crate::root::player::try_player(owner) else {
-        return;
-    };
+    let player = crate::root::player::try_player(owner)?;
     crate::playback::interruption::viewer_acted(owner);
     #[cfg(test)]
     observe(owner, StartPhase::ViewerActed);
@@ -272,9 +237,20 @@ fn start_main(
     command(owner, PlayerCommand::SetPaused(false));
     #[cfg(test)]
     observe(owner, StartPhase::ChannelPublished);
-    start(&owner, channel, group, request, prepared);
+    Some(mint_session(owner, player, channel))
+}
+
+/// Opens the stream of a [`begin_main`] start: a prepared source commits,
+/// anything else resolves.
+pub(crate) fn open_main(owner: Owner, begun: Begun, prepared: Option<PreparedOpen>) {
+    let player = crate::root::player::player(owner);
+    if let Some(prepared) = prepared {
+        commit_prepared_source(owner, player, 0, begun.session, prepared);
+    } else {
+        open(owner, 0, begun.session, Default::default(), None);
+    }
     #[cfg(test)]
-    observe(owner, StartPhase::PlayerStarted);
+    admitted_start_tests::observe(owner, admitted_start_tests::StartPhase::PlayerStarted);
 }
 
 /// Player surfaces: the full-screen one and multiview's others.
@@ -289,7 +265,7 @@ pub struct Stream {
     /// Bumped on every open, so a retry reopens even the same URL.
     pub token: Signal<u64>,
     publication: Signal<iptv_core::playback::Publication>,
-    airing: Stored<AiringPlayback>,
+    opened: Stored<OpenedSource>,
     /// Captured on admission, before the first asynchronous authorization.
     /// A health retry changes the session but keeps this archive selection.
     archive: Stored<Option<PendingArchive>>,
@@ -370,7 +346,7 @@ impl Stream {
             source: signal(None),
             token: signal(0),
             publication: signal(Default::default()),
-            airing: stored(AiringPlayback::default()),
+            opened: stored(OpenedSource::default()),
             archive: stored(None),
             live: signal(true),
             reconnect: signal(false),
@@ -405,7 +381,6 @@ pub struct Player {
     /// By surface; 0 is the full-screen player.
     pub streams: [Stream; SURFACES],
     history: Signal<ChannelHistory>,
-    selection: Stored<Selection<TuneId, LiveHistory>>,
     watching: Stored<Option<watch_time::Session>>,
     /// The last channel still starts on its own until something plays.
     resume: Signal<Resume>,
@@ -459,7 +434,6 @@ impl Player {
             vod: signal(None),
             streams,
             history: signal(ChannelHistory::default()),
-            selection: stored(Selection::default()),
             watching: stored(None),
             resume: signal(Resume::Available),
             startup_channel: signal(None),
@@ -479,7 +453,6 @@ impl Player {
             recorded: signal(None),
             streams,
             history: signal(ChannelHistory::default()),
-            selection: stored(Selection::default()),
             watching: stored(None),
             resume: signal(Resume::Finished),
             startup_channel: signal(None),
@@ -528,70 +501,6 @@ impl Player {
         self.startup_channel.with_untracked(Option::is_some)
     }
 
-    pub(crate) fn request_selection(self, id: TuneId) -> Option<Outcome<TuneId>> {
-        self.selection.with(|selection| selection.request(id))
-    }
-
-    pub(crate) fn supersede_selection(self) -> Option<Outcome<TuneId>> {
-        self.selection.with(Selection::supersede)
-    }
-
-    pub(crate) fn cancel_selection(self, id: TuneId) -> Option<Outcome<TuneId>> {
-        self.selection.with(|selection| selection.cancel(id))
-    }
-
-    /// Explicit reopenings continue the same selection and its Sports replay.
-    /// A new guide selection of the same archive must never inherit it.
-    fn rebind_selection(self, ui: Owner, previous: u64, session: u64, kind: Reopen) {
-        self.selection
-            .with(|selection| selection.rebind(previous, session, kind));
-        crate::root::sports_watch::rebind_replay(ui, previous, session);
-    }
-
-    fn stop_selection(self, ui: Owner) {
-        let outcome = self.selection.with(Selection::stop);
-        crate::root::player::report_to_tune(ui, PlayerTuneReport::Outcome(outcome));
-    }
-
-    pub(crate) fn reuse_selection(self, ui: Owner, id: TuneId, admitted: impl FnOnce()) -> bool {
-        let session = self.main().health.with_untracked(Health::session);
-        let decision = self
-            .selection
-            .with(|selection| selection.reuse(id, session));
-        if decision.outcome != Some(Outcome::Reused(id)) {
-            return false;
-        }
-        admitted();
-        self.apply_selection(ui, decision);
-        true
-    }
-
-    pub(crate) fn waiting_for_admission(self) -> bool {
-        self.selection
-            .with(|selection| selection.waiting().is_some())
-    }
-
-    pub(crate) fn abandoned(self, session: u64) -> bool {
-        self.selection
-            .with(|selection| selection.abandoned(session))
-    }
-
-    pub(crate) fn starting_selection(self) -> Option<TuneId> {
-        self.selection.with(|selection| selection.starting())
-    }
-
-    fn apply_selection(self, ui: Owner, decision: Decision<TuneId, LiveHistory>) {
-        if let Some(history) = decision.history
-            && self
-                .main()
-                .key
-                .with_untracked(|key| key.as_ref() == Some(&history.key))
-        {
-            self.record_live_history(ui, history);
-        }
-        crate::root::player::report_to_tune(ui, PlayerTuneReport::Outcome(decision.outcome));
-    }
-
     // Health accepts or rejects the event first, including failures from
     // source resolution. Release all borrows before applying effects.
     fn update_health(
@@ -601,18 +510,24 @@ impl Player {
         update: impl FnOnce(&mut Health) -> Option<Retry>,
     ) -> Option<Retry> {
         let mut retry = None;
-        let mut decision = None;
+        let mut phase = None;
         self.stream(surface).health.update(|health| {
             retry = update(health);
             if surface == 0 {
-                decision = Some(
-                    self.selection
-                        .with(|selection| selection.observe(health.session(), health.phase())),
-                );
+                phase = Some((health.session(), health.phase().clone()));
             }
         });
-        if let Some(decision) = decision {
-            self.apply_selection(ui, decision);
+        // The main surface's phase is what its choice waits on: the tune
+        // observes it and carries out what follows, in this same call.
+        if let Some((session, phase)) = phase {
+            crate::root::player::report(
+                ui,
+                PlayerReport::SessionPhase {
+                    surface,
+                    session,
+                    phase,
+                },
+            );
         }
         retry
     }
@@ -625,13 +540,11 @@ impl Player {
 
     /// `surface` leaves live play. One order for every way out: the tune
     /// retires first (its staged choice and parked resume go with it), then
-    /// the main selection ends and its outcome is delivered, so nothing the
-    /// outcome triggers can restore over the content being left.
+    /// the main choice ends and its outcome is delivered, so nothing the
+    /// outcome triggers can restore over the content being left. The player
+    /// says only that the surface left; the order is the tune's.
     fn leave_live(self, ui: Owner, surface: usize) {
-        crate::root::player::report_to_tune(ui, PlayerTuneReport::LeftLive { surface });
-        if surface == 0 {
-            self.stop_selection(ui);
-        }
+        crate::root::player::report(ui, PlayerReport::LeftLive { surface });
     }
 
     /// Leaves the current content (live, a replay, another movie or
@@ -709,33 +622,30 @@ impl Player {
         changed
     }
 
-    fn record_live_history(self, ui: Owner, history: LiveHistory) {
-        let LiveHistory {
-            key,
-            group,
-            keep_group,
-        } = history;
+    /// Records `key` as the channel last watched, unless it is no longer
+    /// the one on screen. `keep_group` leaves the saved group alone while the
+    /// channel does not change.
+    pub(crate) fn record_live_history(
+        self,
+        ui: Owner,
+        key: String,
+        group: Option<String>,
+        keep_group: bool,
+    ) {
+        if self
+            .main()
+            .key
+            .with_untracked(|shown| shown.as_ref() != Some(&key))
+        {
+            return;
+        }
         let changed = self.remember_live_channel(&key);
         if changed || !keep_group {
-            let group = group.as_deref();
-            let runtime = crate::wiring::runtime_owner::runtime();
-            if crate::wiring::data::combined::active(&runtime) {
-                if let Some((source, local)) = crate::wiring::data::combined::owner(&runtime, &key)
-                {
-                    let local_group = group
-                        .and_then(iptv_guide::combined::split_key)
-                        .filter(|(group_source, _)| *group_source == source.0)
-                        .map(|(_, group)| group);
-                    save_last_channel(Some(source), &local, local_group);
-                }
-                runtime.save_combined_last_watched(&key, group);
-            } else {
-                save_last_channel(
-                    crate::root::shared::library_shown_untracked(ui),
-                    &key,
-                    group,
-                );
-            }
+            crate::wiring::runtime_owner::runtime().remember_last_watched(
+                crate::root::shared::library_shown_untracked(ui),
+                &key,
+                group.as_deref(),
+            );
         }
         if changed {
             crate::guide::favorites::played(&key);
@@ -807,7 +717,7 @@ fn later(owner: Owner, delay: Duration, f: impl FnOnce() + 'static) {
 
 /// The viewer's clock, with the local UTC offset at `at` (the program's
 /// start for catch-up: date placeholders describe that instant).
-fn clock(at: Option<i64>) -> Clock {
+pub(crate) fn clock(at: Option<i64>) -> Clock {
     let now = crate::kit::clock::wall_unix();
     iptv_runtime::time::playback_clock(now, at)
 }
@@ -976,25 +886,17 @@ fn real_schedule(s: &Rc<dyn Schedule>) -> Option<&EpgSchedule> {
     s.as_any()?.downcast_ref::<EpgSchedule>()
 }
 
-/// Called by [`Ui::play`] after it set `channel` playing and the playback:
-/// opens the stream with a fresh health session.
-fn start(
-    ui: &Owner,
-    channel: usize,
-    group: TuneGroup,
-    request: TuneRequest,
-    prepared: Option<PreparedSports>,
-) {
-    let ui = *ui;
-    let playback = crate::root::player::playback_untracked(ui);
+/// Mints the main surface's session for `channel` and publishes what
+/// follows from it: the airing, the archive choice, the key and the target.
+fn mint_session(owner: Owner, player: Player, channel: usize) -> Begun {
+    let playback = crate::root::player::playback_untracked(owner);
     let live = playback == Playback::Live;
-    let now = crate::root::shared::now_ms(ui);
+    let now = crate::root::shared::now_ms(owner);
     let mut session = 0;
-    let player = crate::root::player::player(ui);
     let main = player.main();
     let previous = main.health.with_untracked(Health::session);
     main.health.update(|h| session = h.start(live, now));
-    main.airing.with(|airing| airing.start(session));
+    main.opened.with(|opened| opened.start(session));
     player.manual_tune();
     let schedule = crate::wiring::runtime_owner::schedule();
     let key = schedule.channel_key(channel);
@@ -1003,72 +905,23 @@ fn start(
     main.key.set(key.clone());
     main.channel_target
         .set(iptv_guide::combined::capture_live(&*schedule, channel));
-    match request.kind {
-        TuneKind::Select(timing) => {
-            let history = key
-                .filter(|_| live)
-                .map(|key| live_history(ui, channel, group, key));
-            let decision = player
-                .selection
-                .with(|selection| selection.bind(request.id, session, timing, history));
-            player.apply_selection(ui, decision);
-            if !live && player.starting_selection() == Some(request.id) {
-                crate::root::sports_watch::bind_replay(ui, request.id);
-            }
-        }
-        TuneKind::Reopen(kind) => {
-            player.rebind_selection(ui, previous, session, kind);
-        }
-    }
-    if let Some(prepared) = prepared {
-        commit_sports_source(ui, player, 0, session, playback, prepared);
-    } else {
-        open(ui, 0, session, Default::default(), None);
-    }
-}
-
-fn live_history(ui: Owner, channel: usize, group: TuneGroup, key: String) -> LiveHistory {
-    let keep_group = matches!(group, TuneGroup::Continue);
-    let group = match group {
-        TuneGroup::Saved(group) => group,
-        TuneGroup::Current | TuneGroup::Zap | TuneGroup::Continue => {
-            use iptv_presentation::lists::Entry;
-
-            let view = untracked(|| crate::guide::lists::view(ui));
-            let catalog = &**view.catalog();
-            let group = if view.list().row_of(channel).is_some() {
-                match Entry::at(view.list().entry()) {
-                    Entry::Group(group) => Some(group),
-                    _ => None,
-                }
-            } else if matches!(group, TuneGroup::Zap) {
-                iptv_core::lists::group_of(catalog, channel)
-            } else {
-                None
-            };
-            group.map(|index| catalog.group_key(index))
-        }
-    };
-    LiveHistory {
+    Begun {
+        session,
+        previous,
+        playback,
         key,
-        group,
-        keep_group,
     }
 }
 
-fn commit_sports_source(
+fn commit_prepared_source(
     ui: Owner,
     player: Player,
     surface: usize,
     session: u64,
-    playback: Playback,
-    prepared: PreparedSports,
+    prepared: PreparedOpen,
 ) {
     let stream = player.stream(surface);
     let identity = OpenIdentity::new(prepared.authority, prepared.input);
-    stream.airing.with(|airing| {
-        airing.set_event(SportsAttempt::new(prepared.choice, playback));
-    });
     stream
         .viewing_owner
         .with(|slot| *slot.borrow_mut() = Some(runtime()));
@@ -1186,55 +1039,10 @@ fn early_guide_blocked(early: &resume::Early) -> bool {
         .is_some_and(|channel| !schedule.playback_eligibility(channel).is_allowed())
 }
 
-/// Surface `surface` (not 0) plays `channel` live, with a fresh health
-/// session; the channel history is the full-screen player's only.
-/// Returns false when the provider connection cannot be reserved.
-pub fn start_surface(ui: nsh_core::prelude::Owner, surface: usize, channel: usize) -> bool {
-    start_surface_with_grant(ui, surface, channel, None)
-}
-
-pub(crate) fn start_surface_with_grant(
-    ui: nsh_core::prelude::Owner,
-    surface: usize,
-    channel: usize,
-    grant: Option<iptv_runtime::parental::VerifiedGrant>,
-) -> bool {
-    let Some(player) = crate::root::player::try_player(ui) else {
-        return false;
-    };
-    if surface == 0 {
-        crate::root::live_tune::tune_with_grant(
-            ui,
-            channel,
-            Playback::Live,
-            grant,
-            TuneGroup::Current,
-            true,
-        );
-        return crate::root::player::playing_untracked(ui) == Some(channel);
-    }
-    let admission = if allow_guide_channel(channel) {
-        admit_tile(ui, surface, channel, grant)
-    } else {
-        crate::root::live_tune::PlayAdmission::Rejected
-    };
-    match admission {
-        crate::root::live_tune::PlayAdmission::Admitted => {
-            start_surface_admitted(ui, surface, channel)
-        }
-        crate::root::live_tune::PlayAdmission::Pending => true,
-        crate::root::live_tune::PlayAdmission::Rejected => {
-            let previous = player.stream(surface).channel.get_untracked();
-            crate::root::multiview::command(
-                ui,
-                crate::root::multiview::MultiviewCommand::RollbackSurface { surface, previous },
-            );
-            false
-        }
-    }
-}
-
-fn start_surface_admitted(ui: nsh_core::prelude::Owner, surface: usize, channel: usize) -> bool {
+/// An admitted tile or player window (not surface 0) plays `channel` live,
+/// with a fresh health session; the channel history is the full-screen
+/// player's only. Returns false when the window has no player.
+pub(crate) fn open_tile(ui: nsh_core::prelude::Owner, surface: usize, channel: usize) -> bool {
     let Some(player) = crate::root::player::try_player(ui) else {
         return false;
     };
@@ -1424,7 +1232,7 @@ fn close(owner: Owner, player: Player, surface: usize) {
     let stream = player.stream(surface);
     stream.publication.update(|publication| publication.clear());
     stream.health.update(Health::stop);
-    stream.airing.with(AiringPlayback::clear);
+    stream.opened.with(OpenedSource::clear);
     stream.archive.replace(None);
     stream.parked.set(None);
     stream.source.set(None);
@@ -1452,14 +1260,10 @@ pub(crate) fn reauthorize(ui: nsh_core::prelude::Owner, surface: usize, allowed:
     }
     let previous = stream.health.with_untracked(Health::session);
     if surface == 0 && crate::root::player::main_choice_waiting(ui) {
-        crate::root::player::report_to_tune(
-            ui,
-            PlayerTuneReport::MainDisplaced { session: previous },
-        );
+        crate::root::player::report(ui, PlayerReport::MainDisplaced { session: previous });
         return;
     }
-    if let Some(attempt) = airing::attempt(ui, stream, previous) {
-        reauthorize_airing(ui, surface, attempt);
+    if crate::root::player::opener_reopens(ui, surface, previous, Reopen::Reauthorize) {
         return;
     }
     let mut session = None;
@@ -1469,7 +1273,15 @@ pub(crate) fn reauthorize(ui: nsh_core::prelude::Owner, surface: usize, allowed:
     if let Some(session) = session {
         stream.parked.set(None);
         if surface == 0 {
-            player.rebind_selection(ui, previous, session, Reopen::Reauthorize);
+            crate::root::player::report(
+                ui,
+                PlayerReport::SessionContinued {
+                    surface,
+                    previous,
+                    next: session,
+                    kind: Reopen::Reauthorize,
+                },
+            );
             recover::resume_position(ui);
         }
         #[cfg(feature = "test-support")]
@@ -2065,7 +1877,7 @@ fn fail_capacity(
     true
 }
 
-fn resolution_authority(
+pub(crate) fn resolution_authority(
     schedule: &dyn Schedule,
     channel: usize,
 ) -> Option<iptv_guide::playback::ResolutionAuthority> {
@@ -2353,8 +2165,8 @@ fn publish_source(
         crate::playback::media::reset(stream, surface);
         stream.source.set(Some(source));
         stream
-            .airing
-            .with(|airing| airing.published(session, identity));
+            .opened
+            .with(|opened| opened.published(session, identity));
     });
     log::debug!(target: "iptv_app::source_publication", "published source to player");
     let now = crate::root::shared::now_ms(ui);
@@ -2429,23 +2241,9 @@ fn resolve_link(
 }
 
 impl Player {
-    /// While a live start is provisional, Previous means the last channel
-    /// that earned history. Otherwise use the one before it.
-    pub(crate) fn previous_key(self) -> Option<String> {
-        self.history.with(|history| {
-            let current = history.current();
-            let provisional = self.selection.with(|selection| {
-                selection
-                    .provisional()
-                    .is_some_and(|pending| Some(pending.key.as_str()) != current)
-            });
-            if provisional {
-                current
-            } else {
-                history.previous()
-            }
-            .map(str::to_owned)
-        })
+    /// What the channel history answers, as a tracked read.
+    pub(crate) fn with_history<R>(self, f: impl FnOnce(&ChannelHistory) -> R) -> R {
+        self.history.with(f)
     }
 }
 
@@ -2491,15 +2289,6 @@ fn load_last_channel(
 ) -> Option<iptv_runtime::model::LastWatched> {
     crate::wiring::runtime_owner::runtime().load_last_watched(source)
 }
-/// Queues the write: a zap never waits for the disk.
-fn save_last_channel(
-    source: Option<iptv_runtime::model::SourceId>,
-    key: &str,
-    group: Option<&str>,
-) {
-    crate::wiring::runtime_owner::runtime().save_last_watched(source, key, group);
-}
-
 /// Another playlist is about to be shown (`data.rs`): what plays and the
 /// channel history belong to the old one (channel keys are unique only
 /// within a playlist, so the new one may reuse the playing key).
@@ -2780,6 +2569,7 @@ mod pending_archive_regressions {
 
     #[test]
     fn retired_window_transport_cannot_route_to_the_main_player() {
+        use crate::kit::tune_ticket::TuneGroup;
         use crate::root::player::{
             PlayerCommand, build_player_store, build_secondary_player_store,
         };
@@ -3304,7 +3094,7 @@ mod admitted_start_tests {
                     touch: true,
                 });
                 let waiting = epoch.begin_test_selection();
-                assert!(epoch.continues(waiting) && native.waiting_for_admission());
+                assert!(epoch.continues(waiting) && fx.waiting_for_admission());
                 assert_eq!(guide::browse_deadline_untracked(ui), Some(50));
 
                 let start = || {
@@ -3321,7 +3111,7 @@ mod admitted_start_tests {
 
                 fx.cast.set_busy_for_test(true);
                 start();
-                assert!(epoch.continues(waiting) && native.waiting_for_admission());
+                assert!(epoch.continues(waiting) && fx.waiting_for_admission());
                 assert!(native.resume_pending());
                 assert_eq!(
                     native.startup_channel.get_untracked().as_deref(),
@@ -3376,7 +3166,7 @@ mod admitted_start_tests {
                         true
                     ))
                 );
-                assert!(!epoch.continues(waiting) && !native.waiting_for_admission());
+                assert!(!epoch.continues(waiting) && !fx.waiting_for_admission());
                 assert_eq!(player::playing_untracked(ui), None);
                 assert_eq!(player::playback_untracked(ui), Playback::Live);
                 assert!(player::pending_zap_untracked(ui).is_none());

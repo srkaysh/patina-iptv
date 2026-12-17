@@ -13,6 +13,7 @@ mod present;
 mod recover;
 mod resume;
 pub(crate) mod seeded;
+mod tile;
 mod watch_time;
 
 use std::any::Any;
@@ -29,6 +30,7 @@ use nsh_core::prelude::*;
 use super::{NoTasks, cast, chooser, menu, search};
 use crate::playback::player::Player;
 use crate::root;
+use crate::stores::player::PlayerListener;
 use crate::stores::{
     cast::CastStore,
     channels_list::ChannelsListStore,
@@ -93,6 +95,33 @@ pub(crate) struct FixtureStores {
 }
 
 impl FixtureStores {
+    /// The choice the main surface is starting (admitted, no first picture
+    /// yet). Tests ask the selection only through these three, so that the
+    /// state can change owner without touching a test body.
+    pub(crate) fn starting(&self) -> Option<crate::kit::tune_ticket::TuneId> {
+        crate::root::live_tune::selection_facts(self.owner).starting
+    }
+
+    /// A replacement was requested before `session` ever played: Back must
+    /// not restore it.
+    pub(crate) fn abandoned(&self, session: u64) -> bool {
+        crate::root::live_tune::selection_facts(self.owner).abandoned(session)
+    }
+
+    /// Last Channel's target: the last committed channel while a start is
+    /// provisional, otherwise the one before the current.
+    pub(crate) fn previous_key(&self) -> Option<String> {
+        crate::root::live_tune::previous_key(self.owner)
+    }
+
+    /// A choice is requested but not yet admitted (a PIN, a capacity wait or
+    /// a switch delay).
+    pub(crate) fn waiting_for_admission(&self) -> bool {
+        crate::root::live_tune::selection_facts(self.owner)
+            .waiting
+            .is_some()
+    }
+
     pub(crate) fn new(runtime: Rc<iptv_runtime::Runtime>) -> Self {
         Self::with_cast_notices(runtime, QuietUi)
     }
@@ -100,6 +129,23 @@ impl FixtureStores {
     pub(crate) fn with_cast_notices(
         runtime: Rc<iptv_runtime::Runtime>,
         notices: impl NoticePort + 'static,
+    ) -> Self {
+        Self::build(runtime, notices, None)
+    }
+
+    /// A window whose player's listener is the tune's with `adjust` applied
+    /// (a recording report, say).
+    pub(crate) fn with_listener(
+        runtime: Rc<iptv_runtime::Runtime>,
+        adjust: impl FnOnce(PlayerListener) -> PlayerListener + 'static,
+    ) -> Self {
+        Self::build(runtime, QuietUi, Some(Box::new(adjust)))
+    }
+
+    fn build(
+        runtime: Rc<iptv_runtime::Runtime>,
+        notices: impl NoticePort + 'static,
+        adjust: Option<Box<dyn FnOnce(PlayerListener) -> PlayerListener>>,
     ) -> Self {
         let rt_for_root = Rc::clone(&runtime);
         let (owner, stores) = create_root(move || {
@@ -112,7 +158,11 @@ impl FixtureStores {
                 ui,
                 crate::kit::facts::SettingsFacts::new(signal(0)),
             );
-            let (player_store, player) = root::player::build_player_store();
+            let mut listener = crate::root::live_tune::player_listener(ui);
+            if let Some(adjust) = adjust {
+                listener = adjust(listener);
+            }
+            let (player_store, player) = root::player::build_player_store_with(listener);
             let multiview = root::multiview::build_multiview_store(ui);
             let pip = root::pip::build_pip_store(ui, true);
             let external_player = root::external_player::build_external_player_store();

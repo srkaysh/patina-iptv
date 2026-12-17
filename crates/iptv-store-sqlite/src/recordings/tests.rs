@@ -493,6 +493,55 @@ fn playback_progress_is_durable_only_for_playable_jobs_and_cascades_on_delete() 
     assert_eq!(store.recording_progress(id).unwrap(), Progress::default());
 }
 #[test]
+fn a_long_recording_stopped_five_minutes_from_the_end_stays_resumable() {
+    use iptv_core::on_demand::Progress;
+    let (mut store, request) = fixture();
+    let id = store
+        .schedule_recording(JobId(97), &request, request.start - 100)
+        .unwrap();
+    store
+        .conn
+        .execute(
+            "UPDATE recording_jobs SET status='completed',bytes=1200 WHERE id=?1",
+            [id.0],
+        )
+        .unwrap();
+    let two_hours = 7_200_000;
+    // 5 minutes left of 2 hours: past the 95% line a film would use, but
+    // outside a recording's last minute.
+    let stopped = Progress::observed_recording(two_hours - 300_000, Some(two_hours), false);
+    store
+        .save_recording_progress(id, stopped, request.start)
+        .unwrap();
+    let saved = store.recording_progress(id).unwrap();
+    assert!(!saved.completed);
+    assert_eq!(saved.resume_ms(), two_hours - 300_000);
+}
+#[test]
+fn a_recording_that_ended_stays_finished_wherever_the_position_was() {
+    use iptv_core::on_demand::Progress;
+    let (mut store, request) = fixture();
+    let id = store
+        .schedule_recording(JobId(98), &request, request.start - 100)
+        .unwrap();
+    store
+        .conn
+        .execute(
+            "UPDATE recording_jobs SET status='completed',bytes=1200 WHERE id=?1",
+            [id.0],
+        )
+        .unwrap();
+    // Unknown length and a position far from any tail: only `ended` says so.
+    let ended = Progress::observed_recording(30_000, None, true);
+    assert!(ended.completed);
+    store
+        .save_recording_progress(id, ended, request.start)
+        .unwrap();
+    let saved = store.recording_progress(id).unwrap();
+    assert!(saved.completed);
+    assert_eq!(saved.resume_ms(), 0);
+}
+#[test]
 fn recurrence_claim_cancel_and_deletion_never_rearm_an_occurrence() {
     use iptv_core::recording::{Repeat, Rule, RuleId};
     let (mut store, request) = fixture();

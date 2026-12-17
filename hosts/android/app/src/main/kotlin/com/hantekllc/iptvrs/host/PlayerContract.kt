@@ -65,6 +65,8 @@ internal data class PlayerPip(
     val enter: Long,
     /** The desktops' picture-in-picture window shows the player (not used here). */
     val window: Boolean,
+    /** Previous and next channel mean something: a channel plays, not a movie or a recording. */
+    val channels: Boolean,
 ) {
     companion object {
         /** The prop's value; null for a player that is not the main one. */
@@ -74,6 +76,7 @@ internal data class PlayerPip(
                 auto = map["auto"] == true,
                 enter = (map["enter"] as? Number)?.toLong() ?: 0L,
                 window = map["window"] == true,
+                channels = map["channels"] != false,
             )
         }
     }

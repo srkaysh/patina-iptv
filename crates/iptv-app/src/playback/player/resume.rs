@@ -12,9 +12,8 @@
 //! blocked one, or one the store no longer has starts as before, once the
 //! guide is shown (`player::source_ready`).
 
-use crate::kit::tune_ticket::TuneGroup;
 use iptv_core::playback::PlaySource;
-use iptv_guide::combined::{CombinedSchedule, qualified_key, split_key};
+use iptv_guide::combined::{CombinedSchedule, qualified_key};
 use iptv_guide::playback::{Resolution, resolve};
 use iptv_library::StoredSource;
 use iptv_providers::id::ContentId;
@@ -144,12 +143,7 @@ pub(crate) fn start(ui: Owner, focus: GuideFocus, resolve: impl FnOnce() -> Opti
         if !player.resume_pending() {
             return;
         }
-        crate::playback::tune_entry::tune_channel(
-            ui,
-            channel,
-            Playback::Live,
-            TuneGroup::Saved(group.clone()),
-        );
+        crate::playback::tune_entry::resume_channel(ui, channel, group.clone());
         if crate::root::player::playing_untracked(ui) != Some(channel) {
             return;
         }
@@ -169,7 +163,7 @@ pub(crate) fn start(ui: Owner, focus: GuideFocus, resolve: impl FnOnce() -> Opti
 /// Startup, with the store open: starts `stored`'s last channel full
 /// screen when it may resume and resolves from the store alone. False
 /// when it does not start (the guide's arrival resumes it, if anything).
-pub async fn early(ui: Owner, stored: &StoredSource, combined: Option<LastWatched>) -> bool {
+pub async fn early(ui: Owner, stored: &StoredSource, last: Option<LastWatched>) -> bool {
     let runtime = crate::wiring::runtime_owner::runtime();
     let generation = runtime.browser_generation();
     let Some(player) = crate::root::player::try_player(ui) else {
@@ -182,23 +176,14 @@ pub async fn early(ui: Owner, stored: &StoredSource, combined: Option<LastWatche
     else {
         return false;
     };
-    let in_combined = combined.is_some();
     let Some(LastWatched {
         channel: key,
         group,
-    }) = combined.or_else(|| super::load_last_channel(Some(stored.id)))
+    }) = last
     else {
         return false;
     };
     let id = stored.id;
-    let key = if in_combined {
-        let Some((_, key)) = split_key(&key).filter(|(owner, _)| *owner == id.0) else {
-            return false;
-        };
-        key.to_owned()
-    } else {
-        key
-    };
     let content = ContentId::from_stored(key.clone());
     let row = match iptv_runtime::commands::channel(&runtime, id, content).await {
         Ok(Some(row)) if !row.blocked => row,
@@ -319,12 +304,7 @@ pub fn adopt(ui: nsh_core::prelude::Owner) -> bool {
     if !requested {
         // It closed meanwhile (stopped, or failed for good): start it as
         // the guide has it.
-        crate::playback::tune_entry::tune_channel(
-            ui,
-            channel,
-            Playback::Live,
-            TuneGroup::Saved(early.group),
-        );
+        crate::playback::tune_entry::resume_channel(ui, channel, early.group);
     }
     crate::root::panels::present_started(ui, crate::root::panels::Started::InPlace);
     true

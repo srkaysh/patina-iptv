@@ -433,6 +433,31 @@ impl Runtime {
     }
 
     /// Playlist `source` was deleted: its last channel goes too.
+    /// Remembers a live tune for the next start, in either mode. `key` and
+    /// `group` are named as the guide on screen names them; `shown` is the
+    /// playlist on screen, not used in All playlists (the key names its own).
+    pub fn remember_last_watched(
+        self: &std::rc::Rc<Self>,
+        shown: Option<SourceId>,
+        key: &str,
+        group: Option<&str>,
+    ) {
+        use crate::data::combined;
+        if !combined::active(self) {
+            self.save_last_watched(shown, key, group);
+            return;
+        }
+        // The playlist's own record too, in its own terms.
+        if let Some((source, local)) = combined::owner(self, key) {
+            let local_group = group
+                .and_then(iptv_guide::combined::split_key)
+                .filter(|(group_source, _)| *group_source == source.0)
+                .map(|(_, group)| group);
+            self.save_last_watched(Some(source), &local, local_group);
+        }
+        self.save_combined_last_watched(key, group);
+    }
+
     pub fn forget_last_channel(&self, source: SourceId) {
         crate::playback::forget_source(&self.services(), source);
     }

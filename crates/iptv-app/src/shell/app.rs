@@ -267,7 +267,8 @@ fn ready_app(
     });
     let chrome = crate::root::chrome::build_chrome_store(ui, shared.settings_facts());
     let tune_store = crate::stores::tune::TuneStore::new(0);
-    let (player_store, main_player) = crate::root::player::build_player_store();
+    let (player_store, main_player) =
+        crate::root::player::build_player_store_with(crate::root::live_tune::player_listener(ui));
     let guide_store = crate::root::guide::build_guide_store(ui);
     let external_player_store = crate::root::external_player::build_external_player_store();
     let rt = runtime();
@@ -955,7 +956,11 @@ fn install_secondary_window_stores(
         crate::root::chrome::build_chrome_store(local, local_shared.settings_facts());
     let local_tune = crate::stores::tune::TuneStore::new(surface);
     let (local_player, local_native_player) =
-        crate::root::player::build_secondary_player_store(parent, surface);
+        crate::root::player::build_secondary_player_store_with(
+            parent,
+            surface,
+            crate::root::live_tune::player_listener(local),
+        );
     let local_guide = crate::root::guide::build_secondary_guide_store(parent, local);
     let mut local_parental = ParentalStore::new(
         LiveParentalPort::new(Rc::clone(&rt)),

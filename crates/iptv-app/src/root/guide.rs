@@ -112,7 +112,7 @@ fn hooks(owner: Owner) -> GuideHooks {
         in_archive: Rc::new(crate::in_archive),
         forgo_preview: Rc::new(move || crate::guide::lists::forgo_preview(owner)),
         settle_list: Rc::new(move || crate::guide::lists::settle(owner)),
-        watch_focused: Rc::new(move || crate::root::live_tune::watch_focused(owner)),
+        watch_focused: Rc::new(move || watch_focused(owner)),
         open_timeline_context: Rc::new(move || {
             crate::wiring::navigation::open_timeline_context(owner)
         }),
@@ -377,5 +377,72 @@ pub(crate) fn focus_preview(owner: Owner, has_active_playback: bool) -> bool {
 pub(crate) fn command(owner: Owner, cmd: GuideCommand) {
     if let Some(store) = store(owner) {
         store.command(cmd);
+    }
+}
+
+/// OK or a tap on the focused program: a live one plays (OK on the
+/// channel already playing goes full screen). An available replay plays
+/// from the archive. Other listings open their details.
+pub(crate) fn watch_focused(ui: Owner) {
+    let Some(surface) = crate::root::player::surface(ui) else {
+        return;
+    };
+    let view = crate::guide::lists::view(ui);
+    let focus = focus(ui);
+    let (row, program, now) = (focus.channel, focus.program(&view), focus.now);
+    let Some(channel) = view.channel(row) else {
+        return;
+    };
+    let live = (crate::root::player::playback(ui) == crate::Playback::Live)
+        .then(|| crate::root::player::playing(ui))
+        .flatten();
+    let mut selection = crate::guide::ProgramSelection::for_program(
+        &program,
+        now,
+        view.catchup_days(row),
+        channel,
+        live,
+    );
+    // A player window plays live only: a past program shows its details.
+    if surface != 0 && selection == crate::guide::ProgramSelection::Replay {
+        selection = crate::guide::ProgramSelection::Unavailable;
+    }
+    match crate::guide::lists::select_game_listing(
+        ui,
+        crate::guide::lists::GameListingEntry::GuideOk(selection),
+        channel,
+        program,
+    ) {
+        crate::guide::lists::GameListingRoute::Ordinary => {}
+        crate::guide::lists::GameListingRoute::Watched => return,
+        crate::guide::lists::GameListingRoute::Refused => {
+            selection = crate::guide::ProgramSelection::Unavailable;
+        }
+    }
+    if selection == crate::guide::ProgramSelection::AlreadyLive {
+        use crate::root::live_tune::{BrowseReport, on_browse};
+        on_browse(ui, BrowseReport::Chose(Some(channel)));
+        on_browse(ui, BrowseReport::ReturnedToCurrent);
+    }
+    match selection {
+        crate::guide::ProgramSelection::AlreadyLive
+            if crate::playback::external_player::maybe_open(ui, channel, None) => {}
+        crate::guide::ProgramSelection::AlreadyLive => {
+            crate::root::panels::present_started(ui, crate::root::panels::Started::Watch);
+        }
+        crate::guide::ProgramSelection::Live => {
+            crate::playback::browse_playback::select(ui, channel)
+        }
+        crate::guide::ProgramSelection::Replay => {
+            let list = list_id_untracked(ui, &**view.catalog());
+            crate::playback::archive_playback::select(ui, list, channel, program, false);
+        }
+        crate::guide::ProgramSelection::Upcoming | crate::guide::ProgramSelection::Unavailable => {
+            let origin = iptv_presentation::menu::Origin {
+                channel,
+                program_start: program.start,
+            };
+            crate::root::menu::open_description(ui, origin);
+        }
     }
 }
