@@ -473,9 +473,12 @@ authorization before reopening a retained URL.
 
 ### Viewing admission: two phases, one pipeline, two callers
 
-Starting a stream asks the runtime twice, with the caller's own work between
-the calls. `Runtime::reserve_viewing_for` takes a `ViewingRequest` (surface,
-source and channel key, live or archive, parental target) and answers
+Starting a live stream or a Sports game (the main surface and the tiles) asks
+the runtime twice, with the caller's own work between the calls. (A VOD start
+only reserves a stream, through `reserve_viewing`.)
+
+`Runtime::reserve_viewing_for` takes a `ViewingRequest` (surface, source and
+channel key, live or archive, parental target) and answers
 `Held` (the surface's reservation, plain data), `ParentalRequired` or
 `CapacityFull`; it activates nothing and leaves no reservation on a refusal.
 `Runtime::commit_viewing` takes the `Held`, the same request, the verified
@@ -484,8 +487,8 @@ replaced (`Superseded`) or a target that is locked again (`ParentalRequired`),
 and otherwise activates the grant, retires the channel left and applies "an
 unblocked channel played". It returns the proof `Committed`, which Sports'
 start functions require. A refused commit leaves the reservation to the
-caller to release. The runtime has no one-call form: both phases always run,
-in this order, for every start.
+caller to release. The runtime has no one-call form: for these starts both
+phases run, in this order, every time.
 
 The app has one pipeline over the two calls, in `root/live_tune.rs`: `guards`
 (the guide's block, and the cast check for a tune), `reserve`, `commit`.

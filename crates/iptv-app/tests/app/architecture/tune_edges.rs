@@ -20,7 +20,7 @@ use super::*;
 /// The `sports_*` modules of `root/`, from the directory itself.
 fn sports_modules() -> Vec<String> {
     let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/root");
-    let mut modules: BTreeSet<String> = std::fs::read_dir(&src)
+    let modules: BTreeSet<String> = std::fs::read_dir(&src)
         .unwrap()
         .filter_map(|entry| {
             let path = entry.unwrap().path();
@@ -78,11 +78,12 @@ fn names_module(line: &str, module: &str) -> bool {
 /// that imports one of the Sports `modules`.
 fn sports_import(text: &str, modules: &[String]) -> Option<String> {
     for statement in text.split(';') {
-        let is_use = ["use ", "pub use ", "pub(crate) use ", "pub(super) use "]
-            .iter()
-            .any(|head| {
-                statement.trim_start().starts_with(head) || statement.contains(&format!("\n{head}"))
-            });
+        // Indented too: a `use` inside a function or a module block.
+        let is_use = statement.lines().any(|line| {
+            ["use ", "pub use ", "pub(crate) use ", "pub(super) use "]
+                .iter()
+                .any(|head| line.trim_start().starts_with(head))
+        });
         if is_use
             && let Some(line) = statement
                 .lines()
@@ -143,6 +144,9 @@ fn a_grouped_or_multi_line_import_of_a_sports_module_is_found() {
     let modules = vec!["sports_tune".to_owned(), "sports_watch".to_owned()];
     let import = |text| sports_import(text, &modules);
     assert!(import("use crate::root::sports_tune;").is_some());
+    // Indented: inside a function or a module block.
+    assert!(import("fn a() {\n    use crate::root::sports_watch as w").is_some());
+    assert!(import("mod m {\n    pub(crate) use crate::root::sports_tune::x;\n}").is_some());
     assert!(import("fn a() {}\nuse crate::root::{\n    sports_tune as st,\n};").is_some());
     assert!(
         import("use crate::root::{\n    live_tune,\n    sports_watch::{previous},\n};").is_some()
