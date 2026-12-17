@@ -176,9 +176,12 @@ pub(crate) fn open_with_grant(
         return;
     };
     opening_from(0);
-    crate::root::player_windows::admit_auxiliary(ui, key, |surface| {
-        crate::playback::player::start_surface_with_grant(ui, surface, channel, grant)
-    });
+    crate::root::live_tune::tune_surface(
+        ui,
+        crate::root::live_tune::Destination::NewWindow(key),
+        channel,
+        grant,
+    );
 }
 
 fn follow_clock(

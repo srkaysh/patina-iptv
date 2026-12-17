@@ -129,7 +129,7 @@ pub(crate) fn build_panels_store(epoch: Instant) -> PanelsStore {
                             attempts: f.attempts,
                             retrying: f.retrying,
                             account_limit: crate::playback::multiview::account_limit(),
-                            try_channel: crate::playback::player::sports_retry_channel(owner),
+                            try_channel: crate::root::sports_watch::retry_channel(owner),
                             startup_channel,
                         },
                         _ => h.indicator(now).map_or(MainHealthFact::Hidden, |reason| {
@@ -162,7 +162,7 @@ pub(crate) fn build_panels_store(epoch: Instant) -> PanelsStore {
                 })
             }),
             replay_labels: Rc::new(move || crate::root::sports_watch::replay_labels(owner)),
-            replay_kickoff: Rc::new(move || crate::playback::player::sports_replay_kickoff(owner)),
+            replay_kickoff: Rc::new(move || crate::root::sports_watch::replay_kickoff(owner)),
         },
     );
     store.bind_auto_hide();
