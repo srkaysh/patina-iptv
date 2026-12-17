@@ -2031,15 +2031,7 @@ impl MenuStore {
             let Some(origin) = self.program_origin(&target) else {
                 return;
             };
-            let Target::Channel {
-                program, offset, ..
-            } = &target
-            else {
-                return;
-            };
-            let schedule = port.schedule();
-            if !self.still_on(&*schedule, origin, *program, *offset) {
-                self.open_channel_at(origin.channel, origin.program_start, list, playing_context);
+            if !matches!(target, Target::Channel { .. }) {
                 return;
             }
             self.open_program_at(origin.channel, origin.program_start, list, playing_context);
@@ -2050,9 +2042,7 @@ impl MenuStore {
             });
             return;
         }
-        if let Target::Channel {
-            program, offset, ..
-        } = target
+        if let Target::Channel { program, .. } = target
             && matches!(
                 item,
                 MenuItem::RecordNow | MenuItem::CancelRecording | MenuItem::StopRecording
@@ -2061,12 +2051,9 @@ impl MenuStore {
             let Some(origin) = self.program_origin(&target) else {
                 return;
             };
-            let schedule = port.schedule();
-            if !self.still_on(&*schedule, origin, program, offset)
-                || !(hooks.recording_action)(MenuRecordingAction::PerformChannel(origin, item))
-            {
+            // The recording changed under the menu: show what it offers now.
+            if !(hooks.recording_action)(MenuRecordingAction::PerformChannel(origin, item)) {
                 self.open_channel_at(origin.channel, program.start, list, playing_context);
-                return;
             }
             return;
         }
