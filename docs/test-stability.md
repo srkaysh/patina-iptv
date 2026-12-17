@@ -181,6 +181,21 @@ in the [audit evidence](test-stability-audit.md#follow-up-evidence).
   progress frame. In `combined_playlists.rs`, use `wait_for_import` for the
   newly imported row. Keep the original request held until the replacement
   publishes so the test still proves that the app replaced the pending import.
+- **A picked playlist file is kept in the background.** The wizard shows the
+  chosen file as `<name>, saving…` at once and `<name>` when its private copy
+  is kept; Add pressed meanwhile waits for the copy and then starts. Wait for
+  the completion signal on screen: the exact `text:<name>` (`text:` matches
+  the whole text, so it appears only once the copy is kept). Do not use
+  `wait_for_gone("text:<name>, saving…")` alone: it passes before the label
+  ever showed. Never wait with a longer wall-clock budget. To hold the copy
+  open, use `boundary_delay::hold_next("file_picks", "keep_file")` and bound
+  the wait for the hook with `wait_outside("the copy … held at keep_file", …)`
+  so a stuck path fails one test with a name (`boundary_delay.rs`). A press
+  made while the copy is held has no on-screen sign that it was waited on:
+  prove that in the wizard's state (presentation and store tests), and let the
+  import that starts after the release be the scenario's signal. To make the
+  copy fail for a real reason, block the private `playlists` directory with a
+  plain file instead of faking the error.
 - **Play Bar recording toggle.** The Record control is unavailable while Stop
   is pending. A system-clock test can let the Play Bar auto-hide before the
   completed job reaches the UI. In
@@ -277,6 +292,16 @@ in the [audit evidence](test-stability-audit.md#follow-up-evidence).
   playback (Linux and Android). macOS and Windows go straight to internal
   playback. Check the captured channel and restart on every host. Wait for the
   fallback notice and its expiry only where the handoff can be attempted.
+- **A flush is a slow call on a loaded Windows runner; count them.** A
+  picked 210-byte playlist took 11.6 s to keep, so the wizard's 10 s wait for
+  its name timed out (`present_started_callers`). The write staged its
+  database with SQLite's default `synchronous=FULL`: thirteen flushes for one
+  tiny document, about 0.9 s each under the runner's parallel disk load.
+  Stage a file that is renamed into place after one explicit `sync_all` with
+  `synchronous=OFF`. To reproduce, preload a shim that delays `fsync` and
+  `fdatasync`: 13 flushes at 900 ms took 11.7 s before, one flush 0.9 s after
+  (`a_staged_document_leaves_the_flushing_to_the_final_sync` guards the
+  setting). Do not widen the wait.
 - **Read live recording metadata from the file handle.** In `two_roots.rs`,
   Windows directory enumeration can return an old size while the recorder
   still has the file open. Use the directory entry to find the partial file,

@@ -35,6 +35,7 @@ enum CatalogReply {
     GroupRemoved,
     PlaylistRemoved,
     ProgramReplaced,
+    ProgramExtended,
 }
 
 /// Fixed synthetic schedule with 3 channels in 1 named group (`Sports`) and
@@ -73,6 +74,13 @@ impl Schedule for FixedSchedule {
         if matches!(self.reply, CatalogReply::ProgramReplaced) {
             return Program {
                 start: -60,
+                end: 180,
+            };
+        }
+        // Same start, different airing.
+        if matches!(self.reply, CatalogReply::ProgramExtended) && minute >= 60 {
+            return Program {
+                start: 60,
                 end: 180,
             };
         }
@@ -2575,7 +2583,7 @@ fn group_rename_and_reset_forward_menu_open_incarnation_and_fail_closed_when_mis
 }
 
 /// Whether a channel menu is still on the program it opened on, read three
-/// ways: by its rows, by More options and by Record now.
+/// ways: by its rows, by More options and by each recording action.
 #[component]
 fn ChannelMenuAiringFixture() -> impl IntoElement {
     // (what changed after the menu opened, the reply, the guide offset)
@@ -2584,7 +2592,15 @@ fn ChannelMenuAiringFixture() -> impl IntoElement {
         ("program", CatalogReply::ProgramReplaced, 0),
         ("offset", CatalogReply::Pending, 30),
     ];
-    for (changed, reply, moved) in changes {
+    let actions = [
+        MenuItem::RecordNow,
+        MenuItem::StopRecording,
+        MenuItem::CancelRecording,
+    ];
+    for (recording, (changed, reply, moved)) in actions
+        .into_iter()
+        .flat_map(|action| changes.map(|change| (action, change)))
+    {
         let open = || {
             let port = RecordedMenuPort::default();
             let (log, seen) = (Rc::clone(&port.log), Rc::clone(&port.reply));
@@ -2596,7 +2612,7 @@ fn ChannelMenuAiringFixture() -> impl IntoElement {
                 ALL,
                 false,
                 false,
-                Some(MenuItem::RecordNow),
+                Some(recording),
                 false,
                 None,
             );
@@ -2620,18 +2636,19 @@ fn ChannelMenuAiringFixture() -> impl IntoElement {
         };
         let same = changed == "nothing";
 
-        // The rows, when they are next read: Record now is offered and More
-        // options enabled only for the program the menu opened on.
+        // The rows, when they are next read: the recording action is offered and
+        // More options enabled only for the program the menu opened on.
         let (store, _) = open();
         store.sync_rows();
-        assert_eq!(has(store, MenuItem::RecordNow), same, "rows, {changed}");
+        assert_eq!(has(store, recording), same, "rows, {recording:?} {changed}");
         let more = record(store)
             .rows
             .iter()
             .any(|row| row.item == Some(MenuItem::ProgramActions) && row.enabled);
         assert_eq!(more, same, "rows, {changed}");
 
-        // More options: the program's menu, else the channel menu again.
+        // More options: the program's menu, else the channel menu again, with
+        // More options enabled for what is on now.
         let (store, _) = open();
         store.perform(
             MenuItem::ProgramActions,
@@ -2643,19 +2660,30 @@ fn ChannelMenuAiringFixture() -> impl IntoElement {
             !same,
             "More options, {changed}"
         );
+        if !same {
+            let again = record(store)
+                .rows
+                .iter()
+                .any(|row| row.item == Some(MenuItem::ProgramActions) && row.enabled);
+            assert!(again, "More options, {changed}");
+        }
 
-        // Record now: recorded, else nothing is and the menu reopens.
+        // The recording action: it runs, else nothing does and the menu reopens
+        // on what is on now, offering the action for it.
         let (store, log) = open();
-        store.perform(
-            MenuItem::RecordNow,
-            crate::stores::menu::MenuActivation::SELECT,
-        );
-        let recorded = log
+        store.perform(recording, crate::stores::menu::MenuActivation::SELECT);
+        let ran = log
             .borrow()
             .iter()
             .any(|call| call.contains("PerformChannel"));
-        assert_eq!(recorded, same, "Record now, {changed}: {:?}", log.borrow());
-        assert_eq!(store.is_menu_open(), !same, "Record now, {changed}");
+        assert_eq!(ran, same, "{recording:?}, {changed}: {:?}", log.borrow());
+        assert_eq!(store.is_menu_open(), !same, "{recording:?}, {changed}");
+        if !same {
+            assert!(
+                has(store, recording),
+                "{recording:?}, {changed}: the menu did not reopen"
+            );
+        }
     }
     text("Channel menu airing verified")
 }
@@ -2668,4 +2696,140 @@ fn a_channel_menu_acts_only_on_the_program_it_opened_on() {
     )
     .unwrap();
     app.wait_for("text:Channel menu airing verified").unwrap();
+}
+
+/// The program menu's actions on its program. A prop crosses as a number.
+const PROGRAM_ACTIONS: [MenuItem; 5] = [
+    MenuItem::Record,
+    MenuItem::StopRecording,
+    MenuItem::CancelRecording,
+    MenuItem::Description,
+    MenuItem::StartFromBeginning,
+];
+
+#[derive(Clone, PartialEq, Props)]
+struct OpenProgramMenuFixtureProps {
+    action: usize,
+}
+
+#[component]
+fn OpenProgramMenuFixture(props: OpenProgramMenuFixtureProps) -> impl IntoElement {
+    let item = PROGRAM_ACTIONS[props.action];
+    // (what changed after the menu opened, the reply, the guide offset,
+    // where the program under the menu starts now)
+    let changes = [
+        ("nothing", CatalogReply::Pending, 0, 60),
+        ("program", CatalogReply::ProgramReplaced, 0, -60),
+        ("end", CatalogReply::ProgramExtended, 0, 60),
+        ("offset", CatalogReply::Pending, 30, 60),
+    ];
+    let mut failures = Vec::new();
+    for (changed, reply, moved, start) in changes {
+        let port = RecordedMenuPort {
+            catchup_days: 3,
+            ..RecordedMenuPort::default()
+        };
+        let (log, seen) = (Rc::clone(&port.log), Rc::clone(&port.reply));
+        let offset = Rc::new(Cell::new(0));
+        let read = Rc::clone(&offset);
+        let recording = match item {
+            MenuItem::StopRecording | MenuItem::CancelRecording => item,
+            _ => MenuItem::RecordNow,
+        };
+        let mut hooks = recording_hooks(
+            Rc::clone(&log),
+            90,
+            ALL,
+            false,
+            false,
+            Some(recording),
+            false,
+            None,
+        );
+        hooks.guide_offset = Rc::new(move |_, _| read.get());
+        let archive = Rc::clone(&log);
+        hooks.select_archive = Rc::new(move |_, _, program, _| {
+            archive
+                .borrow_mut()
+                .push(format!("hook::select_archive({program:?})"));
+        });
+        hooks.allow_guide_channel = Rc::new(|_| true);
+        let store = MenuStore::new(
+            0,
+            port,
+            ReadyTasks,
+            QuietNotices,
+            crate::stores::surfaces::SurfacesStore::new(),
+            hooks,
+        );
+        store.open();
+        seen.set(reply);
+        offset.set(moved);
+        log.borrow_mut().clear();
+        store.perform(item, crate::stores::menu::MenuActivation::SELECT);
+
+        let calls = log.borrow().clone();
+        let acted = store.is_description_open()
+            || calls.iter().any(|call| {
+                call.contains("RecordOrigin")
+                    || call.contains("PerformChannel")
+                    || call.contains("select_archive")
+            });
+        if changed == "nothing" {
+            if !acted || store.is_menu_open() {
+                failures.push(format!("{changed}: did not act: {calls:?}"));
+            }
+            continue;
+        }
+        // Nothing ran, and the menu opened again on what the guide has now,
+        // offering the action for it.
+        let reopened = format!(
+            "hook::recording_action(Remember(Origin {{ channel: 0, program_start: {start} }}))"
+        );
+        if acted || calls != [reopened] {
+            failures.push(format!("{changed}: acted {acted}, calls {calls:?}"));
+        } else if !record(store)
+            .rows
+            .iter()
+            .any(|row| row.item == Some(item) && row.enabled)
+        {
+            failures.push(format!("{changed}: the new menu lacks the action"));
+        }
+    }
+    assert!(failures.is_empty(), "{item:?}: {failures:#?}");
+    text("Program menu airing verified")
+}
+
+fn program_menu_acts_only_on_its_program(action: usize) {
+    let root = Root::new::<OpenProgramMenuFixture>(move || OpenProgramMenuFixtureProps { action });
+    let mut app = crate::test_support::headless::Headless::start_controlled(
+        nsh_engine::EngineConfig::new(root),
+    )
+    .unwrap();
+    app.wait_for("text:Program menu airing verified").unwrap();
+}
+
+#[test]
+fn a_program_menu_records_only_the_program_it_opened_on() {
+    program_menu_acts_only_on_its_program(0);
+}
+
+#[test]
+fn a_program_menu_stops_recording_only_the_program_it_opened_on() {
+    program_menu_acts_only_on_its_program(1);
+}
+
+#[test]
+fn a_program_menu_cancels_recording_only_the_program_it_opened_on() {
+    program_menu_acts_only_on_its_program(2);
+}
+
+#[test]
+fn a_program_menu_describes_only_the_program_it_opened_on() {
+    program_menu_acts_only_on_its_program(3);
+}
+
+#[test]
+fn a_program_menu_replays_only_the_program_it_opened_on() {
+    program_menu_acts_only_on_its_program(4);
 }

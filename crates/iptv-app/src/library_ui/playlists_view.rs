@@ -10,6 +10,7 @@ use std::rc::Rc;
 use iptv_library::SourceId;
 use iptv_presentation::library::details;
 use iptv_presentation::library::playlists::{Act, EditKind, Item, Layer, Only};
+use iptv_presentation::wizard::Shown;
 use nsh_core::prelude::*;
 
 use crate::kit::facts::{Kit, TouchHook};
@@ -547,10 +548,10 @@ fn edit_sheet(
             false,
         ),
         EditKind::Param(p) => {
-            masked = p == details::Param::Password;
+            masked = p.field().is_masked(Shown::Typing);
             (
                 words::param(p),
-                if masked
+                if p == details::Param::Password
                     && store
                         .read_screen(|screen| {
                             screen.details().is_some_and(|form| {

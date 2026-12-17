@@ -291,3 +291,29 @@ fn reauthorizing_reopens_a_game_until_its_promoted_live_airing_has_ended() {
         });
     }
 }
+
+/// A promoted live game that has ended becomes ordinary viewing only while
+/// its open stream is still what the playing channel resolves to. Any other
+/// stream stays the game's, and reauthorizes through Sports.
+#[test]
+fn an_ended_promoted_game_on_another_stream_than_its_channels_stays_the_games() {
+    run_seeded_async(SeedOptions::default(), |env| {
+        Box::pin(async move {
+            let (fx, count) = window_counting_reopens(&env);
+            let ui = fx.owner;
+            let mut opened = game(&env, 1, -3_600);
+            opened.authority = game(&env, 0, -3_600).authority;
+            assert_ne!(opened.authority, game(&env, 1, -3_600).authority);
+            start_main(ui, 1, opened);
+            ready(&fx);
+            promote(ui, game(&env, 1, -3_600).choice);
+            let before = main_session(ui);
+
+            crate::playback::player::reauthorize(ui, 0, true);
+
+            assert_eq!(count.get(), 1, "Sports reopens it");
+            assert_eq!(main_session(ui), before, "not as an ordinary channel");
+            fx.dispose();
+        })
+    });
+}
