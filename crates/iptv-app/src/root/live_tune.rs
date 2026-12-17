@@ -31,12 +31,12 @@ use crate::stores::window::WindowSet;
 
 mod selection;
 mod tile;
-pub(crate) use tile::{Destination, tune_surface};
 pub(super) use selection::{
     PriorLive, cancel, channel_identity, current_channel, played_live_key, ready_replay_key,
     reuse_guide, start_main, starting,
 };
 pub(crate) use selection::{notify, previous_channel, previous_key};
+pub(crate) use tile::{Destination, tune_surface};
 
 pub(super) use iptv_presentation::playback::tune::Stage;
 
