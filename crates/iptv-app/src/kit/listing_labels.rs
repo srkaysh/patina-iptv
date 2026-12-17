@@ -362,11 +362,7 @@ mod tests {
         let runtime = Runtime::default();
         let _entered = runtime.enter();
         let (root, ()) = create_root(|| {
-            provide_sports_scores(
-                |_| Scores::Visible,
-                || levels::visible(),
-                |name| name == SCORED,
-            );
+            provide_sports_scores(|_| Scores::Visible, levels::visible, |name| name == SCORED);
             check();
         });
         root.dispose();
@@ -473,7 +469,7 @@ mod tests {
                         Scores::Visible
                     }
                 },
-                || levels::hidden_playback(),
+                levels::hidden_playback,
                 move |s| s == title,
             );
             let other = iptv_core::sports::EventKey("other".into());
