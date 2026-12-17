@@ -75,7 +75,7 @@ fn written_of(ui: Owner, player: Player) -> Written {
             .with_untracked(|r| r.as_ref().map(|(job, _)| job.id.0)),
         early: player.early.with_untracked(Option::is_some),
         startup: player.startup_channel.get_untracked(),
-        tile_channel: tile.channel.get_untracked(),
+        tile_channel: tile.play.row_untracked(),
         tile_key: tile.key.get_untracked(),
         tile_target: tile.channel_target.get_untracked().map(|t| t.key),
     }
@@ -374,13 +374,13 @@ fn a_player_windows_store_reads_its_parents_stream_for_its_surface() {
         let _ = local;
         let read = || window.playing_untracked();
         assert_eq!(read(), None);
-        fx.player.stream(1).channel.set(Some(1));
+        fx.player.stream(1).play.set_row(Some(1));
         assert_eq!(
             read(),
             Some(1),
             "the window's row is its surface's channel in the parent's stream"
         );
-        fx.player.stream(1).channel.set(None);
+        fx.player.stream(1).play.set_row(None);
         assert_eq!(read(), None);
         fx.dispose();
     });

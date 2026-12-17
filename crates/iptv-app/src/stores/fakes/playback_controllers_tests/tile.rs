@@ -47,7 +47,7 @@ fn open_beta(fx: &FixtureStores) -> (usize, Option<usize>, bool) {
     player_windows::open(ui, 1);
     (
         root::player_windows::sessions_untracked(ui).len(),
-        fx.player.stream(1).channel.get_untracked(),
+        fx.player.stream(1).play.row_untracked(),
         fx.runtime.viewing_reservation_revision(1).is_some(),
     )
 }

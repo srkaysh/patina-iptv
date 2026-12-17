@@ -284,8 +284,8 @@ pub fn bind(ui: nsh_core::prelude::Owner) {
                 match schedule.find_channel(&session.channel) {
                     Some(channel) => crate::root::player::player(ui)
                         .stream(session.surface)
-                        .channel
-                        .set(Some(channel)),
+                        .play
+                        .set_row(Some(channel)),
                     // Gone from the guide: the window stays, on its guide
                     // with nothing playing (`player_content`).
                     None => crate::playback::player::stop_surface(ui, session.surface),
@@ -341,8 +341,8 @@ fn player_window(
             crate::root::shared::guide_data(ui);
             let Some(channel) = crate::root::player::player(ui)
                 .stream(surface)
-                .channel
-                .get()
+                .play
+                .row()
             else {
                 return "Patina".to_owned();
             };

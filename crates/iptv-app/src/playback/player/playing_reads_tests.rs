@@ -8,6 +8,7 @@ use std::rc::Rc;
 
 use nsh_core::prelude::*;
 
+use crate::kit::play_signal::PlaySignal;
 use crate::playback::player::resume::Early;
 use crate::stores::fakes::playback_controllers_tests::{
     FixtureStores, sample_job, sample_vod,
@@ -116,14 +117,14 @@ struct Rig {
 
 fn rig(ui: Owner, surface: usize) -> Rig {
     ui.run(|| {
-        let playing = signal(None);
+        let play = PlaySignal::new();
         let stream_key = signal(None);
         let main_key = signal(None);
         let vod = signal(None);
         let recorded = signal(None);
         let store = PlayerStore::new(
             surface,
-            playing,
+            play,
             stream_key,
             main_key,
             signal(None),

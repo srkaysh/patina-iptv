@@ -76,6 +76,21 @@ impl SurfacePlay {
         }
     }
 
+    /// Nothing plays: no channel, the Live mode, no movie, no recording.
+    pub fn nothing() -> Self {
+        Self::new(None, Playback::Live, false, false)
+    }
+
+    /// The same surface with another playing channel row.
+    pub fn with_channel(self, channel: Option<usize>) -> Self {
+        Self { channel, ..self }
+    }
+
+    /// The same surface in another mode.
+    pub fn with_playback(self, playback: Playback) -> Self {
+        Self { playback, ..self }
+    }
+
     /// The one classification: recorded, then movie, then catch-up, then the
     /// playing channel live, else nothing.
     pub fn content(self) -> Content {
@@ -174,6 +189,20 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn a_write_changes_one_input_and_leaves_the_others() {
+        let play = SurfacePlay::new(Some(4), catch_up(), true, false);
+        assert_eq!(
+            play.with_channel(None),
+            SurfacePlay::new(None, catch_up(), true, false)
+        );
+        assert_eq!(
+            play.with_playback(Playback::Live),
+            SurfacePlay::new(Some(4), Playback::Live, true, false)
+        );
+        assert_eq!(SurfacePlay::nothing().content(), Content::Nothing);
     }
 
     #[test]
