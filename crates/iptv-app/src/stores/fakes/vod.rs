@@ -2,7 +2,6 @@
 
 use std::{cell::RefCell, rc::Rc};
 
-use iptv_core::parental::Target;
 use iptv_core::playback::PlaySource;
 use iptv_core::vod::{
     Card, DISCOVERY_PAGE, Details, DiscoveryPage, Key, Kind, Playing, Progress, Sort,
@@ -220,9 +219,6 @@ impl VodPort for FakeVodPort {
                 PlaySource::new("https://example.test/generated.ts"),
             ))
         })
-    }
-    fn vod_target(&self, key: &Key) -> Target {
-        Target::live(key.source, key.id.as_str())
     }
     fn refresh_playlist(&self, _source: SourceId) {}
     fn open_trailer(&self, url: String) -> BoxFuture<bool> {

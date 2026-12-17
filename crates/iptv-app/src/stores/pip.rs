@@ -17,6 +17,9 @@ pub(crate) struct PipHooks {
     pub(crate) listen_sounding: Rc<dyn Fn() -> bool>,
     pub(crate) listen_select: Rc<dyn Fn()>,
     pub(crate) toggle_paused: Rc<dyn Fn()>,
+    /// Whether the window's previous and next channel buttons mean
+    /// something: a channel plays, not a movie, an episode or a recording.
+    pub(crate) zappable: Rc<dyn Fn() -> bool>,
     pub(crate) zap: Rc<dyn Fn(isize)>,
     pub(crate) exit_back_to_app: Rc<dyn Fn()>,
     pub(crate) exit_close: Rc<dyn Fn()>,
@@ -57,6 +60,10 @@ impl PipStore {
 
     pub(crate) fn video_size(self) -> Option<(u32, u32)> {
         (self.hooks().video_size)()
+    }
+
+    pub(crate) fn zappable(self) -> bool {
+        (self.hooks().zappable)()
     }
 
     pub(crate) fn listen_choice(self) -> bool {
@@ -196,6 +203,7 @@ mod tests {
                     listen_sounding: Rc::new(|| false),
                     listen_select: Rc::new(|| {}),
                     toggle_paused: Rc::new(|| {}),
+                    zappable: Rc::new(|| true),
                     zap: Rc::new(|_| {}),
                     exit_back_to_app: Rc::new(|| {}),
                     exit_close: Rc::new(|| {}),

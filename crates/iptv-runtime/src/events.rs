@@ -23,7 +23,9 @@ pub enum RuntimeEvent<Kickoff> {
     CatalogChanged,
     EarlyResume {
         source: Box<super::model::StoredSource>,
-        combined: Option<super::model::LastWatched>,
+        /// What to start of `source`: its own channel key, and the group as
+        /// the guide about to be shown names it.
+        last: Option<super::model::LastWatched>,
         done: futures_channel::oneshot::Sender<bool>,
     },
     Message(String),

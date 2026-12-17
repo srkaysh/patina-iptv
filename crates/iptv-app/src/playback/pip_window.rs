@@ -549,14 +549,19 @@ fn controls(store: PipStore, touch: TouchHook) -> impl IntoElement {
                 .flex_row()
                 .gap(px(16.0))
                 .pointer_events(PointerEvents::BoxNone)
-                .child(button(
-                    "pip-previous",
-                    || tr("Previous channel"),
-                    || Icon::ChannelPrevious,
-                    32.0,
+                .child(when(
+                    move || store.zappable(),
                     move || {
-                        touch.notify();
-                        store.zap(-1);
+                        button(
+                            "pip-previous",
+                            || tr("Previous channel"),
+                            || Icon::ChannelPrevious,
+                            32.0,
+                            move || {
+                                touch.notify();
+                                store.zap(-1);
+                            },
+                        )
                     },
                 ))
                 .child(button(
@@ -571,14 +576,19 @@ fn controls(store: PipStore, touch: TouchHook) -> impl IntoElement {
                         store.toggle_paused();
                     },
                 ))
-                .child(button(
-                    "pip-next",
-                    || tr("Next channel"),
-                    || Icon::ChannelNext,
-                    32.0,
+                .child(when(
+                    move || store.zappable(),
                     move || {
-                        touch.notify();
-                        store.zap(1);
+                        button(
+                            "pip-next",
+                            || tr("Next channel"),
+                            || Icon::ChannelNext,
+                            32.0,
+                            move || {
+                                touch.notify();
+                                store.zap(1);
+                            },
+                        )
                     },
                 )),
         )
