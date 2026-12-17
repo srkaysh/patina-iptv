@@ -1627,6 +1627,50 @@ mod tests {
         });
     }
 
+    /// The guide's block is the commit's guard, run again after the stream is
+    /// prepared: a block published meanwhile refuses the start, and the
+    /// reservation stays for the caller to release (its tune state then
+    /// restores what played before).
+    #[test]
+    fn a_guide_block_published_while_a_start_prepares_refuses_its_commit() {
+        use crate::stores::fakes::playback_controllers_tests::{
+            FixtureStores,
+            seeded::{SeedOptions, run_seeded_async},
+            tile::block_beta,
+        };
+
+        run_seeded_async(SeedOptions::default(), |env| {
+            Box::pin(async move {
+                let fx = FixtureStores::new(Rc::clone(&env.runtime));
+                let ui = fx.owner;
+                let target = Target::live(env.source_id.0, &env.beta_key);
+                // Beta is guide row 1; a tile is surface 1.
+                let beta = driven(1, 1, Playback::Live, env.source_id, &env.beta_key, &target);
+
+                // Control: unblocked, the same start commits.
+                let (held, grant) = crate::root::live_tune::reserve_driven(ui, &beta, None)
+                    .unwrap_or_else(|_| panic!("the reservation was refused"));
+                assert!(
+                    crate::root::live_tune::commit_driven(ui, &beta, held, grant, None).is_ok()
+                );
+
+                let (held, grant) = crate::root::live_tune::reserve_driven(ui, &beta, None)
+                    .unwrap_or_else(|_| panic!("the reservation was refused"));
+                block_beta(&env).await;
+                assert!(matches!(
+                    crate::root::live_tune::commit_driven(ui, &beta, held, grant, None),
+                    Err(DrivenStop::Refused)
+                ));
+                assert!(
+                    env.runtime.viewing_reservation_revision(1).is_some(),
+                    "the caller releases it"
+                );
+
+                fx.dispose();
+            })
+        });
+    }
+
     /// A parked resume only holds back a retry while the session it waits to
     /// restore is the one on screen (`TuneStore::staged_on_main`): once the
     /// main player shows another session, the retry may open.
