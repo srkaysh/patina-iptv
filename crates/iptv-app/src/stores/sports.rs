@@ -2493,7 +2493,14 @@ impl SportsStore {
             DetailsAction::Reminder(edit) => self.hooks.with(|hooks| (hooks.edit_reminder)(edit)),
             DetailsAction::Score(event) => self.toggle_score(&event),
             DetailsAction::Guide(key) => {
-                if let Some(event) = self.event(&key) {
+                // A failed game the hub no longer lists keeps its panel (and
+                // its Guide row): open the guide from the retained event.
+                let event = self.event(&key).or_else(|| {
+                    self.failed_event
+                        .get_untracked()
+                        .filter(|failed| failed.key == key)
+                });
+                if let Some(event) = event {
                     self.leave();
                     let open_guide = self.hooks.with(|hooks| Rc::clone(&hooks.open_guide));
                     open_guide(event);

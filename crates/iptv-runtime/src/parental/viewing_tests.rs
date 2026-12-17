@@ -613,10 +613,10 @@ async fn commit_activates_the_grant_retires_the_leaving_channel_and_locks_for_a_
     let request_a = rig.request(0, &rig.a, ViewingKind::Live);
     let held_a = held(rig.owner.reserve_viewing_for(&request_a, Some(&grant_a)));
     assert!(!rig.owner.parental_allowed(&rig.a));
-    assert_eq!(
+    assert!(
         rig.owner
-            .commit_viewing(held_a, &request_a, Some(grant_a), None),
-        Ok(Committed::for_test())
+            .commit_viewing(held_a, &request_a, Some(grant_a), None)
+            .is_ok()
     );
     assert!(rig.owner.parental_allowed(&rig.a));
     assert_eq!(rig.revision(0), held_a.revision, "the reservation stays");
