@@ -30,13 +30,13 @@ use crate::kit::tune_ticket::TuneId;
 use crate::root::live_tune::{PriorLive, channel_identity, played_live_key, tune_registered};
 use crate::root::sports_tune::SportsPlaybackAction;
 use crate::shell::input::InputOwner;
-use crate::stores::sports::ChoiceOrder;
+use crate::stores::sports::{Choice, ChoiceOrder};
 use crate::{Playback, ViewMode};
 use iptv_presentation::sports::score_privacy::{
     Window, WindowFacts, replay_protected, window_privacy,
 };
 use iptv_presentation::sports::watching::{GameOnScreen, GameState, LiveGame, LiveGames, Sure};
-use iptv_presentation::sports::{MatchupLabels, matchup_title};
+use iptv_presentation::sports::{MatchupLabels, Try, candidate, live_now, matchup_title};
 
 #[cfg(test)]
 #[path = "sports_watch/pending_order/tests.rs"]
@@ -772,6 +772,53 @@ fn game_state_at(status: Option<EventStatus>, start: i64, now: i64) -> GameState
         Some(EventStatus::Canceled) => GameState::Canceled,
         _ if now < start => GameState::Upcoming,
         _ => GameState::Live,
+    }
+}
+
+/// A finished game has no listing on air, so only a replay has other channels
+/// to try.
+#[cfg(test)]
+#[test]
+fn a_replays_fallbacks_are_the_channels_that_can_replay() {
+    let channel = |id: &str| Choice {
+        option: WatchOption {
+            event: EventKey("generated".into()),
+            channel: Identity {
+                source: 1,
+                incarnation: "generated".into(),
+                channel: id.into(),
+            },
+            airing: iptv_core::sports::Interval::new(0, 100).expect("generated airing"),
+            revision: String::new(),
+            name: id.into(),
+            status: iptv_core::sports::WatchStatus::Possible,
+        },
+        source: "Generated".into(),
+        in_schedule: true,
+        start_over: true,
+        plays: 0,
+        number: None,
+        listing: None,
+    };
+    let [first, second] = [channel("first"), channel("second")];
+    let ranked = vec![first.clone(), second.clone()];
+    let tried = |archive| fallbacks(&first.option, ranked.clone(), archive, 200);
+    assert_eq!(tried(true), [first.option.clone(), second.option.clone()]);
+    assert_eq!(tried(false), std::slice::from_ref(&first.option));
+}
+
+/// Today's state of the game on screen keeps saying Live for one the source
+/// never reported, however long past its slot; the Live games strip drops it.
+#[cfg(test)]
+#[test]
+fn an_unreported_game_stays_live_on_screen_after_its_listing() {
+    for status in [
+        None,
+        Some(EventStatus::Unknown),
+        Some(EventStatus::Scheduled),
+    ] {
+        assert_eq!(game_state_at(status, 10, 100_000), GameState::Live);
+        assert_eq!(game_state_at(status, 10, 9), GameState::Upcoming);
     }
 }
 
@@ -1916,58 +1963,31 @@ pub(crate) fn live_games(ui: Owner) -> Option<LiveGames> {
     let mut elsewhere = 0;
     let mut elsewhere_matches = 0;
     for event in &snapshot.events {
-        // Live by its status, or by its scheduled time while the source
-        // has not said it finished, moved or was called off.
-        let live = event.status == EventStatus::Live
-            || (matches!(event.status, EventStatus::Scheduled | EventStatus::Unknown)
-                && event
-                    .interval
-                    .is_some_and(|interval| interval.contains(now)));
+        let live = live_now(event.status, event.interval, now);
         if !live || event.participants.is_empty() {
             continue;
         }
         let active = playing.as_ref().filter(|game| {
             snapshot.links.game_of(&game.event) == &event.key && allowed(&game.option)
         });
-        let mut locked = false;
-        let options: Vec<_> = snapshot
-            .options
-            .iter()
-            .filter(|choice| {
-                choice.in_schedule
-                    && choice.option.event == event.key
-                    && choice.option.airing.contains(now)
-            })
-            .map(|choice| &choice.option)
-            .filter(|option| {
-                let allowed = allowed(option);
-                locked |= !allowed;
-                allowed
-            })
-            .collect();
+        let locked = snapshot.options.iter().any(|choice| {
+            choice.in_schedule
+                && choice.option.event == event.key
+                && choice.option.airing.contains(now)
+                && !allowed(&choice.option)
+        });
         let best = active
-            .map(|game| (&game.option, sure(ui, game)))
+            .map(|game| (game.option.clone(), sure(ui, game)))
             .or_else(|| {
-                options
-                    .iter()
-                    .copied()
-                    .find(|option| option.confirms_live(&event.key, now))
-                    .map(|option| (option, Sure::Verified))
-                    .or_else(|| {
-                        options
-                            .iter()
-                            .copied()
-                            .filter(|option| option.status == WatchStatus::Possible)
-                            .find(|option| is_confirmed(ui, &event.key, &option.channel))
-                            .map(|option| (option, Sure::Confirmed))
-                    })
-                    .or_else(|| {
-                        options
-                            .iter()
-                            .copied()
-                            .find(|option| option.status == WatchStatus::Possible)
-                            .map(|option| (option, Sure::Unsure))
-                    })
+                let option = store.lineup(&event.key, now).into_iter().next()?.option;
+                let sure = if option.status == WatchStatus::Confirmed {
+                    Sure::Verified
+                } else if is_confirmed(ui, &event.key, &option.channel) {
+                    Sure::Confirmed
+                } else {
+                    Sure::Unsure
+                };
+                Some((option, sure))
             });
         let Some((option, sure)) = best else {
             if !locked {
@@ -1995,7 +2015,7 @@ pub(crate) fn live_games(ui: Owner) -> Option<LiveGames> {
                     .map_or_else(|| matchup_title(matchup), |speech| speech.label()),
                 matchup: MatchupLabels::new(matchup),
                 title: crate::kit::sports_words::strip_matchup(matchup),
-                channel: channel_name(ui, option),
+                channel: channel_name(ui, &option),
                 sure,
                 playing: active.is_some(),
                 mine,
@@ -2032,21 +2052,32 @@ fn possible(ui: Owner, selected: &WatchOption, archive: bool) -> Vec<WatchOption
     let Some(store) = crate::root::sports::store(ui) else {
         return vec![selected.clone()];
     };
-    let now = now();
+    let ranked = store.choices(&selected.event, ChoiceOrder::PANEL);
+    fallbacks(selected, ranked, archive, now())
+}
+
+/// `selected`, then one airing of each other channel worth trying, in the
+/// panel's order: from the archive for a replay, on air otherwise.
+fn fallbacks(
+    selected: &WatchOption,
+    ranked: Vec<Choice>,
+    archive: bool,
+    now: i64,
+) -> Vec<WatchOption> {
+    let want = if archive { Try::Replay } else { Try::Now };
     let mut seen = vec![selected.channel.clone()];
     std::iter::once(selected.clone())
         .chain(
-            store
-                .choices(&selected.event, ChoiceOrder::PANEL)
+            ranked
                 .into_iter()
                 .filter(|choice| {
-                    choice.in_schedule
-                        && choice.option.status == WatchStatus::Possible
-                        && if archive {
-                            choice.start_over
-                        } else {
-                            choice.option.airing.contains(now)
-                        }
+                    candidate(
+                        &choice.option,
+                        choice.in_schedule,
+                        choice.start_over,
+                        now,
+                        want,
+                    )
                 })
                 .filter_map(|choice| {
                     let option = choice.option;
@@ -2060,7 +2091,6 @@ fn possible(ui: Owner, selected: &WatchOption, archive: bool) -> Vec<WatchOption
         .collect()
 }
 
-/// The selected candidate plays. The other distinct channels are offered after No.
 pub(crate) fn watch_possible(ui: Owner, option: WatchOption, from: From) -> bool {
     watch_unsure(ui, possible(ui, &option, false), 0, from)
 }
@@ -2081,20 +2111,13 @@ pub(crate) fn pick(ui: Owner, event: &EventKey) {
         return;
     }
     let now = now();
-    let runtime = crate::wiring::runtime_owner::runtime();
-    let options: Vec<WatchOption> = store
-        .choices(event, ChoiceOrder::SNAPSHOT)
+    let lineup: Vec<WatchOption> = untracked(|| store.lineup(event, now))
         .into_iter()
-        .filter(|choice| {
-            choice.in_schedule
-                && choice.option.airing.contains(now)
-                && channel_allowed(&runtime, &choice.option.channel)
-        })
         .map(|choice| choice.option)
         .collect();
-    if let Some(option) = options
-        .iter()
-        .find(|option| option.confirms_live(event, now))
+    if let Some(option) = lineup
+        .first()
+        .filter(|option| option.confirms_live(event, now))
         && let Some(choice) = crate::root::sports::choice_for(ui, option)
     {
         watch(
@@ -2106,16 +2129,12 @@ pub(crate) fn pick(ui: Owner, event: &EventKey) {
         );
         return;
     }
-    let candidates: Vec<WatchOption> = options
+    // The order the tile named one from: the viewer's confirmed lead it.
+    let candidates: Vec<WatchOption> = lineup
         .into_iter()
         .filter(|option| option.status == WatchStatus::Possible)
         .collect();
-    // A channel the viewer confirmed plays first, without the card.
-    let at = candidates
-        .iter()
-        .position(|option| untracked(|| is_confirmed(ui, event, &option.channel)))
-        .unwrap_or(0);
-    watch_unsure(ui, candidates, at, From::Player);
+    watch_unsure(ui, candidates, 0, From::Player);
 }
 
 /// The kickoff notice's Watch: the game through its one path, full

@@ -2147,11 +2147,16 @@ impl SportsStore {
             && self.channel_availability(&feed.channel) == Some(true)
     }
 
-    fn preferred_feed(self, key: &EventKey, choices: &[Choice]) -> Option<(Identity, bool)> {
+    /// The team's feed among `choices`, saved or detected, and whether it was
+    /// saved. `row` is the team row asking, which breaks a tie between teams.
+    fn preferred_feed(
+        self,
+        key: &EventKey,
+        choices: &[Choice],
+        row: Option<&TeamKey>,
+    ) -> Option<(Identity, bool)> {
         let snapshot = self.snapshot();
         let event = self.event(key)?;
-        let focus = self.focus();
-        let row = focus.row.as_ref().and_then(RowKey::team);
         let preferences = self.organization.get();
         event
             .participants
@@ -2192,6 +2197,36 @@ impl SportsStore {
 
     /// Reads raw snapshot choices or ranks the channels currently visible in the panel.
     pub(crate) fn choices(self, key: &EventKey, order: ChoiceOrder) -> Vec<Choice> {
+        // Only the ranked order reads the hub's focus.
+        let row = (order != ChoiceOrder::SNAPSHOT)
+            .then(|| self.focus().row)
+            .flatten();
+        self.choices_for(key, order, row.as_ref().and_then(RowKey::team))
+    }
+
+    /// A live game's lineup at `now`, for a picker with no team row: the
+    /// verified feed that leads, if any, then the channels nobody verified in
+    /// the hub's order (owner decision 2).
+    pub(crate) fn lineup(self, key: &EventKey, now: i64) -> Vec<Choice> {
+        let candidates = self
+            .choices_for(key, ChoiceOrder::PANEL, None)
+            .into_iter()
+            .filter(|choice| {
+                sports::candidate(
+                    &choice.option,
+                    choice.in_schedule,
+                    choice.start_over,
+                    now,
+                    sports::Try::Now,
+                )
+            });
+        self.live_choice(key, now, None)
+            .into_iter()
+            .chain(candidates)
+            .collect()
+    }
+
+    fn choices_for(self, key: &EventKey, order: ChoiceOrder, row: Option<&TeamKey>) -> Vec<Choice> {
         let mut choices = self.snapshot.with(|snapshot| {
             let key = snapshot.canonical(key);
             snapshot
@@ -2220,7 +2255,7 @@ impl SportsStore {
                 }
             }
         }
-        let preferred = self.preferred_feed(key, &choices);
+        let preferred = self.preferred_feed(key, &choices, row);
         let snapshot = self.snapshot();
         let event = self.event(key);
         let teams: Vec<_> = event
@@ -2243,11 +2278,7 @@ impl SportsStore {
                     .as_ref()
                     .is_some_and(|(id, saved)| *saved && id == &choice.option.channel),
                 mapping: event.as_ref().and_then(|e| {
-                    iptv_core::sports::mappings::priority(
-                        snapshot.feed_rules.get(&choice.option.channel)?,
-                        &e.league.0,
-                        &teams,
-                    )
+                    mapping_priority(&snapshot, &choice.option.channel, &e.league, &teams)
                 }),
                 favorite: (hooks.favorite_channel)(&choice.option),
                 plays: choice.plays,
@@ -2492,58 +2523,55 @@ impl SportsStore {
 
     /// The verified live choice used by the match's OK action and hint.
     fn preferred_live_choice(self, key: &EventKey) -> Option<Choice> {
+        let focus = self.focus();
+        let row = focus.row.as_ref().and_then(RowKey::team);
+        self.live_choice(key, self.now(), row)
+    }
+
+    /// The verified feed of a live game that leads at `now`: the hub's order,
+    /// which every picker follows. `row` is the team row asking.
+    fn live_choice(self, key: &EventKey, now: i64, row: Option<&TeamKey>) -> Option<Choice> {
         let event = self.event(key)?;
-        let now = self.now();
         let live =
             |choice: &Choice| choice.in_schedule && choice.option.confirms_live(&event.key, now);
-        let mut ranked = self.choices(key, ChoiceOrder::PANEL);
+        let mut ranked = self.choices_for(key, ChoiceOrder::PANEL, row);
         ranked.retain(live);
-        if ranked.iter().any(|c| self.offers_watch_question(c)) {
-            ranked.retain(|c| self.offers_watch_question(c));
-        }
-        let preferred = self.preferred_feed(key, &ranked);
-        if let Some((pin, true)) = &preferred
-            && let Some(index) = ranked
-                .iter()
-                .position(|choice| &choice.option.channel == pin)
-        {
-            return Some(ranked.remove(index));
-        }
+        let asks: Vec<bool> = ranked.iter().map(|c| self.asks_at(c, now)).collect();
+        let mut ranked: Vec<Choice> = sports::contenders(&asks)
+            .into_iter()
+            .map(|at| ranked[at].clone())
+            .collect();
+        let preferred = self.preferred_feed(key, &ranked, row);
         let snapshot = self.snapshot();
-        if !snapshot.feed_rules.is_empty() {
-            let teams: Vec<_> = event
-                .participants
-                .iter()
-                .map(|t| schedule_team_key(&event.league, t))
-                .collect();
-            if ranked.iter().any(|c| {
-                snapshot
-                    .feed_rules
-                    .get(&c.option.channel)
-                    .is_some_and(|rules| {
-                        iptv_core::sports::mappings::priority(rules, &event.league.0, &teams)
-                            .is_some()
-                    })
-            }) {
-                return ranked.into_iter().next();
-            }
-        }
-        if let Some((channel, _)) = preferred
-            && let Some(index) = ranked
-                .iter()
-                .position(|choice| choice.option.channel == channel)
-        {
-            return Some(ranked.remove(index));
-        }
-        if ranked.iter().any(|choice| choice.start_over) {
-            ranked
-                .into_iter()
-                .min_by_key(|choice| !self.offers_watch_question(choice))
-        } else {
-            self.choices(key, ChoiceOrder::SNAPSHOT)
-                .into_iter()
-                .find(|choice| live(choice) && self.choice_available(choice))
-        }
+        let teams: Vec<_> = event
+            .participants
+            .iter()
+            .map(|t| schedule_team_key(&event.league, t))
+            .collect();
+        let listed = self.choices(key, ChoiceOrder::SNAPSHOT);
+        let feeds: Vec<sports::Feed> = ranked
+            .iter()
+            .map(|choice| {
+                let team_feed = preferred
+                    .as_ref()
+                    .filter(|(channel, _)| channel == &choice.option.channel);
+                sports::Feed {
+                    pinned: team_feed.is_some_and(|(_, saved)| *saved),
+                    mapped: mapping_priority(
+                        &snapshot,
+                        &choice.option.channel,
+                        &event.league,
+                        &teams,
+                    )
+                    .is_some(),
+                    preferred: team_feed.is_some(),
+                    start_over: choice.start_over,
+                    asks: self.asks_at(choice, now),
+                    listed: listed.iter().position(|entry| entry == choice),
+                }
+            })
+            .collect();
+        sports::lead(&feeds).map(|at| ranked.swap_remove(at))
     }
 
     fn choose_live(self, choice: &Choice, details: bool) {
@@ -2576,6 +2604,10 @@ impl SportsStore {
 
     /// The same decision used by OK and its hint in the hub.
     fn offers_watch_question(self, choice: &Choice) -> bool {
+        self.asks_at(choice, self.now())
+    }
+
+    fn asks_at(self, choice: &Choice, now: i64) -> bool {
         if !choice.start_over || self.scores(None) != Scores::Hidden {
             return false;
         }
@@ -2583,7 +2615,7 @@ impl SportsStore {
             .event(&choice.option.event)
             .and_then(|event| event.interval)
             .map_or(choice.option.airing.start(), Interval::start);
-        self.now().saturating_sub(kickoff) >= 10 * 60
+        now.saturating_sub(kickoff) >= 10 * 60
     }
 
     fn fullscreen(self) {
@@ -2803,6 +2835,16 @@ fn group_anchor(group: &GroupKey, events: &[Event], now: i64) -> i64 {
         .map(|interval| now.max(interval.start()))
         .min()
         .unwrap_or(now)
+}
+
+/// How strongly a saved Sports mapping rule names `channel` for the game.
+fn mapping_priority(
+    snapshot: &Snapshot,
+    channel: &Identity,
+    league: &LeagueKey,
+    teams: &[TeamKey],
+) -> Option<iptv_core::sports::mappings::Priority> {
+    iptv_core::sports::mappings::priority(snapshot.feed_rules.get(channel)?, &league.0, teams)
 }
 
 fn follows_event(

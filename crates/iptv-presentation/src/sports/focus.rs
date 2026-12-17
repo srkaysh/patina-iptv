@@ -489,6 +489,24 @@ mod tests {
         assert_eq!(order(&events, &[], &[], 750), expected);
     }
 
+    /// Today's "live now" of the hub's order outside matchday leagues, which
+    /// the Live games strip answers differently: by interval, for any status
+    /// but Final, so a postponed game counts and a Live one past its slot
+    /// does not.
+    #[test]
+    fn rows_count_as_playing_by_their_slot_not_their_status() {
+        // Each game starts at its number; a later kickoff is at 900.
+        let next = game("next", &["birch"], 900, EventStatus::Scheduled);
+        let postponed = game("postponed", &["alder"], 700, EventStatus::Postponed);
+        assert_eq!(
+            order(&[next.clone(), postponed], &[], &[], 750),
+            ["alder", "birch"]
+        );
+        let mut over = game("over", &["cedar"], 100, EventStatus::Live);
+        over.interval = Interval::new(100, 200);
+        assert_eq!(order(&[over, next], &[], &[], 750), ["birch", "cedar"]);
+    }
+
     #[test]
     fn two_saved_teams_playing_now_both_come_first_in_kickoff_order() {
         let events = [

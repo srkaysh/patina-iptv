@@ -1163,6 +1163,7 @@ root/sports_watch.rs	root::sports_tune::SportsPlaybackAction
 root/sports_watch.rs	root::sports_tune::cancel
 root/sports_watch.rs	root::sports_tune::select
 root/sports_watch.rs	stores::panels::PanelCommand
+root/sports_watch.rs	stores::sports::Choice
 root/sports_watch.rs	stores::sports::ChoiceOrder
 root/sports_watch/airing.rs	root::chrome::mode
 root/sports_watch/airing.rs	root::live_tune::start_main
