@@ -1,7 +1,7 @@
 //! Which feed of one live game each picker takes: OK on the game in the Sports
 //! hub, the name on its tile in the Live games strip, and the channel that
-//! tile plays. These pin today's behaviour for the lineup decision and move no
-//! rule. Teams and channels are synthetic.
+//! tile plays. Every picker takes the hub's order (owner decision 2). Teams and
+//! channels are synthetic.
 
 use super::*;
 use iptv_core::sports::{
@@ -200,40 +200,40 @@ fn with_nothing_saved_the_hub_and_the_strip_take_the_first_feed() {
 }
 
 #[test]
-fn a_saved_team_channel_moves_hub_ok_but_not_the_strip() {
+fn a_saved_team_channel_moves_hub_ok_and_the_strip() {
     let Some(home) = sports_home!() else { return };
     assert_eq!(
         picks(home, Choice::TeamChannel),
         Picks {
             hub_ok: Feed::Second,
-            strip_tile: Feed::First,
-            strip_pick: Feed::First,
+            strip_tile: Feed::Second,
+            strip_pick: Feed::Second,
         }
     );
 }
 
 #[test]
-fn a_preferred_mapping_moves_hub_ok_but_not_the_strip() {
+fn a_preferred_mapping_moves_hub_ok_and_the_strip() {
     let Some(home) = sports_home!() else { return };
     assert_eq!(
         picks(home, Choice::Mapping),
         Picks {
             hub_ok: Feed::Second,
-            strip_tile: Feed::First,
-            strip_pick: Feed::First,
+            strip_tile: Feed::Second,
+            strip_pick: Feed::Second,
         }
     );
 }
 
 #[test]
-fn a_saved_team_channel_beats_a_preferred_mapping_for_hub_ok() {
+fn a_saved_team_channel_beats_a_preferred_mapping_everywhere() {
     let Some(home) = sports_home!() else { return };
     assert_eq!(
         picks(home, Choice::TeamChannelOverMapping),
         Picks {
             hub_ok: Feed::Second,
-            strip_tile: Feed::First,
-            strip_pick: Feed::First,
+            strip_tile: Feed::Second,
+            strip_pick: Feed::Second,
         }
     );
 }
@@ -342,14 +342,14 @@ fn candidate_tile(channel: &str) -> String {
 }
 
 #[test]
-fn a_preferred_mapping_does_not_move_the_strips_unverified_feed() {
+fn a_preferred_mapping_moves_the_strips_unverified_feed() {
     let Some(home) = sports_home!() else { return };
     let server = streams();
     let (mut fixture, [first, second]) = unverified_game(home, &server, true);
     let app = &mut fixture.app;
     watch_from_the_hub(app);
     open_live_games(app);
-    assert!(app.screen().matches(&candidate_tile(first)).unwrap());
+    assert!(app.screen().matches(&candidate_tile(second)).unwrap());
 
     // The hub, for the same lineup, lists the mapped channel first.
     step(app.press("id:recent-strip-hub"));
