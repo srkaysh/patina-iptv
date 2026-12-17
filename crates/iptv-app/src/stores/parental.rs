@@ -1204,6 +1204,12 @@ mod tests {
         has_pin: bool,
         check_error: Option<Error>,
         verify_error: Option<Error>,
+        /// A correct PIN: `verify_pin` answers with a grant (when there is
+        /// no `verify_error`).
+        verify_ok: bool,
+        /// The recovery code a credential write answers with (when set).
+        commit_code: Option<&'static str>,
+        grant_error: Option<Error>,
         locks: usize,
         settings_locks: usize,
         grants: usize,
@@ -1212,6 +1218,19 @@ mod tests {
 
     #[derive(Clone)]
     struct FakeParental(Rc<RefCell<FakeState>>);
+    impl FakeParental {
+        fn committed(&self) -> Result<CommittedCredential, Error> {
+            let state = self.0.borrow();
+            match (state.verify_error, state.commit_code) {
+                (Some(error), _) => Err(error),
+                (None, Some(code)) => Ok(CommittedCredential::for_test(
+                    zeroize::Zeroizing::new(code.into()),
+                    Target::settings(),
+                )),
+                (None, None) => Err(Error::Locked),
+            }
+        }
+    }
     impl ParentalPort for FakeParental {
         fn has_pin(&self) -> bool {
             self.0.borrow().has_pin
@@ -1229,8 +1248,9 @@ mod tests {
             self.0.borrow_mut().settings_locks += 1;
         }
         fn grant(&self, _grant: VerifiedGrant) -> Result<(), Error> {
-            self.0.borrow_mut().grants += 1;
-            Ok(())
+            let mut state = self.0.borrow_mut();
+            state.grants += 1;
+            state.grant_error.map_or(Ok(()), Err)
         }
         fn enable_protection(&self, _target: &Target) -> Result<(), ()> {
             Ok(())
@@ -1242,27 +1262,28 @@ mod tests {
             let error = self.0.borrow().check_error;
             Box::pin(async move { error.map_or(Ok(()), Err) })
         }
-        fn verify_pin(
-            &self,
-            _target: Target,
-            _pin: Pin,
-        ) -> BoxFuture<Result<VerifiedGrant, Error>> {
-            let error = self.0.borrow().verify_error.unwrap_or(Error::Locked);
-            Box::pin(async move { Err(error) })
+        fn verify_pin(&self, target: Target, _pin: Pin) -> BoxFuture<Result<VerifiedGrant, Error>> {
+            let state = self.0.borrow();
+            let result = match (state.verify_error, state.verify_ok) {
+                (Some(error), _) => Err(error),
+                (None, true) => Ok(VerifiedGrant::for_test(target)),
+                (None, false) => Err(Error::Locked),
+            };
+            Box::pin(async move { result })
         }
         fn commit_change_pin(
             &self,
             _old: Option<Pin>,
             _new: Pin,
         ) -> BoxFuture<Result<CommittedCredential, Error>> {
-            Box::pin(async { Err(Error::Locked) })
+            Box::pin(std::future::ready(self.committed()))
         }
         fn commit_recover_pin(
             &self,
             _code: zeroize::Zeroizing<String>,
             _new: Pin,
         ) -> BoxFuture<Result<CommittedCredential, Error>> {
-            Box::pin(async { Err(Error::Locked) })
+            Box::pin(std::future::ready(self.committed()))
         }
         fn set_blocked(&self, _target: Target, _blocked: bool) -> BoxFuture<Result<(), Error>> {
             Box::pin(async { Ok(()) })
@@ -1638,6 +1659,145 @@ mod tests {
             "nothing runs for a closed window"
         );
         assert!(notices.0.borrow().is_empty());
+    }
+
+    // The `Ok` replies, through a fake port that can build grants
+    // (`VerifiedGrant::for_test`, test-support only).
+
+    fn enter(store: ParentalStore, digits: &str) {
+        for digit in digits.bytes() {
+            store.remote(iptv_nav::RemoteKey::Digit(digit - b'0'));
+        }
+        store.submit();
+    }
+
+    #[test]
+    fn a_verified_pin_goes_to_the_caller_that_asked_for_it_unapplied() {
+        with_grant_store(|store, queue, state, notices| {
+            state.borrow_mut().verify_ok = true;
+            let got: Rc<RefCell<Option<Option<Target>>>> = Rc::default();
+            let slot = Rc::clone(&got);
+            store.request_grant_if(
+                Target::live(1, "ch-1"),
+                || true,
+                move |grant| *slot.borrow_mut() = Some(grant.map(|g| g.target().clone())),
+            );
+            queue.pump();
+            submit_pin(store);
+            queue.pump();
+            assert_eq!(*got.borrow(), Some(Some(Target::live(1, "ch-1"))));
+            assert!(!store.is_open());
+            assert_eq!(
+                state.borrow().grants,
+                0,
+                "the caller applies it, not the store"
+            );
+            assert!(notices.0.borrow().is_empty());
+        });
+    }
+
+    #[test]
+    fn a_verified_pin_on_a_plain_prompt_applies_its_grant_then_continues() {
+        with_grant_store(|store, queue, state, _| {
+            state.borrow_mut().verify_ok = true;
+            let ran = Rc::new(Cell::new(false));
+            store.request(Target::live(1, "ch-1"), {
+                let ran = Rc::clone(&ran);
+                move || ran.set(true)
+            });
+            queue.pump();
+            submit_pin(store);
+            assert!(!ran.get(), "nothing runs before the reply");
+            queue.pump();
+            assert!(ran.get());
+            assert!(!store.is_open());
+            assert_eq!(state.borrow().grants, 1);
+        });
+    }
+
+    #[test]
+    fn a_grant_the_runtime_refuses_shows_its_error_and_keeps_the_prompt() {
+        with_grant_store(|store, queue, state, _| {
+            {
+                let mut state = state.borrow_mut();
+                state.verify_ok = true;
+                state.grant_error = Some(Error::Storage);
+            }
+            store.request(Target::live(1, "ch-1"), || panic!("not granted"));
+            queue.pump();
+            submit_pin(store);
+            queue.pump();
+            assert!(store.is_open());
+            assert!(!store.busy());
+            assert_eq!(
+                store.status_fact(),
+                Some(StatusFact::Message(Error::Storage.to_string()))
+            );
+            assert_eq!(state.borrow().grants, 1);
+        });
+    }
+
+    #[test]
+    fn a_verified_pin_for_a_request_that_is_no_longer_wanted_closes_without_applying() {
+        with_grant_store(|store, queue, state, notices| {
+            state.borrow_mut().verify_ok = true;
+            let current = Rc::new(Cell::new(true));
+            let flag = Rc::clone(&current);
+            let got = Rc::new(Cell::new(false));
+            let slot = Rc::clone(&got);
+            store.request_grant_if(
+                Target::live(1, "ch-1"),
+                move || flag.get(),
+                move |_| slot.set(true),
+            );
+            queue.pump();
+            submit_pin(store);
+            current.set(false);
+            queue.pump();
+            assert!(!store.is_open());
+            assert!(!got.get(), "the caller is not told");
+            assert_eq!(state.borrow().grants, 0);
+            assert!(notices.0.borrow().is_empty());
+        });
+    }
+
+    #[test]
+    fn a_committed_pin_shows_its_recovery_code_after_its_grant_is_applied() {
+        with_grant_store(|store, queue, state, _| {
+            state.borrow_mut().commit_code = Some("0123456789abcdef0123456789abcdef");
+            store.show(Target::settings(), Phase::New, || {});
+            enter(store, "2468");
+            assert_eq!(store.phase(), Some(Phase::Confirm));
+            enter(store, "2468");
+            assert!(store.committing());
+            queue.pump();
+            assert_eq!(store.phase(), Some(Phase::RecoveryNotice));
+            assert_eq!(store.recovery_code(), "0123456789abcdef0123456789abcdef");
+            assert_eq!(state.borrow().grants, 1);
+        });
+    }
+
+    #[test]
+    fn a_pin_committed_while_the_window_was_hidden_waits_for_the_pin() {
+        with_grant_store(|store, queue, state, _| {
+            state.borrow_mut().commit_code = Some("0123456789abcdef0123456789abcdef");
+            store.show(Target::settings(), Phase::New, || {});
+            enter(store, "2468");
+            enter(store, "2468");
+            assert!(store.committing());
+            store.hidden();
+            queue.pump();
+            assert_eq!(store.phase(), Some(Phase::Unlock));
+            assert_eq!(store.recovery_code(), "", "private while hidden");
+            assert_eq!(state.borrow().grants, 0, "no grant is applied for it");
+            // Back on screen, the PIN is verified again and the code shows.
+            state.borrow_mut().verify_ok = true;
+            enter(store, "1234");
+            queue.pump();
+            assert_eq!(store.phase(), Some(Phase::RecoveryNotice));
+            assert_eq!(store.recovery_code(), "0123456789abcdef0123456789abcdef");
+            assert_eq!(state.borrow().grants, 1);
+        });
     }
 
     #[test]
