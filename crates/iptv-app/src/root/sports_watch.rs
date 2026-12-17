@@ -2241,6 +2241,67 @@ mod tests {
     }
 
     #[test]
+    fn a_choice_waiting_to_start_protects_playback_labels_when_the_session_hides_scores() {
+        use crate::stores::sports::{Hooks, SportsControl, SportsStore};
+        use iptv_presentation::sports::Scores;
+        run_seeded_async(SeedOptions::default(), |env| {
+            Box::pin(async move {
+                let fx = FixtureStores::new(Rc::clone(&env.runtime));
+                let ui = fx.owner;
+                let channel =
+                    iptv_guide::combined::live_identity(&*env.runtime.schedule(), 0).unwrap();
+                let game = sample_game("generated-live", channel, true);
+                let option = game.option.clone();
+                let (epoch, store) = ui.run(|| {
+                    let epoch = LiveTuneEpoch::new(0);
+                    epoch.provide();
+                    provide(ui);
+                    let t = option.airing;
+                    let store = SportsStore::new(
+                        Hooks::default(),
+                        crate::stores::surfaces::SurfacesStore::new(),
+                        now(),
+                        t,
+                        t,
+                    );
+                    crate::root::sports::provide_test_hub(store);
+                    (epoch, store)
+                });
+                // Only the session choice differs between the two halves.
+                if store.scores(None) == Scores::Visible {
+                    store.control(SportsControl::Scores);
+                }
+                assert_eq!(store.scores(None), Scores::Hidden);
+                let watch = state(ui).unwrap();
+                let idle = score_privacy(ui);
+                assert!(idle.hides_history(), "hidden scores hide history");
+                assert!(
+                    !idle.hides_playback(),
+                    "with no Sports playback, playback labels are not protected"
+                );
+                watch.pending.set(Some(Pending {
+                    id: epoch.begin(LiveHistoryTiming::OnFirstReady).unwrap().id,
+                    selection: Selection {
+                        game,
+                        ask: false,
+                        overlap: false,
+                        fullscreen: Some(Fullscreen::Direct),
+                        replay: false,
+                    },
+                    prior_live: None,
+                }));
+                assert!(
+                    score_privacy(ui).hides_playback(),
+                    "a Sports choice waiting to start is Sports playback"
+                );
+                watch.pending.set(None);
+                assert!(!score_privacy(ui).hides_playback());
+                fx.dispose();
+            })
+        });
+    }
+
+    #[test]
     fn delayed_seek_follows_a_reauthorized_replay_but_never_its_replacement() {
         run_seeded_async(SeedOptions::default(), |env| {
             Box::pin(async move {
