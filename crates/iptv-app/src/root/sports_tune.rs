@@ -727,9 +727,15 @@ fn admit(
         && owner.parental_allowed(&target)
         && crate::root::sports_watch::can_reuse(ui, channel, playback, &authority, option)
     {
-        let already_previewed = crate::root::sports_watch::event_playing(ui, option) == Some(playback);
+        let already_previewed =
+            crate::root::sports_watch::event_playing(ui, option) == Some(playback);
         if !request.epoch.reuse_selection(request.tune.id, || {
-            crate::root::sports_watch::mark_event(ui, request.choice.clone(), playback, already_previewed);
+            crate::root::sports_watch::mark_event(
+                ui,
+                request.choice.clone(),
+                playback,
+                already_previewed,
+            );
             request.finish();
         }) {
             request.reject();

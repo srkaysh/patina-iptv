@@ -1260,10 +1260,7 @@ pub(crate) fn reauthorize(ui: nsh_core::prelude::Owner, surface: usize, allowed:
     }
     let previous = stream.health.with_untracked(Health::session);
     if surface == 0 && crate::root::player::main_choice_waiting(ui) {
-        crate::root::player::report(
-            ui,
-            PlayerReport::MainDisplaced { session: previous },
-        );
+        crate::root::player::report(ui, PlayerReport::MainDisplaced { session: previous });
         return;
     }
     if crate::root::player::opener_reopens(ui, surface, previous, Reopen::Reauthorize) {
