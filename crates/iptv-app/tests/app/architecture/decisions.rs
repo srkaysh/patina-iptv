@@ -517,6 +517,96 @@ fn external_route_check_catches_a_second_read_and_other_readers() {
     assert!(external_route_violations("root/guide.rs", test_code).is_empty());
 }
 
+/// "A delayed choice still names the same channel" is one function,
+/// `iptv_guide::choice::DelayedChoice::remap` (and `PendingArchive::remap`). A
+/// file does not compare resolution authorities itself to decide it: the
+/// authority is read only where a stream is prepared or authorised, and
+/// `ResolutionAuthority::same_source` is the guide's alone.
+fn delayed_choice_violations(file: &str, source: &str) -> Vec<String> {
+    if file.ends_with("/tests.rs") || file.ends_with("_tests.rs") {
+        return Vec::new();
+    }
+    let production = shipped(source);
+    let tokens = rust_tokens(&production);
+    let functions = fn_items(&tokens);
+    let mut problems = Vec::new();
+    for (i, &name) in tokens.iter().enumerate() {
+        if !matches!(
+            name,
+            "same_source" | "resolution_authority" | "playback_authority"
+        ) || i.checked_sub(1).and_then(|j| tokens.get(j)) == Some(&"fn")
+        {
+            continue;
+        }
+        let caller = functions
+            .iter()
+            .rev()
+            .find(|f| (f.body.0..f.body.1).contains(&i))
+            .map_or("<module>", |f| f.name);
+        // Where a stream is prepared, authorised or planned for a cast: each
+        // takes the authority of one row at that moment and keeps it.
+        let allowed = name != "same_source"
+            && matches!(
+                (file, caller),
+                ("playback/external_player.rs", "capture" | "open_from")
+                    | (
+                        "playback/player.rs",
+                        "open_allowed" | "resolution_authority" | "load"
+                    )
+                    | ("root/sports_tune.rs", "admit" | "prepare")
+                    | ("root/sports_watch/airing.rs", "attempt")
+                    | ("shell/ports/cast.rs", "plan_channel")
+            );
+        if !allowed {
+            problems.push(format!(
+                "{file}::{caller} reads {name} directly, ask iptv_guide::choice::DelayedChoice"
+            ));
+        }
+    }
+    problems
+}
+
+#[test]
+fn a_delayed_choice_is_judged_by_the_guide() {
+    let (root, files) = app_sources();
+    let mut problems = Vec::new();
+    for file in files {
+        let source = std::fs::read_to_string(&file).unwrap();
+        problems.extend(delayed_choice_violations(&file_name(&root, &file), &source));
+    }
+    assert!(problems.is_empty(), "{}", problems.join("\n"));
+}
+
+#[test]
+fn delayed_choice_check_distinguishes_a_copy_from_a_reader() {
+    let copy = "fn remap(&self) { Runtime::playback_authority(s, row) == Some(&self.authority) }";
+    assert_eq!(
+        delayed_choice_violations("playback/external_player.rs", copy).len(),
+        1
+    );
+    let reader = "fn plan_channel() { Runtime::playback_authority(&*guide, channel) }";
+    assert!(delayed_choice_violations("shell/ports/cast.rs", reader).is_empty());
+    assert_eq!(
+        delayed_choice_violations("stores/menu.rs", reader).len(),
+        1,
+        "another file"
+    );
+    let same_source = "fn plan_channel() { before.same_source(after) }";
+    assert_eq!(
+        delayed_choice_violations("shell/ports/cast.rs", same_source).len(),
+        1
+    );
+    let definition = "fn resolution_authority() {}";
+    assert!(delayed_choice_violations("stores/menu.rs", definition).is_empty());
+    let unshipped = r#"
+        // fn f() { same_source(a, b) }
+        const NAME: &str = "playback_authority";
+        #[cfg(test)]
+        mod tests { fn raw() { a.same_source(b); } }
+    "#;
+    assert!(delayed_choice_violations("stores/menu.rs", unshipped).is_empty());
+}
+
 /// Cast's raw facts a file must not read: Cast answers through
 /// `CastStore::destination` (the play bar's Cast and AirPlay buttons) and
 /// `CastStore::transport_owner` (who answers the transport keys).
