@@ -130,3 +130,6 @@ impl AlarmChange {
         }
     }
 }
+
+#[cfg(test)]
+mod tests;
