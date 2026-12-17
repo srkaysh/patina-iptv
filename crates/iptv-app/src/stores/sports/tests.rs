@@ -267,6 +267,149 @@ fn manage_hidden_items_excludes_paused_leagues_and_teams() {
     });
 }
 
+/// Owner decision 24 (L-157): a game is hidden only when all its teams are
+/// hidden, in the wide layout and in the agenda alike.
+#[test]
+fn one_of_two_teams_hidden_is_still_listed_in_both_layouts() {
+    let juniper = TeamKey("juniper".into());
+    let birch = TeamKey("generated-birch".into());
+    let mut game = event("generated-two-team-live", -300, EventStatus::Live);
+    game.participants.push(Team {
+        key: birch.clone(),
+        name: "Birch".into(),
+        initials: "BI".into(),
+        short_name: None,
+    });
+    let mut solo = event("generated-one-team-live", -200, EventStatus::Live);
+    solo.participants.truncate(1);
+    // A fixture game with no teams listed has nothing to hide it by.
+    let mut teamless = event("generated-no-team-live", -100, EventStatus::Live);
+    teamless.participants.clear();
+    let hiding = |teams: &[&TeamKey]| {
+        Some(BrowsePreferences {
+            hidden_teams: teams
+                .iter()
+                .map(|key| ((*key).clone(), key.0.clone()))
+                .collect(),
+            ..BrowsePreferences::default()
+        })
+    };
+    for (layout, agenda) in [("wide", (|| false) as fn() -> bool), ("agenda", || true)] {
+        let listed = |organization: Option<BrowsePreferences>| {
+            let mut keys = Vec::new();
+            let hooks = Hooks {
+                agenda,
+                organization,
+                ..Hooks::default()
+            };
+            with_store(hooks, |store| {
+                store.publish(Some(Snapshot {
+                    events: vec![game.clone(), solo.clone(), teamless.clone()],
+                    fixture_events: [teamless.key.clone()].into(),
+                    ..Snapshot::default()
+                }));
+                keys = store
+                    .group_events(&GroupKey::Today)
+                    .into_iter()
+                    .map(|event| event.key.0)
+                    .collect();
+            });
+            keys
+        };
+        assert_eq!(
+            listed(hiding(&[])),
+            [
+                "generated-two-team-live",
+                "generated-one-team-live",
+                "generated-no-team-live"
+            ],
+            "{layout}: nothing hidden lists both games"
+        );
+        assert_eq!(
+            listed(hiding(&[&birch])),
+            [
+                "generated-two-team-live",
+                "generated-one-team-live",
+                "generated-no-team-live"
+            ],
+            "{layout}: one of two teams hidden is still listed"
+        );
+        assert_eq!(
+            listed(hiding(&[&juniper])),
+            ["generated-two-team-live", "generated-no-team-live"],
+            "{layout}: a game whose only team is hidden leaves"
+        );
+        assert_eq!(
+            listed(hiding(&[&juniper, &birch])),
+            ["generated-no-team-live"],
+            "{layout}: every team hidden leaves"
+        );
+    }
+}
+
+/// With one of a game's two teams hidden the game stays listed, and its menu
+/// must be about the team still shown: the agenda passes no team to it, so the
+/// store picks one (owner decision 24, review of L-157).
+#[test]
+fn the_game_menu_targets_a_team_that_is_still_shown() {
+    let hidden = TeamKey("juniper".into());
+    let shown = TeamKey("generated-birch".into());
+    let mut game = event("generated-two-team-live", -300, EventStatus::Live);
+    game.participants.push(team("generated-birch", "Birch"));
+    let target = |hidden_teams: &[&TeamKey], followed: &[&TeamKey]| {
+        let hooks = Hooks {
+            organization: Some(BrowsePreferences {
+                hidden_teams: hidden_teams
+                    .iter()
+                    .map(|key| ((*key).clone(), key.0.clone()))
+                    .collect(),
+                ..BrowsePreferences::default()
+            }),
+            ..Hooks::default()
+        };
+        let mut found = Vec::new();
+        with_store(hooks, |store| {
+            store.publish(Some(Snapshot {
+                events: vec![game.clone()],
+                follows: SportsFollows {
+                    teams: followed.iter().map(|key| (*key).clone()).collect(),
+                    ..SportsFollows::default()
+                },
+                ..Snapshot::default()
+            }));
+            found = store
+                .details_actions(&game.key, None)
+                .into_iter()
+                .filter_map(|action| match action {
+                    DetailsAction::TeamOptions(team) => Some(team),
+                    _ => None,
+                })
+                .collect();
+        });
+        found
+    };
+    assert_eq!(
+        target(&[], &[]),
+        std::slice::from_ref(&hidden),
+        "nothing hidden: the first team"
+    );
+    assert_eq!(
+        target(&[&hidden], &[]),
+        std::slice::from_ref(&shown),
+        "the first team hidden: the other"
+    );
+    assert_eq!(
+        target(&[&hidden], &[&hidden]),
+        std::slice::from_ref(&shown),
+        "a followed team that is hidden is not the target"
+    );
+    assert_eq!(
+        target(&[&hidden], &[&shown]),
+        std::slice::from_ref(&shown),
+        "the followed team still shown stays the target"
+    );
+}
+
 #[derive(Default)]
 struct Tasks(RefCell<Vec<BoxFuture<()>>>);
 
