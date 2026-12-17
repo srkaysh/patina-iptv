@@ -964,6 +964,7 @@ fn a_committed_guide_change_rejects_a_prepared_sports_stream() {
             .unwrap()
     );
     assert!(has_text(app.screen(), "sports-focused-event", CURRENT_GAME));
+    let rejected = iptv_app::sports_rejections();
     drop(preparation);
     step(
         app.wait_outside("the Sports preparation resolved", WAIT, || {
@@ -990,10 +991,14 @@ fn a_committed_guide_change_rejects_a_prepared_sports_stream() {
     drop(publications);
     // Step B0c: the refusal is silent today (Live TV says "Guide time changed.
     // Choose the program again."; B4b makes Sports say it). The read comes
-    // after the previous channel's restored source and the quiet check below,
-    // so a late toast would have shown by now (test-stability category 5); the
-    // seeded mutation that makes this refusal toast fails here.
-    crate::AppHeadlessExt::assert_quiet(app, Duration::from_millis(250));
+    // after Sports has refused this airing (`sports_rejections`, not a quiet
+    // window: test-stability category 5), so a late toast would have shown by
+    // now; the seeded mutation that makes this refusal toast fails here.
+    step(
+        app.wait_outside("Sports refused the moved airing", WAIT, || {
+            iptv_app::sports_rejections() > rejected
+        }),
+    );
     assert!(
         !app.screen().matches("id:toast-bubble").unwrap(),
         "a rejected Sports airing says nothing today"

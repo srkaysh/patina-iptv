@@ -18,7 +18,10 @@
 //!   player (live, replay); the same hub with a free connection publishes the
 //!   tile; Live TV in the same busy state shows the busy toast; the hub's
 //!   own channel row is awaited before the "no Add to multiview" read. Each
-//!   negative read is then made after `assert_quiet`.
+//!   refusal is read after Sports has decided: `iptv_app::sports_rejections`
+//!   (a test-support count at `Request::reject`, base read just before the
+//!   press) is awaited with `wait_outside`, never a quiet window, which does
+//!   not wait for the worker that rechecks the airing (review wK:p2, finding 1).
 //! - 3 (the paused app clock): a toast outlives its cause while the clock is
 //!   paused, so the handoff's "Connecting to Generated TV…" toast is run out
 //!   (`TOAST_LIFE`, once, not in a loop) and shown gone before Sports starts;
@@ -47,7 +50,6 @@ use iptv_runtime::cast::{
 use super::*;
 use crate::AppHeadlessExt;
 
-const QUIET: Duration = Duration::from_millis(250);
 /// Longer than any toast stays up.
 const TOAST_LIFE: Duration = Duration::from_secs(10);
 const TOAST: &str = "id:toast-bubble";
@@ -127,6 +129,18 @@ impl Remote for GeneratedTv {
     fn retire(&self) -> Retirement<'_> {
         Box::pin(async {})
     }
+}
+
+/// Waits until Sports has decided "no" to a request made after `before` was
+/// read (`iptv_app::sports_rejections`), so a refusal made without a word is
+/// read after it happened and not off a quiet window (category 5).
+fn wait_rejected(app: &mut Headless, before: u64) {
+    step(crate::isolated::wait_outside(
+        app,
+        "Sports has refused the request",
+        WAIT,
+        || iptv_app::sports_rejections() > before,
+    ));
 }
 
 /// Plays Local A from the guide in full screen, with the fake receiver
@@ -260,8 +274,9 @@ fn a_sports_live_start_with_a_cast_target_is_refused_silently() {
     back_to_guide(app);
     open_loaded_hub(app);
     let opens = iptv_app::player_opens(0);
+    let rejected = iptv_app::sports_rejections();
     select(app);
-    app.assert_quiet(QUIET);
+    wait_rejected(app, rejected);
 
     assert_eq!(
         iptv_app::player_opens(0),
@@ -308,19 +323,28 @@ fn a_sports_start_while_a_cast_request_is_busy_is_refused_silently() {
         iptv_app::cast_busy,
     ));
 
+    // The handoff's own toast outlives it on the paused clock (the request
+    // stays held): let it expire, so no toast is up when Sports decides.
+    step(app.run_for(TOAST_LIFE));
+    assert!(
+        iptv_app::cast_busy() && !app.screen().matches(TOAST).unwrap(),
+        "control: the request is still busy and no toast is up before Sports starts"
+    );
+
     back_to_guide(app);
     open_loaded_hub(app);
     let opens = iptv_app::player_opens(0);
+    let rejected = iptv_app::sports_rejections();
     select(app);
-    app.assert_quiet(QUIET);
+    wait_rejected(app, rejected);
     assert_eq!(
         iptv_app::player_opens(0),
         opens,
         "no player opens for a Sports start while a cast request is busy"
     );
     assert!(
-        !has_text(app.screen(), "toast-bubble", CAST_BUSY),
-        "Sports refuses silently today (B4b shows Live TV's busy toast)"
+        !app.screen().matches(TOAST).unwrap(),
+        "Sports refuses silently today, with no toast at all (B4b shows Live TV's busy toast)"
     );
 
     // Control: the same moment on Live TV toasts, so the toast would have shown.
@@ -375,8 +399,9 @@ fn a_sports_tile_with_no_capacity_is_refused_silently() {
 
     back_to_guide(app);
     open_hub(app);
+    let rejected = iptv_app::sports_rejections();
     add_local_b_tile(app);
-    app.assert_quiet(QUIET);
+    wait_rejected(app, rejected);
     assert!(
         !iptv_app::player_has_source(1),
         "no connection is free for a tile"
@@ -412,7 +437,6 @@ fn a_sports_tile_is_not_offered_while_a_cast_target_is_present() {
     step(app.long_press("id:sports-timeline >> role:cell[/^Northport – Lake City/] >> nth=0"));
     // The game's own channel row is the positive sibling: the menu is loaded.
     step(app.wait_for("id:menu-panel >> role:menuitem[/^Local B/]"));
-    app.assert_quiet(QUIET);
     assert!(
         !app.screen().matches(ADD_LOCAL_B).unwrap(),
         "no Add to multiview is offered while a cast target is present"
@@ -447,9 +471,12 @@ fn a_sports_replay_with_a_cast_target_is_refused_silently() {
     let opens = iptv_app::player_opens(0);
     step(app.press_key("enter"));
     step(app.wait_for(START_OVER));
+    let rejected = iptv_app::sports_rejections();
     step(app.press(START_OVER));
+    // The guide's switch delay is a timer on the paused app clock: move it
+    // once, then wait for Sports' answer.
     step(app.run_for(DELAY));
-    app.assert_quiet(QUIET);
+    wait_rejected(app, rejected);
     assert_eq!(
         iptv_app::player_opens(0),
         opens,

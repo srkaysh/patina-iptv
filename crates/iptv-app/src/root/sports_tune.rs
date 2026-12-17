@@ -391,6 +391,8 @@ impl Request {
     }
 
     fn reject(&self) {
+        #[cfg(feature = "test-support")]
+        crate::test_support::playback::record_sports_rejection();
         let current = self.current();
         self.epoch.send(Event::Rejected {
             ticket: self.tune.id.origin.get(),
