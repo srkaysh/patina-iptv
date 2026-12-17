@@ -14,7 +14,7 @@ use nsh_core::prelude::*;
 
 use super::state;
 use crate::Playback;
-use crate::playback::player::{self, SURFACES};
+use crate::playback::player::{self, PreparedOpen, SURFACES};
 
 /// The game opened on a surface, and how.
 #[derive(Clone)]
@@ -51,6 +51,49 @@ pub(crate) fn record_attempt(
             });
         });
     }
+}
+
+/// Starts an admitted game on the main surface: the player opens the
+/// prepared source, and the record of the game is written in the same batch,
+/// so no reader sees the publication without it. Both Sports starts call this
+/// (and the orders tests), not their own copy of the sequence.
+pub(crate) fn start_game_on_main(
+    ui: Owner,
+    channel: usize,
+    playback: Playback,
+    tune: crate::kit::tune_ticket::TuneRequest,
+    choice: SportsOption,
+    prepared: PreparedOpen,
+) {
+    batch(|| {
+        let opened = crate::root::live_tune::start_main(
+            ui,
+            channel,
+            playback,
+            crate::kit::tune_ticket::TuneGroup::Current,
+            tune,
+            Some(prepared),
+        );
+        if let Some(session) = opened {
+            record_attempt(ui, 0, session, choice, playback);
+        }
+    });
+}
+
+/// Starts an admitted game on a tile; the same order as
+/// [`start_game_on_main`].
+pub(crate) fn start_game_on_tile(
+    ui: Owner,
+    surface: usize,
+    channel: usize,
+    choice: SportsOption,
+    prepared: PreparedOpen,
+) {
+    batch(|| {
+        if let Some(session) = player::start_tile_prepared(ui, surface, channel, prepared) {
+            record_attempt(ui, surface, session, choice, Playback::Live);
+        }
+    });
 }
 
 /// The record of `surface`, if it is for `session`.

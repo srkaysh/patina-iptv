@@ -43,8 +43,8 @@ mod selection_orders_tests;
 
 mod airing;
 pub(crate) use airing::{
-    can_reuse, event_playing, has_publication, holds, mark_event, record_attempt, reopen,
-    replay_kickoff, retry_channel,
+    can_reuse, event_playing, has_publication, holds, mark_event, reopen, replay_kickoff,
+    retry_channel, start_game_on_main, start_game_on_tile,
 };
 
 #[cfg(test)]
@@ -980,8 +980,7 @@ pub(crate) fn replay_playing_here(ui: Owner) -> bool {
 
 fn sports_playback_active(ui: Owner) -> bool {
     let Some(watch) = state(ui) else { return false };
-    (0..crate::playback::player::SURFACES)
-        .any(|surface| has_publication(ui, surface))
+    (0..crate::playback::player::SURFACES).any(|surface| has_publication(ui, surface))
         || (watch.pending.with(Option::is_some) && crate::root::sports::store(ui).is_some())
         || replay_game(ui).is_some()
         || (crate::root::player::playback(ui) == Playback::Live

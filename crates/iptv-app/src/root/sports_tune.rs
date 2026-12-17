@@ -1053,40 +1053,27 @@ fn prepare(
                 #[cfg(feature = "test-support")]
                 crate::test_support::playback::record_tune_request(stage.surface);
                 if stage.surface == 0 {
-                    let opened = crate::root::live_tune::start_main(
+                    crate::root::sports_watch::start_game_on_main(
                         ui,
                         channel,
                         current,
-                        crate::kit::tune_ticket::TuneGroup::Current,
                         request.tune,
-                        Some(prepared),
+                        request.choice.clone(),
+                        prepared,
                     );
-                    if let Some(session) = opened {
-                        crate::root::sports_watch::record_attempt(
-                            ui,
-                            0,
-                            session,
-                            request.choice.clone(),
-                            current,
-                        );
-                    }
                     crate::root::sports_watch::admitted(
                         ui,
                         &request.choice.option,
                         request.tune.id,
                     );
                 } else {
-                    if let Some(session) =
-                        player::start_tile_prepared(ui, stage.surface, channel, prepared)
-                    {
-                        crate::root::sports_watch::record_attempt(
-                            ui,
-                            stage.surface,
-                            session,
-                            request.choice.clone(),
-                            Playback::Live,
-                        );
-                    }
+                    crate::root::sports_watch::start_game_on_tile(
+                        ui,
+                        stage.surface,
+                        channel,
+                        request.choice.clone(),
+                        prepared,
+                    );
                 }
                 true
             })

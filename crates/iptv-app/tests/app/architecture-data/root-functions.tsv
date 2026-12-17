@@ -578,6 +578,8 @@ root/sports_watch/airing.rs	records	builder-or-workflow	-
 root/sports_watch/airing.rs	reopen	builder-or-workflow	-
 root/sports_watch/airing.rs	replay_kickoff	builder-or-workflow	-
 root/sports_watch/airing.rs	retry_channel	builder-or-workflow	-
+root/sports_watch/airing.rs	start_game_on_main	forwarder	-
+root/sports_watch/airing.rs	start_game_on_tile	builder-or-workflow	-
 root/updates.rs	back	entry-point	-
 root/updates.rs	dismiss_notice	entry-point	-
 root/updates.rs	hooks	builder-or-workflow	-

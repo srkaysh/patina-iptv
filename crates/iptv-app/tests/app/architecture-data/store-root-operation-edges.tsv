@@ -1097,7 +1097,6 @@ root/sports_tune.rs	root::live_tune::Link
 root/sports_tune.rs	root::live_tune::LiveTuneEpoch
 root/sports_tune.rs	root::live_tune::Stage
 root/sports_tune.rs	root::live_tune::stage_active
-root/sports_tune.rs	root::live_tune::start_main
 root/sports_tune.rs	root::multiview::tile_on
 root/sports_tune.rs	root::panels::Started
 root/sports_tune.rs	root::panels::present_started
@@ -1109,7 +1108,8 @@ root/sports_tune.rs	root::sports_watch::admitted
 root/sports_tune.rs	root::sports_watch::can_reuse
 root/sports_tune.rs	root::sports_watch::event_playing
 root/sports_tune.rs	root::sports_watch::mark_event
-root/sports_tune.rs	root::sports_watch::record_attempt
+root/sports_tune.rs	root::sports_watch::start_game_on_main
+root/sports_tune.rs	root::sports_watch::start_game_on_tile
 root/sports_tune.rs	stores::parental::ParentalStore
 root/sports_tune.rs	stores::window::WindowSet
 root/sports_tune.rs	stores::window::WindowSet.parental
@@ -1162,6 +1162,7 @@ root/sports_watch.rs	root::sports_tune::select
 root/sports_watch.rs	stores::panels::PanelCommand
 root/sports_watch.rs	stores::sports::ChoiceOrder
 root/sports_watch/airing.rs	root::chrome::mode
+root/sports_watch/airing.rs	root::live_tune::start_main
 root/sports_watch/airing.rs	root::player::TestTuneHooks
 root/sports_watch/airing.rs	root::player::playback
 root/sports_watch/airing.rs	root::sports_tune::SportsPlaybackAction

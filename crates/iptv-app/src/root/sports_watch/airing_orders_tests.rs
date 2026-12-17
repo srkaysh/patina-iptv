@@ -31,43 +31,36 @@ struct Prepared {
 
 // ---- the seam: the lines the S4 move changes -------------------------------
 
-/// Starts a prepared Sports tile on `surface`, as the Sports caller does:
-/// inside the batch that also finishes its request.
+/// Starts a prepared Sports tile on `surface`, as the Sports caller does
+/// (the very function `sports_tune::prepare` calls).
 fn start_tile(ui: Owner, surface: usize, channel: usize, prepared: Prepared) {
     let open = crate::playback::player::PreparedOpen {
         source: PlaySource::new("https://example.test/game.ts"),
         input: PlaySource::new("https://example.test/game.ts"),
         authority: prepared.authority,
     };
-    ui.run(|| {
-        batch(|| {
-            if let Some(session) =
-                crate::playback::player::start_tile_prepared(ui, surface, channel, open)
-            {
-                record_attempt(ui, surface, session, prepared.choice, Playback::Live);
-            }
-        });
-    });
+    ui.run(|| start_game_on_tile(ui, surface, channel, prepared.choice, open));
 }
 
 /// Starts a prepared Sports game on the main surface (live), as the Sports
-/// caller does: the player's begin and open around the tune's bind, inside
-/// one batch.
+/// caller does (the very function `sports_tune::prepare` calls).
 fn start_main(ui: Owner, channel: usize, prepared: Prepared) {
     let open = crate::playback::player::PreparedOpen {
         source: PlaySource::new("https://example.test/game.ts"),
         input: PlaySource::new("https://example.test/game.ts"),
         authority: prepared.authority,
     };
-    ui.run(|| {
-        batch(|| {
-            let begun = crate::playback::player::begin_main(ui, channel, Playback::Live, || {})
-                .expect("a player");
-            let session = begun.session;
-            crate::playback::player::open_main(ui, begun, Some(open));
-            record_attempt(ui, 0, session, prepared.choice, Playback::Live);
-        });
-    });
+    let tune = crate::kit::tune_ticket::TuneRequest {
+        id: crate::kit::tune_ticket::TuneId {
+            owner: ui,
+            surface: Some(0),
+            origin: std::num::NonZeroU64::new(9_000).unwrap(),
+        },
+        kind: crate::kit::tune_ticket::TuneKind::Select(
+            iptv_presentation::playback::LiveHistoryTiming::OnFirstReady,
+        ),
+    };
+    ui.run(|| start_game_on_main(ui, channel, Playback::Live, tune, prepared.choice, open));
 }
 
 /// Whether `surface`'s publication is a Sports game's.
