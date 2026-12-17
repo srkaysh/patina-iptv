@@ -310,7 +310,7 @@ impl Headless {
     /// alarm comes due, asked of the engine (which first runs what is
     /// queued and due now, without moving the clock, as settling does).
     /// `None` if nothing is scheduled or the engine did not answer within
-    /// [`NEXT_TIMER_ANSWER`].
+    /// `NEXT_TIMER_ANSWER`.
     pub fn next_app_timer(&self) -> Option<Duration> {
         let (tx, rx) = std::sync::mpsc::sync_channel(1);
         self.inner
