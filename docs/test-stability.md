@@ -184,12 +184,18 @@ in the [audit evidence](test-stability-audit.md#follow-up-evidence).
 - **A picked playlist file is kept in the background.** The wizard shows the
   chosen file as `<name>, saving…` at once and `<name>` when its private copy
   is kept; Add pressed meanwhile waits for the copy and then starts. Wait for
-  the completion signal on screen (`wait_for_gone("text:<name>, saving…")`
-  or the exact `text:<name>`), never for a longer wall-clock budget. To hold
-  the copy open, use `boundary_delay::hold_next("file_picks", "keep_file")`
-  and bound the wait for the hook with `wait_outside("the copy … held at
-  keep_file", …)` so a stuck path fails one test with a name
-  (`boundary_delay.rs`).
+  the completion signal on screen: the exact `text:<name>` (`text:` matches
+  the whole text, so it appears only once the copy is kept). Do not use
+  `wait_for_gone("text:<name>, saving…")` alone: it passes before the label
+  ever showed. Never wait with a longer wall-clock budget. To hold the copy
+  open, use `boundary_delay::hold_next("file_picks", "keep_file")` and bound
+  the wait for the hook with `wait_outside("the copy … held at keep_file", …)`
+  so a stuck path fails one test with a name (`boundary_delay.rs`). A press
+  made while the copy is held has no on-screen sign that it was waited on:
+  prove that in the wizard's state (presentation and store tests), and let the
+  import that starts after the release be the scenario's signal. To make the
+  copy fail for a real reason, block the private `playlists` directory with a
+  plain file instead of faking the error.
 - **Play Bar recording toggle.** The Record control is unavailable while Stop
   is pending. A system-clock test can let the Play Bar auto-hide before the
   completed job reaches the UI. In

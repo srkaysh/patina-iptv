@@ -100,6 +100,8 @@ pub(crate) async fn begin(runtime: std::rc::Rc<iptv_runtime::Runtime>) -> Option
         return Some(Picking {
             name,
             saved: Box::pin(async move {
+                #[cfg(feature = "test-support")]
+                runtime.wait_boundary_delay("file_picks", "keep_file").await;
                 match runtime
                     .keep_playlist_origin(&picked.origin, &picked.name)
                     .await

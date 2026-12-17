@@ -395,8 +395,9 @@ fn a_chosen_file_shows_its_name_at_once_while_its_copy_is_held() {
     ));
     step(app.wait_for("text:synthetic.m3u, saving…"));
     hold.release();
-    // The label loses "saving…" only when the copy is kept.
-    step(app.wait_for_gone("text:synthetic.m3u, saving…", nsh_testing::WAIT));
+    // `text:` matches the whole text, so the bare name appears only once the
+    // copy is kept: a positive signal that cannot pass before the label ever
+    // showed "saving…".
     step(app.wait_for("text:synthetic.m3u"));
 }
 
@@ -414,11 +415,30 @@ fn add_pressed_while_the_copy_is_held_starts_when_the_copy_is_kept() {
     ));
     step(app.wait_for("text:synthetic.m3u, saving…"));
     step(app.press("text:Add playlist"));
-    // Still on the form, still saving: Add waits for the copy, it neither
-    // starts an import nor drops the press.
-    step(app.wait_for("text:synthetic.m3u, saving…"));
+    // Nothing on screen proves a press was waited on rather than ignored, and
+    // a negative check right after the press could pass before the press is
+    // handled. The import that starts only after the release is the signal;
+    // that Add waits in the wizard's state is proved by the presentation and
+    // store tests (`add_pressed_while_the_copy_is_written_starts_when_it_arrives`).
     hold.release();
     step(app.wait_for_import("text:Playlist added"));
+}
+
+/// A copy that cannot be written says so and leaves the file field empty.
+/// The private directory's `playlists` entry is a plain file, so the copy
+/// fails for a real reason in the real host; the message is the completion
+/// signal (docs/test-stability.md category 3).
+#[test]
+fn a_chosen_file_that_cannot_be_kept_says_so() {
+    let Some(home) = isolated!() else { return };
+    let mut app = wizard_at_the_file_picker();
+    let step = |r: Result<(), String>| r.unwrap_or_else(|e| panic!("{e}"));
+    std::fs::write(home.data_dir().join("playlists"), b"not a directory")
+        .expect("block the private playlists directory");
+    step(app.press("text:Choose a file…"));
+    step(app.wait_for("text:That file could not be saved. Choose it again."));
+    // The same update that shows the message clears the saving label.
+    assert!(!app.shows("synthetic.m3u, saving…"));
 }
 
 #[test]
