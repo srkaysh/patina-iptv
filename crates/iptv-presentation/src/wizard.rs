@@ -336,7 +336,12 @@ pub enum WizardEvent {
         field: Field,
         text: Option<String>,
     },
-    /// The picker's choice; `None` when dismissed.
+    /// The picker answered with a file called `name` and its copy is being
+    /// written. The form shows the name at once; adding waits for the copy.
+    FileChosen(String),
+    /// The copy of the chosen file could not be written.
+    FileSaveFailed,
+    /// The copy is written (`path`); `None` when the picker was dismissed.
     FilePicked(Option<String>),
     /// A picked file this device can read again: its private copy (`path`)
     /// and where it was picked from (`origin`), kept for refreshes (#551).
@@ -381,6 +386,8 @@ impl std::fmt::Debug for WizardEvent {
                 .field("field", field)
                 .field("text", &"[redacted]")
                 .finish(),
+            Self::FileChosen(_) => f.write_str("FileChosen([redacted])"),
+            Self::FileSaveFailed => f.write_str("FileSaveFailed"),
             Self::FilePicked(_) => f.debug_tuple("FilePicked").field(&"[redacted]").finish(),
             Self::FileLinked { .. } => f.write_str("FileLinked([redacted])"),
             Self::Cancel => f.write_str("Cancel"),
@@ -446,6 +453,8 @@ pub enum WizardExit {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Notice {
     ClipboardEmpty,
+    /// The chosen file's copy could not be written; choose it again.
+    FileNotSaved,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -473,6 +482,11 @@ pub struct Wizard {
     /// Where the picked playlist file came from, when it can be read
     /// again ([`WizardEvent::FileLinked`]).
     file_origin: Option<SecretText>,
+    /// The name of a chosen file whose copy is still being written.
+    saving_file: Option<String>,
+    /// Add was pressed while the copy was still being written: it starts the
+    /// import when the copy arrives.
+    submit_when_saved: bool,
 }
 
 impl Wizard {
@@ -553,6 +567,8 @@ impl Wizard {
         self.errors.clear();
         self.failure = None;
         self.file_origin = None;
+        self.saving_file = None;
+        self.submit_when_saved = false;
         if matches!(self.form_focus, Target::Field(_)) {
             self.form_focus = Target::SourceType;
         }
@@ -589,6 +605,8 @@ impl Wizard {
             failure: None,
             notice: None,
             file_origin: None,
+            saving_file: None,
+            submit_when_saved: false,
         }
     }
 
@@ -637,6 +655,16 @@ impl Wizard {
         self.notice
     }
 
+    /// The name of a chosen file whose copy is still being written.
+    pub fn saving_file(&self) -> Option<&str> {
+        self.saving_file.as_deref()
+    }
+
+    /// Add was pressed and waits for the chosen file's copy.
+    pub fn waiting_for_file(&self) -> bool {
+        self.submit_when_saved
+    }
+
     /// The focused control; `None` while processing (OK must not cancel by
     /// accident) and once closed.
     pub fn focus(&self) -> Option<Target> {
@@ -654,6 +682,17 @@ impl Wizard {
 
     pub fn handle(&mut self, event: WizardEvent) -> Option<WizardEffect> {
         self.notice = None;
+        // A chosen file's copy ends when the disk is done, whichever of these
+        // screens is showing then.
+        if matches!(
+            event,
+            WizardEvent::FilePicked(_)
+                | WizardEvent::FileLinked { .. }
+                | WizardEvent::FileSaveFailed
+        ) && matches!(self.step, Step::Empty | Step::ChooseType { .. })
+        {
+            return self.on_form(event);
+        }
         match self.step {
             Step::Empty => self.on_empty(event),
             Step::ChooseType { focus } => self.on_choose_type(focus, event),
@@ -751,6 +790,7 @@ impl Wizard {
     }
 
     fn open_source_picker(&mut self) {
+        self.submit_when_saved = false;
         self.form_focus = Target::SourceType;
         self.step = Step::ChooseType {
             focus: Target::Kind(self.kind),
@@ -793,6 +833,8 @@ impl Wizard {
             self.update_epg_suggestion();
             self.errors.clear();
             self.failure = None;
+            self.saving_file = None;
+            self.submit_when_saved = false;
         }
         self.form_focus = Target::Field(kind.source_field());
         self.step = Step::Form;
@@ -817,7 +859,10 @@ impl Wizard {
                 self.form_focus = target;
                 return self.activate(target);
             }
-            WizardEvent::SetField { field, value } => self.set_field(field, value),
+            WizardEvent::SetField { field, value } => {
+                self.submit_when_saved = false;
+                self.set_field(field, value);
+            }
             WizardEvent::Paste => {
                 if let Target::Field(field) = self.form_focus {
                     return self.request_paste(field);
@@ -832,18 +877,49 @@ impl Wizard {
                     None => self.notice = Some(Notice::ClipboardEmpty),
                 }
             }
+            WizardEvent::FileChosen(name) => {
+                if self.kind.has_field(Field::PlaylistFile) {
+                    // A newer choice replaces the older one, and an Add
+                    // pressed for the older file is not carried over.
+                    self.saving_file = Some(name);
+                    self.submit_when_saved = false;
+                    self.focus_field(Field::PlaylistFile);
+                }
+            }
+            WizardEvent::FileSaveFailed => {
+                self.saving_file = None;
+                self.submit_when_saved = false;
+                self.file_origin = None;
+                self.values.set(Field::PlaylistFile, "");
+                self.notice = Some(Notice::FileNotSaved);
+            }
+            // A dismissed picker changes nothing: an earlier choice still
+            // being saved, and an Add waiting for it, carry on.
+            WizardEvent::FilePicked(None) => {}
             WizardEvent::FilePicked(Some(path)) => {
                 self.file_origin = None;
                 self.set_field(Field::PlaylistFile, path);
+                return self.file_saved();
             }
             WizardEvent::FileLinked { path, origin } => {
                 if self.kind.has_field(Field::PlaylistFile) {
                     self.file_origin = Some(origin);
                     self.set_field(Field::PlaylistFile, path);
+                    return self.file_saved();
                 }
             }
             WizardEvent::Back => return self.back_from_form(),
             _ => {}
+        }
+        None
+    }
+
+    /// The copy of the chosen file is written. An Add pressed meanwhile
+    /// starts now.
+    fn file_saved(&mut self) -> Option<WizardEffect> {
+        self.saving_file = None;
+        if std::mem::take(&mut self.submit_when_saved) {
+            return self.submit();
         }
         None
     }
@@ -887,7 +963,12 @@ impl Wizard {
                 None
             }
             Target::Field(Field::PlaylistFile) => Some(WizardEffect::PickFile),
-            Target::Field(field) => Some(WizardEffect::EditField { field }),
+            Target::Field(field) => {
+                // The form is being changed after Add: it is pressed again
+                // when the user is done.
+                self.submit_when_saved = false;
+                Some(WizardEffect::EditField { field })
+            }
             Target::PastePlaylistLink => self.request_paste(Field::PlaylistUrl),
             Target::OptionalDetails => {
                 self.optional_expanded = !self.optional_expanded;
@@ -900,6 +981,7 @@ impl Wizard {
     }
 
     fn back_from_form(&mut self) -> Option<WizardEffect> {
+        self.submit_when_saved = false;
         match self.origin {
             Origin::FirstRun => {
                 self.welcome_focus = Target::AddPlaylist;
@@ -958,12 +1040,20 @@ impl Wizard {
 
     fn request_paste(&mut self, field: Field) -> Option<WizardEffect> {
         (self.kind.has_field(field) && field.accepts_paste()).then(|| {
+            self.submit_when_saved = false;
             self.focus_field(field);
             WizardEffect::ReadClipboard { field }
         })
     }
 
     fn submit(&mut self) -> Option<WizardEffect> {
+        if self.saving_file.is_some() {
+            // The copy of the chosen file is not written yet: wait for it
+            // here, in the state, not in a runtime job that would queue
+            // behind the write.
+            self.submit_when_saved = true;
+            return None;
+        }
         self.errors = self
             .kind
             .fields()
@@ -1478,6 +1568,192 @@ mod tests {
         assert_eq!(w.value(PlaylistFile), "content://docs/synthetic.m3u8");
         assert_eq!(w.focus(), Some(Target::Field(PlaylistFile)));
         assert_eq!(w.handle(E::Paste), None, "no paste into the file field");
+    }
+
+    fn file_form() -> Wizard {
+        let mut w = Wizard::add_playlist();
+        w.handle(E::Tap(Target::SourceType));
+        w.handle(E::Tap(Target::Kind(PlaylistKind::M3uFile)));
+        assert_eq!(w.handle(E::Ok), Some(WizardEffect::PickFile));
+        w
+    }
+
+    #[test]
+    fn a_chosen_file_shows_its_name_while_its_copy_is_written() {
+        let mut w = file_form();
+        w.handle(E::FileChosen("synthetic.m3u".into()));
+        assert_eq!(w.saving_file(), Some("synthetic.m3u"));
+        w.handle(E::FilePicked(Some("/private/synthetic.m3u".into())));
+        assert_eq!(w.saving_file(), None);
+        assert_eq!(w.value(PlaylistFile), "/private/synthetic.m3u");
+    }
+
+    #[test]
+    fn add_pressed_while_the_copy_is_written_starts_when_it_arrives() {
+        let mut w = file_form();
+        w.handle(E::FileChosen("synthetic.m3u".into()));
+        assert_eq!(w.handle(E::Tap(Target::Submit)), None, "nothing to add yet");
+        assert!(w.waiting_for_file());
+        assert_eq!(w.step(), Step::Form);
+        let started = w.handle(E::FilePicked(Some("/private/synthetic.m3u".into())));
+        let Some(WizardEffect::StartImport { draft }) = started else {
+            panic!("the Add pressed meanwhile did not start: {started:?}");
+        };
+        assert!(matches!(
+            draft.source,
+            DraftSource::M3uFile { ref path, .. } if path == "/private/synthetic.m3u"
+        ));
+        assert!(!w.waiting_for_file());
+    }
+
+    #[test]
+    fn a_failed_copy_clears_the_file_and_says_so_without_starting() {
+        let mut w = file_form();
+        w.handle(E::FileChosen("synthetic.m3u".into()));
+        w.handle(E::Tap(Target::Submit));
+        assert_eq!(w.handle(E::FileSaveFailed), None);
+        assert_eq!(w.saving_file(), None);
+        assert!(!w.waiting_for_file());
+        assert_eq!(w.value(PlaylistFile), "");
+        assert_eq!(w.notice(), Some(Notice::FileNotSaved));
+        assert_eq!(w.step(), Step::Form);
+    }
+
+    #[test]
+    fn a_second_choice_replaces_the_first_and_forgets_an_add_for_it() {
+        let mut w = file_form();
+        w.handle(E::FileChosen("first.m3u".into()));
+        w.handle(E::Tap(Target::Submit));
+        w.handle(E::FileChosen("second.m3u".into()));
+        assert_eq!(w.saving_file(), Some("second.m3u"));
+        assert!(!w.waiting_for_file(), "Add was for the first file");
+        assert_eq!(
+            w.handle(E::FilePicked(Some("/private/second.m3u".into()))),
+            None
+        );
+    }
+
+    #[test]
+    fn leaving_the_file_type_forgets_the_pending_copy() {
+        let mut w = file_form();
+        w.handle(E::FileChosen("synthetic.m3u".into()));
+        w.handle(E::Tap(Target::Submit));
+        w.handle(E::Tap(Target::SourceType));
+        w.handle(E::Tap(Target::Kind(PlaylistKind::M3uUrl)));
+        assert_eq!(w.saving_file(), None);
+        assert!(!w.waiting_for_file());
+    }
+
+    #[test]
+    fn a_copy_that_ends_on_the_type_list_is_not_lost() {
+        let mut w = file_form();
+        w.handle(E::FileChosen("synthetic.m3u".into()));
+        w.handle(E::Tap(Target::SourceType));
+        w.handle(E::FilePicked(Some("/private/synthetic.m3u".into())));
+        w.handle(E::Back);
+        assert_eq!(w.saving_file(), None);
+        assert_eq!(w.value(PlaylistFile), "/private/synthetic.m3u");
+        assert!(matches!(
+            w.handle(E::Tap(Target::Submit)),
+            Some(WizardEffect::StartImport { .. })
+        ));
+    }
+
+    #[test]
+    fn a_copy_that_ends_on_the_welcome_screen_is_not_lost_and_starts_nothing() {
+        let mut w = Wizard::first_run();
+        w.handle(E::Tap(Target::AddPlaylist));
+        w.handle(E::Tap(Target::SourceType));
+        w.handle(E::Tap(Target::Kind(PlaylistKind::M3uFile)));
+        w.handle(E::FileChosen("synthetic.m3u".into()));
+        w.handle(E::Tap(Target::Submit));
+        w.handle(E::Back);
+        assert_eq!(
+            w.handle(E::FilePicked(Some("/private/synthetic.m3u".into()))),
+            None
+        );
+        assert_eq!(w.step(), Step::Empty);
+        w.handle(E::Tap(Target::AddPlaylist));
+        assert_eq!(w.saving_file(), None);
+        assert_eq!(w.value(PlaylistFile), "/private/synthetic.m3u");
+    }
+
+    #[test]
+    fn leaving_the_form_forgets_a_pending_add() {
+        let mut w = Wizard::first_run();
+        w.handle(E::Tap(Target::AddPlaylist));
+        w.handle(E::Tap(Target::SourceType));
+        w.handle(E::Tap(Target::Kind(PlaylistKind::M3uFile)));
+        w.handle(E::FileChosen("synthetic.m3u".into()));
+        w.handle(E::Tap(Target::Submit));
+        w.handle(E::Back);
+        w.handle(E::Tap(Target::AddPlaylist));
+        assert_eq!(
+            w.handle(E::FilePicked(Some("/private/synthetic.m3u".into()))),
+            None
+        );
+    }
+
+    #[test]
+    fn a_dismissed_picker_leaves_a_choice_being_saved_and_its_add_alone() {
+        let mut w = file_form();
+        w.handle(E::FileChosen("synthetic.m3u".into()));
+        w.handle(E::Tap(Target::Submit));
+        // The file field was tapped again and that picker dismissed.
+        w.handle(E::FilePicked(None));
+        assert_eq!(w.saving_file(), Some("synthetic.m3u"));
+        assert!(w.waiting_for_file());
+        assert!(matches!(
+            w.handle(E::FilePicked(Some("/private/synthetic.m3u".into()))),
+            Some(WizardEffect::StartImport { .. })
+        ));
+    }
+
+    #[test]
+    fn changing_the_form_after_add_ends_the_pending_add() {
+        type Change = fn(&mut Wizard);
+        let changes: [(&str, Change); 3] = [
+            ("opening an entry field", |w| {
+                assert_eq!(
+                    w.handle(E::Tap(Target::OptionalDetails)),
+                    None,
+                    "the optional fields open first"
+                );
+                assert_eq!(
+                    w.handle(E::Tap(Target::Field(EpgUrl))),
+                    Some(WizardEffect::EditField { field: EpgUrl })
+                );
+            }),
+            ("typing into a field", |w| {
+                w.handle(E::SetField {
+                    field: EpgUrl,
+                    value: "http://epg.example.test/guide.xml".into(),
+                });
+            }),
+            ("pasting into a field", |w| {
+                w.handle(E::Tap(Target::OptionalDetails));
+                // The focus is back on the field a keyboard would be on.
+                w.form_focus = Target::Field(EpgUrl);
+                assert_eq!(
+                    w.handle(E::Paste),
+                    Some(WizardEffect::ReadClipboard { field: EpgUrl })
+                );
+            }),
+        ];
+        for (what, change) in changes {
+            let mut w = file_form();
+            w.handle(E::FileChosen("synthetic.m3u".into()));
+            w.handle(E::Tap(Target::Submit));
+            assert!(w.waiting_for_file(), "{what}: Add is waiting");
+            change(&mut w);
+            assert!(!w.waiting_for_file(), "{what} ends the pending Add");
+            assert_eq!(
+                w.handle(E::FilePicked(Some("/private/synthetic.m3u".into()))),
+                None,
+                "{what}: the copy arrives without starting an import"
+            );
+            assert_eq!(w.value(PlaylistFile), "/private/synthetic.m3u");
+        }
     }
 
     #[test]

@@ -13,7 +13,8 @@ use nsh_core::element::{Runtime, create_root};
 use super::NoTasks;
 use crate::stores::ports::{BoxFuture, ClipboardPort, KeyboardPort, NoticePort, StoreNotice};
 use crate::stores::wizard::{
-    PickedPlaylistFile, WizardHooks, WizardImportUpdate, WizardPort, WizardScreen, WizardStore,
+    ChosenPlaylistFile, PickedPlaylistFile, WizardHooks, WizardImportUpdate, WizardPort,
+    WizardScreen, WizardStore,
 };
 
 type WizardUpdateCb = Box<dyn Fn(ImportId, WizardImportUpdate)>;
@@ -76,7 +77,7 @@ impl WizardPort for FakeWizardPort {
         "My Playlist".to_owned()
     }
 
-    fn choose_playlist_file(&self) -> BoxFuture<Option<PickedPlaylistFile>> {
+    fn choose_playlist_file(&self) -> BoxFuture<Option<ChosenPlaylistFile>> {
         self.state
             .calls
             .borrow_mut()
@@ -86,7 +87,12 @@ impl WizardPort for FakeWizardPort {
         } else {
             self.state.picked_file.borrow().clone()
         };
-        Box::pin(async move { picked })
+        Box::pin(async move {
+            picked.map(|file| ChosenPlaylistFile {
+                name: "synthetic.m3u".to_owned(),
+                saved: Box::pin(async move { Some(file) }),
+            })
+        })
     }
 
     fn start_import(

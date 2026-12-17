@@ -25,6 +25,15 @@ pub(crate) struct PickedPlaylistFile {
     pub(crate) origin: Option<String>,
 }
 
+/// A file the user chose, whose private copy is still being written.
+pub(crate) struct ChosenPlaylistFile {
+    /// Its name, known as soon as the picker answers.
+    pub(crate) name: String,
+    /// Resolves with the copy; `None` when it could not be written. The
+    /// store awaits it in its own task: nothing blocks on the store here.
+    pub(crate) saved: BoxFuture<Option<PickedPlaylistFile>>,
+}
+
 /// Progress or terminal outcome of an in-flight wizard import.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum WizardImportUpdate {
@@ -40,7 +49,8 @@ pub(crate) trait WizardPort {
     fn parental_settings_blocked(&self) -> bool;
     fn parental_content_closed(&self);
     fn fallback_playlist_name(&self) -> String;
-    fn choose_playlist_file(&self) -> BoxFuture<Option<PickedPlaylistFile>>;
+    /// Answers when the picker has: `None` when it was dismissed.
+    fn choose_playlist_file(&self) -> BoxFuture<Option<ChosenPlaylistFile>>;
     fn start_import(
         &self,
         draft: PlaylistDraft,
@@ -122,6 +132,13 @@ pub(crate) struct WizardStore {
     owner: Owner,
     open: Signal<Option<Open>>,
     form_revision: Signal<u64>,
+    /// Counts the times this wizard opened or closed: a file picker that
+    /// answers after that belongs to a wizard that is gone.
+    pick_epoch: Signal<u64>,
+    /// Counts the files chosen in this wizard: only the newest one's copy is
+    /// used, so two choices never both land in the form. A picker that is
+    /// dismissed chooses nothing and ends no earlier choice.
+    pick_sequence: Signal<u64>,
     deps: Stored<WizardDeps>,
 }
 
@@ -138,6 +155,8 @@ impl WizardStore {
             owner: Owner::current(),
             open: signal(None),
             form_revision: signal(0),
+            pick_epoch: signal(0),
+            pick_sequence: signal(0),
             deps: stored(WizardDeps {
                 port: Rc::new(port),
                 tasks: Rc::new(tasks),
@@ -192,6 +211,38 @@ impl WizardStore {
             .update(|revision| *revision = revision.wrapping_add(1));
     }
 
+    /// The file choice `sequence` is still the newest one of this open
+    /// wizard. Unlike a chooser or clipboard reply, the copy of a chosen file
+    /// outlives the form events that follow it: Add pressed meanwhile waits
+    /// for it, and typing elsewhere does not drop it.
+    fn current_pick(&self, sequence: u64) -> bool {
+        self.owner.is_live()
+            && self.is_open_untracked()
+            && self.pick_sequence.get_untracked() == sequence
+    }
+
+    /// The wizard that asked for a file picker (`epoch`) is still the open one.
+    fn current_epoch(&self, epoch: u64) -> bool {
+        self.owner.is_live() && self.is_open_untracked() && self.pick_epoch.get_untracked() == epoch
+    }
+
+    /// A file was chosen: it replaces any older choice still waiting for its
+    /// copy. Answers the new choice's sequence.
+    fn claim_pick(&self) -> u64 {
+        self.pick_sequence
+            .update(|sequence| *sequence = sequence.wrapping_add(1));
+        self.pick_sequence.get_untracked()
+    }
+
+    /// Ends every file picker and choice still waiting: the wizard opens or
+    /// closes.
+    fn forget_picks(&self) {
+        self.pick_epoch
+            .update(|epoch| *epoch = epoch.wrapping_add(1));
+        self.pick_sequence
+            .update(|sequence| *sequence = sequence.wrapping_add(1));
+    }
+
     fn current_form(&self, revision: u64) -> bool {
         self.owner.is_live() && self.form_revision.get_untracked() == revision
     }
@@ -204,6 +255,7 @@ impl WizardStore {
         {
             self.deps().cancel_import(id, false);
         }
+        self.forget_picks();
         self.open.set(Some(Open {
             wizard,
             editing: None,
@@ -262,6 +314,7 @@ impl WizardStore {
         }
         self.deps().parental_content_closed();
         (self.hooks().on_playlist_added)(None);
+        self.forget_picks();
         self.open.set(None);
     }
 
@@ -403,15 +456,30 @@ impl WizardStore {
             }
             WizardEffect::PickFile => {
                 let port = self.deps();
+                let epoch = self.pick_epoch.get_untracked();
                 self.tasks().spawn(Box::pin(async move {
-                    if !store.current_form(revision) {
+                    if !store.current_epoch(epoch) {
                         return;
                     }
                     let chosen = port.choose_playlist_file().await;
-                    if !store.current_form(revision) {
+                    if !store.current_epoch(epoch) {
                         return;
                     }
-                    let event = match chosen {
+                    let Some(ChosenPlaylistFile { name, saved }) = chosen else {
+                        store.send(WizardEvent::FilePicked(None));
+                        return;
+                    };
+                    // A newer choice ends the older one's wait for its copy.
+                    let sequence = store.claim_pick();
+                    // The name shows at once; this task awaits the copy
+                    // itself, so no store call waits for it from a UI
+                    // thread or from inside another store job.
+                    store.send(WizardEvent::FileChosen(name));
+                    let saved = saved.await;
+                    if !store.current_pick(sequence) || store.saving_file().is_none() {
+                        return;
+                    }
+                    store.send(match saved {
                         Some(PickedPlaylistFile {
                             path,
                             origin: Some(origin),
@@ -419,10 +487,9 @@ impl WizardStore {
                             path,
                             origin: SecretText::new(origin),
                         },
-                        Some(chosen) => WizardEvent::FilePicked(Some(chosen.path)),
-                        None => WizardEvent::FilePicked(None),
-                    };
-                    store.send(event);
+                        Some(saved) => WizardEvent::FilePicked(Some(saved.path)),
+                        None => WizardEvent::FileSaveFailed,
+                    });
                 }));
             }
             WizardEffect::StartImport { draft } => {
@@ -470,6 +537,7 @@ impl WizardStore {
                         .flatten();
                     (self.hooks().on_playlist_added)(browse);
                 }
+                self.forget_picks();
                 self.open.set(None);
             }
         }
@@ -595,6 +663,11 @@ impl WizardStore {
             .unwrap_or_default()
     }
 
+    /// The name of a chosen file whose copy is still being written.
+    pub(crate) fn saving_file(&self) -> Option<String> {
+        self.read(|w| w.saving_file().map(str::to_owned)).flatten()
+    }
+
     pub(crate) fn form_state(&self, kind: PlaylistKind) -> WizardFormState {
         self.read(|w| WizardFormState {
             optional_expanded: w.optional_expanded(),
@@ -683,7 +756,10 @@ mod tests {
         parental_blocked: Cell<bool>,
         parental_closed: Cell<usize>,
         clipboard: RefCell<String>,
-        picked_file: RefCell<Option<futures_channel::oneshot::Receiver<PickedPlaylistFile>>>,
+        picked_file:
+            RefCell<Option<futures_channel::oneshot::Receiver<Option<PickedPlaylistFile>>>>,
+        /// The next picker stays open until this is sent.
+        picker_gate: RefCell<Option<futures_channel::oneshot::Receiver<()>>>,
         notices: RefCell<Vec<StoreNotice>>,
         keyboard_dismissed: Cell<usize>,
         pending_access: RefCell<Option<Box<dyn FnOnce()>>>,
@@ -704,6 +780,17 @@ mod tests {
             s.imports_available.set(true);
             s.restore_availability.set((true, true));
             s
+        }
+
+        /// Polls every spawned task once; the ones still waiting stay.
+        fn settle(&self) {
+            let mut cx = Context::from_waker(Waker::noop());
+            let tasks = std::mem::take(&mut *self.tasks.borrow_mut());
+            for mut task in tasks {
+                if task.as_mut().poll(&mut cx).is_pending() {
+                    self.tasks.borrow_mut().push(task);
+                }
+            }
         }
 
         fn drain_tasks(&self) {
@@ -733,9 +820,19 @@ mod tests {
         fn fallback_playlist_name(&self) -> String {
             "Playlist".to_owned()
         }
-        fn choose_playlist_file(&self) -> BoxFuture<Option<PickedPlaylistFile>> {
+        fn choose_playlist_file(&self) -> BoxFuture<Option<ChosenPlaylistFile>> {
             let file = self.0.picked_file.borrow_mut().take();
-            Box::pin(async move { file?.await.ok() })
+            let gate = self.0.picker_gate.borrow_mut().take();
+            Box::pin(async move {
+                if let Some(gate) = gate {
+                    let _ = gate.await;
+                }
+                let file = file?;
+                Some(ChosenPlaylistFile {
+                    name: "synthetic.m3u".to_owned(),
+                    saved: Box::pin(async move { file.await.ok().flatten() }),
+                })
+            })
         }
         fn start_import(
             &self,
@@ -933,24 +1030,273 @@ mod tests {
             store.open_add();
             file_form();
             pending
-                .send(PickedPlaylistFile {
+                .send(Some(PickedPlaylistFile {
                     path: "/generated/old.m3u".into(),
                     origin: None,
-                })
+                }))
                 .unwrap();
             state.drain_tasks();
             assert!(store.field_state(Field::PlaylistFile).0.is_empty());
             pick()
-                .send(PickedPlaylistFile {
+                .send(Some(PickedPlaylistFile {
                     path: "/generated/current.m3u".into(),
                     origin: None,
-                })
+                }))
                 .unwrap();
             state.drain_tasks();
             assert_eq!(
                 store.field_state(Field::PlaylistFile).0,
                 "/generated/current.m3u"
             );
+        });
+    }
+
+    /// A file choice whose copy waits on the returned sender.
+    fn begin_pick(
+        state: &Rc<FakeState>,
+        store: &WizardStore,
+    ) -> futures_channel::oneshot::Sender<Option<PickedPlaylistFile>> {
+        let (send, reply) = futures_channel::oneshot::channel();
+        *state.picked_file.borrow_mut() = Some(reply);
+        store.send(WizardEvent::Tap(Target::Field(Field::PlaylistFile)));
+        state.settle();
+        send
+    }
+
+    fn file_form(store: &WizardStore) {
+        store.open_add();
+        store.send(WizardEvent::Tap(Target::SourceType));
+        store.send(WizardEvent::Tap(Target::Kind(PlaylistKind::M3uFile)));
+        assert_eq!(
+            store.screen(),
+            Some(WizardScreen::Form(PlaylistKind::M3uFile))
+        );
+    }
+
+    fn copy(path: &str) -> Option<PickedPlaylistFile> {
+        Some(PickedPlaylistFile {
+            path: path.into(),
+            origin: None,
+        })
+    }
+
+    #[test]
+    fn a_chosen_file_shows_its_name_while_the_copy_is_pending_and_add_waits_for_it() {
+        in_root(|| {
+            let state = FakeState::new();
+            let store = make_store(&state);
+            file_form(&store);
+            let written = begin_pick(&state, &store);
+            assert_eq!(store.saving_file().as_deref(), Some("synthetic.m3u"));
+            // Add pressed while the copy is pending: nothing starts yet.
+            store.send(WizardEvent::Tap(Target::Submit));
+            assert_eq!(state.next_import.get(), 0);
+            written.send(copy("/generated/synthetic.m3u")).unwrap();
+            state.settle();
+            assert_eq!(state.next_import.get(), 1, "Add starts once the copy is in");
+            assert_eq!(store.saving_file(), None);
+        });
+    }
+
+    #[test]
+    fn a_failed_copy_says_so_and_adds_nothing() {
+        in_root(|| {
+            let state = FakeState::new();
+            let store = make_store(&state);
+            file_form(&store);
+            let written = begin_pick(&state, &store);
+            store.send(WizardEvent::Tap(Target::Submit));
+            written.send(None).unwrap();
+            state.settle();
+            assert_eq!(state.next_import.get(), 0);
+            assert_eq!(store.saving_file(), None);
+            assert!(store.field_state(Field::PlaylistFile).0.is_empty());
+            assert_eq!(
+                store.form_state(PlaylistKind::M3uFile).notice,
+                Some(Notice::FileNotSaved)
+            );
+        });
+    }
+
+    #[test]
+    fn a_second_choice_before_the_first_copy_ends_replaces_it_in_either_order() {
+        in_root(|| {
+            for first_ends_first in [true, false] {
+                let state = FakeState::new();
+                let store = make_store(&state);
+                file_form(&store);
+                let first = begin_pick(&state, &store);
+                let second = begin_pick(&state, &store);
+                if first_ends_first {
+                    first.send(copy("/generated/first.m3u")).unwrap();
+                    state.settle();
+                    assert!(
+                        store.field_state(Field::PlaylistFile).0.is_empty(),
+                        "the older copy must not land"
+                    );
+                    assert!(store.saving_file().is_some(), "the newer is still saving");
+                    second.send(copy("/generated/second.m3u")).unwrap();
+                } else {
+                    second.send(copy("/generated/second.m3u")).unwrap();
+                    state.settle();
+                    first.send(copy("/generated/first.m3u")).unwrap();
+                }
+                state.settle();
+                assert_eq!(
+                    store.field_state(Field::PlaylistFile).0,
+                    "/generated/second.m3u"
+                );
+                assert_eq!(store.saving_file(), None);
+            }
+        });
+    }
+
+    #[test]
+    fn a_copy_of_a_type_left_behind_is_not_delivered() {
+        in_root(|| {
+            for result in [None, copy("/generated/left-behind.m3u")] {
+                let state = FakeState::new();
+                let store = make_store(&state);
+                file_form(&store);
+                let written = begin_pick(&state, &store);
+                for kind in [PlaylistKind::M3uUrl, PlaylistKind::M3uFile] {
+                    store.send(WizardEvent::Tap(Target::SourceType));
+                    store.send(WizardEvent::Tap(Target::Kind(kind)));
+                }
+                written.send(result).unwrap();
+                state.settle();
+                assert!(store.field_state(Field::PlaylistFile).0.is_empty());
+                assert_eq!(store.form_state(PlaylistKind::M3uFile).notice, None);
+            }
+        });
+    }
+
+    /// The picker the next tap on the file field opens stays open until the
+    /// returned sender is used; it answers with `file`'s copy or, `None`,
+    /// is dismissed.
+    fn held_picker(
+        state: &Rc<FakeState>,
+        store: &WizardStore,
+        file: Option<futures_channel::oneshot::Receiver<Option<PickedPlaylistFile>>>,
+    ) -> futures_channel::oneshot::Sender<()> {
+        let (open, gate) = futures_channel::oneshot::channel();
+        *state.picker_gate.borrow_mut() = Some(gate);
+        *state.picked_file.borrow_mut() = file;
+        store.send(WizardEvent::Tap(Target::Field(Field::PlaylistFile)));
+        state.settle();
+        open
+    }
+
+    #[test]
+    fn a_dismissed_second_picker_keeps_the_first_choice_and_its_copy() {
+        in_root(|| {
+            let state = FakeState::new();
+            let store = make_store(&state);
+            file_form(&store);
+            let written = begin_pick(&state, &store);
+            let dismissed = held_picker(&state, &store, None);
+            dismissed.send(()).unwrap();
+            state.settle();
+            assert_eq!(store.saving_file().as_deref(), Some("synthetic.m3u"));
+            written.send(copy("/generated/first.m3u")).unwrap();
+            state.settle();
+            assert_eq!(
+                store.field_state(Field::PlaylistFile).0,
+                "/generated/first.m3u"
+            );
+        });
+    }
+
+    #[test]
+    fn a_picker_of_a_wizard_that_was_replaced_chooses_nothing_for_the_new_one() {
+        in_root(|| {
+            let state = FakeState::new();
+            let store = make_store(&state);
+            file_form(&store);
+            let (written, reply) = futures_channel::oneshot::channel();
+            let answer = held_picker(&state, &store, Some(reply));
+            // The first-run wizard replaces the open one before the picker
+            // answers; its own file form is where the answer would land.
+            store.open_first_run();
+            store.send(WizardEvent::Tap(Target::AddPlaylist));
+            store.send(WizardEvent::Tap(Target::SourceType));
+            store.send(WizardEvent::Tap(Target::Kind(PlaylistKind::M3uFile)));
+            answer.send(()).unwrap();
+            written.send(copy("/generated/old.m3u")).unwrap();
+            state.settle();
+            assert_eq!(store.saving_file(), None);
+            assert!(store.field_state(Field::PlaylistFile).0.is_empty());
+        });
+    }
+
+    #[test]
+    fn add_pressed_for_a_copy_does_not_start_once_the_form_is_being_edited() {
+        in_root(|| {
+            let state = FakeState::new();
+            let store = make_store(&state);
+            file_form(&store);
+            let written = begin_pick(&state, &store);
+            store.send(WizardEvent::Tap(Target::Submit));
+            store.send(WizardEvent::Tap(Target::OptionalDetails));
+            store.send(WizardEvent::Tap(Target::Field(Field::EpgUrl)));
+            assert_eq!(
+                store.editing_field(),
+                Some(Field::EpgUrl),
+                "the guide entry is open"
+            );
+            written.send(copy("/generated/synthetic.m3u")).unwrap();
+            state.settle();
+            assert_eq!(state.next_import.get(), 0, "no import under an open entry");
+            assert_eq!(
+                store.field_state(Field::PlaylistFile).0,
+                "/generated/synthetic.m3u"
+            );
+        });
+    }
+
+    #[test]
+    fn a_linked_file_shows_its_name_while_its_copy_is_pending_and_add_waits_for_it() {
+        in_root(|| {
+            let state = FakeState::new();
+            let store = make_store(&state);
+            file_form(&store);
+            let written = begin_pick(&state, &store);
+            assert_eq!(store.saving_file().as_deref(), Some("synthetic.m3u"));
+            store.send(WizardEvent::Tap(Target::Submit));
+            assert_eq!(state.next_import.get(), 0);
+            // A device that reads the picked file again answers its origin.
+            written
+                .send(Some(PickedPlaylistFile {
+                    path: "/generated/synthetic.m3u".into(),
+                    origin: Some("/home/example/synthetic.m3u".into()),
+                }))
+                .unwrap();
+            state.settle();
+            assert_eq!(state.next_import.get(), 1, "Add starts once the copy is in");
+            assert_eq!(store.saving_file(), None);
+            assert_eq!(
+                store.field_state(Field::PlaylistFile).0,
+                "/generated/synthetic.m3u"
+            );
+        });
+    }
+
+    #[test]
+    fn closing_the_wizard_while_the_copy_is_pending_drops_the_copy() {
+        in_root(|| {
+            let state = FakeState::new();
+            let store = make_store(&state);
+            file_form(&store);
+            let written = begin_pick(&state, &store);
+            store.close_after_external_import();
+            assert!(!store.is_open());
+            written.send(copy("/generated/late.m3u")).unwrap();
+            state.settle();
+            assert!(!store.is_open());
+            assert_eq!(state.next_import.get(), 0);
+            file_form(&store);
+            assert!(store.field_state(Field::PlaylistFile).0.is_empty());
+            assert_eq!(store.saving_file(), None);
         });
     }
 

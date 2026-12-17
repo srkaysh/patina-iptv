@@ -7,7 +7,9 @@ use iptv_runtime::Runtime;
 use iptv_runtime::data::{Job, Purpose, Update, source_from_draft};
 
 use crate::stores::ports::BoxFuture;
-use crate::stores::wizard::{PickedPlaylistFile, WizardImportUpdate, WizardPort};
+use crate::stores::wizard::{
+    ChosenPlaylistFile, PickedPlaylistFile, WizardImportUpdate, WizardPort,
+};
 
 pub(crate) struct LiveWizardPort {
     runtime: Rc<Runtime>,
@@ -41,15 +43,19 @@ impl WizardPort for LiveWizardPort {
         iptv_presentation::i18n::translate(crate::kit::i18n::language(), "Playlist").to_owned()
     }
 
-    fn choose_playlist_file(&self) -> BoxFuture<Option<PickedPlaylistFile>> {
+    fn choose_playlist_file(&self) -> BoxFuture<Option<ChosenPlaylistFile>> {
         let runtime = Rc::clone(&self.runtime);
         Box::pin(async move {
-            crate::host::playlist_files::choose(&runtime)
-                .await
-                .map(|chosen| PickedPlaylistFile {
-                    path: chosen.path,
-                    origin: chosen.origin,
-                })
+            let picking = crate::host::playlist_files::begin(runtime).await?;
+            Some(ChosenPlaylistFile {
+                name: picking.name,
+                saved: Box::pin(async move {
+                    picking.saved.await.map(|chosen| PickedPlaylistFile {
+                        path: chosen.path,
+                        origin: chosen.origin,
+                    })
+                }),
+            })
         })
     }
 
