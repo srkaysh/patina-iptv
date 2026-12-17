@@ -347,6 +347,12 @@ playback/player.rs	root::shared::library_shown_untracked
 playback/player.rs	root::shared::now_ms
 playback/player.rs	stores::player::PlayerReport
 playback/player/opened.rs	root::player::try_player
+playback/player/playing_reads_tests.rs	stores::fakes::playback_controllers_tests
+playback/player/playing_reads_tests.rs	stores::player::PlaybackFacts
+playback/player/playing_reads_tests.rs	stores::player::PlayerCommand
+playback/player/playing_reads_tests.rs	stores::player::PlayerHooks
+playback/player/playing_reads_tests.rs	stores::player::PlayerListener
+playback/player/playing_reads_tests.rs	stores::player::PlayerStore
 playback/player/recover.rs	root::player::PlayerCommand
 playback/player/recover.rs	root::player::command
 playback/player/recover.rs	root::player::main_choice_staged

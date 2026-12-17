@@ -55,6 +55,8 @@ mod recover;
 pub(crate) mod resume;
 #[cfg(test)]
 mod tune_reports_tests;
+#[cfg(test)]
+mod playing_reads_tests;
 pub(crate) mod watch_time;
 
 use opened::{OpenIdentity, OpenedSource};
