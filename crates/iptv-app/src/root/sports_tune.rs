@@ -10,7 +10,7 @@ use iptv_runtime::{
     Runtime,
     inspection::InspectionControl,
     model::{LiveViewingCapacity, SourceId, StreamPurpose},
-    parental::{Reserved, VerifiedGrant, ViewingKind, ViewingRequest},
+    parental::{Committed, Held, Reserved, VerifiedGrant, ViewingKind, ViewingRequest},
     sports::{SportsAdmission, SportsOption},
 };
 use nsh_core::prelude::{
@@ -21,7 +21,7 @@ use crate::{
     Playback,
     kit::tune_ticket::{TuneId, TuneKind, TuneRequest},
     playback::player::{self, PreparedOpen},
-    root::live_tune::{Link, LiveTuneEpoch, Stage, stage_active},
+    root::live_tune::{Link, LiveTuneEpoch, Stage},
     stores::window::WindowSet,
     wiring::{schedule_clock::now, viewing::live_target},
 };
@@ -967,6 +967,7 @@ fn prepare(
     input.allow_https_downgrade = owner.allows_https_downgrade();
 
     let live = prepared.playback == Playback::Live;
+    let kind = viewing_kind(prepared.playback);
     let continuation = async move {
         let owner = &request.owner;
         let source = if live {
@@ -1017,8 +1018,7 @@ fn prepare(
         let ui = request.ui;
         let ready = {
             let owner = &request.owner;
-            stage_active(stage, owner)
-                && local_allowed(ui, owner, channel)
+            local_allowed(ui, owner, channel)
                 && player::surface_session(ui, request.destination.slot()) == Some(stage.prior)
                 && same_opening(prepared.playback, current)
                 && request.destination.surface(ui, channel) == Some(stage.surface)
@@ -1030,14 +1030,6 @@ fn prepare(
             return;
         }
         let target = Target::live(source_id.0, &channel_key);
-        if !request.owner.parental_allowed(&target)
-            && grant.is_none_or(|grant| {
-                grant.target() != &target || request.owner.parental_grant(grant).is_err()
-            })
-        {
-            request.reject();
-            return;
-        }
         let prepared = PreparedOpen {
             source,
             input,
@@ -1045,20 +1037,39 @@ fn prepare(
         };
         let committed = ui.run(|| {
             batch(|| {
+                // The grant, the content left and "an unblocked channel
+                // played" are the runtime's, on every surface, before the
+                // tile mounts (a refusal after it would leave a tile with
+                // no player). A refusal leaves the reservation to the
+                // rejection below, which restores what played before.
+                let leaving = (stage.surface == 0)
+                    .then(|| {
+                        crate::root::player::playing_untracked(ui)
+                            .and_then(|row| live_target(ui, row))
+                    })
+                    .flatten();
+                let viewing = ViewingRequest {
+                    surface: stage.surface,
+                    source: Some((source_id, &channel_key)),
+                    kind,
+                    target: Some(&target),
+                };
+                let held = Held {
+                    surface: stage.surface,
+                    revision: Some(stage.revision),
+                };
+                if !matches!(
+                    request
+                        .owner
+                        .commit_viewing(held, &viewing, grant, leaving.as_ref()),
+                    Ok(Committed)
+                ) {
+                    return false;
+                }
                 if request.destination == Destination::NewTile
                     && !crate::playback::multiview::commit_sports_tile(ui, channel, stage.surface)
                 {
                     return false;
-                }
-                if stage.surface == 0 {
-                    let old = crate::root::player::playing_untracked(ui)
-                        .and_then(|row| live_target(ui, row));
-                    if let Some(old) = old.as_ref().filter(|old| *old != &target) {
-                        request.owner.parental_content_left(old);
-                    }
-                    if live && !request.owner.parental_is_blocked(&target) {
-                        request.owner.parental_unblocked_channel_played();
-                    }
                 }
                 request.finish();
                 #[cfg(feature = "test-support")]
@@ -1174,6 +1185,7 @@ mod parked_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::root::live_tune::stage_active;
 
     #[test]
     fn prepared_replay_survives_a_new_epoch_only_for_the_same_airing_and_offset() {

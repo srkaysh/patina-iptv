@@ -43,7 +43,9 @@ pub(crate) use tile::{Destination, tune_surface};
 
 pub(super) use iptv_presentation::playback::tune::Stage;
 
-/// Whether the runtime still holds the reservation `stage` staged.
+/// Whether the runtime still holds the reservation `stage` staged. Production
+/// code asks the runtime's commit (a stale revision is refused there).
+#[cfg(test)]
 pub(super) fn stage_active(stage: Stage, owner: &Runtime) -> bool {
     owner.viewing_reservation_revision(stage.surface) == Some(stage.revision)
 }

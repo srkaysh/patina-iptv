@@ -173,7 +173,6 @@ root/live_tune.rs	on_player_report	builder-or-workflow	-
 root/live_tune.rs	play_recent	builder-or-workflow	-
 root/live_tune.rs	player_listener	builder-or-workflow	-
 root/live_tune.rs	retire	builder-or-workflow	-
-root/live_tune.rs	stage_active	builder-or-workflow	-
 root/live_tune.rs	switch_delay_ticket	fact	-
 root/live_tune.rs	tune	forwarder	-
 root/live_tune.rs	tune_registered	builder-or-workflow	-
