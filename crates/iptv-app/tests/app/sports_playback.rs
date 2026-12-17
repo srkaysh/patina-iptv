@@ -999,6 +999,8 @@ fn a_committed_guide_change_rejects_a_prepared_sports_stream() {
             iptv_app::sports_rejections() > rejected
         }),
     );
+    // The count is bumped mid-turn; this returns once that turn has ended.
+    step(app.run_for(Duration::ZERO));
     assert!(
         !app.screen().matches("id:toast-bubble").unwrap(),
         "a rejected Sports airing says nothing today"

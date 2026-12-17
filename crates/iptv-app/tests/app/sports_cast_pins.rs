@@ -134,6 +134,13 @@ impl Remote for GeneratedTv {
 /// Waits until Sports has decided "no" to a request made after `before` was
 /// read (`iptv_app::sports_rejections`), so a refusal made without a word is
 /// read after it happened and not off a quiet window (category 5).
+///
+/// The count is bumped partway through the engine's turn, so it is only a
+/// start signal: the turn's own screen changes (a toast, a published tile) may
+/// still be coming. `run_for(ZERO)` goes through the engine's command queue,
+/// so it returns only after the turn that is running has ended (review of
+/// ce7589143: with a 300 ms pause right after the count, a toast mutation
+/// passed without it).
 fn wait_rejected(app: &mut Headless, before: u64) {
     step(crate::isolated::wait_outside(
         app,
@@ -141,6 +148,7 @@ fn wait_rejected(app: &mut Headless, before: u64) {
         WAIT,
         || iptv_app::sports_rejections() > before,
     ));
+    step(app.run_for(Duration::ZERO));
 }
 
 /// Plays Local A from the guide in full screen, with the fake receiver
