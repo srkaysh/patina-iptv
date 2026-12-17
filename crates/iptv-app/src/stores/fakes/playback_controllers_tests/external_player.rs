@@ -417,7 +417,10 @@ fn an_archive_choice_whose_list_is_gone_is_consumed_without_a_start() {
                 )
                 .expect("a captured choice");
                 drop(schedule);
-                assert!(choice.resolve(ui).is_some(), "it resolves where it was made");
+                assert!(
+                    choice.resolve(ui).is_some(),
+                    "it resolves where it was made"
+                );
                 // The guide moves to another list.
                 fx.guide.command(GuideCommand::RestoreCatalog {
                     list: Rc::new(ChannelList::new(Entry::All.index(), vec![0, 1])),
