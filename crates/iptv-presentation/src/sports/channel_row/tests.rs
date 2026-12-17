@@ -83,7 +83,7 @@ fn ok_tunes_the_channel_until_the_game_is_on_it() {
     for event in [Canceled, Final, Postponed] {
         assert_eq!(
             ok(true, Confirmed, true, event, NOW + 1),
-            Press::BeforeKickoff
+            Press::ChannelOnly
         );
     }
     // From kickoff, and for a channel without proof, the start is not asked.

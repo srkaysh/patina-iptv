@@ -91,13 +91,13 @@ pub fn press(
     kickoff: Option<i64>,
     now: i64,
 ) -> Press {
-    // The start alone, whatever the game's status: today's answer.
-    let _ = event;
     if live && status == WatchStatus::Confirmed {
-        if start_ahead(kickoff, now) {
+        if before_kickoff(event, kickoff, now) {
             return Press::BeforeKickoff;
         }
-        if !confirms_now {
+        // A called-off game is never before kickoff; while its listed start
+        // is ahead there is still no game on the channel.
+        if start_ahead(kickoff, now) || !confirms_now {
             return Press::ChannelOnly;
         }
     }
