@@ -464,26 +464,42 @@ struct Player {
     alive: std::path::PathBuf,
     release: std::path::PathBuf,
     log: std::path::PathBuf,
+    /// Holds the generated `vlc`.
+    _bin: tempfile::TempDir,
 }
 
 #[cfg(target_os = "linux")]
 impl Player {
     fn start(path: &std::path::Path) -> Self {
         use std::os::unix::fs::PermissionsExt;
-        let bin = path.join("generated-player");
-        std::fs::create_dir(&bin).unwrap();
+        // Beside the test binary, where programs are known to run: the
+        // scenario's home is under `$TMPDIR`, which may be mounted noexec.
+        let tests = std::env::current_exe().unwrap();
+        let bin = tempfile::Builder::new()
+            .prefix("generated-player-")
+            .tempdir_in(tests.parent().unwrap())
+            .unwrap();
         let player = Self {
             alive: path.join("player-alive"),
             release: path.join("player-release"),
             log: path.join("player-events"),
+            _bin: bin,
         };
         std::fs::write(&player.alive, "generated").unwrap();
         std::fs::write(&player.release, "generated").unwrap();
-        let executable = bin.join("vlc");
-        std::fs::write(
-            &executable,
-            r#"#!/usr/bin/env python3
-import os, pathlib, sys, time, urllib.request
+        let executable = player._bin.path().join("vlc");
+        // A `python3` shim on `PATH` may need the real `$HOME`, which the
+        // scenario replaces.
+        let interpreter = if std::path::Path::new("/usr/bin/python3").is_file() {
+            "/usr/bin/python3"
+        } else {
+            "/usr/bin/env python3"
+        };
+        let script = r#"import os, pathlib, sys, time, urllib.request
+if sys.argv[1:] == ['--probe']:
+    sys.exit(0)
+# The relay is on loopback; the host's proxy variables must not reroute it.
+direct = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 events = pathlib.Path(os.environ['IPTV_GENERATED_PLAYER_EVENTS'])
 def record(event):
     with events.open('a') as output:
@@ -496,7 +512,7 @@ try:
     url = pathlib.Path(sys.argv[-1]).read_text().splitlines()[-1]
     record('requested')
     try:
-        with urllib.request.urlopen(url, timeout=10) as response:
+        with direct.open(url, timeout=10) as response:
             response.read(1)
     except urllib.error.HTTPError as error:
         record('http-' + str(error.code))
@@ -513,11 +529,19 @@ try:
             time.sleep(0.01)
 finally:
     record('exited')
-"#,
-        )
-        .unwrap();
+"#;
+        std::fs::write(&executable, format!("#!{interpreter}\n{script}")).unwrap();
         std::fs::set_permissions(&executable, std::fs::Permissions::from_mode(0o755)).unwrap();
-        let mut paths = vec![bin];
+        // Without this a host that cannot run the script fails later, with an
+        // empty event log and no cause.
+        let probe = std::process::Command::new(&executable)
+            .arg("--probe")
+            .output();
+        assert!(
+            probe.as_ref().is_ok_and(|output| output.status.success()),
+            "the generated player cannot run on this host: {probe:?}"
+        );
+        let mut paths = vec![player._bin.path().to_owned()];
         paths.extend(std::env::split_paths(&std::env::var_os("PATH").unwrap()));
         // SAFETY: this isolated child runs only this scenario. Setup happens
         // before start() creates the app, mock server or their worker threads.
