@@ -158,7 +158,7 @@ impl FixtureStores {
                 ui,
                 crate::kit::facts::SettingsFacts::new(signal(0)),
             );
-            let mut listener = crate::root::live_tune::player_listener(ui);
+            let mut listener = crate::root::window_wiring::player_listener(ui);
             if let Some(adjust) = adjust {
                 listener = adjust(listener);
             }

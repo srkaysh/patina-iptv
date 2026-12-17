@@ -1,47 +1,20 @@
 //! Step B0: the tune's calls into Sports, frozen.
 //!
 //! `root/live_tune*` is the tune owner. Owner decision 20 (2026-12-16): the
-//! tune names nothing in `sports_*`. It names nine items, listed with
-//! the PR that turns each around (`coupling-next/step-b/plan.md`, section 6).
-//! This test pins that exact list: a new reference fails it (stop condition 9),
-//! and each turning PR deletes its entries here, until B5 leaves the list
-//! empty and replaces this test with the zero-check.
+//! tune names nothing in `sports_*`. It named ten items (`coupling-next/step-b/plan.md`,
+//! section 6); each turning PR deleted its entries here, and BL (the tune's
+//! listener) deleted the last. The list is empty, so this test now fails on any
+//! new reference (stop condition 9); B5 replaces it with the zero-check.
 //!
 //! It scans the code of the tune's files with line comments removed, for
 //! `sports_tune::<item>` and `sports_watch::<item>` (any prefix path), and for
-//! `use` lines that import either module. Test-only references count (the
-//! first entry is one), because the fixtures are on the list too.
+//! `use` lines that import either module. Test-only references count, because
+//! the fixtures are scanned too.
 
 use super::*;
 
 /// (module, item, the PR that turns it around).
-const FROZEN: &[(&str, &str, &str)] = &[
-    ("sports_tune", "drop_work", "BL"),
-    ("sports_tune", "provide", "BL (test-only today)"),
-    ("sports_tune", "wake_deferred_tile_prompts", "BL"),
-    (
-        "sports_watch",
-        "bind_replay",
-        "BL (5b: the archive binds to the main session)",
-    ),
-    (
-        "sports_watch",
-        "holds",
-        "BL (S4: the opener question in `player_listener`)",
-    ),
-    ("sports_watch", "on_outcome", "BL"),
-    ("sports_watch", "previous", "BL"),
-    (
-        "sports_watch",
-        "rebind_replay",
-        "BL (5b: a reopening moves the replay)",
-    ),
-    (
-        "sports_watch",
-        "reopen",
-        "BL (S4: replaced sports_tune::retry, in `player_listener`)",
-    ),
-];
+const FROZEN: &[(&str, &str, &str)] = &[];
 
 fn tune_files() -> Vec<PathBuf> {
     let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/root");

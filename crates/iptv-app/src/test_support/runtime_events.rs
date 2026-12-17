@@ -137,7 +137,7 @@ fn schedule_changes_publish_restored_focus_and_catalog_tick_in_one_batch() {
         let (owner, (shared, guide)) = create_root(|| {
             let shared = SharedStore::new();
             let (player, _) = crate::root::player::build_player_store_with(
-                crate::root::live_tune::player_listener(Owner::current()),
+                crate::root::window_wiring::player_listener(Owner::current()),
             );
             let guide = GuideStore::new(
                 Rc::new(ChannelList::new(iptv_presentation::lists::ALL, vec![1, 0])),
@@ -217,7 +217,7 @@ fn fullscreen_resume_enters_fullscreen_before_showing_the_playback_banner() {
                 crate::stores::chrome::ChromeHooks::default(),
             );
             let (player, _) = crate::root::player::build_player_store_with(
-                crate::root::live_tune::player_listener(Owner::current()),
+                crate::root::window_wiring::player_listener(Owner::current()),
             );
             let guide = crate::root::guide::build_guide_store(owner);
             let modes = Rc::new(RefCell::new(Vec::new()));
@@ -379,7 +379,7 @@ fn resume_channel_changes_guide_focus_only_after_playback_starts() {
             let shared = SharedStore::new();
             let guide = crate::root::guide::build_guide_store(Owner::current());
             let (player, _) = crate::root::player::build_player_store_with(
-                crate::root::live_tune::player_listener(Owner::current()),
+                crate::root::window_wiring::player_listener(Owner::current()),
             );
             FixtureStores::default()
                 .with(guide)
