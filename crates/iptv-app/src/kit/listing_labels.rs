@@ -433,6 +433,33 @@ mod tests {
         });
     }
 
+    /// A current airing reads as `Listing::Live`, a title the guide marks
+    /// live: the Next preview shows it as it shows a plain title.
+    #[test]
+    fn the_next_title_reads_a_live_listing_as_it_reads_a_title() {
+        with_sports_scores(|| {
+            let (visible, hidden_playback) = (levels::visible(), levels::hidden_playback());
+            let live = |text: &str| Some(Listing::Live(text.to_owned()));
+            for strict in [false, true] {
+                assert_eq!(
+                    next_title(live(PLAIN), true, strict, visible).as_deref(),
+                    Some(PLAIN),
+                    "strict: {strict}"
+                );
+                assert_eq!(
+                    next_title(live(PLAIN), true, strict, hidden_playback).as_deref(),
+                    Some(PLAIN),
+                    "strict: {strict}, protected"
+                );
+            }
+            // The same rules as a title: it must follow, carry text, and
+            // not give a score away while playback is protected.
+            assert_eq!(next_title(live(PLAIN), false, true, visible), None);
+            assert_eq!(next_title(live("  "), true, true, visible), None);
+            assert_eq!(next_title(live(SCORED), true, true, hidden_playback), None);
+        });
+    }
+
     #[test]
     fn a_history_listing_hides_a_scored_title_while_history_is_protected() {
         with_sports_scores(|| {
