@@ -55,7 +55,8 @@ pub(crate) fn record_attempt(
 
 /// Starts an admitted game on the main surface: the player opens the
 /// prepared source, and the record of the game is written in the same batch,
-/// so no reader sees the publication without it. Both Sports starts call this
+/// so no reader sees the publication without it. It takes the runtime's commit
+/// as proof that the start was admitted. Both Sports starts call this
 /// (and the orders tests), not their own copy of the sequence.
 pub(crate) fn start_game_on_main(
     ui: Owner,
@@ -64,6 +65,7 @@ pub(crate) fn start_game_on_main(
     tune: crate::kit::tune_ticket::TuneRequest,
     choice: SportsOption,
     prepared: PreparedOpen,
+    _committed: iptv_runtime::parental::Committed,
 ) {
     batch(|| {
         let opened = crate::root::live_tune::start_main(
@@ -88,6 +90,7 @@ pub(crate) fn start_game_on_tile(
     channel: usize,
     choice: SportsOption,
     prepared: PreparedOpen,
+    _committed: iptv_runtime::parental::Committed,
 ) {
     batch(|| {
         if let Some(session) = player::start_tile_prepared(ui, surface, channel, prepared) {

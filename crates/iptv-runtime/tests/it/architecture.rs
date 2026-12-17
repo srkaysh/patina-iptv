@@ -86,6 +86,7 @@ const STORE_ADAPTER_TEST_USERS: &[&str] = &[
     "guide_repair/tests.rs",
     "opening/revocation.rs",
     "parental.rs",
+    "parental/viewing_tests.rs",
     "publish/tests/catalog_import_tests.rs",
     "recordings/shared_tests.rs",
     "recordings/tests.rs",

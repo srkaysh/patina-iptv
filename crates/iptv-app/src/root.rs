@@ -37,4 +37,5 @@ pub(crate) mod sports_tune;
 pub(crate) mod sports_watch;
 pub(crate) mod updates;
 pub(crate) mod vod;
+pub(crate) mod window_wiring;
 pub(crate) mod wizard;
