@@ -26,7 +26,6 @@ impl Device {
     }
 }
 
-/// What the keys connected now are set up as in Settings (#280): a
 /// Whether this platform's AirPlay casting can be switched: only Linux and
 /// Windows find AirPlay receivers on the network. The others have a fixed
 /// set of protocols.
@@ -34,6 +33,7 @@ pub fn airplay_casting(platform: Platform) -> bool {
     matches!(platform, Platform::Linux | Platform::Windows)
 }
 
+/// What the keys connected now are set up as in Settings (#280): a
 /// keyboard's shortcuts, or a remote's keys.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Keys {
