@@ -757,7 +757,7 @@ mod tests {
             is_local_muted: Rc::new(|| false),
             channel_number: Rc::new(|ch| Some(ch as u32)),
             channel_name: Rc::new(|ch| format!("Ch {ch}")),
-            score_privacy: Rc::new(crate::kit::listing_labels::ScorePrivacy::default),
+            score_privacy: Rc::new(crate::root::sports_watch::visible_privacy_for_tests),
             surface_status: Rc::new(|_| SurfaceStatusFact::Playing),
             retry_surface: Rc::new(|_| {}),
             play_bar_hover: Rc::new(|_| {}),

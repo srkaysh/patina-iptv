@@ -431,6 +431,120 @@ fn score_privacy_check_distinguishes_delegation_from_assembly() {
     }
 }
 
+/// The score-privacy answer is sealed in `iptv_presentation::sports::score_privacy`
+/// (no public constructor, no `From`): shipped app code gets one only by asking
+/// the decision. This is the app's half of that lock (the compiler holds the
+/// struct's field; the module's own test holds the one construction site).
+fn score_privacy_constructions(file: &str, source: &str) -> Vec<String> {
+    if file.ends_with("/tests.rs") || file.ends_with("_tests.rs") {
+        return Vec::new();
+    }
+    let production = shipped(source);
+    let mut problems = Vec::new();
+    for pattern in [
+        "ScorePrivacy::default",
+        "ScorePrivacy::from",
+        "Privacy::default",
+        "Privacy::from",
+        "Default::default() as",
+        // Spelled as a trait path, or through an alias or a derived default.
+        "Privacy as Default",
+        "Privacy as From",
+        "Privacy>::default",
+        "Privacy>::from",
+    ] {
+        for (at, _) in production.match_indices(pattern) {
+            // `Privacy::default` also matches inside `ScorePrivacy::default`.
+            if pattern.starts_with("Privacy::") && production[..at].ends_with("Score") {
+                continue;
+            }
+            problems.push(format!(
+                "{file} makes a score-privacy answer with {pattern}"
+            ));
+        }
+    }
+    // The test-only visible answer is for the stores' fakes and tests.
+    if production.contains("visible_privacy_for_tests")
+        && file != "root/sports_watch.rs"
+        && !file.contains("stores/fakes/")
+    {
+        problems.push(format!("{file} uses the test-only visible privacy"));
+    }
+    // Only the window's decision asks the table, and only the kit's label
+    // projection asks for the no-context answer.
+    for (pattern, owner) in [
+        ("window_privacy(", "root/sports_watch.rs"),
+        ("without_sports_context(", "kit/listing_labels.rs"),
+    ] {
+        let called = production
+            .match_indices(pattern)
+            .any(|(at, _)| !production[..at].ends_with(|c: char| c.is_alphanumeric() || c == '_'));
+        if file != owner && called {
+            problems.push(format!("{file} asks {pattern} outside {owner}"));
+        }
+    }
+    problems
+}
+
+#[test]
+fn score_privacy_answers_come_only_from_the_decision() {
+    let (root, files) = app_sources();
+    let mut problems = Vec::new();
+    for file in files {
+        let source = std::fs::read_to_string(&file).unwrap();
+        problems.extend(score_privacy_constructions(
+            &file_name(&root, &file),
+            &source,
+        ));
+    }
+    assert!(problems.is_empty(), "{}", problems.join("\n"));
+}
+
+#[test]
+fn score_privacy_construction_check_catches_a_new_site() {
+    let other = "playback/example.rs";
+    for made_up in [
+        "fn f() -> ScorePrivacy { ScorePrivacy::default() }",
+        "fn f() -> Privacy { Privacy::default() }",
+        "fn f() -> ScorePrivacy { ScorePrivacy::from(p) }",
+        "fn f() { let p = window_privacy(&facts); }",
+        "fn f() { let p = without_sports_context(); }",
+        // p1E's sites: a trait-path default, and a test-only helper in shipped code.
+        "fn f() -> ScorePrivacy { <ScorePrivacy as Default>::default() }",
+        "fn f() -> ScorePrivacy { <Privacy as From<u8>>::from(1) }",
+        "fn f() { let p = visible_privacy_for_tests(); }",
+    ] {
+        assert_eq!(
+            score_privacy_constructions(other, made_up).len(),
+            1,
+            "{made_up}"
+        );
+    }
+    assert!(
+        score_privacy_constructions(
+            "root/sports_watch.rs",
+            "fn score_privacy() { window_privacy(&facts) }"
+        )
+        .is_empty()
+    );
+    assert!(
+        score_privacy_constructions(
+            "kit/listing_labels.rs",
+            "fn f() { without_sports_context() }"
+        )
+        .is_empty()
+    );
+    assert!(
+        score_privacy_constructions(other, "fn provide_window_privacy(f: F) {}").is_empty(),
+        "a longer name that ends the same is not the decision"
+    );
+    let tests_only = r#"
+        #[cfg(test)]
+        mod tests { fn f() { ScorePrivacy::default(); } }
+    "#;
+    assert!(score_privacy_constructions(other, tests_only).is_empty());
+}
+
 /// How a channel's or group's block reads (blocked, unblocked, "blocked by
 /// group") and what toggling it does are `iptv_core::organization::
 /// BlockReading`. A file reads the raw `Block` only where it hands the
@@ -444,6 +558,12 @@ fn block_reading_violations(file: &str, source: &str) -> Vec<String> {
     let tokens = rust_tokens(&production);
     let functions = fn_items(&tokens);
     let mut problems = Vec::new();
+    // A glob import would let `Group` be read without the spelled `Block::`.
+    if tokens.windows(3).any(|w| w == ["Block", "::", "*"]) {
+        problems.push(format!(
+            "{file} imports Block::*, ask iptv_core::organization::BlockReading"
+        ));
+    }
     for (i, &name) in tokens.iter().enumerate() {
         if !matches!(name, "None" | "Channel" | "Group")
             || i < 2
@@ -498,6 +618,11 @@ fn block_reading_check_distinguishes_the_readers_from_a_copy() {
     assert_eq!(
         block_reading_violations("stores/menu.rs", &reader.replace("block_reading", "labels"))
             .len(),
+        1
+    );
+    let glob = "use iptv_core::organization::Block::*;";
+    assert_eq!(
+        block_reading_violations("library_ui/organization_view.rs", glob).len(),
         1
     );
     let state = "fn block_state() { Block::None }";

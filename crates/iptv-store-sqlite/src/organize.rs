@@ -25,7 +25,8 @@ pub use iptv_core::reorder::MoveTarget;
 /// A position resolved on the writer, against the same IDs it rewrites.
 fn in_list(target: MoveTarget, list: &[String], present: &HashSet<String>, id: &str) -> usize {
     let rows = list.iter().filter(|key| present.contains(*key));
-    let len = rows.clone().count();
+    // A gone channel is not among the present rows: it has one more position.
+    let len = rows.clone().count() + usize::from(!present.contains(id));
     match target {
         MoveTarget::Index(_) => target.resolve(0, len),
         MoveTarget::Step(_) => {

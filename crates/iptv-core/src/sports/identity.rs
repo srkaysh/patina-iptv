@@ -156,6 +156,38 @@ impl EventLinks {
             .or(canonical)
     }
 
+    /// The game `original` is shown as: its projected game, else itself.
+    pub fn game_of<'a>(&'a self, original: &'a EventKey) -> &'a EventKey {
+        self.projected(original).unwrap_or(original)
+    }
+
+    /// Every original shown as `game`, redirected or projected (`game`
+    /// itself is not listed).
+    pub fn aliases_of<'a>(&'a self, game: &'a EventKey) -> impl Iterator<Item = &'a EventKey> {
+        self.projection_redirects()
+            .filter_map(move |(original, target)| (target == game).then_some(original))
+    }
+
+    /// The keys that belong to the game `original` is shown as: that game,
+    /// then every original shown as it.
+    pub fn keys_of(&self, original: &EventKey) -> Vec<EventKey> {
+        let game = self.game_of(original);
+        std::iter::once(game)
+            .chain(self.aliases_of(game))
+            .cloned()
+            .collect()
+    }
+
+    /// Every game that has aliases, with its aliases: one pass for callers
+    /// that look up many games.
+    pub fn aliases_by_game(&self) -> BTreeMap<&EventKey, Vec<&EventKey>> {
+        let mut games = BTreeMap::<_, Vec<_>>::new();
+        for (original, game) in self.projection_redirects() {
+            games.entry(game).or_default().push(original);
+        }
+        games
+    }
+
     /// All aliases for visible game lookup, including currently verified links.
     pub fn projection_redirects(&self) -> impl Iterator<Item = (&EventKey, &EventKey)> {
         self.redirects

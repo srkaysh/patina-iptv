@@ -721,3 +721,76 @@ fn preview_left_and_right_reach_their_adjacent_columns() {
     assert_eq!(screen.mv(Move::Left), Outcome::Moved);
     assert_eq!(screen.focus.pane, Pane::Groups);
 }
+
+/// The shell's Back prediction (`shell/back.rs`) adds "the guide hint is up"
+/// to its menu terms, but only reads them where the rail has the focus. The
+/// hint is raised by choosing a group, which puts the focus on the guide; this
+/// walks every sequence of up to five steps from the opening state and checks
+/// the hint is never up while the focus is on the rail (so that term cannot
+/// change what the prediction says).
+#[test]
+fn the_hint_is_never_up_while_the_rail_has_the_focus() {
+    #[derive(Clone, Copy, Debug)]
+    enum Step {
+        Move(Move),
+        Ok,
+        Back,
+        OpenGroups,
+        OpenRail,
+    }
+    const STEPS: [Step; 8] = [
+        Step::Move(Move::Up),
+        Step::Move(Move::Down),
+        Step::Move(Move::Left),
+        Step::Move(Move::Right),
+        Step::Ok,
+        Step::Back,
+        Step::OpenGroups,
+        Step::OpenRail,
+    ];
+    fn apply(s: &mut Screen, step: Step) {
+        match step {
+            Step::Move(m) => {
+                s.mv(m);
+            }
+            Step::Ok => {
+                s.ok();
+            }
+            Step::Back => {
+                s.back();
+            }
+            Step::OpenGroups => s.focus.open_groups(),
+            Step::OpenRail => {
+                let rail = s.rail.clone();
+                let cols = Columns {
+                    entries: crate::lists::VisibleEntries::all(entry_count(&*s.catalog)),
+                    rail: &rail,
+                    back_to_now: true,
+                };
+                s.focus.open_rail(&cols);
+            }
+        }
+    }
+    fn walk(path: &mut Vec<Step>, depth: usize, hint_seen: &mut bool) {
+        let mut s = Screen::new();
+        for step in path.iter() {
+            apply(&mut s, *step);
+            *hint_seen |= s.focus.hint;
+            assert!(
+                !(s.focus.hint && s.focus.pane == Pane::Rail),
+                "the hint is up with the rail focused after {path:?}"
+            );
+        }
+        if depth == 0 {
+            return;
+        }
+        for step in STEPS {
+            path.push(step);
+            walk(path, depth - 1, hint_seen);
+            path.pop();
+        }
+    }
+    let mut hint_seen = false;
+    walk(&mut Vec::new(), 5, &mut hint_seen);
+    assert!(hint_seen, "the walk reached states with the hint up");
+}
