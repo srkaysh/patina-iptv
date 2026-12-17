@@ -7,18 +7,6 @@ use std::sync::{
 };
 use zeroize::Zeroizing;
 
-/// Outcome of [`Runtime::admit_and_reserve_viewing`](crate::Runtime::admit_and_reserve_viewing).
-///
-/// Checking parental admission, reserving stream capacity, and leaving the prior
-/// parental target happen in one synchronous runtime step so a denied PIN or
-/// full capacity never drops the prior channel's grant or leaks a reservation.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum ViewingAdmission {
-    Admitted,
-    ParentalRequired(Target),
-    CapacityFull,
-}
-
 /// Proof that the parental PIN was verified for `target` at a specific lock
 /// epoch and policy revision. Consuming it with
 /// [`Runtime::parental_grant`](crate::Runtime::parental_grant) activates the

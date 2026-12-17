@@ -471,6 +471,36 @@ and source-qualified blocks. Recheck membership and grants before handing
 a resolved stream to a decoder. Mobile resume requires renewed shell
 authorization before reopening a retained URL.
 
+### Viewing admission: two phases, one pipeline, two callers
+
+Starting a live stream or a Sports game (the main surface and the tiles) asks
+the runtime twice, with the caller's own work between the calls. (A VOD start
+only reserves a stream, through `reserve_viewing`.)
+
+`Runtime::reserve_viewing_for` takes a `ViewingRequest` (surface, source and
+channel key, live or archive, parental target) and answers
+`Held` (the surface's reservation, plain data), `ParentalRequired` or
+`CapacityFull`; it activates nothing and leaves no reservation on a refusal.
+`Runtime::commit_viewing` takes the `Held`, the same request, the verified
+grant and the channel being left. It refuses a reservation a newer start
+replaced (`Superseded`) or a target that is locked again (`ParentalRequired`),
+and otherwise activates the grant, retires the channel left and applies "an
+unblocked channel played". It returns the proof `Committed`, which Sports'
+start functions require. A refused commit leaves the reservation to the
+caller to release. The runtime has no one-call form: for these starts both
+phases run, in this order, every time.
+
+The app has one pipeline over the two calls, in `root/live_tune.rs`: `guards`
+(the guide's block, and the cast check for a tune), `reserve`, `commit`.
+Both phases run the guards, so no caller can skip the re-check. It has two
+callers. Live TV's tune and tiles call it directly. Sports' game start, on
+the main surface and on a tile, goes through `Driven`
+(`reserve_driven`, `commit_driven`): Sports brings its source and target,
+prepares its stream between the phases and releases its own reservation. The
+tune sits below Sports and names nothing in `sports_*`; the window registers
+a `TuneListener` at bind for what the tune must tell Sports. An architecture
+test asserts the empty list.
+
 On-demand detail, playback and progress requests carry source incarnation
 and content identity. Resolve temporary provider links again on retry.
 Reject late results for a recreated source. Keep catalog checkpoints,
