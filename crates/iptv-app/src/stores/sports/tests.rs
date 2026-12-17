@@ -1279,6 +1279,99 @@ fn sports_details_mask_colon_scores_and_keep_clock_and_date_labels() {
     });
 }
 
+/// Characterizes today's hub score decision for one live game, over every
+/// combination of its facts: the session choice, the game panel's playback
+/// shield, a replay of this game, a replay of another game, and a reveal of
+/// this game alone. `scores_for` and the "Show the score" action are the two
+/// copies that read those facts.
+#[test]
+fn the_hub_score_decision_over_every_combination_of_its_facts() {
+    for session_visible in [false, true] {
+        for hide_playback in [false, true] {
+            for replay in [None, Some("this"), Some("other")] {
+                for revealed in [false, true] {
+                    let shield = Rc::new(std::cell::Cell::new(hide_playback));
+                    let playing = Rc::new(std::cell::Cell::new(replay));
+                    let this = event("this", -120, EventStatus::Live);
+                    let other = event("other", -60, EventStatus::Live);
+                    let keys = [(this.key.clone(), "this"), (other.key.clone(), "other")];
+                    let hooks = Hooks {
+                        hide_playback_results: {
+                            let shield = shield.clone();
+                            Rc::new(move || shield.get())
+                        },
+                        replay_event: {
+                            let playing = playing.clone();
+                            Rc::new(move || {
+                                let name = playing.get()?;
+                                keys.iter()
+                                    .find(|(_, n)| *n == name)
+                                    .map(|(k, _)| k.clone())
+                            })
+                        },
+                        ..Hooks::default()
+                    };
+                    with_store(hooks, |store| {
+                        store.publish(Some(Snapshot {
+                            events: vec![this.clone(), other.clone()],
+                            ..Snapshot::default()
+                        }));
+                        // Reveal and session choices are made with no shield, as a viewer
+                        // does in the hub, then the shield and replay are applied.
+                        shield.set(false);
+                        let held = playing.replace(None);
+                        if revealed {
+                            store.panel_choose(
+                                &game(&this),
+                                iptv_presentation::menu::SportsItem::Score,
+                            );
+                        }
+                        if session_visible && store.scores(None) == Scores::Hidden {
+                            store.control(SportsControl::Scores);
+                        }
+                        shield.set(hide_playback);
+                        playing.set(held);
+
+                        let replayed_this = replay == Some("this");
+                        let shielded = hide_playback || replayed_this;
+                        let expected = if !shielded && (session_visible || revealed) {
+                            Scores::Visible
+                        } else {
+                            Scores::Hidden
+                        };
+                        let label = format!(
+                            "session_visible={session_visible} hide_playback={hide_playback} \
+                             replay={replay:?} revealed={revealed}"
+                        );
+                        assert_eq!(store.scores_for(&this.key), expected, "{label}");
+                        // Another game's replay shields the feed but not this score.
+                        assert_eq!(
+                            store.scores_for(&other.key),
+                            if hide_playback || replay == Some("other") {
+                                Scores::Hidden
+                            } else if session_visible {
+                                Scores::Visible
+                            } else {
+                                Scores::Hidden
+                            },
+                            "other: {label}"
+                        );
+                        let offered = store
+                            .details_actions(&this.key, None)
+                            .iter()
+                            .any(|action| matches!(action, DetailsAction::Score(_)));
+                        assert_eq!(
+                            offered,
+                            !session_visible && !hide_playback && !replayed_this,
+                            "reveal offered: {label}"
+                        );
+                    });
+                }
+            }
+        }
+    }
+}
+
 #[test]
 fn equal_finals_are_visible_only_after_a_score_reveal() {
     with_store(Hooks::default(), |store| {
