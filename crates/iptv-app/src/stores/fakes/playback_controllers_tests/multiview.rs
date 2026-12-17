@@ -224,6 +224,35 @@ fn a_recording_started_from_a_watched_tile_ends_multiview() {
 }
 
 #[test]
+fn a_title_started_from_a_watched_tile_ends_multiview() {
+    with_fixture(|fx| {
+        let ui = fx.owner;
+        prime_playing_fullscreen(&fx, 0);
+        multiview::open(ui);
+        assert!(multiview::picked(ui, 1));
+        multiview::key(ui, Action::MoveLeft);
+        multiview::key(ui, Action::Select);
+        let full_screen = root::multiview::state_untracked(ui)
+            .and_then(|m| match m.dialog() {
+                Some(iptv_presentation::multiview::Dialog::Options { items, .. }) => items
+                    .iter()
+                    .position(|item| *item == iptv_presentation::multiview::TileAction::FullScreen),
+                _ => None,
+            })
+            .expect("FullScreen item in tile menu");
+        multiview::choose(ui, full_screen);
+        assert!(multiview::detour(ui));
+
+        let (movie, source) = super::on_demand::sample_vod("Generated movie");
+        crate::playback::player::play_vod(ui, movie, source, true);
+
+        assert!(!multiview::detour(ui));
+        assert!(!multiview::session(ui));
+        fx.dispose();
+    });
+}
+
+#[test]
 fn multiview_availability_and_offer_track_reactive_signals() {
     with_fixture(|fx| {
         let ui = fx.owner;
