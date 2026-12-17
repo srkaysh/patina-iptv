@@ -351,7 +351,13 @@ fn failed_guide_source_actions_follow_focus_inside_large_text_tv() {
         step(app.press_key("up"));
         check_focus(&mut app, label);
     }
-    step(app.wait_for_gone("text:Guide updated", Duration::from_secs(5)));
+    // The notice leaves on app time (its timer), which the real-time wait of
+    // `wait_for_gone` does not move: a slow store left it up (category 3).
+    step(app.run_until(
+        "the first Guide updated notice leaves",
+        Duration::from_secs(5),
+        |screen| !screen.matches("text:Guide updated").unwrap_or(true),
+    ));
     std::fs::write(&guide, xml).unwrap();
     step(app.press_key("enter"));
     step(app.wait_for_within("text:Guide updated", Duration::from_secs(5)));
