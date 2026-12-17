@@ -112,7 +112,7 @@ fn a_sports_start_on_the_main_surface_locks_a_protected_channel_again() {
 }
 
 #[test]
-fn a_sports_start_on_a_tile_does_not_lock_a_protected_channel_again() {
+fn a_sports_start_on_a_tile_locks_a_protected_channel_again() {
     let Some(home) = sports_home!() else { return };
     let (_server, mut fixture) = unlocked_c(home);
     let app = &mut fixture.app;
@@ -133,7 +133,7 @@ fn a_sports_start_on_a_tile_does_not_lock_a_protected_channel_again() {
     step(app.back());
     step(app.wait_for_gone("id:sports-screen", WAIT));
 
-    // Today a Sports tile applies no "unblocked channel played"; with B2 (owner
-    // decision 20) this becomes `assert_summit_hidden`.
-    assert_summit_offered(app);
+    // A Sports tile applies "an unblocked channel played" like a Live TV tile
+    // and the main surface (owner decision 20, 3a).
+    assert_summit_hidden(app);
 }
