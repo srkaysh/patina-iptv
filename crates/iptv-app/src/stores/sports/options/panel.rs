@@ -419,8 +419,9 @@ impl SportsStore {
     }
 
     fn trusted(self, choice: &Choice) -> bool {
-        choice.option.status == WatchStatus::Confirmed
-            || self.hooks.with(|hooks| (hooks.confirmed)(&choice.option))
+        channel_row::trusted(choice.option.status, || {
+            self.hooks.with(|hooks| (hooks.confirmed)(&choice.option))
+        })
     }
 
     fn playing_channels(self, event: &Event) -> Vec<Choice> {
@@ -562,16 +563,10 @@ impl SportsStore {
 
     fn channel_item(self, choice: &Choice) -> SportsItem {
         let channel = channel_id(&choice.option);
-        if self.watchable(choice) {
-            SportsItem::Watch(channel)
-        } else if !choice.in_schedule
-            && choice
-                .option
-                .confirms_live(&choice.option.event, self.now())
-        {
-            SportsItem::Switch(channel)
-        } else {
-            SportsItem::ChannelInfo(channel)
+        match self.offer(choice) {
+            channel_row::Offer::Watch => SportsItem::Watch(channel),
+            channel_row::Offer::Switch => SportsItem::Switch(channel),
+            channel_row::Offer::Info => SportsItem::ChannelInfo(channel),
         }
     }
 
@@ -1326,10 +1321,7 @@ impl SportsStore {
     /// These channels have no game-specific reveal. A feed names no game, so
     /// any replay in the preview hides its name, which can carry a score.
     fn feed_label(self, name: &str) -> String {
-        if self.scores(None) == Scores::Visible
-            && !self.hooks.with(|hooks| (hooks.hide_playback_results)())
-            && self.hooks.with(|hooks| (hooks.replay_event)()).is_none()
-        {
+        if feed_names_shown(&self.hub_facts()) {
             name.to_owned()
         } else {
             score_safe_channel(name, || None)
@@ -1398,7 +1390,7 @@ impl SportsStore {
                     event.league == absence.league
                         && (!schedule.next_fixture_for_idle_club
                             || snapshot.fresh_fixture_events.contains(&event.key))
-                        && reminder_status_allows(event.status)
+                        && channel_row::still_to_be_played(event.status)
                         && snapshot
                             .reminder_time(event)
                             .is_some_and(|time| (first..end).contains(&time.interval().start()))

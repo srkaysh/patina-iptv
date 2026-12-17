@@ -72,27 +72,51 @@ pub(crate) struct Chosen {
     pub origin: Option<String>,
 }
 
+/// A playlist file the user chose, whose private copy is still being written.
+pub(crate) struct Picking {
+    /// The file's name (never a path), known as soon as the picker answers.
+    pub name: String,
+    /// Resolves when the copy is kept: `None` when it could not be (logged).
+    /// Nothing waits on the store for it from outside: whoever needs the
+    /// copy awaits this future.
+    pub saved: std::pin::Pin<Box<dyn std::future::Future<Output = Option<Chosen>>>>,
+}
+
 /// Lets the user choose a playlist file and keeps it: linked to where it
 /// was picked when this device can read it again, else a one-time copy.
 /// `None`: cancelled, or it could not be kept (logged).
-pub(crate) async fn choose(runtime: &iptv_runtime::Runtime) -> Option<Chosen> {
+pub(crate) async fn choose(runtime: &std::rc::Rc<iptv_runtime::Runtime>) -> Option<Chosen> {
+    begin(std::rc::Rc::clone(runtime)).await?.saved.await
+}
+
+/// Like [`choose`], but answers as soon as the picker has: the file's name
+/// now, its kept copy when [`Picking::saved`] resolves. `None`: cancelled.
+pub(crate) async fn begin(runtime: std::rc::Rc<iptv_runtime::Runtime>) -> Option<Picking> {
     if available()
         && let Ok(picked) = pick().await
     {
         let picked = picked?;
-        return match runtime
-            .keep_playlist_origin(&picked.origin, &picked.name)
-            .await
-        {
-            Ok(path) => Some(Chosen {
-                path,
-                origin: Some(picked.origin),
+        let name = picked.name.clone();
+        return Some(Picking {
+            name,
+            saved: Box::pin(async move {
+                #[cfg(feature = "test-support")]
+                runtime.wait_boundary_delay("file_picks", "keep_file").await;
+                match runtime
+                    .keep_playlist_origin(&picked.origin, &picked.name)
+                    .await
+                {
+                    Ok(path) => Some(Chosen {
+                        path,
+                        origin: Some(picked.origin),
+                    }),
+                    Err(e) => {
+                        log::warn!("iptv playlist file: keeping the file failed: {e}");
+                        None
+                    }
+                }
             }),
-            Err(e) => {
-                log::warn!("iptv playlist file: keeping the file failed: {e}");
-                None
-            }
-        };
+        });
     }
     #[cfg(feature = "test-support")]
     runtime
@@ -100,19 +124,27 @@ pub(crate) async fn choose(runtime: &iptv_runtime::Runtime) -> Option<Chosen> {
         .await;
     let files =
         nsh_core::element::pick_files(nsh_core::picker::FilePickRequest::new(false, 1)).await;
-    // With "queued ... for the store worker" below, this tells whether a
-    // picked file that never showed was never answered or never written.
+    // With "queued ... for the store worker" in the runtime, this tells
+    // whether a picked file that never showed was never answered or never
+    // written.
     log::info!(
         "iptv playlist file: the picker answered with {} file(s)",
         files.len()
     );
-    let file = files.first()?;
-    runtime
-        .keep_picked_file(&file.name, file.data.bytes())
-        .await
-        .inspect_err(|e| log::warn!("iptv playlist file: keeping the file failed: {e}"))
-        .ok()
-        .map(|path| Chosen { path, origin: None })
+    let file = files.into_iter().next()?;
+    Some(Picking {
+        name: file.name.clone(),
+        saved: Box::pin(async move {
+            #[cfg(feature = "test-support")]
+            runtime.wait_boundary_delay("file_picks", "keep_file").await;
+            runtime
+                .keep_picked_file(&file.name, file.data.bytes())
+                .await
+                .inspect_err(|e| log::warn!("iptv playlist file: keeping the file failed: {e}"))
+                .ok()
+                .map(|path| Chosen { path, origin: None })
+        }),
+    })
 }
 
 /// The runtime's access to picked files on this host, for

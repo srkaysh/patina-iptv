@@ -139,9 +139,24 @@ impl PipStore {
             .with_untracked(|p| capabilities::pip(p, playing).reason())
     }
 
-    pub(crate) fn prop(self, on_leave: OnLeave, playing: bool) -> (bool, u64) {
+    /// The `pip` prop's `auto`, `enter` and `dismiss`.
+    pub(crate) fn prop(self, on_leave: OnLeave, playing: bool) -> (bool, u64, u64) {
         self.state
-            .with(|p| (p.auto_enter(on_leave, playing), p.requests))
+            .with(|p| (p.auto_enter(on_leave, playing), p.requests, p.dismissals))
+    }
+
+    pub(crate) fn system_window(self) -> bool {
+        self.state.with(Pip::system_window)
+    }
+
+    /// Asks the host to close the system's window, if it is open.
+    pub(crate) fn dismiss(self) -> bool {
+        let mut next = self.state.get_untracked();
+        let asked = next.dismiss();
+        if asked {
+            self.state.set(next);
+        }
+        asked
     }
 
     pub(crate) fn configure_desktop(self) {

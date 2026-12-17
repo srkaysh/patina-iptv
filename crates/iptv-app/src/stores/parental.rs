@@ -8,7 +8,9 @@
 use std::{cell::RefCell, rc::Rc};
 
 use iptv_core::parental::{Pin, Target};
-use iptv_presentation::parental::{Phase, PromptState, Submission};
+use iptv_presentation::parental::{
+    Effect, FailureKind, Handoff, Outcome, Phase, PromptState, Reply, RequestId,
+};
 use iptv_runtime::parental::{CommittedCredential, Error, VerifiedGrant};
 use nsh_core::prelude::*;
 
@@ -141,13 +143,14 @@ impl PartialEq for Open {
 }
 
 impl Open {
-    fn has_cancellable_handoff(&self) -> bool {
-        if self.state.dialog.has_held_notice() {
-            return false;
-        }
+    /// What this prompt's completion is: read when a reply arrives.
+    fn handoff(&self) -> Handoff {
         match &*self.done.borrow() {
-            Some(Completion::Handoff { cancel, .. }) => cancel.is_some(),
-            _ => false,
+            Some(Completion::Handoff {
+                cancel: Some(_), ..
+            }) => Handoff::Cancellable,
+            Some(Completion::Handoff { .. }) => Handoff::Plain,
+            _ => Handoff::None,
         }
     }
 }
@@ -256,13 +259,10 @@ impl ParentalStore {
         if !owner.is_live() {
             return;
         }
-        let mut state = PromptState::new(Phase::Unlock, Target::settings(), None);
-        state.locked_on_hide = true;
-        state.dialog.hold_notice(code);
         replace_prompt(
             open,
             Some(Open {
-                state,
+                state: PromptState::with_held_notice(Target::settings(), code),
                 done: Rc::new(RefCell::new(None)),
                 current: Rc::new(|| true),
             }),
@@ -281,17 +281,17 @@ impl ParentalStore {
     }
 
     pub(crate) fn phase(self) -> Option<Phase> {
-        self.open.with(|o| o.as_ref().map(|o| o.state.dialog.phase))
+        self.open.with(|o| o.as_ref().map(|o| o.state.phase()))
     }
 
     pub(crate) fn managing(self) -> bool {
         self.open
-            .with(|o| o.as_ref().is_some_and(|o| o.state.blocks.is_some()))
+            .with(|o| o.as_ref().is_some_and(|o| o.state.is_managing()))
     }
 
     pub(crate) fn busy(self) -> bool {
         self.open
-            .with(|o| o.as_ref().is_some_and(|o| o.state.dialog.busy))
+            .with(|o| o.as_ref().is_some_and(|o| o.state.busy()))
     }
 
     pub(crate) fn committing(self) -> bool {
@@ -301,10 +301,10 @@ impl ParentalStore {
     pub(crate) fn heading(self) -> Option<PromptHeading> {
         self.open.with(|o| {
             o.as_ref().map(|o| {
-                if o.state.blocks.is_some() {
+                if o.state.is_managing() {
                     return PromptHeading::BlockedContent;
                 }
-                match o.state.dialog.phase {
+                match o.state.phase() {
                     Phase::Unlock => PromptHeading::Unlock,
                     Phase::Old => PromptHeading::OldPin,
                     Phase::New => PromptHeading::NewPin,
@@ -318,50 +318,37 @@ impl ParentalStore {
 
     pub(crate) fn focused(self, index: usize) -> bool {
         self.open
-            .with(|o| o.as_ref().is_some_and(|o| o.state.dialog.focus == index))
+            .with(|o| o.as_ref().is_some_and(|o| o.state.focus() == index))
     }
 
     pub(crate) fn focus_index(self) -> Option<usize> {
-        self.open.with(|o| o.as_ref().map(|o| o.state.dialog.focus))
+        self.open.with(|o| o.as_ref().map(|o| o.state.focus()))
     }
 
     pub(crate) fn cancel_focused(self) -> bool {
-        self.open.with(|o| {
-            o.as_ref().is_some_and(|o| {
-                let cancel = o.state.blocks.as_ref().map_or_else(
-                    || match o.state.dialog.phase {
-                        Phase::Recovery => 2,
-                        Phase::RecoveryNotice => 1,
-                        _ => 13,
-                    },
-                    |b| b.len() + 1,
-                );
-                o.state.dialog.focus == cancel
-            })
-        })
+        self.open
+            .with(|o| o.as_ref().is_some_and(|o| o.state.cancel_focused()))
     }
 
     pub(crate) fn masked_input(self) -> String {
-        self.open.with(|o| {
-            o.as_ref()
-                .map_or(String::new(), |o| o.state.dialog.masked_input())
-        })
+        self.open
+            .with(|o| o.as_ref().map_or(String::new(), |o| o.state.masked_input()))
     }
 
     pub(crate) fn recovery_code(self) -> String {
         self.open.with(|o| {
             o.as_ref()
-                .map_or(String::new(), |o| o.state.dialog.recovery.to_string())
+                .map_or(String::new(), |o| o.state.recovery_code().to_owned())
         })
     }
 
     pub(crate) fn status_fact(self) -> Option<StatusFact> {
         self.open.with(|o| {
             o.as_ref().map(|o| {
-                if o.state.dialog.busy {
+                if o.state.busy() {
                     StatusFact::Checking
                 } else {
-                    StatusFact::Message(o.state.dialog.message.clone())
+                    StatusFact::Message(o.state.message().to_owned())
                 }
             })
         })
@@ -370,7 +357,7 @@ impl ParentalStore {
     pub(crate) fn manage_count(self) -> usize {
         self.open.with(|o| {
             o.as_ref()
-                .and_then(|o| o.state.blocks.as_ref())
+                .and_then(|o| o.state.blocks())
                 .map_or(1, |b| b.len() + 1)
         })
     }
@@ -378,7 +365,7 @@ impl ParentalStore {
     pub(crate) fn manage_row(self, index: usize) -> ManageRowFact {
         let target = self.open.with(|o| {
             o.as_ref()
-                .and_then(|o| o.state.blocks.as_ref())
+                .and_then(|o| o.state.blocks())
                 .and_then(|blocks| blocks.get(index))
                 .cloned()
         });
@@ -429,7 +416,7 @@ impl ParentalStore {
         }
         let revoke_settings = self.open.with_untracked(|open| {
             open.as_ref().is_some_and(|open| {
-                open.state.blocks.is_some() || open.state.dialog.phase == Phase::RecoveryNotice
+                open.state.is_managing() || open.state.phase() == Phase::RecoveryNotice
             })
         });
         self.recovery_focus_req.set(0);
@@ -455,7 +442,7 @@ impl ParentalStore {
             || self.phase() == Some(Phase::RecoveryNotice)
             || self
                 .open
-                .with_untracked(|o| o.as_ref().is_some_and(|o| o.state.dialog.has_held_notice()));
+                .with_untracked(|o| o.as_ref().is_some_and(|o| o.state.has_held_notice()));
         if keep {
             self.open.update(|open| {
                 if let Some(open) = open {
@@ -769,7 +756,7 @@ impl ParentalStore {
         }
         if self.open.with_untracked(|o| {
             o.as_ref()
-                .and_then(|o| o.state.blocks.as_ref())
+                .and_then(|o| o.state.blocks())
                 .is_some_and(|blocks| index == blocks.len() + 1)
         }) {
             self.close();
@@ -777,7 +764,7 @@ impl ParentalStore {
         }
         let target = self
             .open
-            .with_untracked(|o| o.as_ref()?.state.blocks.as_ref()?.get(index).cloned());
+            .with_untracked(|o| o.as_ref()?.state.blocks()?.get(index).cloned());
         if let Some(target) = target {
             self.finish();
             self.block(target, false);
@@ -808,7 +795,7 @@ impl ParentalStore {
             Action::Select => {
                 let at = self
                     .open
-                    .with_untracked(|o| o.as_ref().map_or(0, |o| o.state.dialog.focus));
+                    .with_untracked(|o| o.as_ref().map_or(0, |o| o.state.focus()));
                 self.activate(at);
             }
             _ => {}
@@ -825,7 +812,7 @@ impl ParentalStore {
         }
         if self
             .open
-            .with_untracked(|o| o.as_ref().is_some_and(|o| o.state.blocks.is_some()))
+            .with_untracked(|o| o.as_ref().is_some_and(|o| o.state.is_managing()))
         {
             match key {
                 RemoteKey::Up => self.move_focus(-1),
@@ -833,7 +820,7 @@ impl ParentalStore {
                 RemoteKey::Ok => {
                     let at = self
                         .open
-                        .with_untracked(|o| o.as_ref().map_or(0, |o| o.state.dialog.focus));
+                        .with_untracked(|o| o.as_ref().map_or(0, |o| o.state.focus()));
                     self.manage_pick(at);
                 }
                 RemoteKey::Back => self.close(),
@@ -844,7 +831,7 @@ impl ParentalStore {
         match key {
             RemoteKey::Digit(d) => self.open.update(|o| {
                 if let Some(o) = o {
-                    o.state.dialog.key_digit(d);
+                    o.state.key_digit(d);
                 }
             }),
             RemoteKey::Up => self.key(Action::MoveUp),
@@ -860,18 +847,17 @@ impl ParentalStore {
                 {
                     let at = self
                         .open
-                        .with_untracked(|o| o.as_ref().map_or(0, |o| o.state.dialog.focus));
+                        .with_untracked(|o| o.as_ref().map_or(0, |o| o.state.focus()));
                     self.activate(at);
-                } else if self.open.with_untracked(|o| {
-                    o.as_ref().is_some_and(|o| {
-                        matches!(o.state.dialog.focus, 0..=8 | 10) && o.state.dialog.ok_submits()
-                    })
-                }) {
+                } else if self
+                    .open
+                    .with_untracked(|o| o.as_ref().is_some_and(|o| o.state.ok_submits_at_focus()))
+                {
                     self.submit();
                 } else {
                     let at = self
                         .open
-                        .with_untracked(|o| o.as_ref().map_or(0, |o| o.state.dialog.focus));
+                        .with_untracked(|o| o.as_ref().map_or(0, |o| o.state.focus()));
                     self.activate(at);
                 }
             }
@@ -886,7 +872,7 @@ impl ParentalStore {
         }
         self.open.update(|o| {
             if let Some(o) = o {
-                o.state.dialog.focus = 0;
+                o.state.focus_first();
             }
         });
     }
@@ -897,8 +883,7 @@ impl ParentalStore {
         }
         self.open.update(|o| {
             if let Some(o) = o {
-                o.state.dialog.recovery.clear();
-                o.state.dialog.recovery.push_str(&text.to_ascii_lowercase());
+                o.state.set_recovery_text(text);
             }
         });
     }
@@ -928,15 +913,7 @@ impl ParentalStore {
     fn move_focus(self, step: isize) {
         self.open.update(|o| {
             if let Some(o) = o {
-                let count = o.state.blocks.as_ref().map_or_else(
-                    || match o.state.dialog.phase {
-                        Phase::Recovery => 3,
-                        Phase::RecoveryNotice => 2,
-                        _ => 14,
-                    },
-                    |b| b.len() + 2,
-                );
-                o.state.dialog.move_focus(step, count);
+                o.state.move_focus(step);
             }
         });
         if self.phase() == Some(Phase::Recovery)
@@ -959,7 +936,7 @@ impl ParentalStore {
         }
         if self
             .open
-            .with_untracked(|o| o.as_ref().is_some_and(|o| o.state.blocks.is_some()))
+            .with_untracked(|o| o.as_ref().is_some_and(|o| o.state.is_managing()))
         {
             self.manage_pick(index);
             return;
@@ -981,23 +958,23 @@ impl ParentalStore {
         match index {
             0..=8 => self.open.update(|o| {
                 if let Some(o) = o {
-                    o.state.dialog.digit(index as u8 + 1);
+                    o.state.digit(index as u8 + 1);
                 }
             }),
             9 => self.open.update(|o| {
                 if let Some(o) = o {
-                    o.state.dialog.erase();
+                    o.state.erase();
                 }
             }),
             10 => self.open.update(|o| {
                 if let Some(o) = o {
-                    o.state.dialog.digit(0);
+                    o.state.digit(0);
                 }
             }),
             11 => self.submit(),
             12 => self.open.update(|o| {
                 if let Some(o) = o {
-                    o.state.dialog.recover();
+                    o.state.recover();
                 }
             }),
             _ => self.close(),
@@ -1011,169 +988,154 @@ impl ParentalStore {
         let Some(deps) = self.deps() else {
             return;
         };
-        let mut submission = Submission::None;
-        let mut target = Target::settings();
-        let token = self
-            .open
-            .with_untracked(|o| o.as_ref().map(|o| o.state.request()));
+        let mut effect = Effect::None;
         self.open.update(|o| {
             if let Some(o) = o {
-                // Re-authenticating for a held recovery code must verify
-                // settings authority rather than the original content target.
-                target = if o.state.dialog.has_held_notice() {
-                    Target::settings()
-                } else {
-                    o.state.target.clone()
-                };
-                submission = o.state.dialog.submit();
+                effect = o.state.submit();
             }
         });
-        match submission {
-            Submission::None => {}
-            Submission::Done => self.finish(),
-            submission => {
-                let tasks = Rc::clone(&deps.tasks);
-                tasks.spawn(Box::pin(async move {
-                    enum Reply {
-                        Verified(VerifiedGrant),
-                        Committed(CommittedCredential),
-                    }
-                    let verifying = matches!(submission, Submission::Verify(_));
-                    let result = match submission {
-                        Submission::Verify(pin) => {
-                            deps.port.verify_pin(target, pin).await.map(Reply::Verified)
+        let tasks = Rc::clone(&deps.tasks);
+        match effect {
+            Effect::Verify {
+                request,
+                target,
+                pin,
+            } => tasks.spawn(Box::pin(async move {
+                let result = deps.port.verify_pin(target, pin).await;
+                self.reply(deps, request, true, result.map(Granted::Verified))
+                    .await;
+            })),
+            Effect::Change { request, old, new } => tasks.spawn(Box::pin(async move {
+                let result = deps.port.commit_change_pin(old, new).await;
+                self.reply(deps, request, false, result.map(Granted::Committed))
+                    .await;
+            })),
+            Effect::Recover { request, code, new } => tasks.spawn(Box::pin(async move {
+                let result = deps.port.commit_recover_pin(code, new).await;
+                self.reply(deps, request, false, result.map(Granted::Committed))
+                    .await;
+            })),
+            effect => self.run(&deps, effect, None),
+        }
+    }
+
+    /// A request's answer arrived: the owner judges nothing itself. The
+    /// window must still exist; the facts the flow needs are read now; the
+    /// machine decides; the effect it names runs.
+    async fn reply(
+        self,
+        deps: Rc<Deps>,
+        request: RequestId,
+        verifying: bool,
+        result: Result<Granted, Error>,
+    ) {
+        if !self.is_live() {
+            if let Ok(Granted::Committed(committed)) = result {
+                let (code, _grant) = committed.into_parts();
+                self.deliver_held_notice_to_fallback(code);
+            }
+            self.discarded(&deps, verifying).await;
+            return;
+        }
+        let (outcome, grant) = match result {
+            Ok(Granted::Verified(grant)) => (Outcome::Verified, Some(grant)),
+            Ok(Granted::Committed(committed)) => {
+                let (code, grant) = committed.into_parts();
+                (Outcome::Committed(code), Some(grant))
+            }
+            Err(error) => (
+                Outcome::Failed {
+                    kind: match error {
+                        Error::NoPin | Error::Storage | Error::OwnerClosed => {
+                            FailureKind::Unavailable
                         }
-                        Submission::Change { old, new } => deps
-                            .port
-                            .commit_change_pin(old, new)
-                            .await
-                            .map(Reply::Committed),
-                        Submission::Recover { code, new } => deps
-                            .port
-                            .commit_recover_pin(code, new)
-                            .await
-                            .map(Reply::Committed),
-                        _ => return,
+                        _ => FailureKind::Retry,
+                    },
+                    message: error.to_string(),
+                },
+                None,
+            ),
+        };
+        let facts = self
+            .open
+            .with_untracked(|o| o.as_ref().map(|o| (Rc::clone(&o.current), o.handoff())));
+        let Some((current, handoff)) = facts else {
+            self.discarded(&deps, verifying).await;
+            return;
+        };
+        let current = current();
+        let mut effect = Effect::Discard;
+        self.open.update(|o| {
+            if let Some(o) = o {
+                effect = o.state.reply(Reply {
+                    request,
+                    outcome,
+                    current,
+                    handoff,
+                });
+            }
+        });
+        if matches!(effect, Effect::Discard) {
+            self.discarded(&deps, verifying).await;
+        } else {
+            self.run(&deps, effect, grant);
+        }
+    }
+
+    async fn discarded(self, deps: &Deps, verifying: bool) {
+        #[cfg(feature = "test-support")]
+        if verifying {
+            deps.port.verification_discarded().await;
+        }
+        #[cfg(not(feature = "test-support"))]
+        let _ = (deps, verifying);
+    }
+
+    /// Runs an effect the machine named. `grant` is the proof the owner
+    /// holds for the reply being applied; only the runtime can build one.
+    fn run(self, deps: &Deps, mut effect: Effect, mut grant: Option<VerifiedGrant>) {
+        loop {
+            match effect {
+                Effect::None | Effect::Discard => return,
+                Effect::Finish => return self.finish(),
+                Effect::HandOffGrant => return self.finish_with_grant(grant),
+                Effect::CloseQuietly => {
+                    self.open.set(None);
+                    deps.keyboard.dismiss_keyboard();
+                    return;
+                }
+                Effect::CloseCancelling { notify } => {
+                    replace_prompt(self.open, None);
+                    deps.keyboard.dismiss_keyboard();
+                    if notify {
+                        deps.notices.notify(StoreNotice::ParentalUnavailable);
+                    }
+                    return;
+                }
+                Effect::ApplyGrant { request } => {
+                    let applied = match grant.take() {
+                        Some(grant) => deps.port.grant(grant).map_err(|error| error.to_string()),
+                        None => return,
                     };
-                    if !self.is_live() {
-                        if let Ok(Reply::Committed(committed)) = result {
-                            let (code, _grant) = committed.into_parts();
-                            self.deliver_held_notice_to_fallback(code);
+                    let mut next = Effect::Discard;
+                    self.open.update(|o| {
+                        if let Some(o) = o {
+                            next = o.state.grant_applied(request, applied);
                         }
-                        #[cfg(feature = "test-support")]
-                        if verifying {
-                            deps.port.verification_discarded().await;
-                        }
-                        return;
-                    }
-                    if !self.open.with_untracked(|o| {
-                        o.as_ref()
-                            .zip(token.as_ref())
-                            .is_some_and(|(o, token)| o.state.matches_request(token))
-                    }) {
-                        self.open.update(|o| {
-                            if let (Some(o), Some(token)) = (o, token.as_ref()) {
-                                o.state.acknowledge_retired(token);
-                            }
-                        });
-                        #[cfg(feature = "test-support")]
-                        if verifying {
-                            deps.port.verification_discarded().await;
-                        }
-                        return;
-                    }
-                    let locked = self
-                        .open
-                        .with_untracked(|o| o.as_ref().is_some_and(|o| o.state.locked_on_hide));
-                    match result {
-                        Ok(Reply::Verified(grant)) => {
-                            let still_current = self.open.with_untracked(|o| {
-                                o.as_ref().is_some_and(|o| {
-                                    o.state.dialog.has_held_notice() || (o.current)()
-                                })
-                            });
-                            if !still_current {
-                                self.open.set(None);
-                                deps.keyboard.dismiss_keyboard();
-                                return;
-                            }
-                            let is_handoff = self.open.with_untracked(|o| {
-                                o.as_ref().is_some_and(|o| {
-                                    !o.state.dialog.has_held_notice()
-                                        && matches!(
-                                            &*o.done.borrow(),
-                                            Some(Completion::Handoff { .. })
-                                        )
-                                })
-                            });
-                            if is_handoff {
-                                self.finish_with_grant(Some(grant));
-                                return;
-                            }
-                            if let Err(error) = deps.port.grant(grant) {
-                                self.open.update(|o| {
-                                    if let Some(o) = o {
-                                        o.state.dialog.fail(error.to_string());
-                                    }
-                                });
-                                return;
-                            }
-                            let mut resumed = false;
-                            self.open.update(|o| {
-                                if let Some(o) = o {
-                                    resumed = o.state.dialog.resume_notice();
-                                    if resumed {
-                                        o.state.locked_on_hide = false;
-                                    }
-                                }
-                            });
-                            if !resumed {
-                                self.finish();
-                            }
-                        }
-                        Ok(Reply::Committed(committed)) => {
-                            let (code, grant) = committed.into_parts();
-                            let show_notice = !locked && deps.port.grant(grant).is_ok();
-                            self.open.update(|o| {
-                                if let Some(o) = o {
-                                    if show_notice {
-                                        o.state.dialog.notice(code);
-                                    } else {
-                                        o.state.dialog.hold_notice(code);
-                                    }
-                                }
-                            });
-                        }
-                        // A wrong PIN, rate limit, or transient lock-epoch move leaves
-                        // the prompt available for retry.
-                        Err(Error::NoPin | Error::Storage | Error::OwnerClosed)
-                            if verifying
-                                && self.open.with_untracked(|o| {
-                                    o.as_ref().is_some_and(Open::has_cancellable_handoff)
-                                }) =>
-                        {
-                            let current = self
-                                .open
-                                .with_untracked(|o| o.as_ref().is_some_and(|o| (o.current)()));
-                            replace_prompt(self.open, None);
-                            deps.keyboard.dismiss_keyboard();
-                            if current {
-                                deps.notices.notify(StoreNotice::ParentalUnavailable);
-                            }
-                        }
-                        Err(error) => self.open.update(|o| {
-                            if let Some(o) = o {
-                                if !o.state.dialog.has_held_notice() {
-                                    o.state.locked_on_hide = false;
-                                }
-                                o.state.dialog.fail(error.to_string());
-                            }
-                        }),
-                    }
-                }));
+                    });
+                    effect = next;
+                }
+                // Requests are started by `submit`.
+                Effect::Verify { .. } | Effect::Change { .. } | Effect::Recover { .. } => return,
             }
         }
     }
+}
+
+/// What a request's answer carries that only the runtime can build.
+enum Granted {
+    Verified(VerifiedGrant),
+    Committed(CommittedCredential),
 }
 
 #[cfg(test)]
@@ -1242,6 +1204,12 @@ mod tests {
         has_pin: bool,
         check_error: Option<Error>,
         verify_error: Option<Error>,
+        /// A correct PIN: `verify_pin` answers with a grant (when there is
+        /// no `verify_error`).
+        verify_ok: bool,
+        /// The recovery code a credential write answers with (when set).
+        commit_code: Option<&'static str>,
+        grant_error: Option<Error>,
         locks: usize,
         settings_locks: usize,
         grants: usize,
@@ -1250,6 +1218,19 @@ mod tests {
 
     #[derive(Clone)]
     struct FakeParental(Rc<RefCell<FakeState>>);
+    impl FakeParental {
+        fn committed(&self) -> Result<CommittedCredential, Error> {
+            let state = self.0.borrow();
+            match (state.verify_error, state.commit_code) {
+                (Some(error), _) => Err(error),
+                (None, Some(code)) => Ok(CommittedCredential::for_test(
+                    zeroize::Zeroizing::new(code.into()),
+                    Target::settings(),
+                )),
+                (None, None) => Err(Error::Locked),
+            }
+        }
+    }
     impl ParentalPort for FakeParental {
         fn has_pin(&self) -> bool {
             self.0.borrow().has_pin
@@ -1267,8 +1248,9 @@ mod tests {
             self.0.borrow_mut().settings_locks += 1;
         }
         fn grant(&self, _grant: VerifiedGrant) -> Result<(), Error> {
-            self.0.borrow_mut().grants += 1;
-            Ok(())
+            let mut state = self.0.borrow_mut();
+            state.grants += 1;
+            state.grant_error.map_or(Ok(()), Err)
         }
         fn enable_protection(&self, _target: &Target) -> Result<(), ()> {
             Ok(())
@@ -1280,27 +1262,28 @@ mod tests {
             let error = self.0.borrow().check_error;
             Box::pin(async move { error.map_or(Ok(()), Err) })
         }
-        fn verify_pin(
-            &self,
-            _target: Target,
-            _pin: Pin,
-        ) -> BoxFuture<Result<VerifiedGrant, Error>> {
-            let error = self.0.borrow().verify_error.unwrap_or(Error::Locked);
-            Box::pin(async move { Err(error) })
+        fn verify_pin(&self, target: Target, _pin: Pin) -> BoxFuture<Result<VerifiedGrant, Error>> {
+            let state = self.0.borrow();
+            let result = match (state.verify_error, state.verify_ok) {
+                (Some(error), _) => Err(error),
+                (None, true) => Ok(VerifiedGrant::for_test(target)),
+                (None, false) => Err(Error::Locked),
+            };
+            Box::pin(async move { result })
         }
         fn commit_change_pin(
             &self,
             _old: Option<Pin>,
             _new: Pin,
         ) -> BoxFuture<Result<CommittedCredential, Error>> {
-            Box::pin(async { Err(Error::Locked) })
+            Box::pin(std::future::ready(self.committed()))
         }
         fn commit_recover_pin(
             &self,
             _code: zeroize::Zeroizing<String>,
             _new: Pin,
         ) -> BoxFuture<Result<CommittedCredential, Error>> {
-            Box::pin(async { Err(Error::Locked) })
+            Box::pin(std::future::ready(self.committed()))
         }
         fn set_blocked(&self, _target: Target, _blocked: bool) -> BoxFuture<Result<(), Error>> {
             Box::pin(async { Ok(()) })
@@ -1507,6 +1490,364 @@ mod tests {
                 vec![StoreNotice::ParentalUnavailable; 2]
             );
         });
+    }
+
+    // Characterization of what each PIN reply does today (logic plan, pilot
+    // 1). The fake port cannot build a grant, so these pin the `Err` replies
+    // and the replies that must be dropped; the `Ok` replies are pinned by
+    // the scenarios in `tests/app/parental.rs` and
+    // `tests/app/window_store_workflows.rs`.
+
+    /// A prompt open for a handed-off grant, its reply cell, and the store.
+    fn open_handoff(
+        store: ParentalStore,
+        queue: &TestQueue,
+        current: impl Fn() -> bool + 'static,
+    ) -> Rc<Cell<Reply>> {
+        let grant = request_grant(store, current);
+        queue.pump();
+        assert_eq!(store.phase(), Some(Phase::Unlock));
+        grant
+    }
+
+    #[test]
+    fn a_pin_reply_arriving_after_the_prompt_closed_is_dropped() {
+        with_grant_store(|store, queue, state, notices| {
+            let grant = open_handoff(store, queue, || true);
+            state.borrow_mut().verify_error = Some(Error::Storage);
+            submit_pin(store);
+            store.close();
+            assert_eq!(grant.get(), Reply::Cancelled);
+            queue.pump();
+            assert!(!store.is_open());
+            assert!(
+                notices.0.borrow().is_empty(),
+                "a dropped reply neither notifies nor cancels twice"
+            );
+        });
+    }
+
+    #[test]
+    fn a_pin_reply_for_a_replaced_prompt_leaves_the_new_prompt_alone() {
+        with_grant_store(|store, queue, state, notices| {
+            let grant = open_handoff(store, queue, || true);
+            state.borrow_mut().verify_error = Some(Error::Incorrect);
+            submit_pin(store);
+            // A settings prompt displaces the one being verified.
+            store.show(Target::settings(), Phase::New, || {});
+            assert_eq!(grant.get(), Reply::Cancelled);
+            queue.pump();
+            assert_eq!(store.phase(), Some(Phase::New));
+            assert!(!store.busy());
+            assert_eq!(
+                store.status_fact(),
+                Some(StatusFact::Message(String::new())),
+                "the stale error is not shown on the new prompt"
+            );
+            assert!(notices.0.borrow().is_empty());
+        });
+    }
+
+    #[test]
+    fn terminal_pin_errors_end_a_cancellable_handoff_only() {
+        for error in [Error::NoPin, Error::Storage, Error::OwnerClosed] {
+            // Current request: the prompt closes, the request is cancelled
+            // and the viewer is told once.
+            with_grant_store(|store, queue, state, notices| {
+                let grant = open_handoff(store, queue, || true);
+                state.borrow_mut().verify_error = Some(error);
+                submit_pin(store);
+                queue.pump();
+                assert_eq!(grant.get(), Reply::Cancelled, "{error:?}");
+                assert!(!store.is_open(), "{error:?}");
+                assert_eq!(
+                    *notices.0.borrow(),
+                    vec![StoreNotice::ParentalUnavailable],
+                    "{error:?}"
+                );
+            });
+            // A request that is no longer current closes silently.
+            with_grant_store(|store, queue, state, notices| {
+                let current = Rc::new(Cell::new(true));
+                let flag = Rc::clone(&current);
+                let grant = open_handoff(store, queue, move || flag.get());
+                state.borrow_mut().verify_error = Some(error);
+                submit_pin(store);
+                current.set(false);
+                queue.pump();
+                assert_eq!(grant.get(), Reply::Pending, "{error:?}: not current");
+                assert!(!store.is_open(), "{error:?}");
+                assert!(notices.0.borrow().is_empty(), "{error:?}");
+            });
+            // A plain prompt (no handoff to cancel) keeps the prompt and
+            // shows the error for a retry.
+            with_grant_store(|store, queue, state, notices| {
+                state.borrow_mut().check_error = Some(Error::Locked);
+                store.request(Target::live(1, "ch-1"), || panic!("not granted"));
+                queue.pump();
+                assert_eq!(store.phase(), Some(Phase::Unlock));
+                state.borrow_mut().verify_error = Some(error);
+                submit_pin(store);
+                queue.pump();
+                assert!(store.is_open(), "{error:?}");
+                assert!(!store.busy(), "{error:?}");
+                assert_eq!(
+                    store.status_fact(),
+                    Some(StatusFact::Message(error.to_string())),
+                    "{error:?}"
+                );
+                assert!(notices.0.borrow().is_empty(), "{error:?}");
+            });
+        }
+    }
+
+    #[test]
+    fn a_wrong_pin_resets_the_entry_for_a_retry_whether_or_not_the_request_is_current() {
+        for still_current in [true, false] {
+            with_grant_store(|store, queue, state, notices| {
+                let current = Rc::new(Cell::new(true));
+                let flag = Rc::clone(&current);
+                let grant = open_handoff(store, queue, move || flag.get());
+                state.borrow_mut().verify_error = Some(Error::Incorrect);
+                submit_pin(store);
+                current.set(still_current);
+                queue.pump();
+                assert!(store.is_open());
+                assert!(!store.busy());
+                assert_eq!(store.phase(), Some(Phase::Unlock));
+                assert_eq!(store.masked_input(), "", "the entry is cleared");
+                assert_eq!(store.focus_index(), Some(0));
+                assert_eq!(
+                    store.status_fact(),
+                    Some(StatusFact::Message(Error::Incorrect.to_string()))
+                );
+                assert_eq!(grant.get(), Reply::Pending, "a wrong PIN is not terminal");
+                assert!(notices.0.borrow().is_empty());
+            });
+        }
+    }
+
+    #[test]
+    fn a_pin_reply_after_the_window_closed_does_nothing() {
+        let rt = nsh_core::element::Runtime::default();
+        let _entered = rt.enter();
+        let queue = Rc::new(TestQueue::default());
+        let notices = FakeNotices::default();
+        let state = Rc::new(RefCell::new(FakeState {
+            has_pin: true,
+            check_error: Some(Error::Locked),
+            verify_error: Some(Error::Storage),
+            ..Default::default()
+        }));
+        let (owner, store) = create_root(|| {
+            ParentalStore::new(
+                FakeParental(Rc::clone(&state)),
+                QueuePort(Rc::clone(&queue)),
+                notices.clone(),
+                FakeKeyboard::default(),
+                ParentalHooks::default(),
+            )
+        });
+        let grant = request_grant(store, || true);
+        queue.pump();
+        submit_pin(store);
+        owner.dispose();
+        queue.pump();
+        assert_eq!(
+            grant.get(),
+            Reply::Pending,
+            "nothing runs for a closed window"
+        );
+        assert!(notices.0.borrow().is_empty());
+    }
+
+    // The `Ok` replies, through a fake port that can build grants
+    // (`VerifiedGrant::for_test`, test-support only).
+
+    fn enter(store: ParentalStore, digits: &str) {
+        for digit in digits.bytes() {
+            store.remote(iptv_nav::RemoteKey::Digit(digit - b'0'));
+        }
+        store.submit();
+    }
+
+    #[test]
+    fn a_verified_pin_goes_to_the_caller_that_asked_for_it_unapplied() {
+        with_grant_store(|store, queue, state, notices| {
+            state.borrow_mut().verify_ok = true;
+            let got: Rc<RefCell<Option<Option<Target>>>> = Rc::default();
+            let slot = Rc::clone(&got);
+            store.request_grant_if(
+                Target::live(1, "ch-1"),
+                || true,
+                move |grant| *slot.borrow_mut() = Some(grant.map(|g| g.target().clone())),
+            );
+            queue.pump();
+            submit_pin(store);
+            queue.pump();
+            assert_eq!(*got.borrow(), Some(Some(Target::live(1, "ch-1"))));
+            assert!(!store.is_open());
+            assert_eq!(
+                state.borrow().grants,
+                0,
+                "the caller applies it, not the store"
+            );
+            assert!(notices.0.borrow().is_empty());
+        });
+    }
+
+    #[test]
+    fn a_verified_pin_on_a_plain_prompt_applies_its_grant_then_continues() {
+        with_grant_store(|store, queue, state, _| {
+            state.borrow_mut().verify_ok = true;
+            let ran = Rc::new(Cell::new(false));
+            store.request(Target::live(1, "ch-1"), {
+                let ran = Rc::clone(&ran);
+                move || ran.set(true)
+            });
+            queue.pump();
+            submit_pin(store);
+            assert!(!ran.get(), "nothing runs before the reply");
+            queue.pump();
+            assert!(ran.get());
+            assert!(!store.is_open());
+            assert_eq!(state.borrow().grants, 1);
+        });
+    }
+
+    #[test]
+    fn a_grant_the_runtime_refuses_shows_its_error_and_keeps_the_prompt() {
+        with_grant_store(|store, queue, state, _| {
+            {
+                let mut state = state.borrow_mut();
+                state.verify_ok = true;
+                state.grant_error = Some(Error::Storage);
+            }
+            store.request(Target::live(1, "ch-1"), || panic!("not granted"));
+            queue.pump();
+            submit_pin(store);
+            queue.pump();
+            assert!(store.is_open());
+            assert!(!store.busy());
+            assert_eq!(
+                store.status_fact(),
+                Some(StatusFact::Message(Error::Storage.to_string()))
+            );
+            assert_eq!(state.borrow().grants, 1);
+        });
+    }
+
+    #[test]
+    fn a_verified_pin_for_a_request_that_is_no_longer_wanted_closes_without_applying() {
+        with_grant_store(|store, queue, state, notices| {
+            state.borrow_mut().verify_ok = true;
+            let current = Rc::new(Cell::new(true));
+            let flag = Rc::clone(&current);
+            let got = Rc::new(Cell::new(false));
+            let slot = Rc::clone(&got);
+            store.request_grant_if(
+                Target::live(1, "ch-1"),
+                move || flag.get(),
+                move |_| slot.set(true),
+            );
+            queue.pump();
+            submit_pin(store);
+            current.set(false);
+            queue.pump();
+            assert!(!store.is_open());
+            assert!(!got.get(), "the caller is not told");
+            assert_eq!(state.borrow().grants, 0);
+            assert!(notices.0.borrow().is_empty());
+        });
+    }
+
+    #[test]
+    fn a_committed_pin_shows_its_recovery_code_after_its_grant_is_applied() {
+        with_grant_store(|store, queue, state, _| {
+            state.borrow_mut().commit_code = Some("0123456789abcdef0123456789abcdef");
+            store.show(Target::settings(), Phase::New, || {});
+            enter(store, "2468");
+            assert_eq!(store.phase(), Some(Phase::Confirm));
+            enter(store, "2468");
+            assert!(store.committing());
+            queue.pump();
+            assert_eq!(store.phase(), Some(Phase::RecoveryNotice));
+            assert_eq!(store.recovery_code(), "0123456789abcdef0123456789abcdef");
+            assert_eq!(state.borrow().grants, 1);
+        });
+    }
+
+    #[test]
+    fn a_pin_committed_while_the_window_was_hidden_waits_for_the_pin() {
+        with_grant_store(|store, queue, state, _| {
+            state.borrow_mut().commit_code = Some("0123456789abcdef0123456789abcdef");
+            store.show(Target::settings(), Phase::New, || {});
+            enter(store, "2468");
+            enter(store, "2468");
+            assert!(store.committing());
+            store.hidden();
+            queue.pump();
+            assert_eq!(store.phase(), Some(Phase::Unlock));
+            assert_eq!(store.recovery_code(), "", "private while hidden");
+            assert_eq!(state.borrow().grants, 0, "no grant is applied for it");
+            // Back on screen, the PIN is verified again and the code shows.
+            state.borrow_mut().verify_ok = true;
+            enter(store, "1234");
+            queue.pump();
+            assert_eq!(store.phase(), Some(Phase::RecoveryNotice));
+            assert_eq!(store.recovery_code(), "0123456789abcdef0123456789abcdef");
+            assert_eq!(state.borrow().grants, 1);
+        });
+    }
+
+    #[test]
+    fn a_code_committed_for_a_closed_window_shows_in_the_main_window_after_its_pin() {
+        // The recovery code must not be lost with the window that asked for
+        // the change: the main window holds it as a notice, behind the PIN.
+        let rt = nsh_core::element::Runtime::default();
+        let _entered = rt.enter();
+        let queue = Rc::new(TestQueue::default());
+        let notices = FakeNotices::default();
+        let state = Rc::new(RefCell::new(FakeState {
+            has_pin: true,
+            check_error: Some(Error::Locked),
+            commit_code: Some("0123456789abcdef0123456789abcdef"),
+            ..Default::default()
+        }));
+        let make = || {
+            ParentalStore::new(
+                FakeParental(Rc::clone(&state)),
+                QueuePort(Rc::clone(&queue)),
+                notices.clone(),
+                FakeKeyboard::default(),
+                ParentalHooks::default(),
+            )
+        };
+        let (main_owner, main) = create_root(make);
+        let (owner, store) = create_root(|| make().with_fallback(main));
+        store.show(Target::settings(), Phase::New, || {});
+        enter(store, "2468");
+        enter(store, "2468");
+        assert!(store.committing());
+        owner.dispose();
+        queue.pump();
+        assert_eq!(
+            main.phase(),
+            Some(Phase::Unlock),
+            "the main window holds the notice behind the PIN"
+        );
+        assert_eq!(
+            main.recovery_code(),
+            "",
+            "private until the PIN is verified"
+        );
+        assert_eq!(state.borrow().grants, 0, "no grant is applied for it");
+        state.borrow_mut().verify_ok = true;
+        enter(main, "1234");
+        queue.pump();
+        assert_eq!(main.phase(), Some(Phase::RecoveryNotice));
+        assert_eq!(main.recovery_code(), "0123456789abcdef0123456789abcdef");
+        main_owner.dispose();
     }
 
     #[test]

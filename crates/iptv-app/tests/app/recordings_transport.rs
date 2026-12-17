@@ -529,6 +529,7 @@ fn back_returns_to_the_library_and_delete_handles_the_playing_file_after_consent
         .unwrap()
         .id;
     step(app.press("id:video"));
+    crate::tablet_journey::back_says(&app, "Recordings");
     step(app.press("id:play-bar-back"));
     step(app.wait_for("id:recordings-screen"));
     step(app.wait_for("id:recording-return-to-player"));

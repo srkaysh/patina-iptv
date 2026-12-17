@@ -829,3 +829,30 @@ fn unblocked_custom_group_without_pin_needs_no_prompt() {
         },
     ));
 }
+
+/// A channel is blocked through its group when the group is blocked and the
+/// channel is not blocked itself. The blocking editor says so and refuses to
+/// toggle it; the channel menu's Block row reads "Block channel" and refuses
+/// the same toggle with the same notice (`stores::fakes::menu_rows_tests`).
+#[test]
+fn a_channel_blocked_through_its_group_reads_blocked_by_group_and_cannot_be_toggled() {
+    let Some(home) = isolated!() else { return };
+    let mut f = start(home, Settings::new());
+    let app = &mut f.app;
+    group(app, "News");
+    menu(app, "Group options…");
+    step(app.press("text:Block group"));
+    step(app.wait_for("text:Content blocked"));
+
+    menu(app, "Manage blocked channels…");
+    step(app.wait_for("id:organization-row-0 >> text:Blocked by group"));
+    step(app.press_key("enter"));
+    step(app.wait_for("id:app-notice >> text:This channel is blocked by a group."));
+    // Negative check after the refusal was acknowledged: nothing else moves.
+    app.assert_quiet(Duration::from_millis(100));
+    assert!(
+        app.screen()
+            .matches("id:organization-row-0 >> text:Blocked by group")
+            .unwrap()
+    );
+}

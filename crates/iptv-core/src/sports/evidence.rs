@@ -1,7 +1,7 @@
 //! Fail-closed decisions for a fixture's local broadcast evidence.
 
 use super::{
-    Event, EventKey, EventStatus, LeagueKey, TeamKey, WatchOption, WatchStatus,
+    Event, EventKey, LeagueKey, TeamKey, WatchOption, WatchStatus,
     leagues::matchup_for,
     profile::{COMPATIBILITY_TIMING, KickoffTiming},
 };
@@ -138,7 +138,7 @@ fn classify_aligned(
             evidence.station,
             StationTrust::Conflicting | StationTrust::NoGuide
         )
-        || matches!(event.status, EventStatus::Canceled | EventStatus::Postponed)
+        || event.status.is_called_off()
         || event.key.0.is_empty()
         || event.league.0.is_empty()
         || option.event != event.key

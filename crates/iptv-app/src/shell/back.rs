@@ -1,5 +1,6 @@
 //! Platform Back handler, top-level exit confirmation, and step-back routing.
 
+use iptv_presentation::play_bar::{BackDestination, back_destination};
 use nsh_core::prelude::*;
 
 use crate::ViewMode;
@@ -177,6 +178,9 @@ pub(crate) fn go_back(ui: nsh_core::prelude::Owner) -> bool {
                 .run(crate::stores::window::WindowSet::lookup)
                 .main(|main| main.favorites_editor)
                 .is_some_and(|store| store.is_open());
+        // Where the video goes back to; the play bar's label names the same.
+        let from = crate::root::play_bar::back_from(ui);
+        let to = back_destination(from);
         match (mode, crate::root::guide::focus_pane(ui), panels || menu) {
             _ if top == Some(Overlay::QuitConfirm) => desktop::quit_confirm::back(ui),
             _ if top == Some(Overlay::Leave) => {
@@ -322,16 +326,21 @@ pub(crate) fn go_back(ui: nsh_core::prelude::Owner) -> bool {
                 desktop::set_fullscreen(false);
                 true
             }
-            (ViewMode::Fullscreen, _, false) if player.recorded.with(Option::is_some) => {
+            (ViewMode::Fullscreen, _, false) if to == BackDestination::Recordings => {
                 crate::root::recordings::open(ui);
                 true
             }
             // A movie or an episode: back to its details (#147).
-            (ViewMode::Fullscreen, _, false) if crate::root::vod::return_from_player(ui) => true,
+            (ViewMode::Fullscreen, _, false)
+                if matches!(to, BackDestination::Movies | BackDestination::Shows)
+                    && crate::root::vod::return_from_player(ui) =>
+            {
+                true
+            }
             // A dialog closes, else the active tile goes full screen.
             _ if multiview::is_open(ui) => multiview::back(ui),
             // A tile watched full screen: back to the grid as it was.
-            _ if multiview::detour(ui) => multiview::resume(ui),
+            _ if from.tile => multiview::resume(ui),
             (ViewMode::Fullscreen, _, _) if startup && top.is_none() => {
                 crate::playback::player_keys::stopped(ui);
                 true
@@ -341,7 +350,11 @@ pub(crate) fn go_back(ui: nsh_core::prelude::Owner) -> bool {
                 crate::root::play_bar::hide(ui);
                 true
             }
-            (ViewMode::Fullscreen, _, false) if crate::root::sports::restore_preview(ui) => true,
+            (ViewMode::Fullscreen, _, false)
+                if to == BackDestination::Sports && crate::root::sports::restore_preview(ui) =>
+            {
+                true
+            }
             (ViewMode::Overlay, _, _) if lists::back_from_game_guide(ui) => true,
             // Hint, past program → now, guide → groups → rail → leave.
             (ViewMode::Overlay, _, _)

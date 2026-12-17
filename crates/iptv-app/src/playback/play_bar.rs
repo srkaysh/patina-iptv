@@ -265,6 +265,7 @@ fn back(
                     BackDestination::Recordings => tr("Recordings"),
                     BackDestination::Movies => tr("Movies"),
                     BackDestination::Shows => tr("Shows"),
+                    BackDestination::Sports => tr("Sports"),
                     BackDestination::Guide => tr("Guide"),
                 },
                 move || {

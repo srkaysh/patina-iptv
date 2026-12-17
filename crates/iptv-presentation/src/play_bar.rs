@@ -15,6 +15,51 @@
 pub mod layout;
 pub mod strip;
 
+use iptv_core::vod::Kind;
+
+/// What Back from full-screen video has to go back to, as plain values.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct BackFrom {
+    /// A saved recording plays.
+    pub recording: bool,
+    /// The movie or episode playing returns to its details, in this library.
+    pub title: Option<Kind>,
+    /// A multiview tile is watched full screen.
+    pub tile: bool,
+    /// The Sports hub takes the video back.
+    pub hub: bool,
+}
+
+/// Where Back from full-screen video goes (no prose).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BackDestination {
+    Recordings,
+    Movies,
+    Shows,
+    Multiview,
+    Sports,
+    Guide,
+}
+
+/// The one order Back follows. The play bar's label names the result and the
+/// Back handler goes there.
+#[must_use]
+pub fn back_destination(from: BackFrom) -> BackDestination {
+    match from {
+        BackFrom {
+            recording: true, ..
+        } => BackDestination::Recordings,
+        BackFrom {
+            title: Some(Kind::Movie),
+            ..
+        } => BackDestination::Movies,
+        BackFrom { title: Some(_), .. } => BackDestination::Shows,
+        BackFrom { tile: true, .. } => BackDestination::Multiview,
+        BackFrom { hub: true, .. } => BackDestination::Sports,
+        _ => BackDestination::Guide,
+    }
+}
+
 /// How long the bar stays after the last pointer input.
 pub const HIDE_AFTER_MS: u64 = 3_000;
 
@@ -394,5 +439,41 @@ mod tests {
         assert!(!bar.tick(3_299));
         assert!(bar.tick(3_300));
         assert_eq!(bar.focus, None);
+    }
+}
+
+#[cfg(test)]
+mod back_tests {
+    use super::{BackDestination as To, BackFrom, Kind, back_destination};
+
+    #[test]
+    fn back_goes_to_recordings_then_the_title_the_tile_the_hub_and_the_guide() {
+        // Every combination, against the first of these that applies.
+        for bits in 0..8 {
+            for title in [
+                None,
+                Some(Kind::Movie),
+                Some(Kind::Series),
+                Some(Kind::Episode),
+            ] {
+                let from = BackFrom {
+                    recording: bits & 1 != 0,
+                    title,
+                    tile: bits & 2 != 0,
+                    hub: bits & 4 != 0,
+                };
+                let order = [
+                    from.recording.then_some(To::Recordings),
+                    title.map(|kind| match kind {
+                        Kind::Movie => To::Movies,
+                        _ => To::Shows,
+                    }),
+                    from.tile.then_some(To::Multiview),
+                    from.hub.then_some(To::Sports),
+                ];
+                let to = order.into_iter().flatten().next().unwrap_or(To::Guide);
+                assert_eq!(back_destination(from), to, "{from:?}");
+            }
+        }
     }
 }

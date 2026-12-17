@@ -1443,14 +1443,29 @@ opens a player window beside the main one; they all follow the one-heard rule.
   window's stays where it was; on Hyprland each compact window gets a slot
   of its own.
 - **Now:** while the pointer moves over it, its controls show: ⇱ back to
-  the window, ✕, the previous channel, play/pause and the next channel,
-  and **Listen to this** while it is not heard. Dragging it moves it. It
-  takes the transport keys and Back; other keys do nothing there.
+  the window, ✕, play/pause, **Listen to this** while it is not heard,
+  and, while a channel plays, the previous and next channel. A movie, an
+  episode or a recording has no channel buttons; Play starts a finished
+  one again. Dragging it moves it. It takes the transport keys and Back;
+  other keys do nothing there.
 - **Now:** ⇱, Escape, Back or a double click bring the window back where
   and as it was (maximized or full screen too), the video full screen.
   Its ✕, or the system closing it (Super+W, Alt+F4), stops its playback:
   the main window comes back on its guide and Patina goes on; a player
-  window closes. Stop, multiview or the channel going away end it too.
+  window closes. Stop, multiview or nothing playing any more end it too,
+  as do the series details opening when an episode ends without autoplay;
+  with autoplay the next episode plays on in the window.
+
+### Picture in picture on Android and the iPad
+
+- **Now:** the system's window shows what plays full screen: a channel, a
+  movie, an episode or a recording. Android's has play/pause and, for a
+  channel only, the previous and next channel; the iPad's has play/pause. A
+  finished movie or recording stays in it with Play, which starts it again.
+- **Now:** when an episode ends without autoplay the window closes, since
+  it cannot show the series details that open with the next episode chosen.
+  On Android the app goes to the background and shows them when the viewer
+  returns to it; on the iPad they are on screen at once.
 
 ## Closing
 

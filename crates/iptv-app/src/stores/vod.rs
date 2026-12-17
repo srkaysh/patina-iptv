@@ -563,7 +563,7 @@ impl VodStore {
     // --- Cross-store queries/mutations used by root coordinators ---
 
     pub(crate) fn returns_to(self, key: &Key) -> bool {
-        self.screen.with(|s| s.returns_to(key))
+        self.is_live() && self.screen.with(|s| s.returns_to(key))
     }
 
     pub(crate) fn returns_to_untracked(self, key: &Key) -> bool {
@@ -1925,6 +1925,34 @@ mod tests {
         assert!(!store.returns_to_untracked(&key_a));
     }
 
+    /// Back's label asks a tracked question and the handler an untracked
+    /// one: both must say no once the store's window is gone.
+    #[test]
+    fn a_disposed_store_returns_to_no_title_for_the_label_as_for_the_handler() {
+        let rt = nsh_core::element::Runtime::default();
+        let _entered = rt.enter();
+        let (owner, store) = create_root(|| {
+            VodStore::new(
+                FakeVodPort(Rc::default()),
+                QueuePort(Rc::default()),
+                VodHooks::default(),
+            )
+        });
+        let details = show();
+        let key = details.item.key.clone();
+        // The details are open, then the title plays full screen over them.
+        store.return_from_player(details, &key, false);
+        store.screen.update(Screen::hand_to_player);
+        assert!(
+            store.returns_to_untracked(&key),
+            "the handler, while it lives"
+        );
+        assert!(store.returns_to(&key), "the label, while it lives");
+        owner.dispose();
+        assert!(!store.returns_to_untracked(&key), "the handler");
+        assert!(!store.returns_to(&key), "the label");
+    }
+
     fn show() -> Details {
         let mut item = card("series");
         item.key.kind = Kind::Series;
@@ -3096,5 +3124,32 @@ mod tests {
             "stale trailer failure from closed screen must not leak onto reopened details"
         );
         owner.dispose();
+    }
+
+    /// An episode ending without autoplay opens the series details
+    /// (`vod_episode_end.rs`); Android's and the iPad's picture-in-picture
+    /// window cannot show them.
+    #[test]
+    fn the_series_details_opening_behind_the_picture_in_picture_window_dismiss_it() {
+        use crate::playback::pip;
+        use crate::stores::fakes::playback_controllers_tests::{
+            pip::enter_system_window, with_fixture,
+        };
+
+        with_fixture(|fx| {
+            let ui = fx.owner;
+            enter_system_window(ui);
+            let dismiss = move || pip::prop(ui, 0).expect("surface 0's prop").dismiss;
+            assert_eq!(dismiss(), 0);
+
+            fx.vod.screen.update(|s| s.open = true);
+            assert_eq!(dismiss(), 1, "the host is asked to close its window");
+
+            // The host's report: the app shows again, on the screen that opened.
+            pip::on_state(ui, true, false, false);
+            assert!(pip::ui_shown(ui));
+            assert_eq!(dismiss(), 1, "asked once");
+            fx.dispose();
+        });
     }
 }

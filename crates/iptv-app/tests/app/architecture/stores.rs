@@ -923,3 +923,89 @@ fn recording_views_leave_command_policy_to_presentation() {
         }
     }
 }
+
+/// The PIN reply flow has one reader (`stores/parental.rs`), which runs the
+/// effects the machine names; no other tree builds a request, a reply or a
+/// prompt. The dialog beneath it and the machine's fields are private
+/// (the compiler's half of this lock); this is the other half, for a copy
+/// that would reach the machine's types from outside its store.
+#[test]
+fn the_parental_reply_flow_has_one_reader() {
+    const MACHINE: &str = "iptv_presentation::parental::";
+    let names: Vec<(String, &[&str])> = [
+        "Effect",
+        "Reply",
+        "RequestId",
+        "Outcome",
+        "FailureKind",
+        "Handoff",
+        "PromptState",
+    ]
+    .iter()
+    .map(|name| (format!("{MACHINE}{name}"), &["stores/parental.rs"][..]))
+    .collect();
+    let named: Vec<seams::Named> = names
+        .iter()
+        .map(|(api, expected_in)| seams::Named { api, expected_in })
+        .collect();
+    // Every store but the reader itself.
+    let mut stores = seams::shipped_files("stores/");
+    stores.retain(|file| file != "stores/parental.rs");
+    let mut scope: Vec<&str> = stores.iter().map(String::as_str).collect();
+    scope.extend([
+        "guide/**",
+        "host/**",
+        "kit/**",
+        "library_ui/**",
+        "playback/**",
+        "root/**",
+        "screens/**",
+        "shell/**",
+        "wiring/**",
+    ]);
+    seams::assert_zero(&seams::Zero {
+        label: "the parental reply flow",
+        scope: &scope,
+        names: &named,
+    });
+}
+
+/// Logic plan wave 2, lane "alias": the keys of one game are read through
+/// `EventLinks::{game_of, aliases_of, aliases_by_game, keys_of}`, never rebuilt
+/// from the raw redirect tables in a store or the window root.
+///
+/// `projected` and `projection_redirects` are still public (the runtime reads
+/// them), so the check is a Zero over the whole of `stores` and `root`. No
+/// shipped file outside that scope names them, so the positive control is a
+/// synthetic file in `screens/`: it proves the matcher sees both spellings.
+#[test]
+fn game_aliases_are_read_through_event_links() {
+    let (root, files) = app_sources();
+    let mut sources: Vec<seams::Source> = files
+        .iter()
+        .map(|file| seams::Source {
+            name: file_name(&root, file),
+            text: std::fs::read_to_string(file).unwrap(),
+        })
+        .collect();
+    sources.push(seams::Source {
+        name: "screens/alias_control.rs".to_owned(),
+        text: "fn control(links: &EventLinks, key: &EventKey) { \
+               let _ = links.projected(key); \
+               let _ = links.projection_redirects(); }"
+            .to_owned(),
+    });
+    let named = [".projected", ".projection_redirects"].map(|api| seams::Named {
+        api,
+        expected_in: &["screens/alias_control.rs"],
+    });
+    let result = seams::zero_references(
+        &sources,
+        &seams::Zero {
+            label: "the game alias reads",
+            scope: &["stores/**", "root/**"],
+            names: &named,
+        },
+    );
+    assert_eq!(result, Ok(()));
+}

@@ -1,12 +1,14 @@
 //! Baseline pins for `playback/pip.rs`.
 
 use iptv_core::capabilities::{Host, Platform};
+use iptv_core::playback::PlayerState;
 use iptv_player_mpv::PipAction;
 use iptv_presentation::channel_list::ListMode;
 use iptv_presentation::panels::Shown;
 use iptv_presentation::pip_window::Exit;
 
-use super::{FixtureStores, record_effect, with_fixture};
+use super::on_demand::{wait_for_stream, wait_native_published};
+use super::{FixtureStores, record_effect, run_headless_async, with_fixture};
 use crate::playback::{multiview, pip};
 use crate::root::{self, chrome::ChromeCommand, player::PlayerCommand};
 use crate::{Playback, ViewMode};
@@ -320,6 +322,86 @@ fn picture_in_picture_is_not_offered_with_nothing_playing() {
         ui.run(move || pip::bind(ui));
         assert!(!pip::playing(ui));
         assert!(!pip::can_enter(ui));
+        fx.dispose();
+    });
+}
+
+/// The system's window (Android's, the iPad's): the host reports it open.
+pub(crate) fn enter_system_window(ui: nsh_core::prelude::Owner) {
+    ui.run(move || pip::bind_for(ui, false));
+    pip::on_state(ui, true, false, true);
+    assert!(
+        pip::fills_app(ui) && !pip::in_window(ui),
+        "the system's window"
+    );
+}
+
+/// What the window's play/pause button sends (`PipHost.actions`): Play when
+/// the `paused` prop says paused.
+fn window_button(ui: nsh_core::prelude::Owner) -> PipAction {
+    if root::player::surface_paused(ui, 0) {
+        PipAction::Play
+    } else {
+        PipAction::Pause
+    }
+}
+
+fn a_finished_item_shows_play_and_one_press_replays_it(recording: bool) {
+    run_headless_async(move |rt| {
+        Box::pin(async move {
+            let fx = FixtureStores::new(rt);
+            let ui = fx.owner;
+            let main = fx.player.main();
+            // Through the player, so the source is published: its events
+            // and a replay count.
+            let (job, source) = super::on_demand::sample_job("Generated Recording");
+            crate::playback::player::play_recording(ui, job, source, 0);
+            wait_native_published(ui, main).await;
+            if !recording {
+                fx.player.recorded.set(None);
+                fx.player
+                    .vod
+                    .set(Some(super::on_demand::sample_vod("Generated Movie")));
+            }
+            root::chrome::apply(
+                ui,
+                ChromeCommand::ApplyMode(crate::kit::mode::Action::EnterFullscreen),
+            );
+            enter_system_window(ui);
+            assert_eq!(window_button(ui), PipAction::Pause, "it plays");
+
+            crate::playback::player::on_state(ui, 0, PlayerState::Ended);
+            assert!(main.finished.get_untracked());
+            assert_eq!(window_button(ui), PipAction::Play, "a finished item");
+
+            pip::on_action(ui, window_button(ui));
+            // A recording's source is resolved again first.
+            wait_for_stream(ui, move || !main.finished.get()).await;
+            assert_eq!(window_button(ui), PipAction::Pause);
+            fx.dispose();
+        })
+    });
+}
+
+#[test]
+fn a_finished_movie_in_the_system_window_shows_play_and_one_press_replays_it() {
+    a_finished_item_shows_play_and_one_press_replays_it(false);
+}
+
+#[test]
+fn a_finished_recording_in_the_system_window_shows_play_and_one_press_replays_it() {
+    a_finished_item_shows_play_and_one_press_replays_it(true);
+}
+
+/// Outside the system's window the prop says only what the viewer chose.
+#[test]
+fn a_finished_item_full_screen_is_not_reported_paused() {
+    with_fixture(|fx| {
+        let ui = fx.owner;
+        prime_on_demand_fullscreen(&fx, false);
+        ui.run(move || pip::bind_for(ui, false));
+        crate::playback::player::on_state(ui, 0, PlayerState::Ended);
+        assert!(!root::player::surface_paused(ui, 0));
         fx.dispose();
     });
 }

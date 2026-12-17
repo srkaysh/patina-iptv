@@ -24,6 +24,7 @@ use iptv_runtime::{
 use nsh_core::prelude::*;
 
 use crate::kit::i18n::{tr, trf};
+use crate::kit::listing_labels::PlaybackTitle;
 use crate::kit::sports_words::{SpokenMatchup, fixture_noun, label_with_lock};
 use crate::kit::tune_ticket::TuneId;
 use crate::root::live_tune::{PriorLive, channel_identity, played_live_key, tune_registered};
@@ -31,6 +32,9 @@ use crate::root::sports_tune::SportsPlaybackAction;
 use crate::shell::input::InputOwner;
 use crate::stores::sports::ChoiceOrder;
 use crate::{Playback, ViewMode};
+use iptv_presentation::sports::score_privacy::{
+    Window, WindowFacts, replay_protected, window_privacy,
+};
 use iptv_presentation::sports::watching::{GameOnScreen, GameState, LiveGame, LiveGames, Sure};
 use iptv_presentation::sports::{MatchupLabels, matchup_title};
 
@@ -565,6 +569,16 @@ fn registration(ui: Owner, selection: Selection) -> impl FnOnce(TuneId) {
     }
 }
 
+/// The game a press has handed to the player and is waiting for, and
+/// whether it will be asked about.
+#[cfg(test)]
+pub(crate) fn pending_choice_for_test(ui: Owner) -> Option<(EventKey, bool)> {
+    state(ui)?.pending.with_untracked(|slot| {
+        let selection = &slot.as_ref()?.selection;
+        Some((selection.game.event.clone(), selection.ask))
+    })
+}
+
 /// Disabling Sports may already have hidden its store. The window still
 /// owns the pending choice, and only that exact choice may be abandoned.
 pub(crate) fn abandon(ui: Owner) {
@@ -918,12 +932,53 @@ pub(crate) fn playing(ui: Owner) -> bool {
 /// Shown means shown across live Sports playback, play bar tiles, Live games,
 /// and Recently Watched. A Sports replay or Watch from kickoff keeps scores
 /// hidden for that playback even while the session shows scores.
-pub(crate) fn score_privacy(ui: Owner) -> crate::kit::listing_labels::ScorePrivacy {
-    use crate::kit::listing_labels::ScorePrivacy;
-    if replay_protects_scores(ui) {
-        return ScorePrivacy::HiddenPlayback;
+pub(crate) fn score_privacy(ui: Owner) -> iptv_presentation::sports::score_privacy::Privacy {
+    let mut facts = window_facts(ui);
+    // Read only when it can change the answer.
+    if !replay_protected(&facts)
+        && facts.session != Some(iptv_presentation::sports::Scores::Visible)
+    {
+        facts.sports_playback = sports_playback_active(ui);
     }
-    live_score_privacy(ui)
+    window_privacy(&facts)
+}
+
+/// What hooks without a window answer in tests: scores visible. The decision
+/// is asked here like everywhere else, with facts that hide nothing.
+#[cfg(any(test, feature = "test-support"))]
+pub(crate) fn visible_privacy_for_tests() -> iptv_presentation::sports::score_privacy::Privacy {
+    window_privacy(&WindowFacts {
+        window: Window::Main,
+        session: Some(iptv_presentation::sports::Scores::Visible),
+        replay_here: false,
+        replay_on_main: false,
+        sports_playback: false,
+    })
+}
+
+/// The one reader of a window's score-privacy facts. The replay flag the
+/// window kind does not read is left false, and `sports_playback` is read by
+/// the caller that needs it.
+fn window_facts(ui: Owner) -> WindowFacts {
+    let main = crate::root::sports::main_window(ui);
+    let window = if main.is_some() {
+        Window::Player
+    } else if crate::root::player::surface(ui).is_some_and(|surface| surface != 0) {
+        Window::Tile
+    } else {
+        Window::Main
+    };
+    WindowFacts {
+        window,
+        session: crate::root::sports::store(ui).map(|store| store.scores(None)),
+        // A player window plays no replay of its own, but a replay playing in
+        // the main window stays hidden in every window (owner, 2026-12-16).
+        // Waiting on a PIN, verification or the switch delay leaves the
+        // current live stream on screen; publication binds the replay.
+        replay_on_main: main.is_some_and(|main| replay_game(main).is_some()),
+        replay_here: window == Window::Main && replay_game(ui).is_some(),
+        sports_playback: false,
+    }
 }
 
 /// The game panel over playback shields a protected replay's results. The
@@ -931,22 +986,6 @@ pub(crate) fn score_privacy(ui: Owner) -> crate::kit::listing_labels::ScorePriva
 /// playing, which stays hidden there (`SportsStore::scores`).
 pub(crate) fn game_panel_hides_results(ui: Owner) -> bool {
     !crate::root::sports::visible(ui) && replay_protects_scores(ui)
-}
-
-/// The session choice for live playback, before any replay shield: Shown
-/// is visible, Hidden hides history, or playback while a game plays.
-fn live_score_privacy(ui: Owner) -> crate::kit::listing_labels::ScorePrivacy {
-    use crate::kit::listing_labels::ScorePrivacy;
-    let hidden = crate::root::sports::store(ui)
-        .is_none_or(|store| store.scores(None) == iptv_presentation::sports::Scores::Hidden);
-    if !hidden {
-        return ScorePrivacy::Visible;
-    }
-    if sports_playback_active(ui) {
-        ScorePrivacy::HiddenPlayback
-    } else {
-        ScorePrivacy::HiddenHistory
-    }
 }
 
 /// The game whose replay protects scores on the main surface, if any.
@@ -958,17 +997,7 @@ pub(super) fn protected_replay_event(ui: Owner) -> Option<EventKey> {
 }
 
 pub(super) fn replay_protects_scores(ui: Owner) -> bool {
-    // A player window plays no replay of its own, but a replay playing in the
-    // main window stays hidden in every window (owner, 2026-12-16).
-    if let Some(main) = crate::root::sports::main_window(ui) {
-        return replay_game(main).is_some();
-    }
-    if crate::root::player::surface(ui).is_some_and(|surface| surface != 0) {
-        return false;
-    }
-    // Waiting on a PIN, verification or the switch delay leaves the
-    // current live stream on screen. Publication binds the replay.
-    replay_game(ui).is_some()
+    replay_protected(&window_facts(ui))
 }
 
 /// A replay plays in this window itself. A player window follows the main
@@ -1009,18 +1038,21 @@ pub(super) fn live_game_playing_or_starting(ui: Owner) -> bool {
 /// The game playing when Back should return to the hub: one started from
 /// it, or from over the video after one that was.
 pub(crate) fn returns_to_hub(ui: Owner) -> Option<EventKey> {
-    untracked(|| {
-        let game = on_screen_game(ui)
-            .map(|(_, game)| game)
-            .or_else(|| replay_game(ui).filter(|game| game.from_hub))
-            .or_else(|| {
-                state(ui)?.pending.with(|slot| {
-                    let key = slot.as_ref()?.prior_live.as_ref()?.valid_key(ui)?;
-                    game_on(ui, key)
-                })
-            });
-        game.filter(|game| game.from_hub).map(|game| game.event)
-    })
+    untracked(|| hub_game(ui))
+}
+
+/// [`returns_to_hub`], subscribing to what it reads (the Back label).
+pub(crate) fn hub_game(ui: Owner) -> Option<EventKey> {
+    let game = on_screen_game(ui)
+        .map(|(_, game)| game)
+        .or_else(|| replay_game(ui).filter(|game| game.from_hub))
+        .or_else(|| {
+            state(ui)?.pending.with(|slot| {
+                let key = slot.as_ref()?.prior_live.as_ref()?.valid_key(ui)?;
+                game_on(ui, key)
+            })
+        });
+    game.filter(|game| game.from_hub).map(|game| game.event)
 }
 
 fn remember(ui: Owner, watch: Watch, game: Game) {
@@ -1429,17 +1461,7 @@ fn answer_keys(ui: Owner, event: &EventKey) -> Vec<EventKey> {
     let Some(store) = crate::root::sports::store(ui) else {
         return vec![event.clone()];
     };
-    let snapshot = store.snapshot();
-    let selected = snapshot.links.projected(event).unwrap_or(event);
-    std::iter::once(selected)
-        .chain(
-            snapshot
-                .links
-                .projection_redirects()
-                .filter_map(|(original, target)| (target == selected).then_some(original)),
-        )
-        .cloned()
-        .collect()
+    store.snapshot().links.keys_of(event)
 }
 
 /// Whether the viewer confirmed `event` on `channel` on this TV, and the
@@ -1905,8 +1927,7 @@ pub(crate) fn live_games(ui: Owner) -> Option<LiveGames> {
             continue;
         }
         let active = playing.as_ref().filter(|game| {
-            snapshot.links.projected(&game.event).unwrap_or(&game.event) == &event.key
-                && allowed(&game.option)
+            snapshot.links.game_of(&game.event) == &event.key && allowed(&game.option)
         });
         let mut locked = false;
         let options: Vec<_> = snapshot
@@ -2053,8 +2074,7 @@ pub(crate) fn pick(ui: Owner, event: &EventKey) {
     if untracked(|| {
         let snapshot = store.snapshot();
         on_screen_game(ui).is_some_and(|(_, game)| {
-            snapshot.links.projected(&game.event).unwrap_or(&game.event)
-                == snapshot.links.projected(event).unwrap_or(event)
+            snapshot.links.game_of(&game.event) == snapshot.links.game_of(event)
         })
     }) {
         crate::root::panels::show_playing(ui);
@@ -2149,7 +2169,6 @@ mod tests {
     use std::rc::Rc;
 
     use super::*;
-    use crate::kit::listing_labels::ScorePrivacy;
     use crate::root::live_tune::LiveTuneEpoch;
     use crate::stores::fakes::playback_controllers_tests::{
         FixtureStores,
@@ -2157,6 +2176,39 @@ mod tests {
     };
     use crate::stores::player::PlayerCommand;
     use crate::stores::shared::SharedCommand;
+
+    /// The game over video is as sure as the guide's proof first, then the
+    /// viewer's answer: the game panel's tag names them the other way round
+    /// (`stores::sports::channel_row_tests`).
+    #[test]
+    fn the_guides_proof_is_named_before_the_viewers_answer() {
+        run_seeded_async(SeedOptions::default(), |env| {
+            Box::pin(async move {
+                let fx = FixtureStores::new(Rc::clone(&env.runtime));
+                let ui = fx.owner;
+                ui.run(|| {
+                    LiveTuneEpoch::new(0).provide();
+                    provide(ui);
+                });
+                let channel =
+                    iptv_guide::combined::live_identity(&*env.runtime.schedule(), 0).unwrap();
+                let mut game = sample_game("generated-answer", channel, false);
+                confirm(
+                    ui,
+                    &game.event,
+                    &game.option.channel,
+                    game.option.airing.end(),
+                );
+                assert!(is_confirmed(ui, &game.event, &game.option.channel));
+                assert!(sure(ui, &game) == Sure::Verified);
+                game.option.status = iptv_core::sports::WatchStatus::Possible;
+                assert!(sure(ui, &game) == Sure::Confirmed);
+                unconfirm(ui, &game.event, &game.option.channel);
+                assert!(sure(ui, &game) == Sure::Unsure);
+                fx.dispose();
+            })
+        });
+    }
 
     fn sample_game(event_id: &str, channel: Identity, from_hub: bool) -> Game {
         let t = now();
@@ -2180,6 +2232,65 @@ mod tests {
             candidates: Vec::new(),
             from_hub,
         }
+    }
+
+    /// A viewer's answer saved on one listing of a merged game is found, and
+    /// taken back, from every listing of that game, and never touches another
+    /// game. Runs through `answer_keys` with a published snapshot; the state is
+    /// settled before each read (the store is published inside the window and
+    /// the runtime answers are synchronous in-memory calls: no clock, wait or
+    /// shared state; docs/test-stability.md categories 1, 4 and 5 handled by
+    /// building the store before the first read).
+    #[test]
+    fn a_viewers_answer_follows_a_merged_game_across_its_listings() {
+        use crate::stores::sports::{Hooks, Snapshot, SportsStore};
+        run_seeded_async(SeedOptions::default(), |env| {
+            Box::pin(async move {
+                let fx = FixtureStores::new(Rc::clone(&env.runtime));
+                let ui = fx.owner;
+                let channel =
+                    iptv_guide::combined::live_identity(&*env.runtime.schedule(), 0).unwrap();
+                let canonical = EventKey("generated-game-canonical".into());
+                let alias = EventKey("generated-game-alias".into());
+                let other = EventKey("generated-game-other".into());
+                ui.run(|| {
+                    provide(ui);
+                    let t = iptv_core::sports::Interval::new(now() - 600, now() + 3_600)
+                        .expect("valid interval");
+                    let store = SportsStore::new(
+                        Hooks::default(),
+                        crate::stores::surfaces::SurfacesStore::new(),
+                        now(),
+                        t,
+                        t,
+                    );
+                    crate::root::sports::provide_test_hub(store);
+                    store.publish(Some(Snapshot {
+                        links: iptv_core::sports::identity::EventLinks::default()
+                            .with_projection([(alias.clone(), canonical.clone())].into()),
+                        ..Snapshot::default()
+                    }));
+                });
+                let until = now() + 3_600;
+                // Saved on the alias listing, read from the game and back.
+                confirm(ui, &alias, &channel, until);
+                confirm(ui, &other, &channel, until);
+                for asked in [&alias, &canonical] {
+                    assert!(is_confirmed(ui, asked, &channel), "asked as {asked:?}");
+                }
+                unconfirm(ui, &canonical, &channel);
+                assert!(
+                    !is_confirmed(ui, &alias, &channel),
+                    "the alias answer is taken back"
+                );
+                assert!(!is_confirmed(ui, &canonical, &channel));
+                assert!(
+                    is_confirmed(ui, &other, &channel),
+                    "another game is untouched"
+                );
+                fx.dispose();
+            })
+        });
     }
 
     #[test]
@@ -2227,6 +2338,67 @@ mod tests {
                 assert_eq!(channel_name(ui, &option), "Local B 2:1");
                 watch.pending.set(None);
                 assert_eq!(channel_name(ui, &option), "Local B 2:1");
+                fx.dispose();
+            })
+        });
+    }
+
+    #[test]
+    fn a_choice_waiting_to_start_protects_playback_labels_when_the_session_hides_scores() {
+        use crate::stores::sports::{Hooks, SportsControl, SportsStore};
+        use iptv_presentation::sports::Scores;
+        run_seeded_async(SeedOptions::default(), |env| {
+            Box::pin(async move {
+                let fx = FixtureStores::new(Rc::clone(&env.runtime));
+                let ui = fx.owner;
+                let channel =
+                    iptv_guide::combined::live_identity(&*env.runtime.schedule(), 0).unwrap();
+                let game = sample_game("generated-live", channel, true);
+                let option = game.option.clone();
+                let (epoch, store) = ui.run(|| {
+                    let epoch = LiveTuneEpoch::new(0);
+                    epoch.provide();
+                    provide(ui);
+                    let t = option.airing;
+                    let store = SportsStore::new(
+                        Hooks::default(),
+                        crate::stores::surfaces::SurfacesStore::new(),
+                        now(),
+                        t,
+                        t,
+                    );
+                    crate::root::sports::provide_test_hub(store);
+                    (epoch, store)
+                });
+                // Only the session choice differs between the two halves.
+                if store.scores(None) == Scores::Visible {
+                    store.control(SportsControl::Scores);
+                }
+                assert_eq!(store.scores(None), Scores::Hidden);
+                let watch = state(ui).unwrap();
+                let idle = score_privacy(ui);
+                assert!(idle.hides_history(), "hidden scores hide history");
+                assert!(
+                    !idle.hides_playback(),
+                    "with no Sports playback, playback labels are not protected"
+                );
+                watch.pending.set(Some(Pending {
+                    id: epoch.begin(LiveHistoryTiming::OnFirstReady).unwrap().id,
+                    selection: Selection {
+                        game,
+                        ask: false,
+                        overlap: false,
+                        fullscreen: Some(Fullscreen::Direct),
+                        replay: false,
+                    },
+                    prior_live: None,
+                }));
+                assert!(
+                    score_privacy(ui).hides_playback(),
+                    "a Sports choice waiting to start is Sports playback"
+                );
+                watch.pending.set(None);
+                assert!(!score_privacy(ui).hides_playback());
                 fx.dispose();
             })
         });
@@ -2300,7 +2472,7 @@ mod tests {
                     crate::root::sports::follow_main_window(Owner::current(), main);
                 });
                 assert!(state(window).is_none());
-                assert_ne!(score_privacy(window), ScorePrivacy::HiddenPlayback);
+                assert!(!score_privacy(window).hides_playback());
 
                 let game = sample_game("game-replay", identity, false);
                 let archive = iptv_guide::playback::Archive {
@@ -2332,10 +2504,9 @@ mod tests {
                 }));
 
                 // The replay is the main window's, and the window asks it.
-                assert_eq!(score_privacy(main), ScorePrivacy::HiddenPlayback);
-                assert_eq!(
-                    score_privacy(window),
-                    ScorePrivacy::HiddenPlayback,
+                assert!(score_privacy(main).hides_playback());
+                assert!(
+                    score_privacy(window).hides_playback(),
                     "a replay stays hidden in every window"
                 );
                 assert!(replay_playing_here(main));
@@ -2345,7 +2516,7 @@ mod tests {
                 );
 
                 state(main).expect("main watch").replay.set(None);
-                assert_ne!(score_privacy(window), ScorePrivacy::HiddenPlayback);
+                assert!(!score_privacy(window).hides_playback());
                 window.dispose();
             })
         });

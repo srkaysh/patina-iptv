@@ -892,6 +892,62 @@ async fn rejected_live_and_independent_zaps_preserve_current_pending_preparation
     assert!(owner.drain_services());
 }
 
+/// `reserve_viewing_for` is a reserve, with the lease effects the two-phase
+/// admission documents: a pending preparation of the surface ends in an error
+/// without the provider answering (never a source), and the reservation takes
+/// a new revision, so an earlier `Held` can no longer commit. Dropping the
+/// explicit `cancel_preparation` call alone survives this test: the revision
+/// change ends the preparation about a second later (see the B1 report).
+#[tokio::test]
+async fn reserving_a_viewing_ends_the_surfaces_pending_preparation_and_bumps_its_revision() {
+    use crate::parental::{Refused, Reserved, ViewingKind, ViewingRequest};
+
+    let pending = Fixture::starting(true).await;
+    let dir = tempfile::tempdir().unwrap();
+    let owner = owner(dir.path());
+    let viewing = seed(&owner, &pending.url).await;
+    xtream_account(&owner, &viewing, &pending, "generated-viewing").await;
+    refresh_accounts(&owner.services(), owner.recordings.shared())
+        .await
+        .unwrap();
+    let id = SourceId(viewing.source);
+    let request = ViewingRequest {
+        surface: 0,
+        source: Some((id, &viewing.channel)),
+        kind: ViewingKind::Live,
+        target: None,
+    };
+    let Reserved::Held(first) = owner.reserve_viewing_for(&request, None) else {
+        panic!("the first reserve fits")
+    };
+    let prepared = tokio::spawn(owner.prepare_current_live_source(
+        0,
+        id,
+        viewing.channel.clone(),
+        source(&owner, &viewing).await,
+    ));
+    wait(|| pending.requests.load(Ordering::SeqCst) == 1).await;
+
+    let Reserved::Held(second) = owner.reserve_viewing_for(&request, None) else {
+        panic!("the second reserve replaces the first")
+    };
+    assert!(second.revision > first.revision);
+    // The provider is still holding the response: the replaced reservation
+    // must end the preparation, not the provider.
+    let ended = tokio::time::timeout(Duration::from_secs(5), prepared)
+        .await
+        .expect("the reserve ended the preparation of the viewing it replaced");
+    assert!(ended.unwrap().is_err());
+    pending.held.store(false, Ordering::SeqCst);
+    assert_eq!(
+        owner.commit_viewing(first, &request, None, None),
+        Err(Refused::Superseded)
+    );
+    assert!(owner.commit_viewing(second, &request, None, None).is_ok());
+    owner.release_viewing(0);
+    assert!(owner.drain_services());
+}
+
 #[tokio::test]
 async fn live_preparation_revalidates_enabled_membership_and_channel_authority_after_media_wait() {
     for mutation in ["disabled", "removed", "blocked", "stream"] {

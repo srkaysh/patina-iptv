@@ -1,5 +1,5 @@
 use crate::live::Identity;
-use crate::sports::{Interval, Team};
+use crate::sports::{EventStatus, Interval, Team};
 
 use super::*;
 
@@ -195,6 +195,32 @@ fn canceled_and_postponed_fixtures_revoke_admission() {
         assert_eq!(
             classify(&event, &evidence, evidence.option.airing.start()),
             WatchStatus::Restricted,
+        );
+    }
+}
+
+#[test]
+fn only_a_called_off_game_revokes_admission_whatever_the_other_statuses() {
+    // Characterizes the called-off test in `classify` for every status
+    // before the status sets move to `EventStatus` (logic plan wave 2).
+    let line = include_str!("../watch-corpus.tsv")
+        .lines()
+        .find(|line| !line.starts_with('#'))
+        .expect("a generated observation");
+    let (_, mut event, evidence, _) = corpus_case(line);
+    for (status, revoked) in [
+        (EventStatus::Scheduled, false),
+        (EventStatus::Live, false),
+        (EventStatus::Final, false),
+        (EventStatus::Unknown, false),
+        (EventStatus::Postponed, true),
+        (EventStatus::Canceled, true),
+    ] {
+        event.status = status;
+        assert_eq!(
+            classify(&event, &evidence, evidence.option.airing.start()) == WatchStatus::Restricted,
+            revoked,
+            "{status:?}"
         );
     }
 }
