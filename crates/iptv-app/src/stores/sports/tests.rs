@@ -3774,6 +3774,180 @@ fn team_feeds_bulk_save_individual_override_and_reset_keep_trust_first() {
     );
 }
 
+/// With nothing saved, OK takes the first listed feed while the panel's
+/// order, which the failover follows, puts the favorite first.
+#[test]
+fn ok_takes_the_listed_feed_where_the_panel_ranks_the_favorite_first() {
+    with_store(
+        Hooks {
+            favorite_channel: Rc::new(|option| option.name == "Generated Favorite"),
+            ..Default::default()
+        },
+        |store| {
+            let live = event("generated", -600, EventStatus::Live);
+            let listed = choice(&live, "Generated Listed");
+            let favorite = choice(&live, "Generated Favorite");
+            store.publish(Some(Snapshot {
+                events: vec![live.clone()],
+                options: vec![listed.clone(), favorite.clone()],
+                ..Snapshot::default()
+            }));
+            assert_eq!(store.preferred_live_choice(&live.key), Some(listed));
+            assert_eq!(store.choices(&live.key, ChoiceOrder::PANEL)[0], favorite);
+        },
+    );
+}
+
+#[test]
+fn a_channel_the_viewer_confirmed_leads_the_lineup_over_play_counts() {
+    with_store(
+        Hooks {
+            confirmed: Rc::new(|option| option.name == "Generated Confirmed"),
+            ..Default::default()
+        },
+        |store| {
+            let live = event("generated", -600, EventStatus::Live);
+            let mut played = choice(&live, "Generated Played");
+            played.option.status = WatchStatus::Possible;
+            played.plays = 9;
+            let mut confirmed = choice(&live, "Generated Confirmed");
+            confirmed.option.status = WatchStatus::Possible;
+            store.publish(Some(Snapshot {
+                events: vec![live.clone()],
+                options: vec![played.clone(), confirmed.clone()],
+                ..Snapshot::default()
+            }));
+            assert_eq!(store.lineup(&live.key, NOW), [confirmed, played]);
+        },
+    );
+}
+
+#[test]
+fn the_lineup_leaves_out_a_channel_that_is_not_available() {
+    with_store(
+        Hooks {
+            // What the composition root answers for a locked channel.
+            channel_available: Rc::new(|channel| Some(channel.channel != "Generated Locked")),
+            ..Default::default()
+        },
+        |store| {
+            let live = event("generated", -600, EventStatus::Live);
+            let locked = choice(&live, "Generated Locked");
+            let mut guess = choice(&live, "Generated Guess");
+            guess.option.status = WatchStatus::Possible;
+            store.publish(Some(Snapshot {
+                events: vec![live.clone()],
+                options: vec![locked, guess.clone()],
+                ..Snapshot::default()
+            }));
+            assert_eq!(store.lineup(&live.key, NOW), [guess]);
+        },
+    );
+}
+
+#[test]
+fn a_saved_channel_leads_where_the_panel_pinned_the_other_teams() {
+    let teams = [TeamKey("juniper".into()), TeamKey("cedar".into())];
+    let mut live = event("generated", -900, EventStatus::Live);
+    live.participants.push(Team {
+        key: teams[1].clone(),
+        name: "Cedar".into(),
+        initials: "CE".into(),
+        short_name: None,
+    });
+    // Only the last two can play from kickoff, so only they contend. The panel
+    // ranks every channel and pins the first team's.
+    let first = choice(&live, "Generated First");
+    let mut second = choice(&live, "Generated Second");
+    second.start_over = true;
+    let mut mapped = choice(&live, "Generated Mapped");
+    mapped.start_over = true;
+    let mut preferences = BrowsePreferences::default();
+    let mut feeds = Vec::new();
+    for (team, saved) in teams.iter().zip([&first, &second]) {
+        preferences
+            .team_channels
+            .insert(team.clone(), saved.option.channel.clone());
+        feeds.push(iptv_runtime::sports::TeamFeed {
+            channel: saved.option.channel.clone(),
+            name: saved.option.name.clone(),
+            source: saved.source.clone(),
+            team: Some(team.clone()),
+        });
+    }
+    let rule = iptv_core::sports::mappings::Binding {
+        subject: iptv_core::sports::mappings::Subject {
+            source: 1,
+            incarnation: "fixture".into(),
+            item: iptv_core::sports::mappings::Item::Group("local".into()),
+        },
+        target: iptv_core::sports::mappings::Target::Team(teams[0].clone()),
+        priority: iptv_core::sports::mappings::Priority::Preferred,
+    };
+    with_store(
+        Hooks {
+            organization: Some(preferences),
+            ..Default::default()
+        },
+        |store| {
+            store.publish(Some(Snapshot {
+                events: vec![live.clone()],
+                options: vec![first.clone(), second.clone(), mapped.clone()],
+                team_feeds: feeds,
+                feed_rules: [(mapped.option.channel.clone(), vec![rule])].into(),
+                ..Snapshot::default()
+            }));
+            assert_eq!(store.lineup(&live.key, NOW).first(), Some(&second));
+        },
+    );
+}
+
+#[test]
+fn a_saved_team_channel_ranks_above_a_preferred_mapping() {
+    let team = TeamKey("juniper".into());
+    let live = event("generated", -600, EventStatus::Live);
+    let mapped = choice(&live, "Generated Mapped");
+    let saved = choice(&live, "Generated Saved");
+    let mut preferences = BrowsePreferences::default();
+    preferences
+        .team_channels
+        .insert(team.clone(), saved.option.channel.clone());
+    with_store(
+        Hooks {
+            organization: Some(preferences),
+            ..Default::default()
+        },
+        |store| {
+            let feed = iptv_runtime::sports::TeamFeed {
+                channel: saved.option.channel.clone(),
+                name: saved.option.name.clone(),
+                source: saved.source.clone(),
+                team: Some(team.clone()),
+            };
+            let rule = iptv_core::sports::mappings::Binding {
+                subject: iptv_core::sports::mappings::Subject {
+                    source: 1,
+                    incarnation: "fixture".into(),
+                    item: iptv_core::sports::mappings::Item::Group("local".into()),
+                },
+                target: iptv_core::sports::mappings::Target::Team(team.clone()),
+                priority: iptv_core::sports::mappings::Priority::Preferred,
+            };
+            store.publish(Some(Snapshot {
+                events: vec![live.clone()],
+                options: vec![mapped.clone(), saved.clone()],
+                team_feeds: vec![feed],
+                feed_rules: [(mapped.option.channel.clone(), vec![rule])].into(),
+                ..Snapshot::default()
+            }));
+            assert_eq!(
+                store.choices(&live.key, ChoiceOrder::PANEL),
+                [saved.clone(), mapped.clone()]
+            );
+        },
+    );
+}
+
 #[test]
 fn a_preferred_live_only_feed_keeps_the_hidden_scores_start_over_prompt() {
     with_store(Hooks::default(), |store| {

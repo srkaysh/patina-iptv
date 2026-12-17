@@ -2854,7 +2854,7 @@ fn a_program_menu_replays_only_the_program_it_opened_on() {
 /// What the channel menu's Block rows read and do for a channel that is not
 /// blocked, blocked itself, or blocked only through its group (and for a
 /// group that is or is not blocked). The organization editor reads the same
-/// state as "Blocked by group" and refuses the same toggle.
+/// state as "Blocked by group"; the menu row reads it too and is disabled.
 #[component]
 fn ChannelBlockFixture() -> impl IntoElement {
     use crate::stores::menu::{MenuActivation, MenuOrgAction};
@@ -2952,18 +2952,18 @@ fn ChannelBlockFixture() -> impl IntoElement {
     );
     assert!(notices.borrow().is_empty());
 
-    // Blocked only through its group: the row still reads "Block channel"
-    // and is enabled (the organization editor reads "Blocked by group"
-    // there), and the toggle is refused with a notice.
+    // Blocked only through its group: the row reads "Blocked by group" and is
+    // disabled, as the organization editor reads it. Pressing it does
+    // nothing (the row is not offered), so there is no notice either.
     let (store, notices, actions) = rows_of(Block::Group, true);
     store.open_channel(0);
     assert_eq!(
         block_rows(store),
-        [(MenuItem::BlockChannel, "Block channel".to_owned(), true)]
+        [(MenuItem::BlockChannel, "Blocked by group".to_owned(), false)]
     );
     store.perform(MenuItem::BlockChannel, MenuActivation::SELECT);
     assert!(actions.borrow().is_empty());
-    assert_eq!(*notices.borrow(), [StoreNotice::ChannelBlockedByGroup]);
+    assert!(notices.borrow().is_empty());
 
     // A group is blocked or not, never "by a group".
     for (group_blocked, label) in [(false, "Block group"), (true, "Unblock group")] {

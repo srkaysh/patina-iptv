@@ -344,24 +344,45 @@ fn the_advance_alarm_claims_aliases_only_when_a_projected_alias_consolidates_the
     assert_eq!(claimed(&redirected, &records[0].key), []);
 }
 
+/// Owner decision 27 (alias Q1): a key both redirected and projected is
+/// impossible. The runtime builder cannot produce one: `display::consolidate`
+/// aliases only keys of the events it is given, and `project` hands it only
+/// the canonical ones (a redirected local event is skipped before it is pushed,
+/// `fixture_links.rs`); its other two sources skip keys the links know. Every
+/// builder goes through `with_projection`, which fails on such an input in
+/// debug builds, so a builder that started to produce one fails the scenarios
+/// that run it.
+#[cfg(debug_assertions)]
 #[test]
-fn a_key_both_redirected_and_projected_is_an_alias_of_two_games_but_shown_as_one() {
-    // The one input where the forward form (`game_of`) and the reverse form
-    // (`aliases_of`) disagree. The runtime builder skips such keys for two of
-    // its three sources (`fixture_links.rs:455`, `:475`); the third
-    // (`display::consolidate`) is not checked here. Reported to the lead, not
-    // decided here.
+#[should_panic(expected = "a key is both redirected and projected")]
+fn a_key_both_redirected_and_projected_is_refused() {
     let records = [
         record("game-a", Some(1)),
         record("game-b", Some(2)),
         record("game-t", Some(9)),
     ];
-    let both = EventLinks::from_verified(&records, &[link(&records[1], &records[0])])
-        .with_projection([(records[1].key.clone(), records[2].key.clone())].into());
-    let [a, b, t] = records.map(|record| record.key);
-    // Forward: `b` belongs to `a`.
-    assert_eq!(both.game_of(&b), &a);
-    // Reverse: `b` is an alias of both `a` and `t`.
-    assert_eq!(aliases(&both, &a), std::slice::from_ref(&b));
-    assert_eq!(aliases(&both, &t), [b]);
+    let [a, b, t] = records.clone().map(|record| record.key);
+    let links = EventLinks::from_verified(&records, &[link(&records[1], &records[0])]);
+    assert_eq!(links.canonical(&b), Some(&a), "b is redirected to a");
+    let _ = links.with_projection([(b, t)].into());
+}
+
+#[test]
+fn a_redirected_key_and_a_projected_key_can_share_a_game() {
+    // The allowed shape: b is redirected to a, and a separate key u is
+    // projected onto a; both are shown as a, forward and reverse alike.
+    let records = [
+        record("game-a", Some(1)),
+        record("game-b", Some(2)),
+        record("game-u", Some(3)),
+    ];
+    let [a, b, u] = records.clone().map(|record| record.key);
+    let links = EventLinks::from_verified(&records, &[link(&records[1], &records[0])])
+        .with_projection([(u.clone(), a.clone())].into());
+    for key in [&b, &u] {
+        assert_eq!(links.game_of(key), &a);
+    }
+    let mut shown = aliases(&links, &a);
+    shown.sort();
+    assert_eq!(shown, [b, u]);
 }

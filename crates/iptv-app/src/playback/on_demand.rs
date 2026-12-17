@@ -6,6 +6,14 @@ pub fn active(owner: Owner) -> bool {
     crate::root::player::is_on_demand(owner)
 }
 
+/// Whether Play means play again: the title here ran to its end, on a stream
+/// the native player published. Reactive.
+pub(crate) fn can_replay(owner: Owner) -> bool {
+    crate::root::player::try_player(owner).is_some_and(|player| {
+        active(owner) && player.main().finished.get() && player.main().native_published()
+    })
+}
+
 pub(crate) fn replay_controls(owner: Owner) -> bool {
     crate::root::player::facts(owner).is_some_and(crate::stores::player::PlaybackFacts::is_replay)
 }

@@ -1069,6 +1069,11 @@ mod hidden_window {
     }
 
     fn start_two_window_parental_fixture(home: &crate::isolated::Home) -> Headless {
+        two_window_fixture(home, "https://example.test/generated.m3u")
+    }
+
+    /// The fixture over a playlist at `location`.
+    fn two_window_fixture(home: &crate::isolated::Home, location: &str) -> Headless {
         use iptv_core::parental::Target;
         use iptv_providers::{
             SecretUrl,
@@ -1082,7 +1087,7 @@ mod hidden_window {
             .add_source(&Source {
                 name: "Generated parental owner".into(),
                 config: SourceConfig::M3u(M3uSourceConfig {
-                    location: SecretUrl::new("https://example.test/generated.m3u"),
+                    location: SecretUrl::new(location),
                     user_agent: None,
                     referrer: None,
                     origin: None,
@@ -1158,6 +1163,46 @@ mod hidden_window {
             step(app.press(&format!("{root} >> id:parental-layer >> text:{digit}")));
         }
         step(app.press(&format!("{root} >> id:parental-layer >> text:Continue")));
+    }
+
+    /// The provider edits a channel's record (a new logo; same source, same
+    /// key) while the PIN prompt for it is open: entering the PIN still plays
+    /// the channel (decision 26: a live choice is judged by its live identity,
+    /// not by the whole record). The refresh is held at the provider until the
+    /// prompt is up; the playlist it brings also adds "Local D", the signal
+    /// that the new catalog replaced the old one before the PIN is entered.
+    #[test]
+    fn a_channel_record_edited_while_its_pin_prompt_is_open_still_plays_after_the_pin() {
+        let Some(home) = isolated!() else { return };
+        let edited: &'static str = Box::leak(
+            format!(
+                "{}#EXTINF:-1 group-title=\"Sport\",Local D\nhttp://example.test/d\n",
+                personalization::M3U.replace("logo.svg", "edited-logo.svg")
+            )
+            .into_boxed_str(),
+        );
+        let (url, release) = crate::combined_playlists::held_playlist(edited);
+        let mut app = two_window_fixture(&home, &url);
+        crate::cov_data::rail(&mut app, "Playlists");
+        crate::cov_data::act(&mut app, "Generated parental owner", "Refresh now");
+        crate::cov_data::to_guide(&mut app);
+        step(app.press("id:app-ui >> id:guide-row >> text:Local A"));
+        step(app.wait_for_within(
+            "id:app-ui >> id:parental-layer >> text:Enter parental PIN",
+            Duration::from_secs(20),
+        ));
+        assert!(!iptv_app::player_has_source(0));
+        // The provider answers: the edited record replaces the catalog.
+        let (released, signal) = &*release;
+        *released.lock().unwrap() = true;
+        signal.notify_all();
+        step(app.wait_for_import("id:app-ui >> id:guide-row >> text:Local D"));
+        press_window_pin(&mut app, "id:app-ui", "2468");
+        step(app.wait_outside(
+            "the channel plays after the PIN",
+            Duration::from_secs(10),
+            || iptv_app::player_has_source(0),
+        ));
     }
 
     #[test]
