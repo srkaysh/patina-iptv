@@ -63,6 +63,7 @@ python3 tools/ci/test-bootstrap.py
 python3 tools/ci/test-pins.py
 python3 tools/ci/test-android-changes.py
 python3 tools/ci/test-adb-timeout.py
+python3 tools/ci/test-smoke-waits.py
 python3 tools/ci/test-android-lifecycle.py
 python3 tools/ci/test-android-artifacts.py
 python3 tools/ci/test-publish-release.py
