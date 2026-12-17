@@ -102,6 +102,15 @@ impl PlaylistKind {
     }
 }
 
+/// Where a field's characters are on screen.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Shown {
+    /// At rest, in a form's row.
+    Form,
+    /// In the text entry, while they are typed.
+    Typing,
+}
+
 /// One input of the parameters form.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum Field {
@@ -124,12 +133,20 @@ pub enum Field {
 impl Field {
     const COUNT: usize = 10;
 
-    /// Never shown in `Debug`; the shell masks it on screen.
+    /// Whether the shell hides this field's characters there: the one list
+    /// of a playlist's secrets, for adding and editing. A username can be
+    /// read while it is typed.
+    pub fn is_masked(self, shown: Shown) -> bool {
+        match self {
+            Field::Password | Field::Mac | Field::Serial => true,
+            Field::Username => shown == Shown::Form,
+            _ => false,
+        }
+    }
+
+    /// Never shown in `Debug` or put back into a text entry.
     pub fn is_secret(self) -> bool {
-        matches!(
-            self,
-            Field::Username | Field::Password | Field::Mac | Field::Serial
-        )
+        self.is_masked(Shown::Form)
     }
 
     pub fn is_url(self) -> bool {
@@ -2517,6 +2534,14 @@ mod tests {
             .filter(|f| f.is_secret())
             .collect();
         assert_eq!(secret, [Username, Password, Mac, Serial]);
+        let masked = |shown| -> Vec<Field> {
+            FIELDS_BY_INDEX
+                .into_iter()
+                .filter(|f| f.is_masked(shown))
+                .collect()
+        };
+        assert_eq!(masked(Shown::Form), [Username, Password, Mac, Serial]);
+        assert_eq!(masked(Shown::Typing), [Password, Mac, Serial]);
         for (i, field) in FIELDS_BY_INDEX.iter().enumerate() {
             assert_eq!(*field as usize, i, "index table in sync");
         }

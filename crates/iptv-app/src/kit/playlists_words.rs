@@ -5,7 +5,7 @@ use crate::kit::i18n::{clock_style, tr, trf};
 use iptv_library::{ImportErrorKind, Playlist};
 use iptv_presentation::library::details::{Form, Param};
 use iptv_presentation::library::playlists::{Act, Layer, Notice};
-use iptv_presentation::wizard::{FailureKind, ImportFailure, ImportProgress};
+use iptv_presentation::wizard::{FailureKind, ImportFailure, ImportProgress, Shown};
 use iptv_providers::model::SourceKind;
 
 /// Portable view of a playlist's in-flight or last-completed activity.
@@ -305,7 +305,7 @@ pub fn param_placeholder(p: Param, prefilled: bool) -> &'static str {
 /// without accounts or tokens.
 pub fn param_value(form: &Form, p: Param) -> String {
     let value = form.value(p);
-    if p.secret() {
+    if p.field().is_masked(Shown::Form) {
         "••••••••".to_owned()
     } else if p.is_link() {
         masked_link(&value)
@@ -506,7 +506,9 @@ mod tests {
     fn actions_notices_and_details() {
         use iptv_presentation::library::details::Form;
         use iptv_providers::Secret;
-        use iptv_providers::model::{Source, SourceConfig, XtreamCredentials};
+        use iptv_providers::model::{
+            MacAddress, Source, SourceConfig, StalkerCredentials, XtreamCredentials,
+        };
         assert_eq!(kind(SourceKind::M3u), "M3U playlist");
         assert_eq!(kind(SourceKind::Stalker), "Stalker portal");
         assert_eq!(channels(2), "2 channels");
@@ -564,6 +566,24 @@ mod tests {
             param_value(&form, Param::Server),
             "http://panel.example.test:8080/"
         );
+        let portal = Form::new(
+            SourceId(2),
+            Source {
+                name: "Synthetic".into(),
+                config: SourceConfig::Stalker(StalkerCredentials {
+                    portal_url: "http://portal.example.test/c/".into(),
+                    mac: MacAddress::parse("00:1A:79:00:00:01").expect("synthetic MAC"),
+                    serial: None,
+                    device_id: None,
+                    device_id2: None,
+                    signature: None,
+                    signature2: None,
+                    login: None,
+                    password: None,
+                }),
+            },
+        );
+        assert_eq!(param_value(&portal, Param::Mac), "••••••••");
         // A link without a scheme keeps its host and path.
         assert_eq!(
             masked_link("panel.example.test/x?a=1&&b"),
