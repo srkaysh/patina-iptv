@@ -58,14 +58,15 @@ use nsh_core::prelude::*;
 
 use crate::ViewMode;
 
-/// A local channel plays full screen: what the window would show.
+/// A local channel, movie, episode or recording plays full screen: what
+/// the window would show.
 pub(crate) fn playing(ui: nsh_core::prelude::Owner) -> bool {
     playing_locally(ui, super::player::cast_playback(ui))
 }
 
 fn playing_locally(ui: Owner, cast: crate::wiring::cast_playback::CastPlayback) -> bool {
     crate::root::chrome::mode(ui) == ViewMode::Fullscreen
-        && crate::root::player::playing(ui).is_some()
+        && crate::root::player::has_active_playback(ui)
         && cast.restriction().is_none()
 }
 
@@ -108,7 +109,8 @@ pub fn can_enter(ui: nsh_core::prelude::Owner) -> bool {
 }
 
 /// The desktops: their window can (Android's host reports its own), and
-/// closes when nothing plays any more or multiview opens.
+/// closes when nothing plays any more, multiview opens or the series
+/// details open over it.
 pub fn bind(ui: nsh_core::prelude::Owner) {
     if !crate::host::DESKTOP {
         // Android and the iPad report through their persistent player. Other
@@ -124,8 +126,13 @@ pub fn bind(ui: nsh_core::prelude::Owner) {
     // leaves to its tile.
     let was = std::cell::Cell::new(false);
     effect(move || {
-        let gone =
-            crate::root::player::playing(ui).is_none() || crate::playback::multiview::is_open(ui);
+        // The movies and shows screen opening over the window (the ended
+        // episode's series details) is the app asking to be seen.
+        let gone = !crate::root::player::has_active_playback(ui)
+            || crate::playback::multiview::is_open(ui)
+            || crate::wiring::navigation::overlay_open(ui, |o| {
+                o == crate::kit::overlay::Overlay::Vod
+            });
         let became = !was.replace(gone) && gone;
         if became && crate::root::pip::in_window_untracked(ui) {
             log::info!("iptv pip: nothing for the window to show");
@@ -208,7 +215,7 @@ fn report(ui: nsh_core::prelude::Owner, active: bool) {
     on_state(ui, true, false, active);
 }
 
-/// Surface `surface`'s `pip` prop: `{auto, enter, window}` for surface 0,
+/// Surface `surface`'s `pip` prop: `{auto, enter, window, channels}` for surface 0,
 /// null for the others. `window` is always false now: a desktop's compact
 /// window is the player's own, so no other view draws it.
 pub fn prop(ui: nsh_core::prelude::Owner, surface: usize) -> Option<iptv_player_mpv::PipProps> {
@@ -223,6 +230,7 @@ pub fn prop(ui: nsh_core::prelude::Owner, surface: usize) -> Option<iptv_player_
         auto,
         enter,
         window: false,
+        channels: !crate::root::player::is_on_demand(ui),
     })
 }
 

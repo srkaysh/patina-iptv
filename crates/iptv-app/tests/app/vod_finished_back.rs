@@ -29,8 +29,9 @@ fn dedicated_pause_keeps_a_finished_movie_closed() {
     finished_movie(home, true);
 }
 
-fn finished_movie(home: crate::isolated::Home, pause_after_end: bool) {
-    let server = Server::start(&[("/player_api.php", SERIES_INFO.into())]);
+/// A generated library: one live channel and the movie "Generated Aurora",
+/// resume and autoplay off, served by `server`.
+pub(crate) fn seed_movie(home: &crate::isolated::Home, server: &Server) {
     let root = crate::isolated::data_dir(home.path());
     std::fs::create_dir_all(&root).unwrap();
     let mut settings = iptv_settings::Settings::new();
@@ -78,6 +79,11 @@ fn finished_movie(home: crate::isolated::Home, pause_after_end: bool) {
         )
         .unwrap();
     drop(store);
+}
+
+fn finished_movie(home: crate::isolated::Home, pause_after_end: bool) {
+    let server = Server::start(&[("/player_api.php", SERIES_INFO.into())]);
+    seed_movie(&home, &server);
     // A tablet on its side (1920 × 1200 px at 1.5).
     let mut config = EngineConfig {
         viewport: Size::new(px(1280.0), px(800.0)),
