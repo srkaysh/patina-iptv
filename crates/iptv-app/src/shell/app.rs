@@ -940,7 +940,10 @@ fn ready_app(
 }
 
 #[cfg(test)]
-pub(crate) use window_test::{install_main_for_window_test, install_secondary_for_window_test};
+pub(crate) use window_test::{
+    dispose_main_windows_for_window_test, install_main_for_window_test,
+    install_secondary_for_window_test,
+};
 
 fn install_secondary_window_stores(
     local: nsh_core::prelude::Owner,
@@ -1638,8 +1641,30 @@ mod window_test {
     #[derive(Clone)]
     struct SecondaryConstructionProbe(Rc<dyn Fn(Owner)>);
 
+    thread_local! {
+        /// The main windows this thread's test installed, so the test's
+        /// one-main-window lock can dispose them however the test ends.
+        static MAIN_WINDOWS: std::cell::RefCell<Vec<Owner>> = const { std::cell::RefCell::new(Vec::new()) };
+    }
+
     pub(crate) fn install_main_for_window_test() {
+        MAIN_WINDOWS.with(|windows| windows.borrow_mut().push(Owner::current()));
         let _ = ready_app(stored(None), signal(None), signal(false));
+    }
+
+    /// Disposes the main windows this thread installed and has not disposed
+    /// (a failed test leaves them): each holds the process-wide diagnostics
+    /// storage for its data directory until its owner is disposed.
+    pub(crate) fn dispose_main_windows_for_window_test() {
+        for window in MAIN_WINDOWS
+            .with(|windows| windows.take())
+            .into_iter()
+            .rev()
+        {
+            if window.is_live() {
+                window.dispose();
+            }
+        }
     }
 
     pub(crate) fn install_secondary_for_window_test(
