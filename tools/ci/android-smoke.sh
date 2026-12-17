@@ -105,6 +105,13 @@ host_snapshot() {
     grep -E '^(MemTotal|MemAvailable|SwapFree):' /proc/meminfo
     top -b -H -n 1 | head -n 60
     ps -L -o pid,tid,stat,pcpu,time,wchan:32,comm -p "$(pgrep -d, -f qemu-system)"
+    # The fixture server the guest reaches as 10.0.2.2: alive, and answering from here?
+    echo "-- mock server, port $port"
+    if pgrep -f 'tools/mock-server.py' >/dev/null; then echo "process: alive"; else echo "process: none"; fi
+    echo "connections by state:"
+    ss -Htn "sport = :$port" | awk '{ n[$1]++ } END { for (s in n) print "  " s, n[s]; if (!NR) print "  none" }'
+    curl -sS -m 3 -o /dev/null -w 'host fetch of the playlist: http %{http_code} in %{time_total}s\n' \
+      "http://127.0.0.1:$port/iptv/playlist.m3u" || echo "host fetch of the playlist failed: $?"
     echo "-- adb devices"
     adb devices -l || echo "failed: $?"
     echo "-- emulator console"
@@ -130,6 +137,18 @@ guest_evidence() {
   adb logcat -d -b main,system,crash,events -v threadtime > "$out/logcat-at-failure.log" || true
   adb shell dumpsys activity lastanr > "$out/last-anr.log" || true
   adb shell dumpsys dropbox --print > "$out/dropbox-at-failure.log" || true
+  # Whether the guest can reach the fixture server now, and over which network:
+  # a failed connect with the server alive here is the emulator's network.
+  {
+    echo "== guest network at failure"
+    adb shell 'ip route; ip -brief addr' || echo "failed: $?"
+    adb shell dumpsys connectivity | grep -E 'Active default network|NetworkAgentInfo\{.*(WIFI|MOBILE)|validated|mDefaultNetwork' | head -20 || true
+    if adb shell "nc -w 3 10.0.2.2 $port </dev/null" >/dev/null 2>&1; then
+      echo "guest connect to 10.0.2.2:$port: ok"
+    else
+      echo "guest connect to 10.0.2.2:$port: failed"
+    fi
+  } > "$out/guest-network-at-failure.log" 2>&1 || true
   adb shell top -b -H -n 1 -m 40 > "$out/guest-top-at-failure.log" || true
   # A system_server lock held for seconds names what every waiting command
   # waited on, as the recents snapshot did in #445: the first wait per holder.
@@ -150,6 +169,11 @@ fail() {
   adb shell dumpsys activity -p "$pkg" activities > "$out/activities-at-failure.log" 2>/dev/null || true
   [ "$guest" = silent ] || guest_evidence
   mark || true
+  # Named in the job log: a network drop reads differently from a stalled app.
+  if [ -s "$out/network.log" ]; then
+    echo "guest network events (network.log, newest last):" >&2
+    tail -8 "$out/network.log" | cut -c1-200 >&2 || true
+  fi
   echo "last app log lines:" >&2
   tail -20 "$out/app.log" >&2 || true
   exit 1
@@ -170,9 +194,17 @@ checked_log_match() {
   (( result[1] == 1 )) || fail "cannot search app log during $phase (status ${result[1]})"
   return 1
 }
+# The guest's network changes, from the system log: Wi-Fi beacon loss, the
+# supplicant's disconnects and connects, and the default network's switches.
+# The emulator's Wi-Fi can drop for seconds on a loaded host while the fixture
+# server is fine, and the app's connections then fail at once (#1182 tablet
+# smoke); the clearing buffers must not take that with them.
+net_pattern='CTRL-EVENT-(BEACON-LOSS|DISCONNECTED|CONNECTED)|Switching to new default network|\] (disconnected|connected), was satisfying'
+net_events() { adb logcat -d -b main,system -v threadtime -e "$net_pattern" | tr -d '\r'; }
 # Keeps the logs so far ($out) and starts afresh.
 mark() {
   applog >> "$out/app.log"
+  net_events >> "$out/network.log" || true
   # Dedicated fresh validation profile and synthetic media only. Preserve codec
   # causes before clearing buffers; the app's redacted error code alone cannot
   # distinguish an emulator renderer failure from a playback regression.
@@ -189,6 +221,21 @@ mark() {
 expect() {
   local pattern=$1 limit=${2:-30} start=$SECONDS
   while ! applog | grep -E "$pattern" >/dev/null; do
+    alive || fail "the app is not running (waiting for: $pattern)"
+    [ $((SECONDS - start)) -lt "$limit" ] || fail "no '$pattern' within ${limit}s"
+    pause 0.5
+  done
+  echo "  ok: $(applog | grep -E -m1 "$pattern" | sed 's/^.*: iptv/iptv/')"
+}
+# Like expect, and still no retry, but a line matching $3 ends the wait with it:
+# the outcome the step waits for can no longer come, so waiting out $2 only
+# hides the cause (#1182: a refresh that failed on a dropped network took 180 s to report).
+expect_unless() {
+  local pattern=$1 limit=$2 refusal=$3 start=$SECONDS line
+  while ! applog | grep -E "$pattern" >/dev/null; do
+    if line=$(applog | grep -E "$refusal" | sed -n 1p); then
+      fail "'$pattern' can no longer come: ${line#*: }"
+    fi
     alive || fail "the app is not running (waiting for: $pattern)"
     [ $((SECONDS - start)) -lt "$limit" ] || fail "no '$pattern' within ${limit}s"
     pause 0.5
@@ -736,7 +783,7 @@ pause 1
 # The context menu starts on Rename, then Delete, then Refresh now.
 keys KEYCODE_DPAD_DOWN KEYCODE_DPAD_DOWN KEYCODE_DPAD_CENTER
 expect "iptv playlists: refresh $source_id([^0-9]|$)" 10
-expect 'iptv data: refreshed ImportCounts' 180
+expect_unless 'iptv data: refreshed ImportCounts' 180 'iptv data: refresh failed|import failed'
 assert_resume "$before_refresh" "playback refresh"
 # A refresh keeps the persistent player running; it need not emit ready again.
 if checked_log_match -E 'iptv player 0 (open:|error)'; then

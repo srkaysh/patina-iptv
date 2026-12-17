@@ -223,6 +223,7 @@ class FailureEvidence(unittest.TestCase):
             root = Path(temporary)
             script = '''
 pkg=com.synthetic.patina
+port=8089
 out=$FAILURE_CASE
 phase="generated step"
 adb() {
@@ -237,7 +238,9 @@ adb() {
 # Host tools are not under test.
 top() { :; }
 ps() { :; }
-pgrep() { :; }
+pgrep() { return 1; }
+ss() { :; }
+curl() { echo "generated fetch failure" >&2; return 7; }
 pause() { sleep 0.05; }
 mark() { echo "$phase|mark" >> "$out/calls.txt"; }
 ''' + FAILURE[0] + '''
@@ -260,6 +263,13 @@ fail "generated failure"
         self.assertIn("guest answering", result.stderr)
         self.assertEqual(host.count("no guest answer"), 2)
         self.assertIn("generated uptime", host)
+        # The fixture server's liveness is read from the host, with the guest silent or not.
+        self.assertIn("-- mock server, port 8089\nprocess: none", host)
+        self.assertIn("host fetch of the playlist failed: 7", host)
+        # An answering guest is asked whether it reaches the server, after the logcat read.
+        probe = [i for i, (phase, command) in enumerate(calls) if "nc -w 3 10.0.2.2 8089" in command]
+        self.assertEqual(len(probe), 1, calls)
+        self.assertEqual(calls[probe[0]][0], "failure evidence")
         commands = [command for _, command in calls]
         # The host and the emulator console are read before waiting on the guest.
         self.assertLess(commands.index("emu avd status"),
@@ -275,6 +285,8 @@ fail "generated failure"
         self.assertIn("guest silent", result.stderr)
         self.assertIn("after waiting, guest silent", host)
         self.assertNotIn("failure evidence", [phase for phase, _ in calls])
+        self.assertFalse([command for _, command in calls if "nc -w 3" in command], "probed a silent guest")
+        self.assertIn("-- mock server, port 8089", host)
         # The short captures are still attempted.
         self.assertIn(["failure diagnostics", "exec-out screencap -p"], calls)
         self.assertIn(["failure diagnostics", "mark"], calls)
