@@ -1441,6 +1441,9 @@ mod tests {
 
     use super::*;
 
+    /// A saved order: the list's kind, its ids before and after.
+    type SavedOrder = (Kind, Vec<String>, Vec<String>);
+
     #[derive(Default)]
     struct FakeState {
         playlists: RefCell<Vec<Playlist>>,
@@ -1463,7 +1466,7 @@ mod tests {
         renamed: RefCell<Vec<(SourceId, Kind, String, String)>>,
         renamed_incarnations: RefCell<Vec<String>>,
         moved_favorites: RefCell<Vec<(String, usize)>>,
-        saved_orders: RefCell<Vec<(Kind, Vec<String>, Vec<String>)>>,
+        saved_orders: RefCell<Vec<SavedOrder>>,
         stored_edits: RefCell<Vec<CoreEdit>>,
         set_blocks: RefCell<Vec<(BlockKind, String, bool)>>,
     }
