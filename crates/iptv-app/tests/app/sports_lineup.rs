@@ -391,3 +391,146 @@ fn the_feed_the_viewer_confirmed_leads_the_strip() {
     open_live_games(app);
     assert!(app.screen().matches(&candidate_tile(second)).unwrap());
 }
+
+#[test]
+fn play_counts_do_not_move_the_strips_unverified_feed() {
+    let Some(home) = sports_home!() else { return };
+    let server = streams();
+    let playlist = home.path().join("synthetic.m3u");
+    let order = std::cell::OnceCell::new();
+    let mut fixture = launch_prepared(
+        home,
+        &server,
+        false,
+        two_candidates(crate::support::now()),
+        |path, source| {
+            // The viewer has watched only the later listed of the two candidates.
+            let feeds = order.get_or_init(|| by_id(&playlist, ["Local A", "Local C"]));
+            let mut store = crate::isolated::open_database(path).unwrap();
+            let lines = std::fs::read_to_string(&playlist).unwrap();
+            let channels = iptv_providers::m3u::parse_m3u(&lines).channels.items;
+            let watched = channels.iter().find(|channel| channel.name == feeds[1].0);
+            let now = crate::support::now();
+            store
+                .record_watch(
+                    source,
+                    &watched.unwrap().id,
+                    iptv_providers::model::ContentKind::Live,
+                    now,
+                    None,
+                )
+                .unwrap();
+        },
+        |_| {},
+    );
+    let [(first, _), _] = order.get().expect("the lineup was written").clone();
+    let app = &mut fixture.app;
+    watch_from_the_hub(app);
+    open_live_games(app);
+    assert!(app.screen().matches(&candidate_tile(first)).unwrap());
+}
+
+/// Gives the later listed of the two verified feeds an archive, so that it
+/// alone can play from kickoff. The launcher has imported the lineup by now, so
+/// the catalog is replaced, not the playlist.
+fn archive_the_second_feed(
+    playlist: &std::path::Path,
+    path: &std::path::Path,
+    source: iptv_store_sqlite::SourceId,
+    second: &str,
+) {
+    let mut channels =
+        iptv_providers::m3u::parse_m3u(&std::fs::read_to_string(playlist).unwrap()).channels;
+    let lines = std::fs::read_to_string(playlist).unwrap();
+    let named = format!(",{second}");
+    let rewritten: String = lines
+        .lines()
+        .map(|line| {
+            if line.ends_with(&named) {
+                line.replace(
+                    "group-title=\"Generated\"",
+                    "group-title=\"Generated\" catchup=\"shift\" catchup-days=\"2\"",
+                ) + "\n"
+            } else {
+                format!("{line}\n")
+            }
+        })
+        .collect();
+    let parsed = iptv_providers::m3u::parse_m3u(&rewritten);
+    channels.items = parsed.channels.items;
+    crate::isolated::open_database(path)
+        .unwrap()
+        .replace_catalog(source, &parsed.groups, &channels.items, &[], &[])
+        .unwrap();
+}
+
+#[test]
+fn with_scores_hidden_the_strip_keeps_the_first_feed_though_the_other_can_replay() {
+    let Some(home) = sports_home!() else { return };
+    let server = streams();
+    let playlist = home.path().join("synthetic.m3u");
+    let order = std::cell::OnceCell::new();
+    let mut fixture = launch_prepared(
+        home,
+        &server,
+        false,
+        two_feeds(crate::support::now()),
+        |path, source| {
+            order.get_or_init(|| {
+                let feeds = by_id(&playlist, FEEDS);
+                archive_the_second_feed(&playlist, path, source, feeds[1].0);
+                feeds
+            });
+        },
+        |_| {},
+    );
+    let [(first, _), _] = order.get().expect("the lineup was written").clone();
+    let app = &mut fixture.app;
+
+    // A feed that can replay makes hub OK ask; the game is half an hour in.
+    let opens = iptv_app::player_opens(0);
+    open_rail_item(app, "Sports hub");
+    wait_text(app, "sports-focused-event", CURRENT_GAME);
+    select(app);
+    step(app.press("id:sports-start-over >> role:button[Watch live]"));
+    step(app.run_for(DELAY));
+    wait_open(app, opens);
+    step(app.wait_for_gone("id:sports-screen", WAIT));
+
+    // The other game plays, so this one's tile is chosen afresh.
+    open_live_games(app);
+    let switched = iptv_app::player_opens(0);
+    step(app.press_key("enter"));
+    wait_open(app, switched);
+    wait_text(app, "player-banner-game", OTHER_GAME);
+    open_live_games(app);
+    assert_eq!(named(app, false), first);
+}
+
+#[test]
+fn the_strip_never_names_a_hidden_channel() {
+    let Some(home) = sports_home!() else { return };
+    let server = streams();
+    let playlist = home.path().join("synthetic.m3u");
+    // Local C alone may be showing the other game, and the viewer hid it.
+    let mut fixture = launch_prepared(
+        home,
+        &server,
+        false,
+        two_live_games(crate::support::now(), false),
+        |path, source| {
+            let lines = std::fs::read_to_string(&playlist).unwrap();
+            let channels = iptv_providers::m3u::parse_m3u(&lines).channels.items;
+            let hidden = channels.iter().find(|channel| channel.name == "Local C");
+            let mut store = crate::isolated::open_database(path).unwrap();
+            store.set_hidden(source, &hidden.unwrap().id, true).unwrap();
+        },
+        |_| {},
+    );
+    let app = &mut fixture.app;
+    watch_from_the_hub(app);
+    open_live_games(app);
+    for channel in ["Local A", "Local B", "Local C"] {
+        assert!(!app.screen().matches(&candidate_tile(channel)).unwrap());
+    }
+}
