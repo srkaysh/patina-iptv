@@ -58,6 +58,7 @@ impl VerifiedGrant {
 /// can only come from the gate.
 #[cfg(feature = "test-support")]
 impl VerifiedGrant {
+    #[doc(hidden)]
     pub fn for_test(target: Target) -> Self {
         Self::new(target, 0, 0, 0)
     }
@@ -65,6 +66,7 @@ impl VerifiedGrant {
 
 #[cfg(feature = "test-support")]
 impl CommittedCredential {
+    #[doc(hidden)]
     pub fn for_test(recovery_code: Zeroizing<String>, target: Target) -> Self {
         Self::new(recovery_code, VerifiedGrant::for_test(target))
     }
