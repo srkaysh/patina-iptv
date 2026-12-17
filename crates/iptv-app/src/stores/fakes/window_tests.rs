@@ -251,12 +251,26 @@ fn one_main_window() -> std::sync::MutexGuard<'static, ()> {
 /// activated for a directory that is about to be removed, and the next main
 /// window of the process, in another test, would trip the directory check
 /// and fail with it: one broken test reported as several.
+///
+/// A test whose windows outlive its function holds the one-main-window lock
+/// here too, so the lock is released only after the windows are gone.
 #[derive(Default)]
-struct Windows(Vec<Owner>);
+struct Windows {
+    owners: Vec<Owner>,
+    /// Released after the owners are disposed (fields drop after `drop`).
+    _lock: Option<std::sync::MutexGuard<'static, ()>>,
+}
 
 impl Windows {
+    fn holding(lock: std::sync::MutexGuard<'static, ()>) -> Self {
+        Self {
+            owners: Vec::new(),
+            _lock: Some(lock),
+        }
+    }
+
     fn adopt(&mut self, window: Owner) -> Owner {
-        self.0.push(window);
+        self.owners.push(window);
         window
     }
 }
@@ -264,7 +278,7 @@ impl Windows {
 impl Drop for Windows {
     fn drop(&mut self) {
         // Secondary windows first, as the tests do themselves.
-        for window in self.0.drain(..).rev() {
+        for window in self.owners.drain(..).rev() {
             if window.is_live() {
                 window.dispose();
             }
@@ -274,8 +288,8 @@ impl Drop for Windows {
 
 fn a_secondary_cannot_resolve_the_main_store_set() {
     // Held until the windows are disposed, which happens in the deferred
-    // checks below, after this function has returned.
-    let main_window = one_main_window();
+    // checks below, after this function has returned, or when they fail.
+    let mut windows = Windows::holding(one_main_window());
     let directory = tempfile::tempdir().unwrap();
     let mut ports = iptv_runtime::Ports::new(directory.path().to_owned(), |_| {
         Ok(iptv_runtime::model::DatabaseKey::from_bytes([0x44; 32]))
@@ -288,7 +302,7 @@ fn a_secondary_cannot_resolve_the_main_store_set() {
     crate::wiring::runtime_owner::bind_test_runtime(runtime.clone());
     cleanup(move || drop(directory));
     let (main, nested) = create_root(|| {
-        let main = Owner::current();
+        let main = windows.adopt(Owner::current());
         crate::shell::app::install_main_for_window_test();
         assert!(matches!(WindowSet::of(main), Some(WindowSet::Main(_))));
         assert!(
@@ -298,7 +312,7 @@ fn a_secondary_cannot_resolve_the_main_store_set() {
         );
         assert!(WindowSet::picker(main).is_some());
         let (secondary, ()) = create_root(|| {
-            let secondary = Owner::current();
+            let secondary = windows.adopt(Owner::current());
             assert!(matches!(WindowSet::of(secondary), Some(WindowSet::Main(_))));
             let observed = Rc::new(Cell::new(false));
             let during_construction = Rc::clone(&observed);
@@ -351,7 +365,7 @@ fn a_secondary_cannot_resolve_the_main_store_set() {
         });
         secondary
     });
-    let sibling = sibling_window_installs_its_own_binds(main);
+    let sibling = sibling_window_installs_its_own_binds(main, &mut windows);
     // The fixture runs inside one reactive round: the windows' effects
     // wait for its end, so reading what they did needs an effect made
     // after theirs, which runs after them in creation order. The windows
@@ -369,7 +383,7 @@ fn a_secondary_cannot_resolve_the_main_store_set() {
         assert!(root::live_tune::LiveTuneEpoch::of(sibling).is_none());
         assert!(matches!(WindowSet::of(main), Some(WindowSet::Main(_))));
         main.dispose();
-        drop(main_window);
+        drop(windows);
         CONSTRUCTION_CHECKS_RAN.store(true, std::sync::atomic::Ordering::Release);
     });
 }
@@ -436,9 +450,9 @@ fn assert_shared_binds(owner: Owner, window: &str) {
 /// still live (a second main window in one fixture would trip the process-wide
 /// diagnostics storage and the kit's window facts). It takes surface 2: the
 /// nested window is still live and the search registry is keyed by surface.
-fn sibling_window_installs_its_own_binds(main: Owner) -> Owner {
+fn sibling_window_installs_its_own_binds(main: Owner, windows: &mut Windows) -> Owner {
     let (secondary, ()) = create_root(|| {
-        let secondary = Owner::current();
+        let secondary = windows.adopt(Owner::current());
         assert!(
             WindowSet::of(secondary).is_none(),
             "a sibling root cannot see the main window's stores"
@@ -1765,7 +1779,7 @@ fn SportsToggleFixture() -> impl IntoElement {
 /// and checks that the window follows the main window each time. Every step
 /// runs when the state it needs has been published, never on a timer.
 fn a_player_window_follows_settings_sports_off_and_on_again(done: Signal<bool>) {
-    let main_window = std::cell::RefCell::new(Some(one_main_window()));
+    let mut windows = Windows::holding(one_main_window());
     let directory = tempfile::tempdir().unwrap();
     let mut ports = iptv_runtime::Ports::new(directory.path().to_owned(), |_| {
         Ok(iptv_runtime::model::DatabaseKey::from_bytes([0x44; 32]))
@@ -1779,10 +1793,14 @@ fn a_player_window_follows_settings_sports_off_and_on_again(done: Signal<bool>) 
     crate::wiring::runtime_owner::bind_test_runtime(runtime.clone());
     cleanup(move || drop(directory));
     let (main, ()) = create_root(crate::shell::app::install_main_for_window_test);
+    let main = windows.adopt(main);
     let (secondary, ()) = create_root(|| {
-        let secondary = Owner::current();
+        let secondary = windows.adopt(Owner::current());
         crate::shell::app::install_secondary_for_window_test(secondary, main, 1, |_| {});
     });
+    // Released, with the windows disposed first, by the last step or if a
+    // step fails and the app is torn down.
+    let windows = std::cell::RefCell::new(Some(windows));
     runtime.bind(move |event| {
         crate::wiring::runtime_events::apply(main, event);
     });
@@ -1818,7 +1836,7 @@ fn a_player_window_follows_settings_sports_off_and_on_again(done: Signal<bool>) 
                         secondary.dispose();
                         main.dispose();
                         // The next fixture may install its own main window.
-                        main_window.borrow_mut().take();
+                        windows.borrow_mut().take();
                         done.set(true);
                     }
                     _ => {}
