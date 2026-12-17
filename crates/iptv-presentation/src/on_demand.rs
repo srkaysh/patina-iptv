@@ -50,14 +50,25 @@ impl Timeline {
     pub fn step(&mut self, delta_ms: i64) -> Option<Seek> {
         self.seek_to(self.position_ms.saturating_add_signed(delta_ms))
     }
-    pub fn progress(self, ended: bool) -> Progress {
-        Progress::observed(self.position_ms, self.duration_ms, ended)
+    pub fn progress(self, tail: iptv_core::on_demand::Tail, ended: bool) -> Progress {
+        Progress::observed_as(tail, self.position_ms, self.duration_ms, ended)
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn the_timeline_point_follows_the_kind_it_is_asked_for() {
+        use iptv_core::on_demand::Tail;
+        let mut timeline = Timeline::default();
+        let two_hours = 7_200_000;
+        // Five minutes left: finished for a film, not for a recording.
+        timeline.observe(0, two_hours - 300_000, Some(two_hours), true);
+        assert!(timeline.progress(Tail::Title, false).completed);
+        assert!(!timeline.progress(Tail::Recording, false).completed);
+    }
+
     #[test]
     fn stale_observations_cannot_undo_a_seek_and_repeated_seeks_have_new_identity() {
         let mut timeline = Timeline::default();

@@ -31,9 +31,11 @@ import kotlin.math.roundToInt
  * there, so the app offers no control or setting for it.
  *
  * The app's side (`crates/iptv-app/src/playback/pip.rs`), through that player:
- * - prop `pip` `{auto, enter}`: `auto`, whether leaving the activity (Home,
+ * - prop `pip` `{auto, enter, channels}`: `auto`, whether leaving the activity (Home,
  *   recents) opens the window now (Android 12+: the system's auto-enter;
  *   before: [userLeaving]); a new `enter` count opens it now ([enter]);
+ *   `channels`, whether the window has previous and next channel buttons
+ *   (a movie, an episode or a recording has none);
  * - event `pip` `{supported, tv, active}` once the prop first arrives and
  *   whenever the window opens or closes;
  * - event `pipAction` `{action: play|pause|next|previous}`: the window's
@@ -59,6 +61,7 @@ class PipHost(
     /** The player the window shows. */
     private var main: PlayerComponent? = null
     private var auto = false
+    private var channels = true
 
     /** The last `enter` count seen. */
     private var asked = 0L
@@ -72,6 +75,7 @@ class PipHost(
         val auto: Boolean,
         val aspect: Rational,
         val paused: Boolean,
+        val channels: Boolean,
         val hint: Rect?,
     )
 
@@ -98,6 +102,7 @@ class PipHost(
             player.picture.addOnLayoutChangeListener(moved)
         }
         auto = pip.auto
+        channels = pip.channels
         val wanted = enter > asked
         asked = maxOf(asked, enter)
         update()
@@ -174,7 +179,7 @@ class PipHost(
     /** Gives the system what the window would show, when it changed. */
     private fun update() {
         if (!supported || main == null) return
-        val now = Given(auto, aspect, paused, hint())
+        val now = Given(auto, aspect, paused, channels, hint())
         if (now == given) return
         given = now
         try {
@@ -207,16 +212,20 @@ class PipHost(
         return r.takeIf { main?.picture?.getGlobalVisibleRect(it) == true && !it.isEmpty }
     }
 
-    private fun actions(): List<RemoteAction> =
-        listOf(
-            action(PipButton.PREVIOUS, R.drawable.pip_previous, "Previous channel", 1),
+    private fun actions(): List<RemoteAction> {
+        val playPause =
             if (paused) {
                 action(PipButton.PLAY, R.drawable.pip_play, "Play", 2)
             } else {
                 action(PipButton.PAUSE, R.drawable.pip_pause, "Pause", 2)
-            },
+            }
+        if (!channels) return listOf(playPause)
+        return listOf(
+            action(PipButton.PREVIOUS, R.drawable.pip_previous, "Previous channel", 1),
+            playPause,
             action(PipButton.NEXT, R.drawable.pip_next, "Next channel", 3),
         )
+    }
 
     private fun action(
         button: PipButton,

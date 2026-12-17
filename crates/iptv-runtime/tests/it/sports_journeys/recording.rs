@@ -116,6 +116,29 @@ fn sports_recording_cell_and_exact_target_use_distinct_times() {
     }
 }
 
+// The guide stores a listing's end floored to the minute, like its start. A
+// republished listing whose end moved into another minute is another airing.
+#[test]
+fn sports_recording_cell_requires_the_airing_end_in_the_guide_minute() {
+    let mut app = App::new();
+    let wall = NOW + 181;
+    publish(&mut app, ARENA[0], NOW);
+    let choice = app.query(wall).options[0].clone();
+    for (end_shift, same) in [(0, true), (59, true), (60, false), (-1, false)] {
+        let matches = std::iter::repeat_n(MatchKind::TvgId, app.catalog.channels.len());
+        app.publish(
+            &[(ARENA[0], NOW, Some(NOW + HOUR + end_shift), FIRST)],
+            matches,
+            NOW,
+        );
+        assert_eq!(
+            lookup(&app.owner, &choice, wall, 125).is_some(),
+            same,
+            "end {end_shift:+} s"
+        );
+    }
+}
+
 #[test]
 fn sports_recording_visibility_and_identity_follow_the_current_row() {
     let mut app = App::new();

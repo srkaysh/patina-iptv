@@ -1754,7 +1754,7 @@ async fn protect_recording(owner: &Runtime, request: &Request) -> iptv_core::par
         .parental_change_pin(None, Pin::parse("2468").unwrap())
         .await
         .unwrap();
-    let target = Target::live(request.source, request.channel.as_str());
+    let target = Target::recording(request);
     let source = SourceId(request.source);
     let channel = ContentId::from_stored(request.channel.clone());
     owner
