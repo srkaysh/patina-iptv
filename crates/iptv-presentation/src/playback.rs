@@ -3,6 +3,7 @@
 use iptv_core::favorites::Recent;
 
 mod selection;
+pub mod surface;
 pub mod tune;
 pub use selection::{Decision, LiveHistoryTiming, Outcome, Reopen, Selection};
 

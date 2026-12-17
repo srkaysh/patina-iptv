@@ -253,9 +253,8 @@ pub fn on_error(ui: nsh_core::prelude::Owner, surface: usize, code: &str, http: 
 /// The full-screen player shows its failure card (retries may go on
 /// behind it).
 pub fn failed(owner: Owner) -> bool {
-    (crate::root::player::playing_untracked(owner).is_some()
-        || startup::source(owner).is_some()
-        || crate::playback::on_demand::active(owner))
+    (crate::root::player::surface_play_untracked(owner).has_active_playback()
+        || startup::source(owner).is_some())
         && surface_failed(owner, 0)
 }
 

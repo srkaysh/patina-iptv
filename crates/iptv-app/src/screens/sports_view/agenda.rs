@@ -3,7 +3,7 @@
 use iptv_core::sports::{Event, EventStatus, leagues::Schedule};
 use iptv_presentation::{
     browse::RailItem,
-    sports::{Absence, GroupKey, fit_matchup},
+    sports::{Absence, GroupKey, fit_matchup, live_now},
 };
 use nsh_core::prelude::*;
 
@@ -39,7 +39,7 @@ fn agenda_entries(store: SportsStore) -> Vec<Entry> {
         .partition(|absence| followed.contains(&absence.team.key));
     let (saved_live, slate): (Vec<_>, Vec<_>) = events.into_iter().partition(|event| {
         group == GroupKey::Today
-            && event.status == EventStatus::Live
+            && live_now(event.status, event.interval, store.now())
             && Schedule::for_league(&event.league.0).followed_matchday
             && event
                 .participants
@@ -480,7 +480,7 @@ fn card(store: SportsStore, kit: Kit, touch: TouchHook, size: Scale, event: Even
                             .channel_facts(&event.key, ChoiceOrder::SNAPSHOT)
                             .finished
                             .unwrap_or_else(|| {
-                                hub_event_time(&event, store.scores(Some(&event.key)))
+                                hub_event_time(&event, store.scores(Some(&event.key)), store.now())
                             });
                         if let Some(label) = availability.get() {
                             format!("{time} · {label}")
@@ -553,7 +553,11 @@ fn card(store: SportsStore, kit: Kit, touch: TouchHook, size: Scale, event: Even
                                 .channel_facts(&event.key, ChoiceOrder::SNAPSHOT)
                                 .finished
                                 .unwrap_or_else(|| {
-                                    hub_event_time(&event, store.scores(Some(&event.key)))
+                                    hub_event_time(
+                                        &event,
+                                        store.scores(Some(&event.key)),
+                                        store.now(),
+                                    )
                                 })
                         }))
                         .child(when(
@@ -786,6 +790,216 @@ mod tests {
             });
             store.publish(Some(snapshot));
             assert_eq!(notice(), Some("Not sure which channel"));
+        });
+        owner.dispose();
+    }
+
+    const NOW: i64 = 1_800_000_000;
+
+    fn span(start: i64, end: i64) -> Interval {
+        Interval::new(NOW + start, NOW + end).unwrap()
+    }
+
+    #[derive(Clone, PartialEq, Props)]
+    struct AvailabilityProps {
+        ended: bool,
+    }
+
+    /// The hub header, the agenda card and the timeline of one live match that
+    /// another channel might be showing, with or without a guide listing that
+    /// has already ended.
+    #[component]
+    fn AvailabilityViews(props: AvailabilityProps) -> impl IntoElement {
+        use crate::kit::facts::{InputFacts, ThemeFacts};
+
+        crate::kit::viewport::provide(Size::new(px(1280.0), px(800.0)));
+        let kit = Kit::new(
+            ThemeFacts::new(signal(crate::theme::Theme::default())),
+            InputFacts::new(signal(crate::Input::Pointer)),
+        );
+        let touch = TouchHook::new(|| {});
+        let size = Scale::new();
+        let league = LeagueKey("premier-league".into());
+        let team = |name: &str| Team {
+            key: TeamKey(format!("premier-league/{}", name.to_lowercase())),
+            name: name.into(),
+            initials: name[..2].to_uppercase(),
+            short_name: None,
+        };
+        let event = Event {
+            key: EventKey("generated-match".into()),
+            league: league.clone(),
+            participants: vec![team("Juniper"), team("Alder")],
+            interval: Some(span(-1_800, 5_400)),
+            status: EventStatus::Live,
+            scores: None,
+        };
+        let choice = |channel: &str, airing, listing: Option<&str>| Choice {
+            option: WatchOption {
+                event: event.key.clone(),
+                channel: Identity {
+                    source: 1,
+                    incarnation: "generated-lineup".into(),
+                    channel: channel.into(),
+                },
+                airing,
+                revision: "revision-1".into(),
+                name: channel.into(),
+                status: WatchStatus::Possible,
+            },
+            source: "Generated lineup".into(),
+            in_schedule: true,
+            start_over: false,
+            plays: 0,
+            number: Some(7),
+            listing: listing.map(str::to_owned),
+        };
+        let mut options = vec![choice("Generated Other", span(-1_800, 5_400), None)];
+        if props.ended {
+            options.push(choice(
+                "Generated Listed",
+                span(-1_800, -60),
+                Some("Generated listing"),
+            ));
+        }
+        let window = span(-7_200, 21_600);
+        let store = SportsStore::new(
+            Hooks {
+                channel_available: std::rc::Rc::new(|_| Some(true)),
+                ..Hooks::default()
+            },
+            crate::stores::surfaces::SurfacesStore::new(),
+            NOW,
+            span(-7_200, 7_200),
+            window,
+        );
+        store.show(false);
+        store.publish(Some(Snapshot {
+            events: vec![event.clone()],
+            options,
+            complete_fixture_windows: [(league.clone(), window)].into(),
+            fixture_events: [event.key.clone()].into(),
+            ..Snapshot::default()
+        }));
+        store.select_group(GroupKey::League(league));
+        view()
+            .absolute()
+            .inset_0()
+            .child(super::super::header_details(store, kit, touch, size))
+            .child(super::card(store, kit, touch, size, event))
+            .child(super::super::timeline::grid(store, kit, touch, size))
+    }
+
+    /// Today's behaviour (logic plan L-033, L-100): when a live match's listing
+    /// has ended, the hub header and the agenda card say so instead of the
+    /// candidate count, and the timeline shows the count and no notice.
+    #[test]
+    fn an_ended_listing_replaces_the_count_in_the_header_and_card_but_not_on_the_timeline() {
+        const ENDED: &str = "The guide listing has ended";
+        const COUNT: &str = "Not sure which channel · 1 might be showing it";
+        for ended in [false, true] {
+            let root = nsh_core::element::Root::new::<AvailabilityViews>(move || {
+                AvailabilityProps { ended }
+            });
+            let mut app = crate::test_support::headless::Headless::start_controlled(
+                nsh_engine::EngineConfig::new(root),
+            )
+            .unwrap();
+            app.wait_for("id:sports-watch-state").unwrap();
+            app.wait_for("id:sports-agenda-watch-state").unwrap();
+            app.wait_for("id:sports-game").unwrap();
+            let screen = app.screen();
+            let says = if ended { ENDED } else { COUNT };
+            let text_of = |id: &str| {
+                screen
+                    .layout_nodes()
+                    .into_iter()
+                    .find(|node| node.test_id.as_deref() == Some(id))
+                    .and_then(|node| node.text)
+                    .map(|text| text.text.text.to_string())
+            };
+            assert_eq!(
+                text_of("sports-watch-state").as_deref(),
+                Some(says),
+                "header, ended = {ended}"
+            );
+            assert_eq!(
+                text_of("sports-agenda-watch-state").as_deref(),
+                Some(says),
+                "agenda card, ended = {ended}"
+            );
+            // The timeline: each game cell still speaks the count, and the
+            // only places the notice is written are the header and the card.
+            assert!(
+                screen
+                    .matches("label:/^Juniper – Alder · .*1 might be showing it/")
+                    .unwrap(),
+                "timeline count, ended = {ended}"
+            );
+            assert!(
+                !screen.matches(&format!("label:/{ENDED}/")).unwrap(),
+                "no spoken label carries the notice, ended = {ended}"
+            );
+            assert_eq!(
+                screen.count(&format!("text:{ENDED}")).unwrap(),
+                if ended { 2 } else { 0 },
+                "header and card only, ended = {ended}"
+            );
+        }
+    }
+
+    #[test]
+    fn todays_agenda_pins_a_followed_match_being_played() {
+        use iptv_runtime::sports::SportsFollows;
+
+        let runtime = Runtime::default();
+        let _entered = runtime.enter();
+        let (owner, ()) = create_root(|| {
+            let today = Interval::new(0, 86_400).unwrap();
+            let store = SportsStore::new(
+                Hooks {
+                    agenda: || true,
+                    ..Hooks::default()
+                },
+                crate::stores::surfaces::SurfacesStore::new(),
+                4_000,
+                today,
+                today,
+            );
+            store.show(false);
+            let league = LeagueKey("premier-league".into());
+            let team = |name: &str| Team {
+                key: TeamKey(format!("premier-league:{name}")),
+                name: name.to_owned(),
+                initials: "GE".to_owned(),
+                short_name: None,
+            };
+            let game = |key: &str, at, name, status| Event {
+                key: EventKey(key.to_owned()),
+                league: league.clone(),
+                interval: Interval::new(at, at + 3_600),
+                status,
+                participants: vec![team(name), team(key)],
+                scores: None,
+            };
+            for (status, pinned) in [(EventStatus::Live, true), (EventStatus::Scheduled, true)] {
+                store.publish(Some(Snapshot {
+                    events: vec![
+                        game("earlier", 100, "harbor", EventStatus::Scheduled),
+                        game("followed", 3_000, "cedar", status),
+                    ],
+                    follows: SportsFollows {
+                        teams: [team("cedar").key].into(),
+                        ..SportsFollows::default()
+                    },
+                    ..Snapshot::default()
+                }));
+                store.select_group(GroupKey::Today);
+                let first = agenda_entries(store).into_iter().next();
+                let first_is_followed =
+                    matches!(first, Some(Entry::Game(event)) if event.key.0 == "followed");
+                assert_eq!(first_is_followed, pinned, "{status:?}");
+            }
         });
         owner.dispose();
     }

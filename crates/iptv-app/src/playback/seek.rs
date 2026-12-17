@@ -75,12 +75,13 @@ fn bounds(
 /// The archived program playing: its start and length in seconds and how
 /// far into it the archive can go now.
 fn program(owner: Owner) -> Option<(i32, i32, i32)> {
-    let channel = crate::root::player::playing_untracked(owner)?;
+    let play = crate::root::player::surface_play_untracked(owner);
+    let channel = play.channel()?;
     let Playback::CatchUp {
         start,
         offset,
         window,
-    } = crate::root::player::playback_untracked(owner)
+    } = play.playback()
     else {
         return None;
     };
@@ -263,8 +264,9 @@ fn commit(ui: nsh_core::prelude::Owner) {
         return;
     };
     let stream = player.main();
-    let playback = crate::root::player::playback_untracked(ui);
-    let choice = crate::root::player::playing_untracked(ui).and_then(|_| {
+    let play = crate::root::player::surface_play_untracked(ui);
+    let playback = play.playback();
+    let choice = play.channel().and_then(|_| {
         stream.seek_target(&*crate::wiring::runtime_owner::schedule(), playback, target)
     });
     let Some((channel, playback)) = choice else {

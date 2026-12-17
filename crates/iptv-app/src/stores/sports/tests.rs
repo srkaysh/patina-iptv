@@ -163,10 +163,11 @@ fn sports_entry_focuses_followed_byes_and_games_as_the_schedule_arrives() {
         assert_eq!(store.focus().event.as_ref(), Some(&followed_live.key));
 
         // Time can move while Sports is closed and the schedule is still cached.
+        // A game still reported live keeps the row past its slot.
         store.close();
         store.set_time(NOW + 3_800, interval(-600, 7_200), interval(-600, 21_600));
         store.show(true);
-        assert_eq!(store.focus().event.as_ref(), Some(&next.key));
+        assert_eq!(store.focus().event.as_ref(), Some(&followed_live.key));
         assert_eq!(store.pan_reset().1, None);
     });
 }
@@ -2661,6 +2662,26 @@ fn a_failed_refresh_retires_focused_absence_and_restores_game_focus() {
 }
 
 #[test]
+fn an_unreported_game_past_its_listing_says_the_listing_ended() {
+    with_store(Hooks::default(), |store| {
+        let game = event("generated-unreported", -1_800, EventStatus::Scheduled);
+        let mut expired = choice(&game, "Generated Expired");
+        expired.option.airing = interval(-1_800, 0);
+        store.publish(Some(Snapshot {
+            events: vec![game.clone()],
+            options: vec![expired],
+            ..Snapshot::default()
+        }));
+        let first = store.channel_facts(&game.key, ChoiceOrder::PANEL).first;
+        assert_eq!(first, None);
+        assert_eq!(
+            store.channel_notice(&game),
+            Some(ChannelNotice::ListingEnded)
+        );
+    });
+}
+
+#[test]
 fn hub_preview_skips_ended_listings_for_live_games() {
     with_store(Hooks::default(), |store| {
         let game = event("overrunning-match", -1_800, EventStatus::Live);
@@ -3370,7 +3391,7 @@ fn a_failed_saved_club_stays_focused_with_retry_in_mixed_today() {
 }
 
 #[test]
-fn hub_ok_keeps_snapshot_order_for_live_only_feeds_in_every_league() {
+fn hub_ok_takes_the_hubs_first_live_only_feed_in_every_league() {
     let played = Rc::new(RefCell::new(Vec::new()));
     let log = Rc::clone(&played);
     for league in ["nfl", "nba", "ncaaf", "ncaab", "premier-league"] {
@@ -3398,7 +3419,7 @@ fn hub_ok_keeps_snapshot_order_for_live_only_feeds_in_every_league() {
                 store.activate_focused();
                 assert_eq!(
                     played.borrow_mut().pop(),
-                    Some(("Generated Alpha".into(), PlaybackIntent::Live, false)),
+                    Some(("Generated Beta".into(), PlaybackIntent::Live, false)),
                     "{league}"
                 );
             },
@@ -3774,10 +3795,10 @@ fn team_feeds_bulk_save_individual_override_and_reset_keep_trust_first() {
     );
 }
 
-/// With nothing saved, OK takes the first listed feed while the panel's
-/// order, which the failover follows, puts the favorite first.
+/// With nothing saved, OK takes the feed the hub ranks first, as the
+/// failover does (owner decision 28).
 #[test]
-fn ok_takes_the_listed_feed_where_the_panel_ranks_the_favorite_first() {
+fn ok_takes_the_favorite_over_the_feed_listed_first() {
     with_store(
         Hooks {
             favorite_channel: Rc::new(|option| option.name == "Generated Favorite"),
@@ -3792,7 +3813,10 @@ fn ok_takes_the_listed_feed_where_the_panel_ranks_the_favorite_first() {
                 options: vec![listed.clone(), favorite.clone()],
                 ..Snapshot::default()
             }));
-            assert_eq!(store.preferred_live_choice(&live.key), Some(listed));
+            assert_eq!(
+                store.preferred_live_choice(&live.key),
+                Some(favorite.clone())
+            );
             assert_eq!(store.choices(&live.key, ChoiceOrder::PANEL)[0], favorite);
         },
     );

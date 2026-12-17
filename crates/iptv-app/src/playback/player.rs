@@ -49,6 +49,8 @@ use iptv_runtime::model::{
 };
 
 mod opened;
+#[cfg(test)]
+mod playing_reads_tests;
 mod recover;
 pub(crate) mod resume;
 #[cfg(test)]
@@ -691,10 +693,8 @@ impl Player {
 /// says, the others their channel live.
 pub fn target(owner: Owner, surface: usize) -> Option<(usize, Playback)> {
     if surface == 0 {
-        Some((
-            crate::root::player::playing_untracked(owner)?,
-            crate::root::player::playback_untracked(owner),
-        ))
+        let play = crate::root::player::surface_play_untracked(owner);
+        Some((play.channel()?, play.playback()))
     } else {
         let channel = crate::root::player::try_player(owner)?
             .stream(surface)
@@ -1305,6 +1305,12 @@ impl OpenTarget {
 
     pub(crate) fn remap(&self, schedule: &dyn Schedule) -> Option<(usize, Playback)> {
         self.0.remap(schedule).map(target_of)
+    }
+
+    /// Whether the choice is an archive program rather than a live channel.
+    #[cfg(test)]
+    pub(crate) fn is_archive(&self) -> bool {
+        matches!(self.0, iptv_guide::choice::DelayedChoice::Archive(_))
     }
 }
 

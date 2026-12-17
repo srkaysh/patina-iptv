@@ -1,56 +1,11 @@
 //! Explicit archive choices keep their list and occurrence through authorization.
 use crate::Playback;
 use crate::kit::tune_ticket::TuneGroup;
-use iptv_core::guide::{Listing, Program, Schedule};
+use iptv_core::guide::{Program, Schedule};
 use iptv_guide::combined::listing_window;
 use iptv_guide::playback::Archive;
 use iptv_presentation::lists::{ChannelList, ListId};
 use std::rc::Rc;
-
-impl Playback {
-    /// Use the selected bounds for the replay timeline even when its guide cell
-    /// now belongs to a different programme.
-    pub(super) fn program(
-        self,
-        schedule: &dyn Schedule,
-        channel: usize,
-        now: impl FnOnce() -> i32,
-    ) -> Program {
-        match self {
-            Playback::Live => schedule.program_at(channel, now()),
-            Playback::CatchUp {
-                window: Some(window),
-                ..
-            } => {
-                let start = crate::kit::clock::minute_of(schedule, window.start);
-                let end = crate::kit::clock::minute_of(schedule, window.end);
-                Program {
-                    start,
-                    end: end.max(start.saturating_add(1)),
-                }
-            }
-            Playback::CatchUp { start, .. } => schedule.program_at(channel, start),
-        }
-    }
-
-    pub(super) fn listing(
-        self,
-        schedule: &dyn Schedule,
-        channel: usize,
-        program: Program,
-    ) -> Option<Listing> {
-        let Playback::CatchUp {
-            window: Some(window),
-            ..
-        } = self
-        else {
-            return schedule.listing(channel, program);
-        };
-        iptv_guide::combined::epg_channel(schedule, channel)
-            .and_then(|(epg, local)| epg.archive_listing(local, window))
-            .or(Some(Listing::Gap))
-    }
-}
 
 pub(crate) struct Choice {
     list: ListId,
@@ -251,8 +206,7 @@ pub(crate) fn select(
         crate::playback::tune_entry::tune_channel(ui, channel, playback, TuneGroup::Current);
         if ui.is_live()
             && main.health.with_untracked(|health| health.session()) != session
-            && crate::root::player::playing_untracked(ui) == Some(channel)
-            && crate::root::player::playback_untracked(ui) == playback
+            && crate::root::player::surface_play_untracked(ui).plays(channel, playback)
         {
             crate::root::panels::present_started(ui, crate::root::panels::Started::Watch);
             if let Some(list) = missing_handler {
@@ -302,6 +256,8 @@ pub(crate) fn authorize_sports_listing(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::kit::playback_schedule::PlaybackSchedule;
+    use iptv_core::guide::Listing;
     use iptv_epg::{
         ChannelKey, EpgRef, FeedId, GuideStore, MatchKind, ProgramData, SourceBuilder, StoreOptions,
     };

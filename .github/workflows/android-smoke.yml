@@ -230,6 +230,7 @@ jobs:
       - name: Serve the fixtures
         run: |
           python3 -I tools/ci/test-adb-timeout.py
+          python3 -I tools/ci/test-smoke-waits.py
           mkdir -p target
           nohup python3 tools/mock-server.py 8089 fixtures/hls > target/mock-server.log 2>&1 &
           for _ in $(seq 1 20); do

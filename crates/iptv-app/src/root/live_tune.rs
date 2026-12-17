@@ -324,8 +324,7 @@ impl LiveTuneEpoch {
     fn choose_live(self, channel: Option<usize>) {
         let already_starting = self.surface == 0
             && channel.is_some_and(|channel| {
-                crate::root::player::facts(self.owner)
-                    .is_some_and(|facts| facts.is_playing_live_untracked(channel))
+                crate::root::player::surface_play_untracked(self.owner).plays_live(channel)
                     && self
                         .store
                         .selection()
@@ -700,13 +699,11 @@ pub(crate) fn enter_after(
         } => gated_tune(ui, channel, playback, group, before),
         TuneIntent::LastChannel => previous_channel(ui, Box::new(before)),
         TuneIntent::GoLive => {
-            let Some(channel) = crate::root::player::playing_untracked(ui) else {
+            let play = crate::root::player::surface_play_untracked(ui);
+            let Some(channel) = play.channel() else {
                 return false;
             };
-            if !matches!(
-                crate::root::player::playback_untracked(ui),
-                Playback::CatchUp { .. }
-            ) {
+            if !matches!(play.playback(), Playback::CatchUp { .. }) {
                 return false;
             }
             if !gated_tune(ui, channel, Playback::Live, TuneGroup::Continue, || true) {
@@ -1023,7 +1020,7 @@ pub(crate) fn cast_return(
 /// Plays a recent channel live, full screen, focusing it in the guide and showing its banner.
 pub(crate) fn play_recent(ui: nsh_core::prelude::Owner, channel: usize) {
     crate::guide::lists::show_channel(ui, channel);
-    if !crate::root::player::facts(ui).is_some_and(|f| f.is_playing_live_untracked(channel)) {
+    if !crate::root::player::surface_play_untracked(ui).plays_live(channel) {
         tune(ui, channel, Playback::Live, TuneGroup::Current);
     }
     crate::root::chrome::apply(

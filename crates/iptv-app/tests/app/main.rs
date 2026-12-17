@@ -88,6 +88,7 @@ mod personalization_selection;
 mod personalization_zapping;
 mod phone_windows;
 mod pip_control;
+mod play_bar_controls;
 mod play_bar_customization;
 mod pointer;
 mod present_started_callers;

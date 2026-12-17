@@ -1,5 +1,7 @@
 use iptv_core::sports::{Event, EventStatus, Interval};
 
+use super::lineup::live_now;
+
 /// The prototype's minimum time skipped by a single break.
 const MINIMUM_GAP_SECONDS: i64 = 90 * 60;
 /// Display extent equivalent to roughly eighteen points at the reference zoom.
@@ -63,7 +65,7 @@ impl Timeline {
         }
 
         let live_overrun = fixtures
-            .filter(|event| event.status == EventStatus::Live)
+            .filter(|event| live_now(event.status, event.interval, now))
             .filter_map(|event| {
                 let interval = event.interval?;
                 (interval.start() <= now).then(|| {
@@ -236,5 +238,20 @@ mod tests {
         let timeline = Timeline::new(window, 50, coverage, &events);
         assert_eq!(timeline.breaks().count(), 1);
         assert!(timeline.offset(9_050).is_none());
+    }
+
+    #[test]
+    fn an_unreported_game_past_its_slot_occupies_time_as_a_live_one() {
+        let window = Interval::new(0, 30_000).unwrap();
+        let breaks = |status| {
+            let events = [
+                fixture("generated-game-a", 100, status),
+                fixture("generated-game-b", 8_000, EventStatus::Scheduled),
+            ];
+            Timeline::new(window, 10_000, Coverage::FreshComplete(window), &events)
+                .breaks()
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(breaks(EventStatus::Scheduled), breaks(EventStatus::Live));
     }
 }

@@ -7,6 +7,7 @@
 //! A game (Sports) adds to both: the matchup as the title, its state, the
 //! channel and how sure Patina is that it shows the game.
 
+use crate::kit::playback_schedule::PlaybackSchedule;
 use iptv_core::guide::{Airing, Listing, Program};
 use iptv_core::sports::leagues::GameNoun;
 use iptv_presentation::panels::Line;
@@ -547,6 +548,7 @@ fn state_word(game: &PanelGame) -> &'static str {
     match game.fixture.state {
         GameState::Live => crate::kit::i18n::tr("Live"),
         GameState::Final => crate::kit::sports_words::finished_label(game.league.as_ref()),
+        GameState::Unreported => "",
         GameState::Upcoming => crate::kit::i18n::tr("Upcoming"),
         GameState::Postponed => crate::kit::i18n::tr("Postponed"),
         GameState::Canceled => crate::kit::i18n::tr("Canceled"),
@@ -561,16 +563,21 @@ fn game_status(game: &PanelGame) -> String {
         Sure::Confirmed => crate::kit::sports_words::channel_confirmed(),
         Sure::Unsure => return state.to_owned(),
     };
-    format!("{state} · {sure}")
+    joined(state, sure)
+}
+
+/// The two, without a separator for a state that has no word.
+fn joined(state: &str, rest: &str) -> String {
+    if state.is_empty() {
+        rest.to_owned()
+    } else {
+        format!("{state} · {rest}")
+    }
 }
 
 fn banner_status(game: &PanelGame) -> String {
     if game.fixture.sure == Sure::Unsure {
-        format!(
-            "{} · {}",
-            state_word(game),
-            crate::kit::i18n::tr("Not verified")
-        )
+        joined(state_word(game), crate::kit::i18n::tr("Not verified"))
     } else {
         game_status(game)
     }
@@ -876,12 +883,13 @@ mod tests {
                         matches!(playback_kind.get(), Playback::CatchUp { .. }) || on_demand.get()
                     }),
                     playing_kind: Rc::new(move || {
-                        crate::PlayingKind::classify(
+                        crate::SurfacePlay::new(
                             playing_channel.get(),
                             playback_kind.get(),
                             on_demand.get(),
                             false,
                         )
+                        .content()
                     }),
                     playing_channel: Rc::new(move || playing_channel.get()),
                     ..hooks()
