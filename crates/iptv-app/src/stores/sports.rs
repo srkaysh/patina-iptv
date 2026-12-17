@@ -2277,11 +2277,7 @@ impl SportsStore {
                     .as_ref()
                     .is_some_and(|(id, saved)| *saved && id == &choice.option.channel),
                 mapping: event.as_ref().and_then(|e| {
-                    iptv_core::sports::mappings::priority(
-                        snapshot.feed_rules.get(&choice.option.channel)?,
-                        &e.league.0,
-                        &teams,
-                    )
+                    mapping_priority(&snapshot, &choice.option.channel, &e.league, &teams)
                 }),
                 favorite: (hooks.favorite_channel)(&choice.option),
                 plays: choice.plays,
@@ -2539,13 +2535,13 @@ impl SportsStore {
                     .filter(|(channel, _)| channel == &choice.option.channel);
                 sports::Feed {
                     pinned: team_feed.is_some_and(|(_, saved)| *saved),
-                    mapped: snapshot
-                        .feed_rules
-                        .get(&choice.option.channel)
-                        .is_some_and(|rules| {
-                            iptv_core::sports::mappings::priority(rules, &event.league.0, &teams)
-                                .is_some()
-                        }),
+                    mapped: mapping_priority(
+                        &snapshot,
+                        &choice.option.channel,
+                        &event.league,
+                        &teams,
+                    )
+                    .is_some(),
                     preferred: team_feed.is_some(),
                     start_over: choice.start_over,
                     asks: self.asks_at(choice, now),
@@ -2817,6 +2813,16 @@ fn group_anchor(group: &GroupKey, events: &[Event], now: i64) -> i64 {
         .map(|interval| now.max(interval.start()))
         .min()
         .unwrap_or(now)
+}
+
+/// How strongly a saved Sports mapping rule names `channel` for the game.
+fn mapping_priority(
+    snapshot: &Snapshot,
+    channel: &Identity,
+    league: &LeagueKey,
+    teams: &[TeamKey],
+) -> Option<iptv_core::sports::mappings::Priority> {
+    iptv_core::sports::mappings::priority(snapshot.feed_rules.get(channel)?, &league.0, teams)
 }
 
 fn follows_event(

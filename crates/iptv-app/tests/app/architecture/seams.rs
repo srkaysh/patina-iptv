@@ -77,6 +77,24 @@ pub(super) fn assert_zero(zero: &Zero) {
     }
 }
 
+/// The names, under `src/`, of the files a [`Zero`] rule reads.
+pub(super) fn shipped_names() -> Vec<String> {
+    let (root, files) = app_sources();
+    let sources: Vec<Source> = files
+        .iter()
+        .map(|file| Source {
+            name: file_name(&root, file),
+            text: std::fs::read_to_string(file).unwrap(),
+        })
+        .collect();
+    let gated: BTreeSet<Vec<String>> = sources.iter().flat_map(test_gated_modules).collect();
+    sources
+        .into_iter()
+        .filter(|source| !is_test_source(&source.name) && !gated.contains(&module_of(&source.name)))
+        .map(|source| source.name)
+        .collect()
+}
+
 /// `Ok` when no name is referenced in scope and every positive control holds.
 pub(super) fn zero_references(sources: &[Source], zero: &Zero) -> Result<(), String> {
     // `#[cfg(test)] mod mock;` keeps `mock.rs` out of the shipped tree too.
