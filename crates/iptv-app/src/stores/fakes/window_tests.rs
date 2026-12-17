@@ -206,6 +206,8 @@ fn WindowStoreFixture(props: WindowStoreFixtureProps) -> impl IntoElement {
         "sports" => a_sibling_player_window_follows_settings_sports(),
         "sports-off" => a_sibling_player_window_has_no_sports_when_settings_turn_them_off(),
         "absent-bindings" => moved_playback_bindings_handle_absent_stores(),
+        "failed-first" => a_failed_test_holds_its_main_window(),
+        "failed-next" => the_next_test_opens_a_main_window(),
         other => panic!("unknown window store test case {other}"),
     }
     view().child(text("Window store checks finished"))
@@ -238,6 +240,36 @@ fn one_main_window() -> std::sync::MutexGuard<'static, ()> {
     MAIN_WINDOW
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+/// Windows a test built on its own thread, disposed when the test ends by
+/// any way, a failed assertion included.
+///
+/// A main window holds the process-wide diagnostics storage for its data
+/// directory until its owner is disposed (`shell/app.rs` `ready_app`). A test
+/// that panics before its own `dispose` calls would leave that storage
+/// activated for a directory that is about to be removed, and the next main
+/// window of the process, in another test, would trip the directory check
+/// and fail with it: one broken test reported as several.
+#[derive(Default)]
+struct Windows(Vec<Owner>);
+
+impl Windows {
+    fn adopt(&mut self, window: Owner) -> Owner {
+        self.0.push(window);
+        window
+    }
+}
+
+impl Drop for Windows {
+    fn drop(&mut self) {
+        // Secondary windows first, as the tests do themselves.
+        for window in self.0.drain(..).rev() {
+            if window.is_live() {
+                window.dispose();
+            }
+        }
+    }
 }
 
 fn a_secondary_cannot_resolve_the_main_store_set() {
@@ -1508,11 +1540,14 @@ fn sibling_player_window(sports_on: bool) {
     ports.sports_default = if sports_on { || true } else { || false };
     let runtime = Rc::new(iptv_runtime::Runtime::new(ports));
     crate::wiring::runtime_owner::with_runtime(runtime.clone(), || {
+        let mut windows = Windows::default();
         let (main, ()) = create_root(crate::shell::app::install_main_for_window_test);
+        let main = windows.adopt(main);
         let (secondary, ()) = create_root(|| {
             let secondary = Owner::current();
             crate::shell::app::install_secondary_for_window_test(secondary, main, 1, |_| {});
         });
+        let secondary = windows.adopt(secondary);
         assert_eq!(
             runtime.setting_flag(iptv_settings::keys::SPORTS_ENABLED),
             sports_on
@@ -1631,6 +1666,73 @@ fn sibling_player_window(sports_on: bool) {
         assert_eq!(root::sports::store(main).is_some(), sports_on);
         main.dispose();
     });
+}
+
+/// A main window of its own on `directory`, owned by `windows`.
+fn main_window_on(directory: &std::path::Path, windows: &mut Windows) {
+    let ports = iptv_runtime::Ports::new(directory.to_owned(), |_| {
+        Ok(iptv_runtime::model::DatabaseKey::from_bytes([0x44; 32]))
+    });
+    let runtime = Rc::new(iptv_runtime::Runtime::new(ports));
+    crate::wiring::runtime_owner::with_runtime(runtime, || {
+        let (main, ()) = create_root(crate::shell::app::install_main_for_window_test);
+        windows.adopt(main);
+    });
+}
+
+/// Set once the first test of the cascade holds its main window, just before
+/// it fails.
+static FIRST_HOLDS_ITS_WINDOW: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
+/// The cascade this guards: one failed test, and two more that pass alone
+/// fail in the same process. The first test fails holding its main window and
+/// its app is torn down only later; the next, running meanwhile, must still be
+/// able to open one on another directory.
+#[test]
+fn w_a_failed_test_leaves_no_main_window_for_the_next_to_trip_over() {
+    let mut first =
+        crate::test_support::headless::Headless::start_controlled(nsh_engine::EngineConfig::new(
+            Root::new::<WindowStoreFixture>(|| WindowStoreFixtureProps {
+                case: "failed-first".to_owned(),
+            }),
+        ))
+        .unwrap();
+    first
+        .wait_outside(
+            "the first test holds its main window",
+            std::time::Duration::from_secs(5),
+            || FIRST_HOLDS_ITS_WINDOW.load(std::sync::atomic::Ordering::Acquire),
+        )
+        .unwrap();
+    // The first test's app stays up, as a failed test's does until its
+    // thread gets to drop it, while the next test opens a main window of its
+    // own on another directory and finishes.
+    run_window_store_fixture("failed-next");
+    let panics = first.into_panics();
+    assert!(
+        panics
+            .iter()
+            .any(|panic| panic.ends_with("generated failure of the first test")),
+        "the first test failed, as set up: {panics:?}"
+    );
+    assert_eq!(panics.len(), 1, "and nothing else did: {panics:?}");
+}
+
+fn a_failed_test_holds_its_main_window() {
+    let _main_window = one_main_window();
+    let directory = tempfile::tempdir().unwrap();
+    let mut windows = Windows::default();
+    main_window_on(directory.path(), &mut windows);
+    FIRST_HOLDS_ITS_WINDOW.store(true, std::sync::atomic::Ordering::Release);
+    panic!("generated failure of the first test");
+}
+
+fn the_next_test_opens_a_main_window() {
+    let _main_window = one_main_window();
+    let directory = tempfile::tempdir().unwrap();
+    let mut windows = Windows::default();
+    main_window_on(directory.path(), &mut windows);
 }
 
 #[test]
