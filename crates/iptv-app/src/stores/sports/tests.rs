@@ -3738,3 +3738,28 @@ fn user_navigation_before_delayed_reopen_publish_prevents_focus_theft() {
         assert_eq!(store.focus().event.as_ref(), Some(&other_live.key));
     });
 }
+
+#[test]
+fn a_reminder_is_offered_for_every_status_but_called_off_or_final() {
+    // Characterizes `reminder_status_allows` and its one caller `is_upcoming`
+    // before the status sets move to iptv-core (logic plan wave 2).
+    for (status, allowed) in [
+        (EventStatus::Scheduled, true),
+        (EventStatus::Live, true),
+        (EventStatus::Unknown, true),
+        (EventStatus::Final, false),
+        (EventStatus::Postponed, false),
+        (EventStatus::Canceled, false),
+    ] {
+        assert_eq!(super::reminder_status_allows(status), allowed, "{status:?}");
+        assert_eq!(
+            super::is_upcoming(&event("generated-game", 600, status), NOW),
+            allowed,
+            "{status:?} starting later"
+        );
+        assert!(
+            !super::is_upcoming(&event("generated-game", -600, status), NOW),
+            "{status:?} already started"
+        );
+    }
+}
