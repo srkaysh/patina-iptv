@@ -891,4 +891,32 @@ mod league_wording_tests {
             );
         });
     }
+
+    #[test]
+    fn a_game_with_no_report_is_worded_as_still_to_come_during_its_slot() {
+        use iptv_core::sports::{Event, EventKey, EventStatus, Interval, LeagueKey};
+        let mut event = Event {
+            key: EventKey("generated-unreported".into()),
+            league: LeagueKey("generated-league".into()),
+            participants: Vec::new(),
+            interval: Interval::new(1_000, 4_600),
+            status: EventStatus::Scheduled,
+            scores: None,
+        };
+        in_language("en", || {
+            for (status, heading, line) in [
+                (EventStatus::Scheduled, "Upcoming", "Upcoming"),
+                (EventStatus::Unknown, "Today", "Time to be announced"),
+            ] {
+                event.status = status;
+                for said in [
+                    (panel_state_for_league(&event, 2_000), heading),
+                    (event_time_for_league(&event, Scores::Hidden), line),
+                ] {
+                    assert!(said.0.starts_with(said.1), "{status:?}: {}", said.0);
+                }
+                assert_eq!(look_for_game_at(&event, 2_000), Some(1_000));
+            }
+        });
+    }
 }

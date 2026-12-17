@@ -2661,6 +2661,26 @@ fn a_failed_refresh_retires_focused_absence_and_restores_game_focus() {
 }
 
 #[test]
+fn an_unreported_game_past_its_listing_shows_the_ended_channel_and_no_notice() {
+    with_store(Hooks::default(), |store| {
+        let game = event("generated-unreported", -1_800, EventStatus::Scheduled);
+        let mut expired = choice(&game, "Generated Expired");
+        expired.option.airing = interval(-1_800, 0);
+        store.publish(Some(Snapshot {
+            events: vec![game.clone()],
+            options: vec![expired],
+            ..Snapshot::default()
+        }));
+        let first = store.channel_facts(&game.key, ChoiceOrder::PANEL).first;
+        assert_eq!(
+            first.map(|(name, _)| name),
+            Some("Generated Expired".into())
+        );
+        assert_eq!(store.channel_notice(&game), None);
+    });
+}
+
+#[test]
 fn hub_preview_skips_ended_listings_for_live_games() {
     with_store(Hooks::default(), |store| {
         let game = event("overrunning-match", -1_800, EventStatus::Live);

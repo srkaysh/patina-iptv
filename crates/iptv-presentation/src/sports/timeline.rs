@@ -237,4 +237,19 @@ mod tests {
         assert_eq!(timeline.breaks().count(), 1);
         assert!(timeline.offset(9_050).is_none());
     }
+
+    #[test]
+    fn an_unreported_game_past_its_slot_occupies_no_time() {
+        let window = Interval::new(0, 30_000).unwrap();
+        let breaks = |status| {
+            let events = [
+                fixture("generated-game-a", 100, status),
+                fixture("generated-game-b", 8_000, EventStatus::Scheduled),
+            ];
+            Timeline::new(window, 10_000, Coverage::FreshComplete(window), &events)
+                .breaks()
+                .collect::<Vec<_>>()
+        };
+        assert_ne!(breaks(EventStatus::Scheduled), breaks(EventStatus::Live));
+    }
 }

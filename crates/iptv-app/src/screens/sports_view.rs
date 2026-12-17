@@ -1045,4 +1045,29 @@ mod tests {
         });
         owner.dispose();
     }
+
+    #[test]
+    fn a_game_with_no_report_is_headed_upcoming_during_its_slot() {
+        use crate::kit::i18n::in_language;
+        use iptv_core::sports::{Event, EventKey, EventStatus, LeagueKey};
+
+        let mut event = Event {
+            key: EventKey("generated-unreported".into()),
+            league: LeagueKey("generated-league".into()),
+            participants: Vec::new(),
+            interval: iptv_core::sports::Interval::new(1_000, 4_600),
+            status: EventStatus::Scheduled,
+            scores: None,
+        };
+        in_language("en", || {
+            for (status, head) in [
+                (EventStatus::Scheduled, "Upcoming"),
+                (EventStatus::Unknown, "Time to be announced"),
+            ] {
+                event.status = status;
+                let said = header_time(&event, Scores::Hidden, 2_000);
+                assert!(said.starts_with(head), "{said}");
+            }
+        });
+    }
 }

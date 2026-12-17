@@ -584,4 +584,23 @@ mod tests {
         assert!(focus.event.is_none());
         assert!(!focus.step(&rows, Move::Down));
     }
+
+    /// Today the hub ignores a game once its slot ends, whatever its status.
+    #[test]
+    fn a_game_past_its_slot_is_not_playing_for_the_hubs_order_or_entry() {
+        let followed: BTreeSet<TeamKey> = [TeamKey("alder".into())].into();
+        for status in [
+            EventStatus::Live,
+            EventStatus::Scheduled,
+            EventStatus::Unknown,
+        ] {
+            let events = [game("generated-game", &["alder"], 100, status)];
+            let rows = crate::sports::rows_with_absences(&events, &[]);
+            let mut focus = Focus::new(GroupKey::Following, 750);
+            assert!(!focus.select_followed(&rows, &followed, 750), "{status:?}");
+        }
+        let over = game("over", &["cedar"], 100, EventStatus::Scheduled);
+        let next = game("next", &["birch"], 900, EventStatus::Scheduled);
+        assert_eq!(order(&[over, next], &[], &[], 750), ["birch", "cedar"]);
+    }
 }
