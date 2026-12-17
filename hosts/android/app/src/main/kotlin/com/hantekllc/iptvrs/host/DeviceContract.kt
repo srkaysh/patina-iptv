@@ -194,12 +194,16 @@ internal data class DisplayModeRequest(
 internal interface DeviceProps {
     fun displayMode(request: DisplayModeRequest?)
 
+    /** The app asks for the window in landscape (`true`), or gives the orientation back. */
+    fun landscape(on: Boolean)
+
     fun setProp(
         name: String,
         value: Any?,
     ): Boolean {
         when (name) {
             "displayMode" -> displayMode(DisplayModeRequest.from(value))
+            "landscape" -> landscape(value == true)
             else -> return false
         }
         return true

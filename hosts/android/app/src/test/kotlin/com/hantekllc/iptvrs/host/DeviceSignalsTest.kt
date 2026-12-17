@@ -1,5 +1,6 @@
 package com.hantekllc.iptvrs.host
 
+import android.content.pm.ActivityInfo
 import android.content.res.Configuration
 import android.view.InputDevice
 import org.junit.Assert.assertEquals
@@ -15,6 +16,29 @@ class DeviceSignalsTest {
         assertTrue(DeviceSignals.tv(Configuration.UI_MODE_TYPE_NORMAL, leanback = true))
         assertFalse(DeviceSignals.tv(Configuration.UI_MODE_TYPE_NORMAL, leanback = false))
         assertEquals("tv", DeviceSignals.form(tv = true, displaySmallestDp = 360))
+    }
+
+    @Test
+    fun sportsAsksForLandscapeOnEveryDeviceThatTurnsAndAPhoneKeepsItsOwn() {
+        val unspecified = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+        val sensor = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+        val user = ActivityInfo.SCREEN_ORIENTATION_USER_LANDSCAPE
+        fun want(
+            phone: Boolean,
+            tv: Boolean = false,
+            asked: Boolean = false,
+            windowed: Boolean = false,
+        ) = DeviceSignals.orientation(phone, tv, asked, windowed)
+        // Asked: a phone and a tablet both hold landscape on either side, past the rotation lock.
+        assertEquals(sensor, want(phone = true, asked = true))
+        assertEquals(sensor, want(phone = false, asked = true))
+        // Not asked: a phone follows the lock's landscape, a tablet rotates freely.
+        assertEquals(user, want(phone = true))
+        assertEquals(unspecified, want(phone = false))
+        // Windows that are not the screen, and TVs, are left alone.
+        assertEquals(unspecified, want(phone = true, asked = true, windowed = true))
+        assertEquals(unspecified, want(phone = false, asked = true, windowed = true))
+        assertEquals(unspecified, want(phone = false, tv = true, asked = true))
     }
 
     @Test

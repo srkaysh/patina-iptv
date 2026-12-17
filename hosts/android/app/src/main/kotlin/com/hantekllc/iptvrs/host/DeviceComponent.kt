@@ -6,6 +6,7 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.content.pm.ActivityInfo
 import android.content.pm.PackageManager
 import android.content.res.Configuration
 import android.database.ContentObserver
@@ -66,6 +67,7 @@ import java.util.concurrent.Executor
 internal class DeviceComponent(
     private val context: NshComponentContext,
     private val updatePhoneOrientation: (Boolean) -> Unit,
+    private val updateLandscapeAsked: (Boolean) -> Unit,
     private val displayModes: DisplayModeHost,
 ) : NshComponent {
     companion object {
@@ -387,6 +389,8 @@ internal class DeviceComponent(
             override fun displayMode(request: DisplayModeRequest?) {
                 request?.let { displayModes.request(it.modeId, it.request) }
             }
+
+            override fun landscape(on: Boolean) = updateLandscapeAsked(on)
         }
 
     override fun setProp(
@@ -425,6 +429,26 @@ internal object DeviceSignals {
         }
 
     fun phone(displaySmallestDp: Int): Boolean = displaySmallestDp in 1 until PHONE_MAX_DP
+
+    /**
+     * The orientation the activity asks for. Nothing in multi-window and
+     * picture in picture (the window is not the screen) and nothing on a TV.
+     * When the app asks for landscape (Sports) every other device holds it
+     * on either side whatever the rotation lock says; otherwise a phone
+     * follows the lock's landscape, and a tablet rotates freely.
+     */
+    fun orientation(
+        phone: Boolean,
+        tv: Boolean,
+        landscapeAsked: Boolean,
+        windowed: Boolean,
+    ): Int =
+        when {
+            windowed || tv -> ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+            landscapeAsked -> ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+            phone -> ActivityInfo.SCREEN_ORIENTATION_USER_LANDSCAPE
+            else -> ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+        }
 
     data class Input(
         val keyboard: Boolean,

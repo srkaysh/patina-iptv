@@ -324,6 +324,10 @@ wire_enum! {
     /// One prop of the device observer.
     pub enum DeviceProp {
         DisplayMode = "displayMode",
+        /// A bool: the app asks for the window in landscape (Sports, owner
+        /// 2026-12-16), whatever the rotation lock says; false gives the
+        /// orientation back. A host that cannot rotate ignores it.
+        Landscape = "landscape",
     }
 }
 
@@ -598,6 +602,7 @@ mod tests {
             .cloned()
             .collect();
         fields.sort_unstable();
+        assert_eq!(fixture["landscape"], json!(true));
         let mut declared = DisplayModeProps::FIELDS.to_vec();
         declared.sort_unstable();
         assert_eq!(fields, declared);

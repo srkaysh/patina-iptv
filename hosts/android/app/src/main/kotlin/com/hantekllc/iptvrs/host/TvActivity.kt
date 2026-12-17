@@ -2,7 +2,6 @@ package com.hantekllc.iptvrs.host
 
 import android.app.Activity
 import android.content.Intent
-import android.content.pm.ActivityInfo
 import android.content.pm.PackageManager
 import android.content.res.Configuration
 import android.os.Build
@@ -92,7 +91,7 @@ open class TvActivity : Activity() {
         nsh.registerComponent(NearbyComponent.NAME, ::NearbyComponent)
         nsh.registerComponent(ScannerComponent.NAME) { context -> ScannerComponent(this, context) }
         nsh.registerComponent(DeviceComponent.NAME) { context ->
-            DeviceComponent(context, ::updatePhoneOrientation, displayModes)
+            DeviceComponent(context, ::updatePhoneOrientation, ::updateLandscapeAsked, displayModes)
         }
         val gone = { p: PlayerComponent ->
             players.remove(p)
@@ -226,17 +225,28 @@ open class TvActivity : Activity() {
      */
     private fun landscapeOnPhones(config: Configuration) {
         val tv = DeviceSignals.tv(config.uiMode, packageManager.hasSystemFeature(PackageManager.FEATURE_LEANBACK))
+        tvForm = tv
         updatePhoneOrientation(!tv && DeviceSignals.phone(DeviceSignals.displaySmallestDp(this, config)))
     }
 
+    private var phoneForm = false
+    private var tvForm = false
+    private var landscapeAsked = false
+
     private fun updatePhoneOrientation(phone: Boolean) {
+        phoneForm = phone
+        applyOrientation()
+    }
+
+    /** The app's `landscape` prop (Sports is on screen), whatever the device. */
+    private fun updateLandscapeAsked(asked: Boolean) {
+        landscapeAsked = asked
+        applyOrientation()
+    }
+
+    private fun applyOrientation() {
         val windowed = isInMultiWindowMode || isInPictureInPictureMode
-        val wanted =
-            if (phone && !windowed) {
-                ActivityInfo.SCREEN_ORIENTATION_USER_LANDSCAPE
-            } else {
-                ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
-            }
+        val wanted = DeviceSignals.orientation(phoneForm, tvForm, landscapeAsked, windowed)
         if (requestedOrientation != wanted) requestedOrientation = wanted
     }
 

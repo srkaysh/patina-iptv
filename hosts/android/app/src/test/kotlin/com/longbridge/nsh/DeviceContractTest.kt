@@ -117,6 +117,11 @@ class DeviceContractTest {
             assertFalse("displayMode was set twice", "displayMode" in props)
             props["displayMode"] = request
         }
+
+        override fun landscape(on: Boolean) {
+            assertFalse("landscape was set twice", "landscape" in props)
+            props["landscape"] = on
+        }
     }
 
     @Test fun everyFixturePropReachesItsSetterWithItsValue() {
@@ -124,7 +129,7 @@ class DeviceContractTest {
         for ((name, value) in fixture("device-props.json") as Map<*, *>) {
             assertTrue("the host has no prop named $name", seen.setProp(name as String, value))
         }
-        assertEquals(mapOf<String, Any?>("displayMode" to DisplayModeRequest(3, 7L)), seen.props)
+        assertEquals(mapOf<String, Any?>("displayMode" to DisplayModeRequest(3, 7L), "landscape" to true), seen.props)
         assertEquals(
             setOf("modeId", "request"),
             ((fixture("device-props.json") as Map<*, *>)["displayMode"] as Map<*, *>).keys,

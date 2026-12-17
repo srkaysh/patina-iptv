@@ -48,7 +48,7 @@ pub(super) fn send(app: &mut Headless, test_id: &str, name: &str, data: Value) {
     step(app.wait(Duration::ZERO));
 }
 
-fn prop(app: &Headless, props: &Props, test_id: &str, name: &str) -> Value {
+pub(super) fn prop(app: &Headless, props: &Props, test_id: &str, name: &str) -> Value {
     let id = node(app, test_id);
     props
         .lock()

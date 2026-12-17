@@ -515,6 +515,47 @@ fn open_nba_schedule(app: &mut Headless) {
     }));
 }
 
+/// Sports is for a wide window on every device that turns (owner,
+/// 2026-12-16): the app asks the host for landscape while the hub is on
+/// screen, and gives the orientation back when it closes.
+#[test]
+fn the_sports_hub_asks_the_host_for_landscape_only_while_it_is_open() {
+    fn here() {}
+    let Some(home) = crate::isolated::run_with_env(
+        std::any::type_name_of_val(&here),
+        &[
+            ("PATINA_SPORTS_HUB", "1"),
+            ("IPTV_TEST_DEVICE_SIGNALS", "1"),
+        ],
+    ) else {
+        return;
+    };
+    let server = streams();
+    let mut fixture = launch_with_guide(
+        home,
+        &server,
+        false,
+        iptv_app::generated_sports_guide(crate::support::now()),
+        |_| {},
+    );
+    let app = &mut fixture.app;
+    let props: crate::rate_match::Props = Default::default();
+    crate::rate_match::observe_props(app, props.clone());
+    let landscape =
+        |app: &Headless| crate::rate_match::prop(app, &props, "device-signals", "landscape");
+    assert_ne!(
+        landscape(app),
+        json!(true),
+        "not asked before the hub opens"
+    );
+    open_rail_item(app, "Sports hub");
+    step(app.wait_for("id:sports-screen"));
+    assert_eq!(landscape(app), json!(true), "asked while the hub is open");
+    step(app.back());
+    step(app.wait_for_gone("id:sports-screen", WAIT));
+    assert_eq!(landscape(app), json!(false), "given back when it closes");
+}
+
 #[test]
 fn portrait_tap_plays_a_game_and_more_options_leaves_the_preview_in_place() {
     fn here() {}
