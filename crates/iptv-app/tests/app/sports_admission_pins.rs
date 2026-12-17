@@ -4,9 +4,10 @@
 //! Sports hub only while its channel is unlocked, and the window is
 //! `until_unblocked_channel` (playing an unblocked live channel locks it again).
 //!
-//! 3a (owner decision 20): today a Sports start on the main surface locks the
-//! protected channel again, as Live TV does; a Sports start on a tile does not,
-//! where a Live TV tile does. B2 flips the tile test.
+//! 3a (owner decision 20): a Sports start locks the protected channel again,
+//! on the main surface and on a tile, as Live TV does (B2 flipped the tile
+//! test, which pinned the old behaviour). A replay applies no "unblocked
+//! channel played", so only the content it leaves retires the unlock.
 //! Channels, games and the PIN are synthetic.
 
 use std::time::Duration;

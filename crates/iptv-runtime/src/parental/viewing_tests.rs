@@ -438,6 +438,54 @@ async fn reserve_decides_the_pin_then_capacity_and_touches_no_parental_state() {
     assert!(rig.owner.drain_services());
 }
 
+/// A grant admits only its own channel and only while it stands: a grant for
+/// another channel, or one that went stale, is asked for again at the reserve
+/// and the surface's lease is left alone.
+#[tokio::test(flavor = "current_thread")]
+async fn reserve_asks_for_the_pin_again_for_a_grant_of_another_channel_or_a_stale_one() {
+    let rig = rig("until_restart").await;
+    let held_open = held(
+        rig.owner
+            .reserve_viewing_for(&rig.request(1, &rig.open, ViewingKind::Live), None),
+    );
+
+    // A grant for Local B does not admit blocked Local A.
+    let grant_b = rig.grant(&rig.b).await;
+    assert_eq!(
+        rig.owner
+            .reserve_viewing_for(&rig.request(1, &rig.a, ViewingKind::Live), Some(&grant_b)),
+        Reserved::ParentalRequired(rig.a.clone())
+    );
+    assert_eq!(
+        rig.revision(1),
+        held_open.revision,
+        "the lease is left alone"
+    );
+
+    // Local A's own grant, once the lock came back, is stale.
+    let grant_a = rig.grant(&rig.a).await;
+    rig.owner.parental_lock();
+    assert_eq!(
+        rig.owner
+            .reserve_viewing_for(&rig.request(1, &rig.a, ViewingKind::Live), Some(&grant_a)),
+        Reserved::ParentalRequired(rig.a.clone())
+    );
+    assert_eq!(
+        rig.revision(1),
+        held_open.revision,
+        "the lease is left alone"
+    );
+
+    // A current grant for it admits.
+    let grant_a = rig.grant(&rig.a).await;
+    let admitted = held(
+        rig.owner
+            .reserve_viewing_for(&rig.request(1, &rig.a, ViewingKind::Live), Some(&grant_a)),
+    );
+    assert_ne!(admitted.revision, held_open.revision);
+    assert!(rig.owner.drain_services());
+}
+
 /// A reserve on a surface replaces its lease and bumps its revision, so the
 /// earlier `Held` is stale; a request with no source reserves nothing and
 /// holds no revision.
