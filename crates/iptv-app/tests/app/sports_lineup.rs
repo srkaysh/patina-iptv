@@ -593,6 +593,7 @@ fn team_row_picks(home: crate::isolated::Home, row: &str) -> (Feed, Feed) {
     open_rail_item(app, "Sports hub");
     wait_text(app, "sports-focused-event", CURRENT_GAME);
     step(app.wait_for("id:sports-team-row >> nth=1 >> id:sports-game"));
+    wait_preferences(app);
     // The followed teams' rows come first, by name.
     assert_eq!(
         texts(app, "sports-team-name")[..2],

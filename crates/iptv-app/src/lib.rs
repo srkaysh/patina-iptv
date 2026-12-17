@@ -83,6 +83,9 @@ pub use shell::input::keyboard_repeats;
 /// The document pickers a device has, and the ones headless apps get.
 #[cfg(feature = "test-support")]
 pub use stores::backup::{Pickers, set_pickers_for_test};
+/// Whether the hub has the saved Sports preferences (headless tests).
+#[cfg(feature = "test-support")]
+pub use stores::sports::preferences_restored as sports_preferences_restored;
 #[cfg(feature = "test-support")]
 pub use test_support::pages::{mount_page_state, page_state_names};
 #[cfg(feature = "test-support")]

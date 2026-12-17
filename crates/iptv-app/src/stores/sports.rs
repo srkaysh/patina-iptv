@@ -1,6 +1,8 @@
 //! Window-local Sports navigation, reading owner-published fixture and lineup snapshots.
 
 mod options;
+#[cfg(feature = "test-support")]
+pub use options::preferences_restored;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;

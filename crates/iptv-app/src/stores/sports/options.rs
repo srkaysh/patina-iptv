@@ -38,6 +38,16 @@ pub(crate) enum OptionAction {
     GameDetails(EventKey),
 }
 
+#[cfg(feature = "test-support")]
+static RESTORED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Whether the saved Sports preferences have reached the hub in this process.
+/// Until they have, OK takes a feed as if none were saved.
+#[cfg(feature = "test-support")]
+pub fn preferences_restored() -> bool {
+    RESTORED.load(std::sync::atomic::Ordering::SeqCst)
+}
+
 impl SportsStore {
     pub(crate) fn restore_organization(
         self,
@@ -59,6 +69,8 @@ impl SportsStore {
                 self.organization.set(Some(Rc::new(preferences)));
                 self.reconcile();
             });
+            #[cfg(feature = "test-support")]
+            RESTORED.store(true, std::sync::atomic::Ordering::SeqCst);
         } else if first_read {
             self.reconcile();
         }

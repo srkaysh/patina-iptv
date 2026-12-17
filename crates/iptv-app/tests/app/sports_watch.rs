@@ -155,11 +155,22 @@ fn watch_from_the_hub(app: &mut Headless) -> u64 {
     let before = iptv_app::player_opens(0);
     open_rail_item(app, "Sports hub");
     wait_text(app, "sports-focused-event", CURRENT_GAME);
+    wait_preferences(app);
     select(app);
     wait_open(app, before);
     step(app.press("id:sports-preview"));
     step(app.wait_for_gone("id:sports-screen", WAIT));
     iptv_app::player_opens(0)
+}
+
+/// The games can show before the saved team channels arrive, and OK until
+/// then takes a feed as if none were saved.
+fn wait_preferences(app: &mut Headless) {
+    step(app.wait_outside(
+        "the saved Sports preferences reach the hub",
+        WAIT,
+        iptv_app::sports_preferences_restored,
+    ));
 }
 
 /// OK over the video opens the play bar; its Live games opens the strip.
