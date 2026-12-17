@@ -86,7 +86,7 @@ class PlayerContractTest {
             "volume" to 80,
             "muted" to true,
             "audioDelay" to 125L,
-            "pip" to PlayerPip(auto = true, enter = 3L, window = true, channels = false),
+            "pip" to PlayerPip(auto = true, enter = 3L, window = true, channels = false, dismiss = 2L),
         )
 
     /**
@@ -113,7 +113,7 @@ class PlayerContractTest {
             setOf("url", "publicOnly", "allowHttpsDowngrade", "headers", "token", "live", "reconnect"),
             (props["source"] as Map<*, *>).keys,
         )
-        assertEquals(setOf("auto", "enter", "window", "channels"), (props["pip"] as Map<*, *>).keys)
+        assertEquals(setOf("auto", "enter", "window", "channels", "dismiss"), (props["pip"] as Map<*, *>).keys)
         assertEquals(setOf("token", "id", "ms"), (props["seek"] as Map<*, *>).keys)
 
         val source = expected["source"] as PlayerSource
@@ -131,6 +131,7 @@ class PlayerContractTest {
         assertNotEquals(none.enter, pip.enter)
         assertNotEquals(none.window, pip.window)
         assertNotEquals(none.channels, pip.channels)
+        assertNotEquals(none.dismiss, pip.dismiss)
 
         val defaults = Seen()
         for (name in props.keys) {

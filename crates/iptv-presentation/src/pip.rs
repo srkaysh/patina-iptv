@@ -63,6 +63,9 @@ pub struct Pip {
     pub active: bool,
     /// Requests to open one so far: a new value asks the host to.
     pub requests: u64,
+    /// Times the app asked its host to close the system's window so far: a
+    /// new value asks again ([`Pip::dismiss`]).
+    pub dismissals: u64,
     /// A desktop's: the app's own window turns into the compact
     /// picture-in-picture window, with the app's controls over the video
     /// (not Android's system window).
@@ -96,6 +99,22 @@ impl Pip {
             return false;
         }
         self.requests += 1;
+        true
+    }
+
+    /// The window is the system's, open (Android's, the iPad's), not a
+    /// desktop's compact one.
+    pub fn system_window(&self) -> bool {
+        self.active && !self.separate
+    }
+
+    /// Asks the host to close the system's window: the app has something to
+    /// show that the window cannot. False without that window open.
+    pub fn dismiss(&mut self) -> bool {
+        if !self.system_window() {
+            return false;
+        }
+        self.dismissals += 1;
         true
     }
 
@@ -203,6 +222,22 @@ mod tests {
         assert!(!pip.can_enter(true), "one window");
         assert_eq!(pip.report(true, false, false), Change::Left);
         assert!(!pip.in_window());
+    }
+
+    #[test]
+    fn only_an_open_system_window_is_dismissed() {
+        let mut pip = host(false);
+        assert!(!pip.dismiss(), "no window");
+        pip.report(true, false, true);
+        assert!(pip.dismiss());
+        assert_eq!(pip.dismissals, 1);
+        let mut desktop = Pip {
+            separate: true,
+            ..host(false)
+        };
+        desktop.report(true, false, true);
+        assert!(!desktop.dismiss(), "a desktop closes its own window");
+        assert_eq!(desktop.dismissals, 0);
     }
 
     #[test]
