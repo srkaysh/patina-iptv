@@ -964,3 +964,18 @@ fn the_parental_reply_flow_has_one_reader() {
         names: &named,
     });
 }
+
+/// Which feed of a live game leads is `iptv_presentation::sports::lead`, read
+/// through `SportsStore::live_choice`: a picker under `root` cannot rank feeds
+/// by the saved mapping rules itself.
+#[test]
+fn only_the_sports_store_reads_the_mapping_rules_that_order_feeds() {
+    seams::assert_zero(&seams::Zero {
+        label: "the live-game lineup",
+        scope: &["root/**"],
+        names: &[seams::Named {
+            api: "iptv_core::sports::mappings::priority",
+            expected_in: &["stores/sports.rs"],
+        }],
+    });
+}
