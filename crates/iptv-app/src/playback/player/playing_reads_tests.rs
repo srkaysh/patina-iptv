@@ -456,7 +456,6 @@ const EXPECTED_SUBSCRIPTIONS: &str = concat!(
     "live surface: playing playback vod vod_progress recorded\n",
     "live surface_channel_mode: playing playback\n",
     "movie playing_channel: playing\n",
-    "movie is_playing_live_untracked: \n",
     "movie is_paused: paused\n",
     "movie stream_key: vod_progress recorded\n",
     "movie main_stream_key: main_key\n",
