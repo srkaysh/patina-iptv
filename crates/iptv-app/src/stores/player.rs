@@ -12,13 +12,13 @@ use iptv_core::playback::PlaySource;
 use iptv_player_mpv::{PipProps, SeekProps, SourceProps};
 use iptv_presentation::browse_playback::Target as ZapTarget;
 use iptv_presentation::interruption::{Interruptions, Response as InterruptionResponse};
-use iptv_presentation::playback::{Outcome, Reopen};
-use iptv_runtime::sports::SportsOption;
+use iptv_presentation::playback::Reopen;
+use iptv_presentation::playback_health::Phase;
 use nsh_core::prelude::*;
 
 #[cfg(feature = "test-support")]
 use crate::cast_handoff_trace::{CastHandoffWrite, record_handoff_write};
-use crate::kit::tune_ticket::{TuneId, TuneIntent};
+use crate::kit::tune_ticket::TuneIntent;
 use crate::{Playback, PlayingKind};
 
 /// Runtime data used when saving a window's picture choice.
@@ -114,25 +114,30 @@ impl PlaybackFacts {
     }
 }
 
-/// What the player tells the window's tune. The player never names the tune
-/// owner: it reports, and the owner decides what follows. Reports are
+/// What the player tells its window. The player never names who listens: it
+/// reports, and the listener decides what follows. Reports are
 /// delivered synchronously, in the order the player makes them.
-pub(crate) enum PlayerTuneReport {
-    /// The selection moved or ended; Sports and the deferred tile prompts
-    /// hear the outcome (`None`: nothing for Sports to learn).
-    Outcome(Option<Outcome<TuneId>>),
+pub(crate) enum PlayerReport {
+    /// The accepted health phase of the main surface's session `session`:
+    /// the tune decides whether it ends or completes the viewer's choice.
+    SessionPhase {
+        surface: usize,
+        session: u64,
+        phase: Phase,
+    },
+    /// An explicit reopening (Try again, a reauthorized transport) moved
+    /// `surface` from session `previous` to a new session `next`; the choice
+    /// it plays continues.
+    SessionContinued {
+        surface: usize,
+        previous: u64,
+        next: u64,
+        kind: Reopen,
+    },
     /// `surface` left live play (a stop, an on-demand start, the surface
     /// closing): the staged choice retires with the tune and nothing
     /// restores over the new content.
     LeftLive { surface: usize },
-    /// A restored transport or an explicit Try again reopens the airing
-    /// `choice` on `surface`; the tune decides how it goes through admission.
-    Reopen {
-        surface: usize,
-        choice: Box<SportsOption>,
-        playback: Playback,
-        kind: Reopen,
-    },
     /// The main transport (session `session`) was displaced while a choice
     /// waits; its restore waits for that choice's stage.
     MainDisplaced { session: u64 },
@@ -155,10 +160,51 @@ pub(crate) struct PlayerHooks {
     pub(crate) surface_audio_delay: Rc<dyn Fn(usize) -> i32>,
     pub(crate) surface_pip: Rc<dyn Fn(usize) -> Option<PipProps>>,
     pub(crate) on_native_event: Rc<dyn Fn(usize, &NativeEvent)>,
-    /// The player's reports to the window's tune.
-    pub(crate) report_to_tune: Rc<dyn Fn(PlayerTuneReport)>,
-    /// A playback path's request to start a tune (`root::live_tune::enter`).
-    pub(crate) tune_entry: Rc<dyn Fn(TuneIntent)>,
+    /// Whoever listens in the window that owns this player.
+    pub(crate) listener: PlayerListener,
+}
+
+/// What the window that owns a player passes in: where its reports go, where
+/// a playback path's request to start goes, and the two questions the player
+/// asks the window about the main surface's pending choice. The player never
+/// names who answers; the window wires it (`PlayerListener::default` for a
+/// window without one).
+#[derive(Clone)]
+#[allow(clippy::type_complexity)]
+pub(crate) struct PlayerListener {
+    /// The player's reports, delivered synchronously in the order made.
+    pub(crate) report: Rc<dyn Fn(PlayerReport)>,
+    /// A playback path's request to start something.
+    pub(crate) start: Rc<dyn Fn(TuneIntent)>,
+    /// Whether the main surface waits on staged work or a parked resume for
+    /// the given session on screen: a retry of that surface must not open
+    /// over it.
+    pub(crate) staged_on_main: Rc<dyn Fn(Option<u64>) -> bool>,
+    /// Whether the main surface waits on a choice: a displaced transport's
+    /// restore then waits for it.
+    pub(crate) waiting_on_main: Rc<dyn Fn() -> bool>,
+    /// The opener of `surface`'s `session` (the one who prepared its source)
+    /// claims its reopen: `true` when it took it and reopens through its own
+    /// checks, `false` for the generic path.
+    pub(crate) reopen: Rc<dyn Fn(usize, u64, Reopen) -> bool>,
+    /// Whether an opener holds `surface`'s `session`: a generic reconnect has
+    /// no authority to replace what it opened.
+    pub(crate) opener_holds: Rc<dyn Fn(usize, u64) -> bool>,
+}
+
+impl Default for PlayerListener {
+    /// A window nobody listens in: reports and requests are dropped, and no
+    /// choice is pending.
+    fn default() -> Self {
+        Self {
+            report: Rc::new(|_| {}),
+            start: Rc::new(|_| {}),
+            staged_on_main: Rc::new(|_| false),
+            waiting_on_main: Rc::new(|| false),
+            reopen: Rc::new(|_, _, _| false),
+            opener_holds: Rc::new(|_, _| false),
+        }
+    }
 }
 
 /// Typed state transitions for [`PlayerStore`].
@@ -452,8 +498,7 @@ mod tests {
                 surface_audio_delay: Rc::new(|_| 0),
                 surface_pip: Rc::new(|_| None),
                 on_native_event: Rc::new(|_, _| {}),
-                report_to_tune: Rc::new(|_| {}),
-                tune_entry: Rc::new(|_| {}),
+                listener: PlayerListener::default(),
             },
         )
     }
