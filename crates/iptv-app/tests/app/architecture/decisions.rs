@@ -431,6 +431,104 @@ fn score_privacy_check_distinguishes_delegation_from_assembly() {
     }
 }
 
+/// The score-privacy answer is sealed in `iptv_presentation::sports::score_privacy`
+/// (no public constructor, no `From`): shipped app code gets one only by asking
+/// the decision. This is the app's half of that lock (the compiler holds the
+/// struct's field; the module's own test holds the one construction site).
+fn score_privacy_constructions(file: &str, source: &str) -> Vec<String> {
+    if file.ends_with("/tests.rs") || file.ends_with("_tests.rs") {
+        return Vec::new();
+    }
+    let production = shipped(source);
+    let mut problems = Vec::new();
+    for pattern in [
+        "ScorePrivacy::default",
+        "ScorePrivacy::from",
+        "Privacy::default",
+        "Privacy::from",
+        "Default::default() as",
+    ] {
+        for (at, _) in production.match_indices(pattern) {
+            // `Privacy::default` also matches inside `ScorePrivacy::default`.
+            if pattern.starts_with("Privacy") && production[..at].ends_with("Score") {
+                continue;
+            }
+            problems.push(format!(
+                "{file} makes a score-privacy answer with {pattern}"
+            ));
+        }
+    }
+    // Only the window's decision asks the table, and only the kit's label
+    // projection asks for the no-context answer.
+    for (pattern, owner) in [
+        ("window_privacy(", "root/sports_watch.rs"),
+        ("without_sports_context(", "kit/listing_labels.rs"),
+    ] {
+        let called = production
+            .match_indices(pattern)
+            .any(|(at, _)| !production[..at].ends_with(|c: char| c.is_alphanumeric() || c == '_'));
+        if file != owner && called {
+            problems.push(format!("{file} asks {pattern} outside {owner}"));
+        }
+    }
+    problems
+}
+
+#[test]
+fn score_privacy_answers_come_only_from_the_decision() {
+    let (root, files) = app_sources();
+    let mut problems = Vec::new();
+    for file in files {
+        let source = std::fs::read_to_string(&file).unwrap();
+        problems.extend(score_privacy_constructions(
+            &file_name(&root, &file),
+            &source,
+        ));
+    }
+    assert!(problems.is_empty(), "{}", problems.join("\n"));
+}
+
+#[test]
+fn score_privacy_construction_check_catches_a_new_site() {
+    let other = "playback/example.rs";
+    for made_up in [
+        "fn f() -> ScorePrivacy { ScorePrivacy::default() }",
+        "fn f() -> Privacy { Privacy::default() }",
+        "fn f() -> ScorePrivacy { ScorePrivacy::from(p) }",
+        "fn f() { let p = window_privacy(&facts); }",
+        "fn f() { let p = without_sports_context(); }",
+    ] {
+        assert_eq!(
+            score_privacy_constructions(other, made_up).len(),
+            1,
+            "{made_up}"
+        );
+    }
+    assert!(
+        score_privacy_constructions(
+            "root/sports_watch.rs",
+            "fn score_privacy() { window_privacy(&facts) }"
+        )
+        .is_empty()
+    );
+    assert!(
+        score_privacy_constructions(
+            "kit/listing_labels.rs",
+            "fn f() { without_sports_context() }"
+        )
+        .is_empty()
+    );
+    assert!(
+        score_privacy_constructions(other, "fn provide_window_privacy(f: F) {}").is_empty(),
+        "a longer name that ends the same is not the decision"
+    );
+    let tests_only = r#"
+        #[cfg(test)]
+        mod tests { fn f() { ScorePrivacy::default(); } }
+    "#;
+    assert!(score_privacy_constructions(other, tests_only).is_empty());
+}
+
 /// Cast's raw facts a file must not read: Cast answers through
 /// `CastStore::destination` (the play bar's Cast and AirPlay buttons) and
 /// `CastStore::transport_owner` (who answers the transport keys).
