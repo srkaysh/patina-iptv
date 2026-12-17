@@ -265,3 +265,184 @@ fn external_player_maybe_open_checks_group_membership_and_supersedes_ticket() {
         },
     );
 }
+
+// --- Characterization of the external route's fallback (closing-list L-013) ---
+//
+// Each exit of `open_from` that cannot go ahead ends the same way: an archive
+// choice is consumed (`Handled`), a live start plays here (`Internal`). The
+// exits return before the request ticket is bumped, so the ticket tells an
+// exit from a start that goes ahead. A handler is forced available so the
+// answer does not depend on the machine's installed players.
+
+struct HandlerGuard;
+
+impl Drop for HandlerGuard {
+    fn drop(&mut self) {
+        crate::host::set_external_player_handler(None);
+    }
+}
+
+/// What `open_from` answers for a live start and for an archive choice on
+/// `channel`, with the request ticket each left behind.
+struct Answers {
+    live: (bool, u64),
+    choice: (bool, u64),
+    ticket_before: u64,
+}
+
+fn answers(
+    env: &super::seeded::SeededEnv,
+    ui: nsh_core::prelude::Owner,
+    channel: usize,
+) -> Option<Answers> {
+    use crate::playback::external_player::{Outcome, open_from};
+    if !crate::host::EXTERNAL_PLAYER {
+        return None;
+    }
+    let schedule = env.runtime.schedule();
+    let program = schedule.program_at(0, 0);
+    let choice = crate::playback::archive_playback::Choice::captured_for_test(
+        &*schedule,
+        ListId::of(Entry::Group(0).index(), &*schedule),
+        0,
+        program,
+    )
+    .expect("a captured choice");
+    drop(schedule);
+    let ticket_before = root::external_player::request_untracked(ui);
+    let live = open_from(ui, channel, None, None);
+    let live = (
+        matches!(live, Outcome::Handled),
+        root::external_player::request_untracked(ui),
+    );
+    external_player::cancel_pending(ui);
+    let ticket_before_choice = root::external_player::request_untracked(ui);
+    let handled = open_from(ui, channel, None, Some(choice));
+    assert!(
+        !matches!(handled, Outcome::MissingHandler(_)),
+        "the forced handler is available"
+    );
+    let choice = (
+        matches!(handled, Outcome::Handled),
+        root::external_player::request_untracked(ui) - ticket_before_choice,
+    );
+    external_player::cancel_pending(ui);
+    Some(Answers {
+        live: (live.0, live.1 - ticket_before),
+        choice,
+        ticket_before,
+    })
+}
+
+fn in_the_external_group(
+    env: &super::seeded::SeededEnv,
+    fx: &FixtureStores,
+) -> (nsh_core::prelude::Owner, HandlerGuard) {
+    let ui = fx.owner;
+    root::shared::apply(ui, SharedCommand::SetLibraryShown(Some(env.source_id)));
+    fx.guide.command(GuideCommand::RestoreCatalog {
+        list: Rc::new(ChannelList::new(Entry::Group(0).index(), vec![0, 1])),
+        focus: Default::default(),
+        default_row: false,
+        opening: iptv_presentation::lists::Opening::Settled,
+    });
+    crate::host::set_external_player_handler(Some(true));
+    (ui, HandlerGuard)
+}
+
+#[test]
+fn a_start_that_goes_ahead_hands_off_for_a_live_start_and_an_archive_choice() {
+    run_seeded_async(
+        SeedOptions {
+            external_player_group: true,
+        },
+        |env| {
+            Box::pin(async move {
+                let fx = FixtureStores::new(Rc::clone(&env.runtime));
+                let (ui, _guard) = in_the_external_group(&env, &fx);
+                if let Some(a) = answers(&env, ui, 0) {
+                    // Both are consumed and both bumped the ticket: not an exit.
+                    assert_eq!((a.live.0, a.live.1), (true, 1), "live, {}", a.ticket_before);
+                    assert_eq!(a.choice, (true, 1));
+                }
+                fx.dispose();
+            })
+        },
+    );
+}
+
+#[test]
+fn a_channel_outside_the_group_is_consumed_for_an_archive_choice_and_plays_here_for_live() {
+    run_seeded_async(
+        SeedOptions {
+            external_player_group: true,
+        },
+        |env| {
+            Box::pin(async move {
+                let fx = FixtureStores::new(Rc::clone(&env.runtime));
+                let (ui, _guard) = in_the_external_group(&env, &fx);
+                if let Some(a) = answers(&env, ui, 99) {
+                    assert_eq!(a.live, (false, 0), "live plays here, nothing superseded");
+                    assert_eq!(
+                        a.choice,
+                        (true, 0),
+                        "the choice is consumed, nothing started"
+                    );
+                }
+                fx.dispose();
+            })
+        },
+    );
+}
+
+/// An archive choice whose list the guide has left cannot resolve: the entry
+/// point consumes it (`unresolved`), without starting anything. Not an exit of
+/// `open_from`, so it holds on every host.
+#[test]
+fn an_archive_choice_whose_list_is_gone_is_consumed_without_a_start() {
+    run_seeded_async(
+        SeedOptions {
+            external_player_group: true,
+        },
+        |env| {
+            Box::pin(async move {
+                let fx = FixtureStores::new(Rc::clone(&env.runtime));
+                let (ui, _guard) = in_the_external_group(&env, &fx);
+                let schedule = env.runtime.schedule();
+                let choice = crate::playback::archive_playback::Choice::captured_for_test(
+                    &*schedule,
+                    ListId::of(Entry::Group(0).index(), &*schedule),
+                    0,
+                    schedule.program_at(0, 0),
+                )
+                .expect("a captured choice");
+                drop(schedule);
+                assert!(choice.resolve(ui).is_some(), "it resolves where it was made");
+                // The guide moves to another list.
+                fx.guide.command(GuideCommand::RestoreCatalog {
+                    list: Rc::new(ChannelList::new(Entry::All.index(), vec![0, 1])),
+                    focus: Default::default(),
+                    default_row: false,
+                    opening: iptv_presentation::lists::Opening::Settled,
+                });
+                assert!(choice.resolve(ui).is_none(), "it no longer resolves");
+                let ticket = root::external_player::request_untracked(ui);
+                assert!(matches!(
+                    external_player::open_archive(ui, choice),
+                    external_player::Outcome::Handled
+                ));
+                assert_eq!(root::external_player::request_untracked(ui), ticket);
+                fx.dispose();
+            })
+        },
+    );
+}
+
+// The other five exits of `open_from` cannot be reached from this fixture, so
+// no test pins them: the channel's parental target and the group's owner are
+// the same runtime lookup of the shown source (`combined::owner`), which the
+// window's own library choice no longer decides and which the fixture cannot
+// clear (`iptv_runtime::library::set_shown` is crate-private); a channel
+// without a key already fails that lookup; a guide schedule is always an EPG
+// or combined one; and a source with no resolution authority cannot be
+// imported here.
