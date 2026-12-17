@@ -10,7 +10,7 @@ use iptv_runtime::{
     Runtime,
     inspection::InspectionControl,
     model::{LiveViewingCapacity, SourceId, StreamPurpose},
-    parental::{SportsViewingKind, VerifiedGrant, ViewingAdmission},
+    parental::{Reserved, VerifiedGrant, ViewingKind, ViewingRequest},
     sports::{SportsAdmission, SportsOption},
 };
 use nsh_core::prelude::{
@@ -825,25 +825,21 @@ fn admit(
         request.reject();
         return;
     };
-    let kind = if playback == Playback::Live {
-        SportsViewingKind::Live
-    } else {
-        SportsViewingKind::Archive
-    };
-    match owner.reserve_sports_viewing(
+    let kind = viewing_kind(playback);
+    let viewing = ViewingRequest {
         surface,
-        source,
-        &option.channel.channel,
+        source: Some((source, &option.channel.channel)),
         kind,
-        grant.as_ref(),
-    ) {
-        ViewingAdmission::Admitted => {
-            let Some(revision) = owner.viewing_reservation_revision(surface) else {
+        target: Some(&target),
+    };
+    match owner.reserve_viewing_for(&viewing, grant.as_ref()) {
+        Reserved::Held(held) => {
+            let Some(revision) = held.revision else {
                 request.reject();
                 return;
             };
             let stage = Stage {
-                surface,
+                surface: held.surface,
                 revision,
                 prior: prior_session,
             };
@@ -860,7 +856,7 @@ fn admit(
                 },
             );
         }
-        ViewingAdmission::ParentalRequired(required) if !waits.pin_requested => {
+        Reserved::ParentalRequired(required) if !waits.pin_requested => {
             prompt(
                 request,
                 required,
@@ -872,9 +868,18 @@ fn admit(
                 }),
             );
         }
-        ViewingAdmission::CapacityFull | ViewingAdmission::ParentalRequired(_) => {
+        Reserved::CapacityFull | Reserved::ParentalRequired(_) => {
             request.reject();
         }
+    }
+}
+
+/// How a start is accounted against the provider's connections.
+fn viewing_kind(playback: Playback) -> ViewingKind {
+    if playback == Playback::Live {
+        ViewingKind::Live
+    } else {
+        ViewingKind::Archive
     }
 }
 
