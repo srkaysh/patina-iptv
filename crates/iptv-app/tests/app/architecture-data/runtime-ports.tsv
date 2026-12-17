@@ -376,7 +376,6 @@ vod	vod_is_incarnation
 vod	vod_play
 vod	vod_preview
 vod	vod_retry_details
-vod	vod_target
 wizard	cancel_import
 wizard	choose_playlist_file
 wizard	dev_playlist_url

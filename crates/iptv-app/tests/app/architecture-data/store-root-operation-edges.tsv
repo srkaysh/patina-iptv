@@ -309,7 +309,8 @@ playback/pip.rs	root::pip::request
 playback/pip.rs	root::pip::supported
 playback/pip.rs	root::pip::ui_shown
 playback/pip.rs	root::play_bar::hide
-playback/pip.rs	root::player::playing
+playback/pip.rs	root::player::has_active_playback
+playback/pip.rs	root::player::is_on_demand
 playback/pip.rs	root::player::surface
 playback/pip.rs	root::shared::settings_version
 playback/pip_window.rs	stores::pip::PipStore
@@ -840,6 +841,7 @@ root/parental.rs	stores::window::WindowLookup
 root/parental.rs	stores::window::WindowSet
 root/pip.rs	root::player::PlayerCommand
 root/pip.rs	root::player::command
+root/pip.rs	root::player::is_on_demand
 root/pip.rs	root::player::paused
 root/pip.rs	root::player::try_player
 root/pip.rs	root::shared::now_ms

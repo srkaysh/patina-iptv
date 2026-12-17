@@ -5,8 +5,8 @@
 //! device is a TV, and when the window opens or closes ([`Pip::report`]);
 //! the app asks it to open one now ([`Pip::request`]: the control strip's
 //! button) or to open one by itself when the viewer leaves the app
-//! ([`Pip::auto_enter`]: Home while a channel plays full screen, setting
-//! [`OnLeave`]). A TV never has it, whatever its host reports: Android TV's
+//! ([`Pip::auto_enter`]: Home while a channel, movie, episode or
+//! recording plays full screen, setting [`OnLeave`]). A TV never has it, whatever its host reports: Android TV's
 //! guidelines keep media playback out of its picture in picture, and Home
 //! there returns to the launcher with playback stopped. While the window is
 //! open the app shows only the video ([`Pip::ui_shown`]). On Android it is
@@ -14,8 +14,9 @@
 //! it is the window the viewer was in, made small and floating, with
 //! controls of the app's own: every window's picture in picture is the same.
 
-/// `player.pip_on_leave`: whether leaving the app while a channel plays
-/// full screen opens the picture-in-picture window.
+/// `player.pip_on_leave`: whether leaving the app while a channel, movie,
+/// episode or recording plays full screen opens the picture-in-picture
+/// window.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum OnLeave {
     /// On phones and tablets (a TV has no window at all).
@@ -84,7 +85,7 @@ impl Pip {
     }
 
     /// Whether the control strip's button can open the window now:
-    /// `playing` is a channel playing full screen.
+    /// `playing` is a channel, movie, episode or recording playing full screen.
     pub fn can_enter(&self, playing: bool) -> bool {
         crate::capabilities::pip(self, playing).available()
     }
@@ -99,7 +100,7 @@ impl Pip {
     }
 
     /// Whether leaving the app opens the window by itself now: `playing`
-    /// is a channel playing full screen (not the guide's preview), and
+    /// is something playing full screen (not the guide's preview), and
     /// never on a TV.
     pub fn auto_enter(&self, on_leave: OnLeave, playing: bool) -> bool {
         let wanted = on_leave != OnLeave::Never;
