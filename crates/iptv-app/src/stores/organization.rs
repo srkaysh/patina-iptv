@@ -898,6 +898,10 @@ impl OrganizationStore {
                 return;
             };
             let to = step.resolve(at, keys.len());
+            // An edge move changes nothing: no write (every list alike).
+            if to == at {
+                return;
+            }
             (self.hooks().reorder_favorite)(&item.id, to);
             self.finish(
                 &s,
@@ -972,6 +976,16 @@ impl OrganizationStore {
             self.update(|s| s.editor.toggle_selection());
             return;
         }
+        // An edge move (the first row up, the last row down) changes nothing,
+        // so it is a no-op with no write in every list.
+        if let Some(step) = step {
+            let Some(at) = s.editor.focus_index() else {
+                return;
+            };
+            if step.resolve(at, s.editor.items.len()) == at {
+                return;
+            }
+        }
         let store = *self;
         let port = self.port();
         let notices = self.notices();
@@ -998,9 +1012,6 @@ impl OrganizationStore {
                 return;
             };
             let to = step.resolve(at, order.len());
-            if at == to {
-                return;
-            }
             let id = order.remove(at);
             order.insert(to, id);
             self.update(Open::begin_save);
@@ -2200,12 +2211,6 @@ mod tests {
                 ("b", Edit::Later, 2),
                 ("c", Edit::First, 0),
                 ("b", Edit::Last, 3),
-                // At the edge the writer is still asked, for the position the
-                // row already has (the ordered-list copy does nothing there).
-                ("a", Edit::Earlier, 0),
-                ("d", Edit::Later, 3),
-                ("a", Edit::First, 0),
-                ("d", Edit::Last, 3),
             ];
             for (focus, edit, to) in cases {
                 let state = Rc::new(FakeState::default());
@@ -2272,6 +2277,43 @@ mod tests {
     }
 
     #[test]
+    fn an_edge_move_is_a_no_op_with_no_write_in_every_list() {
+        let rt = nsh_core::element::Runtime::default();
+        let _entered = rt.enter();
+        let (_root, ()) = create_root(|| {
+            // Favorites, a hand-ordered channel list, and the two ordered
+            // lists: the first row up (or to the top) and the last row down
+            // (or to the bottom) ask nothing of any writer.
+            let lists = [
+                (Kind::Favorites, Sort::Manual),
+                (Kind::Channels, Sort::Manual),
+                (Kind::Groups, Sort::Manual),
+                (Kind::Channels, Sort::Name),
+            ];
+            let edges = [
+                ("a", Edit::Earlier),
+                ("a", Edit::First),
+                ("d", Edit::Later),
+                ("d", Edit::Last),
+            ];
+            for (kind, sort) in lists {
+                for (focus, edit) in edges {
+                    let state = Rc::new(FakeState::default());
+                    state.favorite_keys.replace(keys(&["a", "b", "c", "d"]));
+                    let store = open_rows(&state, kind.clone(), sort, Blocks::default(), focus);
+                    store.perform(edit);
+                    state.drain();
+                    let said = format!("{kind:?} {sort:?} {focus} {edit:?}");
+                    assert!(state.moved_favorites.borrow().is_empty(), "{said}");
+                    assert!(state.saved_orders.borrow().is_empty(), "{said}");
+                    assert!(state.stored_edits.borrow().is_empty(), "{said}");
+                    assert_eq!(store.state(|s| s.saving), Some(false), "{said}");
+                }
+            }
+        });
+    }
+
+    #[test]
     fn a_move_in_a_hand_ordered_channel_list_is_left_to_the_writer_to_place() {
         let rt = nsh_core::element::Runtime::default();
         let _entered = rt.enter();
@@ -2281,9 +2323,6 @@ mod tests {
                 ("b", Edit::Later, CoreEdit::Later),
                 ("b", Edit::First, CoreEdit::First),
                 ("b", Edit::Last, CoreEdit::Last),
-                // No position is computed here, so an edge move is sent too.
-                ("a", Edit::Earlier, CoreEdit::Earlier),
-                ("d", Edit::Last, CoreEdit::Last),
             ] {
                 let state = Rc::new(FakeState::default());
                 let store = open_rows(

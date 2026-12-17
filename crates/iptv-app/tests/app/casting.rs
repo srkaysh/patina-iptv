@@ -1093,6 +1093,16 @@ fn a_late_receiver_refusal_restores_local_playback() {
     );
     open_cast(&mut fixture.app);
     pick_generated_tv(&mut fixture.app, false);
+    // The start is seven store authorizations and three receiver calls in
+    // sequence, so how long it takes is the store's pace, not the toast's:
+    // wait for the receiver's refusal, then look for the toast it raised.
+    step(
+        fixture
+            .app
+            .wait_outside("the receiver refused", Duration::from_secs(10), || {
+                count(&fake, "allow") == 1 && !iptv_app::cast_busy()
+            }),
+    );
     step(
         fixture
             .app
@@ -2906,6 +2916,13 @@ fn a_lost_tv_can_be_rediscovered_and_recast_from_the_guide_without_local_playbac
     *fake.next_allow_error.lock().unwrap() = Some(Error::Refused);
     assert!(!iptv_app::player_has_source(0));
     step(app.press(returning));
+    // The start is a chain of store authorizations and receiver calls, so
+    // wait for the receiver's refusal, then for what it shows.
+    step(
+        app.wait_outside("the receiver refused", Duration::from_secs(10), || {
+            count(&fake, "allow") == 2 && !iptv_app::cast_busy()
+        }),
+    );
     step(app.wait_for("text:Could not start playback on the selected device."));
     step(app.wait_for("id:cast-ended-status"));
     assert!(!iptv_app::player_has_source(0));

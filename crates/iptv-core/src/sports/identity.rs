@@ -143,7 +143,20 @@ impl EventLinks {
 
     /// Adds same-game aliases for browsing and reminder lookup. Targets are
     /// surviving projected events. These aliases carry no verification authority.
+    ///
+    /// A key is never both redirected (by a verified link) and projected: the
+    /// builders project only canonical keys, so the forward form (`game_of`)
+    /// and the reverse form (`aliases_of`) cannot disagree about a key. Debug
+    /// builds fail on such an input (owner decision 27, alias Q1).
     pub fn with_projection(mut self, aliases: BTreeMap<EventKey, EventKey>) -> Self {
+        debug_assert!(
+            aliases.keys().all(|key| !self.redirects.contains_key(key)),
+            "a key is both redirected and projected: {:?}",
+            aliases
+                .keys()
+                .filter(|key| self.redirects.contains_key(*key))
+                .collect::<Vec<_>>()
+        );
         self.projection = aliases;
         self
     }

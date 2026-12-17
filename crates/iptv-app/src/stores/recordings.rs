@@ -1481,6 +1481,46 @@ mod tests {
         }
     }
 
+    /// Today's two answers differ for a job still recording past its end:
+    /// the screen's `active_on` still counts it, the start request does not
+    /// and submits another recording (wave 2, L-041: the owner picks).
+    #[test]
+    fn a_job_recording_past_its_end_is_active_on_the_channel_but_not_to_a_new_start() {
+        let rt = nsh_core::element::Runtime::default();
+        let _entered = rt.enter();
+        let (root, ()) = create_root(|| {
+            let state = Rc::new(FakeState::default());
+            let now = 1_800_000_000;
+            let mut overrun = sample_recording(1);
+            overrun.status = Status::Recording;
+            overrun.request.start = now - 3_600;
+            overrun.request.end = now - 1;
+            state.jobs.borrow_mut().push(overrun.clone());
+            let store = fake_store(&state);
+            store.open();
+            state.drain();
+
+            let active =
+                store.read_screen(|s| s.active_on(1, "generated-channel", now).map(|job| job.id));
+            assert_eq!(active, Some(JobId(1)));
+
+            let mut original = overrun.request;
+            original.start = now;
+            original.end = now + 3_600;
+            store.record_airing(
+                AiringTarget {
+                    listing: iptv_core::recording::AiringListing::Title(original.title.clone()),
+                    original,
+                    incarnation: "generated-incarnation".into(),
+                },
+                Rc::new(|| true),
+            );
+            state.drain();
+            assert_eq!(state.scheduled.borrow().len(), 1, "a second recording");
+        });
+        root.dispose();
+    }
+
     #[test]
     fn back_retires_the_recording_choice_before_a_late_parental_check() {
         let rt = nsh_core::element::Runtime::default();

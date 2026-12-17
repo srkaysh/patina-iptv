@@ -98,6 +98,12 @@ pub(super) fn shipped_files(tree: &str) -> Vec<String> {
         .collect()
 }
 
+/// The names, under `src/`, of the files a [`Zero`] rule reads (every shipped
+/// file; the lineup lock scopes by exceptions, not by tree).
+pub(super) fn shipped_names() -> Vec<String> {
+    shipped_files("")
+}
+
 /// `Ok` when no name is referenced in scope and every positive control holds.
 pub(super) fn zero_references(sources: &[Source], zero: &Zero) -> Result<(), String> {
     // `#[cfg(test)] mod mock;` keeps `mock.rs` out of the shipped tree too.

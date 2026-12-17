@@ -122,7 +122,7 @@ impl CastPort for LiveCastPort {
     }
 
     fn is_linux_or_windows(&self) -> bool {
-        crate::host::LINUX || crate::host::WINDOWS
+        iptv_presentation::capabilities::airplay_casting(crate::host::BUILT.platform)
     }
 
     fn is_tv(&self) -> bool {

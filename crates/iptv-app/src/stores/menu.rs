@@ -765,6 +765,7 @@ impl MenuStore {
                 },
             );
         }
+        self.disable_group_blocked(&mut rows, list, channel);
         rows
     }
 
@@ -808,7 +809,27 @@ impl MenuStore {
                 }
             }
         }
+        self.disable_group_blocked(&mut rows, list, origin.channel);
         rows
+    }
+
+    /// A channel blocked only through its group cannot be blocked or
+    /// unblocked on its own: its Block row is disabled (and reads "Blocked
+    /// by group"), as the organization editor reads it.
+    fn disable_group_blocked(&self, rows: &mut [Row], list: &ListId, channel: usize) {
+        if self.block_reading(list, MenuItem::BlockChannel, Some(channel)) != BlockReading::ByGroup
+        {
+            return;
+        }
+        for row in rows {
+            if let Row::Action {
+                item: MenuItem::BlockChannel,
+                enabled,
+            } = row
+            {
+                *enabled = false;
+            }
+        }
     }
 
     fn push_missing_favorites(&self, rows: &mut Vec<Row>) {
@@ -1668,14 +1689,19 @@ impl MenuStore {
                         } else {
                             let favorite = item == MenuItem::ToggleFavorite
                                 && channel.is_some_and(|ch| (hooks.is_favorite)(ch));
-                            let blocked = self.block_reading(&menu.list, item, channel)
-                                == BlockReading::Blocked;
+                            let reading = self.block_reading(&menu.list, item, channel);
+                            let blocked = reading == BlockReading::Blocked;
                             let t = if let Some(pref) = self.preference_label(item, &menu.list) {
                                 pref
                             } else {
                                 match (item, &menu.target) {
                                     (MenuItem::WatchInNewWindow, Target::Channel { .. }) => {
                                         tr("Open in new window")
+                                    }
+                                    (MenuItem::BlockChannel, _)
+                                        if reading == BlockReading::ByGroup =>
+                                    {
+                                        tr("Blocked by group")
                                     }
                                     _ => label(item, favorite, blocked),
                                 }

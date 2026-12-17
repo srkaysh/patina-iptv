@@ -141,11 +141,18 @@ fn last_channel_to_a_blocked_channel_leaves_the_guide_where_it_was() {
     }));
     step(app.wait_for("id:guide-ui >> label:Local B"));
     // Local A, then Local B, each by its channel number, then back to the guide.
-    for (digit, name) in [("1", "Local A"), ("2", "Local B")] {
+    for (opened, (digit, name)) in [("1", "Local A"), ("2", "Local B")].into_iter().enumerate() {
         step(app.press_key(digit));
         step(app.wait_for("id:app-notice >> text:/^[12]$/"));
         step(app.run_for(Duration::from_millis(1_500)));
         step(app.wait_for(&format!("{BANNER} >> text:/{name}/")));
+        // The banner names the channel at once; the player opens when the
+        // store has authorized it (a slow store answers later).
+        step(
+            app.wait_outside(&format!("{name} opened"), Duration::from_secs(10), || {
+                iptv_app::player_opens(0) == opened as u64 + 1
+            }),
+        );
         step(app.run_for(Duration::from_secs(10)));
         step(app.press_key("backspace"));
         step(app.wait_for("id:guide-ui >> label:Local B"));
