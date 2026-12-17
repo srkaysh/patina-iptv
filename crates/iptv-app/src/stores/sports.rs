@@ -14,6 +14,9 @@ use iptv_core::sports::{
     WatchOption, WatchStatus,
 };
 use iptv_nav::Action;
+use iptv_presentation::sports::score_privacy::{
+    EventFacts, HubFacts, event_scores, feed_names_shown, preview_caption_generic, reveal_offered,
+};
 use iptv_presentation::{
     browse::RailItem,
     guide::Move,
@@ -183,9 +186,9 @@ pub(crate) struct HubHeader {
     pub candidate_count: usize,
     pub hint: Option<HubHint>,
     pub next_schedule: Option<(LeagueKey, Event)>,
-    /// A Sports replay plays in the preview, so its caption must not name
-    /// the channel (the name can carry the score).
-    pub preview_shielded: bool,
+    /// The preview caption reads "Current preview": scores are hidden, or a
+    /// Sports replay plays in the preview (a channel's name can carry a score).
+    pub generic_caption: bool,
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -764,36 +767,46 @@ impl SportsStore {
         event.map_or_else(|| self.scores.get(), |event| self.scores_for(event))
     }
 
-    /// Whether a Sports replay is playing this game. Its score stays hidden
-    /// wherever it shows, including in the hub after Back and in Search.
-    fn replay_shields(self, event: &EventKey) -> bool {
-        let Some(replay) = self.hooks.with(|hooks| (hooks.replay_event)()) else {
-            return false;
-        };
-        self.snapshot
-            .with(|snapshot| snapshot.canonical(&replay) == snapshot.canonical(event))
+    /// The hub's score-privacy facts. The one place the playback shield and
+    /// the replay hooks are read (`score_privacy_stays_with_its_owner`).
+    fn hub_facts(self) -> HubFacts {
+        let (hide_playback, any_replay) = self.hooks.with(|hooks| {
+            (
+                (hooks.hide_playback_results)(),
+                (hooks.replay_event)().is_some(),
+            )
+        });
+        HubFacts {
+            session: self.scores.get(),
+            hide_playback,
+            any_replay,
+        }
     }
 
-    /// Whether this game's score shows: every score, or this one alone.
+    /// The score-privacy facts of one game. A Sports replay playing this game
+    /// keeps its score hidden wherever it shows, including in the hub after
+    /// Back and in Search.
+    fn event_facts(self, event: &EventKey) -> EventFacts {
+        let replay = self.hooks.with(|hooks| (hooks.replay_event)());
+        EventFacts {
+            replayed: replay.is_some_and(|replay| {
+                self.snapshot
+                    .with(|snapshot| snapshot.canonical(&replay) == snapshot.canonical(event))
+            }),
+            revealed: self.revealed.with(|revealed| {
+                revealed.contains(event)
+                    || self
+                        .snapshot
+                        .with(|snapshot| revealed.contains(snapshot.canonical(event)))
+            }),
+        }
+    }
+
+    /// Whether this game's score shows: every score, or this one alone. The
+    /// same game panel opens from the hub and over playback; only playback
+    /// shields the replay, without changing the hub preference.
     fn scores_for(self, event: &EventKey) -> Scores {
-        // The same game panel opens from the hub and over playback.
-        // Only playback shields the replay, without changing the hub preference.
-        if self.hooks.with(|hooks| (hooks.hide_playback_results)()) || self.replay_shields(event) {
-            return Scores::Hidden;
-        }
-        if self.scores.get() == Scores::Visible {
-            return Scores::Visible;
-        }
-        if self.revealed.with(|revealed| {
-            revealed.contains(event)
-                || self
-                    .snapshot
-                    .with(|snapshot| revealed.contains(snapshot.canonical(event)))
-        }) {
-            Scores::Visible
-        } else {
-            Scores::Hidden
-        }
+        event_scores(&self.hub_facts(), &self.event_facts(event))
     }
 
     /// Shows or hides one game's score.
@@ -1785,7 +1798,7 @@ impl SportsStore {
             channel: channels.and_then(|channels| channels.first),
             hint,
             next_schedule: self.next_schedule_day(),
-            preview_shielded: self.hooks.with(|hooks| (hooks.replay_event)()).is_some(),
+            generic_caption: preview_caption_generic(&self.hub_facts()),
         }
     }
 
@@ -2370,10 +2383,11 @@ impl SportsStore {
         }
         // Showing the score is always last.
         if event.as_ref().is_some_and(|event| {
-            matches!(event.status, EventStatus::Live | EventStatus::Final)
-                && self.scores(None) == Scores::Hidden
-                && !self.hooks.with(|hooks| (hooks.hide_playback_results)())
-                && !self.replay_shields(key)
+            reveal_offered(
+                &self.hub_facts(),
+                &self.event_facts(key),
+                matches!(event.status, EventStatus::Live | EventStatus::Final),
+            )
         }) {
             actions.push(DetailsAction::Score(key.clone()));
         }

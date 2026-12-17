@@ -1326,10 +1326,7 @@ impl SportsStore {
     /// These channels have no game-specific reveal. A feed names no game, so
     /// any replay in the preview hides its name, which can carry a score.
     fn feed_label(self, name: &str) -> String {
-        if self.scores(None) == Scores::Visible
-            && !self.hooks.with(|hooks| (hooks.hide_playback_results)())
-            && self.hooks.with(|hooks| (hooks.replay_event)()).is_none()
-        {
+        if feed_names_shown(&self.hub_facts()) {
             name.to_owned()
         } else {
             score_safe_channel(name, || None)
