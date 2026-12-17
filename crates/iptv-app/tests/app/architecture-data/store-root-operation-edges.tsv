@@ -360,6 +360,7 @@ playback/player/recover.rs	root::player::surface
 playback/player/recover.rs	root::player::try_player
 playback/player/recover.rs	root::shared::now_ms
 playback/player/recover.rs	stores::player::PlayerReport
+playback/player/reservation_tests.rs	stores::fakes::playback_controllers_tests
 playback/player/resume.rs	root::chrome::ChromeCommand
 playback/player/resume.rs	root::chrome::apply
 playback/player/resume.rs	root::live_tune::admitted

@@ -12,7 +12,7 @@ use std::time::Duration;
 
 use iptv_core::playback::{ErrorKind, PlayerState};
 use iptv_library::SourceId;
-use iptv_presentation::playback_health::{Phase, Waiting};
+use iptv_presentation::playback_health::{Health, Phase, Waiting};
 use nsh_core::prelude::*;
 
 use super::seeded::{SeedOptions, SeededEnv, run_seeded_async};
@@ -69,9 +69,9 @@ fn playing(fx: &FixtureStores, live: bool) {
     });
 }
 
-/// Waits until the main surface's reopen has failed.
-async fn refused(fx: &FixtureStores) {
-    let health = fx.player.main().health;
+/// Waits until `surface`'s reopen has failed.
+async fn refused(fx: &FixtureStores, surface: usize) {
+    let health = fx.player.stream(surface).health;
     let failed =
         move || health.with(|h| matches!(h.phase(), Phase::Retrying { .. } | Phase::Failed(_)));
     let waker: Rc<std::cell::RefCell<Option<Waker>>> = Rc::default();
@@ -94,6 +94,120 @@ async fn refused(fx: &FixtureStores) {
         }
     })
     .await;
+}
+
+/// Reopens `surface` as a return to the foreground does.
+#[track_caller]
+fn reopen(fx: &FixtureStores, surface: usize) {
+    let health = fx.player.stream(surface).health;
+    let session = health.with_untracked(Health::session);
+    player::reauthorize(fx.owner, surface, true);
+    assert_ne!(
+        health.with_untracked(Health::session),
+        session,
+        "the reopen never began"
+    );
+}
+
+/// The words for a playlist whose streams other viewing is using.
+const STREAMS: &str = "No provider connection available; check Streams at once";
+
+fn allow(runtime: &Rc<iptv_runtime::Runtime>, streams: i64) {
+    runtime
+        .set_setting(
+            "playlists.max_connections",
+            iptv_settings::Value::Int(streams),
+        )
+        .unwrap();
+}
+
+/// A tile (surface 1) reopened after the playlist's allowance drops to one
+/// stream: beside a main stream, or beside a Cast `claim` alone. Returns what
+/// it failed or waits with.
+fn tile_reopened(claim: bool) -> (ErrorKind, Option<Waiting>) {
+    let out = Arc::new(std::sync::Mutex::new(None));
+    let result = Arc::clone(&out);
+    run_seeded_async(SeedOptions::default(), move |env| {
+        Box::pin(async move {
+            show_the_playlist(&env).await;
+            let fx = FixtureStores::new(Rc::clone(&env.runtime));
+            root::player::command(fx.owner, PlayerCommand::SetPlaying(Some(0)));
+            fx.player.stream(1).channel.set(Some(1));
+            fx.player
+                .stream(1)
+                .key
+                .set(env.runtime.schedule().channel_key(1));
+            fx.player.stream(1).health.update(|health| {
+                health.start(true, 0);
+                health.resolved(0);
+                health.on_state(PlayerState::Ready, 0);
+            });
+            let held = if claim {
+                env.runtime.reserve_cast_viewing(env.source_id)
+            } else {
+                assert!(env.runtime.reserve_viewing(0, env.source_id));
+                assert!(env.runtime.reserve_viewing(1, env.source_id));
+                None
+            };
+            assert_eq!(held.is_some(), claim);
+            allow(&env.runtime, 1);
+
+            reopen(&fx, 1);
+            refused(&fx, 1).await;
+
+            let health = fx.player.stream(1).health.get_untracked();
+            let kind = match health.phase() {
+                Phase::Retrying { last, .. } => last.clone(),
+                Phase::Failed(failure) => failure.kind.clone(),
+                phase => panic!("the tile was not refused: {phase:?}"),
+            };
+            let waiting = health.indicator(crate::root::shared::now_ms(fx.owner));
+            *result.lock().expect("result slot") = Some((kind, waiting));
+            fx.dispose();
+        })
+    });
+    out.lock()
+        .expect("result slot")
+        .take()
+        .expect("the tile reopened")
+}
+
+#[test]
+fn a_tile_refused_for_other_viewing_alone_blames_no_recording() {
+    let (kind, waiting) = tile_reopened(false);
+    assert_eq!(kind, ErrorKind::StreamLimit);
+    assert_ne!(waiting, Some(Waiting::Recording));
+    assert_eq!(failure_message(&kind, false, None), STREAMS);
+}
+
+#[test]
+fn a_tile_refused_while_a_claim_takes_its_place_waits_for_the_recording() {
+    let (kind, waiting) = tile_reopened(true);
+    assert_eq!(kind, ErrorKind::RecordingReserved);
+    assert_eq!(waiting, Some(Waiting::Recording));
+}
+
+/// A channel the guide or parental control refuses is not the recording's.
+#[test]
+fn a_restore_the_channel_is_refused_for_says_so() {
+    run_seeded_async(SeedOptions::default(), |env| {
+        Box::pin(async move {
+            let fx = FixtureStores::new(Rc::clone(&env.runtime));
+            fx.owner.run(crate::kit::toast::provide_for_test);
+            super::tile::block_beta(&env).await;
+            root::player::command(fx.owner, PlayerCommand::SetPlaying(Some(1)));
+            playing(&fx, true);
+            let session = fx.player.main().health.with_untracked(Health::session);
+
+            player::restore_after_sports_stage(fx.owner, session);
+
+            assert_eq!(
+                crate::kit::toast::shown_for_test().as_deref(),
+                Some("Channel unavailable or blocked"),
+            );
+            fx.dispose();
+        })
+    });
 }
 
 /// The refusal keeps retrying, under its own kind, and says why.
@@ -125,8 +239,8 @@ fn a_live_channel_reopened_while_the_connection_is_held_waits_for_the_recording(
             playing(&fx, true);
             let _held = hold_the_connection(&env.runtime, env.source_id);
 
-            player::reauthorize(fx.owner, 0, true);
-            refused(&fx).await;
+            reopen(&fx, 0);
+            refused(&fx, 0).await;
 
             assert_waits_for_the_recording(&fx);
             fx.dispose();
@@ -151,8 +265,8 @@ fn an_early_resume_reopened_while_the_connection_is_held_waits_for_the_recording
             });
             let _held = hold_the_connection(&env.runtime, env.source_id);
 
-            player::reauthorize(fx.owner, 0, true);
-            refused(&fx).await;
+            reopen(&fx, 0);
+            refused(&fx, 0).await;
 
             assert!(resume::source(fx.owner).is_some(), "still the early resume");
             assert_waits_for_the_recording(&fx);
@@ -303,8 +417,8 @@ fn a_movie_reopened_while_the_connection_is_held_waits_for_the_recording() {
             playing(&fx, false);
             let _held = hold_the_connection(&runtime, held_source);
 
-            player::reauthorize(fx.owner, 0, true);
-            refused(&fx).await;
+            reopen(&fx, 0);
+            refused(&fx, 0).await;
 
             assert_waits_for_the_recording(&fx);
             fx.dispose();
