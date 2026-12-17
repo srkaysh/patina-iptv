@@ -136,6 +136,37 @@ fn on_demand_active_seekable_and_title_track_reactive_signals() {
 }
 
 #[test]
+fn replay_is_offered_only_for_an_ended_on_demand_title_on_a_published_stream() {
+    run_headless_async(|rt| {
+        Box::pin(async move {
+            let fx = FixtureStores::new(rt);
+            let ui = fx.owner;
+            let main = fx.player.main();
+            let offered = || untracked(|| on_demand::can_replay(ui));
+            main.finished.set(true);
+            assert!(!offered(), "nothing on demand");
+
+            let (job, source) = sample_job("Generated recording");
+            player::play_recording(ui, job, source, 0);
+            main.finished.set(true);
+            assert!(!main.native_published());
+            assert!(!offered(), "ended, but the stream is not published yet");
+
+            wait_native_published(ui, main).await;
+            main.finished.set(false);
+            assert!(!offered(), "published and still playing");
+            main.finished.set(true);
+            assert!(offered());
+
+            fx.player.recorded.set(None);
+            assert!(!offered(), "no longer on demand");
+            player::stop(ui);
+            fx.dispose();
+        })
+    });
+}
+
+#[test]
 fn emby_eof_before_the_first_sample_completes_the_title() {
     run_headless_async(|rt| {
         Box::pin(async move {

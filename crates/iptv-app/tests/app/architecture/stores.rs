@@ -979,3 +979,17 @@ fn the_root_and_stores_ask_whether_a_row_is_usable() {
         }],
     });
 }
+
+/// Play again is one question, `on_demand::can_replay`: neither the bar nor
+/// the toggle may read the publication itself.
+#[test]
+fn the_play_bar_asks_whether_replay_is_offered() {
+    seams::assert_zero(&seams::Zero {
+        label: "the replay-again rule",
+        scope: &["root/play_bar.rs"],
+        names: &[seams::Named {
+            api: ".native_published",
+            expected_in: &["playback/on_demand.rs"],
+        }],
+    });
+}
