@@ -918,6 +918,13 @@ fn local_allowed(ui: Owner, owner: &Runtime, channel: usize) -> bool {
     cast_allows_local(ui, owner) && player::allow_guide_channel(channel)
 }
 
+/// Live TV's notice for a program whose row moved while its start was in flight.
+fn guide_time_changed() {
+    crate::kit::toast::notify(crate::kit::i18n::tr(
+        "Guide time changed. Choose the program again.",
+    ));
+}
+
 /// The existing player remains the visible session while the candidate relay
 /// opens. The owner/airing and descriptor must still match before native dispatch.
 fn prepare(
@@ -1000,13 +1007,28 @@ fn prepare(
             request.late(stage);
             return;
         }
-        let Ok(admission) = admission else {
-            request.reject();
-            return;
+        let admission = match admission {
+            Ok(admission) => admission,
+            Err(error) => {
+                // The guide no longer holds the airing the viewer chose:
+                // Live TV's notice for the same. Any other failure (busy,
+                // cancelled, a deadline) says nothing new.
+                if matches!(
+                    error,
+                    iptv_library::inspection::InspectionError::StaleEvidence
+                ) {
+                    guide_time_changed();
+                }
+                request.reject();
+                return;
+            }
         };
         // The new admission proves the original event, source and exact airing.
         // Its row can move while the relay prepares the selected stream.
         let Some((channel, current)) = request.selection(&admission) else {
+            // The request is current (checked above), so the airing's row is
+            // what moved.
+            guide_time_changed();
             request.reject();
             return;
         };
