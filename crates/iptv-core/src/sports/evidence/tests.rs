@@ -200,6 +200,32 @@ fn canceled_and_postponed_fixtures_revoke_admission() {
 }
 
 #[test]
+fn only_a_called_off_game_revokes_admission_whatever_the_other_statuses() {
+    // Characterizes the called-off test in `classify` for every status
+    // before the status sets move to `EventStatus` (logic plan wave 2).
+    let line = include_str!("../watch-corpus.tsv")
+        .lines()
+        .find(|line| !line.starts_with('#'))
+        .expect("a generated observation");
+    let (_, mut event, evidence, _) = corpus_case(line);
+    for (status, revoked) in [
+        (EventStatus::Scheduled, false),
+        (EventStatus::Live, false),
+        (EventStatus::Final, false),
+        (EventStatus::Unknown, false),
+        (EventStatus::Postponed, true),
+        (EventStatus::Canceled, true),
+    ] {
+        event.status = status;
+        assert_eq!(
+            classify(&event, &evidence, evidence.option.airing.start()) == WatchStatus::Restricted,
+            revoked,
+            "{status:?}"
+        );
+    }
+}
+
+#[test]
 fn listings_on_the_half_hour_before_kickoff_match_and_later_or_earlier_ones_do_not() {
     const HALF: i64 = 30 * 60;
     let on_the_hour = 1_800_000_000 - 1_800_000_000 % HALF;
