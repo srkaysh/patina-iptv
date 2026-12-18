@@ -1080,13 +1080,15 @@ class SmokeImages(unittest.TestCase):
         self.assertEqual(len(set(tags.values())), 3)
         self.assertEqual([path.name for path in self.images.copied("appimage")], ["apt-mirrors.sh", "smoke-desktop.py"])
 
+        # Bytes, not text: the digest hashes raw bytes, and a text write on
+        # Windows would leave every file it restored with CRLF line endings.
         def changed(path, name, text):
-            original = path.read_text()
-            path.write_text(original.replace(*text))
+            original = path.read_bytes()
+            path.write_bytes(original.replace(*(part.encode() for part in text)))
             try:
                 return self.images.digest(name) != tags[name]
             finally:
-                path.write_text(original)
+                path.write_bytes(original)
 
         self.assertTrue(changed(self.context / "Dockerfile.rpm-smoke", "rpm", ("procps-ng", "procps")))
         self.assertTrue(changed(self.context / "smoke-desktop.py", "pacman", ("import", "import  ")))
