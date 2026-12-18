@@ -9,6 +9,7 @@ use std::sync::Arc;
 
 #[cfg(feature = "boundary-audit")]
 use iptv_runtime::boundary_delay::pending_delays;
+use iptv_runtime::work_ledger;
 use nsh_core::NodeId;
 use nsh_testing::Screen;
 
@@ -135,5 +136,82 @@ impl Drop for Audit {
         {
             eprintln!("failed to record teardown audit: {err}");
         }
+    }
+}
+
+/// The off-engine work ledger's report (`iptv_runtime::work_ledger`), kept
+/// apart from [`Audit`]: it has its own switch and its own file, so it never
+/// changes what the boundary audit writes. Report-only: nothing waits on the
+/// tokens and nothing fails.
+///
+/// With `IPTV_TEST_WORK_LEDGER_DIR` set, every scenario action that has
+/// tokens held writes one row naming them (operation and site, never data),
+/// and the scenario's end writes a summary row.
+pub(super) struct Tokens {
+    file: File,
+    scenario: String,
+    actions: usize,
+    with_tokens: usize,
+}
+
+impl Tokens {
+    pub(super) fn open() -> std::io::Result<Option<Self>> {
+        let Some(dir) = std::env::var_os("IPTV_TEST_WORK_LEDGER_DIR").filter(|p| !p.is_empty())
+        else {
+            return Ok(None);
+        };
+        let dir = PathBuf::from(dir);
+        std::fs::create_dir_all(&dir)?;
+        let file = OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(dir.join(format!("{}.jsonl", std::process::id())))?;
+        let scenario = std::env::var("IPTV_TEST_SCENARIO").unwrap_or_else(|_| {
+            std::thread::current()
+                .name()
+                .unwrap_or("unknown")
+                .to_owned()
+        });
+        Ok(Some(Self {
+            file,
+            scenario,
+            actions: 0,
+            with_tokens: 0,
+        }))
+    }
+
+    /// An action is about to be sent: log the tokens held at this moment.
+    /// `ordinal` counts the scenario's actions, so a row can be matched to
+    /// the step that sent it.
+    pub(super) fn action(&mut self, action: &'static str) {
+        self.actions += 1;
+        let held = work_ledger::held_names();
+        if held.is_empty() {
+            return;
+        }
+        self.with_tokens += 1;
+        let row = serde_json::json!({
+            "kind": "action", "scenario": self.scenario, "action": action,
+            "ordinal": self.actions, "tokens": held,
+        });
+        self.write(&row);
+    }
+
+    fn write(&mut self, row: &serde_json::Value) {
+        if let Err(err) = self.file.write_all(format!("{row}\n").as_bytes()) {
+            eprintln!("failed to record the work ledger: {err}");
+        }
+    }
+}
+
+impl Drop for Tokens {
+    fn drop(&mut self) {
+        let row = serde_json::json!({
+            "kind": "summary", "scenario": self.scenario, "actions": self.actions,
+            "actions_with_tokens": self.with_tokens,
+            "tokens_at_end": work_ledger::held_names(),
+            "opted_out": work_ledger::opted_out(),
+        });
+        self.write(&row);
     }
 }

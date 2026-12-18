@@ -81,6 +81,7 @@ pub trait Execution: Send + Sync {
 pub trait Lane: Send + Sync {
     /// Queues `job` behind every job queued before it. False when the lane
     /// stopped; the job was dropped without running.
+    #[cfg_attr(feature = "work-ledger", track_caller)]
     fn push(&self, job: Job) -> bool;
 
     /// Queues `job` and returns once it has run: true, or false when the
@@ -92,6 +93,7 @@ pub trait Lane: Send + Sync {
     /// cooperative lane runs one step per turn of the host's event loop, and
     /// the other lanes' jobs (reads) run between them. Jobs queued behind it
     /// on this lane wait for the whole of it, in order.
+    #[cfg_attr(feature = "work-ledger", track_caller)]
     fn push_sliced(&self, job: Box<dyn Sliced>) -> bool {
         self.push(Box::new(move || run_to_end(job)))
     }
@@ -175,9 +177,11 @@ pub trait Tasks: Send + Sync {
         true
     }
     /// Runs `task` to its end; nothing waits for it here.
+    #[cfg_attr(feature = "work-ledger", track_caller)]
     fn spawn(&self, task: Task);
 
     /// Runs CPU-bound `work` where it does not hold network tasks.
+    #[cfg_attr(feature = "work-ledger", track_caller)]
     fn spawn_blocking(&self, work: Job);
 
     /// Drives `future` to its end on the calling worker, with the task
@@ -187,6 +191,7 @@ pub trait Tasks: Send + Sync {
     fn block_on(&self, future: LocalTask<'_>);
 
     /// A future that ends after `duration`.
+    #[cfg_attr(feature = "work-ledger", track_caller)]
     fn delay(&self, duration: Duration) -> Task;
 }
 
@@ -240,6 +245,7 @@ impl<T> Future for Join<T> {
 }
 
 /// Spawns `future` on `tasks`; its output arrives through the [`Join`].
+#[cfg_attr(feature = "work-ledger", track_caller)]
 pub(crate) fn spawn<F>(tasks: &dyn Tasks, future: F) -> Join<F::Output>
 where
     F: Future + crate::MaybeSend + 'static,
@@ -254,6 +260,7 @@ where
 
 /// Runs `work` on `tasks`' blocking side; its output arrives through the
 /// [`Join`].
+#[cfg_attr(feature = "work-ledger", track_caller)]
 pub(crate) fn spawn_blocking<R: Send + 'static>(
     tasks: &dyn Tasks,
     work: impl FnOnce() -> R + Send + 'static,
@@ -284,7 +291,9 @@ pub(crate) async fn timeout<F: Future>(
     limit: Duration,
     future: F,
 ) -> Result<F::Output, Elapsed> {
-    let mut delay = tasks.delay(limit);
+    // A deadline is not work in flight: the guarded future holds its own tokens.
+    let mut delay =
+        iptv_import::work_ledger::long_lived("execution.timeout", || tasks.delay(limit));
     let mut future = std::pin::pin!(future);
     std::future::poll_fn(move |cx| {
         if let Poll::Ready(output) = future.as_mut().poll(cx) {

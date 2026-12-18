@@ -27,6 +27,7 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::Duration;
 
 use futures_channel::oneshot;
+use iptv_import::work_ledger::{self, Token};
 
 /// Why a write did not complete as asked.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -47,7 +48,9 @@ impl std::fmt::Display for WriteError {
     }
 }
 
-type Reply = oneshot::Sender<Result<(), WriteError>>;
+/// The answer to a queued write, and the work-ledger token that stays held
+/// until whoever awaits the write has received it.
+type Reply = oneshot::Sender<(Result<(), WriteError>, Token)>;
 
 /// What to leave at a path: bytes, or no file.
 type Content = Option<Vec<u8>>;
@@ -59,7 +62,10 @@ pub(crate) type Publication = Box<dyn FnOnce(&Path, &[u8]) -> Result<(), WriteEr
 struct Entry {
     publication: Option<Publication>,
     content: Content,
-    waiters: Vec<Reply>,
+    /// Each waiter with its token: the token travels with the answer, so
+    /// it is held from the queue until the awaiting future has the result,
+    /// not until the write's I/O returns.
+    waiters: Vec<(Reply, Token)>,
 }
 
 #[derive(Default)]
@@ -166,6 +172,7 @@ impl Files {
     /// Queues `bytes` for `path`; the future answers when they (or newer
     /// content for the same path) are on disk. Dropping it does not cancel
     /// the write.
+    #[cfg_attr(feature = "work-ledger", track_caller)]
     pub(crate) fn write(
         &self,
         path: PathBuf,
@@ -174,6 +181,7 @@ impl Files {
         self.submit(path, Some(bytes), None)
     }
 
+    #[cfg_attr(feature = "work-ledger", track_caller)]
     pub(crate) fn write_with(
         &self,
         path: PathBuf,
@@ -184,6 +192,7 @@ impl Files {
     }
 
     /// Queues the removal of `path` behind any write queued for it.
+    #[cfg_attr(feature = "work-ledger", track_caller)]
     pub(crate) fn remove(
         &self,
         path: PathBuf,
@@ -191,15 +200,18 @@ impl Files {
         self.submit(path, None, None)
     }
 
+    #[cfg_attr(feature = "work-ledger", track_caller)]
     fn submit(
         &self,
         path: PathBuf,
         content: Content,
         publication: Option<Publication>,
     ) -> impl Future<Output = Result<(), WriteError>> + 'static {
+        // Held from the call until the awaiting future has the answer.
+        let held = work_ledger::begin_here("file_writer.write");
         enum Answer {
             Host(crate::file_host::Stored),
-            Writer(oneshot::Receiver<Result<(), WriteError>>),
+            Writer(oneshot::Receiver<(Result<(), WriteError>, Token)>),
             Closed,
         }
         let answer = if let Some(host) = &self.host {
@@ -209,7 +221,7 @@ impl Files {
                 Answer::Host(host.write(&path, content))
             }
         } else {
-            Answer::Writer(self.queue(path, content, publication))
+            Answer::Writer(self.queue(path, content, publication, held))
         };
         async move {
             match answer {
@@ -217,9 +229,11 @@ impl Files {
                     true => Ok(()),
                     false => Err(WriteError::Storage(io::ErrorKind::Other)),
                 },
-                Answer::Writer(answer) => answer
-                    .await
-                    .unwrap_or(Err(WriteError::Storage(io::ErrorKind::Interrupted))),
+                Answer::Writer(answer) => match answer.await {
+                    // Delivered: the token drops with the answer's envelope.
+                    Ok((result, _delivered)) => result,
+                    Err(_) => Err(WriteError::Storage(io::ErrorKind::Interrupted)),
+                },
                 Answer::Closed => Err(WriteError::Storage(io::ErrorKind::Interrupted)),
             }
         }
@@ -231,17 +245,18 @@ impl Files {
         path: PathBuf,
         content: Content,
         publication: Option<Publication>,
-    ) -> oneshot::Receiver<Result<(), WriteError>> {
+        held: Token,
+    ) -> oneshot::Receiver<(Result<(), WriteError>, Token)> {
         let (reply, answer) = oneshot::channel();
         let writer = self.writer();
         {
             let mut queue = lock(&writer);
             if queue.closed {
-                let _ = reply.send(Err(WriteError::Storage(io::ErrorKind::Interrupted)));
+                let _ = reply.send((Err(WriteError::Storage(io::ErrorKind::Interrupted)), held));
             } else if let Some(entry) = queue.entries.get_mut(&path) {
                 entry.content = content;
                 entry.publication = publication;
-                entry.waiters.push(reply);
+                entry.waiters.push((reply, held));
             } else {
                 queue.order.push_back(path.clone());
                 queue.entries.insert(
@@ -249,7 +264,7 @@ impl Files {
                     Entry {
                         publication,
                         content,
-                        waiters: vec![reply],
+                        waiters: vec![(reply, held)],
                     },
                 );
             }
@@ -351,6 +366,8 @@ fn run(writer: &Writer) {
         {
             let pause = writer.pause.lock().unwrap().take();
             if let Some(pause) = pause {
+                // Parked on a hold, the write holds no token.
+                let _running: Vec<_> = waiters.iter().map(|(_, token)| token.running()).collect();
                 pause.pause();
             }
         }
@@ -366,8 +383,10 @@ fn run(writer: &Writer) {
             log::warn!("iptv files: a small file {error}");
         }
         lock(writer).writing = None;
-        for waiter in waiters {
-            let _ = waiter.send(result);
+        // Each token travels with its answer and is released when the
+        // awaiting future has it (or at once if that future is gone).
+        for (waiter, token) in waiters {
+            let _ = waiter.send((result, token));
         }
     }
 }
@@ -471,6 +490,66 @@ mod tests {
         assert_eq!(block_on(removed), Ok(()));
         assert!(!path.exists());
         assert_eq!(block_on(files.remove(path.clone())), Ok(()), "already gone");
+    }
+
+    /// How many tokens of writes started on `line` of this file are held.
+    /// Other tests here write too, so only their own line is counted.
+    #[cfg(feature = "work-ledger")]
+    fn held_writes(line: u32) -> usize {
+        let name = format!("file_writer.write@crates/iptv-runtime/src/file_writer.rs:{line}");
+        work_ledger::held_names()
+            .iter()
+            .filter(|(held, _)| *held == name)
+            .map(|(_, count)| *count)
+            .sum()
+    }
+
+    #[cfg(feature = "work-ledger")]
+    #[test]
+    fn a_write_holds_its_token_until_the_answer_is_delivered_not_until_the_disk_is_done() {
+        let dir = tempfile::tempdir().unwrap();
+        let files = Files::new(Arc::new(crate::native::execution::NativeExecution), None);
+        let path = dir.path().join("delivered");
+        let line = line!() + 1;
+        let answer = files.write(path.clone(), b"synthetic".to_vec());
+        assert_eq!(held_writes(line), 1, "queued");
+        // Every write queued so far is on disk and answered, but nobody has
+        // received the answer: the work is not delivered.
+        assert!(files.flush(Duration::from_secs(20)));
+        assert_eq!(std::fs::read(&path).unwrap(), b"synthetic");
+        assert_eq!(
+            held_writes(line),
+            1,
+            "I/O is done, the answer is not delivered"
+        );
+        assert_eq!(block_on(answer), Ok(()));
+        assert_eq!(held_writes(line), 0, "delivered");
+    }
+
+    #[cfg(feature = "work-ledger")]
+    #[test]
+    fn a_write_whose_future_is_dropped_still_ends_its_token_when_the_disk_is_done() {
+        let dir = tempfile::tempdir().unwrap();
+        let files = Files::new(Arc::new(crate::native::execution::NativeExecution), None);
+        let line = line!() + 1;
+        drop(files.write(dir.path().join("dropped"), b"x".to_vec()));
+        assert!(files.flush(Duration::from_secs(20)));
+        assert_eq!(held_writes(line), 0);
+    }
+
+    #[cfg(feature = "work-ledger")]
+    #[test]
+    fn a_write_parked_on_the_writer_hold_holds_no_token() {
+        let dir = tempfile::tempdir().unwrap();
+        let files = Files::new(Arc::new(crate::native::execution::NativeExecution), None);
+        let hold = files.hold_write();
+        let line = line!() + 1;
+        let answer = files.write(dir.path().join("held"), b"x".to_vec());
+        assert!(hold.wait_entered(Duration::from_secs(20)));
+        assert_eq!(held_writes(line), 0, "tests read the screen during a hold");
+        hold.release();
+        assert_eq!(block_on(answer), Ok(()));
+        assert_eq!(held_writes(line), 0);
     }
 
     #[test]

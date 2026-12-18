@@ -64,6 +64,7 @@ list!(IMPORT_FETCH_EXCEPTIONS, "import-fetch-exceptions", 1, Name, [name] => nam
 list!(KIT_WIRING_SERVICES, "kit-wiring-services", 1, Name, [name] => name);
 list!(CONVERTED_STORE_PUBLIC_FN_EXCEPTIONS, "converted-store-public-fn-exceptions", 1, Limit, [name, n] => (name, count(n)));
 list!(WINDOW_STORES_OUTSIDE_SHELL_AND_ROOT, "window-stores-outside-shell-and-root", 1, Name, [name] => name);
+list!(RAW_SPAWN_SITES, "raw-spawn-sites", 1, (Name, usize, Name), [file, n, reason] => (file, count(n), reason));
 list!(STORE_ROOT_OPERATION_EDGES, "store-root-operation-edges", 2, (Name, Name), [caller, operation] => (caller, operation));
 
 pub(super) fn is_blessing() -> bool {

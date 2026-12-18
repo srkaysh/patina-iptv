@@ -200,6 +200,9 @@ impl State {
             data.shutdown_phase = ShutdownPhase::Starting;
         }
         let state = self.clone();
+        // The recording service runs until the app closes: long-lived, so
+        // its task takes no token in the work ledger.
+        let _long_lived = iptv_import::work_ledger::long_lived_scope("recordings.host");
         services.clone().spawn(async move {
             run(services.clone(), state.clone(), shutdown).await;
             state.set_shutdown_phase(ShutdownPhase::RetiringService);

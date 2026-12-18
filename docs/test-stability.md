@@ -441,3 +441,30 @@ Reproduce and verify async boundary races locally with
     they fail, so unrelated failures are not blamed on the delayed seam).
   - Pull request sweeps stay report-only and outside the required Validation
     merge gate.
+
+### Work ledger (report-only)
+
+The engine cannot see work outside it: store jobs, the refresh pool, the
+file-writer queue, `NetClient` requests, `host::background` threads and Tokio
+tasks. `iptv_import::work_ledger` counts that work in flight. It exists only in
+test builds (`iptv-runtime/test-support`) and nothing waits on it or fails
+because of it. To see what was in flight at every scenario action:
+
+  ```bash
+  IPTV_TEST_WORK_LEDGER_DIR=/tmp/ledger \
+    cargo test --locked -p iptv-app --features test-support --test app -- <scenario>
+  ```
+  - Each process writes `<pid>.jsonl`: one `action` row for every `press`,
+    `press_now`, `long_press`, `drag`, `drag_and_hold`, `press_key` and `back`
+    that ran with tokens held (token names are an operation and its start site,
+    never data), and one `summary` row per scenario.
+  - A token starts when work is queued or spawned and ends when its result has
+    been delivered to the awaiting task, or the work is dropped, not when the
+    I/O call returns. A job parked on a hold (`hold_next`, `hold_writer`,
+    `TestGate`) holds no token. Long-lived producers wrap their start in
+    `work_ledger::long_lived("<name>")` and take none.
+  - The architecture test `architecture::spawns` rejects a new raw
+    `std::thread::spawn`, `thread::Builder`, `tokio::spawn` or `spawn_blocking`
+    in `iptv-app`, `iptv-runtime` and `iptv-net` outside the hooked wrappers.
+    The existing ones are in `raw-spawn-sites.tsv` with a reason, and the list
+    can only shrink.

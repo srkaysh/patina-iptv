@@ -44,6 +44,7 @@ mod progress;
 mod refresh;
 mod sink;
 mod stalker;
+pub mod work_ledger;
 mod xtream;
 
 pub use cancel::{CancelToken, Canceled};

@@ -24,7 +24,10 @@ use std::{cell::Cell, io};
 
 use tokio::runtime::{Builder, Runtime};
 
+use iptv_import::work_ledger;
+
 use crate::execution::{Execution, Job, Lane, LocalTask, Task, Tasks};
+use crate::ledger::{tracked_job, tracked_task};
 
 /// Threads and Tokio, as a native host runs them.
 pub(crate) struct NativeExecution;
@@ -73,16 +76,23 @@ impl ThreadLane {
 }
 
 impl Lane for ThreadLane {
+    #[cfg_attr(feature = "work-ledger", track_caller)]
     fn push(&self, job: Job) -> bool {
+        // The token goes into the queued job: it is held while the job
+        // waits and runs, and released when it ends or is dropped unrun.
+        let job = tracked_job(work_ledger::begin_here("lane.push"), job);
         self.sender.send(job).is_ok()
     }
 
     fn run(&self, job: Job, limit: Option<Duration>) -> bool {
         let (done, reply) = mpsc::sync_channel(1);
-        if !self.push(Box::new(move || {
+        // The caller waits for the job, so it is not work in flight behind
+        // anyone's back: no token (`push` would take one).
+        let queued = self.sender.send(Box::new(move || {
             job();
             let _ = done.send(());
-        })) {
+        }));
+        if queued.is_err() {
             return false;
         }
         match limit {
@@ -213,14 +223,18 @@ impl Tasks for TokioTasks {
         }
     }
 
+    #[cfg_attr(feature = "work-ledger", track_caller)]
     fn spawn(&self, task: Task) {
+        let task = tracked_task(work_ledger::begin_here("tasks.spawn"), task);
         match self.try_runtime() {
             Ok(runtime) => drop(runtime.spawn(task)),
             Err(error) => log::error!("iptv network task could not start: {error}"),
         }
     }
 
+    #[cfg_attr(feature = "work-ledger", track_caller)]
     fn spawn_blocking(&self, work: Job) {
+        let work = tracked_job(work_ledger::begin_here("tasks.spawn_blocking"), work);
         let result = self.try_runtime().and_then(|runtime| {
             // Tokio can leave a task queued when spawning its worker fails.
             // Recover the closure so its caller gets a closed reply channel,
@@ -257,12 +271,14 @@ impl Tasks for TokioTasks {
         }
     }
 
+    #[cfg_attr(feature = "work-ledger", track_caller)]
     fn delay(&self, duration: Duration) -> Task {
+        let token = work_ledger::begin_here("tasks.delay");
         // A Tokio timer registers with the runtime it is made in.
         match self.try_runtime() {
             Ok(runtime) => {
                 let _context = runtime.enter();
-                Box::pin(tokio::time::sleep(duration))
+                tracked_task(token, Box::pin(tokio::time::sleep(duration)))
             }
             Err(error) => {
                 log::error!("iptv network timer could not start: {error}");

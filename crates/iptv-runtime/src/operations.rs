@@ -294,6 +294,7 @@ impl Runtime {
 
     /// Runs `future` on this owner's network runtime (link resolves,
     /// artwork); await the handle for its output.
+    #[cfg_attr(feature = "work-ledger", track_caller)]
     pub fn spawn_network<F>(&self, future: F) -> crate::execution::Join<F::Output>
     where
         F: Future + crate::MaybeSend + 'static,

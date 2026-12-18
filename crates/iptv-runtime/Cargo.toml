@@ -15,7 +15,9 @@ default = ["native"]
 native = ["dep:aes", "dep:ctr", "dep:hmac", "dep:zip", "dep:iptv-net", "iptv-sync/native", "dep:getrandom", "tokio/fs", "tokio/io-util", "dep:minisign-verify", "dep:url", "dep:tempfile", "dep:semver", "tokio/rt", "tokio/rt-multi-thread", "tokio/time"]
 # Synthetic latency controls and iptv-net's hermetic test DNS, absent from
 # production packages.
-test-support = ["iptv-net?/test-support"]
+test-support = ["iptv-net?/test-support", "work-ledger"]
+# The ledger of off-engine work in flight, for the scenario harness (report-only).
+work-ledger = ["iptv-import/work-ledger"]
 
 [dependencies]
 aes = { version = "0.8", optional = true }

@@ -280,6 +280,8 @@ fn real_time_timeout_end(err: &str) -> Option<usize> {
 /// recorded panics (catching panics during root disposal and shutdown too).
 pub struct Headless {
     audit: Option<audit::Audit>,
+    /// The off-engine work in flight at each action (report-only).
+    tokens: Option<audit::Tokens>,
     inner: nsh_testing::Headless,
     ready_for_input: bool,
     picker: Option<Arc<Picker>>,
@@ -489,6 +491,9 @@ impl Headless {
         action: &'static str,
         send: impl FnOnce(&mut nsh_testing::Headless) -> Result<(), String>,
     ) -> Result<(), String> {
+        if let Some(tokens) = &mut self.tokens {
+            tokens.action(action);
+        }
         if let Some(audit) = &mut self.audit {
             audit.snapshot(self.inner.screen(), action);
         }
@@ -867,6 +872,7 @@ impl Headless {
         F: FnOnce() -> M + Send + 'static,
     {
         let audit = audit::Audit::open(controlled)?;
+        let tokens = audit::Tokens::open()?;
         config.ui_sets.push(Self::extra_registry());
         let (panics, recorder) = PanicGuard::new();
         match nsh_testing::Headless::start_with_text_engine(config, move || {
@@ -885,6 +891,7 @@ impl Headless {
                 });
                 Ok(Self {
                     audit,
+                    tokens,
                     inner,
                     ready_for_input: false,
                     picker: None,

@@ -6,6 +6,8 @@
 use std::collections::VecDeque;
 use std::sync::{Arc, Condvar, Mutex};
 
+use iptv_import::work_ledger;
+
 pub(crate) type Work = Box<dyn FnOnce() + Send>;
 const PARALLEL: usize = 2;
 const WAITING: usize = 32;
@@ -55,7 +57,11 @@ impl Pool {
     pub(crate) fn standard(execution: &dyn crate::execution::Execution) -> Self {
         Self::new(execution, PARALLEL, WAITING)
     }
+    #[cfg_attr(feature = "work-ledger", track_caller)]
     pub(crate) fn submit(&self, visible: bool, work: Work) -> bool {
+        // Held from the queue until the work has run, or until it is
+        // dropped unrun (a full queue or a closed pool).
+        let work = crate::ledger::tracked_job(work_ledger::begin_here("workers.submit"), work);
         let mut state = self
             .shared
             .state

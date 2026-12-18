@@ -4,7 +4,7 @@ use std::future::Future;
 use std::sync::Arc;
 use std::time::Duration;
 
-use iptv_import::{BodyStream, Fetch, FetchError, FetchErrorKind, StreamingResponse};
+use iptv_import::{BodyStream, Fetch, FetchError, FetchErrorKind, StreamingResponse, work_ledger};
 use iptv_providers::{HttpRequest, HttpResponse, Method};
 use reqwest::header::{HeaderMap, HeaderName, HeaderValue, RETRY_AFTER, USER_AGENT};
 
@@ -191,9 +191,23 @@ impl NetClient {
 
     /// Sends the request and reads the whole body (up to
     /// [`NetConfig::max_buffered_bytes`]).
-    pub async fn fetch(&self, request: HttpRequest) -> Result<HttpResponse, FetchError> {
+    #[track_caller]
+    pub fn fetch(
+        &self,
+        request: HttpRequest,
+    ) -> impl Future<Output = Result<HttpResponse, FetchError>> + '_ {
+        // Held from the call until the whole body is read (or the future is
+        // dropped), not until the first response bytes arrive.
+        let held = work_ledger::begin_here("net.fetch");
+        async move {
+            let _held = held;
+            self.fetch_body(request).await
+        }
+    }
+
+    async fn fetch_body(&self, request: HttpRequest) -> Result<HttpResponse, FetchError> {
         let limit = self.config.max_buffered_bytes;
-        let resp = self.fetch_stream(request).await?;
+        let resp = self.stream_response(request).await?;
         if resp.content_length.is_some_and(|n| n > limit as u64) {
             return Err(too_large(limit));
         }
@@ -219,7 +233,22 @@ impl NetClient {
 
     /// Sends the request; the body is read with
     /// [`iptv_import::BodyStream::next_chunk`].
-    pub async fn fetch_stream(
+    #[track_caller]
+    pub fn fetch_stream(
+        &self,
+        request: HttpRequest,
+    ) -> impl Future<Output = Result<StreamingResponse<NetBody>, FetchError>> + '_ {
+        // Held until the response head is delivered. A caller that streams
+        // the body for as long as it likes opts out with
+        // `work_ledger::long_lived`.
+        let held = work_ledger::begin_here("net.fetch_stream");
+        async move {
+            let _held = held;
+            self.stream_response(request).await
+        }
+    }
+
+    async fn stream_response(
         &self,
         request: HttpRequest,
     ) -> Result<StreamingResponse<NetBody>, FetchError> {
