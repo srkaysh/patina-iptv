@@ -826,6 +826,7 @@ const FOUNDATION_EXTRA_MAY_NAME: &[&str] = &[
     "cast::pairing",
     "cast::port",
     "file_host",
+    "ledger",
     "native::execution",
     "native::network",
     "parental::gate",

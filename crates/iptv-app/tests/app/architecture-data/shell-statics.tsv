@@ -33,6 +33,7 @@ host/native/diagnostics.rs	TEMP_SEQ	Process-wide forwarding diagnostic logger, p
 host/native/external_player.rs	HOST	Android chooser JNI class handle.
 host/native/external_player.rs	PLAYBACK	External playback outlives the foreground activity.
 host/native/external_player.rs	TEST_HANDLER	test-support-only handler probe override.
+host/native/external_player.rs	TEST_HANDLER_THIS_THREAD	lib unit tests only: each test thread's own handler answer, so tests on one process's threads cannot change each other's.
 host/native/keep_awake.rs	FAILED	That hold failed, for the start notice.
 host/native/keep_awake.rs	HELD	The OS idle-sleep hold while a capture runs.
 host/native/notification_settings.rs	HOST	JNI VM/class handle for Android notification settings.

@@ -249,9 +249,9 @@ in the [audit evidence](test-stability-audit.md#follow-up-evidence).
 - **Historical examples:** `tv_remote_journey.rs` (#792), `recordings_transport.rs`, `casting.rs`.
 
 ### 6. Debug-build CPU spikes, unscaled waits, and timing assertions
-- **Symptom:** Unoptimized debug-build Argon2id hashing (PIN setup hashes both PIN and recovery code) exceeds 5–10 s under 6× parallel CI load; unscaled `Instant::now() + 5s` loops or `occupy_writer(3s)` bypass `IPTV_TEST_WAIT_SCALE` (which macOS and Windows CI set to `2`).
+- **Symptom:** Unoptimized debug-build PBKDF2-SHA256 hashing at 210,000 iterations (`parental_repo.rs`; PIN setup hashes both PIN and recovery code) exceeds 5–10 s under 6× parallel CI load; unscaled `Instant::now() + 5s` loops or `occupy_writer(3s)` bypass `IPTV_TEST_WAIT_SCALE` (which macOS and Windows CI set to `2`).
 - **Preferred:**
-  - Use `Duration::from_secs(20)` for Argon2id PIN setup/verification waits.
+  - Use `Duration::from_secs(20)` for PBKDF2 PIN setup/verification waits. After `unlock`, wait for the check itself with `parental::wait_for_unlock` (the PIN card leaves once the store worker has verified), then wait for the destination at its own bound, so the hash is not part of the destination's wait.
   - Scale any custom wall-clock deadline with `crate::isolated::scaled_duration(...)` (or use `Headless::wait_outside`, which scales automatically).
   - Use `iptv_app::hold_writer()` instead of `occupy_writer(Duration)`.
   - Count work in parser regression tests. A load change between input sizes can skew even a comparison of the fastest runs.
@@ -467,3 +467,30 @@ Reproduce and verify async boundary races locally with
     they fail, so unrelated failures are not blamed on the delayed seam).
   - Pull request sweeps stay report-only and outside the required Validation
     merge gate.
+
+### Work ledger (report-only)
+
+The engine cannot see work outside it: store jobs, the refresh pool, the
+file-writer queue, `NetClient` requests, `host::background` threads and Tokio
+tasks. `iptv_import::work_ledger` counts that work in flight. It exists only in
+test builds (`iptv-runtime/test-support`) and nothing waits on it or fails
+because of it. To see what was in flight at every scenario action:
+
+  ```bash
+  IPTV_TEST_WORK_LEDGER_DIR=/tmp/ledger \
+    cargo test --locked -p iptv-app --features test-support --test app -- <scenario>
+  ```
+  - Each process writes `<pid>.jsonl`: one `action` row for every `press`,
+    `press_now`, `long_press`, `drag`, `drag_and_hold`, `press_key` and `back`
+    that ran with tokens held (token names are an operation and its start site,
+    never data), and one `summary` row per scenario.
+  - A token starts when work is queued or spawned and ends when its result has
+    been delivered to the awaiting task, or the work is dropped, not when the
+    I/O call returns. A job parked on a hold (`hold_next`, `hold_writer`,
+    `TestGate`) holds no token. Long-lived producers wrap their start in
+    `work_ledger::long_lived("<name>")` and take none.
+  - The architecture test `architecture::spawns` rejects a new raw
+    `std::thread::spawn`, `thread::Builder`, `tokio::spawn` or `spawn_blocking`
+    in `iptv-app`, `iptv-runtime` and `iptv-net` outside the hooked wrappers.
+    The existing ones are in `raw-spawn-sites.tsv` with a reason, and the list
+    can only shrink.
