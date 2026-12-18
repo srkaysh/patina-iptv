@@ -9,6 +9,13 @@
 use iptv_player_mpv::AudioChange;
 use iptv_presentation::interruption::Response;
 use nsh_core::prelude::*;
+use std::cell::RefCell;
+use std::rc::Rc;
+
+/// The surfaces a pause answer paused: the resume answer starts only these,
+/// so a tile the viewer paused stays paused.
+#[derive(Clone, Default)]
+struct PausedHere(Rc<RefCell<Vec<usize>>>);
 
 /// A player whose sound is on: its surface, and multiview's tile on it
 /// while the grid shows (its pause is the tile's own; otherwise
@@ -96,12 +103,30 @@ pub fn on_change(ui: nsh_core::prelude::Owner, surface: usize, change: AudioChan
             first.surface,
             all.len() - 1
         );
-        for heard in all {
-            match response {
-                Some(Response::Pause) => set_paused(ui, heard, true),
-                Some(Response::Resume) => set_paused(ui, heard, false),
-                None => {}
+        let ours = ui.run(use_context::<PausedHere>);
+        match response {
+            Some(Response::Pause) => {
+                let mut paused_here = Vec::new();
+                for h in all {
+                    if !paused(ui, h) {
+                        paused_here.push(h.surface);
+                        set_paused(ui, h, true);
+                    }
+                }
+                if let Some(ours) = ours {
+                    *ours.0.borrow_mut() = paused_here;
+                }
             }
+            Some(Response::Resume) => {
+                // Without the record (no binding yet) every one sounding.
+                let only = ours.map(|o| std::mem::take(&mut *o.0.borrow_mut()));
+                for h in all {
+                    if only.as_ref().is_none_or(|o| o.contains(&h.surface)) {
+                        set_paused(ui, h, false);
+                    }
+                }
+            }
+            None => {}
         }
     });
 }
@@ -117,6 +142,7 @@ pub fn viewer_acted(owner: Owner) {
 /// Changes nobody reported (a tile's own pause, another stream, the heard
 /// tile changing) hand playback back to the viewer too.
 pub fn bind(ui: nsh_core::prelude::Owner) {
+    ui.run(|| provide_context(PausedHere::default()));
     // Only a change of what is heard or its pause: not every grid move.
     let now = computed(move || {
         let all = heard(ui);

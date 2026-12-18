@@ -63,10 +63,18 @@ fn heard_exactly(
 }
 
 /// The speakers on the tiles: `heard` with sound on, `muted` without.
-fn speakers(app: &Headless, heard: usize, muted: usize) {
-    let screen = app.screen();
-    assert_eq!(screen.count("id:multiview-heard").unwrap(), heard);
-    assert_eq!(screen.count("id:multiview-muted").unwrap(), muted);
+///
+/// Waits for the screen to show them: the badges are drawn after the players'
+/// props change, so a count read at once could be the old one.
+fn speakers(app: &mut Headless, heard: usize, muted: usize) {
+    step(app.wait_until(
+        &format!("{heard} speakers on and {muted} muted on the tiles"),
+        Duration::from_secs(5),
+        |screen| {
+            screen.count("id:multiview-heard").unwrap() == heard
+                && screen.count("id:multiview-muted").unwrap() == muted
+        },
+    ));
 }
 
 /// The badges: one speaker (on `n`'s tile), the others muted.
@@ -692,6 +700,8 @@ fn each_tile_has_its_own_sound_on_or_off_and_several_are_heard_together() {
     step(app.wait_for(&remove));
     step(app.press(&remove));
     step(app.wait_for_gone(&tile(5), Duration::from_secs(2)));
+    // Two tiles are left, both with their sound on: a change from three.
+    speakers(app, 2, 0);
     heard_exactly(
         app,
         &seen,

@@ -285,4 +285,68 @@ mod tests {
 
         owner.dispose();
     }
+
+    /// #1199: a window that stops hands its sound back, and one that plays
+    /// nothing has none to turn on.
+    #[test]
+    fn a_stopped_window_gives_up_its_sound_and_cannot_take_one() {
+        let rt = nsh_core::element::Runtime::default();
+        let _entered = rt.enter();
+        let (owner, store) = create_root(PlayerWindowsStore::new);
+        store.admit_auxiliary("ch-1".to_owned(), |_| true);
+        let id = store.sessions_untracked().pop().unwrap().id;
+        let window = Player::Window(id);
+
+        store.command(WindowCommand::ListenOnly(window));
+        assert!(store.heard().alone(window));
+        store.command(WindowCommand::Stop(id));
+        assert!(store.heard().alone(Player::Main), "back to the main player");
+
+        for refused in [
+            WindowCommand::ListenOnly(window),
+            WindowCommand::SetSound(window, true),
+            WindowCommand::SetVolume(id, Volume::default()),
+        ] {
+            store.command(refused);
+            assert!(
+                !store.heard().is_on(window),
+                "a stopped window has no sound"
+            );
+            assert!(store.heard().alone(Player::Main));
+        }
+        owner.dispose();
+    }
+
+    /// #1199: the window that closes hands the sound to a tile when one is
+    /// the player heard before it (or the fallback), and changes nothing
+    /// for a sound that is not its own.
+    #[test]
+    fn a_closed_window_hands_its_sound_to_the_tile_it_came_from() {
+        let rt = nsh_core::element::Runtime::default();
+        let _entered = rt.enter();
+        let (owner, store) = create_root(PlayerWindowsStore::new);
+        store.admit_auxiliary("ch-1".to_owned(), |_| true);
+        store.admit_auxiliary("ch-2".to_owned(), |_| true);
+        let ids: Vec<_> = store.sessions_untracked().iter().map(|s| s.id).collect();
+        let (a, b) = (Player::Window(ids[0]), Player::Window(ids[1]));
+        let tile = Player::Tile(0);
+        let tile_present = |p: Player| p == tile;
+
+        // The tile was heard, then window A took the sound alone.
+        store.set_heard(Heard::new(tile));
+        store.command(WindowCommand::ListenOnly(a));
+        store.command(WindowCommand::SetSound(b, true));
+        assert!(store.heard().is_on(a) && store.heard().is_on(b));
+
+        // B closes: A still sounds, nothing is handed back.
+        store.window_gone(ids[1], tile, &tile_present);
+        store.command(WindowCommand::Close(ids[1]));
+        assert!(store.heard().alone(a));
+
+        // A, the last sounding, closes: the tile heard before it has it again.
+        store.window_gone(ids[0], Player::Main, &tile_present);
+        store.command(WindowCommand::Close(ids[0]));
+        assert!(store.heard().alone(tile));
+        owner.dispose();
+    }
 }

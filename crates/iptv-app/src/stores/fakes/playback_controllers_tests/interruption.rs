@@ -90,3 +90,58 @@ fn interruption_targets_multiview_heard_tile_and_bind_observes_changes() {
         fx.dispose();
     });
 }
+
+/// #1199: every tile with its sound on is paused and resumed by a call, and
+/// a tile the viewer paused is not started again by the call's end.
+#[test]
+fn interruption_pauses_every_sounding_tile_and_resumes_only_those_it_paused() {
+    with_fixture(|fx| {
+        let ui = fx.owner;
+        root::chrome::apply(
+            ui,
+            ChromeCommand::ApplyMode(crate::kit::mode::Action::EnterFullscreen),
+        );
+        root::player::command(ui, PlayerCommand::SetPlayback(Playback::Live));
+        root::player::command(ui, PlayerCommand::SetPlaying(Some(0)));
+        ui.run(move || interruption::bind(ui));
+        multiview::open(ui);
+        assert!(multiview::picked(ui, 1));
+        for s in 0..2 {
+            fx.player
+                .stream(s)
+                .source
+                .set(Some(PlaySource::new("http://127.0.0.1:8089/live.m3u8")));
+            fx.player.stream(s).token.set(20 + s as u64);
+        }
+        // Both tiles have their sound on (the first one does from the start).
+        multiview::toggle_sound(ui, 1);
+        assert!(!multiview::paused(ui, 0) && !multiview::paused(ui, 1));
+
+        interruption::on_change(ui, 0, AudioChange::FocusLossTransient);
+        assert!(
+            multiview::paused(ui, 0) && multiview::paused(ui, 1),
+            "both paused"
+        );
+        interruption::on_change(ui, 0, AudioChange::FocusGain);
+        assert!(
+            !multiview::paused(ui, 0) && !multiview::paused(ui, 1),
+            "both resumed"
+        );
+
+        // Tile 0 paused on its own (not by the call): the call's end leaves it.
+        root::multiview::command(
+            ui,
+            root::multiview::MultiviewCommand::SetTilePaused {
+                index: 0,
+                paused: true,
+            },
+        );
+        interruption::on_change(ui, 0, AudioChange::FocusLossTransient);
+        assert!(multiview::paused(ui, 1));
+        interruption::on_change(ui, 0, AudioChange::FocusGain);
+        assert!(!multiview::paused(ui, 1), "the call's pause ends");
+        assert!(multiview::paused(ui, 0), "the viewer's own pause stays");
+
+        fx.dispose();
+    });
+}
