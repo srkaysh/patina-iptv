@@ -854,4 +854,133 @@ mod tests {
             assert_eq!(*state.deleted.borrow(), vec![SourceId(1)]);
         });
     }
+
+    /// The store of a Settings "Manage playlists" sheet with one playlist, and
+    /// the fake it reads.
+    fn management_store() -> (PlaylistsStore, Rc<FakeState>) {
+        let state = Rc::new(FakeState::default());
+        *state.rows.borrow_mut() = vec![sample_playlist(1, "Alpha")];
+        let store = PlaylistsStore::new(
+            FakePort(Rc::clone(&state)),
+            FakePort(Rc::clone(&state)),
+            FakePort(Rc::clone(&state)),
+            PlaylistsHooks {
+                request_settings_access: Rc::new(|done| done()),
+                settings_guarded: Rc::new(|done| done()),
+                picks_files: Rc::new(|| true),
+                wizard_is_open: Rc::new(|| false),
+                open_add_wizard: Rc::new(|| {}),
+                open_custom_groups: Rc::new(|_| {}),
+                open_epg_sources: Rc::new(|_| {}),
+                open_organization: Rc::new(|_| {}),
+                open_playlist_order: Rc::new(|_| {}),
+                return_to_browse: Rc::new(|| {}),
+            },
+        );
+        (store, state)
+    }
+
+    /// The row's Hide landed: the playlist is stored disabled and the screen
+    /// reloads it, as the library change does after the write.
+    fn hide_lands(store: &PlaylistsStore, state: &FakeState) {
+        state.rows.borrow_mut()[0].policy.enabled = false;
+        store.reload();
+    }
+
+    /// Back on the actions of a playlist opened from Settings: each order of
+    /// Back, the reload after Hide and the spawned Close ends with the sheet
+    /// closed (the coordinator's suspects, library_management flake).
+    #[test]
+    fn back_closes_the_management_sheet_in_every_order_with_the_reload() {
+        let rt = nsh_core::element::Runtime::default();
+        let _entered = rt.enter();
+        let (_root, ()) = create_root(|| {
+            let open = || {
+                let (store, state) = management_store();
+                store.choose_for_management();
+                store.tap(Item::Playlist(SourceId(1)));
+                assert_eq!(
+                    store.read_screen(|s| s.opened_for()),
+                    Some(Some(Only::Management))
+                );
+                assert!(matches!(store.layer(), Layer::Actions { .. }));
+                (store, state)
+            };
+
+            // Actions layer, the reload lands, then Back.
+            let (store, state) = open();
+            hide_lands(&store, &state);
+            assert!(store.is_open(), "the reload keeps the actions open");
+            store.back();
+            state.drain();
+            assert!(!store.is_open(), "reload, then Back");
+
+            // Back, the reload lands, then the Close task runs.
+            let (store, state) = open();
+            store.back();
+            hide_lands(&store, &state);
+            state.drain();
+            assert!(!store.is_open(), "Back, reload, Close task");
+
+            // Back, then the Close task runs, then the reload lands.
+            let (store, state) = open();
+            store.back();
+            state.drain();
+            hide_lands(&store, &state);
+            assert!(!store.is_open(), "Back, Close task, reload");
+
+            // Back twice.
+            let (store, state) = open();
+            store.back();
+            store.back();
+            state.drain();
+            assert!(!store.is_open(), "Back twice");
+
+            // Back while a notice is set (an empty name was refused).
+            let (store, state) = open();
+            store.act(SourceId(1), Act::Rename);
+            store.set_edit_text("   ");
+            store.commit_edit();
+            assert_eq!(
+                store.read_screen(|s| s.finished()),
+                Some(false),
+                "a notice keeps the sheet",
+            );
+            store.back();
+            state.drain();
+            assert!(!store.is_open(), "Back with a notice");
+        });
+    }
+
+    /// The same orders on the sheet's list layer (a Back from the list is the
+    /// spawned `Effect::Close`): the picker opened by Settings, the reload
+    /// before or after the Close task, and Back twice.
+    #[test]
+    fn back_on_the_playlist_list_closes_whatever_order_the_close_task_and_reload_run() {
+        let rt = nsh_core::element::Runtime::default();
+        let _entered = rt.enter();
+        let (_root, ()) = create_root(|| {
+            let (store, state) = management_store();
+            store.choose_for_management();
+            store.back();
+            hide_lands(&store, &state);
+            state.drain();
+            assert!(!store.is_open(), "Back, reload, Close task");
+
+            let (store, state) = management_store();
+            store.choose_for_management();
+            store.back();
+            state.drain();
+            hide_lands(&store, &state);
+            assert!(!store.is_open(), "Back, Close task, reload");
+
+            let (store, state) = management_store();
+            store.choose_for_management();
+            hide_lands(&store, &state);
+            store.back();
+            store.back();
+            state.drain();
+            assert!(!store.is_open(), "reload, Back twice");
+        });
+    }
 }

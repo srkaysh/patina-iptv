@@ -335,7 +335,10 @@ fn organization_playlist_policies_and_remote_bindings_are_editable_and_persisted
         },
     ));
     step(app.back());
-    step(app.press("id:settings-content >> role:checkbox[/^Synthetic library · /]"));
+    let checkbox = "id:settings-content >> role:checkbox[/^Synthetic library · /]";
+    if let Err(error) = app.press(checkbox) {
+        panic!("{error}\n{}", playlists_sheet_state(&app));
+    }
     step(app.wait_outside(
         "source restored by Settings",
         Duration::from_secs(60),
@@ -471,4 +474,51 @@ fn organization_playlist_policies_and_remote_bindings_are_editable_and_persisted
     step(app.press_key("right"));
     step(app.press_remote(nsh_tv::RemoteKey::Red));
     step(app.wait_for("id:search-field"));
+}
+
+/// What the playlists sheet is, for a failure message: after Back the sheet
+/// should be gone, and when it is not, which of its states it was stuck in
+/// tells the suspects apart (flake in #1201's CI run 50245611328: the sheet
+/// stayed on its list after Back, "Disabled" already shown).
+///
+/// - origin: `id:playlists-task` is mounted only for a sheet opened for one
+///   task (`Origin::Task`); `id:playlists-screen` is the sheet opened as
+///   Settings' picker (`Origin::SettingsPicker`) or from the guide.
+/// - layer: the sheet's hint line names it (`playlists_words::hint`).
+/// - notice: its text, when one is shown.
+fn playlists_sheet_state(app: &Headless) -> String {
+    let screen = app.screen();
+    let on = |selector: &str| screen.matches(selector).unwrap_or(false);
+    let origin = match (on("id:playlists-task"), on("id:playlists-screen")) {
+        (true, false) => "Task (opened for one task)",
+        (false, true) => "not a task (Settings picker or full screen)",
+        (true, true) => "both a task sheet and a full screen",
+        (false, false) => "none mounted: the sheet is closed",
+    };
+    let layer = [
+        ("text:/Back close the sheet/", "Actions"),
+        ("text:/OK actions +Back close/", "List"),
+        ("text:/Back keep it/", "Confirm"),
+        ("text:/Back leave unchanged/", "Details"),
+        (
+            "text:/Tap a playlist for what you can do/",
+            "unknown (keys hidden)",
+        ),
+    ]
+    .into_iter()
+    .find_map(|(selector, name)| on(selector).then_some(name))
+    .unwrap_or("no sheet hint on screen");
+    let notice = [
+        ("text:/A playlist needs a name/", "NameEmpty"),
+        ("text:/Nothing was changed/", "Unchanged"),
+    ]
+    .into_iter()
+    .find_map(|(selector, name)| on(selector).then_some(name))
+    .unwrap_or("none");
+    format!(
+        "playlists sheet at the failure: origin = {origin}; layer = {layer}; notice = {notice}; \
+         settings screen mounted = {}; organization screen mounted = {}",
+        on("id:settings-screen"),
+        on("id:organization-screen"),
+    )
 }
