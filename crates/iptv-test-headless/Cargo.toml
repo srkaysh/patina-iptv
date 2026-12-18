@@ -14,10 +14,13 @@ doctest = false
 [features]
 # Enable only from the app's dev-dependencies. A normal workspace build
 # must not switch the runtime or the DNS resolver into test mode.
-boundary-audit = ["iptv-runtime/test-support"]
+boundary-audit = ["iptv-runtime/test-support", "dep:iptv-import"]
 
 [dependencies]
 iptv-runtime.workspace = true
+# Only its ledger of work in flight (`work_ledger`), only under `boundary-audit`;
+# tools/ci/test-layers.py allows exactly this.
+iptv-import = { workspace = true, optional = true }
 serde_json.workspace = true
 nsh-core.workspace = true
 nsh-engine.workspace = true

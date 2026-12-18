@@ -7,9 +7,9 @@ use std::panic::Location;
 use std::path::PathBuf;
 use std::sync::Arc;
 
+use iptv_import::work_ledger;
 #[cfg(feature = "boundary-audit")]
 use iptv_runtime::boundary_delay::pending_delays;
-use iptv_runtime::work_ledger;
 use nsh_core::NodeId;
 use nsh_testing::Screen;
 
@@ -139,7 +139,7 @@ impl Drop for Audit {
     }
 }
 
-/// The off-engine work ledger's report (`iptv_runtime::work_ledger`), kept
+/// The off-engine work ledger's report (`iptv_import::work_ledger`), kept
 /// apart from [`Audit`]: it has its own switch and its own file, so it never
 /// changes what the boundary audit writes. Report-only: nothing waits on the
 /// tokens and nothing fails.

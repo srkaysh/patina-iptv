@@ -71,10 +71,6 @@ pub use operations::ExternalPlaybackAuthorization;
 pub use search::SearchHistoryFailure;
 #[cfg(feature = "test-support")]
 pub mod boundary_delay;
-/// The test-only ledger of off-engine work in flight, for the scenario
-/// harness (it is empty unless `test-support` is on).
-#[doc(hidden)]
-pub use iptv_import::work_ledger;
 #[cfg(feature = "test-support")]
 mod testing;
 #[cfg(feature = "test-support")]

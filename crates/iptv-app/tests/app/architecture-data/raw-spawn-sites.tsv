@@ -1,25 +1,26 @@
 crates/iptv-app/src/host/native/apple_airplay/transport.rs	1	AirPlay transport: the poll loop and its tasks are long-lived; they opt out by name
-crates/iptv-app/src/host/native/casting.rs	6	casting relay and session tasks live as long as the cast session (long-lived opt-out)
-crates/iptv-app/src/host/native/casting/android.rs	5	Android casting session tasks live as long as the cast session (long-lived opt-out)
+crates/iptv-app/src/host/native/casting.rs	6	casting relay and session tasks live as long as the cast session; unhooked, long-lived
+crates/iptv-app/src/host/native/casting/android.rs	5	Android casting session tasks live as long as the cast session; unhooked, long-lived
 crates/iptv-app/src/host/native/credential_key/cast_store.rs	2	credential-store lease I/O, awaited at once by its caller; not hooked yet
 crates/iptv-app/src/host/native/credential_key/vpn/control.rs	2	VPN control thread and its profile read, long-lived or awaited at once; not hooked yet
-crates/iptv-app/src/host/native/credential_key/vpn/engine.rs	1	VPN engine worker thread, long-lived (opt-out)
-crates/iptv-app/src/host/native/diagnostics.rs	1	diagnostics log writer thread, one per log for the life of the app (opt-out)
-crates/iptv-app/src/host/native/keep_awake.rs	1	keep-awake thread, alive while the hold is held (opt-out)
+crates/iptv-app/src/host/native/credential_key/vpn/engine.rs	1	VPN engine worker thread; unhooked, long-lived
+crates/iptv-app/src/host/native/diagnostics.rs	1	diagnostics log writer thread, one per log for the life of the app; unhooked, long-lived
+crates/iptv-app/src/host/native/keep_awake.rs	1	keep-awake thread, alive while the hold is held; unhooked, long-lived
 crates/iptv-app/src/host/native/process.rs	1	heap trim thread, one at a time, no result for the UI; not hooked yet
 crates/iptv-app/src/host/updates/android.rs	1	Android update install I/O, awaited at once by its caller; not hooked yet
 crates/iptv-app/src/host/vpn.rs	3	VPN profile and key file I/O, awaited at once by its caller; not hooked yet
-crates/iptv-app/src/host/vpn_handoff.rs	1	VPN handoff loop and its server: long-lived while the screen is open (opt-out)
-crates/iptv-net/src/live.rs	2	live relay tasks live as long as the stream (long-lived opt-out)
-crates/iptv-net/src/playback.rs	2	playback relay: long-lived tasks and its thread, live as long as playback (opt-out)
-crates/iptv-net/src/recording/writer.rs	1	recording capture file writer thread, live as long as the recording (opt-out)
-crates/iptv-net/src/recording_file.rs	2	recording file reader tasks, live as long as the playback of a recording (opt-out)
+crates/iptv-app/src/host/vpn_handoff.rs	1	VPN handoff loop and its server: long-lived while the screen is open; unhooked, long-lived
+crates/iptv-net/src/live.rs	3	live relay tasks live as long as the stream; unhooked, long-lived
+crates/iptv-net/src/playback.rs	3	playback relay: long-lived tasks and its thread, live as long as playback; unhooked, long-lived
+crates/iptv-net/src/recording/writer.rs	1	recording capture file writer thread, live as long as the recording; unhooked, long-lived
+crates/iptv-net/src/recording_file.rs	3	recording file reader tasks, live as long as the playback of a recording; unhooked, long-lived
 crates/iptv-net/src/test_transport.rs	1	in-process test transport connection driver, test-support only
-crates/iptv-net/src/tunnel/gateway.rs	1	tunnel gateway key work, awaited at once by its caller; not hooked yet
+crates/iptv-net/src/tunnel/gateway.rs	2	tunnel gateway key work, awaited at once by its caller; not hooked yet
 crates/iptv-runtime/src/guide_checks/retry.rs	3	a thread joined at once by the calling thread; nothing is in flight after it returns
 crates/iptv-runtime/src/native/app_updates.rs	1	app update check I/O, awaited at once by its caller; not hooked yet
 crates/iptv-runtime/src/native/app_updates/download.rs	3	app update download file sink, awaited per chunk by the download task; not hooked yet
 crates/iptv-runtime/src/native/app_updates/manifest.rs	1	app update manifest check, awaited at once by its caller; not hooked yet
 crates/iptv-runtime/src/native/app_updates/state.rs	2	app update state file I/O, awaited at once by its caller; not hooked yet
 crates/iptv-runtime/src/opening/revocation.rs	1	a thread joined at once by the calling thread; nothing is in flight after it returns
+crates/iptv-runtime/src/recordings.rs	1	JoinSet of recording tasks, awaited by its owner; not hooked yet
 crates/iptv-runtime/src/recordings/shared.rs	1	relay close thread, fire and forget at the end of a share; not hooked yet

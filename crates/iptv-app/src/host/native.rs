@@ -218,7 +218,7 @@ mod device_name_tests {
 }
 
 /// Runs `work` off the UI thread, on a thread of its own named `name`.
-#[track_caller]
+#[cfg_attr(feature = "work-ledger", track_caller)]
 pub(crate) fn background(name: &str, work: impl FnOnce() + Send + 'static) -> std::io::Result<()> {
     // Held from the call until the thread's work ends; a thread that cannot
     // start drops it with the work.

@@ -68,7 +68,10 @@ fn raw_spawns(source: &str) -> usize {
         count += usize::from(match window {
             ["thread", "::", "spawn" | "Builder" | "scope"] => true,
             ["tokio", "::", "spawn"] => true,
-            ["task", "::", "spawn" | "spawn_blocking"] => true,
+            ["task", "::", "spawn" | "spawn_blocking" | "spawn_local"] => true,
+            // A `JoinSet` spawns through a receiver of any name, so each one
+            // made counts as the site that spawns on it.
+            ["JoinSet", "::", "new" | "default" | "with_capacity"] => true,
             // A receiver that is a Tokio runtime or handle, not a port.
             ["rt" | "runtime" | "handle", ".", "spawn" | "spawn_blocking"] => next == Some("("),
             _ => false,
@@ -194,6 +197,18 @@ fn the_scanner_counts_what_it_claims_to() {
     assert_eq!(
         spawns("fn a(rt: R) { rt.spawn(f); runtime.spawn_blocking(f); }"),
         2
+    );
+    assert_eq!(
+        spawns("fn a() { tokio::task::spawn_local(f); drop(task::spawn_local(g)); }"),
+        2
+    );
+    assert_eq!(
+        spawns("fn a() { let mut set = tokio::task::JoinSet::new(); set.spawn(f); }"),
+        1
+    );
+    assert_eq!(
+        spawns("use tokio::task::JoinSet;\nfn a() { let mut set = JoinSet::new(); set.spawn(f); }"),
+        1
     );
     // The hooked port, a definition, a comment and a test item are not raw.
     assert_eq!(

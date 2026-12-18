@@ -4,7 +4,9 @@ use std::future::Future;
 use std::sync::Arc;
 use std::time::Duration;
 
-use iptv_import::{BodyStream, Fetch, FetchError, FetchErrorKind, StreamingResponse, work_ledger};
+#[cfg(feature = "work-ledger")]
+use iptv_import::work_ledger;
+use iptv_import::{BodyStream, Fetch, FetchError, FetchErrorKind, StreamingResponse};
 use iptv_providers::{HttpRequest, HttpResponse, Method};
 use reqwest::header::{HeaderMap, HeaderName, HeaderValue, RETRY_AFTER, USER_AGENT};
 
@@ -191,13 +193,24 @@ impl NetClient {
 
     /// Sends the request and reads the whole body (up to
     /// [`NetConfig::max_buffered_bytes`]).
+    #[cfg(not(feature = "work-ledger"))]
+    pub async fn fetch(&self, request: HttpRequest) -> Result<HttpResponse, FetchError> {
+        self.fetch_body(request).await
+    }
+
+    /// Sends the request and reads the whole body (up to
+    /// [`NetConfig::max_buffered_bytes`]).
+    ///
+    /// With the ledger on this is a plain `fn` returning the future, not an
+    /// `async fn`: `#[track_caller]` does nothing on an `async fn`, and the
+    /// ledger names the token by the line that called. The token is held
+    /// from the call until the whole body is read (or the future is dropped).
+    #[cfg(feature = "work-ledger")]
     #[track_caller]
     pub fn fetch(
         &self,
         request: HttpRequest,
     ) -> impl Future<Output = Result<HttpResponse, FetchError>> + '_ {
-        // Held from the call until the whole body is read (or the future is
-        // dropped), not until the first response bytes arrive.
         let held = work_ledger::begin_here("net.fetch");
         async move {
             let _held = held;
@@ -233,14 +246,27 @@ impl NetClient {
 
     /// Sends the request; the body is read with
     /// [`iptv_import::BodyStream::next_chunk`].
+    #[cfg(not(feature = "work-ledger"))]
+    pub async fn fetch_stream(
+        &self,
+        request: HttpRequest,
+    ) -> Result<StreamingResponse<NetBody>, FetchError> {
+        self.stream_response(request).await
+    }
+
+    /// Sends the request; the body is read with
+    /// [`iptv_import::BodyStream::next_chunk`].
+    ///
+    /// With the ledger on this is a plain `fn` returning the future (see
+    /// [`NetClient::fetch`]). The token is held until the response head is
+    /// delivered; a caller that streams the body for as long as it likes does
+    /// not need to opt out.
+    #[cfg(feature = "work-ledger")]
     #[track_caller]
     pub fn fetch_stream(
         &self,
         request: HttpRequest,
     ) -> impl Future<Output = Result<StreamingResponse<NetBody>, FetchError>> + '_ {
-        // Held until the response head is delivered. A caller that streams
-        // the body for as long as it likes opts out with
-        // `work_ledger::long_lived`.
         let held = work_ledger::begin_here("net.fetch_stream");
         async move {
             let _held = held;

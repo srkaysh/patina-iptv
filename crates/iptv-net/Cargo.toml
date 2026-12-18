@@ -17,7 +17,10 @@ fuzzing = []
 # tests, and hermetic DNS: names under the reserved `.test` domain fail at
 # once instead of asking the host's resolver (`public_resolver.rs`). Only
 # dev-dependencies and other crates' `test-support` features enable it.
-test-support = ["iptv-import/work-ledger"]
+test-support = ["work-ledger"]
+# Test builds only: `NetClient` requests are counted in iptv-import's ledger of
+# work in flight; without it the ledger is compiled out.
+work-ledger = ["iptv-import/work-ledger"]
 
 [dependencies]
 serde_json.workspace = true
