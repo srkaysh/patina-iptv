@@ -14,6 +14,10 @@ mod pipeline;
 
 mod playback;
 mod recording;
+// `NetClient` takes ledger tokens only with this crate's own `work-ledger`
+// feature (which `test-support` turns on); without it there is nothing to
+// count. CI's workspace tests enable it through `iptv-runtime/test-support`.
+#[cfg(feature = "work-ledger")]
 mod work_ledger;
 
 mod audit_transport;

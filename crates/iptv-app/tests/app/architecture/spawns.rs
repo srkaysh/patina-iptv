@@ -13,7 +13,7 @@
 //! only shrink: a file with more raw spawns than it lists fails, and so does
 //! one with fewer, until the count is lowered (bless mode does that).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use super::*;
 
@@ -36,6 +36,90 @@ fn is_test_source(path: &str) -> bool {
         || path.contains("/test_support/")
 }
 
+/// A path a `use` tree imports, and the name it binds.
+type Import<'a> = (Vec<&'a str>, &'a str);
+
+/// The paths a `use` tree imports, each with the name it binds: `a::{b, c as
+/// d}` is `a::b` bound as `b` and `a::c` bound as `d`. `tokens` start after
+/// the `use` keyword; `at` is left on the token that ends the tree.
+fn use_tree<'a>(tokens: &[&'a str], at: &mut usize, prefix: &[&'a str], out: &mut Vec<Import<'a>>) {
+    let mut path = prefix.to_vec();
+    while let Some(&token) = tokens.get(*at) {
+        match token {
+            "{" => {
+                *at += 1;
+                while tokens.get(*at).is_some_and(|t| *t != "}" && *t != ";") {
+                    use_tree(tokens, at, &path, out);
+                    if tokens.get(*at) == Some(&",") {
+                        *at += 1;
+                    }
+                }
+                if tokens.get(*at) == Some(&"}") {
+                    *at += 1;
+                }
+                return;
+            }
+            "::" => *at += 1,
+            "*" => {
+                *at += 1;
+                return;
+            }
+            "," | "}" | ";" => return,
+            word => {
+                *at += 1;
+                path.push(word);
+                if tokens.get(*at) == Some(&"as") {
+                    let bound = tokens.get(*at + 1).copied().unwrap_or(word);
+                    *at += 2;
+                    out.push((path, bound));
+                    return;
+                }
+                if tokens.get(*at) != Some(&"::") {
+                    out.push((path, word));
+                    return;
+                }
+            }
+        }
+    }
+}
+
+/// Every import of a file: the token ranges of its `use` statements (the
+/// `use` keyword to the `;`, nested trees included), and the paths they
+/// import with the names they bind.
+fn imports<'a>(tokens: &[&'a str]) -> (Vec<std::ops::Range<usize>>, Vec<Import<'a>>) {
+    let (mut ranges, mut bound) = (Vec::new(), Vec::new());
+    let mut at = 0;
+    while at < tokens.len() {
+        if tokens[at] != "use" {
+            at += 1;
+            continue;
+        }
+        let mut cursor = at + 1;
+        use_tree(tokens, &mut cursor, &[], &mut bound);
+        let end = tokens[at..]
+            .iter()
+            .position(|t| *t == ";")
+            .map_or(tokens.len(), |n| at + n + 1);
+        ranges.push(at..end);
+        at = end;
+    }
+    (ranges, bound)
+}
+
+/// What a bare name imported from `std::thread`, `tokio` or `tokio::task`
+/// starts: `spawn`, `spawn_blocking`, `spawn_local` and `thread::Builder`.
+fn spawning_import(path: &[&str]) -> bool {
+    let (Some(&last), Some(&parent)) = (path.last(), path.iter().rev().nth(1)) else {
+        return false;
+    };
+    matches!(
+        (parent, last),
+        ("thread", "spawn" | "Builder" | "scope")
+            | ("tokio", "spawn")
+            | ("task", "spawn" | "spawn_blocking" | "spawn_local")
+    )
+}
+
 /// How many raw spawns `source` (shipped code, comments and test items
 /// removed) starts.
 fn raw_spawns(source: &str) -> usize {
@@ -45,19 +129,15 @@ fn raw_spawns(source: &str) -> usize {
         .collect::<Vec<_>>()
         .join("\n");
     let tokens: Vec<&str> = tokens(&source).collect();
-    // Whether the statement the token at `at` is in is an import.
-    let imported = |at: usize| {
-        let start = tokens[..at]
-            .iter()
-            .rposition(|token| matches!(*token, ";" | "{" | "}"))
-            .map_or(0, |end| end + 1);
-        matches!(
-            tokens
-                .get(start..)
-                .and_then(|rest| rest.iter().find(|t| **t != "pub")),
-            Some(&"use")
-        )
-    };
+    let (import_ranges, imported_paths) = imports(&tokens);
+    let imported = |at: usize| import_ranges.iter().any(|range| range.contains(&at));
+    // The names this file binds to a spawning function by `use`, renames
+    // included: `use std::thread::spawn as go;` makes `go(..)` a spawn.
+    let bound: BTreeSet<&str> = imported_paths
+        .iter()
+        .filter(|(path, _)| spawning_import(path))
+        .map(|(_, name)| *name)
+        .collect();
     let mut count = 0;
     for (at, window) in tokens.windows(3).enumerate() {
         if imported(at) {
@@ -76,13 +156,16 @@ fn raw_spawns(source: &str) -> usize {
             ["rt" | "runtime" | "handle", ".", "spawn" | "spawn_blocking"] => next == Some("("),
             _ => false,
         });
-        // A bare call to an imported `spawn_blocking` or `spawn_local`; a
-        // method (`tasks.spawn_blocking(..)`, the hooked port) follows a `.`
-        // and a definition follows `fn`.
-        if let ["spawn_blocking" | "spawn_local", "(", _] = window
-            && !matches!(previous, Some("." | "::" | "fn"))
-        {
-            count += 1;
+        // A bare call to an imported spawn function (or `Builder::new`); a
+        // method (`tasks.spawn(..)`, the hooked port) follows a `.`, a path
+        // already counted above follows a `::`, and a definition follows
+        // `fn`.
+        if !matches!(previous, Some("." | "::" | "fn")) {
+            let name = window[0];
+            let called = window[1] == "(" || (window[1] == "::" && window[2] == "new");
+            let spawning = matches!(name, "spawn_blocking" | "spawn_local") && window[1] == "("
+                || bound.contains(name) && called;
+            count += usize::from(spawning);
         }
     }
     count
@@ -210,6 +293,42 @@ fn the_scanner_counts_what_it_claims_to() {
         spawns("use tokio::task::JoinSet;\nfn a() { let mut set = JoinSet::new(); set.spawn(f); }"),
         1
     );
+    // A grouped import is one import, not a spawn site (and a call after it
+    // is still exactly one).
+    assert_eq!(spawns("use tokio::{task::spawn_blocking};"), 0);
+    assert_eq!(
+        spawns("use tokio::{task::spawn_blocking};\nfn a() { spawn_blocking(f); }"),
+        1
+    );
+    assert_eq!(
+        spawns("use std::{thread::{self, spawn}, time::Duration};"),
+        0
+    );
+    assert_eq!(spawns("pub use std::thread::{spawn};"), 0);
+    // An imported `spawn` is a raw spawn when it is called, however it is
+    // imported and named; a method of that name is not.
+    assert_eq!(
+        spawns("use std::thread::spawn; fn a() { spawn(|| ()); }"),
+        1
+    );
+    assert_eq!(spawns("use tokio::spawn; fn a() { spawn(async {}); }"), 1);
+    assert_eq!(
+        spawns("use tokio::task::{spawn, JoinHandle}; fn a() { spawn(async {}); }"),
+        1
+    );
+    assert_eq!(
+        spawns("use std::thread::spawn as go; fn a() { go(|| ()); go(|| ()); }"),
+        2
+    );
+    assert_eq!(
+        spawns("use std::thread::Builder; fn a() { let _ = Builder::new().spawn(f); }"),
+        1
+    );
+    assert_eq!(
+        spawns("use std::thread::spawn; fn a(t: T) { t.spawn(task); tasks.spawn(job); }"),
+        0
+    );
+    assert_eq!(spawns("use my::pool::spawn; fn a() { spawn(job); }"), 0);
     // The hooked port, a definition, a comment and a test item are not raw.
     assert_eq!(
         spawns("fn a(t: T) { t.spawn(task); tasks.spawn_blocking(job); }"),

@@ -189,7 +189,10 @@ impl Drop for Audit {
 //
 // Only the end of each step is classified. `long_press` and `drag` settle
 // more than once inside one step (press, hold, release), so an early quiet
-// exit in the middle of a step is not seen.
+// exit in the middle of a step is not seen. Their gesture frames (and
+// `scroll`'s) take real time outside the final settle, so a step of those
+// that runs past the limit is `undetermined` (`gesture_time`): the whole
+// step's time cannot say how its final settle ended.
 // ---------------------------------------------------------------------------
 
 /// How long a probe's answer is waited for when its row is written, in mode
@@ -308,7 +311,7 @@ impl Audit {
         } else {
             Probe::None
         };
-        let (exit, basis) = exit_of(step.elapsed, probe);
+        let (exit, basis) = exit_of(step.action, step.elapsed, probe);
         settle.last = Some((step.action, exit, basis));
         let row = serde_json::json!({
             "section": "settle", "scenario": self.scenario, "action": step.action,
@@ -353,7 +356,7 @@ impl Audit {
             return Previous::AuditOff;
         };
         if pending && let Some(step) = settle.pending.as_ref() {
-            let (exit, basis) = exit_of(step.elapsed, Probe::None);
+            let (exit, basis) = exit_of(step.action, step.elapsed, Probe::None);
             let basis = if step.answer.is_some() && exit == Exit::Undetermined {
                 failure_context::PROBE_UNREAD
             } else {

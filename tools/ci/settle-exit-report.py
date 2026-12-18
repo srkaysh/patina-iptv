@@ -11,8 +11,11 @@ Each row is one step of one scenario. Its `exit` is one of:
                 quiet fallback, which waits 100 ms)
   quiet         the engine was busy and no batch came for 100 ms (needs probe;
                 basis probe_busy, or probe_unanswered when it did not answer)
-  limit         the 2 s limit ended the step
-  undetermined  100 ms to 2 s, and no probe: slow idle or quiet fallback
+  limit         the 2 s limit ended the step (an action that spends no time
+                outside its settle took 2 s or more)
+  undetermined  100 ms to 2 s, and no probe: slow idle or quiet fallback; or a
+                gesture (drag, scroll, long_press) over 2 s, whose own frames
+                take real time before the final settle (basis gesture_time)
 With the probe, `busy after` counts the steps (of any exit) after which the
 engine answered not idle at once: an idle step that is still followed by work.
 `unanswered` counts the steps whose probe got no answer within 50 ms: the

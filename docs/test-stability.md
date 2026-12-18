@@ -358,8 +358,11 @@ The Linux validation plan runs the app architecture tests. Run just the
 stability checks locally with
 
 ```bash
-cargo test --locked -p iptv-app --features test-support --test app -- architecture::stability::
+cargo test --locked -p iptv-app --features test-support --test app -- architecture::stability:: architecture::shared_test_hooks::
 ```
+
+(The second filter is the last row of the table below. `check-plan.py architecture`
+runs every architecture check.)
 
 The [source checks](../crates/iptv-app/tests/app/architecture/stability.rs)
 scan `crates/iptv-app/tests/app/` outside the architecture checks themselves.
@@ -378,13 +381,23 @@ scan `crates/iptv-app/tests/app/` outside the architecture checks themselves.
 | New `#[ignore]` attributes | Keep the scenario enabled and fix the race |
 | A static or `thread_local!` that test code writes and two or more non-isolated tests reach | Scope it per test or app instance, use `isolated!()`, or a reasoned row in `shared-test-hooks.tsv` (category 12) |
 
-The last five rows use [test-stability.tsv](../crates/iptv-app/tests/app/architecture-data/test-stability.tsv).
+The five rows above the last one use [test-stability.tsv](../crates/iptv-app/tests/app/architecture-data/test-stability.tsv).
 Each count belongs to a file, function name and rule. After removing legacy
 calls, run the following command and review the deletions. It refuses new
 entries and increases. For a rename, move the existing entry with the function.
 
 ```bash
 IPTV_ARCHITECTURE_BLESS=1 cargo test --locked -p iptv-app --features test-support --test app -- architecture::stability::stability_exceptions_only_shrink
+```
+
+The last row (a shared test hook) uses
+[shared-test-hooks.tsv](../crates/iptv-app/tests/app/architecture-data/shared-test-hooks.tsv),
+one row per static with its owning functions and the reason it is safe. Its
+filter is `architecture::shared_test_hooks::`; blessing removes the rows of
+statics that are gone and never adds one:
+
+```bash
+IPTV_ARCHITECTURE_BLESS=1 cargo test --locked -p iptv-app --features test-support --test app -- architecture::shared_test_hooks::process_wide_test_hooks_are_isolated_scoped_or_listed_with_a_reason
 ```
 
 These checks recognize source patterns. Aliases and indirect calls can escape

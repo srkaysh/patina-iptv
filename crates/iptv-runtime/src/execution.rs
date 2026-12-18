@@ -86,6 +86,7 @@ pub trait Lane: Send + Sync {
 
     /// Queues `job` and returns once it has run: true, or false when the
     /// lane stopped or `limit` passed first (the job still runs later).
+    #[cfg_attr(feature = "work-ledger", track_caller)]
     fn run(&self, job: Job, limit: Option<Duration>) -> bool;
 
     /// Queues a job that runs in slices: [`Sliced::step`] until it reports
