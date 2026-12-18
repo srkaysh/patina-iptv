@@ -58,13 +58,37 @@ impl Probe {
     }
 }
 
+/// Actions that spend real time outside their last `settle()`: the system
+/// clock's gesture frames (`drag` and `scroll` move one display frame per 10
+/// points, `long_press` holds). The whole step's time says nothing about how
+/// the final settle ended. A test guards the list against the wrapper's actions.
+pub const GESTURES: [&str; 5] = [
+    "drag",
+    "drag_and_hold",
+    "scroll",
+    "long_press",
+    "long_press_at",
+];
+
 /// What the readings say about a step's exit, and what they rest on.
-pub fn exit_of(elapsed: Duration, probe: Probe) -> (Exit, &'static str) {
+///
+/// The whole step's time is the only reading that spans the step, and it
+/// includes more than the final settle. For a gesture it cannot say how the
+/// final settle ended, so the step is `undetermined` at or past the limit,
+/// whatever the probe answered.
+pub fn exit_of(action: &str, elapsed: Duration, probe: Probe) -> (Exit, &'static str) {
     if elapsed >= LIMIT {
-        // One settle waits this long only at its limit. A step that settles
-        // more than once (`long_press`, `drag`, a dialog answered) can add up
-        // to it without any limit; none was seen.
-        (Exit::Limit, "over_limit")
+        if GESTURES.contains(&action) {
+            // The gesture's own frames can take this long before the final
+            // settle starts: the step's time cannot say how that one ended.
+            (Exit::Undetermined, "gesture_time")
+        } else {
+            // One settle waits this long only at its limit, and this action
+            // spends no time outside it. A step that settles more than once
+            // (a dialog answered) can add up to it without any limit; none
+            // was seen.
+            (Exit::Limit, "over_limit")
+        }
     } else if elapsed < QUIET {
         // The quiet fallback waits QUIET in real time, so this was not it.
         (Exit::Idle, "under_quiet")
