@@ -249,9 +249,9 @@ in the [audit evidence](test-stability-audit.md#follow-up-evidence).
 - **Historical examples:** `tv_remote_journey.rs` (#792), `recordings_transport.rs`, `casting.rs`.
 
 ### 6. Debug-build CPU spikes, unscaled waits, and timing assertions
-- **Symptom:** Unoptimized debug-build Argon2id hashing (PIN setup hashes both PIN and recovery code) exceeds 5–10 s under 6× parallel CI load; unscaled `Instant::now() + 5s` loops or `occupy_writer(3s)` bypass `IPTV_TEST_WAIT_SCALE` (which macOS and Windows CI set to `2`).
+- **Symptom:** Unoptimized debug-build PBKDF2-SHA256 hashing at 210,000 iterations (`parental_repo.rs`; PIN setup hashes both PIN and recovery code) exceeds 5–10 s under 6× parallel CI load; unscaled `Instant::now() + 5s` loops or `occupy_writer(3s)` bypass `IPTV_TEST_WAIT_SCALE` (which macOS and Windows CI set to `2`).
 - **Preferred:**
-  - Use `Duration::from_secs(20)` for Argon2id PIN setup/verification waits.
+  - Use `Duration::from_secs(20)` for PBKDF2 PIN setup/verification waits. After `unlock`, wait for the check itself with `parental::wait_for_unlock` (the PIN card leaves once the store worker has verified), then wait for the destination at its own bound, so the hash is not part of the destination's wait.
   - Scale any custom wall-clock deadline with `crate::isolated::scaled_duration(...)` (or use `Headless::wait_outside`, which scales automatically).
   - Use `iptv_app::hold_writer()` instead of `occupy_writer(Duration)`.
   - Count work in parser regression tests. A load change between input sizes can skew even a comparison of the fastest runs.
