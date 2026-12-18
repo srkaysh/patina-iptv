@@ -24,7 +24,10 @@ keep the trees where a count must stay at zero (`ABSENT` in
 `architecture/limits.rs`), and no shipped function may take the whole `Ui` or
 write a signal through a UI handle.
 Keep hand-edited TSV files sorted with one record per line. Give a new shell
-static its reason. A new store under `src/stores/<name>.rs` is checked alongside
+static its reason. A static (or `thread_local!`) that test code writes and two
+or more non-isolated tests reach needs scoping per test, `isolated!()`, or a row
+in `shared-test-hooks.tsv` (file, static, owning functions, why it is safe); the
+list only shrinks (docs/test-stability.md, category 12). A new store under `src/stores/<name>.rs` is checked alongside
 its matching `screens/<name>_view.rs` or `library_ui/<name>_view.rs` and
 `shell/ports/<name>.rs` when present. The equivalent `mod.rs` paths also work.
 For a different ownership layout, the reviewed `converted-stores.tsv` maps
