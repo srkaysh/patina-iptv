@@ -738,6 +738,7 @@ fn library_search_returns_to_live_tv_after_opening_a_sports_result() {
     let mut fixture = launch(home, &server, false);
     let app = &mut fixture.app;
     open_rail_item(app, "Search");
+    step(app.wait_for("id:search-field"));
     step(app.type_text("id:search-field", "Northport"));
     step(app.run_for(DELAY));
     let sports_tab = "id:search-screen >> role:tab[Sports · 2]";
@@ -2042,6 +2043,7 @@ fn a_hub_opened_over_a_search_covers_it_and_the_search_returns_when_it_closes() 
     step(app.wait_for_gone("id:sports-screen", WAIT));
 
     open_rail_item(app, "Search");
+    step(app.wait_for("id:search-field"));
     step(app.type_text("id:search-field", "Northport"));
     step(app.run_for(DELAY));
     step(app.wait_for("id:search-screen"));
