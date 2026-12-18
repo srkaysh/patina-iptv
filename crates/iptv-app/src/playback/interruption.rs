@@ -45,9 +45,15 @@ fn heard(ui: nsh_core::prelude::Owner) -> Vec<Heard> {
         })
         .collect();
     if all.is_empty() {
+        // Nothing sounds (every tile off, or a silent detour tile): the
+        // player on surface 0, by its own pause.
         all.push(Heard {
             surface: 0,
-            tile: None,
+            tile: if open {
+                crate::root::multiview::tile_on(ui, 0)
+            } else {
+                None
+            },
         });
     }
     all

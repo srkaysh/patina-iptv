@@ -142,6 +142,25 @@ fn interruption_pauses_every_sounding_tile_and_resumes_only_those_it_paused() {
         assert!(!multiview::paused(ui, 1), "the call's pause ends");
         assert!(multiview::paused(ui, 0), "the viewer's own pause stays");
 
+        // Every sound off: the call still pauses and resumes the tile on
+        // surface 0 by its own pause.
+        root::multiview::command(
+            ui,
+            root::multiview::MultiviewCommand::SetTilePaused {
+                index: 0,
+                paused: false,
+            },
+        );
+        multiview::toggle_sound(ui, 0);
+        multiview::toggle_sound(ui, 1);
+        interruption::on_change(ui, 0, AudioChange::FocusLossTransient);
+        assert!(
+            multiview::paused(ui, 0),
+            "the silent tile is paused as a tile"
+        );
+        interruption::on_change(ui, 0, AudioChange::FocusGain);
+        assert!(!multiview::paused(ui, 0));
+
         fx.dispose();
     });
 }
