@@ -476,10 +476,11 @@ async fn write_response(
     // Windows reset the connection and discard the reply the peer has not
     // read yet. Take what the peer already sent so the reply is delivered.
     let mut unread = 0;
-    let mut sink = [0u8; 2048];
+    // What a rejected POST left unread may be part of a profile: wipe it.
+    let mut sink = Zeroizing::new([0u8; 2048]);
     let _ = tokio::time::timeout(Duration::from_secs(2), async {
         while unread < 64 * 1024 {
-            match stream.read(&mut sink).await {
+            match stream.read(&mut sink[..]).await {
                 Ok(0) | Err(_) => break,
                 Ok(n) => unread += n,
             }

@@ -86,7 +86,8 @@ python3 "$root/tools/ci/macos-sparkle.py" "$out/Patina.app"
 export PATINA_VPN=${PATINA_VPN:-1}
 bundle=(python3 -I "$root/tools/bundle-macos.py")
 if [[ ${PATINA_VPN:-0} == 1 ]]; then
-  (cd "$root" && CARGO_PROFILE_RELEASE_OPT_LEVEL=s \
+  # Same floor as the mpv runtime, so the engine never raises the app's minimum macOS.
+  (cd "$root" && MACOSX_DEPLOYMENT_TARGET=14.0 CARGO_PROFILE_RELEASE_OPT_LEVEL=s \
     CARGO_PROFILE_RELEASE_STRIP=symbols \
     CARGO_PROFILE_RELEASE_LTO=false \
     "${IPTV_REAL_CARGO:-cargo}" build --locked --release -p iptv-tunnel)
