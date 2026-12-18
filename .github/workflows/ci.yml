@@ -95,8 +95,10 @@ jobs:
           apt-packages: xvfb libgl1-mesa-dri libxtst6 ${{ matrix.os == 'ubuntu-24.04' && inputs.credentials && 'gnome-keyring dbus-x11 libglib2.0-bin' || '' }}
           extra-workspaces: ${{ matrix.os == 'ubuntu-24.04' && 'hosts/tizen-nsh' || '' }}
           policy-tool: ${{ matrix.part == 'core' }}
-          # The core part builds every dependency the app part does; only it saves.
-          cargo-cache-save: ${{ matrix.part != 'app' && matrix.macos-part != 'app' }}
+          # The Linux app part builds the wasm SQLite store and the app build too, with its own cache
+          # (the two parts share no key, so each saves its own). A macOS app part still only restores core's.
+          cache-key: ${{ matrix.part == 'app' && 'host-v2-app' || 'host-v2' }}
+          cargo-cache-save: ${{ matrix.macos-part != 'app' }}
       - name: Verify bootstrap prerequisites match the host runner
         if: matrix.part != 'app' && matrix.macos-part != 'app'
         shell: bash

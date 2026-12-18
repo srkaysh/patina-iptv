@@ -392,7 +392,8 @@ class Workflows(unittest.TestCase):
             self.assertIn('"part":""', entry)
         for step in ("Native macOS updater contracts", "Verify bootstrap prerequisites match the host runner"):
             self.assertIn("matrix.macos-part != 'app'", host.split(f"- name: {step}\n", 1)[1].split("\n", 1)[0])
-        self.assertIn("cargo-cache-save: ${{ matrix.part != 'app' && matrix.macos-part != 'app' }}", host)
+        self.assertIn("cargo-cache-save: ${{ matrix.macos-part != 'app' }}", host)
+        self.assertIn("cache-key: ${{ matrix.part == 'app' && 'host-v2-app' || 'host-v2' }}", host)
         self.assertIn('if [ -n "$MACOS_PART" ]; then app_tests+=(--part "$MACOS_PART"); fi', host)
         matrix = re.search(r'matrix: \$\{\{ fromJSON\((.*)\) \}\}', host)[1]
         for skip_linux, skip_macos, split, expected in (

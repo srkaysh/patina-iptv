@@ -258,10 +258,11 @@ class ToolCache(unittest.TestCase):
             self.assertIn("cache-on-failure: ${{ inputs.cache-on-failure }}", text)
             self.assertIn(save, text)
             self.assertIn("if: inputs.cache == 'true'", text)
-        # The Linux app part builds a subset of the core part's dependencies.
         host = (ROOT / ".github/workflows/ci.yml").read_text()
-        # Only a core part saves: Linux core, or a split macOS full tier's core (#336).
-        self.assertIn("cargo-cache-save: ${{ matrix.part != 'app' && matrix.macos-part != 'app' }}", host)
+        # The Linux app part builds the wasm SQLite store and the app build, so it keeps a cache of its own.
+        # Only a split macOS full tier's app part restores core's without saving (#336).
+        self.assertIn("cache-key: ${{ matrix.part == 'app' && 'host-v2-app' || 'host-v2' }}", host)
+        self.assertIn("cargo-cache-save: ${{ matrix.macos-part != 'app' }}", host)
         for workflow in ("ci", "windows", "coverage"):
             text = (ROOT / f".github/workflows/{workflow}.yml").read_text()
             self.assertIn("cache-on-failure: 'true'", text)
