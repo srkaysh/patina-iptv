@@ -967,7 +967,12 @@ impl Headless {
         F: FnOnce() -> M + Send + 'static,
     {
         let audit = audit::Audit::open(controlled)?;
-        let tokens = audit::Tokens::open()?;
+        // The work-ledger recorder is report-only: one that cannot open
+        // says why and stays off, and the app starts as usual.
+        let tokens = audit::Tokens::open().unwrap_or_else(|err| {
+            eprintln!("failed to open the work ledger record, recording nothing: {err}");
+            None
+        });
         config.ui_sets.push(Self::extra_registry());
         let (panics, recorder) = PanicGuard::new();
         match nsh_testing::Headless::start_with_text_engine(config, move || {

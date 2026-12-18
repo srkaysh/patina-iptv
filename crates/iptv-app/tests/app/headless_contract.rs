@@ -1903,3 +1903,50 @@ fn a_failure_leaves_the_settle_rows_as_they_are() {
         assert!(err.ends_with(&said), "{err}");
     }
 }
+
+/// The work-ledger recorder is report-only: a record it cannot open
+/// (`IPTV_TEST_WORK_LEDGER_DIR` names a regular file) is reported and left
+/// off, and the app starts and runs as usual.
+#[test]
+fn a_work_ledger_record_that_cannot_open_never_stops_the_app() {
+    const CHILD: &str = "IPTV_LEDGER_CONTRACT_CHILD";
+    if std::env::var_os(CHILD).is_some() {
+        let mut app = Headless::start_controlled(EngineConfig::new(Root::of::<SinglePressApp>()))
+            .expect("the app starts without its work-ledger record");
+        app.wait_for("id:once-btn").unwrap();
+        app.press("id:once-btn").unwrap();
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let not_a_directory = dir.path().join("synthetic-file");
+    std::fs::write(&not_a_directory, b"synthetic").unwrap();
+    let output = std::process::Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "headless_contract::a_work_ledger_record_that_cannot_open_never_stops_the_app",
+            // The child's report goes to its stderr only uncaptured.
+            "--nocapture",
+        ])
+        .env(CHILD, "1")
+        .env("IPTV_TEST_WORK_LEDGER_DIR", &not_a_directory)
+        .env_remove("IPTV_TEST_STABILITY_DIR")
+        .env_remove("IPTV_TEST_SETTLE_AUDIT")
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        output.status.success(),
+        "ledger child failed with {}\n{}\n{stderr}",
+        output.status,
+        String::from_utf8_lossy(&output.stdout),
+    );
+    assert!(
+        stderr.contains("failed to open the work ledger record"),
+        "{stderr}"
+    );
+    assert_eq!(
+        std::fs::read(&not_a_directory).unwrap(),
+        b"synthetic",
+        "nothing was written over the file"
+    );
+}

@@ -84,11 +84,17 @@ impl Lane for ThreadLane {
         self.sender.send(job).is_ok()
     }
 
+    #[cfg_attr(feature = "work-ledger", track_caller)]
     fn run(&self, job: Job, limit: Option<Duration>) -> bool {
         let (done, reply) = mpsc::sync_channel(1);
-        // The caller waits for the job, so it is not work in flight behind
-        // anyone's back: no token (`push` would take one).
+        // While the caller waits for the job, it is not work in flight
+        // behind anyone's back: no token (`push` would take one). A caller
+        // that stops waiting at `limit` leaves the job queued or running;
+        // from then on it holds a token until it ends or is dropped unrun.
+        let overdue = Overdue::default();
+        let ended = Ended(overdue.clone());
         let queued = self.sender.send(Box::new(move || {
+            let _ended = ended;
             job();
             let _ = done.send(());
         }));
@@ -96,13 +102,78 @@ impl Lane for ThreadLane {
             return false;
         }
         match limit {
-            Some(limit) => reply.recv_timeout(limit).is_ok(),
+            Some(limit) => {
+                let ran = reply.recv_timeout(limit).is_ok();
+                if !ran {
+                    overdue.stop_waiting();
+                }
+                ran
+            }
             None => reply.recv().is_ok(),
         }
     }
 
     fn is_current(&self) -> bool {
         self.thread == std::thread::current().id()
+    }
+}
+
+/// A [`Lane::run`] job's place in the work ledger: none while its caller
+/// waits, a token once the caller stopped waiting, none once it ended.
+#[cfg(feature = "work-ledger")]
+#[derive(Clone, Default)]
+struct Overdue(Arc<Mutex<Wait>>);
+
+#[cfg(feature = "work-ledger")]
+#[derive(Default)]
+enum Wait {
+    #[default]
+    Waited,
+    Overdue(#[allow(dead_code, reason = "held until the job ends")] work_ledger::Token),
+    Ended,
+}
+
+#[cfg(feature = "work-ledger")]
+impl Overdue {
+    fn wait(&self) -> std::sync::MutexGuard<'_, Wait> {
+        self.0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// The caller stopped waiting: a job that has not ended takes a token
+    /// named after the caller of `run`.
+    #[cfg_attr(feature = "work-ledger", track_caller)]
+    fn stop_waiting(&self) {
+        let mut wait = self.wait();
+        if matches!(*wait, Wait::Waited) {
+            *wait = Wait::Overdue(work_ledger::begin_here("lane.run"));
+        }
+    }
+
+    fn end(&self) {
+        *self.wait() = Wait::Ended;
+    }
+}
+
+/// Without the ledger nothing is counted.
+#[cfg(not(feature = "work-ledger"))]
+#[derive(Clone, Default)]
+struct Overdue;
+
+#[cfg(not(feature = "work-ledger"))]
+impl Overdue {
+    fn stop_waiting(&self) {}
+
+    fn end(&self) {}
+}
+
+/// Ends the job's [`Overdue`] when the job ends, panics or is dropped unrun.
+struct Ended(Overdue);
+
+impl Drop for Ended {
+    fn drop(&mut self) {
+        self.0.end();
     }
 }
 
@@ -291,6 +362,64 @@ impl Tasks for TokioTasks {
 #[cfg(test)]
 mod tests {
     use super::TokioTasks;
+
+    /// How many `lane.run` tokens started on `line` of this file are held.
+    #[cfg(feature = "work-ledger")]
+    fn held_runs(line: u32) -> usize {
+        let name = format!("lane.run@crates/iptv-runtime/src/native/execution.rs:{line}");
+        iptv_import::work_ledger::held_names()
+            .iter()
+            .filter(|(held, _)| *held == name)
+            .map(|(_, count)| *count)
+            .sum()
+    }
+
+    /// Waits for `condition`, which a worker makes true once it finished.
+    /// Time only bounds a failed test.
+    #[cfg(feature = "work-ledger")]
+    fn wait_until(what: &str, condition: impl Fn() -> bool) {
+        let limit = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        while !condition() {
+            assert!(std::time::Instant::now() < limit, "{what} never happened");
+            std::thread::yield_now();
+        }
+    }
+
+    #[cfg(feature = "work-ledger")]
+    #[test]
+    fn a_run_whose_caller_stopped_waiting_holds_a_token_until_the_job_ends() {
+        use crate::execution::Execution;
+        let lane = super::NativeExecution.lane("ledger-test").unwrap();
+        let (release, gate) = std::sync::mpsc::channel::<()>();
+        let (post, inbox) = std::sync::mpsc::channel::<&str>();
+        let line = line!() + 1;
+        let ran = lane.run(
+            Box::new(move || {
+                gate.recv().unwrap();
+                post.send("result").unwrap();
+            }),
+            // Elapses for certain: the job waits for `release` below.
+            Some(std::time::Duration::from_millis(1)),
+        );
+        assert!(!ran, "the job cannot end before it is released");
+        assert_eq!(held_runs(line), 1, "the caller stopped waiting");
+        release.send(()).unwrap();
+        assert_eq!(inbox.recv().unwrap(), "result");
+        wait_until("the overdue job's token ends", || held_runs(line) == 0);
+    }
+
+    #[cfg(feature = "work-ledger")]
+    #[test]
+    fn a_run_its_caller_waited_for_takes_no_token() {
+        use crate::execution::Execution;
+        let lane = super::NativeExecution.lane("ledger-test").unwrap();
+        let line = line!() + 1;
+        assert!(lane.run(Box::new(|| ()), Some(std::time::Duration::from_secs(20))));
+        assert_eq!(held_runs(line), 0);
+        let line = line!() + 1;
+        assert!(lane.run(Box::new(|| ()), None));
+        assert_eq!(held_runs(line), 0);
+    }
 
     #[test]
     fn failed_tokio_runtime_initialization_is_returned_without_panicking() {

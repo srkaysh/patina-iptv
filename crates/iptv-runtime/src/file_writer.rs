@@ -210,7 +210,9 @@ impl Files {
         // Held from the call until the awaiting future has the answer.
         let held = work_ledger::begin_here("file_writer.write");
         enum Answer {
-            Host(crate::file_host::Stored),
+            /// The host's answer, with the token: a host stores the write
+            /// later too, and the work is in flight until it answers.
+            Host(crate::file_host::Stored, Token),
             Writer(oneshot::Receiver<(Result<(), WriteError>, Token)>),
             Closed,
         }
@@ -218,14 +220,16 @@ impl Files {
             if self.closed.load(std::sync::atomic::Ordering::Acquire) {
                 Answer::Closed
             } else {
-                Answer::Host(host.write(&path, content))
+                Answer::Host(host.write(&path, content), held)
             }
         } else {
             Answer::Writer(self.queue(path, content, publication, held))
         };
         async move {
             match answer {
-                Answer::Host(stored) => match stored.await {
+                // Delivered (or dropped unanswered): the token drops with
+                // this arm.
+                Answer::Host(stored, _held) => match stored.await {
                     true => Ok(()),
                     false => Err(WriteError::Storage(io::ErrorKind::Other)),
                 },
@@ -534,10 +538,61 @@ mod tests {
         let line = line!() + 1;
         drop(files.write(dir.path().join("dropped"), b"x".to_vec()));
         assert!(files.flush(Duration::from_secs(20)));
-        assert_eq!(held_writes(line), 0);
+        // The writer is idle once `writing` is cleared, just before it hands
+        // each waiter its answer and token: the token ends right after.
+        wait_until("the dropped write's token ends", || held_writes(line) == 0);
+    }
+
+    /// Waits for `condition`, which the writer makes true once it finished
+    /// what it was doing. Time only bounds a failed test.
+    #[cfg(feature = "work-ledger")]
+    fn wait_until(what: &str, condition: impl Fn() -> bool) {
+        let limit = std::time::Instant::now() + Duration::from_secs(20);
+        while !condition() {
+            assert!(std::time::Instant::now() < limit, "{what} never happened");
+            std::thread::yield_now();
+        }
     }
 
     #[cfg(feature = "work-ledger")]
+    #[test]
+    fn a_host_write_holds_its_token_until_the_host_answers() {
+        struct Pending(Mutex<Option<futures_channel::oneshot::Receiver<bool>>>);
+        impl crate::file_host::FileHost for Pending {
+            fn read(&self, _: &Path) -> Option<Vec<u8>> {
+                None
+            }
+            fn write(&self, _: &Path, _: Option<Vec<u8>>) -> crate::file_host::Stored {
+                let answer = self.0.lock().unwrap().take().unwrap();
+                Box::pin(async move { answer.await.unwrap_or(false) })
+            }
+        }
+        let (store, stored) = futures_channel::oneshot::channel();
+        let host = Arc::new(Pending(Mutex::new(Some(stored))));
+        let files = Files::new(
+            Arc::new(crate::native::execution::NativeExecution),
+            Some(host),
+        );
+        let line = line!() + 1;
+        let answer = files.write(PathBuf::from("synthetic/settings.json"), b"{}".to_vec());
+        assert_eq!(held_writes(line), 1, "the host has not stored it");
+        store.send(true).unwrap();
+        assert_eq!(block_on(answer), Ok(()));
+        assert_eq!(held_writes(line), 0, "delivered");
+
+        let (store, stored) = futures_channel::oneshot::channel();
+        let host = Arc::new(Pending(Mutex::new(Some(stored))));
+        let files = Files::new(
+            Arc::new(crate::native::execution::NativeExecution),
+            Some(host),
+        );
+        let line = line!() + 1;
+        drop(files.write(PathBuf::from("synthetic/dropped.json"), b"{}".to_vec()));
+        assert_eq!(held_writes(line), 0, "nobody awaits the answer");
+        drop(store);
+    }
+
+    #[cfg(all(feature = "work-ledger", feature = "test-support"))]
     #[test]
     fn a_write_parked_on_the_writer_hold_holds_no_token() {
         let dir = tempfile::tempdir().unwrap();
