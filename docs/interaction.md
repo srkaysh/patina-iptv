@@ -1329,27 +1329,51 @@ Multiview's tiles keep the video's 16:9 in a window of any shape
 above the other in a window taller than wide (a tablet upright), where the
 arrow keys then move up and down between them.
 
-Exactly one player is heard at a time, and the viewer chooses it; focus
-never moves the sound (#135). The state is the core's
-(`iptv_presentation::heard`, kept by `iptv_presentation::multiview` and
-`iptv_presentation::playback_windows`), by the surface's identity.
+Every player has its own sound, on or off, and the viewer chooses it; focus
+never moves the sound (#135). New tiles and windows start with the sound
+off. One owner keeps the set of players whose sound is on
+(`iptv_presentation::heard`, held by the player windows store); multiview,
+the player windows, the interruption policy and each surface's mute only ask
+it (#1199). Its commands are Listen to this (that player alone), Sound on or
+off (one player, the others unchanged), follow (a focus move acts as Listen
+to this) and gone (a closed player gives up its sound). There is no limit on
+how many are heard together and no setting for it.
 
 - **Now:** in multiview, focus moves (arrows, taps, a tile's menu, changing its
   channel, enlarging or reducing it) never change what is heard. Every unheard
-  tile's menu offers **Listen to this** (OK, tap or click), and the pointer chrome
-  also gives those tiles a speaker button. With two or more tiles the heard tile
-  shows a speaker beside its channel and the others a muted one; a screen reader
-  hears "· muted" after a muted tile's name.
+  tile's menu offers **Listen to this** (OK, tap or click: that tile alone is
+  heard) and, for every tile, **Sound on** or **Sound off** (that tile only),
+  and the pointer chrome also gives those tiles a speaker button. With two or
+  more tiles each tile with its sound on shows a speaker beside its channel
+  and the others a muted one, and pressing that badge turns that tile's sound
+  on or off; a screen reader hears "· muted" after a muted tile's name.
 - **Now:** entering multiview keeps the sound on the channel that was playing.
   Adding a tile does not take it, and changing the heard tile's channel keeps it
-  there. Removing the heard tile (its menu, its ✕, or its channel leaving the
-  guide) gives the sound to the previously heard tile still present, else the tile
-  on the full-screen player, else the first.
-- **Now:** a full-screen detour plays the watched tile aloud; back on the grid the
-  heard tile is heard again. Enlarging, reducing, reflowing and resizing keep the
-  heard tile and open no stream.
+  there. Removing the last tile with its sound on (its menu, its ✕, or its
+  channel leaving the guide) gives the sound to the previously heard tile
+  still present, else the tile on the full-screen player, else the first;
+  removing one of several leaves the others as they are, and a sound the
+  viewer turned off stays off.
+- **Now:** a tile's Sound on or off holds on a full-screen detour: the watched
+  tile is heard only if its own sound is on and stays silent otherwise (the tiles
+  behind it are silent); back on the grid every sound is as it was.
+  Enlarging, reducing, reflowing and resizing keep each tile's sound and open
+  no stream.
+- **Now:** when multiview closes, the tile that carries on as the main player
+  keeps its own sound: the main player has sound only if that tile's sound was
+  on and no desktop window has sound. A tile that was silent stays silent,
+  whatever any other tile's sound was.
+- **Now:** the main player's **Mute** is the main player's own sound: it never
+  silences a tile or window with its sound on, and a main player that was muted
+  when multiview opened has its first tile's sound off, and no Mute stays set
+  behind the session. In a session **Mute** (Ctrl+M, the play bar's button)
+  is the focused tile's Sound on / Sound off, and when multiview closes the
+  surviving tile's sound off is the main player's Mute. A tile menu's **Sound
+  on** / **Sound off** applies that direction even if the tile's sound changed
+  since the menu opened. A sound the viewer turned off is never handed back
+  when another player goes, and a refused add gives back every sound it took.
 - **Now:** the [interruption policy](#interruptions-and-the-background) pauses and
-  resumes the heard player, whichever it is.
+  resumes every player whose sound is on.
 - **Now:** the optional **Sound follows the selected tile** (Settings, Playback,
   under Multiview; off by default; reached like any settings row) is for viewers
   who prefer the focused tile heard (#179). When on, each viewer focus move in
@@ -1366,7 +1390,7 @@ never moves the sound (#135). The state is the core's
 ### Several players
 
 **Open in new window** in a guide channel's menu (Linux, macOS and Windows)
-opens a player window beside the main one; they all follow the one-heard rule.
+opens a player window beside the main one; each has its own sound.
 
 - **Now: New window** (#459). The play bar's **New window** (two windows, one
   in front of the other), Ctrl+N on Linux and Windows and Cmd+N or File ▸
@@ -1408,27 +1432,29 @@ opens a player window beside the main one; they all follow the one-heard rule.
   With three windows open no second tile fits, and multiview says to close
   the extra player windows. No player window opens while multiview is
   open. A window that has the sound keeps it until the viewer chooses
-  Listen to this on a tile, which then shows on every tile.
+  Listen to this on a tile (that tile alone is heard) or turns it off.
 - **Now: older guide days stay while any window shows them.** Older guide
   days are read in as a guide shows them, in whichever window, and go
   again only once every window's guide is back at now.
-- **Now: one player has the sound** (#135). A new player window opens
-  muted, and opening one never takes the sound. Its title says so ("Music
-  05 · muted"); the title is the channel's name alone in the window that
-  has the sound. A compact window (any window's picture in picture,
+- **Now: each player has its own sound** (#135, #1199). A new player window
+  opens muted, and opening one never takes the sound. Its title says so
+  ("Music 05 · muted"); the title is the channel's name alone in a window
+  that has the sound. A compact window (any window's picture in picture,
   the main one's too) keeps the title "Picture-in-Picture" (window
   managers' rules match it), so it always shows a speaker or a muted
   speaker in the bottom left corner while other players are open. The
   main player shows its sound in its play bar's Mute control.
-- **Now: Listen to this.** Every player that is not heard offers **Listen
-  to this**: in its play bar beside Mute (the main player's too, while a
-  window has the sound), and among a compact window's controls (bottom
-  right). Choosing it moves the sound there, unmuted, and mutes every other
-  player. A window's own Mute or volume, and the main player's Mute, Ctrl+M
-  or volume, move it as before. Clicking into a window, moving the keyboard
+- **Now: Listen to this.** Every player that is not the only one heard
+  offers **Listen to this**: in its play bar beside Mute (the main player's
+  too, while a window has the sound), and among a compact window's controls
+  (bottom right). Choosing it turns the sound on there, unmuted, and off on
+  every other player. A window's own Mute or volume, and the main player's
+  Mute, Ctrl+M or volume, turn that player's sound off or on and change no
+  other. Clicking into a window, moving the keyboard
   focus, resizing, full screen and compact never move the sound.
-- **Now:** closing the window that has the sound gives it back to the
-  player heard before it that is still open, else to the main player. A
+- **Now:** closing the last window that has the sound gives it back to the
+  player heard before it that is still open, else to the main player; closing
+  one of several heard players changes no other. A
   main player whose own Mute is on stays muted: only its Mute or Listen to
   this turns it on again.
 - **Now:** each window shows its own channel and keeps its own pause,
@@ -1646,9 +1672,9 @@ pauses and resumes: it never opens, retunes or restarts a stream.
 | Home with picture in picture on (Android phones and tablets, from full-screen playback only; never a TV), or with the iPad's window open (from its button) | Plays on in the window, on the same player and stream |
 | The picture-in-picture window closed | Stops as above |
 
-In multiview the policy pauses and resumes the heard tile (the one the
-viewer chose with Listen to this, whatever has the focus; the others are
-muted), as the tile's own pause.
+In multiview the policy pauses and resumes every tile whose sound is on (the
+ones the viewer chose, whatever has the focus; the others are muted), as the
+tile's own pause.
 
 | During a call | Playback |
 |---|---|

@@ -45,8 +45,8 @@ pub(crate) fn fixture(
         FakeClock,
         MediaHooks {
             cast_volume: Rc::new(|_| false),
-            other_window_audible: Rc::new(|| false),
-            listen_to_main: Rc::new(|| {}),
+            silenced: Rc::new(|| false),
+            main_sound_on: Rc::new(|| {}),
             stop_playback: Rc::new(|| {}),
         },
     );

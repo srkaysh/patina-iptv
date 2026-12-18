@@ -897,7 +897,8 @@ fn keys_follow_the_focused_window_and_focus_never_moves_the_sound() {
     assert_eq!(seen.prop(1, "muted"), json!(true));
     assert_eq!(seen.title("player-window-1"), "Desk 05 · muted");
 
-    // Only an explicit sound control moves the sound: this window's Mute.
+    // Only an explicit sound control changes a sound: this window's Mute
+    // turns its sound on, the main player's unchanged.
     step(app.hover(aux));
     if !app
         .screen()
@@ -911,8 +912,8 @@ fn keys_follow_the_focused_window_and_focus_never_moves_the_sound() {
     assert_eq!(seen.prop(1, "muted"), json!(false));
     assert_eq!(
         seen.prop(0, "muted"),
-        json!(true),
-        "one window has the sound"
+        json!(false),
+        "the main player stays heard beside the window"
     );
     assert_eq!(seen.title("player-window-1"), "Desk 05");
     step(app.open_guide_groups());

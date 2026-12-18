@@ -17,7 +17,7 @@ pub(crate) struct FakeMediaState {
     pub(crate) now_ms: Cell<u64>,
     pub(crate) drop_timeouts: Cell<bool>,
     pub(crate) cast_intercepts: Cell<bool>,
-    pub(crate) other_window_audible: Cell<bool>,
+    pub(crate) silenced: Cell<bool>,
     pub(crate) calls: RefCell<Vec<String>>,
     pub(crate) cast_commands: RefCell<Vec<CastCommand>>,
     pub(crate) listen_calls: Cell<usize>,
@@ -55,8 +55,8 @@ fn hooks(state: &Rc<FakeMediaState>) -> MediaHooks {
             s1.cast_commands.borrow_mut().push(cmd);
             s1.cast_intercepts.get()
         }),
-        other_window_audible: Rc::new(move || s2.other_window_audible.get()),
-        listen_to_main: Rc::new(move || s3.listen_calls.set(s3.listen_calls.get() + 1)),
+        silenced: Rc::new(move || s2.silenced.get()),
+        main_sound_on: Rc::new(move || s3.listen_calls.set(s3.listen_calls.get() + 1)),
         stop_playback: Rc::new(move || s4.stop_calls.set(s4.stop_calls.get() + 1)),
     }
 }

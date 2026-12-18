@@ -1,23 +1,25 @@
 //! Multiview: up to four channels at once, one of them *active* (the
-//! remote's focus is on it) and one *heard* (its sound plays, the others
-//! are muted). Focus never moves the sound (#135): the heard tile changes
-//! only by its menu's Listen to this ([`Multiview::listen`]), unless the
-//! viewer turned on "Sound follows the selected tile" (#179,
-//! [`Multiview::set_sound_follows_focus`]): then each focus move of the
-//! viewer's (an arrow, a tap on another tile, a tile added, a picked
-//! channel already on another tile) is a Listen to this on the tile it
-//! lands on. A focus that stays (changing the focused tile's channel) takes
-//! nothing. Enlarging or reducing, a detour and a tile removed move the
-//! focus by themselves and keep the rules below either way. Opening
-//! keeps the sound on the channel that was playing (the first tile);
-//! adding or replacing a tile does not take it (a replaced heard tile
-//! stays heard, with its new channel); removing the heard tile hands it
-//! back to the tile heard before it, else to the one on surface 0 (the
-//! full-screen player), else the first ([`crate::heard`]). The heard tile
-//! is kept by its identity ([`Tile::id`]), so enlarging, reducing,
-//! reflowing and a detour never move it; on a detour the tile watched
-//! full screen is heard, and the grid coming back brings the sound back
-//! to the heard tile ([`Multiview::audible_surface`]).
+//! remote's focus is on it). Each tile has its own sound on or off (#1199);
+//! the rule of who is heard is [`crate::heard`]'s, one owner across every
+//! player, and this only asks it: a tile's menu says Listen to this
+//! ([`Multiview::listen`]) or Sound on / Sound off
+//! ([`Multiview::toggle_sound`]), and a viewer who turned on "Sound follows
+//! the selected tile" (#179, [`Multiview::set_sound_follows_focus`]) makes
+//! each focus move of the viewer's (an arrow, a tap on another tile, a tile
+//! added, a picked channel already on another tile) a Listen to this on the
+//! tile it lands on. These requests, and a tile going, are handed to the
+//! caller ([`Multiview::hand_sound_to`]), who gives them to the owner; the
+//! owner's state comes back with it ([`Multiview::read_sound`]) for
+//! the menu to offer what applies. A focus that stays (changing the focused
+//! tile's channel) takes nothing. Enlarging or reducing, a detour and a
+//! tile removed move the focus by themselves. Opening keeps the sound on
+//! the channel that was playing (the first tile); adding or replacing a
+//! tile does not take it (a new tile's sound is off, a replaced heard tile
+//! stays heard, with its new channel). A tile is kept by its identity
+//! ([`Tile::id`]), so enlarging, reducing, reflowing and a detour never
+//! move its sound; on a detour each tile keeps its own Sound on or off (the
+//! tile watched full screen is heard only if its sound is on), and the grid
+//! coming back brings the sounds back as they were.
 //!
 //! The screen holds just the tiles ([`Layout`]): no empty cells, and the
 //! tiles flow again at once when one comes or goes. One tile sits centered
@@ -30,8 +32,9 @@
 //! its menu (`menu.rs`): try again (when it failed), add a screen from the
 //! channel list or the search screen (while another fits), change
 //! channel, pause or play that tile alone, enlarge or reduce (with two or
-//! more), Listen to this (with two or more, on a tile not heard), full
-//! screen, remove (with two or more). Long OK (a long press on
+//! more), Listen to this (when another player is heard, or with two or more
+//! tiles on a tile not heard alone), Sound on or off, full screen, remove
+//! (with two or more). Long OK (a long press on
 //! a tile) enlarges or reduces directly. A tap on another tile makes it
 //! active. Remove acts at once; removing the heard tile hands the sound
 //! back as above.
@@ -66,7 +69,7 @@ mod tests;
 
 pub use layout::{Layout, Rect, THUMB, VIDEO};
 
-use crate::heard::Heard;
+use crate::heard::{Heard, Player};
 use iptv_core::multiview::MAX_SURFACES;
 pub use menu::{Dialog, TileAction, WARNING_CHOICES, WarningChoice};
 
@@ -147,8 +150,14 @@ pub struct Multiview<C> {
     tiles: Vec<Tile<C>>,
     /// The tile the remote's focus is on.
     active: usize,
-    /// The tile whose sound plays, by [`Tile::id`].
-    heard: Heard<u32>,
+    /// Which tiles' sound is on, as the owner ([`crate::heard`]) says
+    /// ([`Multiview::read_sound`]); only for the menu to offer what applies.
+    on: Vec<u32>,
+    /// Another player than a tile has its sound on (a desktop player
+    /// window beside multiview, #459).
+    elsewhere: bool,
+    /// What the sound owner is asked, until [`Multiview::hand_sound_to`].
+    sound: Vec<SoundStep>,
     /// Focus moves of the viewer's make the tile heard (#179).
     sound_follows_focus: bool,
     /// The next tile's id.
@@ -168,10 +177,22 @@ pub struct Multiview<C> {
     /// Surfaces other players hold (a desktop's player windows, #459): no
     /// tile plays on them.
     reserved: [bool; MAX_SURFACES],
-    /// Listens to this chosen so far ([`Multiview::listens`]).
-    listens: u32,
-    /// Another player has the sound ([`Multiview::set_sound_elsewhere`]).
-    sound_elsewhere: bool,
+}
+
+/// What multiview asks the sound owner ([`crate::heard::Heard`]), by tile id.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SoundStep {
+    /// Listen to this: the tile is heard alone.
+    ListenOnly(u32),
+    /// The speaker: this tile's sound flips, the others unchanged.
+    Toggle(u32),
+    /// A menu's Sound on (`true`) or Sound off (`false`): that direction on
+    /// the tile alone, whatever its sound is by now.
+    Set(u32, bool),
+    /// The viewer's focus landed on the tile, with the sound following it.
+    Follow(u32),
+    /// The tile went away.
+    Gone(u32),
 }
 
 impl<C: Clone + PartialEq> Multiview<C> {
@@ -191,7 +212,9 @@ impl<C: Clone + PartialEq> Multiview<C> {
                 paused: false,
             }],
             active: 0,
-            heard: Heard::new(0),
+            on: vec![0],
+            elsewhere: false,
+            sound: Vec::new(),
             sound_follows_focus: false,
             next_id: 1,
             enlarged: None,
@@ -202,8 +225,6 @@ impl<C: Clone + PartialEq> Multiview<C> {
             detour: None,
             aspect: VIDEO,
             reserved: [false; MAX_SURFACES],
-            listens: 0,
-            sound_elsewhere: false,
         }
     }
 
@@ -305,38 +326,105 @@ impl<C: Clone + PartialEq> Multiview<C> {
         self.active
     }
 
-    /// The tile whose sound plays in the grid, by index (focus never
-    /// changes it).
-    pub fn heard_index(&self) -> usize {
-        let id = self.heard.current();
-        self.tiles.iter().position(|t| t.id == id).unwrap_or(0)
+    /// The owner's state, before a step: which tiles' sound is on, and
+    /// whether another player than a tile has its sound on.
+    pub fn read_sound(&mut self, heard: &Heard<Player>) {
+        self.on = self
+            .tiles
+            .iter()
+            .filter(|t| heard.is_on(Player::Tile(t.id)))
+            .map(|t| t.id)
+            .collect();
+        self.elsewhere = heard.on().iter().any(|p| !matches!(p, Player::Tile(_)));
     }
 
-    /// The surface heard now: the heard tile's, or on a detour the one
-    /// watched full screen (surface 0).
-    pub fn audible_surface(&self) -> usize {
-        if self.detour.is_some() {
-            return 0;
+    /// Whether tile `index`'s sound is on, as the owner last said.
+    pub fn sound_on(&self, index: usize) -> bool {
+        self.tiles
+            .get(index)
+            .is_some_and(|t| self.on.contains(&t.id))
+    }
+
+    /// Whether tile `index` is the only player heard: it then offers
+    /// nothing to listen to.
+    pub fn heard_alone(&self, index: usize) -> bool {
+        self.tiles
+            .get(index)
+            .is_some_and(|t| self.on == [t.id] && !self.elsewhere)
+    }
+
+    /// Hands what was asked since the last call to the sound owner, in
+    /// order: Listen to this, Sound on or off, a focus landed, a tile gone
+    /// (the sound then goes back to the tile heard before it that is
+    /// still there, or `present` says is, else to the tile on surface 0,
+    /// else the first), and reads its state back for the menus.
+    pub fn hand_sound_to(&mut self, heard: &mut Heard<Player>, present: impl Fn(Player) -> bool) {
+        for step in std::mem::take(&mut self.sound) {
+            match step {
+                SoundStep::ListenOnly(id) => {
+                    heard.listen_only(Player::Tile(id));
+                }
+                SoundStep::Toggle(id) => {
+                    heard.toggle(Player::Tile(id));
+                }
+                SoundStep::Set(id, on) => {
+                    heard.set_on(Player::Tile(id), on);
+                }
+                SoundStep::Follow(id) => {
+                    heard.follow(Player::Tile(id));
+                }
+                SoundStep::Gone(id) => {
+                    if let Some(fallback) = self.fallback() {
+                        let tiles = &self.tiles;
+                        heard.gone(Player::Tile(id), Player::Tile(fallback), |p| match p {
+                            Player::Tile(t) => tiles.iter().any(|tile| tile.id == t),
+                            other => present(other),
+                        });
+                    }
+                }
+            }
         }
-        self.tiles.get(self.heard_index()).map_or(0, |t| t.surface)
+        self.read_sound(heard);
     }
 
-    /// Listen to this: tile `index` is heard from now on (also while the
-    /// focus goes elsewhere). Whether it changed.
-    pub fn listen(&mut self, index: usize) -> bool {
+    /// The tile the sound goes back to when the one heard goes: the tile on
+    /// surface 0 (the full-screen player), else the first.
+    pub fn fallback(&self) -> Option<u32> {
+        self.tiles
+            .iter()
+            .find(|t| t.surface == 0)
+            .or(self.tiles.first())
+            .map(|t| t.id)
+    }
+
+    /// Listen to this: tile `index` is heard alone from now on (also while
+    /// the focus goes elsewhere), as the owner takes it.
+    pub fn listen(&mut self, index: usize) {
         let Some(id) = self.tiles.get(index).map(|t| t.id) else {
-            return false;
+            return;
         };
         self.dialog = None;
-        self.listens = self.listens.wrapping_add(1);
-        self.heard.listen(id)
+        self.sound.push(SoundStep::ListenOnly(id));
     }
 
-    /// How many times the viewer chose Listen to this here: a change says a
-    /// step was one, and the sound is the tiles' again (a desktop player
-    /// window beside multiview has it no more, #459).
-    pub fn listens(&self) -> u32 {
-        self.listens
+    /// The menu's Sound on (`on`) or Sound off on tile `index` alone: the
+    /// direction the item says, even when the tile's sound changed since the
+    /// menu opened.
+    pub fn set_sound(&mut self, index: usize, on: bool) {
+        let Some(id) = self.tiles.get(index).map(|t| t.id) else {
+            return;
+        };
+        self.dialog = None;
+        self.sound.push(SoundStep::Set(id, on));
+    }
+
+    /// The speaker: Sound on / Sound off on tile `index` alone.
+    pub fn toggle_sound(&mut self, index: usize) {
+        let Some(id) = self.tiles.get(index).map(|t| t.id) else {
+            return;
+        };
+        self.dialog = None;
+        self.sound.push(SoundStep::Toggle(id));
     }
 
     /// "Sound follows the selected tile" (#179): from now on, each focus
@@ -346,13 +434,6 @@ impl<C: Clone + PartialEq> Multiview<C> {
     /// turning it on moves nothing by itself.
     pub fn set_sound_follows_focus(&mut self, on: bool) {
         self.sound_follows_focus = on;
-    }
-
-    /// Another player beside multiview has the sound (a desktop's player
-    /// window, #459): every tile, a lone one too, offers Listen to this,
-    /// which takes it back.
-    pub fn set_sound_elsewhere(&mut self, elsewhere: bool) {
-        self.sound_elsewhere = elsewhere;
     }
 
     pub fn sound_follows_focus(&self) -> bool {
@@ -371,7 +452,7 @@ impl<C: Clone + PartialEq> Multiview<C> {
             && self.sound_follows_focus
             && let Some(id) = self.tiles.get(index).map(|t| t.id)
         {
-            self.heard.listen(id);
+            self.sound.push(SoundStep::Follow(id));
         }
     }
 
@@ -630,17 +711,8 @@ impl<C: Clone + PartialEq> Multiview<C> {
             return;
         }
         let gone = self.tiles.remove(tile).id;
-        // The sound back to the tile heard before, else the full-screen
-        // player's, else the first.
-        let fallback = self
-            .tiles
-            .iter()
-            .find(|t| t.surface == 0)
-            .or(self.tiles.first())
-            .map_or(gone, |t| t.id);
-        let tiles = &self.tiles;
-        self.heard
-            .gone(gone, fallback, |id| tiles.iter().any(|t| t.id == id));
+        self.on.retain(|id| *id != gone);
+        self.sound.push(SoundStep::Gone(gone));
         let shift = |i: usize| if i > tile { i - 1 } else { i };
         self.pick = match self.pick {
             Some(Pick::Replace(t)) if t == tile => None,

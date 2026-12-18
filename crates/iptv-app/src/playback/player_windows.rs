@@ -222,12 +222,12 @@ fn follow_lists(local: nsh_core::prelude::Owner) {
     });
 }
 
-/// Whether session `id`'s window has the sound. One player at most has
-/// it; moving the keyboard focus between windows never changes which
+/// Whether session `id`'s window has its sound on: the sound owner's
+/// answer. Moving the keyboard focus between windows never changes it
 /// (only Listen to this, its own Mute or volume, or the main player's
 /// sound controls do; `listen.rs`).
 pub fn audible(owner: Owner, id: SessionId) -> bool {
-    crate::root::player_windows::is_audible(owner, id)
+    crate::root::player_windows::is_on(owner, iptv_presentation::heard::Player::Window(id))
 }
 
 pub fn close(ui: nsh_core::prelude::Owner, id: SessionId) {
@@ -577,7 +577,10 @@ fn player_content(
         },
         move || crate::guide::lists::view(local),
     );
-    local_media.seed(initial.volume, initial.audio_delay);
+    // Its Mute is its sound being off: a new window starts with it off.
+    let mut volume = initial.volume;
+    volume.muted = !audible(parent, id);
+    local_media.seed(volume, initial.audio_delay);
     effect(move || {
         let paused = crate::root::player::paused(local);
         untracked(|| {

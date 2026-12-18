@@ -59,10 +59,15 @@ fn build_hooks(owner: Owner, listener: PlayerListener) -> PlayerHooks {
                 .map(|s| s.volume.level)
                 .unwrap_or_else(|| crate::root::media::volume_level(owner))
         }),
+        // A player is muted when the sound owner has its sound off; a
+        // window's own Mute is that sound (`player_windows`'s `SetVolume`),
+        // and the main player's Mute is on top of its own sound only: it
+        // never silences a tile or a window.
         surface_muted: Rc::new(move |surface| {
-            crate::root::player_windows::on_surface(owner, surface)
-                .map(|s| s.volume.muted)
-                .unwrap_or_else(|| crate::root::media::is_local_muted(owner))
+            (matches!(
+                crate::root::player_windows::player_on(owner, surface),
+                Some(iptv_presentation::heard::Player::Main)
+            ) && crate::root::media::is_local_muted(owner))
                 || !crate::playback::multiview::audible(owner, surface)
         }),
         surface_audio_delay: Rc::new(move |surface| {

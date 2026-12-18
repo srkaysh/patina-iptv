@@ -21,14 +21,18 @@ pub(crate) fn build_media_store(
     let is_main = surface == 0;
     let hooks = MediaHooks {
         cast_volume: Rc::new(move |cmd| crate::root::cast::volume(ui, cmd)),
-        other_window_audible: Rc::new(move || {
-            is_main && crate::root::player_windows::audible(ui).is_some()
-        }),
-        listen_to_main: Rc::new(move || {
-            if is_main {
+        // The main player is silenced while the sound owner has its
+        // sound off (another player has it).
+        silenced: Rc::new(move || is_main && !crate::playback::multiview::audible(ui, 0)),
+        // Unmuting the main player or changing its volume turns its sound
+        // on, the others' unchanged.
+        main_sound_on: Rc::new(move || {
+            if is_main
+                && let Some(player) = untracked(|| crate::root::player_windows::player_on(ui, 0))
+            {
                 crate::root::player_windows::command(
                     ui,
-                    crate::root::player_windows::WindowCommand::ListenToMain,
+                    crate::root::player_windows::WindowCommand::SetSound(player, true),
                 );
             }
         }),
@@ -74,6 +78,12 @@ pub(crate) fn set_delay_ms(owner: Owner, ms: i32) {
     }
 }
 
+pub(crate) fn set_local_muted(owner: Owner, muted: bool) {
+    if let Some(s) = store(owner) {
+        s.set_local_muted(muted);
+    }
+}
+
 pub(crate) fn unmute_if_muted(owner: Owner) {
     if let Some(s) = store(owner) {
         s.unmute_if_muted();
@@ -86,7 +96,15 @@ pub(crate) fn step_volume(owner: Owner, up: bool) {
     }
 }
 
+/// Mute: the main player's own sound on/off. During a multiview session it
+/// acts on the focused tile's sound instead, as that tile's speaker does,
+/// never on a hidden Mute.
 pub(crate) fn toggle_mute(owner: Owner) {
+    if let Some(focused) = crate::root::multiview::state_untracked(owner).map(|m| m.active_index())
+    {
+        crate::playback::multiview::toggle_sound(owner, focused);
+        return;
+    }
     if let Some(s) = store(owner) {
         s.toggle_mute();
     }

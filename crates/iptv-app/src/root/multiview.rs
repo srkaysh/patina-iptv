@@ -21,10 +21,18 @@ pub(crate) fn build_multiview_store(owner: Owner) -> MultiviewStore {
         data_version: Rc::new(move || crate::root::shared::data_version(owner)),
         guide_data: Rc::new(move || crate::root::shared::guide_data(owner)),
         any_overlay_open: Rc::new(move || crate::wiring::navigation::any_overlay_open(owner)),
-        other_window_audible: Rc::new(move || {
-            crate::root::player_windows::audible(owner).is_some()
+        heard: Rc::new(move || crate::root::player_windows::heard_untracked(owner)),
+        set_heard: Rc::new(move |heard| crate::root::player_windows::set_heard(owner, heard)),
+        window_plays: Rc::new(move |id| crate::root::player_windows::window_plays(owner, id)),
+        sound_on: Rc::new(move |player| crate::root::player_windows::is_on(owner, player)),
+        heard_alone: Rc::new(move |player| crate::root::player_windows::heard_alone(owner, player)),
+        local_mute: Rc::new(move |set| {
+            let before = crate::root::media::is_local_muted(owner);
+            if let Some(muted) = set {
+                crate::root::media::set_local_muted(owner, muted);
+            }
+            before
         }),
-        is_local_muted: Rc::new(move || crate::root::media::is_local_muted(owner)),
         channel_number: Rc::new(move |ch| crate::guide::lists::shown_number(owner, ch)),
         channel_name: Rc::new(move |ch| {
             crate::root::shared::data_version(owner);
@@ -58,6 +66,7 @@ pub(crate) fn build_multiview_store(owner: Owner) -> MultiviewStore {
         add: Rc::new(move || crate::playback::multiview::add(owner)),
         exit: Rc::new(move || crate::playback::multiview::exit(owner)),
         listen: Rc::new(move |index| crate::playback::multiview::listen(owner, index)),
+        toggle_sound: Rc::new(move |index| crate::playback::multiview::toggle_sound(owner, index)),
         toggle_enlarge: Rc::new(move |index| {
             crate::playback::multiview::toggle_enlarge(owner, index)
         }),
@@ -108,8 +117,19 @@ pub(crate) fn begin_pick(owner: Owner, channel: usize) -> Option<PickAdmission> 
     store(owner).and_then(|s| s.begin_pick(channel))
 }
 
-pub(crate) fn audible_surface(owner: Owner) -> Option<usize> {
-    store(owner).and_then(|s| s.audible_surface())
+/// The id of the tile on `surface`, as the sound owner keys it (reactive).
+pub(crate) fn tile_id_on(owner: Owner, surface: usize) -> Option<u32> {
+    state(owner).and_then(|m| m.tile_on(surface).map(|t| m.tiles()[t].id()))
+}
+
+/// Whether a tile has this id.
+pub(crate) fn has_tile_untracked(owner: Owner, id: u32) -> bool {
+    state_untracked(owner).is_some_and(|m| m.tiles().iter().any(|t| t.id() == id))
+}
+
+/// The tile the sound goes back to when the last one heard goes.
+pub(crate) fn fallback_tile_untracked(owner: Owner) -> Option<u32> {
+    state_untracked(owner).and_then(|m| m.fallback())
 }
 
 pub(crate) fn tile_on(owner: Owner, surface: usize) -> Option<usize> {
@@ -175,17 +195,9 @@ mod sports_tests {
                 )
             };
             let provisional = || {
+                step(owner, false, [false; MAX_SURFACES], MultiviewStep::Add).unwrap();
                 step(
                     owner,
-                    false,
-                    false,
-                    [false; MAX_SURFACES],
-                    MultiviewStep::Add,
-                )
-                .unwrap();
-                step(
-                    owner,
-                    false,
                     false,
                     [false; MAX_SURFACES],
                     MultiviewStep::Picked {
@@ -207,7 +219,7 @@ mod sports_tests {
             open();
             provisional();
             assert!(awaiting_pin(owner, 2));
-            command(owner, MultiviewCommand::Clear);
+            command(owner, MultiviewCommand::Clear { keep: 0 });
             open();
             assert!(!awaiting_pin(owner, 2));
             assert!(!restore_tile(owner, 2, 3));
@@ -234,7 +246,7 @@ mod sports_tests {
                     paused: true,
                 },
             );
-            let run = |action| step(owner, false, false, [false; MAX_SURFACES], action).unwrap();
+            let run = |action| step(owner, false, [false; MAX_SURFACES], action).unwrap();
             run(MultiviewStep::Tap(1));
             let grid = state_untracked(owner).unwrap();
             let Some(Dialog::Options { items, .. }) = grid.dialog() else {
@@ -311,8 +323,10 @@ mod sports_tests {
         let (owner, ()) = nsh_core::element::create_root(|| {
             let owner = Owner::current();
             let store = build_multiview_store(owner);
+            let windows = crate::stores::player_windows::PlayerWindowsStore::new();
             crate::stores::window::FixtureStores::default()
                 .with(store)
+                .with(windows)
                 .provide();
 
             let mut first = State::open(
@@ -329,10 +343,8 @@ mod sports_tests {
             assert!(is_open(owner));
             assert!(!picking(owner));
             assert!(!picker_is_open(owner));
-            assert_eq!(audible_surface(owner), Some(0));
-
             let mut next = state_untracked(owner).expect("initial grid");
-            assert!(next.listen(1));
+            next.listen(1);
             next.set_sound_follows_focus(true);
             let existing = next.tiles().to_vec();
             assert_eq!(next.add_verified(12), Some(3));
@@ -345,8 +357,253 @@ mod sports_tests {
                 [Some(10), None, Some(11), Some(12)]
             );
             assert_eq!(committed.active().channel, 10);
-            assert_eq!(audible_surface(owner), Some(2));
             assert!(!picker_is_open(owner));
+            // The Listen to this the committed grid carries took effect now,
+            // not at the next step: tile 1 alone is heard.
+            assert!(
+                windows
+                    .heard()
+                    .alone(iptv_presentation::heard::Player::Tile(
+                        committed.tiles()[1].id()
+                    )),
+                "Listen to this on the grid committed"
+            );
+        });
+        owner.dispose();
+    }
+
+    /// #1199: a PIN restore puts back only the restored tile's own sound; a
+    /// window's sound changed while the prompt was up is not undone.
+    #[test]
+    fn a_pin_restore_puts_back_only_the_restored_tiles_own_sound() {
+        use iptv_presentation::heard::Player;
+
+        let runtime = nsh_core::element::Runtime::default();
+        let _entered = runtime.enter();
+        let (owner, ()) = nsh_core::element::create_root(|| {
+            let owner = Owner::current();
+            let windows = crate::stores::player_windows::PlayerWindowsStore::new();
+            crate::stores::window::FixtureStores::default()
+                .with(build_multiview_store(owner))
+                .with(windows)
+                .provide();
+            let mut grid = State::open(
+                10,
+                Limits {
+                    decoders: 4,
+                    connections: None,
+                },
+            )
+            .beside([1]);
+            assert_eq!(grid.add_verified(11), Some(2));
+            assert!(commit_sports_state(owner, grid));
+            windows.admit_auxiliary("window".to_owned(), |_| true);
+            let window = Player::Window(windows.sessions_untracked()[0].id);
+            let first = Player::Tile(0);
+            let second = Player::Tile(1);
+            assert!(windows.heard().alone(first), "the first tile starts heard");
+
+            // The first tile's replacement is refused: its sound goes to the
+            // other tile. The window's sound is turned on at the prompt.
+            command(
+                owner,
+                MultiviewCommand::RollbackSurface {
+                    surface: 0,
+                    previous: None,
+                },
+            );
+            windows.command(crate::stores::player_windows::WindowCommand::SetSound(
+                window, true,
+            ));
+            assert!(windows.heard().is_on(second) && windows.heard().is_on(window));
+
+            assert!(restore_tile(owner, 0, 10));
+            let heard = windows.heard();
+            assert!(heard.is_on(first), "the restored tile's own sound is back");
+            assert!(heard.is_on(window), "the window's sound stays as it is");
+            assert!(heard.is_on(second), "so does the other tile's");
+        });
+        owner.dispose();
+    }
+
+    /// #1199: with the sound following the focus, a refused add hands back
+    /// every player the new tile took the sound from, not only one.
+    #[test]
+    fn a_refused_add_with_sound_following_restores_every_player_that_was_heard() {
+        use iptv_presentation::heard::Player;
+
+        let runtime = nsh_core::element::Runtime::default();
+        let _entered = runtime.enter();
+        let (owner, ()) = nsh_core::element::create_root(|| {
+            let owner = Owner::current();
+            let windows = crate::stores::player_windows::PlayerWindowsStore::new();
+            crate::stores::window::FixtureStores::default()
+                .with(build_multiview_store(owner))
+                .with(windows)
+                .provide();
+            let mut grid = State::open(
+                10,
+                Limits {
+                    decoders: 4,
+                    connections: None,
+                },
+            )
+            .beside([1]);
+            assert_eq!(grid.add_verified(11), Some(2));
+            assert!(commit_sports_state(owner, grid));
+            windows.admit_auxiliary("window".to_owned(), |_| true);
+            let window = Player::Window(windows.sessions_untracked()[0].id);
+            // The first tile, the second tile and the window are all heard.
+            windows.command(crate::stores::player_windows::WindowCommand::SetSound(
+                window, true,
+            ));
+            let second = Player::Tile(state_untracked(owner).unwrap().tiles()[1].id());
+            let mut heard = windows.heard();
+            heard.set_on(second, true);
+            crate::root::player_windows::set_heard(owner, heard);
+            let before = windows.heard().on().to_vec();
+            assert_eq!(before.len(), 3);
+
+            // Add a tile with the sound following focus: it takes the sound.
+            let run = |action| step(owner, true, [false; MAX_SURFACES], action).unwrap();
+            run(MultiviewStep::Add);
+            run(MultiviewStep::Picked {
+                channel: 12,
+                exceeded: None,
+            });
+            let added = state_untracked(owner)
+                .unwrap()
+                .assignments()
+                .iter()
+                .position(|c| *c == Some(12))
+                .expect("the new tile");
+            assert_eq!(windows.heard().on().len(), 1, "the new tile took it");
+
+            // Admission refuses it: everyone heard before is heard again.
+            command(
+                owner,
+                MultiviewCommand::RollbackSurface {
+                    surface: added,
+                    previous: None,
+                },
+            );
+            let mut now = windows.heard().on().to_vec();
+            let mut want = before;
+            now.sort_by_key(|p| format!("{p:?}"));
+            want.sort_by_key(|p| format!("{p:?}"));
+            assert_eq!(now, want, "every player heard before is heard again");
+        });
+        owner.dispose();
+    }
+
+    /// #1199: a sound-following add that was admitted is not undone by a
+    /// later refusal on another surface (a player window): only the new tile
+    /// stays heard.
+    #[test]
+    fn an_admitted_add_is_not_undone_by_a_later_refusal_elsewhere() {
+        use iptv_presentation::heard::Player;
+
+        let runtime = nsh_core::element::Runtime::default();
+        let _entered = runtime.enter();
+        let (owner, ()) = nsh_core::element::create_root(|| {
+            let owner = Owner::current();
+            let windows = crate::stores::player_windows::PlayerWindowsStore::new();
+            crate::stores::window::FixtureStores::default()
+                .with(build_multiview_store(owner))
+                .with(windows)
+                .provide();
+            let mut grid = State::open(
+                10,
+                Limits {
+                    decoders: 4,
+                    connections: None,
+                },
+            )
+            .beside([1]);
+            assert_eq!(grid.add_verified(11), Some(2));
+            assert!(commit_sports_state(owner, grid));
+            let second = Player::Tile(state_untracked(owner).unwrap().tiles()[1].id());
+            let mut heard = windows.heard();
+            heard.set_on(second, true);
+            crate::root::player_windows::set_heard(owner, heard);
+
+            let run = |action| step(owner, true, [false; MAX_SURFACES], action).unwrap();
+            run(MultiviewStep::Add);
+            run(MultiviewStep::Picked {
+                channel: 12,
+                exceeded: None,
+            });
+            let added = state_untracked(owner)
+                .unwrap()
+                .tiles()
+                .iter()
+                .find(|t| t.channel == 12)
+                .map(|t| Player::Tile(t.id()))
+                .expect("the new tile");
+            assert!(windows.heard().alone(added), "the new tile took the sound");
+
+            // The add is admitted; a player window on surface 1 is refused.
+            command(
+                owner,
+                MultiviewCommand::RollbackSurface {
+                    surface: 1,
+                    previous: None,
+                },
+            );
+            assert!(
+                windows.heard().alone(added),
+                "only the new tile stays heard"
+            );
+        });
+        owner.dispose();
+    }
+
+    /// #1199: a PIN restore never re-enables a tile once a window's Listen to
+    /// this made it the only one heard while the prompt was up.
+    #[test]
+    fn a_pin_restore_does_not_turn_a_tile_on_after_a_window_listened() {
+        use iptv_presentation::heard::Player;
+
+        let runtime = nsh_core::element::Runtime::default();
+        let _entered = runtime.enter();
+        let (owner, ()) = nsh_core::element::create_root(|| {
+            let owner = Owner::current();
+            let windows = crate::stores::player_windows::PlayerWindowsStore::new();
+            crate::stores::window::FixtureStores::default()
+                .with(build_multiview_store(owner))
+                .with(windows)
+                .provide();
+            let mut grid = State::open(
+                10,
+                Limits {
+                    decoders: 4,
+                    connections: None,
+                },
+            )
+            .beside([1]);
+            assert_eq!(grid.add_verified(11), Some(2));
+            assert!(commit_sports_state(owner, grid));
+            windows.admit_auxiliary("window".to_owned(), |_| true);
+            let window = Player::Window(windows.sessions_untracked()[0].id);
+            let first = Player::Tile(0);
+            assert!(windows.heard().alone(first), "the first tile starts heard");
+
+            command(
+                owner,
+                MultiviewCommand::RollbackSurface {
+                    surface: 0,
+                    previous: None,
+                },
+            );
+            windows.command(crate::stores::player_windows::WindowCommand::ListenOnly(
+                window,
+            ));
+            assert!(windows.heard().alone(window));
+
+            assert!(restore_tile(owner, 0, 10));
+            let heard = windows.heard();
+            assert!(heard.alone(window), "the window stays the only one heard");
+            assert!(!heard.is_on(first), "the restored tile stays silent");
         });
         owner.dispose();
     }
@@ -389,11 +646,10 @@ pub(crate) fn command(owner: Owner, cmd: MultiviewCommand) {
 pub(crate) fn step(
     owner: Owner,
     follows: bool,
-    elsewhere: bool,
     failed: [bool; MAX_SURFACES],
     step: MultiviewStep,
 ) -> Option<StepResult> {
-    store(owner).and_then(|s| s.step(follows, elsewhere, failed, step))
+    store(owner).and_then(|s| s.step(follows, failed, step))
 }
 
 pub(crate) fn retain_surfaces(

@@ -1,5 +1,6 @@
 //! Root wiring for [`PlayerWindowsStore`].
 
+use iptv_presentation::heard::{Heard, Player};
 use iptv_presentation::playback_windows::{Session, SessionId};
 use nsh_core::prelude::*;
 
@@ -46,20 +47,46 @@ pub(crate) fn on_surface_untracked(owner: Owner, surface: usize) -> Option<Sessi
     store(owner).and_then(|s| s.on_surface_untracked(surface))
 }
 
-pub(crate) fn audible(owner: Owner) -> Option<SessionId> {
-    store(owner).and_then(PlayerWindowsStore::audible)
+/// Whether `player`'s sound is on (reactive): the sound owner's answer, the
+/// only one.
+pub(crate) fn is_on(owner: Owner, player: Player) -> bool {
+    store(owner).is_some_and(|s| s.heard().is_on(player))
 }
 
-pub(crate) fn audible_untracked(owner: Owner) -> Option<SessionId> {
-    store(owner).and_then(PlayerWindowsStore::audible_untracked)
+/// Whether `player` is the only one with its sound on (reactive).
+pub(crate) fn heard_alone(owner: Owner, player: Player) -> bool {
+    store(owner).is_some_and(|s| s.heard().alone(player))
 }
 
-pub(crate) fn is_audible(owner: Owner, id: SessionId) -> bool {
-    store(owner).is_some_and(|s| s.is_audible(id))
+/// The sound owner's state, for a step to read.
+pub(crate) fn heard_untracked(owner: Owner) -> Heard<Player> {
+    store(owner).map_or_else(|| Heard::new(Player::Main), |s| untracked(|| s.heard()))
 }
 
-pub(crate) fn is_surface_sounding(owner: Owner, surface: usize) -> bool {
-    store(owner).is_some_and(|s| s.is_surface_sounding(surface))
+/// Takes over the sound owner's state a step changed.
+pub(crate) fn set_heard(owner: Owner, heard: Heard<Player>) {
+    if let Some(s) = store(owner) {
+        s.set_heard(heard);
+    }
+}
+
+/// Whether the window `id` plays (a stopped one has no sound).
+pub(crate) fn window_plays(owner: Owner, id: SessionId) -> bool {
+    sessions_untracked(owner)
+        .iter()
+        .any(|s| s.id == id && s.playing)
+}
+
+/// The player on `surface` (reactive), as the sound owner keys it: a
+/// window's session, a multiview tile, or the main player on surface 0.
+pub(crate) fn player_on(owner: Owner, surface: usize) -> Option<Player> {
+    if let Some(session) = on_surface(owner, surface) {
+        return Some(Player::Window(session.id));
+    }
+    if let Some(id) = crate::root::multiview::tile_id_on(owner, surface) {
+        return Some(Player::Tile(id));
+    }
+    (surface == 0).then_some(Player::Main)
 }
 
 pub(crate) fn is_playing_channel(owner: Owner, key: &str) -> bool {
@@ -86,6 +113,18 @@ pub(crate) fn take_rollback(owner: Owner, id: SessionId) -> bool {
 
 pub(crate) fn command(owner: Owner, cmd: WindowCommand) {
     if let Some(s) = store(owner) {
+        // A window closed or stopped hands its sound back to the player
+        // heard before it that is still there: a multiview tile, else the
+        // tile on surface 0 (or the main player without a session).
+        if let WindowCommand::Close(id) | WindowCommand::Stop(id) = cmd {
+            let fallback = crate::root::multiview::fallback_tile_untracked(owner)
+                .map_or(Player::Main, Player::Tile);
+            s.window_gone(id, fallback, &|p| match p {
+                Player::Tile(id) => crate::root::multiview::has_tile_untracked(owner, id),
+                Player::Main => !crate::root::multiview::session(owner),
+                Player::Window(id) => window_plays(owner, id),
+            });
+        }
         s.command(cmd);
     }
 }

@@ -3,8 +3,8 @@
 //!
 //! The menu's items, in order: Try again (when its stream failed), Add
 //! screen and Search and add (while another tile fits), Change channel,
-//! Pause or Play, Listen to this (two or more tiles, on one not heard),
-//! Enlarge screen or Reduce screen (two or more tiles), Full screen,
+//! Pause or Play, Listen to this (another player heard, or two or more
+//! tiles on one not heard alone), Sound on or Sound off, Enlarge screen or Reduce screen (two or more tiles), Full screen,
 //! Remove screen (two or more tiles).
 
 use super::{Multiview, Outcome, Pick};
@@ -23,9 +23,13 @@ pub enum TileAction {
     Pause,
     /// While the tile is paused.
     Play,
-    /// With two or more tiles, when another one is heard: the sound moves
-    /// to this one.
+    /// When this tile is not the only player heard (and another tile or
+    /// player could be): this one is heard alone.
     Listen,
+    /// Always: this tile's sound off (it is on) or on (it is off), the
+    /// others unchanged.
+    SoundOff,
+    SoundOn,
     /// With two or more tiles, when this one is not the enlarged one.
     Enlarge,
     /// When this tile is the enlarged one.
@@ -84,11 +88,17 @@ impl<C: Clone + PartialEq> Multiview<C> {
         } else {
             TileAction::Pause
         });
-        // While another player beside multiview has the sound, every tile
-        // (a lone one too) offers it back.
-        if self.sound_elsewhere || (several && self.heard_index() != tile) {
+        // Listen to this when something else could be heard: another tile,
+        // or another player beside multiview with its sound on (a lone
+        // tile offers it back then).
+        if (several || self.elsewhere) && !self.heard_alone(tile) {
             items.push(TileAction::Listen);
         }
+        items.push(if self.sound_on(tile) {
+            TileAction::SoundOff
+        } else {
+            TileAction::SoundOn
+        });
         if several {
             items.push(if self.enlarged == Some(tile) {
                 TileAction::Reduce
@@ -133,6 +143,10 @@ impl<C: Clone + PartialEq> Multiview<C> {
                     }
                     TileAction::Listen => {
                         self.listen(tile);
+                        Outcome::Stay
+                    }
+                    TileAction::SoundOff | TileAction::SoundOn => {
+                        self.set_sound(tile, *action == TileAction::SoundOn);
                         Outcome::Stay
                     }
                     TileAction::Enlarge | TileAction::Reduce => {

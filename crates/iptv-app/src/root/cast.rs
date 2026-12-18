@@ -279,7 +279,7 @@ mod tests {
                 "PiP changes must not invalidate eligibility while the grid is open"
             );
 
-            multiview.command(MultiviewCommand::Clear);
+            multiview.command(MultiviewCommand::Clear { keep: 0 });
             assert!(!eligible.get(), "the PiP window now blocks casting");
             assert!(
                 checks.get() > blocked_checks,

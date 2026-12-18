@@ -12,9 +12,11 @@ use iptv_core::multiview::MAX_SURFACES;
 use iptv_core::playback::ErrorKind;
 use iptv_guide::combined::CombinedSchedule;
 use iptv_presentation::channel_picker::ChannelPicker;
+use iptv_presentation::heard::{Heard, Player};
 use iptv_presentation::lists::{Entry, ListId, VisibleEntries};
 use iptv_presentation::multiview::{Key, Layout, Limits, Multiview, Outcome, Pick};
 use iptv_presentation::playback_health::Waiting;
+use iptv_presentation::playback_windows::SessionId;
 use nsh_core::prelude::*;
 
 pub(crate) type State = Multiview<usize>;
@@ -41,7 +43,11 @@ pub(crate) enum MultiviewCommand {
         limits: Limits,
         windows: Vec<usize>,
     },
-    Clear,
+    /// The session ends; the tile on surface `keep` plays on as the main
+    /// player, with its own sound (surface 0 unless a tile is left to).
+    Clear {
+        keep: usize,
+    },
     Resume {
         paused: bool,
     },
@@ -73,6 +79,7 @@ pub(crate) enum MultiviewStep {
     Exit,
     RemoveTile(usize),
     Listen(usize),
+    ToggleSound(usize),
     Picked {
         channel: usize,
         exceeded: Option<u32>,
@@ -85,7 +92,6 @@ pub(crate) struct StepResult {
     pub(crate) before: [Option<usize>; MAX_SURFACES],
     pub(crate) after: [Option<usize>; MAX_SURFACES],
     pub(crate) outcome: Outcome<usize>,
-    pub(crate) listened: bool,
 }
 
 /// Diff returned by [`MultiviewStore::retain_surfaces`] after a guide refresh.
@@ -159,8 +165,21 @@ pub(crate) struct MultiviewHooks {
     pub(crate) data_version: Rc<dyn Fn() -> u64>,
     pub(crate) guide_data: Rc<dyn Fn() -> u64>,
     pub(crate) any_overlay_open: Rc<dyn Fn() -> bool>,
-    pub(crate) other_window_audible: Rc<dyn Fn() -> bool>,
-    pub(crate) is_local_muted: Rc<dyn Fn() -> bool>,
+    /// The sound owner's state (untracked), and taking over what a step
+    /// changed in it: the tiles ask it, the rule is its.
+    pub(crate) heard: Rc<dyn Fn() -> Heard<Player>>,
+    pub(crate) set_heard: Rc<dyn Fn(Heard<Player>)>,
+    /// Whether a desktop player window plays (a stopped one has no sound).
+    pub(crate) window_plays: Rc<dyn Fn(SessionId) -> bool>,
+    /// Whether a player's sound is on, and whether it is the only one
+    /// (reactive): what a tile shows and offers.
+    pub(crate) sound_on: Rc<dyn Fn(Player) -> bool>,
+    pub(crate) heard_alone: Rc<dyn Fn(Player) -> bool>,
+    /// The main player's own Mute: set (`Some`) or just read (`None`), the
+    /// state before the call is returned. A session takes the Mute over
+    /// when it opens (it becomes the first tile's sound off); closing leaves
+    /// it alone, the surviving tile's sound carries over through the owner.
+    pub(crate) local_mute: Rc<dyn Fn(Option<bool>) -> bool>,
     /// The number before a channel's name; none while numbers are hidden.
     pub(crate) channel_number: Rc<dyn Fn(usize) -> Option<u32>>,
     pub(crate) channel_name: Rc<dyn Fn(usize) -> String>,
@@ -177,6 +196,7 @@ pub(crate) struct MultiviewHooks {
     pub(crate) add: Rc<dyn Fn()>,
     pub(crate) exit: Rc<dyn Fn()>,
     pub(crate) listen: Rc<dyn Fn(usize)>,
+    pub(crate) toggle_sound: Rc<dyn Fn(usize)>,
     pub(crate) toggle_enlarge: Rc<dyn Fn(usize)>,
     pub(crate) remove: Rc<dyn Fn(usize)>,
     pub(crate) picker_visible_entries: Rc<dyn Fn(&dyn Schedule) -> VisibleEntries>,
@@ -200,6 +220,10 @@ pub(crate) struct MultiviewStore {
     session: Signal<Option<State>>,
     // A PIN may restore the selected tile while the same grid is current.
     rolled_back: Stored<Option<(usize, State)>>,
+    /// Whether the rolled-back tile's own sound was on, for its restore.
+    rolled_back_sound: Stored<Option<(bool, u32)>>,
+    /// Who was heard before the pick being admitted, for a refusal.
+    heard_before_pick: Stored<Option<(usize, Heard<Player>)>>,
     paused_replacement: Stored<Option<(usize, usize)>>,
     picker: Signal<Option<PickerScreen>>,
     pending_pick: Stored<Option<iptv_import::CancelToken>>,
@@ -211,6 +235,8 @@ impl MultiviewStore {
         Self {
             session: signal(None),
             rolled_back: stored(None),
+            rolled_back_sound: stored(None),
+            heard_before_pick: stored(None),
             paused_replacement: stored(None),
             picker: signal(None),
             pending_pick: stored(None),
@@ -295,11 +321,6 @@ impl MultiviewStore {
         })
     }
 
-    pub(crate) fn audible_surface(&self) -> Option<usize> {
-        self.session
-            .with(|m| m.as_ref().map(State::audible_surface))
-    }
-
     pub(crate) fn tile_on(&self, surface: usize) -> Option<usize> {
         self.session
             .with(|m| m.as_ref().and_then(|m| m.tile_on(surface)))
@@ -358,8 +379,88 @@ impl MultiviewStore {
             }
             true
         });
-        self.session.set(Some(state));
+        // The restored tile has its own sound as it was before the rollback
+        // took it; every other player stays as it is now.
+        let hooks = self.hooks();
+        let on = self.rolled_back_sound.with(|on| on.take());
+        let mut heard = (hooks.heard)();
+        // A Listen to this since (a window took the sound alone) is not
+        // undone: the tile is not turned back on beside it.
+        if let (Some((on, listens)), Some(index)) = (on, state.tile_on(surface))
+            && listens == heard.listens()
+        {
+            heard.set_on(Player::Tile(state.tiles()[index].id()), on);
+        }
+        state.read_sound(&heard);
+        batch(|| {
+            (hooks.set_heard)(heard);
+            self.session.set(Some(state));
+        });
         true
+    }
+
+    /// The session begins, ends or is replaced. The main player's sound is
+    /// the first tile's from the start (its id is 0), and the tiles'
+    /// sounds go with it at the end, the main player keeping its surviving
+    /// tile's own: the owner's rule.
+    fn session_changed(&self, next: Option<State>, survivor_surface: usize) {
+        let was_open = self.session.with_untracked(Option::is_some);
+        let hooks = self.hooks();
+        let mut heard = (hooks.heard)();
+        // The tile on `survivor_surface` carries on as the main player.
+        let survivor = self.session.with_untracked(|m| {
+            let m = m.as_ref()?;
+            m.tile_on(survivor_surface).map(|i| m.tiles()[i].id())
+        });
+        match (was_open, next.is_some()) {
+            (false, true) => {
+                heard.session_opened(0);
+                // The main player's Mute is its first tile's sound off, and
+                // no Mute is kept as hidden state for the session.
+                if (hooks.local_mute)(Some(false)) {
+                    heard.set_on(Player::Tile(0), false);
+                }
+            }
+            // Closing never writes the main Mute: the survivor's sound
+            // carries over to the main player through the sound owner.
+            (true, false) => heard.session_closed(survivor),
+            _ => {}
+        }
+        // A grid replaced by another (a sports tile admitted) hands what it
+        // asked of the sound over now, as `update_session` does.
+        let mut next = next;
+        if was_open && let Some(m) = next.as_mut() {
+            m.hand_sound_to(&mut heard, |p| match p {
+                Player::Window(id) => (hooks.window_plays)(id),
+                _ => false,
+            });
+        }
+        batch(|| {
+            (hooks.set_heard)(heard);
+            self.session.set(next);
+        });
+    }
+
+    /// Runs `f` on the open session with the sound owner's state read in
+    /// before, and what the session asked of the owner (a tile gone, a
+    /// Listen to this) handed to it after.
+    fn update_session(&self, f: impl FnOnce(&mut State)) {
+        let hooks = self.hooks();
+        let mut heard = (hooks.heard)();
+        // One change for the effects: tiles and sound together.
+        batch(|| {
+            self.session.update(|m| {
+                if let Some(m) = m.as_mut() {
+                    m.read_sound(&heard);
+                    f(m);
+                    m.hand_sound_to(&mut heard, |p| match p {
+                        Player::Window(id) => (hooks.window_plays)(id),
+                        _ => false,
+                    });
+                }
+            });
+            (hooks.set_heard)(heard);
+        });
     }
 
     pub(crate) fn command(&self, cmd: MultiviewCommand) {
@@ -369,9 +470,14 @@ impl MultiviewStore {
         ) {
             self.rolled_back.with(|pending| *pending = None);
         }
+        if !matches!(cmd, MultiviewCommand::RollbackSurface { .. }) {
+            self.heard_before_pick.with(|before| *before = None);
+        }
         if matches!(
             cmd,
-            MultiviewCommand::Open { .. } | MultiviewCommand::Clear | MultiviewCommand::CancelPick
+            MultiviewCommand::Open { .. }
+                | MultiviewCommand::Clear { .. }
+                | MultiviewCommand::CancelPick
         ) {
             self.cancel_pending_pick();
         }
@@ -381,11 +487,11 @@ impl MultiviewStore {
                 limits,
                 windows,
             } => {
-                self.session
-                    .set(Some(Multiview::open(channel, limits).beside(windows)));
+                let opened = Multiview::open(channel, limits).beside(windows);
+                self.session_changed(Some(opened), 0);
             }
-            MultiviewCommand::Clear => self.session.set(None),
-            MultiviewCommand::CommitSports(state) => self.session.set(Some(state)),
+            MultiviewCommand::Clear { keep } => self.session_changed(None, keep),
+            MultiviewCommand::CommitSports(state) => self.session_changed(Some(state), 0),
             MultiviewCommand::Resume { paused } => {
                 self.session.update(|m| {
                     if let Some(m) = m.as_mut() {
@@ -424,12 +530,25 @@ impl MultiviewStore {
                 });
             }
             MultiviewCommand::RollbackSurface { surface, previous } => {
-                self.session.update(|m| {
-                    if let Some(m) = m
-                        && m.tile_on(surface).is_some()
-                    {
+                let heard_now = Rc::clone(&self.hooks().heard);
+                // Only the picked surface's own refusal gives back what the
+                // pick took; another surface's (a player window) leaves it.
+                let before_pick = self.heard_before_pick.with(|before| {
+                    if before.as_ref().is_some_and(|(s, _)| *s == surface) {
+                        before.take().map(|(_, heard)| heard)
+                    } else {
+                        None
+                    }
+                });
+                self.update_session(|m| {
+                    if m.tile_on(surface).is_some() {
                         self.rolled_back
                             .with(|pending| *pending = Some((surface, m.clone())));
+                        let id = m.tiles()[m.tile_on(surface).unwrap_or(0)].id();
+                        let now = (heard_now)();
+                        let on = now.is_on(Player::Tile(id));
+                        self.rolled_back_sound
+                            .with(|h| *h = Some((on, now.listens())));
                         if let Some(old) = previous
                             && self
                                 .paused_replacement
@@ -451,6 +570,28 @@ impl MultiviewStore {
                         });
                     }
                 });
+                // A refused pick gives back what the pick took.
+                if let Some(earlier) = before_pick {
+                    let hooks = self.hooks();
+                    let mut heard = (hooks.heard)();
+                    let present = |p: Player| match p {
+                        Player::Window(id) => (hooks.window_plays)(id),
+                        Player::Tile(id) => self.session.with_untracked(|m| {
+                            m.as_ref()
+                                .is_some_and(|m| m.tiles().iter().any(|t| t.id() == id))
+                        }),
+                        Player::Main => false,
+                    };
+                    heard.restore(&earlier, present);
+                    batch(|| {
+                        self.session.update(|m| {
+                            if let Some(m) = m.as_mut() {
+                                m.read_sound(&heard);
+                            }
+                        });
+                        (hooks.set_heard)(heard);
+                    });
+                }
             }
         }
     }
@@ -458,68 +599,74 @@ impl MultiviewStore {
     pub(crate) fn step(
         &self,
         follows: bool,
-        elsewhere: bool,
         failed: [bool; MAX_SURFACES],
         step: MultiviewStep,
     ) -> Option<StepResult> {
         self.cancel_pending_pick();
         self.rolled_back.with(|pending| *pending = None);
+        self.heard_before_pick.with(|before| *before = None);
         self.paused_replacement.with(|paused| *paused = None);
         let mut result = None;
+        let mut picked_heard = None;
         let is_failed = |surface: usize| failed.get(surface).copied().unwrap_or(false);
-        self.session.update(|m| {
-            if let Some(m) = m.as_mut() {
-                m.set_sound_follows_focus(follows);
-                m.set_sound_elsewhere(elsewhere);
-                let before = m.assignments();
-                let heard = m.audible_surface();
-                let listens = m.listens();
-                let outcome = match step {
-                    MultiviewStep::Key { aspect, key } => {
-                        m.set_aspect(aspect);
-                        m.key(key, is_failed)
-                    }
-                    MultiviewStep::Back => m.key(Key::Back, is_failed),
-                    MultiviewStep::Tap(index) => m.tap(index, is_failed),
-                    MultiviewStep::ToggleEnlarge(index) => {
-                        m.toggle_enlarge(index);
-                        Outcome::Stay
-                    }
-                    MultiviewStep::Choose(index) => m.choose(index),
-                    MultiviewStep::Add => m.add(),
-                    MultiviewStep::Exit => m.exit(),
-                    MultiviewStep::RemoveTile(index) => {
-                        m.remove_tile(index);
-                        Outcome::Stay
-                    }
-                    MultiviewStep::Listen(index) => {
-                        m.listen(index);
-                        Outcome::Stay
-                    }
-                    MultiviewStep::Picked { channel, exceeded } => {
-                        // A replacement starts unpaused, but the old stream
-                        // keeps its pause if admission needs a PIN or fails.
-                        if let Some(Pick::Replace(index)) = m.pick()
-                            && let Some(tile) = m.tiles().get(index)
-                            && tile.paused
-                        {
-                            self.paused_replacement
-                                .with(|paused| *paused = Some((tile.surface, tile.channel)));
-                        }
-                        m.picked_with_warning(channel, exceeded)
-                    }
-                };
-                if m.audible_surface() != heard {
-                    log::info!("iptv multiview: surface {} heard", m.audible_surface());
+        self.update_session(|m| {
+            m.set_sound_follows_focus(follows);
+            let before = m.assignments();
+            let outcome = match step {
+                MultiviewStep::Key { aspect, key } => {
+                    m.set_aspect(aspect);
+                    m.key(key, is_failed)
                 }
-                result = Some(StepResult {
-                    before,
-                    after: m.assignments(),
-                    outcome,
-                    listened: m.listens() != listens,
-                });
-            }
+                MultiviewStep::Back => m.key(Key::Back, is_failed),
+                MultiviewStep::Tap(index) => m.tap(index, is_failed),
+                MultiviewStep::ToggleEnlarge(index) => {
+                    m.toggle_enlarge(index);
+                    Outcome::Stay
+                }
+                MultiviewStep::Choose(index) => m.choose(index),
+                MultiviewStep::Add => m.add(),
+                MultiviewStep::Exit => m.exit(),
+                MultiviewStep::RemoveTile(index) => {
+                    m.remove_tile(index);
+                    Outcome::Stay
+                }
+                MultiviewStep::Listen(index) => {
+                    m.listen(index);
+                    Outcome::Stay
+                }
+                MultiviewStep::ToggleSound(index) => {
+                    m.toggle_sound(index);
+                    Outcome::Stay
+                }
+                MultiviewStep::Picked { channel, exceeded } => {
+                    picked_heard = Some((self.hooks().heard)());
+                    // A replacement starts unpaused, but the old stream
+                    // keeps its pause if admission needs a PIN or fails.
+                    if let Some(Pick::Replace(index)) = m.pick()
+                        && let Some(tile) = m.tiles().get(index)
+                        && tile.paused
+                    {
+                        self.paused_replacement
+                            .with(|paused| *paused = Some((tile.surface, tile.channel)));
+                    }
+                    m.picked_with_warning(channel, exceeded)
+                }
+            };
+            result = Some(StepResult {
+                before,
+                after: m.assignments(),
+                outcome,
+            });
         });
+        // Who was heard before the pick, kept only for the surface it
+        // changed: its refusal (not another surface's) gives that back.
+        if let (Some(heard), Some(done)) = (picked_heard, result.as_ref())
+            && let Some(surface) = (0..MAX_SURFACES)
+                .find(|&s| done.after[s].is_some() && done.after[s] != done.before[s])
+        {
+            self.heard_before_pick
+                .with(|before| *before = Some((surface, heard)));
+        }
         result
     }
 
@@ -527,24 +674,22 @@ impl MultiviewStore {
         let mut moved = Vec::new();
         let mut gone = Vec::new();
         let mut any = true;
-        self.session.update(|m| {
-            if let Some(m) = m.as_mut() {
-                any = m.retain(
-                    |surface, channel| match resolved.get(surface).copied().flatten() {
-                        Some(row) => {
-                            if row != *channel {
-                                *channel = row;
-                                moved.push((surface, row));
-                            }
-                            true
+        self.update_session(|m| {
+            any = m.retain(
+                |surface, channel| match resolved.get(surface).copied().flatten() {
+                    Some(row) => {
+                        if row != *channel {
+                            *channel = row;
+                            moved.push((surface, row));
                         }
-                        None => {
-                            gone.push(surface);
-                            false
-                        }
-                    },
-                );
-            }
+                        true
+                    }
+                    None => {
+                        gone.push(surface);
+                        false
+                    }
+                },
+            );
         });
         if !gone.is_empty() {
             self.cancel_pending_pick();
@@ -753,8 +898,12 @@ mod tests {
             data_version: Rc::new(|| 0),
             guide_data: Rc::new(|| 0),
             any_overlay_open: Rc::new(|| false),
-            other_window_audible: Rc::new(|| false),
-            is_local_muted: Rc::new(|| false),
+            heard: Rc::new(|| Heard::new(Player::Main)),
+            set_heard: Rc::new(|_| {}),
+            window_plays: Rc::new(|_| false),
+            sound_on: Rc::new(|_| false),
+            heard_alone: Rc::new(|_| false),
+            local_mute: Rc::new(|_| false),
             channel_number: Rc::new(|ch| Some(ch as u32)),
             channel_name: Rc::new(|ch| format!("Ch {ch}")),
             score_privacy: Rc::new(crate::root::sports_watch::visible_privacy_for_tests),
@@ -770,6 +919,7 @@ mod tests {
             add: Rc::new(|| {}),
             exit: Rc::new(|| {}),
             listen: Rc::new(|_| {}),
+            toggle_sound: Rc::new(|_| {}),
             toggle_enlarge: Rc::new(|_| {}),
             remove: Rc::new(|_| {}),
             picker_visible_entries: Rc::new(|_| VisibleEntries::all(0)),
@@ -901,10 +1051,9 @@ mod tests {
             });
             assert!(store.session());
             assert!(store.is_open());
-            assert_eq!(store.audible_surface(), Some(0));
 
             let step = store
-                .step(false, false, [false; MAX_SURFACES], MultiviewStep::Add)
+                .step(false, [false; MAX_SURFACES], MultiviewStep::Add)
                 .expect("open session accepts Add");
             assert_eq!(step.outcome, Outcome::PickChannel);
             assert!(store.picking());
@@ -918,7 +1067,7 @@ mod tests {
             assert_eq!(retained.moved, vec![(0, 3)]);
             assert!(retained.gone.is_empty());
 
-            store.command(MultiviewCommand::Clear);
+            store.command(MultiviewCommand::Clear { keep: 0 });
             assert!(!store.session());
         });
         owner.dispose();
