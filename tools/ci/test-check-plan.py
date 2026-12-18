@@ -99,6 +99,23 @@ class Parts(unittest.TestCase):
         self.assertEqual(sorted(selected_tests(argv["core-tests"]) + selected_tests(argv["app-tests"])),
                          checks.integration_tests())
 
+    def test_windows_full_parts_partition_its_whole_tier(self):
+        whole = [check["name"] for check in checks.plan(tier="full", host="windows")]
+        app = [check["name"] for check in checks.plan(tier="full", host="windows", part="app")]
+        core = [check["name"] for check in checks.plan(tier="full", host="windows", part="core")]
+        self.assertFalse(set(app) & set(core))
+        self.assertEqual(sorted(app + core),
+                         sorted([name for name in whole if name != "workspace-tests"] + ["app-tests", "core-tests"]))
+        self.assertEqual(app, ["app-tests", "busy-guide-navigation", "busy-store-reader", "app-build"])
+        self.assertNotIn("app-build", core)
+        argv = {check["name"]: check["argv"] for part in checks.PARTS
+                for check in checks.plan(tier="full", host="windows", part=part)}
+        skips = [argument for module in checks.SOURCE_SCAN_SKIPS for argument in ("--skip", module)]
+        for name in ("app-tests", "core-tests"):
+            self.assertEqual(argv[name][argv[name].index("--") + 1:], ["--format=pretty", *skips], name)
+        self.assertEqual(sorted(selected_tests(argv["core-tests"]) + selected_tests(argv["app-tests"])),
+                         checks.integration_tests())
+
     def test_parts_build_the_same_graph_as_the_whole_test_step(self):
         whole = next(check["argv"] for check in checks.plan(tier="pr") if check["name"] == "workspace-tests")
         parts = {check["name"]: check["argv"] for part in checks.PARTS

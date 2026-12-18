@@ -3,8 +3,8 @@ param([switch]$Check, [switch]$Release, [switch]$Run,
       [ValidateSet("full", "native")][string]$Tier = "full",
       [ValidateSet("all", "core", "app")][string]$Part = "all")
 $ErrorActionPreference = 'Stop'
-if ($Part -ne 'all' -and (!$Check -or $Tier -ne 'native')) {
-    throw 'A check part requires -Check -Tier native.'
+if ($Part -ne 'all' -and !$Check) {
+    throw 'A check part requires -Check.'
 }
 if ($Part -eq 'core' -and $Run) {
     throw 'The core part does not build the app. Use -Part app with -Run.'
