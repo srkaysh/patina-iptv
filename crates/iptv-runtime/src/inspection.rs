@@ -57,6 +57,44 @@ pub(crate) async fn guarded<T>(
     result
 }
 
+/// Set to `off` (app scenarios do, see `isolated.rs`) to stop the standard
+/// guide-read deadline expiring on real time: a loaded machine otherwise
+/// decides whether a scenario's read succeeds. Any other value keeps it.
+#[cfg(feature = "test-support")]
+pub const QUERY_DEADLINE_ENV: &str = "IPTV_TEST_QUERY_DEADLINE";
+
+/// The time a read asking for `requested` gets.
+pub(crate) fn query_budget(requested: Duration) -> Duration {
+    #[cfg(feature = "test-support")]
+    if std::env::var_os(QUERY_DEADLINE_ENV).is_some_and(|value| value == "off") {
+        return unexpiring(requested);
+    }
+    requested
+}
+
+/// Lifts only the standard deadline: a shorter one was chosen by a test or a
+/// caller that expects it to expire.
+#[cfg(feature = "test-support")]
+fn unexpiring(requested: Duration) -> Duration {
+    if requested < QUERY_DEADLINE {
+        requested
+    } else {
+        Duration::from_secs(60 * 60)
+    }
+}
+
+#[cfg(all(test, feature = "test-support"))]
+mod query_budget_tests {
+    use super::*;
+
+    #[test]
+    fn only_the_standard_deadline_is_lifted() {
+        let short = QUERY_DEADLINE - Duration::from_millis(1);
+        assert_eq!(unexpiring(short), short);
+        assert_eq!(unexpiring(QUERY_DEADLINE), Duration::from_secs(60 * 60));
+    }
+}
+
 pub(crate) fn query_with_deadline<T: Send + 'static, F>(
     owner: &Runtime,
     control: InspectionControl,
@@ -70,7 +108,7 @@ where
 {
     let ready = owner.inspection.ready();
     let services = owner.services();
-    let deadline = Instant::now() + control.timeout.min(maximum);
+    let deadline = Instant::now() + query_budget(control.timeout.min(maximum));
     let token = CancelToken::new();
     let operation_cancel = token.clone();
     let slot = owner.inspection.admit();

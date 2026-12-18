@@ -186,6 +186,11 @@ pub fn run_with_env(here: &str, overrides: &[(&str, &str)]) -> Option<Home> {
         std::fs::write(&starts, []).unwrap();
         cmd.env("IPTV_RS_TEST_UNCONTROLLED_STARTS", &starts);
     }
+    // A guide read's real-time deadline would let machine load decide what a
+    // scenario shows (docs/test-stability.md). Export the variable to keep it.
+    if std::env::var_os("IPTV_TEST_QUERY_DEADLINE").is_none() {
+        cmd.env("IPTV_TEST_QUERY_DEADLINE", "off");
+    }
     cmd.envs(overrides.iter().copied());
     let started = Instant::now();
     let stall_monitor = StallMonitor::start();
