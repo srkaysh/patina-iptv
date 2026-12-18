@@ -381,6 +381,12 @@ pub fn close(ui: nsh_core::prelude::Owner) {
 }
 
 fn end(ui: nsh_core::prelude::Owner) {
+    end_keeping(ui, 0);
+}
+
+/// Ends the session; the tile on `kept` plays on as the main player, with
+/// its own sound.
+fn end_keeping(ui: nsh_core::prelude::Owner, kept: usize) {
     if untracked(|| picking(ui)) {
         lifecycle::dismiss_picker(ui, true);
     }
@@ -393,7 +399,7 @@ fn end(ui: nsh_core::prelude::Owner) {
     }
     #[cfg(test)]
     lifecycle::observe_end(ui);
-    crate::root::multiview::command(ui, MultiviewCommand::Clear);
+    crate::root::multiview::command(ui, MultiviewCommand::Clear { keep: kept });
     #[cfg(test)]
     lifecycle::observe_end(ui);
 }
@@ -580,7 +586,7 @@ fn leave(ui: nsh_core::prelude::Owner, channel: usize, surface: usize) {
     if kept && paused != crate::root::player::paused_untracked(ui) {
         crate::root::player::command(ui, crate::root::player::PlayerCommand::SetPaused(paused));
     }
-    end(ui);
+    end_keeping(ui, surface);
     if surface != 0 || crate::root::player::playing_untracked(ui) != Some(channel) {
         crate::guide::lists::show_channel(ui, channel);
         crate::playback::tune_entry::tune_channel(ui, channel, Playback::Live, TuneGroup::Current);

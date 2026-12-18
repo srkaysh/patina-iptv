@@ -20,8 +20,10 @@
 //!
 //! It also keeps the players whose sound Listen to this switched off, most
 //! recent last, for that handback. Views, the interruption handling and the
-//! per-surface mute only ask this owner. Nothing here plays anything: the
-//! caller mutes every player not on.
+//! per-surface mute only ask this owner. When a multiview session ends, the
+//! tile that carries on as the main player keeps its own sound (on only if no
+//! window has sound); the other tiles' sounds go with the session. Nothing
+//! here plays anything: the caller mutes every player not on.
 
 use crate::playback_windows::SessionId;
 
@@ -160,19 +162,19 @@ impl Heard<Player> {
         self.rekey(Player::Main, Player::Tile(first));
     }
 
-    /// The multiview session ended and its surviving tile plays on as the
-    /// main player. The tiles' sounds go with the session; the main player
-    /// has its sound on when a tile had and no desktop window has (as the
-    /// tiles' heard one did before), and stays off when the viewer turned
-    /// every tile off.
-    pub fn session_closed(&mut self) {
-        let tile_on = self.on.iter().any(|p| matches!(p, Player::Tile(_)));
+    /// The multiview session ended and its tile `survivor` plays on as the
+    /// main player. The tiles' sounds go with the session, and the main
+    /// player keeps the survivor's own: on when the survivor's sound was on
+    /// and no desktop window has sound, off when it was off, whatever the
+    /// other tiles' sounds were.
+    pub fn session_closed(&mut self, survivor: u32) {
         let window_on = self.on.iter().any(|p| matches!(p, Player::Window(_)));
+        self.rekey(Player::Tile(survivor), Player::Main);
         let keep = |p: &Player| !matches!(p, Player::Tile(_));
         self.on.retain(keep);
         self.before.retain(keep);
-        if tile_on && !window_on {
-            self.on.push(Player::Main);
+        if window_on {
+            self.on.retain(|p| *p != Player::Main);
         }
     }
 }
@@ -287,29 +289,52 @@ mod tests {
         let mut h = Heard::new(Player::Main);
         h.session_opened(0);
         assert_eq!(h.on(), [Player::Tile(0)]);
-        // Another tile with its sound on, then the session ends: the main
-        // player has the sound the tiles had.
+        // The surviving tile keeps its own sound: on, so the main player is.
         h.toggle(Player::Tile(1));
-        h.session_closed();
+        h.session_closed(0);
         assert_eq!(h.on(), [Player::Main]);
-        // A window with the sound keeps it alone.
-        let window = Player::Window(SessionId(1));
-        let mut h = Heard::new(Player::Main);
-        h.session_opened(0);
-        h.listen_only(window);
-        h.toggle(Player::Tile(2));
-        h.session_closed();
-        assert_eq!(h.on(), [window]);
-        // The viewer turned every tile off: the main player is off too.
+        // The viewer turned the survivor off: the main player is off too.
         let mut h = Heard::new(Player::Main);
         h.session_opened(0);
         h.toggle(Player::Tile(0));
-        h.session_closed();
+        h.session_closed(0);
         assert!(h.on().is_empty());
         // The main player's own state moves in and out of a session.
         let mut h = Heard::new(Player::Main);
         h.toggle(Player::Main);
         h.session_opened(0);
         assert!(h.on().is_empty(), "off stays off");
+    }
+
+    #[test]
+    fn the_surviving_tile_keeps_its_own_sound_when_the_session_closes() {
+        // A silent survivor, another tile on: the main player stays off.
+        let mut h = Heard::new(Player::Main);
+        h.session_opened(0);
+        h.toggle(Player::Tile(1));
+        h.toggle(Player::Tile(0));
+        h.session_closed(0);
+        assert!(h.on().is_empty(), "a silent survivor stays silent");
+        // A survivor on (another tile off): the main player is on.
+        let mut h = Heard::new(Player::Main);
+        h.session_opened(0);
+        h.toggle(Player::Tile(2));
+        h.toggle(Player::Tile(2));
+        h.session_closed(0);
+        assert_eq!(h.on(), [Player::Main]);
+        // A survivor that is not the first tile counts by its own id.
+        let mut h = Heard::new(Player::Main);
+        h.session_opened(0);
+        h.toggle(Player::Tile(2));
+        h.session_closed(2);
+        assert_eq!(h.on(), [Player::Main]);
+        // A window with sound keeps it alone, the survivor on or not.
+        let window = Player::Window(SessionId(1));
+        let mut h = Heard::new(Player::Main);
+        h.session_opened(0);
+        h.toggle(window);
+        h.toggle(Player::Tile(2));
+        h.session_closed(0);
+        assert_eq!(h.on(), [window]);
     }
 }

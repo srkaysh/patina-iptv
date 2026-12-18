@@ -355,6 +355,47 @@ fn a_tile_with_its_sound_off_stays_silent_full_screen_and_one_with_it_on_is_hear
     heard_exactly(app, &seen, &all, &[0, 1], "back on the grid again");
 }
 
+/// #1199: when multiview closes, the tile that carries on as the main player
+/// keeps its own sound: Desk 05, silent full screen, stays silent whatever a
+/// hidden tile's sound was.
+#[test]
+fn closing_multiview_keeps_the_surviving_tiles_own_sound_off() {
+    let Some(home) = isolated!() else { return };
+    let mut fixture = start(home, |_| {});
+    let app = &mut fixture.app;
+    let seen = fixture.seen.clone();
+    let all = [0, 1, 2];
+
+    // Desk 03 (surface 0) is heard; Desk 05 and Desk 07 are off.
+    three_tiles(app, &seen);
+    heard_exactly(app, &seen, &all, &[0], "only Desk 03 starts heard");
+
+    // Desk 05, its sound off, full screen: silent, with Desk 03 on behind it.
+    menu(app, 5, "Full screen");
+    step(app.wait_for_gone("id:multiview-tile", Duration::from_secs(2)));
+    heard_exactly(app, &seen, &all, &[], "Desk 05 is silent full screen");
+    step(app.back());
+    step(app.wait_for(&tile(7)));
+    heard_exactly(app, &seen, &all, &[1], "Desk 03 is on, behind the grid");
+
+    // Exit multiview: Desk 05 carries on as the main player, still silent.
+    show_controls(app, "label:Exit multiview");
+    step(app.press("label:Exit multiview"));
+    step(app.wait_for_gone("id:multiview-tile", Duration::from_secs(3)));
+    step(
+        app.wait_outside("the other tiles stop", Duration::from_secs(5), || {
+            !iptv_app::player_has_source(1) && !iptv_app::player_has_source(2)
+        }),
+    );
+    heard_exactly(
+        app,
+        &seen,
+        &[0],
+        &[],
+        "the main player keeps Desk 05's silence",
+    );
+}
+
 /// Tile `n`'s pointer chrome button `what` ("Enlarge screen", …), reached
 /// by hovering, which focuses nothing.
 fn chrome(app: &mut Headless, n: usize, what: &str) {

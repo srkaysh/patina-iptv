@@ -1359,6 +1359,10 @@ how many are heard together and no setting for it.
   behind it are silent); back on the grid every sound is as it was.
   Enlarging, reducing, reflowing and resizing keep each tile's sound and open
   no stream.
+- **Now:** when multiview closes, the tile that carries on as the main player
+  keeps its own sound: the main player has sound only if that tile's sound was
+  on and no desktop window has sound. A tile that was silent stays silent,
+  whatever any other tile's sound was.
 - **Now:** the [interruption policy](#interruptions-and-the-background) pauses and
   resumes every player whose sound is on.
 - **Now:** the optional **Sound follows the selected tile** (Settings, Playback,

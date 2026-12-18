@@ -61,7 +61,7 @@ pub fn follow(ui: nsh_core::prelude::Owner) -> bool {
     if !retained.any {
         // As `end` does: a picker left open would have no session to pick for.
         dismiss_picker(ui, picking);
-        crate::root::multiview::command(ui, MultiviewCommand::Clear);
+        crate::root::multiview::command(ui, MultiviewCommand::Clear { keep: 0 });
         #[cfg(test)]
         tests::observe_refresh(ui);
         crate::root::chrome::apply(

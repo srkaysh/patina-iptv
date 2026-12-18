@@ -213,7 +213,7 @@ mod sports_tests {
             open();
             provisional();
             assert!(awaiting_pin(owner, 2));
-            command(owner, MultiviewCommand::Clear);
+            command(owner, MultiviewCommand::Clear { keep: 0 });
             open();
             assert!(!awaiting_pin(owner, 2));
             assert!(!restore_tile(owner, 2, 3));

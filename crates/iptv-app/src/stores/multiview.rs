@@ -43,7 +43,11 @@ pub(crate) enum MultiviewCommand {
         limits: Limits,
         windows: Vec<usize>,
     },
-    Clear,
+    /// The session ends; the tile on surface `keep` plays on as the main
+    /// player, with its own sound (surface 0 unless a tile is left to).
+    Clear {
+        keep: usize,
+    },
     Resume {
         paused: bool,
     },
@@ -386,14 +390,20 @@ impl MultiviewStore {
 
     /// The session begins, ends or is replaced. The main player's sound is
     /// the first tile's from the start (its id is 0), and the tiles'
-    /// sounds go back to the main player at the end: the owner's rule.
-    fn session_changed(&self, next: Option<State>) {
+    /// sounds go with it at the end, the main player keeping its surviving
+    /// tile's own: the owner's rule.
+    fn session_changed(&self, next: Option<State>, survivor_surface: usize) {
         let was_open = self.session.with_untracked(Option::is_some);
         let hooks = self.hooks();
         let mut heard = (hooks.heard)();
+        // The tile on `survivor_surface` carries on as the main player.
+        let survivor = self.session.with_untracked(|m| {
+            let m = m.as_ref()?;
+            m.tile_on(survivor_surface).map(|i| m.tiles()[i].id())
+        });
         match (was_open, next.is_some()) {
             (false, true) => heard.session_opened(0),
-            (true, false) => heard.session_closed(),
+            (true, false) => heard.session_closed(survivor.unwrap_or(0)),
             _ => {}
         }
         // A grid replaced by another (a sports tile admitted) hands what it
@@ -442,7 +452,9 @@ impl MultiviewStore {
         }
         if matches!(
             cmd,
-            MultiviewCommand::Open { .. } | MultiviewCommand::Clear | MultiviewCommand::CancelPick
+            MultiviewCommand::Open { .. }
+                | MultiviewCommand::Clear { .. }
+                | MultiviewCommand::CancelPick
         ) {
             self.cancel_pending_pick();
         }
@@ -453,10 +465,10 @@ impl MultiviewStore {
                 windows,
             } => {
                 let opened = Multiview::open(channel, limits).beside(windows);
-                self.session_changed(Some(opened));
+                self.session_changed(Some(opened), 0);
             }
-            MultiviewCommand::Clear => self.session_changed(None),
-            MultiviewCommand::CommitSports(state) => self.session_changed(Some(state)),
+            MultiviewCommand::Clear { keep } => self.session_changed(None, keep),
+            MultiviewCommand::CommitSports(state) => self.session_changed(Some(state), 0),
             MultiviewCommand::Resume { paused } => {
                 self.session.update(|m| {
                     if let Some(m) = m.as_mut() {
@@ -987,7 +999,7 @@ mod tests {
             assert_eq!(retained.moved, vec![(0, 3)]);
             assert!(retained.gone.is_empty());
 
-            store.command(MultiviewCommand::Clear);
+            store.command(MultiviewCommand::Clear { keep: 0 });
             assert!(!store.session());
         });
         owner.dispose();
