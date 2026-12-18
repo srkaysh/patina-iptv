@@ -16,7 +16,7 @@ pub(crate) const EXTERNAL_PLAYER: bool = cfg!(any(target_os = "android", target_
 // process's.
 #[cfg(test)]
 thread_local! {
-    static TEST_HANDLER: std::cell::Cell<u8> = const { std::cell::Cell::new(0) };
+    static TEST_HANDLER_THIS_THREAD: std::cell::Cell<u8> = const { std::cell::Cell::new(0) };
 }
 
 /// The scenario tests' value: one per process (see above).
@@ -26,7 +26,7 @@ static TEST_HANDLER: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::
 #[cfg(any(test, feature = "test-support"))]
 fn store_test_handler(value: u8) {
     #[cfg(test)]
-    TEST_HANDLER.with(|slot| slot.set(value));
+    TEST_HANDLER_THIS_THREAD.with(|slot| slot.set(value));
     #[cfg(not(test))]
     TEST_HANDLER.store(value, std::sync::atomic::Ordering::Relaxed);
 }
@@ -34,7 +34,7 @@ fn store_test_handler(value: u8) {
 #[cfg(any(test, feature = "test-support"))]
 fn load_test_handler() -> u8 {
     #[cfg(test)]
-    return TEST_HANDLER.with(std::cell::Cell::get);
+    return TEST_HANDLER_THIS_THREAD.with(std::cell::Cell::get);
     #[cfg(not(test))]
     TEST_HANDLER.load(std::sync::atomic::Ordering::Relaxed)
 }
