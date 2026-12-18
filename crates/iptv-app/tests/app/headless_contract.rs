@@ -560,6 +560,72 @@ fn press_waits_for_held_worker_to_enable_button_while_press_now_fails() {
     assert!(app.shows("Pressed"));
 }
 
+/// With the input unmounted, `act` (an input action on it) must wait: the
+/// worker is released from another thread the moment the action starts, so
+/// the input mounts while the action is already looking for it. (Released
+/// first, the action would find it, and the test would pass without the wait;
+/// the architecture check on the wrapper is what holds that line.)
+fn acts_once_the_input_mounts(
+    (mut app, release): (Headless, oneshot::Sender<()>),
+    act: impl FnOnce(&mut Headless) -> Result<(), String>,
+) -> Headless {
+    app.wait_for("text:typed:").unwrap();
+    assert_eq!(app.screen().matches("id:late-field"), Ok(false));
+    let (starting, started) = std::sync::mpsc::channel::<()>();
+    let worker = std::thread::spawn(move || {
+        started.recv().unwrap();
+        release.send(()).unwrap();
+    });
+    starting.send(()).unwrap();
+    act(&mut app).unwrap();
+    worker.join().unwrap();
+    assert_eq!(app.screen().matches("id:late-field"), Ok(true));
+    app
+}
+
+#[test]
+fn type_text_waits_for_the_input_to_mount() {
+    let mut app: Headless = acts_once_the_input_mounts(start_type_field(), |app| {
+        app.type_text("id:late-field", "abc")
+    });
+    app.wait_for("text:typed:abc").unwrap();
+}
+
+#[test]
+fn clear_waits_for_the_input_to_mount() {
+    let _app: Headless =
+        acts_once_the_input_mounts(start_clear_field(), |app| app.clear("id:late-field"));
+}
+
+#[test]
+fn submit_waits_for_the_input_to_mount() {
+    let _app: Headless =
+        acts_once_the_input_mounts(start_submit_field(), |app| app.submit("id:late-field"));
+}
+
+#[test]
+fn compose_waits_for_the_input_to_mount() {
+    let _app: Headless = acts_once_the_input_mounts(start_compose_field(), |app| {
+        app.compose("id:late-field", "ab")
+    });
+}
+
+#[test]
+fn raw_nsh_type_text_fails_at_once_on_an_unmounted_input() {
+    let (mut app, _release): (Headless, _) = start_raw_field();
+    app.wait_for("text:typed:").unwrap();
+    let started = Instant::now();
+    let err = (*app)
+        .type_text("id:late-field", "abc")
+        .expect_err("NSH type_text on a missing input must fail");
+    assert!(
+        started.elapsed() < Duration::from_secs(1),
+        "took {:?}",
+        started.elapsed()
+    );
+    assert!(!err.is_empty());
+}
+
 #[test]
 fn press_sends_tap_only_once() {
     PRESS_ONCE_COUNT.store(0, Ordering::SeqCst);
@@ -1048,3 +1114,51 @@ fn wait_timeout_after_on_pick_reports_sanitized_picker_diagnostics() {
     assert!(!err.contains("token=leak"), "query string leaked: {err}");
     assert!(!err.contains("#frag"), "fragment leaked: {err}");
 }
+
+/// An app whose input mounts only once a worker outside app time answers (a
+/// Tokio task, SQLite): what a screen that opens its search field after a
+/// load does. Each test takes its own app and gate, so tests that run side by
+/// side cannot take each other's gate. `$start` starts the app on a held
+/// clock and returns the gate's release.
+macro_rules! late_field_app {
+    ($app:ident, $gate:ident, $start:ident) => {
+        static $gate: Mutex<Option<oneshot::Receiver<()>>> = Mutex::new(None);
+
+        #[component]
+        fn $app() -> impl IntoElement {
+            let mounted = signal(false);
+            let typed = signal(String::new());
+            let rx = $gate.lock().unwrap_or_else(|e| e.into_inner()).take();
+            if let Some(rx) = rx {
+                let _task = spawn(async move {
+                    if rx.await.is_ok() {
+                        mounted.set(true);
+                    }
+                });
+            }
+            view()
+                .child(text(move || format!("typed:{}", typed.get())))
+                .child(when(
+                    move || mounted.get(),
+                    move || {
+                        nsh_base::input()
+                            .test_id("late-field")
+                            .on_change(move |value: &str| typed.set(value.to_owned()))
+                    },
+                ))
+        }
+
+        fn $start() -> (Headless, oneshot::Sender<()>) {
+            let (tx, rx) = oneshot::channel();
+            *$gate.lock().unwrap_or_else(|e| e.into_inner()) = Some(rx);
+            let app = Headless::start_controlled(EngineConfig::new(Root::of::<$app>())).unwrap();
+            (app, tx)
+        }
+    };
+}
+
+late_field_app!(TypeFieldApp, TYPE_FIELD_GATE, start_type_field);
+late_field_app!(ClearFieldApp, CLEAR_FIELD_GATE, start_clear_field);
+late_field_app!(SubmitFieldApp, SUBMIT_FIELD_GATE, start_submit_field);
+late_field_app!(ComposeFieldApp, COMPOSE_FIELD_GATE, start_compose_field);
+late_field_app!(RawFieldApp, RAW_FIELD_GATE, start_raw_field);

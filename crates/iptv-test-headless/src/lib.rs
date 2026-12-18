@@ -450,9 +450,13 @@ impl Headless {
     }
 
     /// Waits with a manual clock held still until `selector` matches a visible
-    /// view for `drag` / `drag_and_hold`. Invalid selectors fail immediately;
-    /// timeouts fall through to NSH's own drag error.
-    fn wait_for_drag_target(&mut self, selector: &str) -> Result<(), String> {
+    /// view. Every input action without a stricter target check waits through
+    /// it first (`drag`, `type_text`, `clear`, `paste`, `submit`, `compose`,
+    /// `scroll`, `wheel`, `hover`, `right_click`, `drop_files`, `drop_text`,
+    /// `set_sheet_detent`), as `press` waits for a pressable target.
+    /// Invalid selectors fail immediately; timeouts fall through to NSH's own
+    /// error for the action.
+    fn wait_for_view_target(&mut self, selector: &str) -> Result<(), String> {
         if self.screen().matches(selector)? {
             return Ok(());
         }
@@ -649,7 +653,7 @@ impl Headless {
         by: nsh_core::geometry::Point<nsh_core::prelude::Points>,
     ) -> Result<(), String> {
         self.ready_for_input()?;
-        self.wait_for_drag_target(selector)?;
+        self.wait_for_view_target(selector)?;
         self.input("drag", |inner| {
             inner.drag(selector, by, DragOptions::default())
         })
@@ -661,9 +665,133 @@ impl Headless {
         by: nsh_core::geometry::Point<nsh_core::prelude::Points>,
     ) -> Result<(), String> {
         self.ready_for_input()?;
-        self.wait_for_drag_target(selector)?;
+        self.wait_for_view_target(selector)?;
         self.input("drag_and_hold", |inner| {
             inner.drag_and_hold(selector, by, DragOptions::default())
+        })
+    }
+
+    /// Types `text` into the input `selector` names once it is mounted; NSH's
+    /// own `type_text` fails at once on a missing input.
+    pub fn type_text(&mut self, selector: &str, text: &str) -> Result<(), String> {
+        self.ready_for_input()?;
+        self.wait_for_view_target(selector)?;
+        self.input("type_text", |inner| inner.type_text(selector, text))
+    }
+
+    /// Clears the input `selector` names once it is mounted.
+    pub fn clear(&mut self, selector: &str) -> Result<(), String> {
+        self.ready_for_input()?;
+        self.wait_for_view_target(selector)?;
+        self.input("clear", |inner| inner.clear(selector))
+    }
+
+    /// Pastes `content` into the input `selector` names once it is mounted.
+    pub fn paste(&mut self, selector: &str, content: &nsh_core::PasteEvent) -> Result<(), String> {
+        self.ready_for_input()?;
+        self.wait_for_view_target(selector)?;
+        self.input("paste", |inner| inner.paste(selector, content))
+    }
+
+    /// Sends the return key to the input `selector` names once it is mounted.
+    pub fn submit(&mut self, selector: &str) -> Result<(), String> {
+        self.ready_for_input()?;
+        self.wait_for_view_target(selector)?;
+        self.input("submit", |inner| inner.submit(selector))
+    }
+
+    /// Composes `text` in the input `selector` names once it is mounted.
+    pub fn compose(&mut self, selector: &str, text: &str) -> Result<(), String> {
+        self.ready_for_input()?;
+        self.wait_for_view_target(selector)?;
+        self.input("compose", |inner| inner.compose(selector, text))
+    }
+
+    /// Presses `selector` at `at` once it is a pressable target, as
+    /// [`Headless::press`] waits for it.
+    pub fn press_at(
+        &mut self,
+        selector: &str,
+        at: nsh_core::geometry::Point<nsh_core::prelude::Points>,
+    ) -> Result<(), String> {
+        self.ready_for_input()?;
+        self.wait_for_press_target(selector)?;
+        self.input("press_at", |inner| inner.press_at(selector, at))
+    }
+
+    /// Long-presses `selector` at `at` once it is a long-pressable target, as
+    /// [`Headless::long_press`] waits for it.
+    pub fn long_press_at(
+        &mut self,
+        selector: &str,
+        at: nsh_core::geometry::Point<nsh_core::prelude::Points>,
+    ) -> Result<(), String> {
+        self.ready_for_input()?;
+        self.wait_for_long_press_target(selector)?;
+        self.input("long_press_at", |inner| inner.long_press_at(selector, at))
+    }
+
+    /// Scrolls the view `selector` names by `distance` once it is mounted.
+    pub fn scroll(
+        &mut self,
+        selector: &str,
+        distance: nsh_core::prelude::Points,
+    ) -> Result<(), String> {
+        self.ready_for_input()?;
+        self.wait_for_view_target(selector)?;
+        self.input("scroll", |inner| inner.scroll(selector, distance))
+    }
+
+    /// Turns the mouse wheel over the view `selector` names by `delta` once
+    /// it is mounted.
+    pub fn wheel(
+        &mut self,
+        selector: &str,
+        delta: nsh_core::geometry::Point<nsh_core::prelude::Points>,
+    ) -> Result<(), String> {
+        self.ready_for_input()?;
+        self.wait_for_view_target(selector)?;
+        self.input("wheel", |inner| inner.wheel(selector, delta))
+    }
+
+    /// Hovers the view `selector` names once it is mounted.
+    pub fn hover(&mut self, selector: &str) -> Result<(), String> {
+        self.ready_for_input()?;
+        self.wait_for_view_target(selector)?;
+        self.input("hover", |inner| inner.hover(selector))
+    }
+
+    /// Right-clicks the view `selector` names once it is mounted.
+    pub fn right_click(&mut self, selector: &str) -> Result<(), String> {
+        self.ready_for_input()?;
+        self.wait_for_view_target(selector)?;
+        self.input("right_click", |inner| inner.right_click(selector))
+    }
+
+    /// Drops files on the view `selector` names once it is mounted.
+    pub fn drop_files(&mut self, selector: &str, uris: Vec<String>) -> Result<(), String> {
+        self.ready_for_input()?;
+        self.wait_for_view_target(selector)?;
+        self.input("drop_files", |inner| inner.drop_files(selector, uris))
+    }
+
+    /// Drops text on the view `selector` names once it is mounted.
+    pub fn drop_text(&mut self, selector: &str, text: &str, html: &str) -> Result<(), String> {
+        self.ready_for_input()?;
+        self.wait_for_view_target(selector)?;
+        self.input("drop_text", |inner| inner.drop_text(selector, text, html))
+    }
+
+    /// Moves the sheet `selector` names to `detent` once it is mounted.
+    pub fn set_sheet_detent(
+        &mut self,
+        selector: &str,
+        detent: nsh_core::SheetDetent,
+    ) -> Result<(), String> {
+        self.ready_for_input()?;
+        self.wait_for_view_target(selector)?;
+        self.input("set_sheet_detent", |inner| {
+            inner.set_sheet_detent(selector, detent)
         })
     }
 
