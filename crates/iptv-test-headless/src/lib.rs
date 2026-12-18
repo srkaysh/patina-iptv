@@ -14,8 +14,24 @@
 //! app clock is held still says so when an app timer is pending: what it
 //! awaited may need app time, which only `run_for`, `run_until` and
 //! `wait_for_import` pass ([`FROZEN_CLOCK_ADVICE`]).
+//!
+//! These end a failing step's error with [`failure_context`]: the waits
+//! (`ready_for_input`, `wait_for`, `wait_for_within`, `wait_for_gone`,
+//! `wait_until`, `wait_outside`, `wait_for_dialog`, `run_until`,
+//! `run_until_past`, `wait_for_import`), the clock steps (`run_for`,
+//! `fast_forward`, `fast_forward_to`, `idle`) and every input action this
+//! wrapper defines (`press` … `back`, their target waits included). The
+//! context is the off-engine work in flight at that moment (ledger names and
+//! counts) and how the previous action ended (the settle audit's exit), e.g.
+//! `[in flight: lane.push@…:1590 (2); previous step: press ended quiet
+//! (probe_busy)]`. A passing step gets nothing, and building it sends the
+//! engine nothing and reads no probe. `pause_clock`, `resume_clock` and
+//! calls reached through `Deref` to `nsh_testing::Headless` (`first_render`,
+//! `next_change`, …) carry none.
 
 mod audit;
+#[doc(hidden)]
+pub mod failure_context;
 pub mod panic_guard;
 #[doc(hidden)]
 pub mod settle_exit;
@@ -351,6 +367,11 @@ impl Headless {
     /// paused manual clock, using [`Headless::run_until`] so the splash timer
     /// can finish).
     pub fn ready_for_input(&mut self) -> Result<(), String> {
+        let result = self.ready_for_input_steps();
+        self.with_failure_context(result)
+    }
+
+    fn ready_for_input_steps(&mut self) -> Result<(), String> {
         if !self.ready_for_input {
             self.wait_until_raw("initial app frame", Duration::from_secs(20), |screen| {
                 !screen.layout_nodes().is_empty()
@@ -382,6 +403,11 @@ impl Headless {
     /// enabled press target. Invalid or ambiguous selectors fail immediately;
     /// timeouts fall through so NSH's own press reports missing/disabled state.
     fn wait_for_press_target(&mut self, selector: &str) -> Result<(), String> {
+        let result = self.wait_for_press_target_steps(selector);
+        self.with_failure_context(result)
+    }
+
+    fn wait_for_press_target_steps(&mut self, selector: &str) -> Result<(), String> {
         if self.screen().press_target(selector)?.is_some() {
             return Ok(());
         }
@@ -417,6 +443,11 @@ impl Headless {
     /// enabled. Invalid or ambiguous selectors fail immediately; timeouts fall
     /// through to NSH's own `long_press` error.
     fn wait_for_long_press_target(&mut self, selector: &str) -> Result<(), String> {
+        let result = self.wait_for_long_press_target_steps(selector);
+        self.with_failure_context(result)
+    }
+
+    fn wait_for_long_press_target_steps(&mut self, selector: &str) -> Result<(), String> {
         let ready = |screen: &Screen| -> Result<bool, String> {
             if screen.press_target(selector)?.is_some() {
                 return Ok(true);
@@ -461,6 +492,11 @@ impl Headless {
     /// Invalid selectors fail immediately; timeouts fall through to NSH's own
     /// error for the action.
     fn wait_for_view_target(&mut self, selector: &str) -> Result<(), String> {
+        let result = self.wait_for_view_target_steps(selector);
+        self.with_failure_context(result)
+    }
+
+    fn wait_for_view_target_steps(&mut self, selector: &str) -> Result<(), String> {
         if self.screen().matches(selector)? {
             return Ok(());
         }
@@ -512,12 +548,39 @@ impl Headless {
         {
             audit.clear();
         }
-        result
+        // The failing action's own step is pending now: name the one before.
+        result.map_err(|err| self.add_failure_context(err, false))
+    }
+
+    /// `result` with [`failure_context`] added to its error: the work in
+    /// flight now and how the last action ended. Nothing on success.
+    fn with_failure_context<T>(&mut self, result: Result<T, String>) -> Result<T, String> {
+        result.map_err(|err| self.add_failure_context(err, true))
+    }
+
+    /// `err` with [`failure_context`] at its end (once: an error that has it
+    /// keeps it). `pending` counts an action whose settle row is not written
+    /// yet as the previous step. Sends the engine nothing.
+    fn add_failure_context(&mut self, err: String, pending: bool) -> String {
+        if err.contains(failure_context::MARK) {
+            return err;
+        }
+        let previous = match &mut self.audit {
+            Some(audit) => audit.previous_step(pending),
+            None => failure_context::Previous::AuditOff,
+        };
+        failure_context::append(err, audit::in_flight().as_deref(), previous)
     }
 
     /// Advance app time while observing overlap with injected delays.
     #[track_caller]
     pub fn run_for(&mut self, time: Duration) -> Result<(), String> {
+        let result = self.run_for_steps(time);
+        self.with_failure_context(result)
+    }
+
+    #[track_caller]
+    fn run_for_steps(&mut self, time: Duration) -> Result<(), String> {
         if !time.is_zero()
             && let Some(audit) = &mut self.audit
         {
@@ -529,6 +592,12 @@ impl Headless {
     /// Jump app time while observing overlap with injected delays.
     #[track_caller]
     pub fn fast_forward(&mut self, time: Duration) -> Result<(), String> {
+        let result = self.fast_forward_steps(time);
+        self.with_failure_context(result)
+    }
+
+    #[track_caller]
+    fn fast_forward_steps(&mut self, time: Duration) -> Result<(), String> {
         if !time.is_zero()
             && let Some(audit) = &mut self.audit
         {
@@ -555,6 +624,12 @@ impl Headless {
     /// see what such a timer does, follow with [`Headless::run_until_past`].
     #[track_caller]
     pub fn fast_forward_to(&mut self, at_unix_ms: f64) -> Result<(), String> {
+        let result = self.fast_forward_to_steps(at_unix_ms);
+        self.with_failure_context(result)
+    }
+
+    #[track_caller]
+    fn fast_forward_to_steps(&mut self, at_unix_ms: f64) -> Result<(), String> {
         if !at_unix_ms.is_finite() {
             return Err(format!("fast_forward_to({at_unix_ms}): not a finite time"));
         }
@@ -589,6 +664,12 @@ impl Headless {
     /// A quiet UI can still have in-flight worker results.
     #[track_caller]
     pub fn idle(&mut self, quiet: Duration) -> Result<bool, String> {
+        let result = self.idle_steps(quiet);
+        self.with_failure_context(result)
+    }
+
+    #[track_caller]
+    fn idle_steps(&mut self, quiet: Duration) -> Result<bool, String> {
         let result = self.inner.idle(quiet);
         if matches!(result, Ok(true))
             && let Some(audit) = &mut self.audit
@@ -618,6 +699,11 @@ impl Headless {
     }
 
     pub fn wait_for_dialog(&mut self, title: &str, timeout: Duration) -> Result<(), String> {
+        let result = self.wait_for_dialog_steps(title, timeout);
+        self.with_failure_context(result)
+    }
+
+    fn wait_for_dialog_steps(&mut self, title: &str, timeout: Duration) -> Result<(), String> {
         if let Some(audit) = &mut self.audit {
             audit.clear();
         }
@@ -1083,6 +1169,12 @@ impl Headless {
     /// `timeout` begins.
     #[track_caller]
     pub fn wait_for_within(&mut self, selector: &str, timeout: Duration) -> Result<(), String> {
+        let result = self.wait_for_within_steps(selector, timeout);
+        self.with_failure_context(result)
+    }
+
+    #[track_caller]
+    fn wait_for_within_steps(&mut self, selector: &str, timeout: Duration) -> Result<(), String> {
         if !Self::targets_startup_splash(selector) {
             self.ensure_ready_for_controlled_wait()?;
         }
@@ -1109,6 +1201,11 @@ impl Headless {
     /// The step `waitFor(<selector>, gone)`: applies batches until no view
     /// on screen matches `selector`, waiting scaled `timeout` at most.
     pub fn wait_for_gone(&mut self, selector: &str, timeout: Duration) -> Result<(), String> {
+        let result = self.wait_for_gone_steps(selector, timeout);
+        self.with_failure_context(result)
+    }
+
+    fn wait_for_gone_steps(&mut self, selector: &str, timeout: Duration) -> Result<(), String> {
         if let Some(audit) = &mut self.audit {
             audit.clear();
         }
@@ -1165,6 +1262,16 @@ impl Headless {
         timeout: Duration,
         done: impl Fn(&Screen) -> bool,
     ) -> Result<(), String> {
+        let result = self.wait_until_steps(what, timeout, done);
+        self.with_failure_context(result)
+    }
+
+    fn wait_until_steps(
+        &mut self,
+        what: &str,
+        timeout: Duration,
+        done: impl Fn(&Screen) -> bool,
+    ) -> Result<(), String> {
         if let Some(audit) = &mut self.audit {
             audit.clear();
         }
@@ -1202,6 +1309,16 @@ impl Headless {
     /// On a system clock, polls in real time (at least every 50 ms) up to
     /// scaled `max_app_time`.
     pub fn run_until(
+        &mut self,
+        what: &str,
+        max_app_time: Duration,
+        done: impl Fn(&Screen) -> bool,
+    ) -> Result<(), String> {
+        let result = self.run_until_steps(what, max_app_time, done);
+        self.with_failure_context(result)
+    }
+
+    fn run_until_steps(
         &mut self,
         what: &str,
         max_app_time: Duration,
@@ -1272,6 +1389,16 @@ impl Headless {
     /// real time, scaled as [`Headless::run_until`] scales it. Errors as
     /// `run_until` does.
     pub fn run_until_past(
+        &mut self,
+        at_unix_ms: f64,
+        what: &str,
+        done: impl Fn(&Screen) -> bool,
+    ) -> Result<(), String> {
+        let result = self.run_until_past_steps(at_unix_ms, what, done);
+        self.with_failure_context(result)
+    }
+
+    fn run_until_past_steps(
         &mut self,
         at_unix_ms: f64,
         what: &str,
@@ -1373,6 +1500,16 @@ impl Headless {
         timeout: Duration,
         done: impl FnMut() -> bool,
     ) -> Result<(), String> {
+        let result = self.wait_outside_steps(what, timeout, done);
+        self.with_failure_context(result)
+    }
+
+    fn wait_outside_steps(
+        &mut self,
+        what: &str,
+        timeout: Duration,
+        done: impl FnMut() -> bool,
+    ) -> Result<(), String> {
         if let Some(audit) = &mut self.audit {
             audit.clear();
         }
@@ -1437,6 +1574,11 @@ impl Headless {
 
     /// Waits for an import's result at the pace of real time.
     pub fn wait_for_import(&mut self, selector: &str) -> Result<(), String> {
+        let result = self.wait_for_import_steps(selector);
+        self.with_failure_context(result)
+    }
+
+    fn wait_for_import_steps(&mut self, selector: &str) -> Result<(), String> {
         self.ensure_ready_for_controlled_wait()?;
         let _ = self.screen().matches(selector)?;
         if !self.clock().is_manual() {

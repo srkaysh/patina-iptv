@@ -9,7 +9,8 @@ use std::sync::Arc;
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
-use crate::settle_exit::{self, Probe, exit_of};
+use crate::failure_context;
+use crate::settle_exit::{self, Exit, Probe, exit_of};
 
 #[cfg(feature = "boundary-audit")]
 use iptv_import::work_ledger;
@@ -205,6 +206,9 @@ enum ProbeMode {
 struct SettleAudit {
     probe: ProbeMode,
     pending: Option<PendingStep>,
+    /// The exit of the last row written, for a later failure's message
+    /// (`failure_context`).
+    last: Option<(&'static str, Exit, &'static str)>,
 }
 
 struct PendingStep {
@@ -235,6 +239,7 @@ impl SettleAudit {
         Some(Self {
             probe,
             pending: None,
+            last: None,
         })
     }
 }
@@ -304,6 +309,7 @@ impl Audit {
             Probe::None
         };
         let (exit, basis) = exit_of(step.elapsed, probe);
+        settle.last = Some((step.action, exit, basis));
         let row = serde_json::json!({
             "section": "settle", "scenario": self.scenario, "action": step.action,
             "elapsed_us": u64::try_from(step.elapsed.as_micros()).unwrap_or(u64::MAX),
@@ -318,6 +324,54 @@ impl Audit {
         });
         if let Err(err) = self.file.write_all(format!("{row}\n").as_bytes()) {
             eprintln!("failed to record settle audit: {err}");
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Failure context (`failure_context`): what a failing step's error adds. It
+// reads only what is here already and sends the engine nothing.
+// ---------------------------------------------------------------------------
+
+/// The names and counts of the off-engine work in flight now, or `None` when
+/// the ledger is not compiled in (without `boundary-audit`).
+pub(super) fn in_flight() -> Option<Vec<(String, usize)>> {
+    cfg!(feature = "boundary-audit").then(work_ledger::held_names)
+}
+
+impl Audit {
+    /// How the last action ended, as the settle audit recorded it.
+    ///
+    /// With `pending`, a step whose row is not written yet counts: its exit
+    /// comes from its timing alone. Its probe, if one was sent, is never read
+    /// here (the row alone reads it), so a step its timing does not decide
+    /// reads `probe_unread`. Without `pending` it is the last row written: an
+    /// action that fails reads the step before it, not itself.
+    pub(super) fn previous_step(&self, pending: bool) -> failure_context::Previous {
+        use failure_context::Previous;
+        let Some(settle) = self.settle.as_ref() else {
+            return Previous::AuditOff;
+        };
+        if pending && let Some(step) = settle.pending.as_ref() {
+            let (exit, basis) = exit_of(step.elapsed, Probe::None);
+            let basis = if step.answer.is_some() && exit == Exit::Undetermined {
+                failure_context::PROBE_UNREAD
+            } else {
+                basis
+            };
+            return Previous::Ended {
+                action: step.action,
+                exit,
+                basis,
+            };
+        }
+        match settle.last {
+            Some((action, exit, basis)) => Previous::Ended {
+                action,
+                exit,
+                basis,
+            },
+            None => Previous::NoStep,
         }
     }
 }
