@@ -1144,6 +1144,18 @@ impl CastStore {
         self.clear_interruption();
     }
 
+    /// Gives back the per-use unlock a start activated for `target` when the
+    /// start did not reach the receiver, unless the channel still plays here
+    /// under it.
+    fn release_unlock(&self, target: &iptv_core::parental::Target) {
+        let hooks = self.hooks();
+        let plays_here = untracked(|| (hooks.playing_channel)())
+            .is_some_and(|channel| (hooks.live_target)(channel).as_ref() == Some(target));
+        if !plays_here {
+            self.port().parental_end_transfer(target);
+        }
+    }
+
     fn start(&self, channel: usize, receiver: Target) {
         if self.busy.get_untracked() {
             return;
@@ -1153,6 +1165,9 @@ impl CastStore {
         let notices = self.notices();
         let airplay = receiver == Target::AirPlay;
         let Some(plan) = port.plan_channel(channel) else {
+            if let Some(target) = (hooks.live_target)(channel) {
+                self.release_unlock(&target);
+            }
             return;
         };
         let Some(target) = (hooks.live_target)(channel) else {
@@ -1454,6 +1469,11 @@ impl CastStore {
                 }
                 if transferred {
                     port.parental_end_transfer(&target);
+                } else if current() {
+                    // The start failed before the receiver had it: a per-use
+                    // unlock its admission activated (a PIN entered for it)
+                    // goes with it, so the next try asks again.
+                    store.release_unlock(&target);
                 }
             }
             (hooks.chooser)(CastChooserAction::CloseIfCastOrAirPlay);
