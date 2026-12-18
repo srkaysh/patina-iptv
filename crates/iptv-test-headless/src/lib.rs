@@ -488,7 +488,14 @@ impl Headless {
         if let Some(audit) = &mut self.audit {
             audit.snapshot(self.inner.screen(), action);
         }
+        let watch = self
+            .audit
+            .as_mut()
+            .and_then(|audit| audit.step_start(&self.inner));
         let result = send(&mut self.inner);
+        if let (Some(audit), Some(watch)) = (&mut self.audit, watch) {
+            audit.step_end(&self.inner, action, watch);
+        }
         if result.is_err()
             && let Some(audit) = &mut self.audit
         {

@@ -310,6 +310,7 @@ fn audit_reports_only_the_first_wait_on_a_persistent_control() {
         ])
         .env(CHILD, "1")
         .env("IPTV_TEST_STABILITY_DIR", dir.path())
+        .env_remove("IPTV_TEST_SETTLE_AUDIT")
         .output()
         .unwrap();
     assert!(
@@ -1047,4 +1048,188 @@ fn wait_timeout_after_on_pick_reports_sanitized_picker_diagnostics() {
     assert!(!err.contains("/secret"), "path prefix leaked: {err}");
     assert!(!err.contains("token=leak"), "query string leaked: {err}");
     assert!(!err.contains("#frag"), "fragment leaked: {err}");
+}
+
+/// A future that wakes itself and stays pending: an engine task that keeps
+/// itself running, as a polling loop with no await on the outside does.
+struct Spin;
+
+impl std::future::Future for Spin {
+    type Output = ();
+
+    fn poll(
+        self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<()> {
+        cx.waker().wake_by_ref();
+        std::task::Poll::Pending
+    }
+}
+
+/// A button whose press starts a task that keeps waking itself and draws
+/// nothing: the engine is never idle, and no batch comes.
+#[component]
+fn QuietSpinApp() -> impl IntoElement {
+    view().child(
+        view()
+            .test_id("spin-btn")
+            .on_press(|| {
+                // The task is the step's work for the rest of the scenario.
+                std::mem::forget(spawn(async {
+                    loop {
+                        Spin.await;
+                    }
+                }));
+            })
+            .child(text("Spin")),
+    )
+}
+
+/// How long [`BlockedEngineApp`]'s press holds the engine thread.
+const ENGINE_BLOCKED: Duration = Duration::from_millis(2_400);
+
+/// A button whose press holds the engine thread for [`ENGINE_BLOCKED`], as a
+/// long synchronous job (a hash, an fsync) or a starved thread does: the
+/// engine answers nothing meanwhile, so no batch comes and no idle is said.
+#[component]
+fn BlockedEngineApp() -> impl IntoElement {
+    view().child(
+        view()
+            .test_id("spin-btn")
+            .on_press(|| {
+                let (_held, never) = std::sync::mpsc::channel::<()>();
+                let _ = never.recv_timeout(ENGINE_BLOCKED);
+            })
+            .child(text("Block")),
+    )
+}
+
+/// Runs `test` again as a child process (one audit file per process) with the
+/// settle audit set to `mode`, and returns the settle rows it wrote.
+fn settle_rows(test: &str, mode: Option<&str>) -> Vec<serde_json::Value> {
+    const CHILD: &str = "IPTV_SETTLE_CONTRACT_CHILD";
+    let dir = tempfile::tempdir().unwrap();
+    let mut command = std::process::Command::new(std::env::current_exe().unwrap());
+    command
+        .args(["--exact", test])
+        .env(CHILD, "1")
+        .env("IPTV_TEST_STABILITY_DIR", dir.path())
+        .env_remove("IPTV_TEST_SETTLE_AUDIT");
+    if let Some(mode) = mode {
+        command.env("IPTV_TEST_SETTLE_AUDIT", mode);
+    }
+    let output = command.output().unwrap();
+    assert!(
+        output.status.success(),
+        "settle child failed with {}\n{}\n{}",
+        output.status,
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let file = std::fs::read_dir(dir.path())
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .path();
+    let raw = std::fs::read_to_string(file).unwrap();
+    for private in ["spin-btn", "Spin", "Block", "Steady"] {
+        assert!(!raw.contains(private), "the audit logged UI data: {raw}");
+    }
+    raw.lines()
+        .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap())
+        .filter(|row| row["section"] == "settle")
+        .collect()
+}
+
+fn in_settle_child() -> bool {
+    std::env::var_os("IPTV_SETTLE_CONTRACT_CHILD").is_some()
+}
+
+#[test]
+fn settle_audit_is_off_unless_asked_for() {
+    if in_settle_child() {
+        let mut app =
+            Headless::start_controlled(EngineConfig::new(Root::of::<QuietSpinApp>())).unwrap();
+        app.wait_for("id:spin-btn").unwrap();
+        app.press("id:spin-btn").unwrap();
+        return;
+    }
+    let rows = settle_rows(
+        "headless_contract::settle_audit_is_off_unless_asked_for",
+        None,
+    );
+    assert!(rows.is_empty(), "{rows:?}");
+}
+
+#[test]
+fn settle_exit_idle_when_the_engine_has_nothing_left() {
+    if in_settle_child() {
+        let mut app =
+            Headless::start_controlled(EngineConfig::new(Root::of::<SinglePressApp>())).unwrap();
+        app.wait_for("id:once-btn").unwrap();
+        app.press("id:once-btn").unwrap();
+        return;
+    }
+    let rows = settle_rows(
+        "headless_contract::settle_exit_idle_when_the_engine_has_nothing_left",
+        Some("1"),
+    );
+    assert_eq!(rows.len(), 1, "{rows:?}");
+    assert_eq!(rows[0]["action"], "press");
+    assert_eq!(rows[0]["exit"], "idle", "{rows:?}");
+    assert_eq!(rows[0]["basis"], "under_quiet", "{rows:?}");
+}
+
+/// The quiet app on a manual clock ends its press by NSH's quiet fallback:
+/// the engine never says idle, and no batch comes for NSH's QUIET (100 ms).
+/// This pins both the numbers `audit.rs` mirrors and what the audit says.
+#[test]
+fn settle_exit_quiet_when_the_engine_keeps_itself_busy_and_draws_nothing() {
+    if in_settle_child() {
+        let mut app =
+            Headless::start_controlled(EngineConfig::new(Root::of::<QuietSpinApp>())).unwrap();
+        app.wait_for("id:spin-btn").unwrap();
+        app.press("id:spin-btn").unwrap();
+        return;
+    }
+    let test =
+        "headless_contract::settle_exit_quiet_when_the_engine_keeps_itself_busy_and_draws_nothing";
+    let rows = settle_rows(test, Some("probe"));
+    assert_eq!(rows.len(), 1, "{rows:?}");
+    let row = &rows[0];
+    assert_eq!(row["action"], "press");
+    assert!(
+        row["elapsed_us"].as_u64().unwrap() >= 100_000,
+        "the quiet fallback waits QUIET in real time: {row}"
+    );
+    assert_eq!(row["probe_busy"], true, "{row}");
+    assert_eq!(row["exit"], "quiet", "{row}");
+    assert_eq!(row["basis"], "probe_busy", "{row}");
+    // Without the probe the readings cannot tell this from a slow idle.
+    let rows = settle_rows(test, Some("1"));
+    assert_eq!(rows[0]["exit"], "undetermined", "{rows:?}");
+    assert_eq!(rows[0]["basis"], "unprobed", "{rows:?}");
+}
+
+/// An engine thread held for longer than NSH's 2 s limit never answers the
+/// step's flush: the press ends at the limit, which `done()` ignores.
+#[test]
+fn settle_exit_limit_when_the_engine_thread_is_blocked() {
+    if in_settle_child() {
+        let mut app =
+            Headless::start_controlled(EngineConfig::new(Root::of::<BlockedEngineApp>())).unwrap();
+        app.wait_for("id:spin-btn").unwrap();
+        app.press("id:spin-btn").unwrap();
+        return;
+    }
+    let rows = settle_rows(
+        "headless_contract::settle_exit_limit_when_the_engine_thread_is_blocked",
+        Some("1"),
+    );
+    assert_eq!(rows.len(), 1, "{rows:?}");
+    let row = &rows[0];
+    assert!(row["elapsed_us"].as_u64().unwrap() >= 2_000_000, "{row}");
+    assert_eq!(row["exit"], "limit", "{row}");
+    assert_eq!(row["basis"], "over_limit", "{row}");
 }
