@@ -403,7 +403,7 @@ impl MultiviewStore {
         });
         match (was_open, next.is_some()) {
             (false, true) => heard.session_opened(0),
-            (true, false) => heard.session_closed(survivor.unwrap_or(0)),
+            (true, false) => heard.session_closed(survivor),
             _ => {}
         }
         // A grid replaced by another (a sports tile admitted) hands what it
