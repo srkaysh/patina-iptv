@@ -1520,3 +1520,231 @@ fn settle_audit_sends_the_engine_nothing_unless_probing() {
     let files: Vec<_> = calls.iter().map(|c| c.split(':').next().unwrap()).collect();
     assert_eq!(files, ["audit.rs", "lib.rs"], "{calls:?}");
 }
+
+// ---------------------------------------------------------------------------
+// Failure context: every failing wait and action names the off-engine work in
+// flight and how the previous step ended (`iptv_test_headless::failure_context`).
+// ---------------------------------------------------------------------------
+
+use iptv_test_headless::failure_context::{self, Previous};
+
+/// A screen condition that never holds: no view has this id.
+fn never_shown(screen: &nsh_testing::Screen) -> bool {
+    screen.matches("id:never") == Ok(true)
+}
+
+/// One failure the child provoked: the path, its error, and which settle row
+/// (by order) is the step before it.
+type Failure = (String, String, usize);
+
+/// Drives every failure path of the wrapper once, after one `press` that
+/// succeeds, with a ledger token held when `IPTV_FAILURE_HOLD` is set, and
+/// writes what failed to `IPTV_FAILURE_CONTEXT_OUT`. Each wait is meant to
+/// fail: its short timeout bounds a failure, it is no wait a test relies on.
+fn provoke_every_failure() {
+    let out = std::env::var("IPTV_FAILURE_CONTEXT_OUT").unwrap();
+    let hold = std::env::var_os("IPTV_FAILURE_HOLD").is_some();
+    let mut app =
+        Headless::start_controlled(EngineConfig::new(Root::of::<SinglePressApp>())).unwrap();
+    app.wait_for("id:once-btn").unwrap();
+    // Settle row 0.
+    app.press("id:once-btn").unwrap();
+    let line = line!() + 1;
+    let held = hold.then(|| iptv_import::work_ledger::begin_here("test.hold"));
+    let short = Duration::from_millis(200);
+    let mut failures: Vec<Failure> = Vec::new();
+    let mut failed = |path: &str, result: Result<(), String>, previous_row: usize| {
+        let err = result.expect_err(path);
+        failures.push((path.to_owned(), err, previous_row));
+    };
+    // The press is still pending in the audit: each wait names it.
+    failed("wait_for_within", app.wait_for_within("id:never", short), 0);
+    failed("wait_for_gone", app.wait_for_gone("id:once-btn", short), 0);
+    failed("wait_until", app.wait_until("never", short, never_shown), 0);
+    failed(
+        "wait_outside",
+        app.wait_outside("never", short, || false),
+        0,
+    );
+    failed("wait_for_dialog", app.wait_for_dialog("Never", short), 0);
+    failed("run_until", app.run_until("never", short, never_shown), 0);
+    failed(
+        "run_until_past",
+        app.run_until_past(f64::NAN, "never", |_| true),
+        0,
+    );
+    failed("wait_for_import", app.wait_for_import("nope:x"), 0);
+    // An action's target wait that fails outright (a bad selector).
+    failed("press target", app.press("nope:x"), 0);
+    failed("long_press target", app.long_press("nope:x"), 0);
+    failed("type_text target", app.type_text("nope:x", "a"), 0);
+    // An action whose target wait times out and NSH's own action fails
+    // (settle row 1); it names the press before it (row 0).
+    failed("press", app.press("id:missing"), 0);
+    // An action that fails at once (row 2) names the failed press (row 1).
+    failed("press_now", app.press_now("id:missing"), 1);
+    if hold {
+        let name = format!("test.hold@{}:{line} (1)", file!());
+        std::fs::write(format!("{out}.token"), name).unwrap();
+    }
+    drop(held);
+    if let Ok(expected) = std::env::var("IPTV_SETTLE_EXPECT_PROBES") {
+        assert_eq!(
+            settle_exit::probes_sent(),
+            expected.parse::<usize>().unwrap(),
+            "a failure's context sent the engine a probe"
+        );
+    }
+    std::fs::write(&out, serde_json::to_string(&failures).unwrap()).unwrap();
+}
+
+/// Runs `test`'s child with the settle audit in `mode`, holding a token or
+/// not, and returns the failures it provoked, the settle rows, and the held
+/// token's name.
+fn provoked_failures(
+    test: &str,
+    mode: Option<&str>,
+    hold: bool,
+    probes: Option<&str>,
+) -> (Vec<Failure>, Vec<serde_json::Value>, Option<String>) {
+    let dir = tempfile::tempdir().unwrap();
+    let out = dir.path().join("failures.json");
+    let out = out.to_str().unwrap();
+    let mut env = vec![("IPTV_FAILURE_CONTEXT_OUT", out)];
+    if hold {
+        env.push(("IPTV_FAILURE_HOLD", "1"));
+    }
+    if let Some(probes) = probes {
+        env.push(("IPTV_SETTLE_EXPECT_PROBES", probes));
+    }
+    let rows = settle_rows_with(test, mode, &env);
+    let failures = serde_json::from_str(&std::fs::read_to_string(out).unwrap()).unwrap();
+    let token = std::fs::read_to_string(format!("{out}.token")).ok();
+    (failures, rows, token)
+}
+
+/// The ledger part of a failure's context, exactly.
+fn in_flight_of(err: &str) -> &str {
+    let start = err
+        .find(failure_context::MARK)
+        .unwrap_or_else(|| panic!("no failure context: {err}"))
+        + failure_context::MARK.len();
+    let len = err[start..].find(';').unwrap();
+    &err[start..start + len]
+}
+
+/// What a failure says of the step `row` recorded.
+fn previous_of(row: &serde_json::Value) -> String {
+    format!(
+        "; previous step: {} ended {} ({})]",
+        row["action"].as_str().unwrap(),
+        row["exit"].as_str().unwrap(),
+        row["basis"].as_str().unwrap()
+    )
+}
+
+/// A ledger token held while every wait and action fails: each error names
+/// it (and nothing else) and the exit the audit recorded for the step before.
+#[test]
+fn failure_names_the_work_in_flight_and_the_previous_exit() {
+    let test = "headless_contract::failure_names_the_work_in_flight_and_the_previous_exit";
+    if in_settle_child() {
+        provoke_every_failure();
+        return;
+    }
+    let (failures, rows, token) = provoked_failures(test, Some("1"), true, None);
+    let token = token.unwrap();
+    assert_eq!(rows.len(), 3, "{rows:?}");
+    assert_eq!(failures.len(), 13, "{failures:?}");
+    for (path, err, row) in &failures {
+        assert_eq!(in_flight_of(err), token, "{path}: {err}");
+        assert!(err.ends_with(&previous_of(&rows[*row])), "{path}: {err}");
+        assert_eq!(
+            err.matches(failure_context::MARK).count(),
+            1,
+            "{path}: {err}"
+        );
+    }
+}
+
+/// With nothing in flight the context says so.
+#[test]
+fn failure_says_when_no_work_is_in_flight() {
+    let test = "headless_contract::failure_says_when_no_work_is_in_flight";
+    if in_settle_child() {
+        provoke_every_failure();
+        return;
+    }
+    let (failures, rows, _) = provoked_failures(test, Some("1"), false, None);
+    assert_eq!(failures.len(), 13, "{failures:?}");
+    for (path, err, row) in &failures {
+        assert_eq!(in_flight_of(err), "none", "{path}: {err}");
+        assert!(err.ends_with(&previous_of(&rows[*row])), "{path}: {err}");
+    }
+}
+
+/// With the settle audit off the context says so, and still names the work.
+#[test]
+fn failure_says_when_the_settle_audit_is_off() {
+    let test = "headless_contract::failure_says_when_the_settle_audit_is_off";
+    if in_settle_child() {
+        provoke_every_failure();
+        return;
+    }
+    let (failures, rows, token) = provoked_failures(test, None, true, None);
+    assert!(rows.is_empty(), "{rows:?}");
+    let token = token.unwrap();
+    for (path, err, _) in &failures {
+        assert_eq!(in_flight_of(err), token, "{path}: {err}");
+        assert!(
+            err.ends_with("; previous step: settle audit off]"),
+            "{path}: {err}"
+        );
+    }
+}
+
+/// Probing, the failures send the engine nothing: the only probes are the
+/// three actions' own (`press`, the failed `press`, `press_now`).
+#[test]
+fn failure_context_sends_the_engine_nothing() {
+    let test = "headless_contract::failure_context_sends_the_engine_nothing";
+    if in_settle_child() {
+        provoke_every_failure();
+        return;
+    }
+    let (failures, rows, token) = provoked_failures(test, Some("probe-await"), true, Some("3"));
+    assert_eq!(rows.len(), 3, "{rows:?}");
+    let token = token.unwrap();
+    for (path, err, _) in &failures {
+        assert_eq!(in_flight_of(err), token, "{path}: {err}");
+    }
+}
+
+/// Every phrase of the context, and that it is added once.
+#[test]
+fn failure_context_phrases() {
+    let held = [("a@x.rs:1".to_owned(), 2), ("b".to_owned(), 1)];
+    let ended = Previous::Ended {
+        action: "press",
+        exit: Exit::Quiet,
+        basis: "probe_busy",
+    };
+    assert_eq!(
+        failure_context::format(Some(&held), ended),
+        " [in flight: a@x.rs:1 (2), b (1); previous step: press ended quiet (probe_busy)]"
+    );
+    assert_eq!(
+        failure_context::format(Some(&[]), Previous::NoStep),
+        " [in flight: none; previous step: none]"
+    );
+    assert_eq!(
+        failure_context::format(None, Previous::AuditOff),
+        " [in flight: ledger off; previous step: settle audit off]"
+    );
+    let once = failure_context::append("boom".into(), None, Previous::NoStep);
+    assert_eq!(once, "boom [in flight: ledger off; previous step: none]");
+    assert_eq!(
+        failure_context::append(once.clone(), Some(&held), ended),
+        once
+    );
+}

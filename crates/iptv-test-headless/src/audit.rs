@@ -9,7 +9,8 @@ use std::sync::Arc;
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
-use crate::settle_exit::{self, Probe, exit_of};
+use crate::failure_context;
+use crate::settle_exit::{self, Exit, Probe, exit_of};
 
 #[cfg(feature = "boundary-audit")]
 use iptv_import::work_ledger;
@@ -205,6 +206,9 @@ enum ProbeMode {
 struct SettleAudit {
     probe: ProbeMode,
     pending: Option<PendingStep>,
+    /// The exit of the last row written, for a later failure's message
+    /// (`failure_context`).
+    last: Option<(&'static str, Exit, &'static str)>,
 }
 
 struct PendingStep {
@@ -214,6 +218,9 @@ struct PendingStep {
     batches: u64,
     ended: Instant,
     answer: Option<mpsc::Receiver<(bool, Instant)>>,
+    /// The probe's answer, when a failure read it before the row was written
+    /// (`Audit::previous_step`): the row uses it.
+    early: Option<(bool, Instant)>,
 }
 
 /// Readings taken before a step.
@@ -235,6 +242,7 @@ impl SettleAudit {
         Some(Self {
             probe,
             pending: None,
+            last: None,
         })
     }
 }
@@ -282,6 +290,7 @@ impl Audit {
             batches: inner.applied().saturating_sub(start.applied),
             ended,
             answer,
+            early: None,
         });
     }
 
@@ -294,9 +303,11 @@ impl Audit {
         let (mode, Some(step)) = (settle.probe, settle.pending.take()) else {
             return;
         };
-        let answered = step.answer.as_ref().and_then(|rx| match mode {
-            ProbeMode::Await => rx.recv().ok(),
-            _ => rx.recv_timeout(PROBE_GRACE).ok(),
+        let answered = step.early.or_else(|| {
+            step.answer.as_ref().and_then(|rx| match mode {
+                ProbeMode::Await => rx.recv().ok(),
+                _ => rx.recv_timeout(PROBE_GRACE).ok(),
+            })
         });
         let probe = if step.answer.is_some() {
             Probe::sent(answered.map(|(busy, _)| busy))
@@ -304,6 +315,7 @@ impl Audit {
             Probe::None
         };
         let (exit, basis) = exit_of(step.elapsed, probe);
+        settle.last = Some((step.action, exit, basis));
         let row = serde_json::json!({
             "section": "settle", "scenario": self.scenario, "action": step.action,
             "elapsed_us": u64::try_from(step.elapsed.as_micros()).unwrap_or(u64::MAX),
@@ -318,6 +330,72 @@ impl Audit {
         });
         if let Err(err) = self.file.write_all(format!("{row}\n").as_bytes()) {
             eprintln!("failed to record settle audit: {err}");
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Failure context (`failure_context`): what a failing step's error adds. It
+// reads only what is here already and sends the engine nothing.
+// ---------------------------------------------------------------------------
+
+/// The names and counts of the off-engine work in flight now, or `None` when
+/// the ledger is not compiled in (without `boundary-audit`).
+pub(super) fn in_flight() -> Option<Vec<(String, usize)>> {
+    cfg!(feature = "boundary-audit").then(work_ledger::held_names)
+}
+
+impl Audit {
+    /// How the last action ended, as the settle audit recorded it.
+    ///
+    /// With `pending`, a step whose row is not written yet counts: its exit
+    /// comes from its readings, and from its probe's answer only if that has
+    /// already come (it is kept for the row). Not yet come, a step that its
+    /// readings alone do not decide reads `probe_unread`. Without `pending`
+    /// it is the last row written: an action that fails reads the step
+    /// before it, not itself.
+    pub(super) fn previous_step(&mut self, pending: bool) -> failure_context::Previous {
+        use failure_context::Previous;
+        let Some(settle) = self.settle.as_mut() else {
+            return Previous::AuditOff;
+        };
+        if pending && let Some(step) = settle.pending.as_mut() {
+            if step.early.is_none()
+                && let Some(rx) = &step.answer
+            {
+                step.early = rx.try_recv().ok();
+            }
+            let probe = match (&step.answer, step.early) {
+                (None, _) => Probe::None,
+                (Some(_), Some((busy, _))) => Probe::sent(Some(busy)),
+                (Some(_), None) => {
+                    let (exit, basis) = exit_of(step.elapsed, Probe::None);
+                    let basis = if exit == Exit::Undetermined {
+                        failure_context::PROBE_UNREAD
+                    } else {
+                        basis
+                    };
+                    return Previous::Ended {
+                        action: step.action,
+                        exit,
+                        basis,
+                    };
+                }
+            };
+            let (exit, basis) = exit_of(step.elapsed, probe);
+            return Previous::Ended {
+                action: step.action,
+                exit,
+                basis,
+            };
+        }
+        match settle.last {
+            Some((action, exit, basis)) => Previous::Ended {
+                action,
+                exit,
+                basis,
+            },
+            None => Previous::NoStep,
         }
     }
 }
