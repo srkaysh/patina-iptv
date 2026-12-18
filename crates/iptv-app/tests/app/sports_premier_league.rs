@@ -1045,6 +1045,7 @@ fn premier_league_search_follows_show_scores() {
     step(app.wait_for("role:button[Hide scores]"));
     let hints = search_hints(app);
     step(app.press("id:sports-screen >> role:button[Search]"));
+    step(app.wait_for("id:search-field"));
     step(app.type_text("id:search-field", "Abbotsleigh"));
     let result = "id:search-screen >> role:button[Abbotsleigh – Kestrel Park Rangers]";
     // Advance only the input debounce. Wait for results with app time held.
@@ -1124,6 +1125,7 @@ fn back_to_the_hub_and_search_keep_the_replayed_games_score_hidden() {
     step(app.wait_for("id:sports-preview >> text:Current preview"));
     let hints = search_hints(app);
     step(app.press("id:sports-screen >> role:button[Search]"));
+    step(app.wait_for("id:search-field"));
     step(app.type_text("id:search-field", "Thornwick"));
     let result = format!("id:search-screen >> role:button[{MAIN}]");
     // Advance only the input debounce. Wait for results with app time held.
@@ -1169,6 +1171,7 @@ fn premier_league_search_reads_full_time_on_a_finished_match() {
     open_hub(app, MAIN);
     let hints = search_hints(app);
     step(app.press("id:sports-screen >> role:button[Search]"));
+    step(app.wait_for("id:search-field"));
     step(app.type_text("id:search-field", "Abbotsleigh"));
     step(app.run_for(Duration::from_millis(200)));
     let result = "id:search-screen >> role:button[Abbotsleigh – Kestrel Park Rangers]";

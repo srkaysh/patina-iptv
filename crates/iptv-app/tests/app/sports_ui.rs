@@ -1061,6 +1061,7 @@ fn long_matchups_fit_the_timeline_and_search_at_large_text() {
     step(app.set_viewport(Size::new(px(500.0), px(1000.0))));
     step(app.set_environment("portrait tablet", |env| env.idiom = Idiom::Pad));
     step(app.press("id:sports-screen >> role:button[Search]"));
+    step(app.wait_for("id:search-field"));
     step(app.type_text("id:search-field", "Copper Valley"));
     step(app.run_for(Duration::from_millis(200)));
     step(app.wait_until(
@@ -1260,6 +1261,7 @@ fn fixture_search_opens_the_same_game_and_restores_its_result() {
     wait_text(&mut app, "sports-focused-event", "Northport – Lake City");
 
     step(app.press("id:sports-screen >> role:button[Search]"));
+    step(app.wait_for("id:search-field"));
     step(app.type_text("id:search-field", "Northport"));
     step(app.run_for(Duration::from_millis(200)));
     let result = "id:search-screen >> role:button[Northport – Lake City]";
@@ -1358,6 +1360,7 @@ fn a_games_panel_over_a_search_closes_and_reopens_by_escape_and_by_its_back_butt
     wait_text(&mut app, "sports-focused-event", "Northport – Lake City");
 
     step(app.press("id:sports-screen >> role:button[Search]"));
+    step(app.wait_for("id:search-field"));
     step(app.type_text("id:search-field", "Northport"));
     // The query's debounce is app time.
     step(app.run_for(Duration::from_millis(200)));
