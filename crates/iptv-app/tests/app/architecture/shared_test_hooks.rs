@@ -27,6 +27,14 @@
 //! file writes through a plain setter) is not seen; give such a hook a setter
 //! name that ends in `_for_test`.
 //!
+//! A test counts as isolated only when the parent process cannot go on to
+//! the test body: it acts on the result of `isolated!()` (`let Some(..) = ..
+//! else { return }`, `?`, a returned tail call), or it calls a helper that
+//! does. A call whose result is dropped or only bound (`let _ = isolated!();`)
+//! does not. What is not followed: a helper that returns in the parent, when
+//! the test body writes the hook after calling it; keep the write inside the
+//! helper.
+//!
 //! The list can only shrink: a new site fails the test, and a row whose
 //! static is gone fails until it is removed (bless mode removes it and cannot
 //! add one).
@@ -107,6 +115,11 @@ fn test_only(condition: &str) -> bool {
                 }
             }
             parts.push(&arguments[start..]);
+            // A trailing comma leaves an empty argument; it is not a condition.
+            parts.retain(|part| !part.is_empty());
+            if parts.is_empty() {
+                return false;
+            }
             return if all {
                 parts.iter().any(|part| test_only(part))
             } else {
@@ -589,6 +602,11 @@ struct Isolators {
     defined: BTreeMap<(String, bool), BTreeSet<String>>,
     /// The definitions that isolate: (file, name, is macro).
     known: BTreeSet<(String, String, bool)>,
+    /// Those of them that finish the test themselves, when it is not the
+    /// child's (`let Some(..) = isolated!() else { return }` inside them):
+    /// a caller may call them as a statement. The others return the result
+    /// of the isolation, and the caller must act on it.
+    consuming: BTreeSet<(String, String, bool)>,
 }
 
 /// The module a file is: `x.rs` and `x/mod.rs` are `x`.
@@ -643,19 +661,23 @@ impl Isolators {
         let mut isolators = Self {
             defined,
             known: BTreeSet::new(),
+            consuming: BTreeSet::new(),
         };
         loop {
-            let before = isolators.known.len();
+            let before = (isolators.known.len(), isolators.consuming.len());
             for file in files.iter().filter(|f| is_app_test_file(f.name)) {
                 for (name, is_macro, body) in definitions(file) {
-                    if isolators.calls(file, &file.tokens[body]) {
-                        isolators
-                            .known
-                            .insert((file.name.to_owned(), name.to_owned(), is_macro));
+                    let Some(consuming) = isolators.isolation(file, &file.tokens[body]) else {
+                        continue;
+                    };
+                    let key = (file.name.to_owned(), name.to_owned(), is_macro);
+                    if consuming {
+                        isolators.consuming.insert(key.clone());
                     }
+                    isolators.known.insert(key);
                 }
             }
-            if isolators.known.len() == before {
+            if (isolators.known.len(), isolators.consuming.len()) == before {
                 return isolators;
             }
         }
@@ -669,71 +691,131 @@ impl Isolators {
     /// definition; a bare name resolves to the one definition of the app
     /// tests, or, when several files define it, to those whose module the
     /// file imports it from.
+    ///
+    /// A call isolates only when the parent process cannot go on to the
+    /// body of the test (see [`guarded`]), unless it calls a function that
+    /// does that for it ([`Isolators::consuming`]).
     fn calls(&self, file: &Parsed, tokens: &[&str]) -> bool {
-        (0..tokens.len().saturating_sub(1)).any(|at| {
+        self.isolation(file, tokens).is_some()
+    }
+
+    /// `Some(consuming)` when `tokens` isolate: `consuming` when they also
+    /// keep the parent out themselves (by leaving on the result, or through
+    /// a function that does), `false` when they only return the result.
+    fn isolation(&self, file: &Parsed, tokens: &[&str]) -> Option<bool> {
+        let mut found = None;
+        for at in 0..tokens.len().saturating_sub(1) {
             let w = &tokens[at..];
-            if w[0] == "isolated"
+            let consuming = if w[0] == "isolated"
                 && w.len() > 2
                 && (w[1] == "!" || (w[1] == "::" && w[2].starts_with("run")))
             {
-                return true;
-            }
-            let is_macro = w[1] == "!";
-            if !(is_macro || w[1] == "(") || (at > 0 && tokens[at - 1] == ".") {
-                return false;
-            }
-            let qualifier = (at >= 2 && tokens[at - 1] == "::")
-                .then(|| tokens[at - 2])
-                .filter(|q| !matches!(*q, "super" | "self" | "crate"));
-            self.resolves(file, w[0], is_macro, qualifier)
-        })
+                guarded(tokens, at, if w[1] == "!" { at + 2 } else { at + 3 })
+            } else {
+                let is_macro = w[1] == "!";
+                if !(is_macro || w[1] == "(") || (at > 0 && tokens[at - 1] == ".") {
+                    continue;
+                }
+                let qualifier = (at >= 2 && tokens[at - 1] == "::")
+                    .then(|| tokens[at - 2])
+                    .filter(|q| !matches!(*q, "super" | "self" | "crate"));
+                match self.resolves(file, w[0], is_macro, qualifier) {
+                    Some(true) => Some(true),
+                    Some(false) => guarded(tokens, at, if is_macro { at + 2 } else { at + 1 }),
+                    None => None,
+                }
+            };
+            found = match (found, consuming) {
+                (_, Some(true)) | (Some(true), _) => Some(true),
+                (_, Some(false)) | (Some(false), _) => Some(false),
+                (None, None) => None,
+            };
+        }
+        found
     }
 
-    fn resolves(&self, file: &Parsed, name: &str, is_macro: bool, qualifier: Option<&str>) -> bool {
-        let Some(files) = self.defined.get(&(name.to_owned(), is_macro)) else {
-            return false;
-        };
+    /// Whether a call of `name` in `file` resolves to a definition that
+    /// isolates, and if so whether that one is [`Isolators::consuming`].
+    fn resolves(
+        &self,
+        file: &Parsed,
+        name: &str,
+        is_macro: bool,
+        qualifier: Option<&str>,
+    ) -> Option<bool> {
+        let files = self.defined.get(&(name.to_owned(), is_macro))?;
         let isolating = |candidate: &String| {
-            same_binary(candidate, file.name)
-                && self
-                    .known
-                    .contains(&(candidate.clone(), name.to_owned(), is_macro))
+            let key = (candidate.clone(), name.to_owned(), is_macro);
+            (same_binary(candidate, file.name) && self.known.contains(&key))
+                .then(|| self.consuming.contains(&key))
         };
         if let Some(module) = qualifier {
             return files
                 .iter()
-                .any(|candidate| module_name(candidate) == module && isolating(candidate));
+                .filter(|candidate| module_name(candidate) == module)
+                .find_map(isolating);
         }
         if files.contains(file.name) {
             return isolating(&file.name.to_owned());
         }
         if files.len() == 1 {
-            return files.iter().all(isolating);
+            return files.iter().find_map(isolating);
         }
         // Several files define the name: the file must import it from one.
         let tokens = &file.tokens;
-        (0..tokens.len()).any(|at| {
+        (0..tokens.len()).find_map(|at| {
             if tokens[at] != "use" {
-                return false;
+                return None;
             }
             let end = (at..tokens.len())
                 .find(|&i| tokens[i] == ";")
                 .unwrap_or(tokens.len());
             let import = &tokens[at..end];
-            import.contains(&name)
-                && files.iter().any(|candidate| {
-                    import.contains(&module_name(candidate)) && isolating(candidate)
-                })
+            if !import.contains(&name) {
+                return None;
+            }
+            files
+                .iter()
+                .filter(|candidate| import.contains(&module_name(candidate)))
+                .find_map(isolating)
         })
+    }
+}
+
+/// How the call whose name is token `name` and whose arguments open at
+/// token `open` keeps the parent process out of the test: `Some(false)` when
+/// its `None` is returned (`?`, or the tail expression of the function, so
+/// the caller must act on it), `Some(true)` when the test leaves on it
+/// (`let Some(..) = call else { .. }`, `return call`). `None` for a call
+/// whose result is dropped (`let _ = call;`, `call;`) or only bound
+/// (`let home = call;`): it starts the child and then runs the test body in
+/// the parent as well, so it does not isolate the caller.
+fn guarded(tokens: &[&str], name: usize, open: usize) -> Option<bool> {
+    let (open_token, close_token) = match tokens.get(open) {
+        Some(&"(") => ("(", ")"),
+        Some(&"[") => ("[", "]"),
+        Some(&"{") => ("{", "}"),
+        _ => return None,
+    };
+    let end = skip_balanced(tokens, open, open_token, close_token);
+    // The call starts at its path (`crate::isolated::run`).
+    let mut start = name;
+    while start >= 2 && tokens[start - 1] == "::" {
+        start -= 2;
+    }
+    let before = start.checked_sub(1).map(|i| tokens[i]);
+    match tokens.get(end).copied() {
+        Some("?" | "}") | None => Some(false),
+        Some("else") if before == Some("=") => Some(true),
+        _ if matches!(before, Some("return" | "if" | "match")) => Some(true),
+        _ => None,
     }
 }
 
 /// Whether the test `function` of `file` starts in a process of its own.
 fn is_isolated(file: &Parsed, function: &Function, isolators: &Isolators) -> bool {
     let head = &file.tokens[function.body.0..function.body.1];
-    // Tests of the app scenarios name themselves (`type_name_of_val(&here)`)
-    // for the harness that re-runs them in a process of their own.
-    head.contains(&"type_name_of_val") || isolators.calls(file, head)
+    isolators.calls(file, head)
 }
 
 /// The workspace-relative names of the files that are only compiled under a
@@ -807,6 +889,43 @@ fn same_binary(owner: &str, file: &str) -> bool {
     }
 }
 
+/// The test executable a source file is compiled into: `tests/<name>` is a
+/// binary of its own, and every other file of a crate (its `src`, whose
+/// `#[cfg(test)]` modules make the unit-test binary) is one more.
+fn executable(file: &str) -> String {
+    let krate = crate_of(file);
+    match file.split_once("/tests/") {
+        Some((_, rest)) => format!(
+            "{krate}/tests/{}",
+            rest.split('/').next().unwrap_or("").trim_end_matches(".rs")
+        ),
+        None => format!("{krate}/lib"),
+    }
+}
+
+/// The `file::test` entries that share their executable with another one:
+/// the tests of an executable with two or more of them, which is where a
+/// process-wide static is shared.
+fn within_one_executable(tests: Vec<String>) -> Vec<String> {
+    let mut by_executable: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    for test in tests {
+        let file = test
+            .rsplit_once("::")
+            .map_or(test.as_str(), |(file, _)| file);
+        by_executable
+            .entry(executable(file))
+            .or_default()
+            .push(test);
+    }
+    let mut shared: Vec<String> = by_executable
+        .into_values()
+        .filter(|group| group.len() >= 2)
+        .flatten()
+        .collect();
+    shared.sort();
+    shared
+}
+
 /// A hook that two or more non-isolated tests of one process can reach.
 struct Site {
     file: String,
@@ -836,6 +955,42 @@ fn workspace_sources() -> BTreeMap<String, String> {
         }
     }
     all
+}
+
+/// Collects the non-isolated tests of `file` among the functions that reach
+/// the hook (`reaching`), and returns its public, distinctively named
+/// test-code functions among those that write it (`writing`: they call the
+/// static or a setter, not only a reader): the fixtures other files call.
+fn reach<'f>(
+    file: &'f Parsed,
+    reaching: &BTreeSet<&str>,
+    writing: &BTreeSet<&str>,
+    isolating: &Isolators,
+    distinctive: &dyn Fn(&&str) -> bool,
+    tests: &mut Vec<String>,
+) -> BTreeSet<&'f str> {
+    for function in &file.functions {
+        if function.test
+            && reaching.contains(function.name.as_str())
+            && !is_isolated(file, function, isolating)
+        {
+            tests.push(format!("{}::{}", file.name, function.name));
+        }
+    }
+    file.functions
+        .iter()
+        .filter(|function| {
+            // A fixture is test code: shipped functions that happen to reach a
+            // setter (an app constructor) are not fixtures.
+            !function.test
+                && function.public
+                && (file.whole_file_is_test_code() || function.gated || is_setter(&function.name))
+                && writing.contains(function.name.as_str())
+                && !UBIQUITOUS.contains(&function.name.as_str())
+                && distinctive(&function.name.as_str())
+        })
+        .map(|function| function.name.as_str())
+        .collect()
 }
 
 /// The hooks that need a row.
@@ -915,6 +1070,10 @@ fn sites(sources: &BTreeMap<String, String>) -> Vec<Site> {
                 })
                 .collect();
             let mut tests = Vec::new();
+            // The public functions of other files that reach the hook: the
+            // fixtures that tests of yet other files call to install it.
+            let mut providers: Vec<(&Parsed, BTreeSet<&str>)> = Vec::new();
+            let mut seen: BTreeSet<&str> = BTreeSet::from([owner.name]);
             for file in &files {
                 let sought = if file.name == owner.name {
                     &names
@@ -942,18 +1101,63 @@ fn sites(sources: &BTreeMap<String, String>) -> Vec<Site> {
                     sought,
                     (file.name != owner.name).then_some((&owner_types, &names)),
                 );
-                for function in &file.functions {
-                    if function.test
-                        && reaching.contains(function.name.as_str())
-                        && !is_isolated(file, function, &isolating)
+                let writing = if file.name == owner.name {
+                    BTreeSet::new()
+                } else {
+                    let writers: BTreeSet<&str> = outside
+                        .iter()
+                        .copied()
+                        .filter(|name| *name == item.name || is_setter(name))
+                        .collect();
+                    file.reaching(&writers, Some((&owner_types, &names)))
+                };
+                let exported = reach(
+                    file,
+                    &reaching,
+                    &writing,
+                    &isolating,
+                    &distinctive,
+                    &mut tests,
+                );
+                if !exported.is_empty() && seen.insert(file.name) {
+                    providers.push((file, exported));
+                }
+            }
+            // A test that reaches the hook through a fixture of another file
+            // reaches it too: follow the calls across files until no file
+            // adds a new fixture.
+            while let Some((provider, provided)) = providers.pop() {
+                for file in &files {
+                    if file.name == provider.name
+                        || !same_binary(provider.name, file.name)
+                        || (crate_of(file.name) != crate_of(provider.name)
+                            && !file
+                                .identifiers
+                                .contains(crate_of(provider.name).replace('-', "_").as_str()))
+                        || !provided.iter().any(|name| file.identifiers.contains(name))
                     {
-                        tests.push(format!("{}::{}", file.name, function.name));
+                        continue;
+                    }
+                    let reaching = file.reaching(&provided, None);
+                    let exported = reach(
+                        file,
+                        &reaching,
+                        &reaching,
+                        &isolating,
+                        &distinctive,
+                        &mut tests,
+                    );
+                    if !exported.is_empty() && seen.insert(file.name) {
+                        providers.push((file, exported));
                     }
                 }
             }
             tests.sort();
             tests.dedup();
-            if tests.len() < 2 {
+            // Each test executable has an instance of the static of its own:
+            // two writers in different ones do not meet.
+            let tests = within_one_executable(tests);
+            if tests.is_empty() {
                 continue;
             }
             found.push(Site {
@@ -1231,12 +1435,12 @@ mod scanner {
     fn launching(b_launch: &str, header: &str) -> Vec<(String, String)> {
         let helper = (
             "crates/a/tests/app/a.rs",
-            "pub fn launch() { let _ = isolated::run_with_env(\"x\", &[]); }\n",
+            "pub fn launch() -> Option<u8> { isolated::run_with_env(\"x\", &[]) }\n",
         );
         let b = format!(
             "{header}static GATE: Mutex<Option<u8>> = Mutex::new(None);\n{b_launch}\
-             #[test]\nfn first() {{ launch(); *GATE.lock().unwrap() = Some(1); }}\n\
-             #[test]\nfn second() {{ launch(); *GATE.lock().unwrap() = Some(2); }}\n"
+             #[test]\nfn first() {{ let Some(_h) = launch() else {{ return }}; *GATE.lock().unwrap() = Some(1); }}\n\
+             #[test]\nfn second() {{ let Some(_h) = launch() else {{ return }}; *GATE.lock().unwrap() = Some(2); }}\n"
         );
         shared(&[helper, ("crates/a/tests/app/b.rs", &b)])
     }
@@ -1252,11 +1456,11 @@ mod scanner {
         let other = ("crates/a/tests/app/c.rs", "pub fn launch() {}\n");
         let helper = (
             "crates/a/tests/app/a.rs",
-            "pub fn launch() { isolated::run(\"x\"); }\n",
+            "pub fn launch() -> Option<u8> { isolated::run(\"x\") }\n",
         );
         let body = "static GATE: Mutex<Option<u8>> = Mutex::new(None);\n\
-                    #[test]\nfn first() { launch(); *GATE.lock().unwrap() = Some(1); }\n\
-                    #[test]\nfn second() { launch(); *GATE.lock().unwrap() = Some(2); }\n";
+                    #[test]\nfn first() { let Some(_h) = launch() else { return }; *GATE.lock().unwrap() = Some(1); }\n\
+                    #[test]\nfn second() { let Some(_h) = launch() else { return }; *GATE.lock().unwrap() = Some(2); }\n";
         let bare = body.to_string();
         assert_eq!(
             shared(&[helper, other, ("crates/a/tests/app/b.rs", &bare)]),
@@ -1350,5 +1554,227 @@ mod scanner {
         }
         assert!(!gated.contains("crates/a/src/shipped.rs"));
         assert!(!gated.contains("crates/a/src/lib.rs"));
+    }
+
+    #[test]
+    fn a_trailing_comma_in_a_gate_is_not_an_argument() {
+        for gate in [
+            "#[cfg(any(test, feature = \"test-support\",))]",
+            "#[cfg(all(test,))]",
+            "#[cfg(any(\n    test,\n    feature = \"test-support\",\n))]",
+        ] {
+            let source = format!("{gate}\nstatic G: Mutex<u8> = Mutex::new(0);\n");
+            assert!(
+                declared_in(&source, "crates/a/src/x.rs")[0].in_test_code,
+                "{gate}"
+            );
+        }
+        for gate in ["#[cfg(any(test, unix,))]", "#[cfg(any())]", "#[cfg(all())]"] {
+            let source = format!("{gate}\nstatic G: Mutex<u8> = Mutex::new(0);\n");
+            assert!(
+                !declared_in(&source, "crates/a/src/x.rs")[0].in_test_code,
+                "{gate}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_call_isolates_only_when_its_result_keeps_the_parent_out() {
+        let two = |first: &str, second: &str| {
+            let source = format!(
+                "static GATE: Mutex<Option<u8>> = Mutex::new(None);\n\
+                 fn launch() -> Option<u8> {{ isolated::run(\"x\") }}\n\
+                 #[test]\nfn first() {{ {first} *GATE.lock().unwrap() = Some(1); }}\n\
+                 #[test]\nfn second() {{ {second} *GATE.lock().unwrap() = Some(2); }}\n"
+            );
+            shared(&[("crates/a/tests/app/x.rs", &source)])
+        };
+        let guarded = "let Some(_h) = isolated!() else { return };";
+        assert!(two(guarded, guarded).is_empty());
+        // The supported spellings: `?` in a helper, a returned tail call, the
+        // let-else of a helper that returns the result.
+        assert!(
+            two(
+                "let Some(_h) = launch() else { return };",
+                "let Some(_h) = launch() else { return };"
+            )
+            .is_empty()
+        );
+        let found = vec![("crates/a/tests/app/x.rs".to_owned(), "GATE".to_owned())];
+        // The result is dropped, or only bound: the parent runs the body too.
+        for unguarded in [
+            "isolated!();",
+            "let _ = isolated!();",
+            "let _home = isolated!();",
+            "isolated::run(\"x\");",
+            "let _ = launch();",
+            "launch();",
+            "let _h = launch();",
+        ] {
+            assert_eq!(two(unguarded, unguarded), found, "{unguarded}");
+        }
+    }
+
+    #[test]
+    fn naming_the_test_for_the_harness_does_not_isolate_it() {
+        let logged = "static GATE: Mutex<Option<u8>> = Mutex::new(None);\n\
+                      #[test]\nfn first() { fn here() {} let _n = std::any::type_name_of_val(&here); *GATE.lock().unwrap() = Some(1); }\n\
+                      #[test]\nfn second() { fn here() {} let _n = std::any::type_name_of_val(&here); *GATE.lock().unwrap() = Some(2); }\n";
+        assert_eq!(
+            shared(&[("crates/a/tests/app/x.rs", logged)]),
+            [("crates/a/tests/app/x.rs".to_owned(), "GATE".to_owned())]
+        );
+    }
+
+    #[test]
+    fn a_helper_that_leaves_on_the_isolation_result_isolates_a_statement_call() {
+        // The scenario shape: the test calls a checker that starts the child
+        // with a let-else, returns in the parent, and writes the hook only
+        // in the child.
+        let inside = "fn check(name: &str, v: u8) { let Some(_h) = isolated::run(name) else { return }; *GATE.lock().unwrap() = Some(v); }\n\
+                      static GATE: Mutex<Option<u8>> = Mutex::new(None);\n\
+                      #[test]\nfn first() { check(\"a\", 1); }\n\
+                      #[test]\nfn second() { check(\"b\", 2); }\n";
+        assert!(shared(&[("crates/a/tests/app/x.rs", inside)]).is_empty());
+    }
+
+    #[test]
+    fn a_helper_that_drops_the_isolation_result_does_not_isolate_its_callers() {
+        let helper = (
+            "crates/a/tests/app/a.rs",
+            "pub fn launch() { let _ = isolated::run_with_env(\"x\", &[]); }\n",
+        );
+        let b = "static GATE: Mutex<Option<u8>> = Mutex::new(None);\n\
+                 #[test]\nfn first() { launch(); *GATE.lock().unwrap() = Some(1); }\n\
+                 #[test]\nfn second() { launch(); *GATE.lock().unwrap() = Some(2); }\n";
+        assert_eq!(
+            shared(&[helper, ("crates/a/tests/app/b.rs", b)]),
+            [("crates/a/tests/app/b.rs".to_owned(), "GATE".to_owned())]
+        );
+    }
+
+    #[test]
+    fn writers_in_different_test_executables_do_not_share_the_static() {
+        let hook = (
+            "crates/a/src/hook.rs",
+            "static SLOT: AtomicU8 = AtomicU8::new(0);\n\
+             pub fn set_slot_for_test(v: u8) { SLOT.store(v, Relaxed); }\n",
+        );
+        let test =
+            |name: &str| format!("#[test]\nfn {name}() {{ a::hook::set_slot_for_test(1); }}\n");
+        // One writer in each of two executables: two instances, no race.
+        let app = test("in_app");
+        let player = test("in_player");
+        assert!(
+            shared(&[
+                hook,
+                ("crates/a/tests/app/x.rs", &app),
+                ("crates/a/tests/native_player.rs", &player),
+            ])
+            .is_empty()
+        );
+        // The unit tests of the library are one more executable.
+        let unit = format!("#[cfg(test)]\nmod tests {{\n{}}}\n", test("in_lib"));
+        assert!(
+            shared(&[
+                hook,
+                ("crates/a/tests/app/x.rs", &app),
+                ("crates/a/src/users.rs", &unit),
+            ])
+            .is_empty()
+        );
+        // Two in one executable still meet.
+        let more = test("also_in_app");
+        let found = shared(&[
+            hook,
+            ("crates/a/tests/app/x.rs", &app),
+            ("crates/a/tests/app/y.rs", &more),
+            ("crates/a/tests/native_player.rs", &player),
+        ]);
+        assert_eq!(
+            found,
+            [("crates/a/src/hook.rs".to_owned(), "SLOT".to_owned())]
+        );
+        let reached = sites(&sources_of(&[
+            hook,
+            ("crates/a/tests/app/x.rs", &app),
+            ("crates/a/tests/app/y.rs", &more),
+            ("crates/a/tests/native_player.rs", &player),
+        ]));
+        assert_eq!(
+            reached[0].tests,
+            [
+                "crates/a/tests/app/x.rs::in_app",
+                "crates/a/tests/app/y.rs::also_in_app"
+            ]
+        );
+    }
+
+    #[test]
+    fn a_hook_installed_through_a_fixture_of_another_file_is_found() {
+        // Three files: the hook and its setter, a fixture that calls the
+        // setter, and the tests, which mention neither the static nor the
+        // setter.
+        let hook = (
+            "crates/a/src/hook.rs",
+            "static SLOT: AtomicU8 = AtomicU8::new(0);\n\
+             pub fn set_slot_for_test(v: u8) { SLOT.store(v, Relaxed); }\n",
+        );
+        let fixture = (
+            "crates/a/src/test_support/fixture.rs",
+            "pub fn install_fixture_slot(v: u8) { crate::hook::set_slot_for_test(v); }\n",
+        );
+        let cases = |a: &str, b: &str| {
+            format!(
+                "#[cfg(test)]\nmod tests {{\n\
+                 #[test]\nfn one() {{ {a} }}\n#[test]\nfn two() {{ {b} }}\n}}\n"
+            )
+        };
+        let through = cases(
+            "crate::test_support::fixture::install_fixture_slot(1);",
+            "crate::test_support::fixture::install_fixture_slot(2);",
+        );
+        let found = shared(&[hook, fixture, ("crates/a/src/cases.rs", &through)]);
+        assert_eq!(
+            found,
+            [("crates/a/src/hook.rs".to_owned(), "SLOT".to_owned())]
+        );
+        // A second hop: the fixture is itself called through another fixture.
+        let outer = (
+            "crates/a/src/test_support/outer.rs",
+            "pub fn install_outer_slot(v: u8) { crate::test_support::fixture::install_fixture_slot(v); }\n",
+        );
+        let two_hops = cases(
+            "crate::test_support::outer::install_outer_slot(1);",
+            "crate::test_support::outer::install_outer_slot(2);",
+        );
+        assert_eq!(
+            shared(&[hook, fixture, outer, ("crates/a/src/cases.rs", &two_hops)]).len(),
+            1
+        );
+        // One test through the fixture is one installer; tests that never
+        // call it do not count.
+        let one = cases(
+            "crate::test_support::fixture::install_fixture_slot(1);",
+            "let _ = 2;",
+        );
+        assert!(shared(&[hook, fixture, ("crates/a/src/cases.rs", &one)]).is_empty());
+        // The fixture's own isolation applies: tests that start in a process
+        // of their own through the fixture are not shared.
+        let isolating = (
+            "crates/a/tests/app/fixture.rs",
+            "pub fn install_fixture_slot(v: u8) -> Option<u8> {\n\
+             let h = isolated::run(\"x\")?; crate::hook::set_slot_for_test(v); Some(h) }\n",
+        );
+        let isolated_cases = "#[test]\nfn one() { let Some(_h) = install_fixture_slot(1) else { return }; }\n\
+                              #[test]\nfn two() { let Some(_h) = install_fixture_slot(2) else { return }; }\n";
+        assert!(
+            shared(&[
+                hook,
+                isolating,
+                ("crates/a/tests/app/cases.rs", isolated_cases)
+            ])
+            .is_empty()
+        );
     }
 }
