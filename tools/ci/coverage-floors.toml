@@ -1,5 +1,5 @@
 # Minimum Linux line coverage, in percent. Release preparation can raise these.
-iptv-app = 91.2
+iptv-app = 91.6
 iptv-cast = 95.4
 iptv-core = 95.8
 iptv-epg = 95.5
@@ -7,11 +7,11 @@ iptv-guide = 97.3
 iptv-import = 92.3
 iptv-library = 99.5
 iptv-nav = 99.2
-iptv-net = 92.6
+iptv-net = 92.8
 iptv-player-mpv = 96.0
-iptv-presentation = 96.8
+iptv-presentation = 97.0
 iptv-providers = 94.5
-iptv-runtime = 92.9
+iptv-runtime = 93.0
 iptv-search = 96.8
 iptv-settings = 96.9
 iptv-sqlcipher-init = 91.1

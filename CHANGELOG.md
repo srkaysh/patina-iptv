@@ -5,6 +5,124 @@ All notable changes to Patina IPTV are recorded here. The format follows
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html). While the version
 is below 1.0, a minor release may change behavior.
 
+## [0.2.5-beta.4] - 2026-12-17
+
+The macOS and Windows downloads are preview builds.
+
+### Added
+
+- In picture in picture on Android and iPad, a finished movie or recording now
+  shows Play and starts again with one press, and the window closes when an
+  episode ends with autoplay off. <!-- #1156 -->
+
+### Changed
+
+- Sports scores set to Shown now appear in live Sports playback, play bar
+  tiles, the Live games tile and Recently Watched; replays and Watch from
+  kickoff keep scores hidden. A desktop player window follows Settings → Sports
+  too, never shows Sports in its Search, and its Back does not open the main
+  window's Sports hub. <!-- #1050 #1066 -->
+- Sports now opens in landscape on Android phones, even when rotation is
+  locked, and returns to the usual orientation when you leave it. Tablets may
+  stay in portrait on Android 16 and later. <!-- #1147 -->
+- Sports agrees with itself about which games are live: a postponed game is not
+  shown as playing, a game in progress stays live past its scheduled end, and
+  OK on a live game picks your favorite or most-watched channel first. <!-- #1185 -->
+- The play bar's Back label says Sports when Back returns to the Sports hub,
+  and a program menu pressed after the program changed reopens on the program
+  now on. <!-- #1131 -->
+- Moving the first channel, group or favorite up (or the last one down) in the
+  organization editor does nothing, and a channel blocked through its group
+  shows a disabled "Blocked by group" row in its menu. <!-- #1184 -->
+- While a recording holds your playlist's connection, the player says it is
+  waiting for the recording instead of saying the provider refused. <!-- #1148 -->
+- Choosing a playlist file shows its name straight away; adding it waits for
+  the file to finish saving. <!-- #1166 -->
+
+### Fixed
+
+- A blocked channel no longer moves the guide or opens a player when you reach
+  it by typing its number, from Search, or with Last Channel; you get the
+  "Unblock this channel to play it." toast. <!-- #1104 -->
+- Multiview: a channel picker no longer stays open when a guide refresh ends
+  multiview or removes the tile a Replace was picking for. <!-- #1065 #1099 -->
+- After leaving Patina with Back held, the first Back on return steps back
+  again instead of being ignored. <!-- #1062 -->
+- Hiding a team no longer hides a game that another, visible team plays in. <!-- #1172 -->
+- The MAC address is hidden while you type it, and adding an Emby server no
+  longer says a password is required. <!-- #1145 -->
+- A failed Cast switch to a PIN-protected channel no longer leaves it unlocked:
+  under the Every-time policy the next attempt asks for the PIN again. <!-- #1197 -->
+- Device sync no longer moves the remote onto devices that are not on screen,
+  and a finished title's Play button is no longer announced as pressed. <!-- #1195 -->
+
+<!-- skipped:
+#1052 internal: tests, refactor, docs or CI
+#1054 internal: tests, refactor, docs or CI
+#1055 internal: tests, refactor, docs or CI
+#1059 internal: tests, refactor, docs or CI
+#1060 internal: tests, refactor, docs or CI
+#1061 internal: tests, refactor, docs or CI
+#1064 internal: tests, refactor, docs or CI
+#1067 internal: tests, refactor, docs or CI
+#1069 internal: tests, refactor, docs or CI
+#1070 internal: tests, refactor, docs or CI
+#1071 internal: tests, refactor, docs or CI
+#1073 internal: tests, refactor, docs or CI
+#1074 internal: tests, refactor, docs or CI
+#1075 internal: tests, refactor, docs or CI
+#1076 internal: tests, refactor, docs or CI
+#1078 internal: tests, refactor, docs or CI
+#1080 internal: tests, refactor, docs or CI
+#1081 internal: tests, refactor, docs or CI
+#1082 internal: tests, refactor, docs or CI
+#1084 internal: tests, refactor, docs or CI
+#1085 internal: tests, refactor, docs or CI
+#1086 internal: tests, refactor, docs or CI
+#1087 internal: tests, refactor, docs or CI
+#1088 internal: tests, refactor, docs or CI
+#1089 internal: tests, refactor, docs or CI
+#1090 internal: tests, refactor, docs or CI
+#1091 internal: tests, refactor, docs or CI
+#1092 internal: tests, refactor, docs or CI
+#1093 internal: tests, refactor, docs or CI
+#1094 internal: tests, refactor, docs or CI
+#1095 internal: tests, refactor, docs or CI
+#1096 internal: tests, refactor, docs or CI
+#1097 internal: tests, refactor, docs or CI
+#1098 internal: tests, refactor, docs or CI
+#1100 internal: tests, refactor, docs or CI
+#1101 internal: tests, refactor, docs or CI
+#1102 internal: tests, refactor, docs or CI
+#1103 internal: tests, refactor, docs or CI
+#1105 internal: tests, refactor, docs or CI
+#1111 internal: tests, refactor, docs or CI
+#1116 internal: tests, refactor, docs or CI
+#1127 internal: tests, refactor, docs or CI
+#1128 internal: tests, refactor, docs or CI
+#1129 internal: tests, refactor, docs or CI
+#1130 internal: tests, refactor, docs or CI
+#1143 internal: tests, refactor, docs or CI
+#1150 internal: tests, refactor, docs or CI
+#1152 internal: tests, refactor, docs or CI
+#1154 internal: tests, refactor, docs or CI
+#1173 internal: tests, refactor, docs or CI
+#1175 internal: tests, refactor, docs or CI
+#1177 internal: tests, refactor, docs or CI
+#1180 internal: tests, refactor, docs or CI
+#1181 internal: tests, refactor, docs or CI
+#1182 internal: tests, refactor, docs or CI
+#1188 internal: tests, refactor, docs or CI
+#1189 internal: tests, refactor, docs or CI
+#1190 internal: tests, refactor, docs or CI
+#1191 internal: tests, refactor, docs or CI
+#1192 internal: tests, refactor, docs or CI
+#1193 internal: tests, refactor, docs or CI
+#1194 internal: tests, refactor, docs or CI
+#1196 internal: tests, refactor, docs or CI
+#1198 internal: tests, refactor, docs or CI
+-->
+
 ## [0.2.5-beta.3] - 2026-12-15
 
 The macOS and Windows downloads are preview builds.
@@ -1727,6 +1845,7 @@ First public release, for Android TV and tablets, Linux and macOS.
 - Packages: a signed Android APK, Linux `.deb`, `.rpm`, pacman package and
   AppImage, and an ad hoc signed macOS disk image.
 
+[0.2.5-beta.4]: https://github.com/teng-lin/patina-iptv/compare/v0.2.5-beta.3...v0.2.5-beta.4
 [0.2.5-beta.3]: https://github.com/teng-lin/patina-iptv/compare/v0.2.5-beta.2...v0.2.5-beta.3
 [0.2.5-beta.2]: https://github.com/teng-lin/patina-iptv/compare/v0.2.5-beta.1...v0.2.5-beta.2
 [0.2.5-beta.1]: https://github.com/teng-lin/patina-iptv/compare/v0.2.4...v0.2.5-beta.1
