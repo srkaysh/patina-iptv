@@ -1,0 +1,50 @@
+crates/iptv-app/src/cast_handoff_trace.rs	CAST_OBSERVATIONS	set_cast_busy,set_cast_discovering,take_handoff_writes,take_cast_publications	isolated: the recording vectors opt in only through take_handoff_writes and take_cast_publications, called by the isolated casting scenarios; lib tests only write the busy and discovering flags and never read them
+crates/iptv-app/src/host/native/credential_key.rs	TEST_KEY	install_test_key	the first install wins and every in-process installer (the vpn control tests) uses the same key; a test that needs another key re-runs itself in a child process
+crates/iptv-app/src/host/native/external_player.rs	TEST_HANDLER	set_external_player_handler	being fixed by lane H (the handler becomes per test); lane H removes this row
+crates/iptv-app/src/host/native/platform_data.rs	HOST_STOP	register_host_stop,host_handle	isolated: a weak registry of live roots; its reader host_handle backs only the iptv_app test hooks that isolated app scenarios call, and lib tests only register
+crates/iptv-app/src/host/web.rs	HOST_STOP	register_host_stop,host_handle	thread-local registry of live roots on the page thread; each test runs on its own libtest thread and registers weakly
+crates/iptv-app/src/kit/i18n.rs	WORDING_SETTINGS	preferences	thread-local wording fixture set and read on one test thread and cleared by its guard when the test ends
+crates/iptv-app/src/shell/app.rs	MAIN_WINDOWS	install_main_for_window_test,dispose_main_windows_for_window_test	thread-local list of the main windows one test thread installed; the one-main-window lock disposes them when that test ends
+crates/iptv-app/src/stores/backup.rs	PICKERS_FOR_TEST	set_pickers_for_test,test_pickers_override	isolated: only the isolated app scenarios call set_pickers_for_test; lib tests only read it, in a process that never sets it
+crates/iptv-app/src/stores/fakes/playback_controllers_tests/mod.rs	ASYNC_DIR	run_headless_async	serialised: run_headless_async holds its function-local ASYNC_LOCK for the whole run, so one scenario owns the hand-off at a time
+crates/iptv-app/src/stores/fakes/playback_controllers_tests/mod.rs	ASYNC_PANIC	run_headless_async	serialised: run_headless_async holds its function-local ASYNC_LOCK for the whole run, so one scenario owns the hand-off at a time
+crates/iptv-app/src/stores/fakes/playback_controllers_tests/mod.rs	ASYNC_SETUP	run_headless_async	serialised: run_headless_async holds its function-local ASYNC_LOCK for the whole run, so one scenario owns the hand-off at a time
+crates/iptv-app/src/stores/fakes/playback_controllers_tests/mod.rs	TIMER_AFTER	run_headless_timer	serialised: run_headless_timer holds its function-local LOCK for the whole run, so one scenario owns the hand-off at a time
+crates/iptv-app/src/stores/fakes/playback_controllers_tests/mod.rs	TIMER_DIR	run_headless_timer	serialised: run_headless_timer holds its function-local LOCK for the whole run, so one scenario owns the hand-off at a time
+crates/iptv-app/src/stores/fakes/playback_controllers_tests/mod.rs	TIMER_PANIC	run_headless_timer	serialised: run_headless_timer holds its function-local LOCK for the whole run, so one scenario owns the hand-off at a time
+crates/iptv-app/src/stores/fakes/playback_controllers_tests/mod.rs	TIMER_SETUP	run_headless_timer	serialised: run_headless_timer holds its function-local LOCK for the whole run, so one scenario owns the hand-off at a time
+crates/iptv-app/src/stores/fakes/playback_controllers_tests/seeded.rs	DIR	run_seeded_async,run_seeded_clock	serialised: each runner holds its own function-local LOCK for the whole run, so one scenario owns the hand-off at a time
+crates/iptv-app/src/stores/fakes/playback_controllers_tests/seeded.rs	OPTS	run_seeded_async,run_seeded_clock	serialised: each runner holds its own function-local LOCK for the whole run, so one scenario owns the hand-off at a time
+crates/iptv-app/src/stores/fakes/playback_controllers_tests/seeded.rs	PANIC	run_seeded_async,run_seeded_clock	serialised: each runner holds its own function-local LOCK for the whole run, so one scenario owns the hand-off at a time
+crates/iptv-app/src/stores/fakes/playback_controllers_tests/seeded.rs	SETUP	run_seeded_async,run_seeded_clock	serialised: each runner holds its own function-local LOCK for the whole run, so one scenario owns the hand-off at a time
+crates/iptv-app/src/stores/fakes/playback_controllers_tests/watch_time.rs	PANIC	run_watch_time_scenario	serialised: run_watch_time_scenario holds its function-local LOCK for the whole run, so one scenario owns the hand-off at a time
+crates/iptv-app/src/stores/fakes/playback_controllers_tests/watch_time.rs	RESULT	run_watch_time_scenario	serialised: run_watch_time_scenario holds its function-local LOCK for the whole run, so one scenario owns the hand-off at a time
+crates/iptv-app/src/stores/fakes/playback_controllers_tests/watch_time.rs	SCENARIO	run_watch_time_scenario	serialised: run_watch_time_scenario holds its function-local LOCK for the whole run, so one scenario owns the hand-off at a time
+crates/iptv-app/src/stores/fakes/recordings/polling.rs	CLIENT	new	thread-local hand-off: the test thread stores its fake client in new and the mounted library takes it on that same thread
+crates/iptv-app/src/stores/fakes/window_tests.rs	CONSTRUCTION_CHECKS_RAN	w_typed_main_stores_are_hidden_during_secondary_construction	one installer: only that test sets and reads it, while it holds the one-main-window lock
+crates/iptv-app/src/stores/fakes/window_tests.rs	FIRST_HOLDS_ITS_WINDOW	w_a_failed_test_leaves_no_main_window_for_the_next_to_trip_over	one installer: only the cascade test sets and reads it, through its own failed-first fixture case
+crates/iptv-app/src/test_support/playback.rs	DEFERRED_TILE_PROMPTS	record_deferred_tile_prompt,deferred_tile_prompts	isolated: any app records into it, but its readers are called only by the isolated app scenarios
+crates/iptv-app/src/test_support/playback.rs	MAIN_TUNE_REQUESTS	record_tune_request,main_tune_requests	isolated: any app records into it, but its readers are called only by the isolated app scenarios
+crates/iptv-app/src/test_support/playback.rs	SPORTS_REJECTIONS	record_sports_rejection,sports_rejections	isolated: any app records into it, but its readers are called only by the isolated app scenarios
+crates/iptv-app/src/test_support/sports_preferences.rs	RESTORED	record_restored,restored	isolated: any app records into it, but its reader is called only by the isolated app scenarios
+crates/iptv-app/src/wiring/device.rs	REPORTED	test_reporter	thread-local on the app thread of one test; each root installs its own reports there
+crates/iptv-app/src/wiring/runtime_owner.rs	RUNTIME	bind_test_runtime	thread-local owner handle; bind_test_runtime puts the previous one back through its guard when the test ends
+crates/iptv-app/tests/native_player.rs	PLAYBACK_SAMPLE	native_gtk_player_shares_pip_frames_and_recreates_only_after_context_loss	isolated: the four ignored tests each re-run themselves in a child process through isolated_native, so these live in that child only
+crates/iptv-app/tests/native_player.rs	TIMING_REPORTS	native_gtk_player_shares_pip_frames_and_recreates_only_after_context_loss	isolated: the four ignored tests each re-run themselves in a child process through isolated_native, so these live in that child only
+crates/iptv-app/tests/native_player.rs	URL	generated_environment	isolated: the four ignored tests each re-run themselves in a child process through isolated_native, so these live in that child only
+crates/iptv-app/tests/native_player.rs	X11_PIP_HINTS	native_gtk_player_shares_pip_frames_and_recreates_only_after_context_loss	isolated: the four ignored tests each re-run themselves in a child process through isolated_native, so these live in that child only
+crates/iptv-net/src/playback.rs	INLINE_RELAY_RUNTIME	use_inline_relay_runtime	thread-local flag set by a guard that clears it on drop, read by relays started on the same test thread
+crates/iptv-net/src/playback.rs	ON_WORKER_START	relay_with_worker_setup,use_relay_port	thread-local one-shot consumed by the relay the same test thread starts next
+crates/iptv-net/src/playback.rs	RELAY_PORT	use_relay_port	thread-local port set by a guard that clears it on drop, read by relays started on the same test thread
+crates/iptv-net/src/playback.rs	TEST_KEY_REQUESTS	key_requests_for,serve	keyed per relay origin: each test serves on its own ephemeral port, so counts never mix
+crates/iptv-net/src/recording/writer.rs	NEXT	path	unique-name counter: fetch_add gives every test its own path
+crates/iptv-net/src/test_transport.rs	LISTENERS	bind	thread-local: bind asserts a current-thread runtime, so the listeners belong to the one test thread
+crates/iptv-runtime/src/boundary_delay.rs	GLOBAL	hold_next,global	isolated: the controller is built once from the environment, and hold_next is called only by the isolated app scenarios
+crates/iptv-runtime/src/native.rs	NEXT	for_tests	unique-name counter: fetch_add gives every test its own directory
+crates/iptv-runtime/src/recordings/tests.rs	PUBLICATION_GATE	an_accepted_capture_waits_for_the_host_without_blocking_the_ui_executor,blocking_publication	one installer: only that test sets the gate (its guard clears it); the other tests leave the recording hook at its default
+crates/iptv-runtime/src/time.rs	CLOCK	clock	set-once clock: the unit-test clock is the standard clocks, installed idempotently, and no test installs another
+crates/iptv-runtime/src/time.rs	ORIGIN	clock	set-once origin: the process start instant, the same for every test
+crates/iptv-store-sqlite/src/lib.rs	FILES	test_open	thread-local memory files of one test thread (browser build): each test reopens only its own
+crates/iptv-store-sqlite/src/replacement/tests.rs	DIR	stages	shared stage directory, set once; every stage in it takes a unique name from a counter
+crates/iptv-store-sqlite/tests/it/migrations.rs	NAMES	build_old_file	set-once ledger built from a private temporary directory, read only afterwards
+crates/iptv-store-sqlite/tests/it/wasm.rs	NEXT	tempdir	unique-name counter: fetch_add gives every test its own directory

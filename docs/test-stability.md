@@ -327,6 +327,31 @@ in the [audit evidence](test-stability-audit.md#follow-up-evidence).
   then open it and check its length on the handle. Wait for both a media packet
   and the recording inhibitor before closing the first window.
 
+### 12. Process-wide test hooks installed by more than one non-isolated test
+- **Symptom.** A test fails only when run alone, filtered, or beside a
+  different set of tests, and passes in the full suite. libtest runs the
+  `#[test]`s of one binary as threads of one process, so a `static` that test
+  code writes (a gate, a handler, a counter that is read back, a `set_*_for_test`
+  global) is one slot for every test beside it. Two tests that install into it
+  overwrite or release each other's value. The full suite passes by ordering
+  luck: the colliding tests happen to run apart.
+- **Example.** `WORKER_GATE` in `headless_contract.rs` was one slot that two
+  tests installed a held worker into. Run filtered, one test's gate was
+  replaced by the other's (#1216). Each test now takes a key from a counter
+  and the slot is a map, `WORKER_GATES`, keyed per test.
+- **Fix.** Scope the hook per test (a key, an origin or port the test owns) or
+  per app instance (a field of the object the test builds, a `thread_local!`
+  its own thread reads), or start the tests that use it with `isolated!()` so
+  each has a process of its own. Serialise with a lock held for the whole run
+  only when scoping is impossible, and say so in the row. Do not widen a
+  timeout or retry.
+- **Check.** `architecture::shared_test_hooks` rejects a writable static or
+  `thread_local!` that test code writes and two or more non-isolated tests
+  reach, unless a row in
+  [shared-test-hooks.tsv](../crates/iptv-app/tests/app/architecture-data/shared-test-hooks.tsv)
+  names its owning functions and why it is safe. The list only shrinks:
+  `IPTV_ARCHITECTURE_BLESS=1` removes rows and never adds one.
+
 ## Automated Guardrails & Verification
 
 The Linux validation plan runs the app architecture tests. Run just the
@@ -351,6 +376,7 @@ scan `crates/iptv-app/tests/app/` outside the architecture checks themselves.
 | New `Instant::now() + Duration::…` deadlines | `crate::isolated::scaled_duration` or a scaled harness wait |
 | New `occupy_writer` or `.notify_waiters()` calls | `hold_writer` or a watch channel |
 | New `#[ignore]` attributes | Keep the scenario enabled and fix the race |
+| A static or `thread_local!` that test code writes and two or more non-isolated tests reach | Scope it per test or app instance, use `isolated!()`, or a reasoned row in `shared-test-hooks.tsv` (category 12) |
 
 The last five rows use [test-stability.tsv](../crates/iptv-app/tests/app/architecture-data/test-stability.tsv).
 Each count belongs to a file, function name and rule. After removing legacy
