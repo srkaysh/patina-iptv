@@ -774,6 +774,7 @@ fn a_cast_return_keeps_the_saved_group_after_its_pin() {
     step(app.wait_for("role:grid[News]"));
     step(app.press_key("enter"));
     crate::resume_favorites::unlock(app);
+    crate::parental::wait_for_unlock(app);
     step(app.wait_outside(
         "the protected channel plays",
         Duration::from_secs(5),
@@ -815,6 +816,7 @@ fn a_cast_return_keeps_the_saved_group_after_its_pin() {
     open_cast(app);
     step(app.press("id:chooser-items >> text:This device"));
     crate::resume_favorites::unlock(app);
+    crate::parental::wait_for_unlock(app);
     step(
         app.wait_outside("local playback resumes", Duration::from_secs(10), || {
             iptv_app::player_has_source(0)
@@ -885,6 +887,7 @@ fn a_failed_cast_switch_after_the_pin_asks_for_the_pin_again() {
     step(app.press_key("down"));
     step(app.press_key("enter"));
     crate::resume_favorites::unlock(app);
+    crate::parental::wait_for_unlock(app);
     step(
         app.wait_outside("the second start failed", Duration::from_secs(10), || {
             fake.prepare_error.lock().unwrap().is_none() && !iptv_app::cast_busy()
@@ -904,6 +907,7 @@ fn a_failed_cast_switch_after_the_pin_asks_for_the_pin_again() {
     // The retry: no unlock is left from the failed start.
     step(app.press_key("enter"));
     crate::resume_favorites::unlock(app);
+    crate::parental::wait_for_unlock(app);
     step(app.wait_outside(
         "the retry is handed to the TV",
         Duration::from_secs(10),
