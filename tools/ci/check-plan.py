@@ -44,12 +44,24 @@ MACOS_APP_TEST_THREADS = 12
 # The 4-core Windows runner likewise kept only 4 scenarios running (#564). This
 # matches the harness's default scenario cap, which windows.yml does not override.
 WINDOWS_APP_TEST_THREADS = 6
-APP_TEST_THREADS = {"macos": MACOS_APP_TEST_THREADS, "windows": WINDOWS_APP_TEST_THREADS}
-# Measured on master and PRs (2026-11-24): core 10.0-14.1 min, app 9.6-10.3 min.
-# The four lints below average about 40 s on the core part.
+# The 4-CPU Linux runner capped the same suite at 4 scenarios of IPTV_RS_TEST_JOBS (6). The app-tests
+# step alone runs 6 libtest threads; the library tests in core-tests keep libtest's default.
+LINUX_APP_TEST_THREADS = 6
+APP_TEST_THREADS = {"linux": LINUX_APP_TEST_THREADS, "macos": MACOS_APP_TEST_THREADS,
+                    "windows": WINDOWS_APP_TEST_THREADS}
+# Measured on the last 40 PR runs (2026-12-18), medians: core 23.8 min (p90 29.0), app 15.3 min (p90 18.4).
+# Core spent 10.2 min in core-tests and about 8 min in the steps below; the app part moves them
+# to even out the jobs (store-wasm-* 1.7, app-build 1.6, runtime-portable-tests 0.4, rustdoc 0.4 min).
+# The four lints below average about 40 s.
 APP_STACK_LINTS = ("runtime-wasm", "app-wasm", "web-adapters-wasm", "tizen-nsh-wasm")
-APP_PART_STEPS = ("app-tests", *APP_STACK_LINTS, "busy-guide-navigation", "busy-store-reader", "native-gtk-lifecycle",
-                  "native-gtk-back-input")
+STORE_WASM_STEPS = ("store-wasm-check", "store-wasm-clippy", "store-wasm-tests")
+# What the macOS parts move: the steps above only exist in the Linux plan, and macOS keeps app-build in core.
+MACOS_APP_PART_STEPS = ("app-tests", *APP_STACK_LINTS, "busy-guide-navigation", "busy-store-reader",
+                        "native-gtk-lifecycle", "native-gtk-back-input")
+# Linux, in plan order. app-build stays the last step: test-support builds must never replace the final
+# production configuration.
+APP_PART_STEPS = ("app-tests", *STORE_WASM_STEPS, *APP_STACK_LINTS, "runtime-portable-tests", "busy-guide-navigation",
+                  "busy-store-reader", "workspace-rustdoc", "native-gtk-lifecycle", "native-gtk-back-input", "app-build")
 HARNESS_STEPS = ("workspace-tests", "app-tests")
 # Source-scanning tests inspect repository files and have no host-specific code;
 # run them on Linux only (and skip them in coverage).
@@ -203,6 +215,10 @@ def plan(root=ROOT, release=False, tier="full", host="linux", test_threads=None,
     workspace_test_options = ["--format=pretty", *memory, *source_skips]
     if test_threads is not None:
         workspace_test_options.extend(("--test-threads", str(test_threads)))
+    app_test_options = list(workspace_test_options)
+    if test_threads is None and host == "linux" and part is not None:
+        # Only the scenario harnesses: libtest's one thread per core kept 4 of the 6 scenarios running.
+        app_test_options.extend(("--test-threads", str(APP_TEST_THREADS[host])))
     if part is None:
         # One feature-unified graph, without linking the examples Clippy checks.
         tests = [step("workspace-tests", "cargo", "test", *test_args, "--tests", "--timings",
@@ -215,7 +231,7 @@ def plan(root=ROOT, release=False, tier="full", host="linux", test_threads=None,
         harnesses = [argument for name in APP_HARNESSES for argument in ("--test", name)]
         binaries = [argument for name in tested_binaries(root) for argument in ("--bin", name)]
         tests = [
-            step("app-tests", "cargo", "test", *test_args, *harnesses, "--timings", "--", *workspace_test_options),
+            step("app-tests", "cargo", "test", *test_args, *harnesses, "--timings", "--", *app_test_options),
             step("core-tests", "cargo", "test", *test_args, "--lib", *binaries, *others, "--timings",
                  "--", *workspace_test_options),
         ]
@@ -283,10 +299,11 @@ def plan(root=ROOT, release=False, tier="full", host="linux", test_threads=None,
                           "--", "--ignored", "--exact", "--format=pretty"))
     # Test-support builds must never replace the final production configuration.
     steps.extend(app_build_steps)
+    app_part = APP_PART_STEPS if host == "linux" else MACOS_APP_PART_STEPS
     if part == "app":
-        return [check for check in steps if check["name"] in APP_PART_STEPS]
+        return [check for check in steps if check["name"] in app_part]
     if part == "core":
-        return [check for check in steps if check["name"] not in APP_PART_STEPS]
+        return [check for check in steps if check["name"] not in app_part]
     return steps
 
 

@@ -46,10 +46,34 @@ class Parts(unittest.TestCase):
                 self.assertEqual(app[0], "app-tests")
                 gates = [app.index(name) for name in ("busy-guide-navigation", "busy-store-reader")]
                 self.assertTrue(all(app.index(lint) < min(gates) for lint in checks.APP_STACK_LINTS))
-                self.assertEqual(core[-1], "app-build")
+                # app-build stays the last step of the part that runs it, after every test-support build.
+                self.assertEqual(app[-1], "app-build")
+                self.assertNotIn("app-build", core)
+                self.assertEqual(core[-1], "workspace-doctests")
+                for moved in ("store-wasm-check", "store-wasm-clippy", "store-wasm-tests", "runtime-portable-tests",
+                              "workspace-rustdoc"):
+                    self.assertIn(moved, app)
+                    self.assertNotIn(moved, core)
                 # Every moved lint exists in the Linux plan, so the split cannot silently drop one.
                 self.assertTrue(set(checks.APP_STACK_LINTS) <= set(whole))
                 self.assertFalse(set(checks.APP_STACK_LINTS) & set(core))
+
+    def test_linux_runs_six_scenarios_at_once_in_the_app_tests_step_only(self):
+        for tier in ("pr", "full"):
+            with self.subTest(tier=tier):
+                argv = {check["name"]: check["argv"] for part in checks.PARTS for check in checks.plan(tier=tier, part=part)}
+                self.assertEqual(argv["app-tests"][-2:], ["--test-threads", "6"])
+                self.assertEqual(checks.LINUX_APP_TEST_THREADS, 6)
+                self.assertNotIn("--test-threads", argv["core-tests"])
+                # An explicit IPTV_CI_TEST_THREADS still decides for both.
+                explicit = {check["name"]: check["argv"] for part in checks.PARTS
+                            for check in checks.plan(tier=tier, part=part, test_threads=3)}
+                self.assertEqual(explicit["app-tests"][-2:], ["--test-threads", "3"])
+                self.assertEqual(explicit["core-tests"][-2:], ["--test-threads", "3"])
+        # The macOS parts keep their own steps and thread counts.
+        mac = {check["name"]: check["argv"] for part in checks.PARTS
+               for check in checks.plan(tier="full", host="macos", part=part)}
+        self.assertNotIn("--test-threads", mac["app-tests"])
 
     def test_core_compiles_app_unit_tests_without_test_support(self):
         name = "app-lib-without-test-support"
@@ -85,7 +109,9 @@ class Parts(unittest.TestCase):
             argv = parts[name]
             with self.subTest(step=name):
                 self.assertEqual(argv[:len(prefix)], prefix)
-                self.assertEqual(argv[argv.index("--"):], options)
+                # Only the scenario harnesses add Linux's thread count.
+                self.assertEqual(argv[argv.index("--"):],
+                                 [*options, *(["--test-threads", "6"] if name == "app-tests" else [])])
                 self.assertIn("--timings", argv)
                 self.assertNotIn("--tests", argv)
         self.assertEqual(selected_tests(parts["app-tests"]), list(checks.APP_HARNESSES))
