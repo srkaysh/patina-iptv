@@ -14,5 +14,6 @@ mod pipeline;
 
 mod playback;
 mod recording;
+mod work_ledger;
 
 mod audit_transport;

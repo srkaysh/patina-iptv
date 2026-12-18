@@ -17,7 +17,10 @@ fuzzing = []
 # tests, and hermetic DNS: names under the reserved `.test` domain fail at
 # once instead of asking the host's resolver (`public_resolver.rs`). Only
 # dev-dependencies and other crates' `test-support` features enable it.
-test-support = []
+test-support = ["work-ledger"]
+# Test builds only: `NetClient` requests are counted in iptv-import's ledger of
+# work in flight; without it the ledger is compiled out.
+work-ledger = ["iptv-import/work-ledger"]
 
 [dependencies]
 serde_json.workspace = true
@@ -50,6 +53,8 @@ subtle = "2.6"
 libc = "0.2"
 
 [dev-dependencies]
+# The ledger of work in flight, switched on for these tests.
+iptv-import = { workspace = true, features = ["work-ledger"] }
 # test-util: a paused clock for the retry wait (no real sleeping in tests).
 tokio = { version = "1", default-features = false, features = ["fs", "io-util", "macros", "net", "rt-multi-thread", "sync", "test-util", "time"] }
 tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12"] }

@@ -229,6 +229,8 @@ struct PendingHold {
 
 impl PendingHold {
     async fn wait(self) {
+        // A job parked on a hold holds no token in the work ledger.
+        let _hold = iptv_import::work_ledger::hold();
         self.entered.store(true, Ordering::SeqCst);
         let _ = self.release.await;
     }
@@ -434,6 +436,7 @@ impl Controller {
         let armed = self.arm(operation, phase, surface);
         tokio::pin!(cancel);
         if let Some(hold) = hold {
+            let _hold = iptv_import::work_ledger::hold();
             hold.entered.store(true, Ordering::SeqCst);
             let mut release = hold.release;
             let cancelled = std::future::poll_fn(|cx| {

@@ -972,6 +972,7 @@ impl Services {
     /// Runs `future` on the owner's task executor; await the handle for
     /// its output. Dropping the handle detaches the task (cancel it with its
     /// `CancelToken`).
+    #[cfg_attr(feature = "work-ledger", track_caller)]
     pub(crate) fn spawn<F>(&self, future: F) -> crate::execution::Join<F::Output>
     where
         F: Future + crate::MaybeSend + 'static,
@@ -982,6 +983,7 @@ impl Services {
 
     /// Runs CPU-bound `work` on the task executor's blocking side (building
     /// a large schedule); await the handle for its output.
+    #[cfg_attr(feature = "work-ledger", track_caller)]
     pub(crate) fn spawn_blocking<R: Send + 'static>(
         &self,
         work: impl FnOnce() -> R + Send + 'static,

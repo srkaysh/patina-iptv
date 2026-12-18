@@ -18,6 +18,7 @@ mod paths;
 mod round_two;
 mod seams;
 mod source;
+mod spawns;
 mod stability;
 mod stores;
 mod tune_edges;

@@ -87,6 +87,30 @@ def bridge_gates(package, dependency):
     )
 
 
+def headless_ledger_gate(package, dependency):
+    """The one reach of the harness down into the domain layer: iptv-import's
+    ledger of off-engine work in flight (`work_ledger`), for the audit report.
+    It is optional, enabled only by `boundary-audit` (the test-support switch
+    of the harness), with no extra features. That only `work_ledger` is used is
+    checked on the harness's source by `test_headless_uses_only_the_work_ledger`.
+    """
+    activation = "dep:iptv-import"
+    features = package["features"]
+    return (
+        dependency["kind"] is None
+        and dependency["optional"]
+        and not dependency.get("target")
+        and not dependency.get("features")
+        and activation in features.get("boundary-audit", ())
+        and all(
+            effect not in {activation, "iptv-import"} and not effect.startswith("iptv-import/")
+            for feature, effects in features.items()
+            if feature != "boundary-audit"
+            for effect in effects
+        )
+    )
+
+
 def bridge_features(features):
     blocked = {"bridge"}
     while True:
@@ -122,6 +146,8 @@ def allowed(package, dependency, blocked):
         return adapters_only(package, dependency, blocked)
     if name == "iptv-presentation":
         return user == "iptv-app"
+    if user == "iptv-test-headless" and name == "iptv-import":
+        return headless_ledger_gate(package, dependency)
     if name == "iptv-test-headless":
         return user == "iptv-app" and dependency.get("kind") == "dev"
     if name in LAYERS:
@@ -152,6 +178,30 @@ class LayerBoundaries(unittest.TestCase):
                 with self.subTest(user=user, name=name, kind=kind, target=target):
                     self.assertTrue(allowed(package, dependency, blocked),
                                     f"{user} cannot depend on {name} ({kind}, {target})")
+
+    def test_headless_reaches_iptv_import_only_for_the_ledger_under_boundary_audit(self):
+        package = {"name": "iptv-test-headless",
+                   "features": {"boundary-audit": ["iptv-runtime/test-support", "dep:iptv-import"]}}
+        dependency = {"name": "iptv-import", "rename": None, "optional": True,
+                      "kind": None, "features": [], "target": None}
+        self.assertTrue(allowed(package, dependency, set()))
+        for change in ({"optional": False}, {"kind": "dev"}, {"kind": "build"},
+                       {"features": ["work-ledger"]}, {"target": "cfg(unix)"}):
+            self.assertFalse(allowed(package, {**dependency, **change}, set()), change)
+        # Switched on by another feature, or not by boundary-audit at all.
+        for other in ("dep:iptv-import", "iptv-import", "iptv-import/work-ledger"):
+            self.assertFalse(allowed({**package, "features": {**package["features"], "other": [other]}},
+                                     dependency, set()), other)
+        self.assertFalse(allowed({**package, "features": {"boundary-audit": []}}, dependency, set()))
+
+    def test_headless_uses_only_the_work_ledger(self):
+        for source in sorted((ROOT / "crates/iptv-test-headless/src").rglob("*.rs")):
+            text = source.read_text()
+            for line in text.splitlines():
+                code = line.split("//")[0]
+                if "iptv_import" in code:
+                    self.assertIn("iptv_import::work_ledger", code,
+                                  f"{source.name}: the harness may name only iptv_import::work_ledger")
 
     def test_bridge_dependency_requires_the_bridge_feature(self):
         package = {"name": "iptv-web", "features": {"bridge": ["dep:nav"]}}

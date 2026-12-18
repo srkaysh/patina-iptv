@@ -389,13 +389,16 @@ mod linux {
         retired: impl FnOnce() + Send + 'static,
     ) -> Option<mpsc::Sender<()>> {
         let (keep, decision) = mpsc::channel();
-        super::super::background("iptv-external-player", move || {
-            if let Ok(child) = command.spawn()
-                && let Err(error) = watch_child(child, decision)
-            {
-                log::warn!("iptv external player: waiting for child failed: {error}");
-            }
-            retired();
+        // The watcher lives as long as the player process: long-lived work.
+        iptv_import::work_ledger::long_lived("external_player.watcher", || {
+            super::super::background("iptv-external-player", move || {
+                if let Ok(child) = command.spawn()
+                    && let Err(error) = watch_child(child, decision)
+                {
+                    log::warn!("iptv external player: waiting for child failed: {error}");
+                }
+                retired();
+            })
         })
         .ok()?;
         Some(keep)

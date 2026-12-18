@@ -24,6 +24,8 @@ impl GateState {
     }
     /// Called only after a worker has reached the boundary being exercised.
     pub(crate) fn pause(&self) {
+        // A parked job holds no token: tests read the screen during a hold.
+        let _hold = iptv_import::work_ledger::hold();
         let mut progress = self.progress.lock().unwrap();
         progress.entered = true;
         self.changed.notify_all();

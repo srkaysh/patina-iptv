@@ -7,6 +7,11 @@ rust-version.workspace = true
 publish.workspace = true
 license.workspace = true
 
+[features]
+# Test builds only: the ledger of off-engine work in flight (`work_ledger`).
+# Without it the ledger is empty and free.
+work-ledger = []
+
 [dependencies]
 iptv-library.workspace = true
 serde_json.workspace = true
