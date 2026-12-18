@@ -63,6 +63,8 @@ pub(crate) struct FakeCastState {
     pub(crate) canceled_native_casts: Cell<usize>,
     pub(crate) replaced_network_casts: Cell<usize>,
     pub(crate) replaced_native_casts: Cell<usize>,
+    /// The targets whose transferred per-use unlock the store gave back.
+    pub(crate) ended_transfers: RefCell<Vec<iptv_core::parental::Target>>,
 }
 
 impl Default for FakeCastState {
@@ -109,6 +111,7 @@ impl Default for FakeCastState {
             canceled_native_casts: Cell::new(0),
             replaced_network_casts: Cell::new(0),
             replaced_native_casts: Cell::new(0),
+            ended_transfers: RefCell::new(Vec::new()),
         }
     }
 }
@@ -425,7 +428,9 @@ impl CastPort for FakeCastPort {
         None
     }
 
-    fn parental_end_transfer(&self, _target: &iptv_core::parental::Target) {}
+    fn parental_end_transfer(&self, target: &iptv_core::parental::Target) {
+        self.state.ended_transfers.borrow_mut().push(target.clone());
+    }
 }
 
 /// Default hooks for [`CastStore`] unit tests.

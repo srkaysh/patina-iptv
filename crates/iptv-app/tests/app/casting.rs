@@ -825,6 +825,101 @@ fn a_cast_return_keeps_the_saved_group_after_its_pin() {
     assert_eq!(stored(), Some(saved));
 }
 
+/// A PIN-protected channel chosen while the TV casts, whose cast switch then
+/// fails: the PIN's per-use unlock goes with the failed start, so choosing
+/// the channel again asks for the PIN again.
+#[test]
+fn a_failed_cast_switch_after_the_pin_asks_for_the_pin_again() {
+    let Some(home) = isolated!() else { return };
+    let fake = FakeCast::default();
+    iptv_app::install_test_cast_port(Arc::new(fake.clone()));
+    let mut settings = Settings::new();
+    settings.set("guide.switch_delay", Value::ms(0)).unwrap();
+    settings
+        .set("parental.live_enabled", Value::Bool(true))
+        .unwrap();
+    settings
+        .set("parental.unlock_window", Value::choice("every_time"))
+        .unwrap();
+    let parsed = iptv_providers::m3u::parse_m3u(personalization::M3U);
+    let protected = parsed.channels.items[1].id.as_str();
+    let mut fixture = personalization::launch_prepared(
+        home,
+        settings,
+        |path, source| {
+            let mut store = crate::isolated::open_database(path).unwrap();
+            crate::resume_favorites::set_pin(&mut store);
+            store
+                .set_parental_blocked(
+                    &iptv_core::parental::Target::live(source.0, protected),
+                    true,
+                )
+                .unwrap();
+        },
+        |_| {},
+        |_| {},
+    );
+    let app = &mut fixture.app;
+    step(app.open_guide_groups());
+    step(app.press("id:guide-groups >> role:tab[News]"));
+    step(app.press_key("right"));
+    step(app.wait_for("role:grid[News]"));
+    // Local A, not protected, plays and is handed to the TV.
+    step(app.press_key("enter"));
+    wait_for_preview(app);
+    step(app.press_key("enter"));
+    open_cast(app);
+    pick_generated_tv(app, false);
+    step(
+        app.wait_outside("handoff to TV", Duration::from_secs(10), || {
+            fake.events.lock().unwrap().contains(&"allow") && !iptv_app::cast_busy()
+        }),
+    );
+
+    // Back to the guide, and the protected channel, whose cast start fails
+    // after its PIN.
+    *fake.prepare_error.lock().unwrap() = Some(Error::Refused);
+    show_controls_afresh(app);
+    step(app.press("id:play-bar-back"));
+    step(app.wait_for("role:grid[News]"));
+    step(app.press_key("down"));
+    step(app.press_key("enter"));
+    crate::resume_favorites::unlock(app);
+    step(
+        app.wait_outside("the second start failed", Duration::from_secs(10), || {
+            fake.prepare_error.lock().unwrap().is_none() && !iptv_app::cast_busy()
+        }),
+    );
+    assert_eq!(
+        fake.events
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|e| **e == "allow")
+            .count(),
+        1,
+        "nothing reached the receiver after the first handoff"
+    );
+
+    // The retry: no unlock is left from the failed start.
+    step(app.press_key("enter"));
+    crate::resume_favorites::unlock(app);
+    step(app.wait_outside(
+        "the retry is handed to the TV",
+        Duration::from_secs(10),
+        || {
+            fake.events
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|e| **e == "allow")
+                .count()
+                == 2
+                && !iptv_app::cast_busy()
+        },
+    ));
+}
+
 #[test]
 fn play_here_restores_local_playback_and_reports_unconfirmed_stop() {
     let Some(home) = isolated!() else { return };

@@ -3261,4 +3261,92 @@ mod pending_intent_tests {
             "the local start waits on the new ticket"
         );
     }
+    /// A start that fails before the receiver has the channel gives back the
+    /// per-use unlock its admission activated, unless the channel still plays
+    /// here; both Live TV and Sports hand off through this start.
+    #[test]
+    fn a_cast_start_that_fails_early_gives_the_pin_unlock_back_unless_it_plays_here() {
+        use std::cell::Cell;
+
+        use crate::stores::fakes::cast::{
+            DeferredTasks, FakeCastPort, RecordingUi, hooks, sample_receiver,
+        };
+        use crate::stores::fakes::playback_controllers_tests::seeded::{
+            SeedOptions, run_seeded_async,
+        };
+
+        run_seeded_async(SeedOptions::default(), |env| {
+            Box::pin(async move {
+                let schedule = env.runtime.schedule();
+                let authority = iptv_runtime::Runtime::playback_authority(&*schedule, 0)
+                    .expect("seeded authority");
+                let grant = env
+                    .runtime
+                    .authorize_cast_playback(authority.clone())
+                    .await
+                    .expect("authorization check")
+                    .expect("seeded grant");
+                let (epg, local) =
+                    iptv_guide::combined::epg_channel(&*schedule, 0).expect("seeded epg channel");
+                let key = schedule.channel_key(0).expect("channel key");
+                let target = iptv_core::parental::Target::live(
+                    authority.source(),
+                    authority.channel().id.as_str(),
+                );
+                // What plays here when the start comes (none; the channel
+                // itself; another channel, as when Sports starts a game while
+                // another channel plays) and what is given back.
+                let other = iptv_core::parental::Target::live(authority.source(), "another");
+                for (playing_row, ended) in [
+                    (None, vec![target.clone()]),
+                    (Some(0usize), Vec::new()),
+                    (Some(1usize), vec![target.clone()]),
+                ] {
+                    let resolution = epg.resolve(
+                        local,
+                        None,
+                        iptv_runtime::time::playback_clock(1_800_000_000, None),
+                    );
+                    let tasks = DeferredTasks::default();
+                    let port = FakeCastPort::default();
+                    *port.state.cast_target.borrow_mut() =
+                        Some((Target::Network(sample_receiver("tv-1", "TV")), key.clone()));
+                    *port.state.plan_channel.borrow_mut() = Some(CastChannelPlan {
+                        key: key.clone(),
+                        resolution,
+                        context: None,
+                        authority: authority.clone(),
+                    });
+                    *port.state.authorize_grant.borrow_mut() = Some(grant.clone());
+                    // No source resolves: the start fails before the receiver.
+                    *port.state.resolve_source.borrow_mut() = None;
+
+                    let playing = Rc::new(Cell::new(playing_row));
+                    let mut h = hooks();
+                    let playing_read = Rc::clone(&playing);
+                    h.playing_channel = Rc::new(move || playing_read.get());
+                    let (live, elsewhere) = (target.clone(), other.clone());
+                    h.live_target = Rc::new(move |row| {
+                        Some(if row == 0 {
+                            live.clone()
+                        } else {
+                            elsewhere.clone()
+                        })
+                    });
+                    let ui = RecordingUi::default();
+                    let store =
+                        CastStore::new(true, port.clone(), tasks.clone(), ui.clone(), ui, h);
+
+                    assert!(store.change(0));
+                    tasks.poll();
+                    assert!(!store.is_busy(), "the failed start has finished");
+                    assert_eq!(
+                        *port.state.ended_transfers.borrow(),
+                        ended,
+                        "playing: {playing_row:?}"
+                    );
+                }
+            })
+        });
+    }
 }
