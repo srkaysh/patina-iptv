@@ -514,6 +514,76 @@ fn the_mute_key_in_a_session_toggles_the_focused_tile_and_carries_over() {
     heard_exactly(app, &seen, &[0], &[0], "Ctrl+M unmutes the main player");
 }
 
+/// #1199: a tile silenced by a window's Listen to this is not muted for good
+/// when multiview closes on it: once the window closes, the sound is handed
+/// back to the main player and it is heard.
+#[test]
+fn a_tile_silenced_by_a_windows_listen_is_heard_again_when_the_window_closes() {
+    let Some(home) = isolated!() else { return };
+    let mut fixture = start(home, |_| {});
+    let app = &mut fixture.app;
+    let seen = fixture.seen.clone();
+
+    // Desk 05 in a window (surface 1), then multiview on Desk 03 with Desk 07.
+    crate::desktop_workflows::play_then_guide(app, &seen, 3);
+    step(app.right_click(&format!("id:guide-ui >> text:{}", channel(5))));
+    step(app.wait_for("id:menu-panel >> text:Open in new window"));
+    step(app.press("id:menu-panel >> text:Open in new window"));
+    step(
+        app.wait_outside("the window plays, muted", Duration::from_secs(5), || {
+            seen.has_published_source(1) && seen.title("player-window-1") == "Desk 05 · muted"
+        }),
+    );
+    step(app.press("id:guide-ui >> text:Desk 03"));
+    show_controls(app, "id:app-ui >> label:Multiview");
+    step(app.press("id:app-ui >> label:Multiview"));
+    pick(app, 7);
+    step(
+        app.wait_outside("two tiles play", Duration::from_secs(5), || {
+            iptv_app::player_has_source(0) && iptv_app::player_has_source(2)
+        }),
+    );
+    let all = [0, 1, 2];
+    heard_exactly(app, &seen, &all, &[0], "Desk 03's tile is heard");
+
+    // The window's Listen to this silences the tile.
+    let aux = "id:auxiliary-player-1";
+    let listen = format!("{aux} >> label:Listen to this");
+    for _ in 0..3 {
+        step(app.hover(&format!("{aux} >> label:Video")));
+        app.settle();
+        if app.screen().matches(&listen).unwrap() {
+            break;
+        }
+        step(app.press(&format!("{aux} >> label:Video")));
+        app.settle();
+    }
+    step(app.wait_for(&listen));
+    step(app.press(&listen));
+    heard_exactly(app, &seen, &all, &[1], "the window alone is heard");
+
+    // Multiview closes on Desk 03; the window is still heard alone.
+    show_controls(app, "label:Exit multiview");
+    step(app.press("label:Exit multiview"));
+    step(app.wait_for_gone("id:multiview-tile", Duration::from_secs(3)));
+    step(
+        app.wait_outside("the other tile stops", Duration::from_secs(5), || {
+            !iptv_app::player_has_source(2)
+        }),
+    );
+    heard_exactly(app, &seen, &[0, 1], &[1], "the window stays heard alone");
+
+    // The window closes: the sound is handed back and Desk 03 is heard.
+    step(app.press_window_close("player-window-1"));
+    step(app.wait_for_gone(aux, Duration::from_secs(5)));
+    step(
+        app.wait_outside("the window's surface freed", Duration::from_secs(5), || {
+            !iptv_app::player_has_source(1)
+        }),
+    );
+    heard_exactly(app, &seen, &[0], &[0], "the main player is heard again");
+}
+
 /// Tile `n`'s pointer chrome button `what` ("Enlarge screen", …), reached
 /// by hovering, which focuses nothing.
 fn chrome(app: &mut Headless, n: usize, what: &str) {

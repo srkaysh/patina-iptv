@@ -176,9 +176,9 @@ pub(crate) struct MultiviewHooks {
     pub(crate) sound_on: Rc<dyn Fn(Player) -> bool>,
     pub(crate) heard_alone: Rc<dyn Fn(Player) -> bool>,
     /// The main player's own Mute: set (`Some`) or just read (`None`), the
-    /// state before the call is returned. Mute and the first tile's sound
-    /// are one thing: a session takes the Mute over when it opens and gives
-    /// the surviving tile's back when it closes.
+    /// state before the call is returned. A session takes the Mute over
+    /// when it opens (it becomes the first tile's sound off); closing leaves
+    /// it alone, the surviving tile's sound carries over through the owner.
     pub(crate) local_mute: Rc<dyn Fn(Option<bool>) -> bool>,
     /// The number before a channel's name; none while numbers are hidden.
     pub(crate) channel_number: Rc<dyn Fn(usize) -> Option<u32>>,
@@ -402,7 +402,7 @@ impl MultiviewStore {
     /// The session begins, ends or is replaced. The main player's sound is
     /// the first tile's from the start (its id is 0), and the tiles'
     /// sounds go with it at the end, the main player keeping its surviving
-    /// tile's own (its Mute, when off): the owner's rule.
+    /// tile's own: the owner's rule.
     fn session_changed(&self, next: Option<State>, survivor_surface: usize) {
         let was_open = self.session.with_untracked(Option::is_some);
         let hooks = self.hooks();
@@ -421,15 +421,9 @@ impl MultiviewStore {
                     heard.set_on(Player::Tile(0), false);
                 }
             }
-            (true, false) => {
-                let on = survivor.map_or_else(
-                    || heard.on().iter().any(|p| matches!(p, Player::Tile(_))),
-                    |id| heard.is_on(Player::Tile(id)),
-                );
-                heard.session_closed(survivor);
-                // The survivor's own sound on/off is the main player's Mute.
-                (hooks.local_mute)(Some(!on));
-            }
+            // Closing never writes the main Mute: the survivor's sound
+            // carries over to the main player through the sound owner.
+            (true, false) => heard.session_closed(survivor),
             _ => {}
         }
         // A grid replaced by another (a sports tile admitted) hands what it
