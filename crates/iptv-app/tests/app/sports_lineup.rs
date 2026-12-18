@@ -637,6 +637,13 @@ fn ok_on_the_second_teams_row_and_the_strip() {
 
 /// The listings name no channel for the game; the viewer finds it in the
 /// guide and says yes, then watches the other game on Local C.
+///
+/// The app reads the engine's paused clock, not the host's wall clock. The
+/// game guide the viewer opens carries the second it was built at, and every
+/// Sports snapshot re-projects it: on the host's clock a snapshot landing a
+/// second later differs, the guide is rebuilt, and the rebuild closes the
+/// groups column the viewer has just opened with Tab, so the rail never
+/// shows (docs/test-stability.md category 3, the clock the app reads).
 #[test]
 fn a_channel_confirmed_from_the_guide_and_the_strip() {
     fn here() {}
@@ -645,6 +652,7 @@ fn a_channel_confirmed_from_the_guide_and_the_strip() {
         &[
             ("PATINA_SPORTS_HUB", "1"),
             ("PATINA_TEST_SPORTS_FIXTURES", "1"),
+            ("IPTV_TEST_USE_ENGINE_WALL_CLOCK", "1"),
         ],
     ) else {
         return;
