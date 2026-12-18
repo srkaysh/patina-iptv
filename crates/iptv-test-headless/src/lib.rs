@@ -17,6 +17,8 @@
 
 mod audit;
 pub mod panic_guard;
+#[doc(hidden)]
+pub mod settle_exit;
 
 pub use panic_guard::{PanicGuard, ThreadRecorder};
 

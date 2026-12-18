@@ -53,6 +53,21 @@ class SettleExitReport(unittest.TestCase):
             _, table = self.run_report(d)
             self.assertIn("| idle | 3 | 75.00% | 2 |", table)
 
+    def test_unanswered_probes_are_counted_apart_from_answered_busy_ones(self):
+        lost = dict(row("a", "press", "quiet"), probe_busy=None, probe_unanswered=True)
+        rows = [lost, lost, dict(row("b", "press", "idle"), probe_busy=True, probe_unanswered=False), row("b", "back", "idle")]
+        with tempfile.TemporaryDirectory() as d:
+            write(d, "1.jsonl", rows)
+            _, text = self.run_report(d, "--json")
+            data = json.loads(text)
+            self.assertEqual(data["unanswered"], {"idle": 0, "quiet": 2, "limit": 0, "undetermined": 0})
+            self.assertEqual(data["busy_after"], {"idle": 1, "quiet": 0, "limit": 0, "undetermined": 0})
+            self.assertEqual(data["scenarios"]["a"]["unanswered"], 2)
+            self.assertEqual(data["scenarios"]["b"]["unanswered"], 0)
+            _, table = self.run_report(d)
+            self.assertIn("| quiet | 2 | 50.00% | 0 | 2 |", table)
+            self.assertIn("top 1 scenarios by unanswered steps", table)
+
     def test_other_audit_rows_are_ignored(self):
         with tempfile.TemporaryDirectory() as d:
             write(d, "1.jsonl", [

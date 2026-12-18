@@ -1107,6 +1107,15 @@ fn BlockedEngineApp() -> impl IntoElement {
 /// Runs `test` again as a child process (one audit file per process) with the
 /// settle audit set to `mode`, and returns the settle rows it wrote.
 fn settle_rows(test: &str, mode: Option<&str>) -> Vec<serde_json::Value> {
+    settle_rows_with(test, mode, &[])
+}
+
+/// [`settle_rows`] with more environment for the child.
+fn settle_rows_with(
+    test: &str,
+    mode: Option<&str>,
+    env: &[(&str, &str)],
+) -> Vec<serde_json::Value> {
     const CHILD: &str = "IPTV_SETTLE_CONTRACT_CHILD";
     let dir = tempfile::tempdir().unwrap();
     let mut command = std::process::Command::new(std::env::current_exe().unwrap());
@@ -1118,6 +1127,7 @@ fn settle_rows(test: &str, mode: Option<&str>) -> Vec<serde_json::Value> {
     if let Some(mode) = mode {
         command.env("IPTV_TEST_SETTLE_AUDIT", mode);
     }
+    command.envs(env.iter().copied());
     let output = command.output().unwrap();
     assert!(
         output.status.success(),
@@ -1162,6 +1172,18 @@ fn settle_audit_is_off_unless_asked_for() {
     assert!(rows.is_empty(), "{rows:?}");
 }
 
+use iptv_test_headless::settle_exit::{self, Exit, Probe, exit_of};
+
+/// A row's exit is what `exit_of` says of its own readings: no assertion
+/// here depends on how fast the machine was.
+fn assert_row_follows_its_readings(row: &serde_json::Value, probe: Probe) {
+    let elapsed = Duration::from_micros(row["elapsed_us"].as_u64().unwrap());
+    let (exit, basis) = exit_of(elapsed, probe);
+    assert_eq!(row["exit"], exit.as_str(), "{row}");
+    assert_eq!(row["basis"], basis, "{row}");
+}
+
+/// A step with nothing left to run: the engine answers the probe idle.
 #[test]
 fn settle_exit_idle_when_the_engine_has_nothing_left() {
     if in_settle_child() {
@@ -1173,17 +1195,19 @@ fn settle_exit_idle_when_the_engine_has_nothing_left() {
     }
     let rows = settle_rows(
         "headless_contract::settle_exit_idle_when_the_engine_has_nothing_left",
-        Some("1"),
+        Some("probe-await"),
     );
     assert_eq!(rows.len(), 1, "{rows:?}");
     assert_eq!(rows[0]["action"], "press");
-    assert_eq!(rows[0]["exit"], "idle", "{rows:?}");
-    assert_eq!(rows[0]["basis"], "under_quiet", "{rows:?}");
+    assert_eq!(rows[0]["probe_busy"], false, "{rows:?}");
+    assert_eq!(rows[0]["probe_unanswered"], false, "{rows:?}");
+    assert_row_follows_its_readings(&rows[0], Probe::Idle);
 }
 
-/// The quiet app on a manual clock ends its press by NSH's quiet fallback:
-/// the engine never says idle, and no batch comes for NSH's QUIET (100 ms).
-/// This pins both the numbers `audit.rs` mirrors and what the audit says.
+/// A task that keeps waking itself and draws nothing: the engine is never
+/// idle and no batch comes, so on a paused manual clock NSH ends the press by
+/// its quiet fallback after QUIET (100 ms). The probe's answer is awaited,
+/// not timed: the engine answers "not idle" by construction.
 #[test]
 fn settle_exit_quiet_when_the_engine_keeps_itself_busy_and_draws_nothing() {
     if in_settle_child() {
@@ -1195,7 +1219,7 @@ fn settle_exit_quiet_when_the_engine_keeps_itself_busy_and_draws_nothing() {
     }
     let test =
         "headless_contract::settle_exit_quiet_when_the_engine_keeps_itself_busy_and_draws_nothing";
-    let rows = settle_rows(test, Some("probe"));
+    let rows = settle_rows(test, Some("probe-await"));
     assert_eq!(rows.len(), 1, "{rows:?}");
     let row = &rows[0];
     assert_eq!(row["action"], "press");
@@ -1204,12 +1228,12 @@ fn settle_exit_quiet_when_the_engine_keeps_itself_busy_and_draws_nothing() {
         "the quiet fallback waits QUIET in real time: {row}"
     );
     assert_eq!(row["probe_busy"], true, "{row}");
-    assert_eq!(row["exit"], "quiet", "{row}");
-    assert_eq!(row["basis"], "probe_busy", "{row}");
+    assert_eq!(row["probe_unanswered"], false, "{row}");
+    assert_row_follows_its_readings(row, Probe::Busy);
     // Without the probe the readings cannot tell this from a slow idle.
     let rows = settle_rows(test, Some("1"));
-    assert_eq!(rows[0]["exit"], "undetermined", "{rows:?}");
-    assert_eq!(rows[0]["basis"], "unprobed", "{rows:?}");
+    assert_eq!(rows[0]["probe_busy"], serde_json::Value::Null, "{rows:?}");
+    assert_row_follows_its_readings(&rows[0], Probe::None);
 }
 
 /// An engine thread held for longer than NSH's 2 s limit never answers the
@@ -1232,4 +1256,137 @@ fn settle_exit_limit_when_the_engine_thread_is_blocked() {
     assert!(row["elapsed_us"].as_u64().unwrap() >= 2_000_000, "{row}");
     assert_eq!(row["exit"], "limit", "{row}");
     assert_eq!(row["basis"], "over_limit", "{row}");
+}
+
+/// Every branch of `exit_of`, and both edges of each band.
+#[test]
+fn settle_exit_of_decides_every_branch() {
+    let ms = Duration::from_millis;
+    let probes = [Probe::None, Probe::Unanswered, Probe::Busy, Probe::Idle];
+    // Under QUIET the quiet fallback cannot have run: idle whatever the probe.
+    for probe in probes {
+        for elapsed in [Duration::ZERO, ms(99)] {
+            assert_eq!(exit_of(elapsed, probe), (Exit::Idle, "under_quiet"));
+        }
+    }
+    // From QUIET up to the limit the probe decides.
+    for elapsed in [ms(100), ms(1_000), ms(1_999)] {
+        assert_eq!(exit_of(elapsed, Probe::Busy), (Exit::Quiet, "probe_busy"));
+        assert_eq!(
+            exit_of(elapsed, Probe::Unanswered),
+            (Exit::Quiet, "probe_unanswered")
+        );
+        assert_eq!(exit_of(elapsed, Probe::Idle), (Exit::Idle, "probe_idle"));
+        assert_eq!(
+            exit_of(elapsed, Probe::None),
+            (Exit::Undetermined, "unprobed")
+        );
+    }
+    // At the limit and past it: limit, whatever the probe.
+    for probe in probes {
+        for elapsed in [ms(2_000), ms(60_000)] {
+            assert_eq!(exit_of(elapsed, probe), (Exit::Limit, "over_limit"));
+        }
+    }
+    assert_eq!(Probe::sent(None), Probe::Unanswered);
+    assert_eq!(Probe::sent(Some(true)), Probe::Busy);
+    assert_eq!(Probe::sent(Some(false)), Probe::Idle);
+}
+
+/// Reads `const <name>: Duration = Duration::from_millis(<n>);` (or
+/// `from_secs`) from NSH's headless runner, in milliseconds.
+fn nsh_duration_ms(source: &str, name: &str) -> u64 {
+    let line = source
+        .lines()
+        .find(|line| {
+            line.trim_start()
+                .starts_with(&format!("const {name}: Duration"))
+        })
+        .unwrap_or_else(|| panic!("NSH no longer declares `const {name}: Duration`"));
+    let number = |unit: &str| {
+        let after = line.split(unit).nth(1)?;
+        after
+            .split(')')
+            .next()?
+            .trim()
+            .replace('_', "")
+            .parse::<u64>()
+            .ok()
+    };
+    number("Duration::from_millis(")
+        .or_else(|| number("Duration::from_secs(").map(|secs| secs * 1_000))
+        .unwrap_or_else(|| panic!("cannot read NSH's {name} from `{line}`"))
+}
+
+/// The audit mirrors two private NSH constants; if NSH moves either, the
+/// exits would be misread, so this reads NSH's source and compares.
+#[test]
+fn settle_exit_constants_equal_nsh_testing_source() {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../../nsh-patina/crates/nsh-testing/src/headless/mod.rs");
+    let source = std::fs::read_to_string(&path)
+        .unwrap_or_else(|err| panic!("NSH's runner is a path dependency, read {path:?}: {err}"));
+    assert_eq!(
+        nsh_duration_ms(&source, "QUIET"),
+        settle_exit::QUIET.as_millis() as u64
+    );
+    assert_eq!(
+        nsh_duration_ms(&source, "SETTLE"),
+        settle_exit::LIMIT.as_millis() as u64
+    );
+}
+
+#[test]
+fn settle_exit_nsh_source_reader_reads_both_units() {
+    let source = "    const QUIET: Duration = Duration::from_millis(1_00);\nconst SETTLE: Duration = Duration::from_secs(2);\n";
+    assert_eq!(nsh_duration_ms(source, "QUIET"), 100);
+    assert_eq!(nsh_duration_ms(source, "SETTLE"), 2_000);
+}
+
+/// The audit's only message to an engine is the probe. With the audit off, or
+/// reading clocks only, no engine message is sent.
+#[test]
+fn settle_audit_sends_the_engine_nothing_unless_probing() {
+    if in_settle_child() {
+        let expected: usize = std::env::var("IPTV_SETTLE_EXPECT_PROBES")
+            .unwrap()
+            .parse()
+            .unwrap();
+        let mut app =
+            Headless::start_controlled(EngineConfig::new(Root::of::<SinglePressApp>())).unwrap();
+        app.wait_for("id:once-btn").unwrap();
+        app.press("id:once-btn").unwrap();
+        app.press("id:once-btn").unwrap();
+        assert_eq!(settle_exit::probes_sent(), expected);
+        return;
+    }
+    let test = "headless_contract::settle_audit_sends_the_engine_nothing_unless_probing";
+    for (mode, expected) in [
+        (None, "0"),
+        (Some("0"), "0"),
+        (Some("1"), "0"),
+        (Some("probe-await"), "2"),
+    ] {
+        settle_rows_with(test, mode, &[("IPTV_SETTLE_EXPECT_PROBES", expected)]);
+    }
+    // And nothing else in the crate reaches an engine: `lib.rs` has its one
+    // `control()` call from before the audit (`next_app_timer`), and the
+    // audit has the probe's.
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../iptv-test-headless/src");
+    let mut calls = Vec::new();
+    for entry in std::fs::read_dir(dir).unwrap() {
+        let path = entry.unwrap().path();
+        for (n, line) in std::fs::read_to_string(&path).unwrap().lines().enumerate() {
+            if line.contains(".control()") && !line.trim_start().starts_with("//") {
+                calls.push(format!(
+                    "{}:{}",
+                    path.file_name().unwrap().to_string_lossy(),
+                    n + 1
+                ));
+            }
+        }
+    }
+    calls.sort();
+    let files: Vec<_> = calls.iter().map(|c| c.split(':').next().unwrap()).collect();
+    assert_eq!(files, ["audit.rs", "lib.rs"], "{calls:?}");
 }

@@ -9,6 +9,8 @@ use std::sync::Arc;
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
+use crate::settle_exit::{self, Probe, exit_of};
+
 #[cfg(feature = "boundary-audit")]
 use iptv_runtime::boundary_delay::pending_delays;
 use nsh_core::NodeId;
@@ -150,64 +152,43 @@ impl Drop for Audit {
 // was idle and also when it was not idle but no batch came for QUIET, and
 // false at the SETTLE limit; `done()` drops that bool and nothing else says
 // which way it ended. So the wrapper times each step, reads the app clock and
-// the applied batch count around it, and (with `=probe`) asks the engine
+// the applied batch count around it, and with a probe mode asks the engine
 // whether it is idle right after the step. A row records those readings and
-// the exit they allow; `exit` is `undetermined` where they do not decide.
-// Rows carry the action name and the scenario only.
+// the exit they allow (`settle_exit::exit_of`); `exit` is `undetermined`
+// where they do not decide. Rows carry the action name and the scenario only.
+//
+// Modes of `IPTV_TEST_SETTLE_AUDIT`:
+//   `1`            readings only: no message is sent to the engine.
+//   `probe`        also sends the engine a flush as the step returns. THIS
+//                  CHANGES THE RUN: the flush makes the engine run what is
+//                  queued for it (no clock move), and when the next step
+//                  starts the test thread waits up to PROBE_GRACE (50 ms,
+//                  real time, never scaled) for the answer. A probe not
+//                  answered by then is `probe_unanswered`: the engine was
+//                  still busy. Use it to collect data, not to prove a fix.
+//   `probe-await`  as `probe`, but waits for the answer for as long as the
+//                  engine lives, so a row never depends on timing. For the
+//                  contract tests only: a test that parks the engine on the
+//                  test thread would wait for ever.
+//
+// Only the end of each step is classified. `long_press` and `drag` settle
+// more than once inside one step (press, hold, release), so an early quiet
+// exit in the middle of a step is not seen.
 // ---------------------------------------------------------------------------
 
-/// NSH's `QUIET` (`nsh-testing/src/headless/mod.rs`): a step that ended by the
-/// quiet fallback waited at least this long in real time. Private upstream, so
-/// `settle_exit_*` in `headless_contract.rs` pins both numbers to NSH.
-const SETTLE_QUIET: Duration = Duration::from_millis(100);
-/// How long a probe's answer is waited for when its row is written (probe mode
-/// only): an engine that has not answered by then was still busy.
+/// How long a probe's answer is waited for when its row is written, in mode
+/// `probe`: an engine that has not answered by then was still busy.
 const PROBE_GRACE: Duration = Duration::from_millis(50);
-/// NSH's `SETTLE`: the limit of one `settle()`.
-const SETTLE_LIMIT: Duration = Duration::from_secs(2);
 
-/// Why a step is judged to have ended, from the readings in a row.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum Exit {
-    Idle,
-    Quiet,
-    Limit,
-    Undetermined,
-}
-
-impl Exit {
-    pub(super) fn as_str(self) -> &'static str {
-        match self {
-            Self::Idle => "idle",
-            Self::Quiet => "quiet",
-            Self::Limit => "limit",
-            Self::Undetermined => "undetermined",
-        }
-    }
-}
-
-/// What the readings say about a step's exit, and what they rest on.
-/// `busy_after` is the engine's answer to a flush sent as the step returned:
-/// `Some(true)` for not idle, `None` when no probe ran or it was not answered.
-pub(super) fn exit_of(elapsed: Duration, busy_after: Option<bool>) -> (Exit, &'static str) {
-    if elapsed >= SETTLE_LIMIT {
-        // One settle waits this long only at its limit; several settles in
-        // one step (a dialog answered) can add up to it, which is rare.
-        (Exit::Limit, "over_limit")
-    } else if elapsed < SETTLE_QUIET {
-        // The quiet fallback waits QUIET in real time, so this was not it.
-        (Exit::Idle, "under_quiet")
-    } else {
-        match busy_after {
-            Some(true) => (Exit::Quiet, "probe_busy"),
-            Some(false) => (Exit::Idle, "probe_idle"),
-            None => (Exit::Undetermined, "unprobed"),
-        }
-    }
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ProbeMode {
+    Off,
+    Bounded,
+    Await,
 }
 
 struct SettleAudit {
-    probe: bool,
+    probe: ProbeMode,
     pending: Option<PendingStep>,
 }
 
@@ -230,18 +211,28 @@ pub(super) struct StepStart {
 impl SettleAudit {
     fn from_env() -> Option<Self> {
         let mode = std::env::var("IPTV_TEST_SETTLE_AUDIT").ok()?;
-        match mode.as_str() {
-            "" | "0" => None,
-            "probe" => Some(Self {
-                probe: true,
-                pending: None,
-            }),
-            _ => Some(Self {
-                probe: false,
-                pending: None,
-            }),
-        }
+        let probe = match mode.as_str() {
+            "" | "0" => return None,
+            "probe" => ProbeMode::Bounded,
+            "probe-await" => ProbeMode::Await,
+            _ => ProbeMode::Off,
+        };
+        Some(Self {
+            probe,
+            pending: None,
+        })
     }
+}
+
+/// The audit's only message to an engine. Nothing calls it unless a probe mode
+/// is on; `settle_exit::probes_sent` counts the calls.
+fn send_probe(inner: &nsh_testing::Headless) -> mpsc::Receiver<(bool, Instant)> {
+    settle_exit::count_probe();
+    let (tx, rx) = mpsc::channel();
+    inner.engine().control().flush(move |idle| {
+        let _ = tx.send((!idle, Instant::now()));
+    });
+    rx
 }
 
 impl Audit {
@@ -256,9 +247,8 @@ impl Audit {
         })
     }
 
-    /// Takes the readings after a step. With the probe on it also sends the
-    /// engine a flush and does not wait for the answer: the test thread loses
-    /// no time, and the answer is read when the next step starts.
+    /// Takes the readings after a step. In a probe mode it also sends the
+    /// engine a flush and does not wait for the answer here.
     pub(super) fn step_end(
         &mut self,
         inner: &nsh_testing::Headless,
@@ -269,13 +259,7 @@ impl Audit {
         let Some(settle) = self.settle.as_mut() else {
             return;
         };
-        let answer = settle.probe.then(|| {
-            let (tx, rx) = mpsc::channel();
-            inner.engine().control().flush(move |idle| {
-                let _ = tx.send((!idle, Instant::now()));
-            });
-            rx
-        });
+        let answer = (settle.probe != ProbeMode::Off).then(|| send_probe(inner));
         settle.pending = Some(PendingStep {
             action,
             elapsed: ended.duration_since(start.wall),
@@ -286,24 +270,32 @@ impl Audit {
         });
     }
 
-    /// Writes the row of the last step, once its probe has answered or the
-    /// next step (or the end of the scenario) comes.
+    /// Writes the row of the last step, once the next step (or the end of the
+    /// scenario) comes.
     fn finish_settle(&mut self) {
-        let Some(step) = self.settle.as_mut().and_then(|s| s.pending.take()) else {
+        let Some(settle) = self.settle.as_mut() else {
             return;
         };
-        let answered = step
-            .answer
-            .as_ref()
-            .and_then(|rx| rx.recv_timeout(PROBE_GRACE).ok());
-        let busy_after = answered.map(|(busy, _)| busy);
-        let (exit, basis) = exit_of(step.elapsed, busy_after);
+        let (mode, Some(step)) = (settle.probe, settle.pending.take()) else {
+            return;
+        };
+        let answered = step.answer.as_ref().and_then(|rx| match mode {
+            ProbeMode::Await => rx.recv().ok(),
+            _ => rx.recv_timeout(PROBE_GRACE).ok(),
+        });
+        let probe = if step.answer.is_some() {
+            Probe::sent(answered.map(|(busy, _)| busy))
+        } else {
+            Probe::None
+        };
+        let (exit, basis) = exit_of(step.elapsed, probe);
         let row = serde_json::json!({
             "section": "settle", "scenario": self.scenario, "action": step.action,
             "elapsed_us": u64::try_from(step.elapsed.as_micros()).unwrap_or(u64::MAX),
             "clock_us": u64::try_from(step.clock.as_micros()).unwrap_or(u64::MAX),
             "batches": step.batches,
-            "probe_busy": busy_after,
+            "probe_busy": answered.map(|(busy, _)| busy),
+            "probe_unanswered": probe == Probe::Unanswered,
             "probe_us": answered.map(|(_, at)| {
                 u64::try_from(at.saturating_duration_since(step.ended).as_micros()).unwrap_or(u64::MAX)
             }),
