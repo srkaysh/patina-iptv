@@ -53,6 +53,38 @@ try {
     foreach ($file in @('Patina.exe', 'libmpv-2.dll', 'vcruntime140.dll', 'vcruntime140_1.dll', 'LICENSE', 'notices/THIRD-PARTY.html', 'notices/components.json', 'notices/NOTICE-pyatv.md', 'notices/libmpv/licenses', 'notices/libmpv/components.json', 'notices/libmpv/sources.lock.json', 'notices/libmpv/SOURCE.txt', 'notices/libmpv/NOTICE.txt', 'notices/libmpv/build-config')) {
         if (!(Test-Path -LiteralPath (Join-Path $installed $file))) { throw "Installed file missing: $file" }
     }
+    # Windows releases include the opt-in VPN engine (PATINA_VPN=0 builds omit it).
+    # A package without it, or whose engine cannot load, must fail here.
+    $engine = Join-Path $installed 'iptv_tunnel.dll'
+    if ($env:PATINA_VPN -ne '0') {
+        foreach ($file in @('iptv_tunnel.dll', 'notices/native-crypto/BoringSSL-LICENSE.txt', 'notices/native-crypto/AWS-LC-LICENSE.txt')) {
+            $path = Join-Path $installed $file
+            if (!(Test-Path -LiteralPath $path) -or (Get-Item -LiteralPath $path).Length -eq 0) { throw "Installed VPN engine file missing or empty: $file" }
+        }
+        if (!("PatinaEngineProbe" -as [type])) {
+            Add-Type @"
+using System;
+using System.Runtime.InteropServices;
+public static class PatinaEngineProbe {
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)] private static extern IntPtr LoadLibraryExW(string name, IntPtr file, uint flags);
+    [DllImport("kernel32.dll", CharSet = CharSet.Ansi, SetLastError = true)] private static extern IntPtr GetProcAddress(IntPtr module, string name);
+    [DllImport("kernel32.dll")] private static extern bool FreeLibrary(IntPtr module);
+    // The flags the app loads it with: the DLL's own directory and System32, never PATH.
+    public static string Probe(string path) {
+        IntPtr module = LoadLibraryExW(path, IntPtr.Zero, 0x1000 | 0x100);
+        if (module == IntPtr.Zero) { return "load failed: " + Marshal.GetLastWin32Error(); }
+        try {
+            return GetProcAddress(module, "patina_tunnel_v1") == IntPtr.Zero ? "patina_tunnel_v1 is not exported" : "ok";
+        } finally { FreeLibrary(module); }
+    }
+}
+"@
+        }
+        $probe = [PatinaEngineProbe]::Probe($engine)
+        if ($probe -ne 'ok') { throw "Installed VPN engine is unusable: $probe" }
+    } elseif (Test-Path -LiteralPath $engine) {
+        throw 'Unexpected VPN engine in a package built without it.'
+    }
     if ((Get-Content -LiteralPath (Join-Path $installed 'patina-package') -Raw) -cne 'exe') {
         throw 'Installed package format marker is missing or incorrect.'
     }

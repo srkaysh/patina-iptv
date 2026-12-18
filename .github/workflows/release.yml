@@ -283,6 +283,8 @@ jobs:
       # This fresh job has no signing environment, build cache, or compiler.
       - name: Install, launch and uninstall the final Windows artifact
         shell: pwsh
+        env:
+          PATINA_VPN: '1'
         run: ./tools/ci/check-windows-package.ps1
   package:
     needs: [plan]
@@ -355,6 +357,7 @@ jobs:
           APPLE_ID: ${{ !(github.event_name == 'workflow_dispatch' && inputs.rehearsal) && secrets.APPLE_ID || '' }}
           APPLE_TEAM_ID: ${{ !(github.event_name == 'workflow_dispatch' && inputs.rehearsal) && secrets.APPLE_TEAM_ID || '' }}
           APPLE_APP_PASSWORD: ${{ !(github.event_name == 'workflow_dispatch' && inputs.rehearsal) && secrets.APPLE_APP_PASSWORD || '' }}
+          PATINA_VPN: '1'
         if: matrix.platform == 'macos'
         run: bash tools/ci/package-macos.sh
       - name: Signed iPad package

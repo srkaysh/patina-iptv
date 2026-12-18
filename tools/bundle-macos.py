@@ -13,8 +13,13 @@ and the bundled copy is checked to be that runtime's (by Mach-O UUID). Any
 other dylib the executable links (normally none) is taken from Homebrew as
 before, with the notices and source records described below.
 
+With `--engine`, the app-only VPN engine (libiptv_tunnel.dylib, built from
+crates/iptv-tunnel) joins them in Contents/Frameworks, where the app loads it
+by that exact path. It references only the system, gets an @rpath install name
+and is signed with the other dylibs, before the app.
+
 Usage (after `nsh package --target macos`):
-  python3 -I tools/bundle-macos.py --runtime target/mpv-runtime-macos target/package/Patina.app
+  python3 -I tools/bundle-macos.py [--engine libiptv_tunnel.dylib] --runtime target/mpv-runtime-macos target/package/Patina.app
   python3 -I tools/bundle-macos.py target/package/Patina.app   (Homebrew libmpv, development only)
 
 Needs Xcode's command line tools (otool, install_name_tool, codesign). It
@@ -58,6 +63,9 @@ _spec.loader.exec_module(media_runtime)
 # The unpacked pinned runtime, when given: its lib directory serves @rpath/
 # references the executable cannot resolve itself (it has no rpath yet).
 RUNTIME = None
+
+# The VPN engine's name in Contents/Frameworks; crates/iptv-app loads exactly this.
+ENGINE_NAME = "libiptv_tunnel.dylib"
 
 
 def run(*args):
@@ -235,6 +243,12 @@ def sign_sparkle(app):
 def main():
     global RUNTIME
     arguments = sys.argv[1:]
+    engine = None
+    if len(arguments) >= 2 and arguments[0] == "--engine":
+        engine = Path(arguments[1]).resolve()
+        arguments = arguments[2:]
+        if not engine.is_file():
+            sys.exit(f"no VPN engine at {engine}")
     if len(arguments) == 3 and arguments[0] == "--runtime":
         RUNTIME = Path(arguments[1]).resolve()
         media_runtime.read_manifest("macos", RUNTIME / "runtime.json")
@@ -323,6 +337,15 @@ def main():
         shutil.copyfile(real, dest)
         os.chmod(dest, 0o644)
         copies[real] = dest
+    if engine is not None:
+        dest = os.path.join(frameworks, ENGINE_NAME)
+        shutil.copyfile(engine, dest)
+        os.chmod(dest, 0o644)
+        # Local symbols only: the exported patina_tunnel_v1 stays.
+        run("strip", "-x", dest)
+        if "_patina_tunnel_v1" not in run("nm", "-gU", dest):
+            sys.exit(f"{engine} does not export patina_tunnel_v1")
+        copies[str(engine)] = dest
 
     def rewrite(path, is_exe):
         args = []

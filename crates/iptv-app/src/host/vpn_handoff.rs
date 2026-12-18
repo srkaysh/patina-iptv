@@ -15,10 +15,20 @@
 use iptv_runtime::Runtime;
 use zeroize::Zeroizing;
 
-#[cfg(any(target_os = "android", target_os = "linux"))]
+#[cfg(any(
+    target_os = "android",
+    target_os = "linux",
+    target_os = "macos",
+    windows
+))]
 use std::time::Duration;
 
-#[cfg(any(target_os = "android", target_os = "linux"))]
+#[cfg(any(
+    target_os = "android",
+    target_os = "linux",
+    target_os = "macos",
+    windows
+))]
 pub(crate) const SESSION_TTL: Duration = Duration::from_secs(300);
 
 /// An incoming payload submitted from the phone browser, paired with a
@@ -41,9 +51,19 @@ impl IncomingSubmission {
 pub(crate) struct HandoffSession {
     pub short_url: String,
     pub qr_svg: String,
-    #[cfg(any(target_os = "android", target_os = "linux"))]
+    #[cfg(any(
+        target_os = "android",
+        target_os = "linux",
+        target_os = "macos",
+        windows
+    ))]
     extend_tx: tokio::sync::mpsc::UnboundedSender<()>,
-    #[cfg(any(target_os = "android", target_os = "linux"))]
+    #[cfg(any(
+        target_os = "android",
+        target_os = "linux",
+        target_os = "macos",
+        windows
+    ))]
     _cancel_tx: tokio::sync::oneshot::Sender<()>,
     pub incoming: futures_channel::mpsc::UnboundedReceiver<IncomingSubmission>,
     pub expired: futures_channel::oneshot::Receiver<()>,
@@ -51,7 +71,12 @@ pub(crate) struct HandoffSession {
 
 impl HandoffSession {
     pub(crate) fn extend(&self) {
-        #[cfg(any(target_os = "android", target_os = "linux"))]
+        #[cfg(any(
+            target_os = "android",
+            target_os = "linux",
+            target_os = "macos",
+            windows
+        ))]
         let _ = self.extend_tx.send(());
     }
 }
@@ -66,9 +91,19 @@ impl HandoffSession {
         Self {
             short_url: "http://192.0.2.1:8080/s/test".to_owned(),
             qr_svg: String::new(),
-            #[cfg(any(target_os = "android", target_os = "linux"))]
+            #[cfg(any(
+                target_os = "android",
+                target_os = "linux",
+                target_os = "macos",
+                windows
+            ))]
             extend_tx: tokio::sync::mpsc::unbounded_channel().0,
-            #[cfg(any(target_os = "android", target_os = "linux"))]
+            #[cfg(any(
+                target_os = "android",
+                target_os = "linux",
+                target_os = "macos",
+                windows
+            ))]
             _cancel_tx: tokio::sync::oneshot::channel().0,
             incoming,
             expired,
@@ -93,7 +128,12 @@ impl IncomingSubmission {
     }
 }
 
-#[cfg(any(target_os = "android", target_os = "linux"))]
+#[cfg(any(
+    target_os = "android",
+    target_os = "linux",
+    target_os = "macos",
+    windows
+))]
 pub(crate) async fn start(runtime: &Runtime) -> Option<HandoffSession> {
     use std::sync::Arc;
     use tokio::net::TcpListener;
@@ -186,12 +226,22 @@ pub(crate) async fn start(runtime: &Runtime) -> Option<HandoffSession> {
     })
 }
 
-#[cfg(not(any(target_os = "android", target_os = "linux")))]
+#[cfg(not(any(
+    target_os = "android",
+    target_os = "linux",
+    target_os = "macos",
+    windows
+)))]
 pub(crate) async fn start(_runtime: &Runtime) -> Option<HandoffSession> {
     None
 }
 
-#[cfg(any(target_os = "android", target_os = "linux"))]
+#[cfg(any(
+    target_os = "android",
+    target_os = "linux",
+    target_os = "macos",
+    windows
+))]
 fn ct_eq(a: &[u8], b: &[u8]) -> bool {
     if a.len() != b.len() {
         return false;
@@ -203,7 +253,12 @@ fn ct_eq(a: &[u8], b: &[u8]) -> bool {
     diff == 0
 }
 
-#[cfg(any(target_os = "android", target_os = "linux"))]
+#[cfg(any(
+    target_os = "android",
+    target_os = "linux",
+    target_os = "macos",
+    windows
+))]
 fn local_lan_ipv4() -> Option<std::net::Ipv4Addr> {
     let sock = std::net::UdpSocket::bind(("0.0.0.0", 0)).ok()?;
     // RFC 5737 TEST-NET-1: asks the OS routing table for the default outbound
@@ -215,7 +270,12 @@ fn local_lan_ipv4() -> Option<std::net::Ipv4Addr> {
     }
 }
 
-#[cfg(any(target_os = "android", target_os = "linux"))]
+#[cfg(any(
+    target_os = "android",
+    target_os = "linux",
+    target_os = "macos",
+    windows
+))]
 async fn handle_connection(
     stream: &mut tokio::net::TcpStream,
     expected_path: &str,
@@ -384,34 +444,69 @@ async fn handle_connection(
     }
 }
 
-#[cfg(any(target_os = "android", target_os = "linux"))]
+#[cfg(any(
+    target_os = "android",
+    target_os = "linux",
+    target_os = "macos",
+    windows
+))]
 async fn write_response(
     stream: &mut tokio::net::TcpStream,
     status: &str,
     content_type: &str,
     body: &[u8],
 ) -> std::io::Result<()> {
-    use tokio::io::AsyncWriteExt;
-    let len = body.len().to_string();
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let mut response = Vec::with_capacity(body.len() + 256);
     for part in [
         b"HTTP/1.1 ".as_slice(),
         status.as_bytes(),
         b"\r\nContent-Type: ",
         content_type.as_bytes(),
         b"\r\nContent-Length: ",
-        len.as_bytes(),
+        body.len().to_string().as_bytes(),
         b"\r\nCache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\nX-Frame-Options: DENY\r\nConnection: close\r\n\r\n",
         body,
     ] {
-        stream.write_all(part).await?;
+        response.extend_from_slice(part);
     }
-    stream.flush().await
+    stream.write_all(&response).await?;
+    stream.shutdown().await?;
+    // Closing a socket that still holds unread request bytes makes macOS and
+    // Windows reset the connection and discard the reply the peer has not
+    // read yet. Take what the peer already sent so the reply is delivered.
+    let mut unread = 0;
+    // What a rejected POST left unread may be part of a profile: wipe it.
+    let mut sink = Zeroizing::new([0u8; 2048]);
+    let _ = tokio::time::timeout(Duration::from_secs(2), async {
+        while unread < 64 * 1024 {
+            match stream.read(&mut sink[..]).await {
+                Ok(0) | Err(_) => break,
+                Ok(n) => unread += n,
+            }
+        }
+    })
+    .await;
+    Ok(())
 }
 
-#[cfg(any(target_os = "android", target_os = "linux"))]
+#[cfg(any(
+    target_os = "android",
+    target_os = "linux",
+    target_os = "macos",
+    windows
+))]
 const SETUP_HTML: &str = include_str!("vpn_handoff.html");
 
-#[cfg(all(test, any(target_os = "android", target_os = "linux")))]
+#[cfg(all(
+    test,
+    any(
+        target_os = "android",
+        target_os = "linux",
+        target_os = "macos",
+        windows
+    )
+))]
 mod tests {
     use super::*;
     use futures_util::StreamExt;

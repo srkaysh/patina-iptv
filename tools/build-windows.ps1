@@ -25,6 +25,12 @@ try {
     if (!(Get-Command perl -ErrorAction SilentlyContinue)) {
         throw 'Install Strawberry Perl and put its perl/bin directory on PATH (SQLCipher builds OpenSSL).'
     }
+    # BoringSSL (the VPN engine's TLS, built by iptv-tunnel) uses CMake. The cmake crate
+    # otherwise asks vswhere for the newest Visual Studio and names its generator, which
+    # the CMake on the runner may not know ("Visual Studio 18 2026"). Ninja has no such name.
+    if (!$env:CMAKE_GENERATOR -and (Get-Command ninja -ErrorAction SilentlyContinue)) {
+        $env:CMAKE_GENERATOR = 'Ninja'
+    }
     & "$PSScriptRoot/fetch-mpv-windows.ps1"
     $env:PATH = "$(Join-Path $root 'target/mpv');$env:PATH"
     $profile = if ($Release) { 'release' } else { 'debug' }

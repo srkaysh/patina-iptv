@@ -102,7 +102,12 @@ pub(crate) fn ports(directory: PathBuf, _pairing_label: String) -> iptv_runtime:
         Some(key) => Ok(key.clone()),
         None => key_broker(path),
     });
-    #[cfg(any(target_os = "linux", target_os = "android"))]
+    #[cfg(any(
+        target_os = "linux",
+        target_os = "android",
+        target_os = "macos",
+        windows
+    ))]
     if !demo_profile {
         credential_key::vpn::control::attach(&directory, &mut ports);
     }

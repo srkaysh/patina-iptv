@@ -4,7 +4,8 @@
 rust: runs `cargo cyclonedx` (0.5.10) for the app and tunnel engine crates
 with every target enabled, so one document covers the Android, desktop,
 Windows and iPad dependency sets resolved in Cargo.lock: normal and build
-dependencies, no dev-dependencies. Build paths are replaced by paths relative
+dependencies, no dev-dependencies. The separately loaded tunnel engine ships
+for Android, Linux, macOS and Windows, and its graph is merged for all of them. Build paths are replaced by paths relative
 to the repository, and the NSH commit (a path dependency, so it has no
 registry checksum) is recorded.
 

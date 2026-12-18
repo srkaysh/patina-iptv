@@ -60,6 +60,12 @@ mod handoff {
     };
     use zeroize::Zeroizing;
 
+    /// The OS handle that carries the reserved port into the engine.
+    #[cfg(unix)]
+    pub type Handle = std::os::fd::OwnedFd;
+    #[cfg(windows)]
+    pub type Handle = std::os::windows::io::OwnedSocket;
+
     /// Policy derived from the authenticated client, independent of the URL.
     pub struct Policy(bool);
 
@@ -92,19 +98,22 @@ mod handoff {
         }
 
         /// Duplicate the reserved port for the isolated native engine.
-        #[cfg(unix)]
-        pub fn handoff(&self) -> io::Result<(std::os::fd::OwnedFd, Zeroizing<[u8; 64]>)> {
-            use std::os::fd::AsFd;
+        pub fn handoff(&self) -> io::Result<(Handle, Zeroizing<[u8; 64]>)> {
             let mut bytes = Zeroizing::new([0; 64]);
             for (chunk, token) in bytes.as_chunks_mut::<32>().0.iter_mut().zip(&self.0.tokens) {
                 chunk.copy_from_slice(token.as_bytes());
             }
-            Ok((self.0.listener.as_fd().try_clone_to_owned()?, bytes))
+            #[cfg(unix)]
+            let listener = std::os::fd::AsFd::as_fd(&self.0.listener).try_clone_to_owned()?;
+            // In-process duplicate of the socket (WSADuplicateSocket).
+            #[cfg(windows)]
+            let listener =
+                std::os::windows::io::AsSocket::as_socket(&self.0.listener).try_clone_to_owned()?;
+            Ok((listener, bytes))
         }
 
-        #[cfg(unix)]
-        pub fn receive(fd: std::os::fd::OwnedFd, bytes: &[u8; 64]) -> io::Result<Self> {
-            let listener = std::net::TcpListener::from(fd);
+        pub fn receive(handle: Handle, bytes: &[u8; 64]) -> io::Result<Self> {
+            let listener = std::net::TcpListener::from(handle);
             listener.set_nonblocking(true)?;
             let listener = TcpListener::from_std(listener)?;
             let token = |part: &[u8]| {
@@ -150,7 +159,7 @@ mod handoff {
 }
 
 #[cfg(feature = "vpn")]
-pub use handoff::Policy;
+pub use handoff::{Handle, Policy};
 
 #[cfg(all(test, feature = "vpn"))]
 mod tests {

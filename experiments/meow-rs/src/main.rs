@@ -182,7 +182,7 @@ async fn exercise(
 
 // The app test owns the other end of this private socket. No generated
 // keys in command arguments, files or console output.
-#[cfg(target_os = "linux")]
+#[cfg(unix)]
 fn app_peer() -> Check {
     use std::io::{Read, Write};
     use std::os::{fd::AsFd, unix::net::UnixStream};
@@ -194,8 +194,14 @@ fn app_peer() -> Check {
     control
         .peer_addr()
         .map_err(|_| "expected a private socket")?;
-    let mut peer = Peer::bind(FIXTURE)?;
-    let raw = config(&peer, FIXTURE);
+    // Linux gives the peer a documentation address in a private namespace. A host
+    // without namespaces, such as macOS, names one of its own non-loopback addresses.
+    let local = std::env::var("PATINA_TEST_LOCAL_IPV4")
+        .ok()
+        .and_then(|value| value.parse().ok())
+        .unwrap_or(FIXTURE);
+    let mut peer = Peer::bind(local)?;
+    let raw = config(&peer, local);
     control
         .write_all(&(raw.len() as u16).to_be_bytes())
         .and_then(|_| control.write_all(raw.as_bytes()))
@@ -217,7 +223,7 @@ fn app_peer() -> Check {
 
 #[tokio::main(worker_threads = 2)]
 async fn main() -> Check {
-    #[cfg(target_os = "linux")]
+    #[cfg(unix)]
     if std::env::args().nth(1).as_deref() == Some("--app-peer") {
         return app_peer();
     }

@@ -26,7 +26,7 @@ for pair in linux:x86_64-unknown-linux-gnu macos:aarch64-apple-darwin android:aa
 done
 # The loadable engine uses Cargo.lock directly. It never appears in the
 # generated runner graph, even for a package that ships both libraries.
-for triple in x86_64-unknown-linux-gnu aarch64-linux-android armv7-linux-androideabi x86_64-linux-android; do
+for triple in x86_64-unknown-linux-gnu aarch64-linux-android armv7-linux-androideabi x86_64-linux-android aarch64-apple-darwin x86_64-pc-windows-msvc; do
   cargo deny --locked --exclude-dev --manifest-path crates/iptv-tunnel/Cargo.toml \
     --target "$triple" --config deny.toml "${deny_checks[@]}"
 done

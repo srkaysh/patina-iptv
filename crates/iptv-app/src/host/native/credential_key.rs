@@ -58,6 +58,13 @@ fn catalog_entry() -> Result<Entry, keyring::Error> {
     )
 }
 
+/// The catalog key's Keychain (macOS) or Credential Manager (Windows) entry.
+/// The VPN profile key derives from it, so a library file key never suffices.
+#[cfg(all(any(target_os = "macos", windows), not(feature = "test-support")))]
+fn catalog_entry() -> Result<Entry, keyring::Error> {
+    Entry::new("org.iptv-rs.database", "catalog-v1")
+}
+
 /// Reads a provisioned key without opening the catalog's key lock or creating an entry.
 #[cfg(target_os = "linux")]
 pub(super) fn existing_database_key(directory: &Path) -> Result<DatabaseKey, Error> {
@@ -216,10 +223,9 @@ fn platform_key(
     decode_key(&secret)
 }
 
-#[cfg(all(
-    not(feature = "test-support"),
-    any(target_os = "linux", target_os = "macos", target_os = "ios", windows)
-))]
+// Also built for tests: the VPN profile key is vetted with it (vpn.rs).
+#[cfg(any(target_os = "linux", target_os = "macos", target_os = "ios", windows))]
+#[cfg_attr(feature = "test-support", allow(dead_code))]
 fn decode_key(secret: &[u8]) -> Result<DatabaseKey, Error> {
     let mut bytes = [0; 32];
     if secret.len() != bytes.len() * 2 {
@@ -487,5 +493,10 @@ mod tests {
     }
 }
 
-#[cfg(any(target_os = "android", target_os = "linux"))]
+#[cfg(any(
+    target_os = "android",
+    target_os = "linux",
+    target_os = "macos",
+    windows
+))]
 pub(crate) mod vpn;

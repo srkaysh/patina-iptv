@@ -100,6 +100,16 @@ class Sbom(unittest.TestCase):
         self.assertEqual(deps["path+file://./crates/iptv-tunnel#1.2.3"],
                          ["path+file://./crates/iptv-net#1.2.3", boring_ref])
 
+    def test_the_released_graph_names_the_engine_on_every_release_platform(self):
+        # `cargo cyclonedx --target all` sees a dependency only when its target table does,
+        # so a platform missing there would ship an engine its SBOM does not describe.
+        import tomllib
+        manifest = tomllib.loads((Path(__file__).resolve().parents[2] / "crates/iptv-tunnel/Cargo.toml").read_text())
+        engine = [cfg for cfg, table in manifest["target"].items() if "meow-proxy" in table.get("dependencies", {})]
+        self.assertEqual(len(engine), 1)
+        for platform in ('target_os = "android"', 'target_os = "linux"', 'target_os = "macos"', "windows"):
+            self.assertIn(platform, engine[0])
+
     def test_merge_rust_rejects_malformed_tunnel_document(self):
         app = document()
         for bad in (

@@ -38,6 +38,7 @@ jobs:
         shell: pwsh
         env:
           SMOKE_REPETITIONS: ${{ inputs.repetitions }}
+          PATINA_VPN: '1'
         run: |
           if ($env:SMOKE_REPETITIONS -notmatch '^[1-5]$') { throw 'Repetitions must be an integer from 1 to 5.' }
           $count = [int]$env:SMOKE_REPETITIONS

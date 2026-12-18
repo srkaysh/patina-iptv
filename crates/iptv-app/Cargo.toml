@@ -74,12 +74,6 @@ iptv-store-sqlite.workspace = true
 # Artwork headers (NSH's own probe is native only).
 imagesize = "0.15"
 
-[target.'cfg(any(target_os = "android", target_os = "linux"))'.dependencies]
-libloading = "0.8"
-iptv-net = { workspace = true, features = ["vpn"] }
-ring = "0.17"
-tempfile.workspace = true
-
 [target.'cfg(target_os = "android")'.dependencies]
 jni = "0.21"
 
@@ -88,6 +82,11 @@ jni = "0.21"
 libc = "0.2"
 
 [target.'cfg(any(target_os = "android", target_os = "linux", target_os = "macos", windows))'.dependencies]
+# The app-only VPN: the packaged engine loader and the encrypted profile.
+libloading = "0.8"
+iptv-net = { workspace = true, features = ["vpn"] }
+ring = "0.17"
+tempfile.workspace = true
 iptv-cast = { workspace = true, features = ["googlecast-streaming"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
@@ -140,6 +139,8 @@ keyring = { version = "3.6.3", default-features = false, features = ["apple-nati
 nsh-platform-windows = { workspace = true, features = ["svg", "webp"] }
 keyring = { version = "3.6.3", default-features = false, features = ["windows-native"] }
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
+# Identity of the profile lock file (vpn.rs), which std cannot read on stable Windows.
+same-file = "1"
 
 [build-dependencies]
 cc = "1"
