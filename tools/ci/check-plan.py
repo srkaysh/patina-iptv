@@ -58,6 +58,9 @@ STORE_WASM_STEPS = ("store-wasm-check", "store-wasm-clippy", "store-wasm-tests")
 # What the macOS parts move: the steps above only exist in the Linux plan, and macOS keeps app-build in core.
 MACOS_APP_PART_STEPS = ("app-tests", *APP_STACK_LINTS, "busy-guide-navigation", "busy-store-reader",
                         "native-gtk-lifecycle", "native-gtk-back-input")
+# Windows' full tier splits like macOS's, but its app part also ends with the app build, which
+# windows.yml's icon check needs; the native tier's parts are built by hand below.
+WINDOWS_APP_PART_STEPS = (*MACOS_APP_PART_STEPS[:1], "busy-guide-navigation", "busy-store-reader", "app-build")
 # Linux, in plan order. app-build stays the last step: test-support builds must never replace the final
 # production configuration.
 APP_PART_STEPS = ("app-tests", *STORE_WASM_STEPS, *APP_STACK_LINTS, "runtime-portable-tests", "busy-guide-navigation",
@@ -299,7 +302,7 @@ def plan(root=ROOT, release=False, tier="full", host="linux", test_threads=None,
                           "--", "--ignored", "--exact", "--format=pretty"))
     # Test-support builds must never replace the final production configuration.
     steps.extend(app_build_steps)
-    app_part = APP_PART_STEPS if host == "linux" else MACOS_APP_PART_STEPS
+    app_part = {"linux": APP_PART_STEPS, "windows": WINDOWS_APP_PART_STEPS}.get(host, MACOS_APP_PART_STEPS)
     if part == "app":
         return [check for check in steps if check["name"] in app_part]
     if part == "core":

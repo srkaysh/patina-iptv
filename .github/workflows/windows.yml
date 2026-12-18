@@ -24,7 +24,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        part: ${{ fromJSON(github.event_name == 'pull_request' && inputs.tier == 'native' && '["core","app"]' || '["all"]') }}
+        part: ${{ fromJSON('["core","app"]') }}
     runs-on: windows-2025
     timeout-minutes: 60
     steps:

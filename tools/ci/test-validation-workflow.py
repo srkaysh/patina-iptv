@@ -167,10 +167,8 @@ class Workflows(unittest.TestCase):
 
     def test_windows_pull_requests_split_native_checks(self):
         windows = (ROOT / ".github/workflows/windows.yml").read_text()
-        self.assertIn(
-            """fromJSON(github.event_name == 'pull_request' && inputs.tier == 'native' && '["core","app"]' || '["all"]')""",
-            windows,
-        )
+        # The full tier (master merges, releases) splits the same way.
+        self.assertIn("""part: ${{ fromJSON('["core","app"]') }}""", windows)
         self.assertIn("WINDOWS_CHECK_PART: ${{ matrix.part }}", windows)
         self.assertIn("-Part $env:WINDOWS_CHECK_PART", windows)
         self.assertIn("Verify Windows executable icon and generated runner lock\n        if: matrix.part != 'core'", windows)
