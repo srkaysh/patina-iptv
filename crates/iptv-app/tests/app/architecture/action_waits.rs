@@ -73,7 +73,7 @@ fn waits_before_input(body: &str) -> bool {
 
 /// The sites in `source` that call a raw NSH input action around the wrapper:
 /// `DerefMut::deref_mut(&mut app).type_text(…)`, `(*app).type_text(…)`, or a
-/// `deref_mut` whose result is kept and so can be aimed at anything later.
+/// `deref_mut` or `&mut *` whose result is kept and so can be aimed at anything later.
 fn raw_input_calls(source: &str) -> Vec<String> {
     let tokens = rust_tokens(source);
     let mut hits = Vec::new();
@@ -87,6 +87,13 @@ fn raw_input_calls(source: &str) -> Vec<String> {
                 Some(name) => hits.push(format!("deref_mut(…).{name}(…)")),
                 None => hits.push("deref_mut(…) kept as a raw handle".to_owned()),
             }
+        }
+        // `&mut *app` and `&mut **app` take a raw handle that can be aimed at
+        // anything later (`let raw = &mut *app; raw.type_text(..)`). No test
+        // reborrows through a deref, so any such form is rejected.
+        if tokens[i] == "&" && tokens.get(i + 1) == Some(&"mut") && tokens.get(i + 2) == Some(&"*")
+        {
+            hits.push("`&mut *` reborrow kept as a raw handle".to_owned());
         }
         // `(*app).action(` and `(**app).action(`.
         if tokens[i] == "(" {
@@ -147,8 +154,10 @@ fn raw_input_detector_catches_deref_forms_and_kept_handles() {
         (*app).press(\"id:b\").unwrap();
         (**app).submit(\"id:f\").unwrap();
         let raw = app.deref_mut();
+        let raw = &mut *app;
+        let raw = &mut **app;
     ";
-    assert_eq!(raw_input_calls(source).len(), 4);
+    assert_eq!(raw_input_calls(source).len(), 6);
 
     let allowed = "
         std::ops::DerefMut::deref_mut(&mut app)
