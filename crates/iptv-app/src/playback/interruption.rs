@@ -1,8 +1,8 @@
 //! The host's audio interruptions (#88): Android's `audio` player event
 //! (the audio focus lost or back, the headphones' route gone) applied by
-//! the core's policy (`iptv_core::interruption`) to the player that is
-//! heard: the full-screen one, or multiview's heard tile (the others are
-//! muted; focus never moves the sound, #135). Desktop player windows get
+//! the core's policy (`iptv_core::interruption`) to every player whose sound
+//! is on (#1199): the full-screen one, or multiview's tiles with sound on
+//! (the others are muted; focus never moves the sound, #135). Desktop player windows get
 //! no such event. It only pauses and resumes: a stream the viewer stopped stays
 //! stopped, and resuming opens no stream.
 
@@ -10,24 +10,40 @@ use iptv_player_mpv::AudioChange;
 use iptv_presentation::interruption::Response;
 use nsh_core::prelude::*;
 
-/// The heard player: its surface, and multiview's tile on it while the
-/// grid shows (its pause is the tile's own; otherwise `ui.playback.paused`).
+/// A player whose sound is on: its surface, and multiview's tile on it
+/// while the grid shows (its pause is the tile's own; otherwise
+/// `ui.playback.paused`).
 #[derive(Clone, Copy, PartialEq)]
 struct Heard {
     surface: usize,
     tile: Option<usize>,
 }
 
-fn heard(ui: nsh_core::prelude::Owner) -> Heard {
-    let surface = (0..crate::playback::player::SURFACES)
-        .find(|&s| crate::playback::multiview::audible(ui, s))
-        .unwrap_or(0);
-    let tile = if crate::root::multiview::is_open(ui) {
-        crate::root::multiview::tile_on(ui, surface)
-    } else {
-        None
-    };
-    Heard { surface, tile }
+/// Every player whose sound is on (the sound owner's answer, asked per
+/// surface): the full-screen one, or multiview's tiles. Desktop player
+/// windows get no such event. With none on, the full-screen one stands for
+/// them, as the policy needs a stream to follow.
+fn heard(ui: nsh_core::prelude::Owner) -> Vec<Heard> {
+    let open = crate::root::multiview::is_open(ui);
+    let mut all: Vec<Heard> = (0..crate::playback::player::SURFACES)
+        .filter(|&s| crate::root::player_windows::on_surface(ui, s).is_none())
+        .filter(|&s| crate::playback::multiview::audible(ui, s))
+        .map(|surface| Heard {
+            surface,
+            tile: if open {
+                crate::root::multiview::tile_on(ui, surface)
+            } else {
+                None
+            },
+        })
+        .collect();
+    if all.is_empty() {
+        all.push(Heard {
+            surface: 0,
+            tile: None,
+        });
+    }
+    all
 }
 
 fn paused(ui: nsh_core::prelude::Owner, heard: Heard) -> bool {
@@ -61,26 +77,31 @@ fn stream(owner: Owner, heard: Heard) -> u64 {
 }
 
 /// The host reported `change` on `surface`'s player. Every mounted player
-/// reports the one host-wide change: surface 0's report is applied.
+/// reports the one host-wide change: surface 0's report is applied, to
+/// every player whose sound is on (the first one is the policy's stream).
 pub fn on_change(ui: nsh_core::prelude::Owner, surface: usize, change: AudioChange) {
     if surface != 0 {
         return;
     }
     untracked(|| {
-        let heard = heard(ui);
-        let id = stream(ui, heard);
-        let playing = id != 0 && !paused(ui, heard);
+        let all = heard(ui);
+        let first = all[0];
+        let id = stream(ui, first);
+        let playing = id != 0 && all.iter().any(|h| !paused(ui, *h));
         let response =
             crate::root::player::report_interruption(ui, change.interruption(), id, playing);
         log::info!(
-            "iptv audio: {} on surface {} -> {response:?}",
+            "iptv audio: {} on surface {} (and {} more) -> {response:?}",
             change.wire(),
-            heard.surface
+            first.surface,
+            all.len() - 1
         );
-        match response {
-            Some(Response::Pause) => set_paused(ui, heard, true),
-            Some(Response::Resume) => set_paused(ui, heard, false),
-            None => {}
+        for heard in all {
+            match response {
+                Some(Response::Pause) => set_paused(ui, heard, true),
+                Some(Response::Resume) => set_paused(ui, heard, false),
+                None => {}
+            }
         }
     });
 }
@@ -98,11 +119,16 @@ pub fn viewer_acted(owner: Owner) {
 pub fn bind(ui: nsh_core::prelude::Owner) {
     // Only a change of what is heard or its pause: not every grid move.
     let now = computed(move || {
-        let heard = heard(ui);
-        (paused(ui, heard), stream(ui, heard))
+        let all = heard(ui);
+        let first = all[0];
+        (
+            all.iter().all(|h| paused(ui, *h)),
+            stream(ui, first),
+            all.len(),
+        )
     });
     effect(move || {
-        let (paused, id) = now.get();
+        let (paused, id, _) = now.get();
         crate::root::player::command(
             ui,
             crate::root::player::PlayerCommand::ObservedInterruption {

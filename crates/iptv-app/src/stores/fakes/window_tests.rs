@@ -1116,7 +1116,10 @@ fn assert_missing_playback_facts(window: Owner) {
         window,
         "synthetic"
     ));
-    assert!(!root::player_windows::is_surface_sounding(window, 1));
+    assert!(!root::player_windows::is_on(
+        window,
+        iptv_presentation::heard::Player::Main
+    ));
     assert!(!root::multiview::is_open(window));
     assert!(!root::multiview::picker_is_open(window));
 

@@ -3,7 +3,12 @@
 //! One [`PlayerWindowsStore`] handle is shared by the main window and every
 //! secondary player window so audio ownership, surface allocation, and volume /
 //! pause / delay sync observe the same reactive workspace.
+//!
+//! It also holds the one owner of which players have their sound on (#1199):
+//! [`Heard`], across the main player, every multiview tile and every window.
+//! Views, the interruption handling and each surface's mute only ask it.
 
+use iptv_presentation::heard::{Heard, Player};
 use iptv_presentation::playback_windows::{Session, SessionId, Workspace};
 use iptv_presentation::sound::Volume;
 use nsh_core::prelude::*;
@@ -12,8 +17,10 @@ use nsh_core::prelude::*;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum WindowCommand {
     OpenIdle(String),
-    Listen(SessionId),
-    ListenToMain,
+    /// Listen to this on `Player`: it is heard alone.
+    ListenOnly(Player),
+    /// `Player`'s sound on or off, the others' unchanged.
+    SetSound(Player, bool),
     SetPaused(SessionId, bool),
     SetVolume(SessionId, Volume),
     SetAudioDelay(SessionId, i32),
@@ -27,6 +34,8 @@ pub(crate) enum WindowCommand {
 #[derive(Clone, Copy)]
 pub(crate) struct PlayerWindowsStore {
     workspace: Signal<Workspace<String>>,
+    /// Which players have their sound on: the one owner of the rule.
+    heard: Signal<Heard<Player>>,
     // An idle window opened and closed during PIN entry also supersedes
     // the provisional session awaiting authorization.
     rolled_back: Stored<Option<SessionId>>,
@@ -36,6 +45,7 @@ impl PlayerWindowsStore {
     pub(crate) fn new() -> Self {
         Self {
             workspace: signal(Workspace::default()),
+            heard: signal(Heard::new(Player::Main)),
             rolled_back: stored(None),
         }
     }
@@ -69,25 +79,25 @@ impl PlayerWindowsStore {
             .with_untracked(|w| w.on_surface(surface).cloned())
     }
 
-    pub(crate) fn audible(self) -> Option<SessionId> {
-        self.workspace.with(Workspace::audible)
+    /// The one owner's state (reactive): which players have their sound on.
+    pub(crate) fn heard(self) -> Heard<Player> {
+        self.heard.get()
     }
 
-    pub(crate) fn audible_untracked(self) -> Option<SessionId> {
-        self.workspace.with_untracked(Workspace::audible)
+    /// Takes over the owner's state a step changed (a multiview step).
+    pub(crate) fn set_heard(self, heard: Heard<Player>) {
+        if self.heard.with_untracked(|h| *h != heard) {
+            self.heard.set(heard);
+        }
     }
 
-    pub(crate) fn is_audible(self, id: SessionId) -> bool {
-        self.workspace.with(|w| {
-            w.audible() == Some(id) && w.sessions().iter().any(|s| s.id == id && !s.volume.muted)
-        })
-    }
-
-    pub(crate) fn is_surface_sounding(self, surface: usize) -> bool {
-        self.workspace.with(|w| {
-            w.on_surface(surface)
-                .is_some_and(|s| w.audible() == Some(s.id) && !s.volume.muted)
-        })
+    /// Whether `player` can have a sound: a window that plays nothing has
+    /// none.
+    fn can_sound(self, player: Player) -> bool {
+        match player {
+            Player::Window(id) => self.workspace.with_untracked(|w| w.plays(id)),
+            _ => true,
+        }
     }
 
     pub(crate) fn is_playing_channel(self, key: &str) -> bool {
@@ -138,12 +148,22 @@ impl PlayerWindowsStore {
                     }
                 });
             }
-            WindowCommand::Listen(id) => self.workspace.update(|w| w.listen(id)),
-            WindowCommand::ListenToMain => self.workspace.update(|w| w.listen_to_main()),
+            WindowCommand::ListenOnly(player) => {
+                if self.can_sound(player) {
+                    self.heard.update(|h| {
+                        h.listen_only(player);
+                    });
+                }
+            }
+            WindowCommand::SetSound(player, on) => self.set_sound(player, on),
             WindowCommand::SetPaused(id, paused) => {
                 self.workspace.update(|w| w.set_paused(id, paused))
             }
             WindowCommand::SetVolume(id, volume) => {
+                // Its level is the window's; its Mute is its sound on or
+                // off, the owner's: unmuting takes the sound (the others
+                // unchanged) and muting gives it up.
+                self.set_sound(Player::Window(id), !volume.muted);
                 self.workspace.update(|w| w.set_volume(id, volume))
             }
             WindowCommand::SetAudioDelay(id, delay) => {
@@ -153,9 +173,42 @@ impl PlayerWindowsStore {
                 self.workspace.update(|w| w.set_compact(id, compact))
             }
             WindowCommand::Retarget(id, key) => self.workspace.update(|w| w.retarget(id, key)),
-            WindowCommand::Stop(id) => self.workspace.update(|w| w.stop(id)),
-            WindowCommand::Close(id) => self.workspace.update(|w| w.close(id)),
+            // A window closed or stopped gives up its sound (`window_gone`
+            // first, with the caller's own knowledge of who else is there).
+            WindowCommand::Stop(id) => {
+                self.window_gone(id, Player::Main, &|_| false);
+                self.workspace.update(|w| w.stop(id));
+            }
+            WindowCommand::Close(id) => {
+                self.window_gone(id, Player::Main, &|_| false);
+                self.workspace.update(|w| w.close(id));
+            }
         }
+    }
+
+    /// `player`'s sound on or off, the others' unchanged; a window that
+    /// plays nothing has none to turn on.
+    fn set_sound(self, player: Player, on: bool) {
+        if self.heard.with_untracked(|h| h.is_on(player)) != on && (!on || self.can_sound(player)) {
+            self.heard.update(|h| h.set_on(player, on));
+        }
+    }
+
+    /// The window `id` closed or stopped: its sound goes, and the last one
+    /// on goes back to the player heard before it that is still there.
+    pub(crate) fn window_gone(
+        self,
+        id: SessionId,
+        fallback: Player,
+        present: &dyn Fn(Player) -> bool,
+    ) {
+        let workspace = self.workspace;
+        self.heard.update(|h| {
+            h.gone(Player::Window(id), fallback, |p| match p {
+                Player::Window(w) => workspace.with_untracked(|ws| ws.plays(w)),
+                other => present(other),
+            })
+        });
     }
 }
 
@@ -211,14 +264,21 @@ mod tests {
         assert!(store.is_playing_channel("ch-1"));
 
         let session = store.sessions_untracked().pop().unwrap();
-        store.command(WindowCommand::Listen(session.id));
-        assert_eq!(store.audible(), Some(session.id));
-        assert!(store.is_audible(session.id));
-        assert!(store.is_surface_sounding(session.surface));
+        let window = Player::Window(session.id);
+        assert!(
+            !store.heard().is_on(window),
+            "a new window starts with its sound off"
+        );
+        store.command(WindowCommand::ListenOnly(window));
+        assert!(store.heard().alone(window));
+        assert!(
+            !store.heard().is_on(Player::Main),
+            "Listen to this: the main player's off"
+        );
 
-        store.command(WindowCommand::ListenToMain);
-        assert_eq!(store.audible(), None);
-        assert!(!store.is_audible(session.id));
+        store.command(WindowCommand::ListenOnly(Player::Main));
+        assert!(!store.heard().is_on(window));
+        assert!(store.heard().alone(Player::Main));
 
         store.command(WindowCommand::Close(session.id));
         assert!(!store.any_open());

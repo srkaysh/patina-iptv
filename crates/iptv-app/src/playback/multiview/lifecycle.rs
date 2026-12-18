@@ -160,7 +160,16 @@ pub fn bind(ui: nsh_core::prelude::Owner) {
 /// and a list picking a tile closes.
 pub fn collapse(ui: nsh_core::prelude::Owner) {
     let heard = crate::root::multiview::state_untracked(ui).map(|m| {
-        let tile = &m.tiles()[m.heard_index()];
+        // The first tile with its sound on keeps playing, else the one on
+        // surface 0.
+        let heard = crate::root::player_windows::heard_untracked(ui);
+        let at = m
+            .tiles()
+            .iter()
+            .position(|t| heard.is_on(iptv_presentation::heard::Player::Tile(t.id())))
+            .or_else(|| m.tile_on(0))
+            .unwrap_or(0);
+        let tile = &m.tiles()[at];
         (m.detour().is_some(), tile.channel, tile.surface)
     });
     if heard.is_none() {
@@ -267,7 +276,6 @@ mod tests {
             let step = multiview
                 .step(
                     false,
-                    false,
                     [false; crate::playback::player::SURFACES],
                     MultiviewStep::Add,
                 )
@@ -275,7 +283,6 @@ mod tests {
             assert_eq!(step.outcome, Outcome::PickChannel);
             let step = multiview
                 .step(
-                    false,
                     false,
                     [false; crate::playback::player::SURFACES],
                     MultiviewStep::Picked {
@@ -391,12 +398,11 @@ mod tests {
             });
             let surfaces = [false; crate::playback::player::SURFACES];
             let step = multiview
-                .step(false, false, surfaces, MultiviewStep::Add)
+                .step(false, surfaces, MultiviewStep::Add)
                 .expect("an open grid accepts Add");
             assert_eq!(step.outcome, Outcome::PickChannel);
             multiview
                 .step(
-                    false,
                     false,
                     surfaces,
                     MultiviewStep::Picked {
@@ -406,7 +412,7 @@ mod tests {
                 )
                 .expect("the grid receives the selected channel");
             let step = multiview
-                .step(false, false, surfaces, MultiviewStep::Add)
+                .step(false, surfaces, MultiviewStep::Add)
                 .expect("a two-tile grid accepts another Add");
             assert_eq!(step.outcome, Outcome::PickChannel);
             multiview.picker_command(crate::root::multiview::PickerCommand::Open {
@@ -501,11 +507,10 @@ mod tests {
             });
             let surfaces = [false; crate::playback::player::SURFACES];
             multiview
-                .step(false, false, surfaces, MultiviewStep::Add)
+                .step(false, surfaces, MultiviewStep::Add)
                 .expect("an open grid accepts Add");
             multiview
                 .step(
-                    false,
                     false,
                     surfaces,
                     MultiviewStep::Picked {
@@ -515,7 +520,7 @@ mod tests {
                 )
                 .expect("the grid receives the selected channel");
             multiview
-                .step(false, false, surfaces, MultiviewStep::Add)
+                .step(false, surfaces, MultiviewStep::Add)
                 .expect("a two-tile grid accepts another Add");
             multiview.picker_command(crate::root::multiview::PickerCommand::Open {
                 group: iptv_presentation::lists::ListId::All,

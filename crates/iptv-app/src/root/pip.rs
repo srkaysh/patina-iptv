@@ -25,7 +25,7 @@ pub(crate) fn build_pip_store(owner: Owner, is_main_window: bool) -> PipStore {
                 crate::root::player::try_player(owner).and_then(|p| p.main().size.get())
             }),
             listen_choice: Rc::new(move || crate::wiring::listen::choice(owner)),
-            listen_heard: Rc::new(move || crate::wiring::listen::heard(owner)),
+            listen_heard: Rc::new(move || crate::wiring::listen::heard_alone(owner)),
             listen_sounding: Rc::new(move || crate::wiring::listen::sounding(owner)),
             listen_select: Rc::new(move || crate::wiring::listen::listen(owner)),
             toggle_paused: Rc::new(move || {

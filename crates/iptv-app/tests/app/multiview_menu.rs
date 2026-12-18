@@ -319,6 +319,7 @@ fn the_tile_menu_is_a_side_panel_with_pause_and_search_and_add() {
             "Change channel",
             "Pause",
             "Listen to this",
+            "Sound on",
             "Enlarge screen",
             "Full screen",
             "Remove screen"

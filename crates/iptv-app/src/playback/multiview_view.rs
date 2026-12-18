@@ -16,6 +16,7 @@ use crate::kit::i18n::{tr, trf};
 mod chrome;
 mod menu;
 
+use iptv_presentation::heard::Player;
 use iptv_presentation::multiview::{Dialog, WARNING_CHOICES, WarningChoice};
 
 use nsh_core::prelude::*;
@@ -158,11 +159,11 @@ fn tile(store: MultiviewStore, kit: Kit, touch: TouchHook, index: usize) -> impl
         with_state(store, |m| m.tiles().get(index).is_some_and(|t| t.paused)).unwrap_or(false)
     };
     let several = move || with_state(store, |m| m.tiles().len() > 1).unwrap_or(false);
-    // Heard: the session's heard tile, unless a player window beside
-    // multiview has the sound (#459).
+    // Heard: this tile's sound is on, as the one owner of the sound says.
     let heard = move || {
-        with_state(store, |m| m.heard_index() == index).unwrap_or(false)
-            && !(store.hooks().other_window_audible)()
+        with_state(store, |m| m.tiles().get(index).map(|t| t.id()))
+            .flatten()
+            .is_some_and(|id| (store.hooks().sound_on)(Player::Tile(id)))
     };
     let accent = move || kit.with_theme(|t| t.accent.main);
     let panel = move || tint(kit.with_theme(|t| t.background.panel), PANEL_ALPHA);
@@ -285,7 +286,8 @@ fn tile(store: MultiviewStore, kit: Kit, touch: TouchHook, index: usize) -> impl
                 .py(px(4.0))
                 .rounded(px(RADIUS))
                 .bg(panel)
-                .pointer_events(PointerEvents::None)
+                // Only the speaker, a button, takes a press.
+                .pointer_events(PointerEvents::BoxNone)
                 .child(
                     text(move || {
                         (store.hooks().guide_data)();
@@ -307,24 +309,41 @@ fn tile(store: MultiviewStore, kit: Kit, touch: TouchHook, index: usize) -> impl
                         .text_size(px(OSD_DETAIL))
                         .text_color(rgb(WHITE))
                 }))
-                // Which tile is heard: its speaker, the others' muted.
+                // Which tiles are heard: their speaker, the others' muted.
+                // A tap on it is Sound on / Sound off on this tile.
                 .child(when(
                     move || several() && heard(),
                     move || {
                         let muted = move || (store.hooks().is_local_muted)();
-                        svg(move || icons::src(if muted() { Icon::Muted } else { Icon::Volume }))
+                        let toggle = store.hooks().toggle_sound.clone();
+                        view()
                             .test_id("multiview-heard")
-                            .size(px(OSD_DETAIL + 2.0))
-                            .text_color(rgb(WHITE))
+                            .role(AccessibilityRole::Button)
+                            .label(move || tr("Sound off"))
+                            .on_press(move || toggle(index))
+                            .child(
+                                svg(move || {
+                                    icons::src(if muted() { Icon::Muted } else { Icon::Volume })
+                                })
+                                .size(px(OSD_DETAIL + 2.0))
+                                .text_color(rgb(WHITE)),
+                            )
                     },
                 ))
                 .child(when(
                     move || several() && !heard(),
-                    || {
-                        svg(icons::src(Icon::Muted))
+                    move || {
+                        let toggle = store.hooks().toggle_sound.clone();
+                        view()
                             .test_id("multiview-muted")
-                            .size(px(OSD_DETAIL + 2.0))
-                            .text_color(tint(WHITE, TEXT_SECONDARY_ALPHA))
+                            .role(AccessibilityRole::Button)
+                            .label(move || tr("Sound on"))
+                            .on_press(move || toggle(index))
+                            .child(
+                                svg(icons::src(Icon::Muted))
+                                    .size(px(OSD_DETAIL + 2.0))
+                                    .text_color(tint(WHITE, TEXT_SECONDARY_ALPHA)),
+                            )
                     },
                 )),
         )

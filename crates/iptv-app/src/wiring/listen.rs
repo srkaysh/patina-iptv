@@ -1,8 +1,8 @@
-//! Which player is heard (#135): exactly one at a time, chosen with a
-//! visible Listen to this and never moved by focus. The state is the
-//! core's: multiview's heard tile (`iptv_core::multiview`) and the
-//! desktop's player windows (`iptv_presentation::playback_windows`); this says
-//! what a player shows and acts on its Listen to this.
+//! Which players are heard (#135, #1199): each player has its own sound on
+//! or off, chosen with a visible Listen to this (heard alone) or Sound on /
+//! Sound off, and never moved by focus. The state is the one owner's
+//! (`iptv_presentation::heard`, held by the player windows' store); this
+//! says what a player shows and acts on its Listen to this.
 //!
 //! While several players play at once ([`choice`]) each shows whether it
 //! is heard: multiview's tiles a speaker or a muted badge
@@ -30,11 +30,20 @@ pub fn heard(ui: nsh_core::prelude::Owner) -> bool {
         .is_some_and(|surface| crate::playback::multiview::audible(ui, surface))
 }
 
+/// Whether `ui`'s own player is the only one with its sound on: it then
+/// offers no Listen to this (any other player heard, or its own sound off,
+/// and it does).
+pub fn heard_alone(ui: nsh_core::prelude::Owner) -> bool {
+    crate::root::player::surface(ui)
+        .and_then(|surface| crate::root::player_windows::player_on(ui, surface))
+        .is_some_and(|player| crate::root::player_windows::heard_alone(ui, player))
+}
+
 /// Whether `ui`'s own player sounds: heard and not muted by its Mute.
 pub fn sounding(ui: nsh_core::prelude::Owner) -> bool {
     match crate::root::player::surface(ui) {
-        Some(0) => heard(ui) && !crate::root::media::is_muted(ui),
-        Some(surface) => crate::root::player_windows::is_surface_sounding(ui, surface),
+        Some(0) => heard(ui) && !crate::root::media::is_local_muted(ui),
+        Some(_) => heard(ui),
         None => false,
     }
 }
@@ -47,21 +56,16 @@ pub fn listen(ui: nsh_core::prelude::Owner) {
     };
     log::info!("iptv sound: listening to surface {surface}");
     crate::root::chrome::touched(ui);
-    if surface == 0 {
-        batch(|| {
-            crate::root::player_windows::command(
-                ui,
-                crate::root::player_windows::WindowCommand::ListenToMain,
-            );
-            crate::root::media::unmute_if_muted(ui);
-        });
+    let Some(player) = untracked(|| crate::root::player_windows::player_on(ui, surface)) else {
         return;
-    }
-    let id = crate::root::player_windows::on_surface_untracked(ui, surface).map(|s| s.id);
-    if let Some(id) = id {
+    };
+    batch(|| {
         crate::root::player_windows::command(
             ui,
-            crate::root::player_windows::WindowCommand::Listen(id),
+            crate::root::player_windows::WindowCommand::ListenOnly(player),
         );
-    }
+        if surface == 0 {
+            crate::root::media::unmute_if_muted(ui);
+        }
+    });
 }

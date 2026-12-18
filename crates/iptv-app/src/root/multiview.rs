@@ -21,9 +21,11 @@ pub(crate) fn build_multiview_store(owner: Owner) -> MultiviewStore {
         data_version: Rc::new(move || crate::root::shared::data_version(owner)),
         guide_data: Rc::new(move || crate::root::shared::guide_data(owner)),
         any_overlay_open: Rc::new(move || crate::wiring::navigation::any_overlay_open(owner)),
-        other_window_audible: Rc::new(move || {
-            crate::root::player_windows::audible(owner).is_some()
-        }),
+        heard: Rc::new(move || crate::root::player_windows::heard_untracked(owner)),
+        set_heard: Rc::new(move |heard| crate::root::player_windows::set_heard(owner, heard)),
+        window_plays: Rc::new(move |id| crate::root::player_windows::window_plays(owner, id)),
+        sound_on: Rc::new(move |player| crate::root::player_windows::is_on(owner, player)),
+        heard_alone: Rc::new(move |player| crate::root::player_windows::heard_alone(owner, player)),
         is_local_muted: Rc::new(move || crate::root::media::is_local_muted(owner)),
         channel_number: Rc::new(move |ch| crate::guide::lists::shown_number(owner, ch)),
         channel_name: Rc::new(move |ch| {
@@ -58,6 +60,7 @@ pub(crate) fn build_multiview_store(owner: Owner) -> MultiviewStore {
         add: Rc::new(move || crate::playback::multiview::add(owner)),
         exit: Rc::new(move || crate::playback::multiview::exit(owner)),
         listen: Rc::new(move |index| crate::playback::multiview::listen(owner, index)),
+        toggle_sound: Rc::new(move |index| crate::playback::multiview::toggle_sound(owner, index)),
         toggle_enlarge: Rc::new(move |index| {
             crate::playback::multiview::toggle_enlarge(owner, index)
         }),
@@ -108,8 +111,19 @@ pub(crate) fn begin_pick(owner: Owner, channel: usize) -> Option<PickAdmission> 
     store(owner).and_then(|s| s.begin_pick(channel))
 }
 
-pub(crate) fn audible_surface(owner: Owner) -> Option<usize> {
-    store(owner).and_then(|s| s.audible_surface())
+/// The id of the tile on `surface`, as the sound owner keys it (reactive).
+pub(crate) fn tile_id_on(owner: Owner, surface: usize) -> Option<u32> {
+    state(owner).and_then(|m| m.tile_on(surface).map(|t| m.tiles()[t].id()))
+}
+
+/// Whether a tile has this id.
+pub(crate) fn has_tile_untracked(owner: Owner, id: u32) -> bool {
+    state_untracked(owner).is_some_and(|m| m.tiles().iter().any(|t| t.id() == id))
+}
+
+/// The tile the sound goes back to when the last one heard goes.
+pub(crate) fn fallback_tile_untracked(owner: Owner) -> Option<u32> {
+    state_untracked(owner).and_then(|m| m.fallback())
 }
 
 pub(crate) fn tile_on(owner: Owner, surface: usize) -> Option<usize> {
@@ -175,17 +189,9 @@ mod sports_tests {
                 )
             };
             let provisional = || {
+                step(owner, false, [false; MAX_SURFACES], MultiviewStep::Add).unwrap();
                 step(
                     owner,
-                    false,
-                    false,
-                    [false; MAX_SURFACES],
-                    MultiviewStep::Add,
-                )
-                .unwrap();
-                step(
-                    owner,
-                    false,
                     false,
                     [false; MAX_SURFACES],
                     MultiviewStep::Picked {
@@ -234,7 +240,7 @@ mod sports_tests {
                     paused: true,
                 },
             );
-            let run = |action| step(owner, false, false, [false; MAX_SURFACES], action).unwrap();
+            let run = |action| step(owner, false, [false; MAX_SURFACES], action).unwrap();
             run(MultiviewStep::Tap(1));
             let grid = state_untracked(owner).unwrap();
             let Some(Dialog::Options { items, .. }) = grid.dialog() else {
@@ -329,10 +335,8 @@ mod sports_tests {
             assert!(is_open(owner));
             assert!(!picking(owner));
             assert!(!picker_is_open(owner));
-            assert_eq!(audible_surface(owner), Some(0));
-
             let mut next = state_untracked(owner).expect("initial grid");
-            assert!(next.listen(1));
+            next.listen(1);
             next.set_sound_follows_focus(true);
             let existing = next.tiles().to_vec();
             assert_eq!(next.add_verified(12), Some(3));
@@ -345,7 +349,6 @@ mod sports_tests {
                 [Some(10), None, Some(11), Some(12)]
             );
             assert_eq!(committed.active().channel, 10);
-            assert_eq!(audible_surface(owner), Some(2));
             assert!(!picker_is_open(owner));
         });
         owner.dispose();
@@ -389,11 +392,10 @@ pub(crate) fn command(owner: Owner, cmd: MultiviewCommand) {
 pub(crate) fn step(
     owner: Owner,
     follows: bool,
-    elsewhere: bool,
     failed: [bool; MAX_SURFACES],
     step: MultiviewStep,
 ) -> Option<StepResult> {
-    store(owner).and_then(|s| s.step(follows, elsewhere, failed, step))
+    store(owner).and_then(|s| s.step(follows, failed, step))
 }
 
 pub(crate) fn retain_surfaces(

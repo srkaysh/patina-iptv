@@ -21,8 +21,8 @@ pub(crate) trait MediaPort {
 #[derive(Clone)]
 pub(crate) struct MediaHooks {
     pub(crate) cast_volume: Rc<dyn Fn(CastCommand) -> bool>,
-    pub(crate) other_window_audible: Rc<dyn Fn() -> bool>,
-    pub(crate) listen_to_main: Rc<dyn Fn()>,
+    pub(crate) silenced: Rc<dyn Fn() -> bool>,
+    pub(crate) main_sound_on: Rc<dyn Fn()>,
     pub(crate) stop_playback: Rc<dyn Fn()>,
 }
 
@@ -75,7 +75,7 @@ impl MediaStore {
 
     /// Whether this player is effectively muted, including audio ownership by another window.
     pub(crate) fn is_muted(self) -> bool {
-        self.volume.with(|v| v.muted) || (self.hooks().other_window_audible)()
+        self.volume.with(|v| v.muted) || (self.hooks().silenced)()
     }
 
     /// The level currently audible on this player, including audio ownership.
@@ -172,7 +172,7 @@ impl MediaStore {
         batch(|| {
             self.volume.update(change);
             if !self.volume.with_untracked(|v| v.muted) {
-                (self.hooks().listen_to_main)();
+                (self.hooks().main_sound_on)();
             }
         });
     }
@@ -229,7 +229,7 @@ mod tests {
         let cast_commands = Rc::new(RefCell::new(Vec::new()));
         let cast_intercepts = Rc::new(Cell::new(false));
         let other_audible = Rc::new(Cell::new(false));
-        let listen_main_calls = Rc::new(Cell::new(0usize));
+        let main_sound_on_calls = Rc::new(Cell::new(0usize));
 
         let (owner, store) = create_root(|| {
             MediaStore::new(
@@ -243,12 +243,12 @@ mod tests {
                             intercepts.get()
                         })
                     },
-                    other_window_audible: {
+                    silenced: {
                         let other = Rc::clone(&other_audible);
                         Rc::new(move || other.get())
                     },
-                    listen_to_main: {
-                        let calls = Rc::clone(&listen_main_calls);
+                    main_sound_on: {
+                        let calls = Rc::clone(&main_sound_on_calls);
                         Rc::new(move || calls.set(calls.get() + 1))
                     },
                     stop_playback: Rc::new(|| {}),
@@ -258,7 +258,7 @@ mod tests {
 
         store.set_volume(60);
         assert_eq!(store.audible_volume(), 60);
-        assert_eq!(listen_main_calls.get(), 1);
+        assert_eq!(main_sound_on_calls.get(), 1);
 
         // When another window is audible, main reports muted / audible_volume == 0.
         other_audible.set(true);
@@ -267,7 +267,7 @@ mod tests {
         // Toggling mute unmutes and reclaims main audio focus.
         store.toggle_mute();
         assert!(!store.is_local_muted());
-        assert_eq!(listen_main_calls.get(), 2);
+        assert_eq!(main_sound_on_calls.get(), 2);
 
         // When cast intercepts volume commands, local volume stays untouched.
         other_audible.set(false);
@@ -291,8 +291,8 @@ mod tests {
                 Rc::clone(&port),
                 MediaHooks {
                     cast_volume: Rc::new(|_| false),
-                    other_window_audible: Rc::new(|| false),
-                    listen_to_main: Rc::new(|| {}),
+                    silenced: Rc::new(|| false),
+                    main_sound_on: Rc::new(|| {}),
                     stop_playback: {
                         let stopped = Rc::clone(&stopped);
                         Rc::new(move || stopped.set(stopped.get() + 1))

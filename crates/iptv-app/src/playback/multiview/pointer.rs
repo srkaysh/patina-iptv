@@ -51,6 +51,14 @@ pub fn listen(ui: nsh_core::prelude::Owner, index: usize) {
     apply_step(ui, MultiviewStep::Listen(index));
 }
 
+/// A tile's Sound on / Sound off (its speaker, its menu item): this tile's
+/// sound only.
+pub fn toggle_sound(ui: nsh_core::prelude::Owner, index: usize) {
+    crate::root::chrome::touched(ui);
+    used_chrome(ui);
+    apply_step(ui, MultiviewStep::ToggleSound(index));
+}
+
 /// A tile's enlarge (or reduce) button.
 pub fn toggle_enlarge(ui: nsh_core::prelude::Owner, index: usize) {
     used_chrome(ui);

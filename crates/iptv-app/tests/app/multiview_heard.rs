@@ -41,11 +41,32 @@ fn opens(surfaces: usize) -> Vec<u64> {
 
 /// Exactly one surface heard, `heard`; the others muted.
 fn only_heard(app: &mut Headless, seen: &Observed, surfaces: usize, heard: usize, what: &str) {
+    let surfaces: Vec<usize> = (0..surfaces).collect();
+    heard_exactly(app, seen, &surfaces, &[heard], what);
+}
+
+/// Of `surfaces`, exactly the ones in `heard` unmuted (a player's own sound
+/// is on), waited for on the players' published `muted` props.
+fn heard_exactly(
+    app: &mut Headless,
+    seen: &Observed,
+    surfaces: &[usize],
+    heard: &[usize],
+    what: &str,
+) {
     step(app.wait_outside(what, Duration::from_secs(5), || {
-        (0..surfaces).all(|surface| {
-            seen.player(surface).is_some() && seen.prop(surface, "muted") == json!(surface != heard)
+        surfaces.iter().all(|surface| {
+            seen.player(*surface).is_some()
+                && seen.prop(*surface, "muted") == json!(!heard.contains(surface))
         })
     }));
+}
+
+/// The speakers on the tiles: `heard` with sound on, `muted` without.
+fn speakers(app: &Headless, heard: usize, muted: usize) {
+    let screen = app.screen();
+    assert_eq!(screen.count("id:multiview-heard").unwrap(), heard);
+    assert_eq!(screen.count("id:multiview-muted").unwrap(), muted);
 }
 
 /// The badges: one speaker (on `n`'s tile), the others muted.
@@ -594,4 +615,194 @@ fn one_of_the_main_player_and_its_windows_is_heard_and_each_shows_it() {
     only_heard(app, &seen, 2, 0, "the main play bar's Listen to this");
     assert_eq!(seen.title("player-window-1"), "Desk 05 · muted");
     assert_eq!(opens(2), opened[..2], "moving the sound opens nothing");
+}
+
+#[test]
+fn each_tile_has_its_own_sound_on_or_off_and_several_are_heard_together() {
+    let Some(home) = isolated!() else { return };
+    let mut fixture = start(home, |_| {});
+    let app = &mut fixture.app;
+    let seen = fixture.seen.clone();
+    let all = [0, 1, 2];
+
+    // Desk 03 stays heard as today; the tiles added start with sound off.
+    three_tiles(app, &seen);
+    heard_exactly(
+        app,
+        &seen,
+        &all,
+        &[0],
+        "a new tile starts with its sound off",
+    );
+    speakers(app, 1, 2);
+    let opened = opens(3);
+
+    // Each menu offers the one that applies.
+    assert!(offers(app, 5, "Sound on"), "Desk 05's sound is off");
+    assert!(!offers(app, 5, "Sound off"));
+    assert!(offers(app, 3, "Sound off"), "Desk 03's sound is on");
+    assert!(!offers(app, 3, "Sound on"));
+    heard_exactly(app, &seen, &all, &[0], "menus opened and closed");
+
+    // Sound on in Desk 05's menu: it is heard too, Desk 03 unchanged.
+    menu(app, 5, "Sound on");
+    heard_exactly(app, &seen, &all, &[0, 1], "Desk 05's sound on");
+    speakers(app, 2, 1);
+    assert!(
+        app.screen()
+            .matches("id:multiview-ui >> role:button[/^Desk 07 · muted$/]")
+            .unwrap()
+            && !app
+                .screen()
+                .matches("id:multiview-ui >> role:button[/^Desk 05 · muted$/]")
+                .unwrap(),
+        "a screen reader hears which tiles are muted"
+    );
+    // Both heard: each offers Listen to this and Sound off.
+    assert!(offers(app, 3, "Listen to this") && offers(app, 5, "Listen to this"));
+
+    // The speaker on Desk 07 turns its sound on with a press: no limit.
+    step(app.press(&format!("{} >> id:multiview-muted", tile(7))));
+    heard_exactly(app, &seen, &all, &[0, 1, 2], "Desk 07's speaker");
+    speakers(app, 3, 0);
+    // And the speaker on Desk 03 turns its sound off.
+    step(app.press(&format!("{} >> id:multiview-heard", tile(3))));
+    heard_exactly(app, &seen, &all, &[1, 2], "Desk 03's speaker");
+    speakers(app, 2, 1);
+
+    // Listen to this on Desk 03: it alone, the others' off.
+    menu(app, 3, "Listen to this");
+    heard_exactly(app, &seen, &all, &[0], "Listen to this");
+    speakers(app, 1, 2);
+    assert!(
+        !offers(app, 3, "Listen to this"),
+        "heard alone: nothing to listen to"
+    );
+
+    // Sound on in two tiles, then removing one that is heard leaves the
+    // other where it is: the sound goes back only when the last one goes.
+    menu(app, 5, "Sound on");
+    menu(app, 7, "Sound on");
+    heard_exactly(app, &seen, &all, &all, "all three heard");
+    step(app.hover(&tile(5)));
+    let remove = format!("label:Remove screen: {}", channel(5));
+    if !app.screen().matches(&remove).unwrap() {
+        step(app.press(&tile(5)));
+    }
+    step(app.wait_for(&remove));
+    step(app.press(&remove));
+    step(app.wait_for_gone(&tile(5), Duration::from_secs(2)));
+    heard_exactly(
+        app,
+        &seen,
+        &[0, 2],
+        &[0, 2],
+        "Desk 05 removed, the others still heard",
+    );
+
+    // Turning every sound off leaves silence: nothing takes it over.
+    menu(app, 3, "Sound off");
+    menu(app, 7, "Sound off");
+    heard_exactly(app, &seen, &[0, 2], &[], "every sound off");
+    speakers(app, 0, 2);
+    assert_eq!(opens(3)[0], opened[0], "sound on and off open no stream");
+
+    // By keys alone, as a remote: focus Desk 07, OK opens its menu, Down
+    // to Sound on (after Add screen, Search and add, Change channel,
+    // Pause and Listen to this), OK.
+    step(app.press(&tile(3)));
+    step(app.press(&tile(7)));
+    step(app.press_key("enter"));
+    step(app.wait_for(&format!("{MENU} >> text:Sound on")));
+    for _ in 0..5 {
+        step(app.press_key("down"));
+    }
+    step(app.press_key("enter"));
+    step(app.wait_for_gone(MENU, Duration::from_secs(2)));
+    heard_exactly(app, &seen, &[0, 2], &[2], "the remote's Sound on");
+}
+
+#[test]
+fn a_player_window_and_the_main_player_are_heard_together_and_listen_to_this_takes_one() {
+    let Some(home) = isolated!() else { return };
+    let mut fixture = start(home, |_| {});
+    let app = &mut fixture.app;
+    let seen = fixture.seen.clone();
+    crate::desktop_workflows::play_then_guide(app, &seen, 3);
+    step(app.right_click(&format!("id:guide-ui >> text:{}", channel(5))));
+    step(app.wait_for("id:menu-panel >> text:Open in new window"));
+    step(app.press("id:menu-panel >> text:Open in new window"));
+    step(
+        app.wait_outside("the window plays, muted", Duration::from_secs(5), || {
+            seen.has_published_source(1) && seen.title("player-window-1") == "Desk 05 · muted"
+        }),
+    );
+    heard_exactly(
+        app,
+        &seen,
+        &[0, 1],
+        &[0],
+        "a new window starts with its sound off",
+    );
+    let opened = opens(2);
+
+    // The window's own Mute is its Sound on / Sound off: unmuting it
+    // turns its sound on and leaves the main player heard.
+    let aux = "id:auxiliary-player-1";
+    let mute = format!("{aux} >> id:play-bar-mute");
+    for _ in 0..3 {
+        step(app.hover(&format!("{aux} >> label:Video")));
+        app.settle();
+        if app.screen().matches(&mute).unwrap() {
+            break;
+        }
+        step(app.press(&format!("{aux} >> label:Video")));
+        app.settle();
+    }
+    step(app.wait_for(&mute));
+    step(app.press(&mute));
+    heard_exactly(
+        app,
+        &seen,
+        &[0, 1],
+        &[0, 1],
+        "the window's sound on, the main player's too",
+    );
+    step(
+        app.wait_outside("its title drops muted", Duration::from_secs(5), || {
+            seen.title("player-window-1") == "Desk 05"
+        }),
+    );
+    // Muting it again turns only its sound off.
+    step(app.press(&mute));
+    heard_exactly(app, &seen, &[0, 1], &[0], "the window's sound off again");
+    step(
+        app.wait_outside("its title says muted", Duration::from_secs(5), || {
+            seen.title("player-window-1") == "Desk 05 · muted"
+        }),
+    );
+
+    // Listen to this in the window: it alone.
+    step(app.press(&mute));
+    heard_exactly(app, &seen, &[0, 1], &[0, 1], "both heard again");
+    let listen = format!("{aux} >> label:Listen to this");
+    step(app.wait_for(&listen));
+    step(app.press(&listen));
+    heard_exactly(app, &seen, &[0, 1], &[1], "the window's Listen to this");
+
+    // Closing the window that is heard alone hands the sound back to the
+    // main player, heard before it.
+    step(app.press_window_close("player-window-1"));
+    step(app.wait_for_gone(aux, Duration::from_secs(5)));
+    step(
+        app.wait_outside("the window's surface freed", Duration::from_secs(5), || {
+            !iptv_app::player_has_source(1)
+        }),
+    );
+    heard_exactly(app, &seen, &[0], &[0], "the window closed");
+    assert_eq!(
+        opens(1)[0],
+        opened[0],
+        "none of it reopened the main stream"
+    );
 }

@@ -330,7 +330,7 @@ impl PlayBarCoord {
             }
             Control::Fullscreen => desktop_controls(),
             Control::Listen => {
-                crate::wiring::listen::choice(ui) && !crate::wiring::listen::heard(ui)
+                crate::wiring::listen::choice(ui) && !crate::wiring::listen::heard_alone(ui)
             }
             _ => true,
         }

@@ -9,6 +9,7 @@
 //! short hint instead, which goes with the first key or after a few
 //! seconds.
 
+use iptv_presentation::heard::Player;
 use nsh_core::platform::Idiom;
 use nsh_core::prelude::*;
 
@@ -136,7 +137,7 @@ fn under_toolbar(tile: (f32, f32, f32, f32), buttons_w: f32, width: f32) -> bool
     tile.1 + INSET < TOOLBAR_H && left < center + TOOLBAR_HALF_W && right > center - TOOLBAR_HALF_W
 }
 
-/// Tile `index`'s Listen to this (when another tile is heard), enlarge
+/// Tile `index`'s Listen to this (when it is not the only player heard), enlarge
 /// (or reduce) and remove buttons, with two or more tiles while the
 /// pointer chrome shows.
 pub fn tile_buttons(store: MultiviewStore, kit: Kit, index: usize) -> impl IntoElement {
@@ -158,11 +159,14 @@ pub fn tile_buttons(store: MultiviewStore, kit: Kit, index: usize) -> impl IntoE
         .unwrap_or_default()
     };
     let enlarged = move || with_state(store, |m| m.enlarged() == Some(index)).unwrap_or(false);
-    // A player window beside multiview may have the sound (#459): then
-    // every tile offers Listen to this.
-    let other_window_audible = hooks.other_window_audible.clone();
+    // Heard alone: the only player with its sound on, as the one owner of
+    // the sound says (a player window beside multiview with the sound on
+    // too, #459, makes every tile offer Listen to this).
+    let sound_alone = hooks.heard_alone.clone();
     let heard = move || {
-        with_state(store, |m| m.heard_index() == index).unwrap_or(true) && !other_window_audible()
+        with_state(store, |m| m.tiles().get(index).map(|t| t.id()))
+            .flatten()
+            .is_none_or(|id| sound_alone(Player::Tile(id)))
     };
     let size = target();
     let buttons_w = {

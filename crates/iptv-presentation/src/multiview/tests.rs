@@ -70,14 +70,13 @@ fn verified_add_keeps_active_heard_and_existing_surfaces_with_focus_sound_enable
     mv.set_sound_follows_focus(true);
     let existing = mv.tiles().to_vec();
     let active = mv.active().id();
-    let heard_surface = mv.audible_surface();
 
     assert_eq!(mv.verified_surface(&30), Some(3));
     assert_eq!(mv.add_verified(30), Some(3));
     assert_eq!(mv.assignments(), [Some(10), None, Some(20), Some(30)]);
     assert_eq!(&mv.tiles()[..2], existing.as_slice());
     assert_eq!(mv.active().id(), active);
-    assert_eq!(mv.audible_surface(), heard_surface);
+    assert!(mv.sound.is_empty(), "the sound owner was asked nothing");
     assert!(!mv.tiles()[2].paused);
 
     let full = mv.clone();
@@ -311,8 +310,8 @@ fn the_menu_offers_what_applies() {
     mv.key(Key::Ok, ok);
     assert_eq!(
         items(&mv),
-        vec![Add, SearchAdd, Replace, Pause, FullScreen],
-        "a single tile"
+        vec![Add, SearchAdd, Replace, Pause, SoundOff, FullScreen],
+        "a single tile: heard, so only its sound to turn off"
     );
     mv.key(Key::Back, ok);
     assert!(mv.dialog().is_none(), "Back closes the dialog only");
@@ -321,9 +320,9 @@ fn the_menu_offers_what_applies() {
     assert_eq!(
         items(&mv),
         vec![
-            Add, SearchAdd, Replace, Pause, Listen, Enlarge, FullScreen, Remove
+            Add, SearchAdd, Replace, Pause, Listen, SoundOn, Enlarge, FullScreen, Remove
         ],
-        "two tiles: the focused one is not heard"
+        "two tiles: the focused one has no sound"
     );
     mv.key(Key::Back, ok);
     // A failed tile offers Try again first.
@@ -331,7 +330,7 @@ fn the_menu_offers_what_applies() {
     assert_eq!(
         items(&mv),
         vec![
-            Retry, Add, SearchAdd, Replace, Pause, Listen, Enlarge, FullScreen, Remove
+            Retry, Add, SearchAdd, Replace, Pause, Listen, SoundOn, Enlarge, FullScreen, Remove
         ]
     );
     assert_eq!(mv.key(Key::Ok, ok), Outcome::Retry(1));
@@ -345,7 +344,7 @@ fn the_menu_offers_what_applies() {
     mv.tap(1, ok);
     assert_eq!(
         items(&mv),
-        vec![Replace, Play, Listen, Reduce, FullScreen, Remove]
+        vec![Replace, Play, Listen, SoundOn, Reduce, FullScreen, Remove]
     );
     // Add from the menu picks a channel.
     let mut two = Multiview::open(1u32, DESKTOP);

@@ -21,14 +21,18 @@ pub(crate) fn build_media_store(
     let is_main = surface == 0;
     let hooks = MediaHooks {
         cast_volume: Rc::new(move |cmd| crate::root::cast::volume(ui, cmd)),
-        other_window_audible: Rc::new(move || {
-            is_main && crate::root::player_windows::audible(ui).is_some()
-        }),
-        listen_to_main: Rc::new(move || {
-            if is_main {
+        // The main player is silenced while the sound owner has its
+        // sound off (another player has it).
+        silenced: Rc::new(move || is_main && !crate::playback::multiview::audible(ui, 0)),
+        // Unmuting the main player or changing its volume turns its sound
+        // on, the others' unchanged.
+        main_sound_on: Rc::new(move || {
+            if is_main
+                && let Some(player) = untracked(|| crate::root::player_windows::player_on(ui, 0))
+            {
                 crate::root::player_windows::command(
                     ui,
-                    crate::root::player_windows::WindowCommand::ListenToMain,
+                    crate::root::player_windows::WindowCommand::SetSound(player, true),
                 );
             }
         }),

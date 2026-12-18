@@ -10,7 +10,7 @@ callback	root/live_tune.rs	enforce	1
 callback	root/live_tune.rs	prompt_for_tune	3
 callback	root/media.rs	build_media_store	4
 callback	root/menu.rs	build_menu_store	36
-callback	root/multiview.rs	build_multiview_store	29
+callback	root/multiview.rs	build_multiview_store	34
 callback	root/organization.rs	drag_callbacks	2
 callback	root/organization.rs	group_column_order_open	1
 callback	root/organization.rs	guide_order_accessible	1

@@ -3,10 +3,12 @@
 //! group picker for the next one; each tile plays on its own player surface
 //! (`player.rs`, `video.rs`; surface 0 is the full-screen player). The
 //! state machine is `iptv_core::multiview`; this runs it, starts and stops
-//! the surfaces its tiles name, mutes all but the heard one (which focus
-//! never moves: the tile menu's or the pointer chrome's Listen to this
-//! does, `listen.rs`; #135; unless `player.sound_follows_tile` is on,
-//! which each step hands the core, #179), places the
+//! the surfaces its tiles name, and asks the one owner of the sound
+//! (`iptv_presentation::heard`) which tiles are heard (focus never moves
+//! it: the tile menu's or the pointer chrome's Listen to this and Sound on
+//! / Sound off do, `listen.rs`; #135, #1199; unless
+//! `player.sound_follows_tile` is on, which each step hands the core,
+//! #179), places the
 //! tiles ([`tile_rect`]: the core's layout less a gap), and leaves to full
 //! screen. `multiview_view.rs` draws it.
 //!
@@ -57,6 +59,7 @@ use crate::root::multiview::{MultiviewCommand, MultiviewStep, State};
 pub use lifecycle::{bind, follow};
 pub use pointer::{
     add, choose, chrome_shows, dismiss, exit, listen, long_press, remove, tap, toggle_enlarge,
+    toggle_sound,
 };
 
 /// How multiview is offered in `ui`'s window now (reactive): the device's
@@ -185,17 +188,24 @@ pub fn pick_from(owner: Owner) -> Option<usize> {
     crate::root::multiview::pick_from(owner)
 }
 
-/// Whether `surface` is heard: the heard tile's (on a detour surface 0,
-/// the one watched full screen), a desktop player window that took the
-/// sound, or else the full-screen one.
+/// Whether `surface`'s player has its sound on: the sound owner's answer
+/// for the player there (a tile, a desktop player window, or the main
+/// player), the only place the rule is decided. On a detour the tile
+/// watched full screen (surface 0) plays full screen: heard, unless a
+/// window has the sound and the tile's own sound is off.
 pub fn audible(ui: nsh_core::prelude::Owner, surface: usize) -> bool {
-    if let Some(audible) = crate::root::player_windows::audible(ui) {
-        return crate::root::player_windows::on_surface(ui, surface)
-            .is_some_and(|s| s.id == audible);
+    use iptv_presentation::heard::Player;
+    let Some(player) = crate::root::player_windows::player_on(ui, surface) else {
+        return false;
+    };
+    let on = crate::root::player_windows::is_on(ui, player);
+    if !crate::root::multiview::detour(ui) {
+        return on;
     }
-    match crate::root::multiview::audible_surface(ui) {
-        None => surface == 0,
-        Some(heard) => heard == surface,
+    match player {
+        Player::Tile(_) if surface == 0 => on || !crate::root::player_windows::window_on(ui),
+        Player::Tile(_) => false,
+        _ => on,
     }
 }
 
@@ -512,18 +522,9 @@ fn apply_step(ui: nsh_core::prelude::Owner, step: MultiviewStep) {
         && iptv_presentation::capabilities::sound_follows_tile(untracked(
             crate::wiring::device::host,
         ));
-    let elsewhere = crate::root::player_windows::audible_untracked(ui).is_some();
-    let Some(result) = crate::root::multiview::step(ui, follows, elsewhere, failed, step) else {
+    let Some(result) = crate::root::multiview::step(ui, follows, failed, step) else {
         return;
     };
-    // Listen to this on a tile (its menu's, its pointer button): the sound
-    // is the tiles' again, not a player window's beside multiview (#459).
-    if result.listened && crate::root::player_windows::audible_untracked(ui).is_some() {
-        crate::root::player_windows::command(
-            ui,
-            crate::root::player_windows::WindowCommand::ListenToMain,
-        );
-    }
     for surface in 0..MAX_SURFACES {
         if result.before[surface] == result.after[surface] {
             continue;

@@ -568,20 +568,27 @@ fn guide_context_menu_scenario(mut app: crate::Headless, props: Props) {
     ));
     assert!(prop(&props, 1, "volume").as_u64().unwrap() < 100);
     assert_eq!(prop(&props, 0, "volume"), json!(100));
-    assert_eq!(prop(&props, 0, "muted"), json!(true));
+    // B's volume turns B's sound on and leaves the main player heard: each
+    // player's sound is its own (#1199).
+    assert_eq!(prop(&props, 0, "muted"), json!(false));
     assert_eq!(prop(&props, 1, "muted"), json!(false));
 
-    // Main Mute must reclaim audio even if its stored volume was already
-    // unmuted when B became audible. The slider must also reclaim audio.
+    // The main Mute mutes the main player alone, and unmuting it brings its
+    // sound back with B's unchanged.
     step(app.press("id:guide-ui >> label:Local A"));
     step(app.hover("label:Video >> nth=0"));
     step(app.wait_for("id:play-bar-layer >> label:Mute >> nth=0"));
     step(app.press("id:play-bar-layer >> label:Mute >> nth=0"));
+    assert_eq!(prop(&props, 0, "muted"), json!(true));
+    assert_eq!(prop(&props, 1, "muted"), json!(false));
+    step(app.press("id:play-bar-layer >> label:Mute >> nth=0"));
     assert_eq!(prop(&props, 0, "muted"), json!(false));
-    assert_eq!(prop(&props, 1, "muted"), json!(true));
+    assert_eq!(prop(&props, 1, "muted"), json!(false));
+    // B's Mute turns B's sound off alone.
     step(app.hover("id:auxiliary-player-1 >> label:Video"));
     step(app.press("id:auxiliary-player-1 >> label:Mute"));
-    assert_eq!(prop(&props, 0, "muted"), json!(true));
+    assert_eq!(prop(&props, 0, "muted"), json!(false));
+    assert_eq!(prop(&props, 1, "muted"), json!(true));
     let nodes = app.screen().layout_nodes();
     let main_volume = nodes
         .iter()
@@ -613,7 +620,11 @@ fn guide_context_menu_scenario(mut app: crate::Headless, props: Props) {
         Point::new(px(-20.0), px(0.0)),
     ));
     assert_eq!(prop(&props, 0, "muted"), json!(false));
-    assert_eq!(prop(&props, 1, "muted"), json!(true));
+    assert_eq!(
+        prop(&props, 1, "muted"),
+        json!(true),
+        "the main slider moves only the main player"
+    );
     step(app.press("id:play-bar-layer >> label:TV guide >> nth=0"));
     assert_eq!(prop(&props, 0, "source"), main_source);
     assert_eq!(prop(&props, 1, "source"), auxiliary_source);

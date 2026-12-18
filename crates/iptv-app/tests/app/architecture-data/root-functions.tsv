@@ -210,8 +210,8 @@ root/live_tune/tile.rs	tune_surface	builder-or-workflow	-
 root/media.rs	audible_volume	builder-or-workflow	-
 root/media.rs	build_media_store	builder-or-workflow	-
 root/media.rs	delay_ms	builder-or-workflow	-
-root/media.rs	is_local_muted	builder-or-workflow	-
-root/media.rs	is_muted	fact	-
+root/media.rs	is_local_muted	fact	-
+root/media.rs	is_muted	builder-or-workflow	-
 root/media.rs	set_volume	entry-point	Both windows build and bind the play bar, and closed windows can deliver late events.
 root/media.rs	sleep_remaining_minutes	builder-or-workflow	-
 root/media.rs	step_volume	entry-point	-
@@ -248,7 +248,6 @@ root/menu.rs	open_playlist_options	entry-point	A Main-owned Settings hook may re
 root/menu.rs	open_playlist_order	entry-point	Main PlaylistStore hook retains an owner; the existing absence/close pin explicitly calls this operation.
 root/menu.rs	open_sports	forwarder	-
 root/menu.rs	open_timeline_context	entry-point	-
-root/multiview.rs	audible_surface	fact	-
 root/multiview.rs	awaiting_pin	forwarder	-
 root/multiview.rs	begin_pick	command	-
 root/multiview.rs	bind_picker	builder-or-workflow	-
@@ -256,6 +255,8 @@ root/multiview.rs	build_multiview_store	builder-or-workflow	-
 root/multiview.rs	command	command	-
 root/multiview.rs	commit_sports_state	command	-
 root/multiview.rs	detour	fact	-
+root/multiview.rs	fallback_tile_untracked	forwarder	-
+root/multiview.rs	has_tile_untracked	forwarder	-
 root/multiview.rs	is_open	fact	-
 root/multiview.rs	layout_for	fact	-
 root/multiview.rs	open_picker	builder-or-workflow	-
@@ -272,6 +273,7 @@ root/multiview.rs	state	fact	-
 root/multiview.rs	state_untracked	fact	-
 root/multiview.rs	step	command	-
 root/multiview.rs	subscribe	entry-point	Both windows bind menu effects and hooks with their own Owner. The production entry must handle an absent or closed store.
+root/multiview.rs	tile_id_on	forwarder	-
 root/multiview.rs	tile_on	fact	-
 root/multiview.rs	tile_paused	fact	-
 root/multiview.rs	tile_surfaces_untracked	fact	-
@@ -402,22 +404,25 @@ root/player.rs	touch_zapped_untracked	fact	-
 root/player.rs	try_player	builder-or-workflow	-
 root/player_windows.rs	admit_auxiliary	forwarder	-
 root/player_windows.rs	any_open	fact	-
-root/player_windows.rs	audible	fact	-
-root/player_windows.rs	audible_untracked	fact	-
 root/player_windows.rs	awaiting_pin	forwarder	-
 root/player_windows.rs	build_player_windows_store	builder-or-workflow	-
-root/player_windows.rs	command	command	-
-root/player_windows.rs	is_audible	fact	-
+root/player_windows.rs	command	builder-or-workflow	-
+root/player_windows.rs	heard_alone	fact	-
+root/player_windows.rs	heard_untracked	fact	-
+root/player_windows.rs	is_on	fact	-
 root/player_windows.rs	is_playing_channel	fact	-
 root/player_windows.rs	is_playing_channel_untracked	fact	-
-root/player_windows.rs	is_surface_sounding	fact	-
 root/player_windows.rs	on_surface	fact	-
 root/player_windows.rs	on_surface_untracked	fact	-
+root/player_windows.rs	player_on	builder-or-workflow	-
 root/player_windows.rs	session_count	fact	-
 root/player_windows.rs	sessions	fact	-
 root/player_windows.rs	sessions_untracked	fact	-
+root/player_windows.rs	set_heard	forwarder	-
 root/player_windows.rs	subscribe	entry-point	Both windows bind menu effects and hooks with their own Owner. The production entry must handle an absent or closed store.
 root/player_windows.rs	take_rollback	forwarder	-
+root/player_windows.rs	window_on	fact	-
+root/player_windows.rs	window_plays	forwarder	-
 root/playlists.rs	choose_for_management	command	-
 root/playlists.rs	close	command	-
 root/playlists.rs	hint	builder-or-workflow	-
