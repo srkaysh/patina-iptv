@@ -688,6 +688,7 @@ root/live_tune/tile.rs	root::player::playing_untracked
 root/live_tune/tile.rs	root::player::try_player
 root/live_tune/tile.rs	root::player_windows::admit_auxiliary
 root/media.rs	root::cast::volume
+root/media.rs	root::multiview::state_untracked
 root/media.rs	root::player_windows::WindowCommand
 root/media.rs	root::player_windows::command
 root/media.rs	root::player_windows::player_on
@@ -748,6 +749,7 @@ root/multiview.rs	root::guide::focus_now
 root/multiview.rs	root::guide::list_id_untracked
 root/multiview.rs	root::live_tune::tune_scoped
 root/multiview.rs	root::media::is_local_muted
+root/multiview.rs	root::media::set_local_muted
 root/multiview.rs	root::play_bar::hover
 root/multiview.rs	root::player::try_player
 root/multiview.rs	root::player_windows::heard_alone

@@ -212,10 +212,11 @@ root/media.rs	build_media_store	builder-or-workflow	-
 root/media.rs	delay_ms	builder-or-workflow	-
 root/media.rs	is_local_muted	fact	-
 root/media.rs	is_muted	builder-or-workflow	-
+root/media.rs	set_local_muted	forwarder	-
 root/media.rs	set_volume	entry-point	Both windows build and bind the play bar, and closed windows can deliver late events.
 root/media.rs	sleep_remaining_minutes	builder-or-workflow	-
 root/media.rs	step_volume	entry-point	-
-root/media.rs	toggle_mute	entry-point	-
+root/media.rs	toggle_mute	builder-or-workflow	-
 root/media.rs	unmute_if_muted	command	-
 root/media.rs	volume_level	builder-or-workflow	-
 root/menu.rs	back	entry-point	-

@@ -229,3 +229,44 @@ fn turning_a_tiles_sound_off_during_a_call_does_not_cancel_the_resume() {
         fx.dispose();
     });
 }
+
+/// #1199: turning off the first heard tile during a call skips only that
+/// tile: the other one is still resumed by the call's end.
+#[test]
+fn turning_the_first_tile_off_during_a_call_still_resumes_the_other() {
+    with_fixture(|fx| {
+        let ui = fx.owner;
+        two_sounding_tiles(&fx);
+        interruption::on_change(ui, 0, AudioChange::FocusLossTransient);
+        assert!(multiview::paused(ui, 0) && multiview::paused(ui, 1));
+        multiview::toggle_sound(ui, 0);
+        interruption::on_change(ui, 0, AudioChange::FocusGain);
+        assert!(
+            !multiview::paused(ui, 1),
+            "the tile still heard resumes with the call's end"
+        );
+
+        fx.dispose();
+    });
+}
+
+/// #1199: the first tile reconnecting during a call is skipped alone: the
+/// other tile, whose stream did not change, is resumed.
+#[test]
+fn a_reconnected_first_tile_does_not_block_the_others_resume() {
+    with_fixture(|fx| {
+        let ui = fx.owner;
+        two_sounding_tiles(&fx);
+        interruption::on_change(ui, 0, AudioChange::FocusLossTransient);
+        assert!(multiview::paused(ui, 0) && multiview::paused(ui, 1));
+        fx.player.stream(0).token.set(99);
+        interruption::on_change(ui, 0, AudioChange::FocusGain);
+        assert!(!multiview::paused(ui, 1), "the unchanged stream resumes");
+        assert!(
+            multiview::paused(ui, 0),
+            "the reconnected stream is not restarted by the call"
+        );
+
+        fx.dispose();
+    });
+}

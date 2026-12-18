@@ -91,6 +91,14 @@ fn stream(owner: Owner, heard: Heard) -> u64 {
     ((heard.surface as u64) << 56) | (s.token.get() & ((1 << 56) - 1))
 }
 
+/// The policy's identity for what is heard: 1 while any heard player has a
+/// stream open, 0 when none does. Each stream's own identity is kept per
+/// player in [`PausedHere`], so one player turned off, gone or reconnected
+/// during a call is skipped alone and the others still resume.
+fn open_streams(owner: Owner, heard: &[Heard]) -> u64 {
+    u64::from(heard.iter().any(|h| stream(owner, *h) != 0))
+}
+
 /// The host reported `change` on `surface`'s player. Every mounted player
 /// reports the one host-wide change: surface 0's report is applied, to
 /// every player whose sound is on (the first one is the policy's stream).
@@ -101,7 +109,7 @@ pub fn on_change(ui: nsh_core::prelude::Owner, surface: usize, change: AudioChan
     untracked(|| {
         let all = heard(ui);
         let first = all[0];
-        let id = stream(ui, first);
+        let id = open_streams(ui, &all);
         let playing = id != 0 && all.iter().any(|h| !paused(ui, *h));
         let response =
             crate::root::player::report_interruption(ui, change.interruption(), id, playing);
@@ -155,8 +163,27 @@ pub fn bind(ui: nsh_core::prelude::Owner) {
     // Only a change of what is heard or its pause: not every grid move.
     let now = computed(move || {
         let all = heard(ui);
-        let first = all[0];
-        (all.iter().all(|h| paused(ui, *h)), stream(ui, first))
+        (all.iter().all(|h| paused(ui, *h)), open_streams(ui, &all))
+    });
+    // A stream that changed since the call paused it (a reconnect, a retune,
+    // even away and back) is the viewer's or the network's now: its player
+    // leaves the record, and only that one is skipped when the call ends.
+    effect(move || {
+        let ids: Vec<(usize, u64)> = (0..crate::playback::player::SURFACES)
+            .map(|surface| {
+                let id = stream(
+                    ui,
+                    Heard {
+                        surface,
+                        tile: None,
+                    },
+                );
+                (surface, id)
+            })
+            .collect();
+        if let Some(ours) = ui.run(use_context::<PausedHere>) {
+            ours.0.borrow_mut().retain(|kept| ids.contains(kept));
+        }
     });
     effect(move || {
         let (paused, id) = now.get();

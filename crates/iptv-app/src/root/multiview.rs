@@ -26,7 +26,13 @@ pub(crate) fn build_multiview_store(owner: Owner) -> MultiviewStore {
         window_plays: Rc::new(move |id| crate::root::player_windows::window_plays(owner, id)),
         sound_on: Rc::new(move |player| crate::root::player_windows::is_on(owner, player)),
         heard_alone: Rc::new(move |player| crate::root::player_windows::heard_alone(owner, player)),
-        is_local_muted: Rc::new(move || crate::root::media::is_local_muted(owner)),
+        local_mute: Rc::new(move |set| {
+            let before = crate::root::media::is_local_muted(owner);
+            if let Some(muted) = set {
+                crate::root::media::set_local_muted(owner, muted);
+            }
+            before
+        }),
         channel_number: Rc::new(move |ch| crate::guide::lists::shown_number(owner, ch)),
         channel_name: Rc::new(move |ch| {
             crate::root::shared::data_version(owner);
@@ -486,6 +492,68 @@ mod sports_tests {
             now.sort_by_key(|p| format!("{p:?}"));
             want.sort_by_key(|p| format!("{p:?}"));
             assert_eq!(now, want, "every player heard before is heard again");
+        });
+        owner.dispose();
+    }
+
+    /// #1199: a sound-following add that was admitted is not undone by a
+    /// later refusal on another surface (a player window): only the new tile
+    /// stays heard.
+    #[test]
+    fn an_admitted_add_is_not_undone_by_a_later_refusal_elsewhere() {
+        use iptv_presentation::heard::Player;
+
+        let runtime = nsh_core::element::Runtime::default();
+        let _entered = runtime.enter();
+        let (owner, ()) = nsh_core::element::create_root(|| {
+            let owner = Owner::current();
+            let windows = crate::stores::player_windows::PlayerWindowsStore::new();
+            crate::stores::window::FixtureStores::default()
+                .with(build_multiview_store(owner))
+                .with(windows)
+                .provide();
+            let mut grid = State::open(
+                10,
+                Limits {
+                    decoders: 4,
+                    connections: None,
+                },
+            )
+            .beside([1]);
+            assert_eq!(grid.add_verified(11), Some(2));
+            assert!(commit_sports_state(owner, grid));
+            let second = Player::Tile(state_untracked(owner).unwrap().tiles()[1].id());
+            let mut heard = windows.heard();
+            heard.set_on(second, true);
+            crate::root::player_windows::set_heard(owner, heard);
+
+            let run = |action| step(owner, true, [false; MAX_SURFACES], action).unwrap();
+            run(MultiviewStep::Add);
+            run(MultiviewStep::Picked {
+                channel: 12,
+                exceeded: None,
+            });
+            let added = state_untracked(owner)
+                .unwrap()
+                .tiles()
+                .iter()
+                .find(|t| t.channel == 12)
+                .map(|t| Player::Tile(t.id()))
+                .expect("the new tile");
+            assert!(windows.heard().alone(added), "the new tile took the sound");
+
+            // The add is admitted; a player window on surface 1 is refused.
+            command(
+                owner,
+                MultiviewCommand::RollbackSurface {
+                    surface: 1,
+                    previous: None,
+                },
+            );
+            assert!(
+                windows.heard().alone(added),
+                "only the new tile stays heard"
+            );
         });
         owner.dispose();
     }

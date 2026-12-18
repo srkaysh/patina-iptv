@@ -1365,7 +1365,10 @@ how many are heard together and no setting for it.
   whatever any other tile's sound was.
 - **Now:** the main player's **Mute** is the main player's own sound: it never
   silences a tile or window with its sound on, and a main player that was muted
-  when multiview opened has its first tile's sound off. A tile menu's **Sound
+  when multiview opened has its first tile's sound off, and no Mute stays set
+  behind the session. In a session **Mute** (Ctrl+M, the play bar's button)
+  is the focused tile's Sound on / Sound off, and when multiview closes the
+  surviving tile's sound off is the main player's Mute. A tile menu's **Sound
   on** / **Sound off** applies that direction even if the tile's sound changed
   since the menu opened. A sound the viewer turned off is never handed back
   when another player goes, and a refused add gives back every sound it took.

@@ -78,6 +78,12 @@ pub(crate) fn set_delay_ms(owner: Owner, ms: i32) {
     }
 }
 
+pub(crate) fn set_local_muted(owner: Owner, muted: bool) {
+    if let Some(s) = store(owner) {
+        s.set_local_muted(muted);
+    }
+}
+
 pub(crate) fn unmute_if_muted(owner: Owner) {
     if let Some(s) = store(owner) {
         s.unmute_if_muted();
@@ -90,7 +96,15 @@ pub(crate) fn step_volume(owner: Owner, up: bool) {
     }
 }
 
+/// Mute: the main player's own sound on/off. During a multiview session it
+/// acts on the focused tile's sound instead, as that tile's speaker does,
+/// never on a hidden Mute.
 pub(crate) fn toggle_mute(owner: Owner) {
+    if let Some(focused) = crate::root::multiview::state_untracked(owner).map(|m| m.active_index())
+    {
+        crate::playback::multiview::toggle_sound(owner, focused);
+        return;
+    }
     if let Some(s) = store(owner) {
         s.toggle_mute();
     }

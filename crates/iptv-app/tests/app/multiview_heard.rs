@@ -436,6 +436,84 @@ fn the_main_players_mute_does_not_silence_a_tile_with_its_sound_on() {
     speakers(app, 1, 2);
 }
 
+/// Opens multiview on Desk 03 (full screen, `muted` or not) with Desk 05 and
+/// Desk 07 added: surfaces 0, 1 and 2.
+fn three_tiles_after(app: &mut Headless, seen: &Observed, mute: bool) {
+    crate::desktop_workflows::play_then_guide(app, seen, 3);
+    step(app.press("id:guide-ui >> text:Desk 03"));
+    if mute {
+        show_controls(app, "id:app-ui >> label:Mute");
+        step(app.press("id:app-ui >> label:Mute"));
+    }
+    show_controls(app, "id:app-ui >> label:Multiview");
+    step(app.press("id:app-ui >> label:Multiview"));
+    pick(app, 5);
+    menu(app, 5, "Add screen");
+    pick(app, 7);
+    step(
+        app.wait_outside("three tiles play", Duration::from_secs(5), || {
+            (0..3).all(iptv_app::player_has_source)
+        }),
+    );
+}
+
+/// Exit multiview from the grid: the focused tile carries on full screen.
+fn exit_multiview(app: &mut Headless) {
+    show_controls(app, "label:Exit multiview");
+    step(app.press("label:Exit multiview"));
+    step(app.wait_for_gone("id:multiview-tile", Duration::from_secs(3)));
+    step(
+        app.wait_outside("the other tiles stop", Duration::from_secs(5), || {
+            !iptv_app::player_has_source(1) && !iptv_app::player_has_source(2)
+        }),
+    );
+}
+
+/// #1199: the main player's Mute becomes its first tile's sound off when
+/// multiview opens, and no hidden Mute is left behind: Desk 03 turned on in
+/// the session is still heard once multiview closes on it.
+#[test]
+fn a_muted_main_player_hands_its_mute_to_the_tile_and_gets_the_tiles_sound_back() {
+    let Some(home) = isolated!() else { return };
+    let mut fixture = start(home, |_| {});
+    let app = &mut fixture.app;
+    let seen = fixture.seen.clone();
+    let all = [0, 1, 2];
+
+    three_tiles_after(app, &seen, true);
+    heard_exactly(app, &seen, &all, &[], "the muted player's tile is silent");
+    // Desk 03's Sound on (it is on surface 0): it is heard.
+    menu(app, 3, "Sound on");
+    heard_exactly(app, &seen, &all, &[0], "Desk 03 is heard in the session");
+    exit_multiview(app);
+    heard_exactly(app, &seen, &[0], &[0], "Desk 03 is heard on closing it");
+}
+
+/// #1199: during a session the mute key acts on the focused tile's sound,
+/// never on a hidden Mute: the tile's sound off carries over to the main
+/// player when multiview closes on it, and Ctrl+M then unmutes it.
+#[test]
+fn the_mute_key_in_a_session_toggles_the_focused_tile_and_carries_over() {
+    let Some(home) = isolated!() else { return };
+    let mut fixture = start(home, |_| {});
+    let app = &mut fixture.app;
+    let seen = fixture.seen.clone();
+    let all = [0, 1, 2];
+
+    three_tiles_after(app, &seen, false);
+    heard_exactly(app, &seen, &all, &[0], "only Desk 03 starts heard");
+    // Focus Desk 03 (surface 0), then Ctrl+M: its sound goes off.
+    step(app.press(&tile(3)));
+    step(app.press_key("ctrl+m"));
+    heard_exactly(app, &seen, &all, &[], "Ctrl+M turned the focused tile off");
+    speakers(app, 0, 3);
+    exit_multiview(app);
+    heard_exactly(app, &seen, &[0], &[], "the tile's sound off is the Mute");
+    // Ctrl+M on the main player unmutes it again.
+    step(app.press_key("ctrl+m"));
+    heard_exactly(app, &seen, &[0], &[0], "Ctrl+M unmutes the main player");
+}
+
 /// Tile `n`'s pointer chrome button `what` ("Enlarge screen", …), reached
 /// by hovering, which focuses nothing.
 fn chrome(app: &mut Headless, n: usize, what: &str) {
