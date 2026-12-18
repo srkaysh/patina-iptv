@@ -45,6 +45,12 @@ pub struct Heard<K> {
     /// Players switched off by a Listen to this elsewhere, most recent
     /// last; never one that is on, no duplicates.
     before: Vec<K>,
+    /// Players the viewer turned off themselves (Sound off, Mute) and not
+    /// on since: a sound handed back never goes to one of these.
+    off: Vec<K>,
+    /// How many Listen to this changed something, so a caller can tell
+    /// that another player took the sound since it last looked.
+    listens: u32,
 }
 
 impl<K: Copy + PartialEq> Heard<K> {
@@ -53,12 +59,19 @@ impl<K: Copy + PartialEq> Heard<K> {
         Heard {
             on: vec![first],
             before: Vec::new(),
+            off: Vec::new(),
+            listens: 0,
         }
     }
 
     /// Whether `player`'s sound is on.
     pub fn is_on(&self, player: K) -> bool {
         self.on.contains(&player)
+    }
+
+    /// How many times a Listen to this took the sound from another player.
+    pub fn listens(&self) -> u32 {
+        self.listens
     }
 
     /// The players whose sound is on.
@@ -82,7 +95,9 @@ impl<K: Copy + PartialEq> Heard<K> {
         if self.alone(player) {
             return false;
         }
+        self.listens = self.listens.wrapping_add(1);
         self.before.retain(|b| *b != player);
+        self.off.retain(|o| *o != player);
         for gone in std::mem::replace(&mut self.on, vec![player]) {
             if gone != player {
                 self.before.retain(|b| *b != gone);
@@ -108,12 +123,14 @@ impl<K: Copy + PartialEq> Heard<K> {
     /// Turns `player`'s sound on or off, the others' unchanged.
     pub fn set_on(&mut self, player: K, on: bool) {
         self.before.retain(|b| *b != player);
+        self.off.retain(|o| *o != player);
         if on {
             if !self.is_on(player) {
                 self.on.push(player);
             }
         } else {
             self.on.retain(|p| *p != player);
+            self.off.push(player);
         }
     }
 
@@ -124,6 +141,7 @@ impl<K: Copy + PartialEq> Heard<K> {
     /// turned off stays off.
     pub fn gone(&mut self, player: K, fallback: K, present: impl Fn(K) -> bool) {
         self.before.retain(|b| *b != player);
+        self.off.retain(|o| *o != player);
         let was_on = self.is_on(player);
         self.on.retain(|p| *p != player);
         if !was_on || !self.on.is_empty() {
@@ -133,11 +151,24 @@ impl<K: Copy + PartialEq> Heard<K> {
             match self.before.pop() {
                 Some(previous) if present(previous) => break previous,
                 Some(_) => {}
+                None if self.off.contains(&fallback) => return,
                 None => break fallback,
             }
         };
         self.on.push(back);
         self.before.retain(|b| *b != back);
+    }
+
+    /// A step was undone (a tile added with the sound following it, then
+    /// refused): every player that was on in `earlier` and for which
+    /// `present` holds is on again, unless the viewer turned it off since.
+    pub fn restore(&mut self, earlier: &Heard<K>, present: impl Fn(K) -> bool) {
+        for p in earlier.on() {
+            if !self.is_on(*p) && !self.off.contains(p) && present(*p) {
+                self.before.retain(|b| b != p);
+                self.on.push(*p);
+            }
+        }
     }
 
     /// `from` is `to` from now on (the main player becoming the first tile
@@ -147,10 +178,15 @@ impl<K: Copy + PartialEq> Heard<K> {
             return;
         }
         let was_on = self.is_on(from);
+        let was_off = self.off.contains(&from);
         self.on.retain(|p| *p != from && *p != to);
         self.before.retain(|b| *b != from && *b != to);
+        self.off.retain(|o| *o != from && *o != to);
         if was_on {
             self.on.push(to);
+        }
+        if was_off {
+            self.off.push(to);
         }
     }
 }
@@ -182,6 +218,7 @@ impl Heard<Player> {
         let keep = |p: &Player| !matches!(p, Player::Tile(_));
         self.on.retain(keep);
         self.before.retain(keep);
+        self.off.retain(keep);
         if window_on {
             self.on.retain(|p| *p != Player::Main);
         }
@@ -278,6 +315,45 @@ mod tests {
             h.on().is_empty(),
             "turned off by the viewer, not handed back"
         );
+    }
+
+    #[test]
+    fn a_player_the_viewer_turned_off_is_never_handed_the_sound() {
+        // A (0) turned off, B (1) on, B removed: A stays off.
+        let mut h = Heard::new(0);
+        h.toggle(0);
+        h.toggle(1);
+        h.gone(1, 0, |_| true);
+        assert!(h.on().is_empty(), "the fallback was turned off");
+        // Turned on again, it is a fallback again.
+        let mut h = Heard::new(0);
+        h.toggle(0);
+        h.toggle(0);
+        h.listen_only(1);
+        h.gone(1, 0, |_| true);
+        assert_eq!(h.on(), [0]);
+        // The one heard before still comes back.
+        let mut h = Heard::new(5);
+        h.toggle(5);
+        h.toggle(5);
+        h.listen_only(1);
+        h.gone(1, 9, |_| true);
+        assert_eq!(h.on(), [5], "back to the one heard before");
+        // A fallback never turned off still gets the sound.
+        let mut h = Heard::new(0);
+        h.toggle(0);
+        h.toggle(0);
+        h.toggle(1);
+        h.toggle(0);
+        h.gone(0, 9, |_| true);
+        assert_eq!(h.on(), [1]);
+        // Its identity moves with it (the main player becoming a tile).
+        let mut h = Heard::new(0);
+        h.toggle(0);
+        h.toggle(1);
+        h.rekey(0, 7);
+        h.gone(1, 7, |_| true);
+        assert!(h.on().is_empty(), "still off under its new identity");
     }
 
     #[test]

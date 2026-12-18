@@ -146,7 +146,7 @@ impl<C: Clone + PartialEq> Multiview<C> {
                         Outcome::Stay
                     }
                     TileAction::SoundOff | TileAction::SoundOn => {
-                        self.toggle_sound(tile);
+                        self.set_sound(tile, *action == TileAction::SoundOn);
                         Outcome::Stay
                     }
                     TileAction::Enlarge | TileAction::Reduce => {

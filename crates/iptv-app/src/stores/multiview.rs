@@ -175,6 +175,8 @@ pub(crate) struct MultiviewHooks {
     /// (reactive): what a tile shows and offers.
     pub(crate) sound_on: Rc<dyn Fn(Player) -> bool>,
     pub(crate) heard_alone: Rc<dyn Fn(Player) -> bool>,
+    /// The main player's own Mute: a muted main player opens a session with
+    /// its first tile's sound off.
     pub(crate) is_local_muted: Rc<dyn Fn() -> bool>,
     /// The number before a channel's name; none while numbers are hidden.
     pub(crate) channel_number: Rc<dyn Fn(usize) -> Option<u32>>,
@@ -217,7 +219,9 @@ pub(crate) struct MultiviewStore {
     // A PIN may restore the selected tile while the same grid is current.
     rolled_back: Stored<Option<(usize, State)>>,
     /// Whether the rolled-back tile's own sound was on, for its restore.
-    rolled_back_sound: Stored<Option<bool>>,
+    rolled_back_sound: Stored<Option<(bool, u32)>>,
+    /// Who was heard before the pick being admitted, for a refusal.
+    heard_before_pick: Stored<Option<Heard<Player>>>,
     paused_replacement: Stored<Option<(usize, usize)>>,
     picker: Signal<Option<PickerScreen>>,
     pending_pick: Stored<Option<iptv_import::CancelToken>>,
@@ -230,6 +234,7 @@ impl MultiviewStore {
             session: signal(None),
             rolled_back: stored(None),
             rolled_back_sound: stored(None),
+            heard_before_pick: stored(None),
             paused_replacement: stored(None),
             picker: signal(None),
             pending_pick: stored(None),
@@ -377,7 +382,11 @@ impl MultiviewStore {
         let hooks = self.hooks();
         let on = self.rolled_back_sound.with(|on| on.take());
         let mut heard = (hooks.heard)();
-        if let (Some(on), Some(index)) = (on, state.tile_on(surface)) {
+        // A Listen to this since (a window took the sound alone) is not
+        // undone: the tile is not turned back on beside it.
+        if let (Some((on, listens)), Some(index)) = (on, state.tile_on(surface))
+            && listens == heard.listens()
+        {
             heard.set_on(Player::Tile(state.tiles()[index].id()), on);
         }
         state.read_sound(&heard);
@@ -402,7 +411,12 @@ impl MultiviewStore {
             m.tile_on(survivor_surface).map(|i| m.tiles()[i].id())
         });
         match (was_open, next.is_some()) {
-            (false, true) => heard.session_opened(0),
+            (false, true) => {
+                heard.session_opened(0);
+                if (hooks.is_local_muted)() {
+                    heard.set_on(Player::Tile(0), false);
+                }
+            }
             (true, false) => heard.session_closed(survivor),
             _ => {}
         }
@@ -449,6 +463,14 @@ impl MultiviewStore {
             MultiviewCommand::CancelPick | MultiviewCommand::DismissHint
         ) {
             self.rolled_back.with(|pending| *pending = None);
+        }
+        if !matches!(
+            cmd,
+            MultiviewCommand::RollbackSurface { .. }
+                | MultiviewCommand::CancelPick
+                | MultiviewCommand::DismissHint
+        ) {
+            self.heard_before_pick.with(|before| *before = None);
         }
         if matches!(
             cmd,
@@ -508,13 +530,16 @@ impl MultiviewStore {
             }
             MultiviewCommand::RollbackSurface { surface, previous } => {
                 let heard_now = Rc::clone(&self.hooks().heard);
+                let before_pick = self.heard_before_pick.with(|before| before.take());
                 self.update_session(|m| {
                     if m.tile_on(surface).is_some() {
                         self.rolled_back
                             .with(|pending| *pending = Some((surface, m.clone())));
                         let id = m.tiles()[m.tile_on(surface).unwrap_or(0)].id();
-                        let on = (heard_now)().is_on(Player::Tile(id));
-                        self.rolled_back_sound.with(|h| *h = Some(on));
+                        let now = (heard_now)();
+                        let on = now.is_on(Player::Tile(id));
+                        self.rolled_back_sound
+                            .with(|h| *h = Some((on, now.listens())));
                         if let Some(old) = previous
                             && self
                                 .paused_replacement
@@ -536,6 +561,28 @@ impl MultiviewStore {
                         });
                     }
                 });
+                // A refused pick gives back what the pick took.
+                if let Some(earlier) = before_pick {
+                    let hooks = self.hooks();
+                    let mut heard = (hooks.heard)();
+                    let present = |p: Player| match p {
+                        Player::Window(id) => (hooks.window_plays)(id),
+                        Player::Tile(id) => self.session.with_untracked(|m| {
+                            m.as_ref()
+                                .is_some_and(|m| m.tiles().iter().any(|t| t.id() == id))
+                        }),
+                        Player::Main => false,
+                    };
+                    heard.restore(&earlier, present);
+                    batch(|| {
+                        self.session.update(|m| {
+                            if let Some(m) = m.as_mut() {
+                                m.read_sound(&heard);
+                            }
+                        });
+                        (hooks.set_heard)(heard);
+                    });
+                }
             }
         }
     }
@@ -548,6 +595,7 @@ impl MultiviewStore {
     ) -> Option<StepResult> {
         self.cancel_pending_pick();
         self.rolled_back.with(|pending| *pending = None);
+        self.heard_before_pick.with(|before| *before = None);
         self.paused_replacement.with(|paused| *paused = None);
         let mut result = None;
         let is_failed = |surface: usize| failed.get(surface).copied().unwrap_or(false);
@@ -581,6 +629,8 @@ impl MultiviewStore {
                     Outcome::Stay
                 }
                 MultiviewStep::Picked { channel, exceeded } => {
+                    self.heard_before_pick
+                        .with(|before| *before = Some((self.hooks().heard)()));
                     // A replacement starts unpaused, but the old stream
                     // keeps its pause if admission needs a PIN or fails.
                     if let Some(Pick::Replace(index)) = m.pick()

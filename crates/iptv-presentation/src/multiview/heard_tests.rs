@@ -540,3 +540,40 @@ fn with_the_sound_following_focus_a_focus_that_stays_moves_no_sound() {
     let landed = mv.active().channel;
     assert_eq!(heard(&mut mv), landed);
 }
+
+/// A menu opened before a window's Listen to this keeps its words honest:
+/// choosing the stale "Sound off" leaves the tile off beside the window, and
+/// a stale "Sound on" turns it on (the direction chosen, not a toggle).
+#[test]
+fn a_stale_menu_item_applies_its_own_direction() {
+    let mut mv = Rig::open(10);
+    let window = Player::Window(SessionId(1));
+    mv.windows.push(window);
+    mv.key(Key::Ok, ok);
+    let at = items(&mv)
+        .iter()
+        .position(|a| *a == TileAction::SoundOff)
+        .unwrap();
+    // A window takes the sound while the menu stays open: tile 0 goes off.
+    mv.owner.borrow_mut().listen_only(window);
+    mv.mv.choose(at);
+    mv.sync();
+    assert!(
+        !mv.owner.borrow().is_on(Player::Tile(mv.tiles()[0].id())),
+        "Sound off from a stale menu keeps the tile silent"
+    );
+    assert!(mv.owner.borrow().is_on(window));
+    // The other way: a stale "Sound on" after the tile went on elsewhere.
+    let owner = mv.owner.borrow().clone();
+    mv.mv.read_sound(&owner);
+    mv.mv.key(Key::Ok, ok);
+    let at = items(&mv)
+        .iter()
+        .position(|a| *a == TileAction::SoundOn)
+        .unwrap();
+    let id = mv.tiles()[0].id();
+    mv.owner.borrow_mut().set_on(Player::Tile(id), true);
+    mv.mv.choose(at);
+    mv.sync();
+    assert!(mv.owner.borrow().is_on(Player::Tile(id)));
+}

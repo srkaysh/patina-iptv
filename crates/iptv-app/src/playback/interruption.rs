@@ -12,10 +12,12 @@ use nsh_core::prelude::*;
 use std::cell::RefCell;
 use std::rc::Rc;
 
-/// The surfaces a pause answer paused: the resume answer starts only these,
-/// so a tile the viewer paused stays paused.
+/// The surfaces a pause answer paused, each with the stream it paused: the
+/// resume answer starts only these, and only while the stream is still that
+/// one, so a tile the viewer paused stays paused and a stream that
+/// reconnected during the call is not restarted by it.
 #[derive(Clone, Default)]
-struct PausedHere(Rc<RefCell<Vec<usize>>>);
+struct PausedHere(Rc<RefCell<Vec<(usize, u64)>>>);
 
 /// A player whose sound is on: its surface, and multiview's tile on it
 /// while the grid shows (its pause is the tile's own; otherwise
@@ -115,7 +117,7 @@ pub fn on_change(ui: nsh_core::prelude::Owner, surface: usize, change: AudioChan
                 let mut paused_here = Vec::new();
                 for h in all {
                     if !paused(ui, h) {
-                        paused_here.push(h.surface);
+                        paused_here.push((h.surface, stream(ui, h)));
                         set_paused(ui, h, true);
                     }
                 }
@@ -127,7 +129,8 @@ pub fn on_change(ui: nsh_core::prelude::Owner, surface: usize, change: AudioChan
                 // Without the record (no binding yet) every one sounding.
                 let only = ours.map(|o| std::mem::take(&mut *o.0.borrow_mut()));
                 for h in all {
-                    if only.as_ref().is_none_or(|o| o.contains(&h.surface)) {
+                    let same = |o: &Vec<(usize, u64)>| o.contains(&(h.surface, stream(ui, h)));
+                    if only.as_ref().is_none_or(same) {
                         set_paused(ui, h, false);
                     }
                 }
@@ -153,14 +156,10 @@ pub fn bind(ui: nsh_core::prelude::Owner) {
     let now = computed(move || {
         let all = heard(ui);
         let first = all[0];
-        (
-            all.iter().all(|h| paused(ui, *h)),
-            stream(ui, first),
-            all.len(),
-        )
+        (all.iter().all(|h| paused(ui, *h)), stream(ui, first))
     });
     effect(move || {
-        let (paused, id, _) = now.get();
+        let (paused, id) = now.get();
         crate::root::player::command(
             ui,
             crate::root::player::PlayerCommand::ObservedInterruption {

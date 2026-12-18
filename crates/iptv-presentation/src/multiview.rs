@@ -184,8 +184,11 @@ pub struct Multiview<C> {
 pub enum SoundStep {
     /// Listen to this: the tile is heard alone.
     ListenOnly(u32),
-    /// Sound on / Sound off on the tile alone.
+    /// The speaker: this tile's sound flips, the others unchanged.
     Toggle(u32),
+    /// A menu's Sound on (`true`) or Sound off (`false`): that direction on
+    /// the tile alone, whatever its sound is by now.
+    Set(u32, bool),
     /// The viewer's focus landed on the tile, with the sound following it.
     Follow(u32),
     /// The tile went away.
@@ -364,6 +367,9 @@ impl<C: Clone + PartialEq> Multiview<C> {
                 SoundStep::Toggle(id) => {
                     heard.toggle(Player::Tile(id));
                 }
+                SoundStep::Set(id, on) => {
+                    heard.set_on(Player::Tile(id), on);
+                }
                 SoundStep::Follow(id) => {
                     heard.follow(Player::Tile(id));
                 }
@@ -401,7 +407,18 @@ impl<C: Clone + PartialEq> Multiview<C> {
         self.sound.push(SoundStep::ListenOnly(id));
     }
 
-    /// Sound on / Sound off on tile `index` alone.
+    /// The menu's Sound on (`on`) or Sound off on tile `index` alone: the
+    /// direction the item says, even when the tile's sound changed since the
+    /// menu opened.
+    pub fn set_sound(&mut self, index: usize, on: bool) {
+        let Some(id) = self.tiles.get(index).map(|t| t.id) else {
+            return;
+        };
+        self.dialog = None;
+        self.sound.push(SoundStep::Set(id, on));
+    }
+
+    /// The speaker: Sound on / Sound off on tile `index` alone.
     pub fn toggle_sound(&mut self, index: usize) {
         let Some(id) = self.tiles.get(index).map(|t| t.id) else {
             return;

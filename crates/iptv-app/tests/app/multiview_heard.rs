@@ -396,6 +396,46 @@ fn closing_multiview_keeps_the_surviving_tiles_own_sound_off() {
     );
 }
 
+/// #1199: the main player's Mute is the main player's own sound; it never
+/// silences a tile whose Sound is on, in the published `muted` prop or the
+/// speaker badge.
+#[test]
+fn the_main_players_mute_does_not_silence_a_tile_with_its_sound_on() {
+    let Some(home) = isolated!() else { return };
+    let mut fixture = start(home, |_| {});
+    let app = &mut fixture.app;
+    let seen = fixture.seen.clone();
+    let all = [0, 1, 2];
+
+    // Desk 03 full screen, muted by its Mute; then multiview with two more.
+    crate::desktop_workflows::play_then_guide(app, &seen, 3);
+    step(app.press("id:guide-ui >> text:Desk 03"));
+    show_controls(app, "id:app-ui >> label:Mute");
+    step(app.press("id:app-ui >> label:Mute"));
+    show_controls(app, "id:app-ui >> label:Multiview");
+    step(app.press("id:app-ui >> label:Multiview"));
+    pick(app, 5);
+    menu(app, 5, "Add screen");
+    pick(app, 7);
+    step(
+        app.wait_outside("three tiles play", Duration::from_secs(5), || {
+            (0..3).all(iptv_app::player_has_source)
+        }),
+    );
+    heard_exactly(
+        app,
+        &seen,
+        &all,
+        &[],
+        "the muted main player's tile is silent",
+    );
+
+    // Desk 05's Sound on: it is heard, whatever the main window's Mute says.
+    menu(app, 5, "Sound on");
+    heard_exactly(app, &seen, &all, &[1], "Desk 05 is heard");
+    speakers(app, 1, 2);
+}
+
 /// Tile `n`'s pointer chrome button `what` ("Enlarge screen", …), reached
 /// by hovering, which focuses nothing.
 fn chrome(app: &mut Headless, n: usize, what: &str) {

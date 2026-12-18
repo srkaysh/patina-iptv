@@ -938,6 +938,7 @@ root/player.rs	root::media::delay_ms
 root/player.rs	root::media::is_local_muted
 root/player.rs	root::media::volume_level
 root/player.rs	root::player_windows::on_surface
+root/player.rs	root::player_windows::player_on
 root/player.rs	root::rate_match::pacing
 root/player.rs	root::shared::picture_for_channel
 root/player.rs	stores::player::PlaybackFacts

@@ -41,11 +41,14 @@ pub fn heard_alone(ui: nsh_core::prelude::Owner) -> bool {
 
 /// Whether `ui`'s own player sounds: heard and not muted by its Mute.
 pub fn sounding(ui: nsh_core::prelude::Owner) -> bool {
-    match crate::root::player::surface(ui) {
-        Some(0) => heard(ui) && !crate::root::media::is_local_muted(ui),
-        Some(_) => heard(ui),
-        None => false,
-    }
+    let Some(surface) = crate::root::player::surface(ui) else {
+        return false;
+    };
+    let main = matches!(
+        crate::root::player_windows::player_on(ui, surface),
+        Some(iptv_presentation::heard::Player::Main)
+    );
+    heard(ui) && !(main && crate::root::media::is_local_muted(ui))
 }
 
 /// Listen to this on `ui`'s own player (a window's, or the main one): its

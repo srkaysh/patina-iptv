@@ -182,8 +182,7 @@ fn tile(store: MultiviewStore, kit: Kit, touch: TouchHook, index: usize) -> impl
                     )
                 },
             );
-            let silent = !heard() || (store.hooks().is_local_muted)();
-            if several() && silent {
+            if several() && !heard() {
                 trf("{channel} · muted", &[("channel", name.as_str().into())])
             } else {
                 name
@@ -314,7 +313,6 @@ fn tile(store: MultiviewStore, kit: Kit, touch: TouchHook, index: usize) -> impl
                 .child(when(
                     move || several() && heard(),
                     move || {
-                        let muted = move || (store.hooks().is_local_muted)();
                         let toggle = store.hooks().toggle_sound.clone();
                         view()
                             .test_id("multiview-heard")
@@ -322,11 +320,9 @@ fn tile(store: MultiviewStore, kit: Kit, touch: TouchHook, index: usize) -> impl
                             .label(move || tr("Sound off"))
                             .on_press(move || toggle(index))
                             .child(
-                                svg(move || {
-                                    icons::src(if muted() { Icon::Muted } else { Icon::Volume })
-                                })
-                                .size(px(OSD_DETAIL + 2.0))
-                                .text_color(rgb(WHITE)),
+                                svg(icons::src(Icon::Volume))
+                                    .size(px(OSD_DETAIL + 2.0))
+                                    .text_color(rgb(WHITE)),
                             )
                     },
                 ))

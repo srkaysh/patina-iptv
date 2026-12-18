@@ -164,3 +164,68 @@ fn interruption_pauses_every_sounding_tile_and_resumes_only_those_it_paused() {
         fx.dispose();
     });
 }
+
+/// Two tiles with their sound on, each playing its own stream, bound to the
+/// interruption policy.
+fn two_sounding_tiles(fx: &super::FixtureStores) {
+    let ui = fx.owner;
+    root::chrome::apply(
+        ui,
+        ChromeCommand::ApplyMode(crate::kit::mode::Action::EnterFullscreen),
+    );
+    root::player::command(ui, PlayerCommand::SetPlayback(Playback::Live));
+    root::player::command(ui, PlayerCommand::SetPlaying(Some(0)));
+    ui.run(move || interruption::bind(ui));
+    multiview::open(ui);
+    assert!(multiview::picked(ui, 1));
+    for s in 0..2 {
+        fx.player
+            .stream(s)
+            .source
+            .set(Some(PlaySource::new("http://127.0.0.1:8089/live.m3u8")));
+        fx.player.stream(s).token.set(20 + s as u64);
+    }
+    multiview::toggle_sound(ui, 1);
+}
+
+/// #1199: a stream change on any heard tile (not only the first) hands
+/// playback back to the viewer, so the call's end does not restart it.
+#[test]
+fn a_reconnected_second_tile_is_not_resumed_by_the_calls_end() {
+    with_fixture(|fx| {
+        let ui = fx.owner;
+        two_sounding_tiles(&fx);
+        interruption::on_change(ui, 0, AudioChange::FocusLossTransient);
+        assert!(multiview::paused(ui, 0) && multiview::paused(ui, 1));
+        // The second tile reconnects (a new stream) during the call.
+        fx.player.stream(1).token.set(99);
+        interruption::on_change(ui, 0, AudioChange::FocusGain);
+        assert!(
+            multiview::paused(ui, 1),
+            "a stream the viewer did not resume stays paused"
+        );
+        assert!(!multiview::paused(ui, 0), "the unchanged stream resumes");
+
+        fx.dispose();
+    });
+}
+
+/// #1199: turning a tile's sound off during a call is not an action on
+/// playback: the call's end still resumes what the call paused.
+#[test]
+fn turning_a_tiles_sound_off_during_a_call_does_not_cancel_the_resume() {
+    with_fixture(|fx| {
+        let ui = fx.owner;
+        two_sounding_tiles(&fx);
+        interruption::on_change(ui, 0, AudioChange::FocusLossTransient);
+        assert!(multiview::paused(ui, 0) && multiview::paused(ui, 1));
+        multiview::toggle_sound(ui, 1);
+        interruption::on_change(ui, 0, AudioChange::FocusGain);
+        assert!(
+            !multiview::paused(ui, 0),
+            "the tile still heard resumes with the call's end"
+        );
+
+        fx.dispose();
+    });
+}
