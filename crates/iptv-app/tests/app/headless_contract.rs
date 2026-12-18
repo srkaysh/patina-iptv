@@ -1308,7 +1308,7 @@ use iptv_test_headless::settle_exit::{self, Exit, Probe, exit_of};
 /// here depends on how fast the machine was.
 fn assert_row_follows_its_readings(row: &serde_json::Value, probe: Probe) {
     let elapsed = Duration::from_micros(row["elapsed_us"].as_u64().unwrap());
-    let (exit, basis) = exit_of(elapsed, probe);
+    let (exit, basis) = exit_of(row["action"].as_str().unwrap(), elapsed, probe);
     assert_eq!(row["exit"], exit.as_str(), "{row}");
     assert_eq!(row["basis"], basis, "{row}");
 }
@@ -1396,31 +1396,108 @@ fn settle_exit_of_decides_every_branch() {
     // Under QUIET the quiet fallback cannot have run: idle whatever the probe.
     for probe in probes {
         for elapsed in [Duration::ZERO, ms(99)] {
-            assert_eq!(exit_of(elapsed, probe), (Exit::Idle, "under_quiet"));
+            assert_eq!(
+                exit_of("press", elapsed, probe),
+                (Exit::Idle, "under_quiet")
+            );
         }
     }
     // From QUIET up to the limit the probe decides.
     for elapsed in [ms(100), ms(1_000), ms(1_999)] {
-        assert_eq!(exit_of(elapsed, Probe::Busy), (Exit::Quiet, "probe_busy"));
         assert_eq!(
-            exit_of(elapsed, Probe::Unanswered),
+            exit_of("press", elapsed, Probe::Busy),
+            (Exit::Quiet, "probe_busy")
+        );
+        assert_eq!(
+            exit_of("press", elapsed, Probe::Unanswered),
             (Exit::Quiet, "probe_unanswered")
         );
-        assert_eq!(exit_of(elapsed, Probe::Idle), (Exit::Idle, "probe_idle"));
         assert_eq!(
-            exit_of(elapsed, Probe::None),
+            exit_of("press", elapsed, Probe::Idle),
+            (Exit::Idle, "probe_idle")
+        );
+        assert_eq!(
+            exit_of("press", elapsed, Probe::None),
             (Exit::Undetermined, "unprobed")
         );
     }
-    // At the limit and past it: limit, whatever the probe.
+    // At the limit and past it, an action that spends no time outside its
+    // settle ended at the limit, whatever the probe.
     for probe in probes {
         for elapsed in [ms(2_000), ms(60_000)] {
-            assert_eq!(exit_of(elapsed, probe), (Exit::Limit, "over_limit"));
+            assert_eq!(
+                exit_of("press", elapsed, probe),
+                (Exit::Limit, "over_limit")
+            );
         }
     }
+    // A gesture's own frames can take that long before its final settle (a
+    // 1,500-point drag is 150 display frames, 2.5 s on the system clock, and
+    // then settles idle at once): its whole time says nothing, whatever the
+    // probe answered.
+    for action in settle_exit::GESTURES {
+        for probe in probes {
+            for elapsed in [ms(2_000), ms(60_000)] {
+                assert_eq!(
+                    exit_of(action, elapsed, probe),
+                    (Exit::Undetermined, "gesture_time"),
+                    "{action} {probe:?} {elapsed:?}"
+                );
+            }
+        }
+    }
+    // A gesture under the limit is judged as any step.
+    assert_eq!(
+        exit_of("drag", ms(1_999), Probe::Busy),
+        (Exit::Quiet, "probe_busy")
+    );
     assert_eq!(Probe::sent(None), Probe::Unanswered);
     assert_eq!(Probe::sent(Some(true)), Probe::Busy);
     assert_eq!(Probe::sent(Some(false)), Probe::Idle);
+}
+
+/// Every action the wrapper audits is classified: either it spends real time
+/// outside its last settle (`GESTURES`), or it does not. A new action must be
+/// added to one list, or the settle audit would read a long gesture as a limit.
+#[test]
+fn settle_exit_every_audited_action_is_classified() {
+    const SETTLE_ONLY: [&str; 16] = [
+        "press",
+        "press_now",
+        "type_text",
+        "clear",
+        "paste",
+        "submit",
+        "compose",
+        "press_at",
+        "wheel",
+        "hover",
+        "right_click",
+        "drop_files",
+        "drop_text",
+        "set_sheet_detent",
+        "press_key",
+        "back",
+    ];
+    let source = include_str!("../../../iptv-test-headless/src/lib.rs");
+    let mut audited: Vec<&str> = source
+        .match_indices("self.input(\"")
+        .map(|(at, found)| {
+            let rest = &source[at + found.len()..];
+            &rest[..rest.find('"').unwrap()]
+        })
+        .collect();
+    audited.sort_unstable();
+    let mut classified: Vec<&str> = SETTLE_ONLY
+        .iter()
+        .chain(settle_exit::GESTURES.iter())
+        .copied()
+        .collect();
+    classified.sort_unstable();
+    assert_eq!(
+        audited, classified,
+        "classify the new action in settle_exit::GESTURES or SETTLE_ONLY"
+    );
 }
 
 /// Reads `const <name>: Duration = Duration::from_millis(<n>);` (or
@@ -1890,7 +1967,7 @@ fn a_failure_leaves_the_settle_rows_as_they_are() {
     // What the failures said of the pending press: its timing, and
     // `probe_unread` where the timing does not decide.
     let elapsed = Duration::from_micros(failing[0]["elapsed_us"].as_u64().unwrap());
-    let (exit, basis) = exit_of(elapsed, Probe::None);
+    let (exit, basis) = exit_of("press", elapsed, Probe::None);
     let basis = if exit == Exit::Undetermined {
         failure_context::PROBE_UNREAD
     } else {
