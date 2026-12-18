@@ -164,7 +164,19 @@ mod tests {
     /// constructor; this fails if a new site in the module makes one.
     #[test]
     fn only_the_decision_makes_a_privacy() {
-        let source = include_str!("score_privacy.rs");
+        only_the_decision_makes_a_privacy_in(include_str!("score_privacy.rs"));
+    }
+
+    /// The check reads the file as checked out: a Windows checkout with
+    /// CRLF line endings must be judged the same as an LF one.
+    #[test]
+    fn the_privacy_check_reads_a_crlf_checkout() {
+        let lf = include_str!("score_privacy.rs").replace("\r\n", "\n");
+        only_the_decision_makes_a_privacy_in(&lf.replace('\n', "\r\n"));
+    }
+
+    fn only_the_decision_makes_a_privacy_in(source: &str) {
+        let source = source.replace("\r\n", "\n");
         let shipped = &source[..source.find("#[cfg(test)]").unwrap()];
         let start = shipped.find("pub fn window_privacy").unwrap();
         let end = start + shipped[start..].find("\n}\n").unwrap();

@@ -1,0 +1,9 @@
+# Every text file is checked out with LF line endings on every platform, so
+# a test that reads source or fixture text sees the same bytes on Windows as
+# on Linux and macOS (without this, Windows CI checks out CRLF).
+* text=auto eol=lf
+
+# Kept byte for byte: fuzz seeds test line endings themselves, and Windows
+# batch files stay CRLF.
+fuzz/seeds/** -text
+*.bat -text
