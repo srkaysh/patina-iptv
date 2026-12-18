@@ -407,22 +407,62 @@ impl<'a> Parsed<'a> {
 
     /// The names of this file's functions that reach any of `names` through
     /// calls within the file: they mention one, or call a function that does.
-    fn reaching(&self, names: &BTreeSet<&str>) -> BTreeSet<&str> {
+    ///
+    /// From another file than the owner's, a name after a `.` is not a
+    /// mention, nor is one after a type's `::`: `app.start_controlled(..)`
+    /// and `Headless::start_controlled(..)` are not the owner's free
+    /// function.
+    fn reaching(
+        &self,
+        names: &BTreeSet<&str>,
+        owner: Option<(&BTreeSet<&str>, &BTreeSet<&str>)>,
+    ) -> BTreeSet<&str> {
+        // The owner's types, and every name that reaches the hook in the
+        // owner's file (an associated function of an owner's type is the
+        // owner's whatever its name).
+        let owner_types = owner.map(|(types, _)| types);
         let defined: BTreeSet<&str> = self.functions.iter().map(|f| f.name.as_str()).collect();
+        let mentions = |function: &Function, wanted: &dyn Fn(&str) -> bool| {
+            let body = self.body(function);
+            (0..body.len()).any(|i| {
+                let typed = owner.is_some_and(|(types, every)| {
+                    i >= 2
+                        && body[i - 1] == "::"
+                        && types.contains(body[i - 2])
+                        && every.contains(body[i])
+                });
+                typed
+                    || wanted(body[i])
+                        && owner_types.is_none_or(|types| {
+                            i == 0
+                                || match body[i - 1] {
+                                    "." => false,
+                                    // `Type::name` is the owner's only when the owner defines
+                                    // `Type`; a module path (maybe a re-export) may be.
+                                    "::" => {
+                                        i < 2
+                                            || types.contains(body[i - 2])
+                                            || !body[i - 2]
+                                                .chars()
+                                                .next()
+                                                .is_some_and(char::is_uppercase)
+                                    }
+                                    _ => true,
+                                }
+                        })
+            })
+        };
         let mut reaching: BTreeSet<&str> = self
             .functions
             .iter()
-            .filter(|f| self.body(f).iter().any(|t| names.contains(t)))
+            .filter(|f| mentions(f, &|t| names.contains(t)))
             .map(|f| f.name.as_str())
             .collect();
         loop {
             let before = reaching.len();
             for function in &self.functions {
                 if !reaching.contains(function.name.as_str())
-                    && self
-                        .body(function)
-                        .iter()
-                        .any(|t| defined.contains(t) && reaching.contains(t))
+                    && mentions(function, &|t| defined.contains(t) && reaching.contains(t))
                 {
                     reaching.insert(function.name.as_str());
                 }
@@ -539,52 +579,161 @@ fn declared(file: &Parsed) -> Vec<Declared> {
     found
 }
 
-/// The names that start a test in a process of its own: the `isolated!`
-/// macro and `isolated::run*`, and every function or macro of the app tests
-/// that calls one of them (`sports_home!`, a fixture's `launch`).
-fn isolators(files: &[Parsed]) -> BTreeSet<String> {
-    let calls = |tokens: &[&str], known: &BTreeSet<String>| {
-        tokens.windows(3).any(|w| {
-            (w[0] == "isolated" && (w[1] == "!" || (w[1] == "::" && w[2].starts_with("run"))))
-                || (known.contains(w[0]) && matches!(w[1], "!" | "("))
+/// The functions and macros of the app tests that start a test in a process
+/// of its own: those that call `isolated!`, `isolated::run*`, or another such
+/// function or macro. Each is a definition in one file, and a call counts
+/// only when it resolves to that definition (see [`Isolators::calls`]).
+struct Isolators {
+    /// Where each function (`false`) or macro (`true`) of the app tests is
+    /// defined, by name.
+    defined: BTreeMap<(String, bool), BTreeSet<String>>,
+    /// The definitions that isolate: (file, name, is macro).
+    known: BTreeSet<(String, String, bool)>,
+}
+
+/// The module a file is: `x.rs` and `x/mod.rs` are `x`.
+fn module_name(file: &str) -> &str {
+    let (dir, name) = file.rsplit_once('/').unwrap_or(("", file));
+    if name == "mod.rs" {
+        dir.rsplit('/').next().unwrap_or("")
+    } else {
+        name.trim_end_matches(".rs")
+    }
+}
+
+fn is_app_test_file(name: &str) -> bool {
+    name.contains("/tests/app/") && !name.contains("/tests/app/architecture")
+}
+
+/// The functions (`false`) and macros (`true`) a file defines, with the token
+/// range of each body.
+fn definitions<'a>(file: &'a Parsed) -> Vec<(&'a str, bool, std::ops::Range<usize>)> {
+    let mut found: Vec<_> = file
+        .functions
+        .iter()
+        .filter(|function| !function.test)
+        .map(|function| {
+            (
+                function.name.as_str(),
+                false,
+                function.body.0..function.body.1,
+            )
         })
-    };
-    let mut known = BTreeSet::new();
-    loop {
-        let before = known.len();
-        for file in files.iter().filter(|f| {
-            f.name.contains("/tests/app/") && !f.name.contains("/tests/app/architecture")
-        }) {
-            for function in file.functions.iter().filter(|f| !f.test) {
-                if calls(file.body(function), &known) {
-                    known.insert(function.name.clone());
-                }
+        .collect();
+    for at in 0..file.tokens.len().saturating_sub(3) {
+        if file.tokens[at] == "macro_rules" && file.tokens[at + 1] == "!" {
+            let end = skip_balanced(&file.tokens, at + 3, "{", "}");
+            found.push((file.tokens[at + 2], true, at + 3..end));
+        }
+    }
+    found
+}
+
+impl Isolators {
+    fn new(files: &[Parsed]) -> Self {
+        let mut defined: BTreeMap<(String, bool), BTreeSet<String>> = BTreeMap::new();
+        for file in files.iter().filter(|f| is_app_test_file(f.name)) {
+            for (name, is_macro, _) in definitions(file) {
+                defined
+                    .entry((name.to_owned(), is_macro))
+                    .or_default()
+                    .insert(file.name.to_owned());
             }
-            for at in 0..file.tokens.len().saturating_sub(3) {
-                if file.tokens[at] == "macro_rules" && file.tokens[at + 1] == "!" {
-                    let end = skip_balanced(&file.tokens, at + 3, "{", "}");
-                    if calls(&file.tokens[at + 3..end], &known) {
-                        known.insert(file.tokens[at + 2].to_owned());
+        }
+        let mut isolators = Self {
+            defined,
+            known: BTreeSet::new(),
+        };
+        loop {
+            let before = isolators.known.len();
+            for file in files.iter().filter(|f| is_app_test_file(f.name)) {
+                for (name, is_macro, body) in definitions(file) {
+                    if isolators.calls(file, &file.tokens[body]) {
+                        isolators
+                            .known
+                            .insert((file.name.to_owned(), name.to_owned(), is_macro));
                     }
                 }
             }
+            if isolators.known.len() == before {
+                return isolators;
+            }
         }
-        if known.len() == before {
-            return known;
+    }
+
+    /// Whether `tokens`, written in `file`, start a process of their own:
+    /// `isolated!`, `isolated::run*`, or a call that resolves to a function
+    /// or macro that does. A name resolves to the definition in the file
+    /// that calls it, when there is one (a local `fn launch` is not another
+    /// file's `launch`). Otherwise `module::name` resolves to that module's
+    /// definition; a bare name resolves to the one definition of the app
+    /// tests, or, when several files define it, to those whose module the
+    /// file imports it from.
+    fn calls(&self, file: &Parsed, tokens: &[&str]) -> bool {
+        (0..tokens.len().saturating_sub(1)).any(|at| {
+            let w = &tokens[at..];
+            if w[0] == "isolated"
+                && w.len() > 2
+                && (w[1] == "!" || (w[1] == "::" && w[2].starts_with("run")))
+            {
+                return true;
+            }
+            let is_macro = w[1] == "!";
+            if !(is_macro || w[1] == "(") || (at > 0 && tokens[at - 1] == ".") {
+                return false;
+            }
+            let qualifier = (at >= 2 && tokens[at - 1] == "::")
+                .then(|| tokens[at - 2])
+                .filter(|q| !matches!(*q, "super" | "self" | "crate"));
+            self.resolves(file, w[0], is_macro, qualifier)
+        })
+    }
+
+    fn resolves(&self, file: &Parsed, name: &str, is_macro: bool, qualifier: Option<&str>) -> bool {
+        let Some(files) = self.defined.get(&(name.to_owned(), is_macro)) else {
+            return false;
+        };
+        let isolating = |candidate: &String| {
+            same_binary(candidate, file.name)
+                && self
+                    .known
+                    .contains(&(candidate.clone(), name.to_owned(), is_macro))
+        };
+        if let Some(module) = qualifier {
+            return files
+                .iter()
+                .any(|candidate| module_name(candidate) == module && isolating(candidate));
         }
+        if files.contains(file.name) {
+            return isolating(&file.name.to_owned());
+        }
+        if files.len() == 1 {
+            return files.iter().all(isolating);
+        }
+        // Several files define the name: the file must import it from one.
+        let tokens = &file.tokens;
+        (0..tokens.len()).any(|at| {
+            if tokens[at] != "use" {
+                return false;
+            }
+            let end = (at..tokens.len())
+                .find(|&i| tokens[i] == ";")
+                .unwrap_or(tokens.len());
+            let import = &tokens[at..end];
+            import.contains(&name)
+                && files.iter().any(|candidate| {
+                    import.contains(&module_name(candidate)) && isolating(candidate)
+                })
+        })
     }
 }
 
 /// Whether the test `function` of `file` starts in a process of its own.
-fn is_isolated(file: &Parsed, function: &Function, isolators: &BTreeSet<String>) -> bool {
-    let head = &file.tokens[function.body.0..(function.body.0 + 90).min(function.body.1)];
+fn is_isolated(file: &Parsed, function: &Function, isolators: &Isolators) -> bool {
+    let head = &file.tokens[function.body.0..function.body.1];
     // Tests of the app scenarios name themselves (`type_name_of_val(&here)`)
     // for the harness that re-runs them in a process of their own.
-    head.contains(&"type_name_of_val")
-        || head.windows(3).any(|w| {
-            (w[0] == "isolated" && (w[1] == "!" || (w[1] == "::" && w[2].starts_with("run"))))
-                || (isolators.contains(w[0]) && matches!(w[1], "!" | "("))
-        })
+    head.contains(&"type_name_of_val") || isolators.calls(file, head)
 }
 
 /// The workspace-relative names of the files that are only compiled under a
@@ -703,7 +852,7 @@ fn sites(sources: &BTreeMap<String, String>) -> Vec<Site> {
         .iter()
         .map(|(name, source)| Parsed::new(name, source, &gated))
         .collect();
-    let isolating = isolators(&files);
+    let isolating = Isolators::new(&files);
     // Other files reach a hook by names that are theirs alone: a function
     // defined once in the sweep, not `get` or `new`.
     let mut definitions: BTreeMap<&str, usize> = BTreeMap::new();
@@ -747,6 +896,12 @@ fn sites(sources: &BTreeMap<String, String>) -> Vec<Site> {
                     break;
                 }
             }
+            let owner_types: BTreeSet<&str> = owner
+                .tokens
+                .windows(2)
+                .filter(|w| matches!(w[0], "struct" | "enum" | "trait" | "type" | "union"))
+                .map(|w| w[1])
+                .collect();
             let outside: BTreeSet<&str> = names
                 .iter()
                 .copied()
@@ -776,10 +931,17 @@ fn sites(sources: &BTreeMap<String, String>) -> Vec<Site> {
                 {
                     continue;
                 }
-                if !sought.iter().any(|name| file.identifiers.contains(name)) {
+                if !sought
+                    .iter()
+                    .chain(names.iter().filter(|_| file.name != owner.name))
+                    .any(|name| file.identifiers.contains(name))
+                {
                     continue;
                 }
-                let reaching = file.reaching(sought);
+                let reaching = file.reaching(
+                    sought,
+                    (file.name != owner.name).then_some((&owner_types, &names)),
+                );
                 for function in &file.functions {
                     if function.test
                         && reaching.contains(function.name.as_str())
@@ -1062,6 +1224,64 @@ mod scanner {
                         #[test]\nfn first() { let Some(h) = isolated!() else { return }; *GATE.lock().unwrap() = Some(1); }\n\
                         #[test]\nfn second() { *GATE.lock().unwrap() = Some(2); }\n";
         assert!(shared(&[("crates/a/tests/app/x.rs", one_isolated_one_not)]).is_empty());
+    }
+
+    /// The static under test: two tests of `tests/app/b.rs` store into it
+    /// after calling `launch()`.
+    fn launching(b_launch: &str, header: &str) -> Vec<(String, String)> {
+        let helper = (
+            "crates/a/tests/app/a.rs",
+            "pub fn launch() { let _ = isolated::run_with_env(\"x\", &[]); }\n",
+        );
+        let b = format!(
+            "{header}static GATE: Mutex<Option<u8>> = Mutex::new(None);\n{b_launch}\
+             #[test]\nfn first() {{ launch(); *GATE.lock().unwrap() = Some(1); }}\n\
+             #[test]\nfn second() {{ launch(); *GATE.lock().unwrap() = Some(2); }}\n"
+        );
+        shared(&[helper, ("crates/a/tests/app/b.rs", &b)])
+    }
+
+    #[test]
+    fn a_call_counts_as_isolated_only_when_it_resolves_to_the_isolating_function() {
+        let b = ("crates/a/tests/app/b.rs".to_owned(), "GATE".to_owned());
+        // Another file's `launch` is the only definition: the call is to it.
+        assert!(launching("", "").is_empty());
+        // A local no-op `launch` shadows it: the name collision is not isolation.
+        assert_eq!(launching("fn launch() {}\n", ""), std::slice::from_ref(&b));
+        // Two files define `launch`; without an import the call is unresolved.
+        let other = ("crates/a/tests/app/c.rs", "pub fn launch() {}\n");
+        let helper = (
+            "crates/a/tests/app/a.rs",
+            "pub fn launch() { isolated::run(\"x\"); }\n",
+        );
+        let body = "static GATE: Mutex<Option<u8>> = Mutex::new(None);\n\
+                    #[test]\nfn first() { launch(); *GATE.lock().unwrap() = Some(1); }\n\
+                    #[test]\nfn second() { launch(); *GATE.lock().unwrap() = Some(2); }\n";
+        let bare = body.to_string();
+        assert_eq!(
+            shared(&[helper, other, ("crates/a/tests/app/b.rs", &bare)]),
+            std::slice::from_ref(&b)
+        );
+        // The same file importing the isolating one is resolved.
+        let imported = format!("use super::a::launch;\n{body}");
+        assert!(shared(&[helper, other, ("crates/a/tests/app/b.rs", &imported)]).is_empty());
+        // A path call names its module.
+        let by_path = body.replace("launch()", "a::launch()");
+        assert!(shared(&[helper, other, ("crates/a/tests/app/b.rs", &by_path)]).is_empty());
+        let by_wrong_path = body.replace("launch()", "c::launch()");
+        assert_eq!(
+            shared(&[helper, other, ("crates/a/tests/app/b.rs", &by_wrong_path)]),
+            [b]
+        );
+        // A lib test cannot reach an app test's helper.
+        let lib = "static GATE: Mutex<Option<u8>> = Mutex::new(None);\n\
+                   #[test]\nfn first() { launch(); *GATE.lock().unwrap() = Some(1); }\n\
+                   #[test]\nfn second() { launch(); *GATE.lock().unwrap() = Some(2); }\n";
+        assert_eq!(
+            shared(&[helper, ("crates/a/src/tests.rs", lib)]).len(),
+            1,
+            "a lib test is never isolated by an app test's helper"
+        );
     }
 
     #[test]
