@@ -317,8 +317,10 @@ mod sports_tests {
         let (owner, ()) = nsh_core::element::create_root(|| {
             let owner = Owner::current();
             let store = build_multiview_store(owner);
+            let windows = crate::stores::player_windows::PlayerWindowsStore::new();
             crate::stores::window::FixtureStores::default()
                 .with(store)
+                .with(windows)
                 .provide();
 
             let mut first = State::open(
@@ -350,6 +352,70 @@ mod sports_tests {
             );
             assert_eq!(committed.active().channel, 10);
             assert!(!picker_is_open(owner));
+            // The Listen to this the committed grid carries took effect now,
+            // not at the next step: tile 1 alone is heard.
+            assert!(
+                windows
+                    .heard()
+                    .alone(iptv_presentation::heard::Player::Tile(
+                        committed.tiles()[1].id()
+                    )),
+                "Listen to this on the grid committed"
+            );
+        });
+        owner.dispose();
+    }
+
+    /// #1199: a PIN restore puts back only the restored tile's own sound; a
+    /// window's sound changed while the prompt was up is not undone.
+    #[test]
+    fn a_pin_restore_puts_back_only_the_restored_tiles_own_sound() {
+        use iptv_presentation::heard::Player;
+
+        let runtime = nsh_core::element::Runtime::default();
+        let _entered = runtime.enter();
+        let (owner, ()) = nsh_core::element::create_root(|| {
+            let owner = Owner::current();
+            let windows = crate::stores::player_windows::PlayerWindowsStore::new();
+            crate::stores::window::FixtureStores::default()
+                .with(build_multiview_store(owner))
+                .with(windows)
+                .provide();
+            let mut grid = State::open(
+                10,
+                Limits {
+                    decoders: 4,
+                    connections: None,
+                },
+            )
+            .beside([1]);
+            assert_eq!(grid.add_verified(11), Some(2));
+            assert!(commit_sports_state(owner, grid));
+            windows.admit_auxiliary("window".to_owned(), |_| true);
+            let window = Player::Window(windows.sessions_untracked()[0].id);
+            let first = Player::Tile(0);
+            let second = Player::Tile(1);
+            assert!(windows.heard().alone(first), "the first tile starts heard");
+
+            // The first tile's replacement is refused: its sound goes to the
+            // other tile. The window's sound is turned on at the prompt.
+            command(
+                owner,
+                MultiviewCommand::RollbackSurface {
+                    surface: 0,
+                    previous: None,
+                },
+            );
+            windows.command(crate::stores::player_windows::WindowCommand::SetSound(
+                window, true,
+            ));
+            assert!(windows.heard().is_on(second) && windows.heard().is_on(window));
+
+            assert!(restore_tile(owner, 0, 10));
+            let heard = windows.heard();
+            assert!(heard.is_on(first), "the restored tile's own sound is back");
+            assert!(heard.is_on(window), "the window's sound stays as it is");
+            assert!(heard.is_on(second), "so does the other tile's");
         });
         owner.dispose();
     }

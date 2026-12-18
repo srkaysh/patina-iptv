@@ -421,7 +421,6 @@ root/player_windows.rs	sessions_untracked	fact	-
 root/player_windows.rs	set_heard	forwarder	-
 root/player_windows.rs	subscribe	entry-point	Both windows bind menu effects and hooks with their own Owner. The production entry must handle an absent or closed store.
 root/player_windows.rs	take_rollback	forwarder	-
-root/player_windows.rs	window_on	fact	-
 root/player_windows.rs	window_plays	forwarder	-
 root/playlists.rs	choose_for_management	command	-
 root/playlists.rs	close	command	-

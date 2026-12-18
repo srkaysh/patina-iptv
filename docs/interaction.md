@@ -1354,9 +1354,11 @@ how many are heard together and no setting for it.
   still present, else the tile on the full-screen player, else the first;
   removing one of several leaves the others as they are, and a sound the
   viewer turned off stays off.
-- **Now:** a full-screen detour plays the watched tile aloud; back on the grid the
-  heard tile is heard again. Enlarging, reducing, reflowing and resizing keep the
-  heard tile and open no stream.
+- **Now:** a tile's Sound on or off holds on a full-screen detour: the watched
+  tile is heard only if its own sound is on and stays silent otherwise (the tiles
+  behind it are silent); back on the grid every sound is as it was.
+  Enlarging, reducing, reflowing and resizing keep each tile's sound and open
+  no stream.
 - **Now:** the [interruption policy](#interruptions-and-the-background) pauses and
   resumes every player whose sound is on.
 - **Now:** the optional **Sound follows the selected tile** (Settings, Playback,

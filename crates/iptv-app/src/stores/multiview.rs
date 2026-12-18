@@ -212,8 +212,8 @@ pub(crate) struct MultiviewStore {
     session: Signal<Option<State>>,
     // A PIN may restore the selected tile while the same grid is current.
     rolled_back: Stored<Option<(usize, State)>>,
-    /// The sound owner's state before the rollback, for a restored tile.
-    rolled_back_heard: Stored<Option<Heard<Player>>>,
+    /// Whether the rolled-back tile's own sound was on, for its restore.
+    rolled_back_sound: Stored<Option<bool>>,
     paused_replacement: Stored<Option<(usize, usize)>>,
     picker: Signal<Option<PickerScreen>>,
     pending_pick: Stored<Option<iptv_import::CancelToken>>,
@@ -225,7 +225,7 @@ impl MultiviewStore {
         Self {
             session: signal(None),
             rolled_back: stored(None),
-            rolled_back_heard: stored(None),
+            rolled_back_sound: stored(None),
             paused_replacement: stored(None),
             picker: signal(None),
             pending_pick: stored(None),
@@ -368,11 +368,19 @@ impl MultiviewStore {
             }
             true
         });
-        // The restored tile has the sound it had before the rollback took it.
-        if let Some(heard) = self.rolled_back_heard.with(|h| h.take()) {
-            (self.hooks().set_heard)(heard);
+        // The restored tile has its own sound as it was before the rollback
+        // took it; every other player stays as it is now.
+        let hooks = self.hooks();
+        let on = self.rolled_back_sound.with(|on| on.take());
+        let mut heard = (hooks.heard)();
+        if let (Some(on), Some(index)) = (on, state.tile_on(surface)) {
+            heard.set_on(Player::Tile(state.tiles()[index].id()), on);
         }
-        self.session.set(Some(state));
+        state.read_sound(&heard);
+        batch(|| {
+            (hooks.set_heard)(heard);
+            self.session.set(Some(state));
+        });
         true
     }
 
@@ -387,6 +395,15 @@ impl MultiviewStore {
             (false, true) => heard.session_opened(0),
             (true, false) => heard.session_closed(),
             _ => {}
+        }
+        // A grid replaced by another (a sports tile admitted) hands what it
+        // asked of the sound over now, as `update_session` does.
+        let mut next = next;
+        if was_open && let Some(m) = next.as_mut() {
+            m.hand_sound_to(&mut heard, |p| match p {
+                Player::Window(id) => (hooks.window_plays)(id),
+                _ => false,
+            });
         }
         batch(|| {
             (hooks.set_heard)(heard);
@@ -478,13 +495,14 @@ impl MultiviewStore {
                 });
             }
             MultiviewCommand::RollbackSurface { surface, previous } => {
-                let hooks_heard = Rc::clone(&self.hooks().heard);
+                let heard_now = Rc::clone(&self.hooks().heard);
                 self.update_session(|m| {
                     if m.tile_on(surface).is_some() {
                         self.rolled_back
                             .with(|pending| *pending = Some((surface, m.clone())));
-                        let before = (hooks_heard)();
-                        self.rolled_back_heard.with(|h| *h = Some(before));
+                        let id = m.tiles()[m.tile_on(surface).unwrap_or(0)].id();
+                        let on = (heard_now)().is_on(Player::Tile(id));
+                        self.rolled_back_sound.with(|h| *h = Some(on));
                         if let Some(old) = previous
                             && self
                                 .paused_replacement

@@ -190,23 +190,18 @@ pub fn pick_from(owner: Owner) -> Option<usize> {
 
 /// Whether `surface`'s player has its sound on: the sound owner's answer
 /// for the player there (a tile, a desktop player window, or the main
-/// player), the only place the rule is decided. On a detour the tile
-/// watched full screen (surface 0) plays full screen: heard, unless a
-/// window has the sound and the tile's own sound is off.
+/// player), the only place the rule is decided. A tile's own Sound on/off
+/// holds on a detour too: the tile watched full screen (surface 0) is heard
+/// only when its sound is on, and the tiles hidden behind it stay silent.
 pub fn audible(ui: nsh_core::prelude::Owner, surface: usize) -> bool {
     use iptv_presentation::heard::Player;
     let Some(player) = crate::root::player_windows::player_on(ui, surface) else {
         return false;
     };
-    let on = crate::root::player_windows::is_on(ui, player);
-    if !crate::root::multiview::detour(ui) {
-        return on;
+    if matches!(player, Player::Tile(_)) && surface != 0 && crate::root::multiview::detour(ui) {
+        return false;
     }
-    match player {
-        Player::Tile(_) if surface == 0 => on || !crate::root::player_windows::window_on(ui),
-        Player::Tile(_) => false,
-        _ => on,
-    }
+    crate::root::player_windows::is_on(ui, player)
 }
 
 /// Surfaces 1–3 exist while a tile plays on them (on a detour too: hidden).

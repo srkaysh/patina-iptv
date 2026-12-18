@@ -190,11 +190,18 @@ fn multiview_focus_never_moves_the_sound_and_listen_to_this_does() {
         "focus, enlarging and resizing open nothing"
     );
 
-    // A detour: Desk 05 full screen on surface 0 is heard meanwhile; back
-    // on the grid Desk 07 is heard again and nothing more opened.
+    // A detour: Desk 05, its sound off, full screen on surface 0 stays silent
+    // meanwhile; back on the grid Desk 07 is heard again and nothing more
+    // opened.
     menu(app, 5, "Full screen");
     step(app.wait_for_gone("id:multiview-tile", Duration::from_secs(2)));
-    only_heard(app, &seen, 3, 0, "the detour's full-screen tile");
+    heard_exactly(
+        app,
+        &seen,
+        &[0, 1, 2],
+        &[],
+        "the detour's full-screen tile has its sound off",
+    );
     // Wait for the surface-0/surface-1 trade's asynchronous source preparation
     // to finish before snapshotting `detour`, so returning to the grid only
     // checks that going back itself opens nothing more.
@@ -298,6 +305,54 @@ fn returning_to_multiview_cancels_the_digit_from_the_full_screen_tile() {
         before,
         "leaving the grid must not revive the number"
     );
+}
+
+/// #1199: a tile's own Sound on/off holds when it is opened full screen: a
+/// tile with its sound off stays silent there, one with it on is heard.
+#[test]
+fn a_tile_with_its_sound_off_stays_silent_full_screen_and_one_with_it_on_is_heard() {
+    let Some(home) = isolated!() else { return };
+    let mut fixture = start(home, |_| {});
+    let app = &mut fixture.app;
+    let seen = fixture.seen.clone();
+    let all = [0, 1, 2];
+
+    // Desk 03 is heard on surface 0; Desk 05 (surface 1) and Desk 07 are off.
+    three_tiles(app, &seen);
+    heard_exactly(app, &seen, &all, &[0], "only Desk 03 starts heard");
+
+    // Desk 05, its sound off, full screen: it takes surface 0 and nothing is
+    // heard (Desk 03, traded to surface 1, is hidden behind it).
+    menu(app, 5, "Full screen");
+    step(app.wait_for_gone("id:multiview-tile", Duration::from_secs(2)));
+    heard_exactly(
+        app,
+        &seen,
+        &all,
+        &[],
+        "a tile with its sound off is silent full screen",
+    );
+
+    // Back on the grid the sounds are as they were: Desk 03, on surface 1.
+    step(app.back());
+    step(app.wait_for(&tile(7)));
+    heard_exactly(app, &seen, &all, &[1], "back on the grid");
+
+    // Desk 05's sound on (it is on surface 0 now), then full screen: heard.
+    menu(app, 5, "Sound on");
+    heard_exactly(app, &seen, &all, &[0, 1], "Desk 05's sound on");
+    menu(app, 5, "Full screen");
+    step(app.wait_for_gone("id:multiview-tile", Duration::from_secs(2)));
+    heard_exactly(
+        app,
+        &seen,
+        &all,
+        &[0],
+        "a tile with its sound on is heard full screen",
+    );
+    step(app.back());
+    step(app.wait_for(&tile(7)));
+    heard_exactly(app, &seen, &all, &[0, 1], "back on the grid again");
 }
 
 /// Tile `n`'s pointer chrome button `what` ("Enlarge screen", …), reached
@@ -450,13 +505,19 @@ fn with_the_sound_following_the_selected_tile_focus_moves_it_and_hand_back_holds
     only_heard(app, &seen, 3, 2, "and reduced");
     badges(app, 3, 7);
 
-    // A detour of the focused Desk 03 (OK, Full screen): heard meanwhile;
-    // back on the grid Desk 07 is heard again.
+    // A detour of the focused Desk 03 (OK, Full screen), its sound off:
+    // silent meanwhile; back on the grid Desk 07 is heard again.
     step(app.press_key("enter"));
     step(app.wait_for(&format!("{MENU} >> text:Full screen")));
     step(app.press(&format!("{MENU} >> text:Full screen")));
     step(app.wait_for_gone("id:multiview-tile", Duration::from_secs(2)));
-    only_heard(app, &seen, 3, 0, "the detour's full-screen tile");
+    heard_exactly(
+        app,
+        &seen,
+        &[0, 1, 2],
+        &[],
+        "the detour's full-screen tile has its sound off",
+    );
     step(app.back());
     step(app.wait_for(&tile(7)));
     only_heard(app, &seen, 3, 2, "back on the grid");

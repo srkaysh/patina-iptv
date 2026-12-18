@@ -17,8 +17,9 @@
 //! tile does not take it (a new tile's sound is off, a replaced heard tile
 //! stays heard, with its new channel). A tile is kept by its identity
 //! ([`Tile::id`]), so enlarging, reducing, reflowing and a detour never
-//! move its sound; on a detour the tile watched full screen plays full
-//! screen, and the grid coming back brings the sounds back as they were.
+//! move its sound; on a detour each tile keeps its own Sound on or off (the
+//! tile watched full screen is heard only if its sound is on), and the grid
+//! coming back brings the sounds back as they were.
 //!
 //! The screen holds just the tiles ([`Layout`]): no empty cells, and the
 //! tiles flow again at once when one comes or goes. One tile sits centered

@@ -58,16 +58,6 @@ pub(crate) fn heard_alone(owner: Owner, player: Player) -> bool {
     store(owner).is_some_and(|s| s.heard().alone(player))
 }
 
-/// Whether a window has its sound on (reactive).
-pub(crate) fn window_on(owner: Owner) -> bool {
-    store(owner).is_some_and(|s| {
-        s.heard()
-            .on()
-            .iter()
-            .any(|p| matches!(p, Player::Window(_)))
-    })
-}
-
 /// The sound owner's state, for a step to read.
 pub(crate) fn heard_untracked(owner: Owner) -> Heard<Player> {
     store(owner).map_or_else(|| Heard::new(Player::Main), |s| untracked(|| s.heard()))

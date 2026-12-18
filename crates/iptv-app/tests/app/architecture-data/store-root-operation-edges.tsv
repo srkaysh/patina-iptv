@@ -227,7 +227,6 @@ playback/multiview.rs	root::player_windows::is_on
 playback/multiview.rs	root::player_windows::on_surface
 playback/multiview.rs	root::player_windows::player_on
 playback/multiview.rs	root::player_windows::sessions
-playback/multiview.rs	root::player_windows::window_on
 playback/multiview.rs	root::search::open_to_pick
 playback/multiview.rs	root::shared::account_streams
 playback/multiview.rs	root::shared::settings_version
