@@ -7,7 +7,8 @@
 //! before updating the expected contract.
 
 use std::cell::RefCell;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::collections::BTreeMap;
+use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime};
 
@@ -21,25 +22,41 @@ use tokio::sync::oneshot;
 use crate::headless::{FROZEN_CLOCK_ADVICE, add_frozen_clock_note, format_frozen_clock_note};
 use crate::{AppHeadlessExt, Headless};
 
-type GateSlot = Arc<Mutex<Option<oneshot::Receiver<&'static str>>>>;
+/// Held workers' receivers, one entry per app (the key is the app's `gate`
+/// prop): an app takes only its own, so tests running side by side on the
+/// libtest threads cannot take each other's (one shared slot let the second
+/// install overwrite the first).
+static WORKER_GATES: Mutex<BTreeMap<u32, oneshot::Receiver<&'static str>>> =
+    Mutex::new(BTreeMap::new());
+static NEXT_WORKER_GATE: AtomicU32 = AtomicU32::new(0);
 
-static WORKER_GATE: Mutex<Option<GateSlot>> = Mutex::new(None);
+#[derive(Clone, PartialEq, Props)]
+struct HeldWorkerProps {
+    gate: u32,
+}
 
-fn install_worker_gate() -> oneshot::Sender<&'static str> {
+/// A root for [`HeldWorkerApp`] with a gate of its own, and the sender that
+/// releases that gate's worker with the label to show.
+fn held_worker_root() -> (Root, oneshot::Sender<&'static str>) {
     let (tx, rx) = oneshot::channel();
-    let slot = Arc::new(Mutex::new(Some(rx)));
-    *WORKER_GATE.lock().unwrap_or_else(|e| e.into_inner()) = Some(slot);
-    tx
+    let gate = NEXT_WORKER_GATE.fetch_add(1, Ordering::SeqCst);
+    WORKER_GATES
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .insert(gate, rx);
+    (
+        Root::new::<HeldWorkerApp>(move || HeldWorkerProps { gate }),
+        tx,
+    )
 }
 
 #[component]
-fn HeldWorkerApp() -> impl IntoElement {
+fn HeldWorkerApp(props: HeldWorkerProps) -> impl IntoElement {
     let label = signal("Initial");
-    let rx = WORKER_GATE
+    let rx = WORKER_GATES
         .lock()
         .unwrap_or_else(|e| e.into_inner())
-        .take()
-        .and_then(|slot| slot.lock().unwrap_or_else(|e| e.into_inner()).take());
+        .remove(&props.gate);
     if let Some(rx) = rx {
         let _task = spawn(async move {
             if let Ok(next) = rx.await {
@@ -221,8 +238,7 @@ fn DebouncedApp() -> impl IntoElement {
     }))
 }
 
-/// [`RealTimeWorkApp`]'s worker, released by its test alone (tests sharing
-/// [`WORKER_GATE`] would take each other's).
+/// [`RealTimeWorkApp`]'s worker, released by its test alone.
 static REAL_TIME_GATE: Mutex<Option<oneshot::Receiver<()>>> = Mutex::new(None);
 
 /// Shows `Done` once a worker outside app time answers (a socket, SQLite, a
@@ -246,8 +262,8 @@ fn RealTimeWorkApp() -> impl IntoElement {
 
 #[test]
 fn settle_returns_while_worker_is_still_held() {
-    let release = install_worker_gate();
-    let mut app = Headless::start(EngineConfig::new(Root::of::<HeldWorkerApp>())).unwrap();
+    let (root, release) = held_worker_root();
+    let mut app = Headless::start(EngineConfig::new(root)).unwrap();
     app.wait_for("text:Initial").unwrap();
 
     // `settle` returns `true` promptly without waiting for external/background
@@ -921,8 +937,8 @@ fn an_observer_set_up_after_the_start_sees_the_batches_the_start_applied() {
     assert!(creates[0].load(Ordering::SeqCst) > 0, "the start's views");
     assert_eq!(creates[1].load(Ordering::SeqCst), 0);
 
-    let release = install_worker_gate();
-    let mut app = Headless::start(EngineConfig::new(Root::of::<HeldWorkerApp>())).unwrap();
+    let (root, release) = held_worker_root();
+    let mut app = Headless::start(EngineConfig::new(root)).unwrap();
     app.wait_for("text:Initial").unwrap();
     release.send("Released").unwrap();
     app.wait_for("text:Released").unwrap();
