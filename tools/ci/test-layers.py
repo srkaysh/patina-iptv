@@ -96,17 +96,23 @@ def headless_ledger_gate(package, dependency):
     """
     activation = "dep:iptv-import"
     features = package["features"]
+
+    def reaches(effect):
+        # A weak `iptv-import?/x` adds `x` whenever something else activates it.
+        return effect in {activation, "iptv-import"} or effect.startswith(("iptv-import/", "iptv-import?/"))
+
     return (
         dependency["kind"] is None
         and dependency["optional"]
         and not dependency.get("target")
         and not dependency.get("features")
         and activation in features.get("boundary-audit", ())
+        # Only boundary-audit's own `dep:iptv-import` is exempt, not the rest of its list.
         and all(
-            effect not in {activation, "iptv-import"} and not effect.startswith("iptv-import/")
+            not reaches(effect)
             for feature, effects in features.items()
-            if feature != "boundary-audit"
             for effect in effects
+            if (feature, effect) != ("boundary-audit", activation)
         )
     )
 
@@ -189,9 +195,14 @@ class LayerBoundaries(unittest.TestCase):
                        {"features": ["work-ledger"]}, {"target": "cfg(unix)"}):
             self.assertFalse(allowed(package, {**dependency, **change}, set()), change)
         # Switched on by another feature, or not by boundary-audit at all.
-        for other in ("dep:iptv-import", "iptv-import", "iptv-import/work-ledger"):
+        for other in ("dep:iptv-import", "iptv-import", "iptv-import/work-ledger", "iptv-import?/work-ledger"):
             self.assertFalse(allowed({**package, "features": {**package["features"], "other": [other]}},
                                      dependency, set()), other)
+        # boundary-audit itself forwards a feature (strong or weak) to the ledger dependency.
+        for forwarded in ("iptv-import/work-ledger", "iptv-import?/work-ledger"):
+            audit = [*package["features"]["boundary-audit"], forwarded]
+            self.assertFalse(allowed({**package, "features": {"boundary-audit": audit}}, dependency, set()),
+                             forwarded)
         self.assertFalse(allowed({**package, "features": {"boundary-audit": []}}, dependency, set()))
 
     def test_headless_uses_only_the_work_ledger(self):
