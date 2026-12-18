@@ -249,9 +249,9 @@ in the [audit evidence](test-stability-audit.md#follow-up-evidence).
 - **Historical examples:** `tv_remote_journey.rs` (#792), `recordings_transport.rs`, `casting.rs`.
 
 ### 6. Debug-build CPU spikes, unscaled waits, and timing assertions
-- **Symptom:** Unoptimized debug-build Argon2id hashing (PIN setup hashes both PIN and recovery code) exceeds 5–10 s under 6× parallel CI load; unscaled `Instant::now() + 5s` loops or `occupy_writer(3s)` bypass `IPTV_TEST_WAIT_SCALE` (which macOS and Windows CI set to `2`).
+- **Symptom:** Unoptimized debug-build PBKDF2-SHA256 hashing at 210,000 iterations (`parental_repo.rs`; PIN setup hashes both PIN and recovery code) exceeds 5–10 s under 6× parallel CI load; unscaled `Instant::now() + 5s` loops or `occupy_writer(3s)` bypass `IPTV_TEST_WAIT_SCALE` (which macOS and Windows CI set to `2`).
 - **Preferred:**
-  - Use `Duration::from_secs(20)` for Argon2id PIN setup/verification waits.
+  - Use `Duration::from_secs(20)` for PBKDF2 PIN setup/verification waits. After `unlock`, wait for the check itself with `parental::wait_for_unlock` (the PIN card leaves once the store worker has verified), then wait for the destination at its own bound, so the hash is not part of the destination's wait.
   - Scale any custom wall-clock deadline with `crate::isolated::scaled_duration(...)` (or use `Headless::wait_outside`, which scales automatically).
   - Use `iptv_app::hold_writer()` instead of `occupy_writer(Duration)`.
   - Count work in parser regression tests. A load change between input sizes can skew even a comparison of the fastest runs.
@@ -327,6 +327,31 @@ in the [audit evidence](test-stability-audit.md#follow-up-evidence).
   then open it and check its length on the handle. Wait for both a media packet
   and the recording inhibitor before closing the first window.
 
+### 12. Process-wide test hooks installed by more than one non-isolated test
+- **Symptom.** A test fails only when run alone, filtered, or beside a
+  different set of tests, and passes in the full suite. libtest runs the
+  `#[test]`s of one binary as threads of one process, so a `static` that test
+  code writes (a gate, a handler, a counter that is read back, a `set_*_for_test`
+  global) is one slot for every test beside it. Two tests that install into it
+  overwrite or release each other's value. The full suite passes by ordering
+  luck: the colliding tests happen to run apart.
+- **Example.** `WORKER_GATE` in `headless_contract.rs` was one slot that two
+  tests installed a held worker into. Run filtered, one test's gate was
+  replaced by the other's (#1216). Each test now takes a key from a counter
+  and the slot is a map, `WORKER_GATES`, keyed per test.
+- **Fix.** Scope the hook per test (a key, an origin or port the test owns) or
+  per app instance (a field of the object the test builds, a `thread_local!`
+  its own thread reads), or start the tests that use it with `isolated!()` so
+  each has a process of its own. Serialise with a lock held for the whole run
+  only when scoping is impossible, and say so in the row. Do not widen a
+  timeout or retry.
+- **Check.** `architecture::shared_test_hooks` rejects a writable static or
+  `thread_local!` that test code writes and two or more non-isolated tests
+  reach, unless a row in
+  [shared-test-hooks.tsv](../crates/iptv-app/tests/app/architecture-data/shared-test-hooks.tsv)
+  names its owning functions and why it is safe. The list only shrinks:
+  `IPTV_ARCHITECTURE_BLESS=1` removes rows and never adds one.
+
 ## Automated Guardrails & Verification
 
 The Linux validation plan runs the app architecture tests. Run just the
@@ -351,6 +376,7 @@ scan `crates/iptv-app/tests/app/` outside the architecture checks themselves.
 | New `Instant::now() + Duration::…` deadlines | `crate::isolated::scaled_duration` or a scaled harness wait |
 | New `occupy_writer` or `.notify_waiters()` calls | `hold_writer` or a watch channel |
 | New `#[ignore]` attributes | Keep the scenario enabled and fix the race |
+| A static or `thread_local!` that test code writes and two or more non-isolated tests reach | Scope it per test or app instance, use `isolated!()`, or a reasoned row in `shared-test-hooks.tsv` (category 12) |
 
 The last five rows use [test-stability.tsv](../crates/iptv-app/tests/app/architecture-data/test-stability.tsv).
 Each count belongs to a file, function name and rule. After removing legacy
@@ -441,3 +467,30 @@ Reproduce and verify async boundary races locally with
     they fail, so unrelated failures are not blamed on the delayed seam).
   - Pull request sweeps stay report-only and outside the required Validation
     merge gate.
+
+### Work ledger (report-only)
+
+The engine cannot see work outside it: store jobs, the refresh pool, the
+file-writer queue, `NetClient` requests, `host::background` threads and Tokio
+tasks. `iptv_import::work_ledger` counts that work in flight. It exists only in
+test builds (`iptv-runtime/test-support`) and nothing waits on it or fails
+because of it. To see what was in flight at every scenario action:
+
+  ```bash
+  IPTV_TEST_WORK_LEDGER_DIR=/tmp/ledger \
+    cargo test --locked -p iptv-app --features test-support --test app -- <scenario>
+  ```
+  - Each process writes `<pid>.jsonl`: one `action` row for every `press`,
+    `press_now`, `long_press`, `drag`, `drag_and_hold`, `press_key` and `back`
+    that ran with tokens held (token names are an operation and its start site,
+    never data), and one `summary` row per scenario.
+  - A token starts when work is queued or spawned and ends when its result has
+    been delivered to the awaiting task, or the work is dropped, not when the
+    I/O call returns. A job parked on a hold (`hold_next`, `hold_writer`,
+    `TestGate`) holds no token. Long-lived producers wrap their start in
+    `work_ledger::long_lived("<name>")` and take none.
+  - The architecture test `architecture::spawns` rejects a new raw
+    `std::thread::spawn`, `thread::Builder`, `tokio::spawn` or `spawn_blocking`
+    in `iptv-app`, `iptv-runtime` and `iptv-net` outside the hooked wrappers.
+    The existing ones are in `raw-spawn-sites.tsv` with a reason, and the list
+    can only shrink.

@@ -14,9 +14,27 @@
 //! app clock is held still says so when an app timer is pending: what it
 //! awaited may need app time, which only `run_for`, `run_until` and
 //! `wait_for_import` pass ([`FROZEN_CLOCK_ADVICE`]).
+//!
+//! These end a failing step's error with [`failure_context`]: the waits
+//! (`ready_for_input`, `wait_for`, `wait_for_within`, `wait_for_gone`,
+//! `wait_until`, `wait_outside`, `wait_for_dialog`, `run_until`,
+//! `run_until_past`, `wait_for_import`), the clock steps (`run_for`,
+//! `fast_forward`, `fast_forward_to`, `idle`) and every input action this
+//! wrapper defines (`press` … `back`, their target waits included). The
+//! context is the off-engine work in flight at that moment (ledger names and
+//! counts) and how the previous action ended (the settle audit's exit), e.g.
+//! `[in flight: lane.push@…:1590 (2); previous step: press ended quiet
+//! (probe_busy)]`. A passing step gets nothing, and building it sends the
+//! engine nothing and reads no probe. `pause_clock`, `resume_clock` and
+//! calls reached through `Deref` to `nsh_testing::Headless` (`first_render`,
+//! `next_change`, …) carry none.
 
 mod audit;
+#[doc(hidden)]
+pub mod failure_context;
 pub mod panic_guard;
+#[doc(hidden)]
+pub mod settle_exit;
 
 pub use panic_guard::{PanicGuard, ThreadRecorder};
 
@@ -280,6 +298,8 @@ fn real_time_timeout_end(err: &str) -> Option<usize> {
 /// recorded panics (catching panics during root disposal and shutdown too).
 pub struct Headless {
     audit: Option<audit::Audit>,
+    /// The off-engine work in flight at each action (report-only).
+    tokens: Option<audit::Tokens>,
     inner: nsh_testing::Headless,
     ready_for_input: bool,
     picker: Option<Arc<Picker>>,
@@ -347,6 +367,11 @@ impl Headless {
     /// paused manual clock, using [`Headless::run_until`] so the splash timer
     /// can finish).
     pub fn ready_for_input(&mut self) -> Result<(), String> {
+        let result = self.ready_for_input_steps();
+        self.with_failure_context(result)
+    }
+
+    fn ready_for_input_steps(&mut self) -> Result<(), String> {
         if !self.ready_for_input {
             self.wait_until_raw("initial app frame", Duration::from_secs(20), |screen| {
                 !screen.layout_nodes().is_empty()
@@ -378,6 +403,11 @@ impl Headless {
     /// enabled press target. Invalid or ambiguous selectors fail immediately;
     /// timeouts fall through so NSH's own press reports missing/disabled state.
     fn wait_for_press_target(&mut self, selector: &str) -> Result<(), String> {
+        let result = self.wait_for_press_target_steps(selector);
+        self.with_failure_context(result)
+    }
+
+    fn wait_for_press_target_steps(&mut self, selector: &str) -> Result<(), String> {
         if self.screen().press_target(selector)?.is_some() {
             return Ok(());
         }
@@ -413,6 +443,11 @@ impl Headless {
     /// enabled. Invalid or ambiguous selectors fail immediately; timeouts fall
     /// through to NSH's own `long_press` error.
     fn wait_for_long_press_target(&mut self, selector: &str) -> Result<(), String> {
+        let result = self.wait_for_long_press_target_steps(selector);
+        self.with_failure_context(result)
+    }
+
+    fn wait_for_long_press_target_steps(&mut self, selector: &str) -> Result<(), String> {
         let ready = |screen: &Screen| -> Result<bool, String> {
             if screen.press_target(selector)?.is_some() {
                 return Ok(true);
@@ -450,9 +485,18 @@ impl Headless {
     }
 
     /// Waits with a manual clock held still until `selector` matches a visible
-    /// view for `drag` / `drag_and_hold`. Invalid selectors fail immediately;
-    /// timeouts fall through to NSH's own drag error.
-    fn wait_for_drag_target(&mut self, selector: &str) -> Result<(), String> {
+    /// view. Every input action without a stricter target check waits through
+    /// it first (`drag`, `type_text`, `clear`, `paste`, `submit`, `compose`,
+    /// `scroll`, `wheel`, `hover`, `right_click`, `drop_files`, `drop_text`,
+    /// `set_sheet_detent`), as `press` waits for a pressable target.
+    /// Invalid selectors fail immediately; timeouts fall through to NSH's own
+    /// error for the action.
+    fn wait_for_view_target(&mut self, selector: &str) -> Result<(), String> {
+        let result = self.wait_for_view_target_steps(selector);
+        self.with_failure_context(result)
+    }
+
+    fn wait_for_view_target_steps(&mut self, selector: &str) -> Result<(), String> {
         if self.screen().matches(selector)? {
             return Ok(());
         }
@@ -485,21 +529,58 @@ impl Headless {
         action: &'static str,
         send: impl FnOnce(&mut nsh_testing::Headless) -> Result<(), String>,
     ) -> Result<(), String> {
+        if let Some(tokens) = &mut self.tokens {
+            tokens.action(action);
+        }
         if let Some(audit) = &mut self.audit {
             audit.snapshot(self.inner.screen(), action);
         }
+        let watch = self
+            .audit
+            .as_mut()
+            .and_then(|audit| audit.step_start(&self.inner));
         let result = send(&mut self.inner);
+        if let (Some(audit), Some(watch)) = (&mut self.audit, watch) {
+            audit.step_end(&self.inner, action, watch);
+        }
         if result.is_err()
             && let Some(audit) = &mut self.audit
         {
             audit.clear();
         }
-        result
+        // The failing action's own step is pending now: name the one before.
+        result.map_err(|err| self.add_failure_context(err, false))
+    }
+
+    /// `result` with [`failure_context`] added to its error: the work in
+    /// flight now and how the last action ended. Nothing on success.
+    fn with_failure_context<T>(&mut self, result: Result<T, String>) -> Result<T, String> {
+        result.map_err(|err| self.add_failure_context(err, true))
+    }
+
+    /// `err` with [`failure_context`] at its end (once: an error that has it
+    /// keeps it). `pending` counts an action whose settle row is not written
+    /// yet as the previous step. Sends the engine nothing.
+    fn add_failure_context(&mut self, err: String, pending: bool) -> String {
+        if err.contains(failure_context::MARK) {
+            return err;
+        }
+        let previous = match &mut self.audit {
+            Some(audit) => audit.previous_step(pending),
+            None => failure_context::Previous::AuditOff,
+        };
+        failure_context::append(err, audit::in_flight().as_deref(), previous)
     }
 
     /// Advance app time while observing overlap with injected delays.
     #[track_caller]
     pub fn run_for(&mut self, time: Duration) -> Result<(), String> {
+        let result = self.run_for_steps(time);
+        self.with_failure_context(result)
+    }
+
+    #[track_caller]
+    fn run_for_steps(&mut self, time: Duration) -> Result<(), String> {
         if !time.is_zero()
             && let Some(audit) = &mut self.audit
         {
@@ -511,6 +592,12 @@ impl Headless {
     /// Jump app time while observing overlap with injected delays.
     #[track_caller]
     pub fn fast_forward(&mut self, time: Duration) -> Result<(), String> {
+        let result = self.fast_forward_steps(time);
+        self.with_failure_context(result)
+    }
+
+    #[track_caller]
+    fn fast_forward_steps(&mut self, time: Duration) -> Result<(), String> {
         if !time.is_zero()
             && let Some(audit) = &mut self.audit
         {
@@ -537,6 +624,12 @@ impl Headless {
     /// see what such a timer does, follow with [`Headless::run_until_past`].
     #[track_caller]
     pub fn fast_forward_to(&mut self, at_unix_ms: f64) -> Result<(), String> {
+        let result = self.fast_forward_to_steps(at_unix_ms);
+        self.with_failure_context(result)
+    }
+
+    #[track_caller]
+    fn fast_forward_to_steps(&mut self, at_unix_ms: f64) -> Result<(), String> {
         if !at_unix_ms.is_finite() {
             return Err(format!("fast_forward_to({at_unix_ms}): not a finite time"));
         }
@@ -571,6 +664,12 @@ impl Headless {
     /// A quiet UI can still have in-flight worker results.
     #[track_caller]
     pub fn idle(&mut self, quiet: Duration) -> Result<bool, String> {
+        let result = self.idle_steps(quiet);
+        self.with_failure_context(result)
+    }
+
+    #[track_caller]
+    fn idle_steps(&mut self, quiet: Duration) -> Result<bool, String> {
         let result = self.inner.idle(quiet);
         if matches!(result, Ok(true))
             && let Some(audit) = &mut self.audit
@@ -600,6 +699,11 @@ impl Headless {
     }
 
     pub fn wait_for_dialog(&mut self, title: &str, timeout: Duration) -> Result<(), String> {
+        let result = self.wait_for_dialog_steps(title, timeout);
+        self.with_failure_context(result)
+    }
+
+    fn wait_for_dialog_steps(&mut self, title: &str, timeout: Duration) -> Result<(), String> {
         if let Some(audit) = &mut self.audit {
             audit.clear();
         }
@@ -649,7 +753,7 @@ impl Headless {
         by: nsh_core::geometry::Point<nsh_core::prelude::Points>,
     ) -> Result<(), String> {
         self.ready_for_input()?;
-        self.wait_for_drag_target(selector)?;
+        self.wait_for_view_target(selector)?;
         self.input("drag", |inner| {
             inner.drag(selector, by, DragOptions::default())
         })
@@ -661,9 +765,133 @@ impl Headless {
         by: nsh_core::geometry::Point<nsh_core::prelude::Points>,
     ) -> Result<(), String> {
         self.ready_for_input()?;
-        self.wait_for_drag_target(selector)?;
+        self.wait_for_view_target(selector)?;
         self.input("drag_and_hold", |inner| {
             inner.drag_and_hold(selector, by, DragOptions::default())
+        })
+    }
+
+    /// Types `text` into the input `selector` names once it is mounted; NSH's
+    /// own `type_text` fails at once on a missing input.
+    pub fn type_text(&mut self, selector: &str, text: &str) -> Result<(), String> {
+        self.ready_for_input()?;
+        self.wait_for_view_target(selector)?;
+        self.input("type_text", |inner| inner.type_text(selector, text))
+    }
+
+    /// Clears the input `selector` names once it is mounted.
+    pub fn clear(&mut self, selector: &str) -> Result<(), String> {
+        self.ready_for_input()?;
+        self.wait_for_view_target(selector)?;
+        self.input("clear", |inner| inner.clear(selector))
+    }
+
+    /// Pastes `content` into the input `selector` names once it is mounted.
+    pub fn paste(&mut self, selector: &str, content: &nsh_core::PasteEvent) -> Result<(), String> {
+        self.ready_for_input()?;
+        self.wait_for_view_target(selector)?;
+        self.input("paste", |inner| inner.paste(selector, content))
+    }
+
+    /// Sends the return key to the input `selector` names once it is mounted.
+    pub fn submit(&mut self, selector: &str) -> Result<(), String> {
+        self.ready_for_input()?;
+        self.wait_for_view_target(selector)?;
+        self.input("submit", |inner| inner.submit(selector))
+    }
+
+    /// Composes `text` in the input `selector` names once it is mounted.
+    pub fn compose(&mut self, selector: &str, text: &str) -> Result<(), String> {
+        self.ready_for_input()?;
+        self.wait_for_view_target(selector)?;
+        self.input("compose", |inner| inner.compose(selector, text))
+    }
+
+    /// Presses `selector` at `at` once it is a pressable target, as
+    /// [`Headless::press`] waits for it.
+    pub fn press_at(
+        &mut self,
+        selector: &str,
+        at: nsh_core::geometry::Point<nsh_core::prelude::Points>,
+    ) -> Result<(), String> {
+        self.ready_for_input()?;
+        self.wait_for_press_target(selector)?;
+        self.input("press_at", |inner| inner.press_at(selector, at))
+    }
+
+    /// Long-presses `selector` at `at` once it is a long-pressable target, as
+    /// [`Headless::long_press`] waits for it.
+    pub fn long_press_at(
+        &mut self,
+        selector: &str,
+        at: nsh_core::geometry::Point<nsh_core::prelude::Points>,
+    ) -> Result<(), String> {
+        self.ready_for_input()?;
+        self.wait_for_long_press_target(selector)?;
+        self.input("long_press_at", |inner| inner.long_press_at(selector, at))
+    }
+
+    /// Scrolls the view `selector` names by `distance` once it is mounted.
+    pub fn scroll(
+        &mut self,
+        selector: &str,
+        distance: nsh_core::prelude::Points,
+    ) -> Result<(), String> {
+        self.ready_for_input()?;
+        self.wait_for_view_target(selector)?;
+        self.input("scroll", |inner| inner.scroll(selector, distance))
+    }
+
+    /// Turns the mouse wheel over the view `selector` names by `delta` once
+    /// it is mounted.
+    pub fn wheel(
+        &mut self,
+        selector: &str,
+        delta: nsh_core::geometry::Point<nsh_core::prelude::Points>,
+    ) -> Result<(), String> {
+        self.ready_for_input()?;
+        self.wait_for_view_target(selector)?;
+        self.input("wheel", |inner| inner.wheel(selector, delta))
+    }
+
+    /// Hovers the view `selector` names once it is mounted.
+    pub fn hover(&mut self, selector: &str) -> Result<(), String> {
+        self.ready_for_input()?;
+        self.wait_for_view_target(selector)?;
+        self.input("hover", |inner| inner.hover(selector))
+    }
+
+    /// Right-clicks the view `selector` names once it is mounted.
+    pub fn right_click(&mut self, selector: &str) -> Result<(), String> {
+        self.ready_for_input()?;
+        self.wait_for_view_target(selector)?;
+        self.input("right_click", |inner| inner.right_click(selector))
+    }
+
+    /// Drops files on the view `selector` names once it is mounted.
+    pub fn drop_files(&mut self, selector: &str, uris: Vec<String>) -> Result<(), String> {
+        self.ready_for_input()?;
+        self.wait_for_view_target(selector)?;
+        self.input("drop_files", |inner| inner.drop_files(selector, uris))
+    }
+
+    /// Drops text on the view `selector` names once it is mounted.
+    pub fn drop_text(&mut self, selector: &str, text: &str, html: &str) -> Result<(), String> {
+        self.ready_for_input()?;
+        self.wait_for_view_target(selector)?;
+        self.input("drop_text", |inner| inner.drop_text(selector, text, html))
+    }
+
+    /// Moves the sheet `selector` names to `detent` once it is mounted.
+    pub fn set_sheet_detent(
+        &mut self,
+        selector: &str,
+        detent: nsh_core::SheetDetent,
+    ) -> Result<(), String> {
+        self.ready_for_input()?;
+        self.wait_for_view_target(selector)?;
+        self.input("set_sheet_detent", |inner| {
+            inner.set_sheet_detent(selector, detent)
         })
     }
 
@@ -739,6 +967,7 @@ impl Headless {
         F: FnOnce() -> M + Send + 'static,
     {
         let audit = audit::Audit::open(controlled)?;
+        let tokens = audit::Tokens::open()?;
         config.ui_sets.push(Self::extra_registry());
         let (panics, recorder) = PanicGuard::new();
         match nsh_testing::Headless::start_with_text_engine(config, move || {
@@ -757,6 +986,7 @@ impl Headless {
                 });
                 Ok(Self {
                     audit,
+                    tokens,
                     inner,
                     ready_for_input: false,
                     picker: None,
@@ -939,6 +1169,12 @@ impl Headless {
     /// `timeout` begins.
     #[track_caller]
     pub fn wait_for_within(&mut self, selector: &str, timeout: Duration) -> Result<(), String> {
+        let result = self.wait_for_within_steps(selector, timeout);
+        self.with_failure_context(result)
+    }
+
+    #[track_caller]
+    fn wait_for_within_steps(&mut self, selector: &str, timeout: Duration) -> Result<(), String> {
         if !Self::targets_startup_splash(selector) {
             self.ensure_ready_for_controlled_wait()?;
         }
@@ -965,6 +1201,11 @@ impl Headless {
     /// The step `waitFor(<selector>, gone)`: applies batches until no view
     /// on screen matches `selector`, waiting scaled `timeout` at most.
     pub fn wait_for_gone(&mut self, selector: &str, timeout: Duration) -> Result<(), String> {
+        let result = self.wait_for_gone_steps(selector, timeout);
+        self.with_failure_context(result)
+    }
+
+    fn wait_for_gone_steps(&mut self, selector: &str, timeout: Duration) -> Result<(), String> {
         if let Some(audit) = &mut self.audit {
             audit.clear();
         }
@@ -1021,6 +1262,16 @@ impl Headless {
         timeout: Duration,
         done: impl Fn(&Screen) -> bool,
     ) -> Result<(), String> {
+        let result = self.wait_until_steps(what, timeout, done);
+        self.with_failure_context(result)
+    }
+
+    fn wait_until_steps(
+        &mut self,
+        what: &str,
+        timeout: Duration,
+        done: impl Fn(&Screen) -> bool,
+    ) -> Result<(), String> {
         if let Some(audit) = &mut self.audit {
             audit.clear();
         }
@@ -1058,6 +1309,16 @@ impl Headless {
     /// On a system clock, polls in real time (at least every 50 ms) up to
     /// scaled `max_app_time`.
     pub fn run_until(
+        &mut self,
+        what: &str,
+        max_app_time: Duration,
+        done: impl Fn(&Screen) -> bool,
+    ) -> Result<(), String> {
+        let result = self.run_until_steps(what, max_app_time, done);
+        self.with_failure_context(result)
+    }
+
+    fn run_until_steps(
         &mut self,
         what: &str,
         max_app_time: Duration,
@@ -1128,6 +1389,16 @@ impl Headless {
     /// real time, scaled as [`Headless::run_until`] scales it. Errors as
     /// `run_until` does.
     pub fn run_until_past(
+        &mut self,
+        at_unix_ms: f64,
+        what: &str,
+        done: impl Fn(&Screen) -> bool,
+    ) -> Result<(), String> {
+        let result = self.run_until_past_steps(at_unix_ms, what, done);
+        self.with_failure_context(result)
+    }
+
+    fn run_until_past_steps(
         &mut self,
         at_unix_ms: f64,
         what: &str,
@@ -1229,6 +1500,16 @@ impl Headless {
         timeout: Duration,
         done: impl FnMut() -> bool,
     ) -> Result<(), String> {
+        let result = self.wait_outside_steps(what, timeout, done);
+        self.with_failure_context(result)
+    }
+
+    fn wait_outside_steps(
+        &mut self,
+        what: &str,
+        timeout: Duration,
+        done: impl FnMut() -> bool,
+    ) -> Result<(), String> {
         if let Some(audit) = &mut self.audit {
             audit.clear();
         }
@@ -1293,6 +1574,11 @@ impl Headless {
 
     /// Waits for an import's result at the pace of real time.
     pub fn wait_for_import(&mut self, selector: &str) -> Result<(), String> {
+        let result = self.wait_for_import_steps(selector);
+        self.with_failure_context(result)
+    }
+
+    fn wait_for_import_steps(&mut self, selector: &str) -> Result<(), String> {
         self.ensure_ready_for_controlled_wait()?;
         let _ = self.screen().matches(selector)?;
         if !self.clock().is_manual() {

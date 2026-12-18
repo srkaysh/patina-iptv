@@ -218,7 +218,14 @@ mod device_name_tests {
 }
 
 /// Runs `work` off the UI thread, on a thread of its own named `name`.
+#[cfg_attr(feature = "work-ledger", track_caller)]
 pub(crate) fn background(name: &str, work: impl FnOnce() + Send + 'static) -> std::io::Result<()> {
+    // Held from the call until the thread's work ends; a thread that cannot
+    // start drops it with the work.
+    let work = iptv_import::work_ledger::track_job(
+        iptv_import::work_ledger::begin_here("host.background"),
+        work,
+    );
     std::thread::Builder::new()
         .name(name.into())
         .spawn(work)

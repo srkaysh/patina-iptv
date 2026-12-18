@@ -3,6 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
+mod action_waits;
 mod back_layers;
 mod counts;
 mod decisions;
@@ -16,7 +17,9 @@ mod lists;
 mod paths;
 mod round_two;
 mod seams;
+mod shared_test_hooks;
 mod source;
+mod spawns;
 mod stability;
 mod stores;
 mod tune_edges;

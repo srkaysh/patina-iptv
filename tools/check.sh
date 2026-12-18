@@ -102,6 +102,7 @@ python3 tools/ci/test-nightly-alert.py
 python3 tools/ci/test-flaky-ledger.py
 python3 tools/ci/test-stability-report.py
 python3 tools/ci/test-boundary-delay-sweep.py
+python3 tools/ci/test-settle-exit-report.py
 python3 tools/ci/test-dependency-candidate.py
 python3 tools/ci/test-candidate-handoff.py
 fi

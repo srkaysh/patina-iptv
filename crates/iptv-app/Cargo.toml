@@ -20,7 +20,10 @@ vpn = []
 # Enables the local Sports preview on landscape desktops and Android TV.
 sports-hub = []
 # Synthetic fixture transport and key injection; never enabled in packages.
-test-support = ["iptv-runtime/test-support", "iptv-cast/test-support", "iptv-player-mpv/test-support"]
+test-support = ["iptv-runtime/test-support", "iptv-cast/test-support", "iptv-player-mpv/test-support", "work-ledger"]
+# Test builds only: `host::background` threads are counted in iptv-import's
+# ledger of work in flight; without it the ledger is compiled out.
+work-ledger = ["iptv-import/work-ledger"]
 # A browser package (hosts/tizen-nsh) keeps its data out of the module,
 # whose size is its launch time: the interface languages' messages are
 # read per language from the package and the fonts are the page's (its

@@ -5,10 +5,39 @@ use tokio::sync::watch;
 
 pub(crate) const EXTERNAL_PLAYER: bool = cfg!(any(target_os = "android", target_os = "linux"));
 
-/// What the headless tests say about the handler, in place of the probe:
-/// 0 probes, 1 reports none, 2 reports one.
-#[cfg(any(test, feature = "test-support"))]
+// What the headless tests say about the handler, in place of the probe:
+// 0 probes, 1 reports none, 2 reports one.
+//
+// The library's unit tests run side by side on the threads of one process,
+// and each runs its app on its own thread, so each has a value of its own:
+// one test's reset cannot clear another's. The scenario tests are not
+// unit tests of this build: each runs in a process of its own, and its app
+// reads the value from the engine's thread, so that one value is the
+// process's.
+#[cfg(test)]
+thread_local! {
+    static TEST_HANDLER_THIS_THREAD: std::cell::Cell<u8> = const { std::cell::Cell::new(0) };
+}
+
+/// The scenario tests' value: one per process (see above).
+#[cfg(all(feature = "test-support", not(test)))]
 static TEST_HANDLER: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+
+#[cfg(any(test, feature = "test-support"))]
+fn store_test_handler(value: u8) {
+    #[cfg(test)]
+    TEST_HANDLER_THIS_THREAD.with(|slot| slot.set(value));
+    #[cfg(not(test))]
+    TEST_HANDLER.store(value, std::sync::atomic::Ordering::Relaxed);
+}
+
+#[cfg(any(test, feature = "test-support"))]
+fn load_test_handler() -> u8 {
+    #[cfg(test)]
+    return TEST_HANDLER_THIS_THREAD.with(std::cell::Cell::get);
+    #[cfg(not(test))]
+    TEST_HANDLER.load(std::sync::atomic::Ordering::Relaxed)
+}
 
 /// Pretends a handler is (`Some(true)`) or is not (`Some(false)`) installed,
 /// or probes again (`None`), for the headless tests.
@@ -19,7 +48,7 @@ pub(crate) fn set_external_player_handler(handler: Option<bool>) {
         Some(false) => 1,
         Some(true) => 2,
     };
-    TEST_HANDLER.store(value, std::sync::atomic::Ordering::Relaxed);
+    store_test_handler(value);
 }
 
 /// Whether another player could take a handoff now: an app that resolves
@@ -28,7 +57,7 @@ pub(crate) fn set_external_player_handler(handler: Option<bool>) {
 /// each time they offer or start a handoff rather than keeping it.
 pub(crate) fn external_player_available() -> bool {
     #[cfg(any(test, feature = "test-support"))]
-    match TEST_HANDLER.load(std::sync::atomic::Ordering::Relaxed) {
+    match load_test_handler() {
         1 => return false,
         2 => return true,
         _ => {}
@@ -360,13 +389,16 @@ mod linux {
         retired: impl FnOnce() + Send + 'static,
     ) -> Option<mpsc::Sender<()>> {
         let (keep, decision) = mpsc::channel();
-        super::super::background("iptv-external-player", move || {
-            if let Ok(child) = command.spawn()
-                && let Err(error) = watch_child(child, decision)
-            {
-                log::warn!("iptv external player: waiting for child failed: {error}");
-            }
-            retired();
+        // The watcher lives as long as the player process: long-lived work.
+        iptv_import::work_ledger::long_lived("external_player.watcher", || {
+            super::super::background("iptv-external-player", move || {
+                if let Ok(child) = command.spawn()
+                    && let Err(error) = watch_child(child, decision)
+                {
+                    log::warn!("iptv external player: waiting for child failed: {error}");
+                }
+                retired();
+            })
         })
         .ok()?;
         Some(keep)
@@ -640,4 +672,40 @@ pub(crate) async fn connect_external_player(
     _before_launch: impl Fn() -> bool,
 ) -> Option<ExternalHandoff> {
     None
+}
+
+#[cfg(test)]
+mod handler_tests {
+    use super::*;
+    use std::sync::Barrier;
+
+    /// Two tests on two threads of one process: what one says about the
+    /// handler must not reach the other. The barriers force the order (no
+    /// timing): both have set theirs, then the second's value is in place
+    /// while the first asserts.
+    #[test]
+    fn one_tests_handler_is_not_changed_by_another() {
+        let barrier = Arc::new(Barrier::new(2));
+        let other = {
+            let barrier = Arc::clone(&barrier);
+            std::thread::spawn(move || {
+                barrier.wait(); // the first has set `Some(true)`
+                set_external_player_handler(Some(false));
+                barrier.wait(); // the second's value is in place
+                barrier.wait(); // the first has asserted
+                set_external_player_handler(None);
+            })
+        };
+        set_external_player_handler(Some(true));
+        barrier.wait();
+        barrier.wait();
+        let available = external_player_available();
+        barrier.wait();
+        other.join().unwrap();
+        set_external_player_handler(None);
+        assert!(
+            available,
+            "another test's handler answer reached this test's"
+        );
+    }
 }
