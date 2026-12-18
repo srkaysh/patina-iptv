@@ -1537,7 +1537,8 @@ fn never_shown(screen: &nsh_testing::Screen) -> bool {
 /// (by order) is the step before it.
 type Failure = (String, String, usize);
 
-/// Drives every failure path of the wrapper once, after one `press` that
+/// Drives every failure path of the wrapper that a test can make fail at
+/// once (`run_for`, `fast_forward` and `idle` fail only with the engine gone), after one `press` that
 /// succeeds, with a ledger token held when `IPTV_FAILURE_HOLD` is set, and
 /// writes what failed to `IPTV_FAILURE_CONTEXT_OUT`. Each wait is meant to
 /// fail: its short timeout bounds a failure, it is no wait a test relies on.
@@ -1573,6 +1574,7 @@ fn provoke_every_failure() {
         app.run_until_past(f64::NAN, "never", |_| true),
         0,
     );
+    failed("fast_forward_to", app.fast_forward_to(f64::NAN), 0);
     failed("wait_for_import", app.wait_for_import("nope:x"), 0);
     // An action's target wait that fails outright (a bad selector).
     failed("press target", app.press("nope:x"), 0);
@@ -1643,7 +1645,7 @@ fn previous_of(row: &serde_json::Value) -> String {
     )
 }
 
-/// A ledger token held while every wait and action fails: each error names
+/// A ledger token held while every wait, clock step and action fails: each error names
 /// it (and nothing else) and the exit the audit recorded for the step before.
 #[test]
 fn failure_names_the_work_in_flight_and_the_previous_exit() {
@@ -1655,7 +1657,7 @@ fn failure_names_the_work_in_flight_and_the_previous_exit() {
     let (failures, rows, token) = provoked_failures(test, Some("1"), true, None);
     let token = token.unwrap();
     assert_eq!(rows.len(), 3, "{rows:?}");
-    assert_eq!(failures.len(), 13, "{failures:?}");
+    assert_eq!(failures.len(), 14, "{failures:?}");
     for (path, err, row) in &failures {
         assert_eq!(in_flight_of(err), token, "{path}: {err}");
         assert!(err.ends_with(&previous_of(&rows[*row])), "{path}: {err}");
@@ -1676,7 +1678,7 @@ fn failure_says_when_no_work_is_in_flight() {
         return;
     }
     let (failures, rows, _) = provoked_failures(test, Some("1"), false, None);
-    assert_eq!(failures.len(), 13, "{failures:?}");
+    assert_eq!(failures.len(), 14, "{failures:?}");
     for (path, err, row) in &failures {
         assert_eq!(in_flight_of(err), "none", "{path}: {err}");
         assert!(err.ends_with(&previous_of(&rows[*row])), "{path}: {err}");
@@ -1747,4 +1749,157 @@ fn failure_context_phrases() {
         failure_context::append(once.clone(), Some(&held), ended),
         once
     );
+}
+
+/// Runs `test`'s child with no audit at all (`IPTV_TEST_STABILITY_DIR` and
+/// `IPTV_TEST_SETTLE_AUDIT` unset), holding a token, and returns the failures
+/// it provoked and the token's name.
+fn provoked_failures_without_audit(test: &str) -> (Vec<Failure>, String) {
+    let dir = tempfile::tempdir().unwrap();
+    let out = dir.path().join("failures.json");
+    let out = out.to_str().unwrap();
+    let output = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", test])
+        .env("IPTV_SETTLE_CONTRACT_CHILD", "1")
+        .env("IPTV_FAILURE_CONTEXT_OUT", out)
+        .env("IPTV_FAILURE_HOLD", "1")
+        .env_remove("IPTV_TEST_STABILITY_DIR")
+        .env_remove("IPTV_TEST_SETTLE_AUDIT")
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "failure child failed with {}\n{}\n{}",
+        output.status,
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let failures = serde_json::from_str(&std::fs::read_to_string(out).unwrap()).unwrap();
+    let token = std::fs::read_to_string(format!("{out}.token")).unwrap();
+    (failures, token)
+}
+
+/// With no audit at all (no `IPTV_TEST_STABILITY_DIR`), every failure says
+/// the settle audit is off and still names the work in flight.
+#[test]
+fn failure_says_when_there_is_no_audit_at_all() {
+    let test = "headless_contract::failure_says_when_there_is_no_audit_at_all";
+    if in_settle_child() {
+        provoke_every_failure();
+        return;
+    }
+    let (failures, token) = provoked_failures_without_audit(test);
+    assert_eq!(failures.len(), 14, "{failures:?}");
+    for (path, err, _) in &failures {
+        assert_eq!(in_flight_of(err), token, "{path}: {err}");
+        assert!(
+            err.ends_with("; previous step: settle audit off]"),
+            "{path}: {err}"
+        );
+    }
+}
+
+/// A real nested failure: `wait_for_import` on a manual clock fails inside
+/// `run_until` (its 20 s of app time pass with nothing shown), and both add
+/// the context; the error carries it once. The 20 s bound only ends a
+/// deliberate failure.
+#[test]
+fn a_nested_failure_carries_the_context_once() {
+    let test = "headless_contract::a_nested_failure_carries_the_context_once";
+    if in_settle_child() {
+        let mut app =
+            Headless::start_controlled(EngineConfig::new(Root::of::<SinglePressApp>())).unwrap();
+        app.wait_for("id:once-btn").unwrap();
+        let line = line!() + 1;
+        let _held = iptv_import::work_ledger::begin_here("test.hold");
+        let err = app.wait_for_import("id:never").unwrap_err();
+        assert!(
+            err.contains("never happened in 20000 ms of app time"),
+            "not run_until's failure: {err}"
+        );
+        assert_eq!(err.matches(failure_context::MARK).count(), 1, "{err}");
+        assert_eq!(
+            in_flight_of(&err),
+            format!("test.hold@{}:{line} (1)", file!()),
+            "{err}"
+        );
+        assert!(err.ends_with("; previous step: none]"), "{err}");
+        return;
+    }
+    settle_rows(test, Some("1"));
+}
+
+/// Presses the spinning app twice; between the presses, with
+/// `IPTV_FAILURE_PROVOKE` set, fails five waits while the first press's settle
+/// row is still pending (its probe sent and not yet read by the audit), and
+/// writes their errors to `IPTV_FAILURE_CONTEXT_OUT`.
+fn press_twice_failing_between() {
+    let mut app =
+        Headless::start_controlled(EngineConfig::new(Root::of::<QuietSpinApp>())).unwrap();
+    app.wait_for("id:spin-btn").unwrap();
+    app.press("id:spin-btn").unwrap();
+    if std::env::var_os("IPTV_FAILURE_PROVOKE").is_some() {
+        let short = Duration::from_millis(200);
+        let errors = [
+            app.wait_for_within("id:never", short),
+            app.wait_for_gone("id:spin-btn", short),
+            app.wait_until("never", short, never_shown),
+            app.wait_outside("never", short, || false),
+            app.wait_for_dialog("Never", short),
+        ]
+        .map(|result| result.unwrap_err());
+        let out = std::env::var("IPTV_FAILURE_CONTEXT_OUT").unwrap();
+        std::fs::write(out, serde_json::to_string(&errors).unwrap()).unwrap();
+    }
+    app.press("id:spin-btn").unwrap();
+}
+
+/// A failure never touches the pending step's probe: the settle rows of a run
+/// that fails five waits while a step is pending are the rows of a run that
+/// does not, and the failures say `probe_unread` where timing does not decide.
+#[test]
+fn a_failure_leaves_the_settle_rows_as_they_are() {
+    let test = "headless_contract::a_failure_leaves_the_settle_rows_as_they_are";
+    if in_settle_child() {
+        press_twice_failing_between();
+        return;
+    }
+    let quiet = settle_rows(test, Some("probe-await"));
+    let dir = tempfile::tempdir().unwrap();
+    let out = dir.path().join("errors.json");
+    let out = out.to_str().unwrap();
+    let failing = settle_rows_with(
+        test,
+        Some("probe-await"),
+        &[
+            ("IPTV_FAILURE_PROVOKE", "1"),
+            ("IPTV_FAILURE_CONTEXT_OUT", out),
+        ],
+    );
+    assert_eq!(quiet.len(), 2, "{quiet:?}");
+    assert_eq!(failing.len(), 2, "{failing:?}");
+    for (plain, failed) in quiet.iter().zip(&failing) {
+        for field in ["action", "probe_busy", "probe_unanswered"] {
+            assert_eq!(plain[field], failed[field], "{field}: {plain} vs {failed}");
+        }
+        // The spinning app is never idle: the engine's own answer.
+        assert_eq!(failed["probe_busy"], true, "{failed}");
+        assert_row_follows_its_readings(plain, Probe::Busy);
+        assert_row_follows_its_readings(failed, Probe::Busy);
+    }
+    // What the failures said of the pending press: its timing, and
+    // `probe_unread` where the timing does not decide.
+    let elapsed = Duration::from_micros(failing[0]["elapsed_us"].as_u64().unwrap());
+    let (exit, basis) = exit_of(elapsed, Probe::None);
+    let basis = if exit == Exit::Undetermined {
+        failure_context::PROBE_UNREAD
+    } else {
+        basis
+    };
+    let said = format!("; previous step: press ended {} ({basis})]", exit.as_str());
+    let errors: Vec<String> = serde_json::from_str(&std::fs::read_to_string(out).unwrap()).unwrap();
+    assert_eq!(errors.len(), 5);
+    for err in &errors {
+        assert!(err.ends_with(&said), "{err}");
+    }
 }

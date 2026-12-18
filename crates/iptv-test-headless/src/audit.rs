@@ -218,9 +218,6 @@ struct PendingStep {
     batches: u64,
     ended: Instant,
     answer: Option<mpsc::Receiver<(bool, Instant)>>,
-    /// The probe's answer, when a failure read it before the row was written
-    /// (`Audit::previous_step`): the row uses it.
-    early: Option<(bool, Instant)>,
 }
 
 /// Readings taken before a step.
@@ -290,7 +287,6 @@ impl Audit {
             batches: inner.applied().saturating_sub(start.applied),
             ended,
             answer,
-            early: None,
         });
     }
 
@@ -303,11 +299,9 @@ impl Audit {
         let (mode, Some(step)) = (settle.probe, settle.pending.take()) else {
             return;
         };
-        let answered = step.early.or_else(|| {
-            step.answer.as_ref().and_then(|rx| match mode {
-                ProbeMode::Await => rx.recv().ok(),
-                _ => rx.recv_timeout(PROBE_GRACE).ok(),
-            })
+        let answered = step.answer.as_ref().and_then(|rx| match mode {
+            ProbeMode::Await => rx.recv().ok(),
+            _ => rx.recv_timeout(PROBE_GRACE).ok(),
         });
         let probe = if step.answer.is_some() {
             Probe::sent(answered.map(|(busy, _)| busy))
@@ -349,40 +343,22 @@ impl Audit {
     /// How the last action ended, as the settle audit recorded it.
     ///
     /// With `pending`, a step whose row is not written yet counts: its exit
-    /// comes from its readings, and from its probe's answer only if that has
-    /// already come (it is kept for the row). Not yet come, a step that its
-    /// readings alone do not decide reads `probe_unread`. Without `pending`
-    /// it is the last row written: an action that fails reads the step
-    /// before it, not itself.
-    pub(super) fn previous_step(&mut self, pending: bool) -> failure_context::Previous {
+    /// comes from its timing alone. Its probe, if one was sent, is never read
+    /// here (the row alone reads it), so a step its timing does not decide
+    /// reads `probe_unread`. Without `pending` it is the last row written: an
+    /// action that fails reads the step before it, not itself.
+    pub(super) fn previous_step(&self, pending: bool) -> failure_context::Previous {
         use failure_context::Previous;
-        let Some(settle) = self.settle.as_mut() else {
+        let Some(settle) = self.settle.as_ref() else {
             return Previous::AuditOff;
         };
-        if pending && let Some(step) = settle.pending.as_mut() {
-            if step.early.is_none()
-                && let Some(rx) = &step.answer
-            {
-                step.early = rx.try_recv().ok();
-            }
-            let probe = match (&step.answer, step.early) {
-                (None, _) => Probe::None,
-                (Some(_), Some((busy, _))) => Probe::sent(Some(busy)),
-                (Some(_), None) => {
-                    let (exit, basis) = exit_of(step.elapsed, Probe::None);
-                    let basis = if exit == Exit::Undetermined {
-                        failure_context::PROBE_UNREAD
-                    } else {
-                        basis
-                    };
-                    return Previous::Ended {
-                        action: step.action,
-                        exit,
-                        basis,
-                    };
-                }
+        if pending && let Some(step) = settle.pending.as_ref() {
+            let (exit, basis) = exit_of(step.elapsed, Probe::None);
+            let basis = if step.answer.is_some() && exit == Exit::Undetermined {
+                failure_context::PROBE_UNREAD
+            } else {
+                basis
             };
-            let (exit, basis) = exit_of(step.elapsed, probe);
             return Previous::Ended {
                 action: step.action,
                 exit,

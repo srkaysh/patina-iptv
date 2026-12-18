@@ -15,12 +15,19 @@
 //! awaited may need app time, which only `run_for`, `run_until` and
 //! `wait_for_import` pass ([`FROZEN_CLOCK_ADVICE`]).
 //!
-//! Every wait and action that fails ends its error with
-//! [`failure_context`]: the off-engine work in flight at that moment (ledger
-//! names and counts) and how the previous action ended (the settle audit's
-//! exit), e.g. `[in flight: lane.push@…:1590 (2); previous step: press ended
-//! quiet (probe_busy)]`. A passing step gets nothing, and building it sends
-//! the engine nothing.
+//! These end a failing step's error with [`failure_context`]: the waits
+//! (`ready_for_input`, `wait_for`, `wait_for_within`, `wait_for_gone`,
+//! `wait_until`, `wait_outside`, `wait_for_dialog`, `run_until`,
+//! `run_until_past`, `wait_for_import`), the clock steps (`run_for`,
+//! `fast_forward`, `fast_forward_to`, `idle`) and every input action this
+//! wrapper defines (`press` … `back`, their target waits included). The
+//! context is the off-engine work in flight at that moment (ledger names and
+//! counts) and how the previous action ended (the settle audit's exit), e.g.
+//! `[in flight: lane.push@…:1590 (2); previous step: press ended quiet
+//! (probe_busy)]`. A passing step gets nothing, and building it sends the
+//! engine nothing and reads no probe. `pause_clock`, `resume_clock` and
+//! calls reached through `Deref` to `nsh_testing::Headless` (`first_render`,
+//! `next_change`, …) carry none.
 
 mod audit;
 #[doc(hidden)]
@@ -568,6 +575,12 @@ impl Headless {
     /// Advance app time while observing overlap with injected delays.
     #[track_caller]
     pub fn run_for(&mut self, time: Duration) -> Result<(), String> {
+        let result = self.run_for_steps(time);
+        self.with_failure_context(result)
+    }
+
+    #[track_caller]
+    fn run_for_steps(&mut self, time: Duration) -> Result<(), String> {
         if !time.is_zero()
             && let Some(audit) = &mut self.audit
         {
@@ -579,6 +592,12 @@ impl Headless {
     /// Jump app time while observing overlap with injected delays.
     #[track_caller]
     pub fn fast_forward(&mut self, time: Duration) -> Result<(), String> {
+        let result = self.fast_forward_steps(time);
+        self.with_failure_context(result)
+    }
+
+    #[track_caller]
+    fn fast_forward_steps(&mut self, time: Duration) -> Result<(), String> {
         if !time.is_zero()
             && let Some(audit) = &mut self.audit
         {
@@ -605,6 +624,12 @@ impl Headless {
     /// see what such a timer does, follow with [`Headless::run_until_past`].
     #[track_caller]
     pub fn fast_forward_to(&mut self, at_unix_ms: f64) -> Result<(), String> {
+        let result = self.fast_forward_to_steps(at_unix_ms);
+        self.with_failure_context(result)
+    }
+
+    #[track_caller]
+    fn fast_forward_to_steps(&mut self, at_unix_ms: f64) -> Result<(), String> {
         if !at_unix_ms.is_finite() {
             return Err(format!("fast_forward_to({at_unix_ms}): not a finite time"));
         }
@@ -639,6 +664,12 @@ impl Headless {
     /// A quiet UI can still have in-flight worker results.
     #[track_caller]
     pub fn idle(&mut self, quiet: Duration) -> Result<bool, String> {
+        let result = self.idle_steps(quiet);
+        self.with_failure_context(result)
+    }
+
+    #[track_caller]
+    fn idle_steps(&mut self, quiet: Duration) -> Result<bool, String> {
         let result = self.inner.idle(quiet);
         if matches!(result, Ok(true))
             && let Some(audit) = &mut self.audit
