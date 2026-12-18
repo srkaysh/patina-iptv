@@ -869,6 +869,26 @@ class CachePruning(unittest.TestCase):
         self.assertEqual(prune.family(f"v0-rust-windows-native-v1-{windows_compiler}-app-Windows_NT-x64-a-b"),
                          ("rust", "windows-native-v1", windows_compiler, "Windows_NT-x64"))
 
+    def test_the_linux_app_part_cache_is_pruned_apart_from_the_core_part_cache(self):
+        prune = self.prune
+        core = "v0-rust-host-v2-0123abcd-host-Linux-x64-a-b"
+        app = "v0-rust-host-v2-app-0123abcd-host-Linux-x64-a-b"
+        self.assertEqual(prune.family(core)[:2], ("rust", "host-v2"))
+        self.assertEqual(prune.family(app)[:2], ("rust", "host-v2-app"))
+
+        def entry(number, key, created):
+            return {"id": number, "key": key, "ref": prune.MASTER,
+                    "created_at": f"2026-01-01T{created}:00Z", "last_accessed_at": f"2026-01-01T{created}:00Z"}
+
+        # Both parts save on one run: each is the newest of its own family, so neither is pruned.
+        entries = [entry(1, core, "02:10"), entry(2, app, "02:20")]
+        start = prune.timestamp("2026-01-01T02:00:00Z")
+        end = prune.timestamp("2026-01-01T03:00:00Z")
+        self.assertEqual(prune.superseded(entries, start, end), [])
+        # An older app cache is still replaced by a newer app cache.
+        older = entry(3, app.replace("0123abcd", "4567ef01"), "01:00")
+        self.assertEqual({row["id"] for row in prune.superseded([*entries, older], start, end)}, {3})
+
     def test_old_successful_master_attempt_cannot_prune_the_current_generation(self):
         prune = self.prune
         with tempfile.TemporaryDirectory() as directory:

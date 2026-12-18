@@ -15,7 +15,7 @@ VALIDATION_PATH = '.github/workflows/validation.yml'
 RETIRED = ('v0-rust-ios-compile-v1-', 'v0-rust-stress-v2-', 'v0-rust-fuzz-v2-', 'v0-rust-android-check-v2-',
            'v0-rust-desktop-package-v2-linux-', 'setup-java-Linux-x64-gradle-')
 RUST_HOST = r'(Linux-x64|Darwin-arm64|Windows_NT-x64)(?:-|$)'
-RUST_FAMILY = re.compile(r'^v0-rust-(host-v2|coverage-v2)-.*-' + RUST_HOST)
+RUST_FAMILY = re.compile(r'^v0-rust-(host-v2-app|host-v2|coverage-v2)-.*-' + RUST_HOST)
 RUST_COMPILER_FAMILY = re.compile(
     r'^v0-rust-(android-smoke-x86_64-v5|windows-native-v1|windows-installer-v1|'
     r'desktop-package-macos-v3)-([a-f0-9]{16}|[a-f0-9]{64})-.*-' + RUST_HOST
