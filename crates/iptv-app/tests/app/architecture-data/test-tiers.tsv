@@ -132,6 +132,8 @@ fake-store	stores/parental.rs	tests::terminal_pin_errors_end_a_cancellable_hando
 fake-store	stores/play_bar.rs	tests::remote_show_auto_hides_unless_held_and_tracks_size
 fake-store	stores/play_bar.rs	tests::strip_channels_excludes_channel_and_group_blocks_but_keeps_hidden_unblocked
 fake-store	stores/play_bar.rs	tests::strip_classification_preserves_games_without_channel_and_tracking_boundaries
+fake-store	stores/playlists.rs	tests::back_closes_the_management_sheet_in_every_order_with_the_reload
+fake-store	stores/playlists.rs	tests::back_on_the_playlist_list_closes_whatever_order_the_close_task_and_reload_run
 fake-store	stores/playlists.rs	tests::open_show_refresh_and_parental_gated_add_work
 fake-store	stores/playlists.rs	tests::the_log_never_names_playlists_or_links
 fake-store	stores/rate_match.rs	tests::disabled_store_starts_idle_and_key_navigation_toggles_focus
