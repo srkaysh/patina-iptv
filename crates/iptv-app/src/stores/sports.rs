@@ -435,6 +435,11 @@ pub(crate) struct SportsStore {
     unscheduled_reminders: Signal<BTreeMap<ReminderKey, EventKey>>,
     /// The game whose chosen airing could not play.
     failed_game: Signal<Option<EventKey>>,
+    /// That game as the hub knew it when the airing failed. The hub's next
+    /// rebuild may no longer list it (its channel is still locked: the PIN
+    /// counts at the commit the failure prevented), and the notice that says
+    /// so must outlast the rebuild.
+    failed_event: Signal<Option<Event>>,
     snapshot: Signal<Rc<Snapshot>>,
     loading: Signal<bool>,
     failed: Signal<bool>,
@@ -483,6 +488,7 @@ impl SportsStore {
             revealed: signal(BTreeSet::new()),
             unscheduled_reminders: signal(BTreeMap::new()),
             failed_game: signal(None),
+            failed_event: signal(None),
             snapshot: signal(Rc::new(snapshot)),
             loading: signal(false),
             failed: signal(false),
@@ -607,6 +613,7 @@ impl SportsStore {
         // Per-game reveals end here. The session preference survives.
         self.clear_score_reveals();
         self.failed_game.set(None);
+        self.failed_event.set(None);
     }
 
     pub(crate) fn is_open(self) -> bool {
@@ -978,6 +985,8 @@ impl SportsStore {
 
     pub(crate) fn reload(self) {
         self.refresh.update(|id| *id = id.wrapping_add(1));
+        #[cfg(feature = "test-support")]
+        crate::test_support::playback::record_sports_hub_reload(self.refresh.get_untracked());
     }
 
     pub(crate) fn querying(self, requests: FixtureRequests, reading_guide: bool) {
@@ -1907,6 +1916,8 @@ impl SportsStore {
         }
         self.cancel_playback();
         self.failed_game.set(failed.then(|| event.clone()));
+        self.failed_event
+            .set(failed.then(|| self.event(&event)).flatten());
         if matches!(self.panel.get_untracked(), Pane::StartOver(..)) {
             self.panel.set(Pane::Grid);
         }
@@ -2482,7 +2493,14 @@ impl SportsStore {
             DetailsAction::Reminder(edit) => self.hooks.with(|hooks| (hooks.edit_reminder)(edit)),
             DetailsAction::Score(event) => self.toggle_score(&event),
             DetailsAction::Guide(key) => {
-                if let Some(event) = self.event(&key) {
+                // A failed game the hub no longer lists keeps its panel (and
+                // its Guide row): open the guide from the retained event.
+                let event = self.event(&key).or_else(|| {
+                    self.failed_event
+                        .get_untracked()
+                        .filter(|failed| failed.key == key)
+                });
+                if let Some(event) = event {
                     self.leave();
                     let open_guide = self.hooks.with(|hooks| Rc::clone(&hooks.open_guide));
                     open_guide(event);

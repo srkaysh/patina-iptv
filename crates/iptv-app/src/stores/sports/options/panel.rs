@@ -184,7 +184,11 @@ impl SportsStore {
         team: Option<&TeamKey>,
         channel_page: usize,
     ) -> Option<PanelRows> {
-        let event = self.event(key)?;
+        // The failed game stays on screen with its notice when a rebuild of the
+        // hub no longer lists it.
+        let event = self
+            .event(key)
+            .or_else(|| self.failed_event.get().filter(|failed| &failed.key == key))?;
         let key = &event.key;
         let now = self.now();
         let scores = self.scores_for(key);

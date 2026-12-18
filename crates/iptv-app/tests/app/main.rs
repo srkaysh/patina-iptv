@@ -54,6 +54,7 @@ mod device_settings;
 mod device_signals;
 mod device_sync;
 mod diagnostics;
+mod external_player_fixture;
 mod foundation_inspection;
 mod foundation_repair;
 mod guide_check_recovery;

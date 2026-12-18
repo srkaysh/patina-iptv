@@ -1101,16 +1101,54 @@ fn no_window_capacity(surface: usize) {
     );
 }
 
+/// Who asks for a start. What the pipeline does for it depends on this, so it
+/// is a name, not the presence of a tune.
+#[derive(Clone, Copy)]
+enum Starter<'a> {
+    /// A viewer's tune, on the main or a secondary window: the cast checks,
+    /// the capacity pre-wait of a secondary window and the tune's tickets.
+    Tune(&'a Tune),
+    /// A multiview tile: the guide's block only.
+    Tile,
+    /// A start its caller drives (a Sports game): the caller brings the
+    /// source and the target and opens its own PIN prompt. The pipeline gives
+    /// it the guide's block, the reservation, the commit and the capacity
+    /// notice, and takes no tune ticket. A live main start the caller hands to
+    /// the cast device (`cast`) reserves no provider stream, as a tune does.
+    Driven {
+        source: (iptv_library::SourceId, &'a str),
+        target: &'a Target,
+        cast: bool,
+    },
+}
+
 /// One start, as the admission pipeline sees it.
 #[derive(Clone, Copy)]
 struct Step<'a> {
     surface: usize,
     channel: usize,
     playback: Playback,
-    /// The tune a delayed answer continues; `None` for a multiview tile.
-    tune: Option<&'a Tune>,
+    starter: Starter<'a>,
     /// Whether a secondary window may still wait for a closing slot.
     can_wait: bool,
+}
+
+impl<'a> Step<'a> {
+    /// The tune a delayed answer continues; `None` for a tile or a driven start.
+    fn tune(&self) -> Option<&'a Tune> {
+        match self.starter {
+            Starter::Tune(tune) => Some(tune),
+            Starter::Tile | Starter::Driven { .. } => None,
+        }
+    }
+}
+
+/// Why a phase stopped a start.
+enum Stop {
+    /// Settled: refused, or pending a slot or a PIN already asked for.
+    Done(PlayAdmission),
+    /// The PIN is needed; whoever drives the start asks for it.
+    Pin { required: Target, ticket: u64 },
 }
 
 /// What [`reserve`] holds for [`commit`].
@@ -1133,31 +1171,43 @@ fn viewing_request<'a>(
     ViewingRequest {
         surface: step.surface,
         source: source.as_ref().map(|(s, k)| (*s, k.as_str())),
-        kind: if matches!(step.playback, Playback::Live) {
-            ViewingKind::Live
-        } else {
-            ViewingKind::Archive
-        },
+        kind: viewing_kind(step.playback),
         target: target.as_ref(),
     }
 }
 
-/// The cast checks of a tune, each refusal with its notice.
-fn cast_allows(ui: Owner, playback: Playback) -> bool {
+/// A live start may share a provider stream; any other opens an independent
+/// archive input.
+fn viewing_kind(playback: Playback) -> ViewingKind {
+    if matches!(playback, Playback::Live) {
+        ViewingKind::Live
+    } else {
+        ViewingKind::Archive
+    }
+}
+
+/// A cast request in flight refuses a start, with the notice.
+pub(crate) fn cast_not_busy(ui: Owner) -> bool {
     if nsh_core::prelude::untracked(|| crate::root::cast::is_busy(ui)) {
         crate::kit::toast::notify(crate::kit::i18n::tr(
             "Wait for the current cast request to finish.",
         ));
         return false;
     }
-    playback == Playback::Live || !crate::root::cast::refuse_local_playback(ui)
+    true
+}
+
+/// The cast checks of a tune, each refusal with its notice.
+pub(crate) fn cast_allows(ui: Owner, playback: Playback) -> bool {
+    cast_not_busy(ui)
+        && (playback == Playback::Live || !crate::root::cast::refuse_local_playback(ui))
 }
 
 /// The checks a start must pass, run by both phases so no caller can skip the
-/// re-check. They change nothing; a refusal shows its notice. A tile has no
-/// cast check, only the guide's block.
+/// re-check. They change nothing; a refusal shows its notice. A tile and a
+/// driven start have no cast check here, only the guide's block.
 fn guards(ui: Owner, step: Step<'_>) -> bool {
-    (step.tune.is_none() || cast_allows(ui, step.playback))
+    (!matches!(step.starter, Starter::Tune(_)) || cast_allows(ui, step.playback))
         && crate::playback::player::allow_guide_channel(step.channel)
 }
 
@@ -1182,45 +1232,44 @@ fn admit_and_reserve_for_play(
         surface,
         channel,
         playback,
-        tune,
+        starter: tune.map_or(Starter::Tile, Starter::Tune),
         can_wait,
     };
-    match reserve(ui, step, grant) {
-        Ok(admission) => commit(ui, step, admission),
-        Err(stopped) => stopped,
+    match reserve(ui, step, grant).and_then(|admission| commit(ui, step, admission)) {
+        Ok(_) => PlayAdmission::Admitted,
+        Err(Stop::Done(stopped)) => stopped,
+        Err(Stop::Pin { required, ticket }) => prompt(ui, step, ticket, required),
     }
 }
 
 /// Phase one: the guards, a secondary window's capacity pre-wait, then the
 /// runtime's PIN check and reservation. `Err` is a start that stops here:
-/// refused, or pending a slot or a PIN.
-fn reserve(
-    ui: Owner,
-    step: Step<'_>,
-    grant: Option<VerifiedGrant>,
-) -> Result<Admission, PlayAdmission> {
+/// refused, or pending a slot, or needing the PIN.
+fn reserve(ui: Owner, step: Step<'_>, grant: Option<VerifiedGrant>) -> Result<Admission, Stop> {
     if !guards(ui, step) {
-        return Err(PlayAdmission::Rejected);
+        return Err(Stop::Done(PlayAdmission::Rejected));
     }
     let Step {
         surface,
         channel,
         playback,
-        tune,
+        starter,
         can_wait,
     } = step;
+    let tune = step.tune();
     let tune_epoch = LiveTuneEpoch::of(ui);
-    // A tile's authorization cannot consume the main tune's continuation.
-    let auxiliary = tune.is_none();
-    let ticket = tune_epoch.map_or(0, |epoch| {
-        if auxiliary {
-            epoch.next_auxiliary()
-        } else {
-            epoch.resume()
-        }
-    });
+    // A tile's authorization cannot consume the main tune's continuation, and
+    // a driven start has its own continuation, so takes no ticket.
+    let ticket = match starter {
+        Starter::Driven { .. } => 0,
+        Starter::Tune(_) => tune_epoch.map_or(0, LiveTuneEpoch::resume),
+        Starter::Tile => tune_epoch.map_or(0, LiveTuneEpoch::next_auxiliary),
+    };
     let owner = crate::wiring::runtime_owner::runtime();
-    let target = crate::wiring::viewing::live_target(ui, channel);
+    let target = match starter {
+        Starter::Driven { target, .. } => Some(target.clone()),
+        Starter::Tune(_) | Starter::Tile => crate::wiring::viewing::live_target(ui, channel),
+    };
 
     let secondary = surface != 0 && tune.is_some();
     // Do not grant parental access to a secondary window unless it has capacity.
@@ -1251,28 +1300,35 @@ fn reserve(
                             ui.run(|| tune.dispatch(ui, channel, playback, grant, false));
                         }
                     });
-                    return Err(PlayAdmission::Pending);
+                    return Err(Stop::Done(PlayAdmission::Pending));
                 }
                 LiveViewingCapacity::Full | LiveViewingCapacity::Closing => {
                     no_window_capacity(surface);
-                    return Err(PlayAdmission::Rejected);
+                    return Err(Stop::Done(PlayAdmission::Rejected));
                 }
             }
         }
     }
 
-    let casting_live = surface == 0 && playback == Playback::Live && owner.cast_target().is_some();
-    let leaving = if surface == 0 {
-        crate::root::player::playing_untracked(ui)
-            .filter(|old| *old != channel)
-            .and_then(|old| crate::wiring::viewing::live_target(ui, old))
+    // A driven start brings its source and names what it leaves when it commits.
+    let (leaving, source) = if let Starter::Driven { source, cast, .. } = starter {
+        (None, (!cast).then(|| (source.0, source.1.to_owned())))
     } else {
-        None
-    };
-    let source = if !casting_live {
-        crate::wiring::viewing::reservation_source(channel)
-    } else {
-        None
+        let casting_live =
+            surface == 0 && playback == Playback::Live && owner.cast_target().is_some();
+        let leaving = if surface == 0 {
+            crate::root::player::playing_untracked(ui)
+                .filter(|old| *old != channel)
+                .and_then(|old| crate::wiring::viewing::live_target(ui, old))
+        } else {
+            None
+        };
+        let source = if !casting_live {
+            crate::wiring::viewing::reservation_source(channel)
+        } else {
+            None
+        };
+        (leaving, source)
     };
 
     match owner.reserve_viewing_for(&viewing_request(step, &source, &target), grant.as_ref()) {
@@ -1284,15 +1340,33 @@ fn reserve(
             grant,
             ticket,
         }),
-        Reserved::CapacityFull => Err(capacity_full(step)),
-        Reserved::ParentalRequired(required) => Err(prompt(ui, step, ticket, required)),
+        Reserved::CapacityFull => Err(Stop::Done(capacity_full(step))),
+        Reserved::ParentalRequired(required) => Err(Stop::Pin { required, ticket }),
     }
 }
 
 /// Phase two: the guards again, then the runtime's grant and parental
 /// bookkeeping.
-fn commit(ui: Owner, step: Step<'_>, admission: Admission) -> PlayAdmission {
+fn commit(ui: Owner, step: Step<'_>, admission: Admission) -> Result<Committed, Stop> {
     let owner = crate::wiring::runtime_owner::runtime();
+    if !guards(ui, step) {
+        release(&owner, step, admission.held);
+        return Err(Stop::Done(PlayAdmission::Rejected));
+    }
+    settle(&owner, step, admission)
+}
+
+/// A driven start's caller holds the reservation in its own tune state and
+/// releases it there (the state then restores what played before); a release
+/// here would leave that state with nothing to restore.
+fn release(owner: &Runtime, step: Step<'_>, held: Held) {
+    if !matches!(step.starter, Starter::Driven { .. }) {
+        owner.release_viewing_reservation(held);
+    }
+}
+
+/// The runtime's half of phase two, after the guards.
+fn settle(owner: &Runtime, step: Step<'_>, admission: Admission) -> Result<Committed, Stop> {
     let Admission {
         held,
         source,
@@ -1301,34 +1375,157 @@ fn commit(ui: Owner, step: Step<'_>, admission: Admission) -> PlayAdmission {
         grant,
         ticket,
     } = admission;
-    if !guards(ui, step) {
-        owner.release_viewing_reservation(held);
-        return PlayAdmission::Rejected;
-    }
     let request = viewing_request(step, &source, &target);
     match owner.commit_viewing(held, &request, grant, leaving.as_ref()) {
-        Ok(Committed) => PlayAdmission::Admitted,
+        Ok(committed) => Ok(committed),
         Err(Refused::ParentalRequired(required)) => {
             // Releasing is by revision and idempotent; do not rely on the
             // runtime having done it.
-            owner.release_viewing_reservation(held);
-            prompt(ui, step, ticket, required)
+            release(owner, step, held);
+            Err(Stop::Pin { required, ticket })
         }
         // A newer start holds the surface now.
-        Err(Refused::Superseded) => PlayAdmission::Rejected,
+        Err(Refused::Superseded) => Err(Stop::Done(PlayAdmission::Rejected)),
     }
 }
 
+/// A start its caller drives: Sports' game on the main surface or on a tile.
+/// The caller brings the source and the target, keeps its own cast rule, opens
+/// its own PIN prompt and releases its own reservation; it gets the same guide
+/// guard, reservation and commit as a tune (see [`Starter::Driven`]).
+pub(crate) struct Driven<'a> {
+    pub(crate) surface: usize,
+    pub(crate) channel: usize,
+    pub(crate) playback: Playback,
+    pub(crate) source: (iptv_library::SourceId, &'a str),
+    pub(crate) target: &'a Target,
+    /// A live main start handed to the cast device: no provider stream of its
+    /// own is reserved (the cast store takes its own).
+    pub(crate) cast: bool,
+}
+
+/// Why a driven start stopped.
+pub(crate) enum DrivenStop {
+    /// Refused (the guide's block, no capacity, a newer start holds the
+    /// surface). The caller releases what it holds.
+    Refused,
+    /// The PIN is needed for this target.
+    Pin(Target),
+}
+
+impl Driven<'_> {
+    /// What the start asks of the runtime, for the reservation and again for
+    /// the commit: the same facts, so the two cannot disagree.
+    #[cfg(test)]
+    pub(crate) fn request(&self) -> ViewingRequest<'_> {
+        ViewingRequest {
+            surface: self.surface,
+            source: (!self.cast).then_some(self.source),
+            kind: viewing_kind(self.playback),
+            target: Some(self.target),
+        }
+    }
+
+    /// The runtime's commit alone, after the guards (the guards need a window).
+    #[cfg(test)]
+    pub(crate) fn settle(
+        &self,
+        owner: &Runtime,
+        held: Held,
+        grant: Option<VerifiedGrant>,
+        leaving: Option<Target>,
+    ) -> Result<Committed, DrivenStop> {
+        Ok(settle(
+            owner,
+            self.step(),
+            self.admission(held, grant, leaving),
+        )?)
+    }
+
+    fn admission(
+        &self,
+        held: Held,
+        grant: Option<VerifiedGrant>,
+        leaving: Option<Target>,
+    ) -> Admission {
+        Admission {
+            held,
+            source: (!self.cast).then(|| (self.source.0, self.source.1.to_owned())),
+            target: Some(self.target.clone()),
+            leaving,
+            grant,
+            ticket: 0,
+        }
+    }
+
+    fn step(&self) -> Step<'_> {
+        Step {
+            surface: self.surface,
+            channel: self.channel,
+            playback: self.playback,
+            starter: Starter::Driven {
+                source: self.source,
+                target: self.target,
+                cast: self.cast,
+            },
+            can_wait: false,
+        }
+    }
+}
+
+impl From<Stop> for DrivenStop {
+    fn from(stop: Stop) -> Self {
+        match stop {
+            Stop::Pin { required, .. } => Self::Pin(required),
+            Stop::Done(_) => Self::Refused,
+        }
+    }
+}
+
+/// Phase one for a driven start: the guards, then the runtime's PIN check and
+/// reservation. The grant comes back with the reservation for the commit.
+pub(crate) fn reserve_driven(
+    ui: Owner,
+    start: &Driven<'_>,
+    grant: Option<VerifiedGrant>,
+) -> Result<(Held, Option<VerifiedGrant>), DrivenStop> {
+    let admission = reserve(ui, start.step(), grant)?;
+    Ok((admission.held, admission.grant))
+}
+
+/// Phase two for a driven start: the guards again, then the runtime's grant
+/// and parental bookkeeping. On a refusal the reservation is still held, for
+/// the caller to release.
+pub(crate) fn commit_driven(
+    ui: Owner,
+    start: &Driven<'_>,
+    held: Held,
+    grant: Option<VerifiedGrant>,
+    leaving: Option<Target>,
+) -> Result<Committed, DrivenStop> {
+    Ok(commit(
+        ui,
+        start.step(),
+        start.admission(held, grant, leaving),
+    )?)
+}
+
 fn capacity_full(step: Step<'_>) -> PlayAdmission {
-    if step.surface != 0 {
-        let secondary = step.tune.is_some();
-        no_window_capacity(if secondary { step.surface } else { 0 });
+    capacity_notice(step.surface, step.tune().is_some());
+    PlayAdmission::Rejected
+}
+
+/// The notice for a start with no free provider connection: a window's own
+/// (`secondary`: a tune on another window) or the main surface's toast, which
+/// names a recording as the likely holder.
+pub(crate) fn capacity_notice(surface: usize, secondary: bool) {
+    if surface != 0 {
+        no_window_capacity(if secondary { surface } else { 0 });
     } else {
         crate::kit::toast::notify(crate::kit::i18n::tr(
             "No provider connection available while recording; stop a recording or check Streams at once",
         ));
     }
-    PlayAdmission::Rejected
 }
 
 /// Opens the PIN prompt for a start either phase turned back.
@@ -1337,9 +1534,9 @@ fn prompt(ui: Owner, step: Step<'_>, ticket: u64, required: Target) -> PlayAdmis
         surface,
         channel,
         playback,
-        tune,
         ..
     } = step;
+    let tune = step.tune();
     let tune_epoch = LiveTuneEpoch::of(ui);
     let auxiliary = tune.is_none();
     let scope = tune.and_then(|t| t.reply.as_ref().map(|r| (r.current.clone(), t.request.id)));

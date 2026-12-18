@@ -4,7 +4,7 @@ pub(crate) mod gate;
 mod viewing;
 
 use crate::Runtime;
-pub use gate::{CommittedCredential, Error, VerifiedGrant, ViewingAdmission};
+pub use gate::{CommittedCredential, Error, VerifiedGrant};
 pub(crate) use gate::{Snapshot, TransferredGroups, now_ms, policy_settings};
 use iptv_core::parental::{Access, ContentKind, Pin, Policy, Target, UnlockWindow};
 use iptv_library::{CustomGroupId, SourceId};
@@ -16,6 +16,8 @@ use std::{
         atomic::{AtomicU64, Ordering},
     },
 };
+#[cfg(all(test, feature = "native"))]
+pub(crate) use viewing::ViewingAdmission;
 pub use viewing::{Committed, Held, Refused, Reserved, ViewingKind, ViewingRequest};
 use zeroize::Zeroizing;
 
@@ -428,48 +430,6 @@ impl Runtime {
         }
         state.access.unlock(grant.target, now_ms());
         Ok(())
-    }
-
-    /// Synchronously checks parental admission, reserves viewing capacity on
-    /// `surface` for `(source, channel_key)`, and only when both succeed
-    /// activates `grant` (if supplied) and leaves `leaving` (if different from
-    /// `target`).
-    ///
-    /// On [`ViewingAdmission::ParentalRequired`] or
-    /// [`ViewingAdmission::CapacityFull`], neither the prior channel's parental
-    /// unlock nor existing capacity reservations are disturbed.
-    pub fn admit_and_reserve_viewing(
-        &self,
-        surface: usize,
-        source: Option<(iptv_library::SourceId, &str)>,
-        live: bool,
-        target: Option<&Target>,
-        leaving: Option<&Target>,
-        grant: Option<VerifiedGrant>,
-    ) -> ViewingAdmission {
-        let request = ViewingRequest {
-            surface,
-            source,
-            kind: if live {
-                ViewingKind::Live
-            } else {
-                ViewingKind::Archive
-            },
-            target,
-        };
-        match self.reserve_viewing_for(&request, grant.as_ref()) {
-            Reserved::ParentalRequired(target) => ViewingAdmission::ParentalRequired(target),
-            Reserved::CapacityFull => ViewingAdmission::CapacityFull,
-            Reserved::Held(held) => match self.commit_viewing(held, &request, grant, leaving) {
-                Ok(Committed) => ViewingAdmission::Admitted,
-                Err(Refused::ParentalRequired(target)) => {
-                    self.release_viewing_reservation(held);
-                    ViewingAdmission::ParentalRequired(target)
-                }
-                // Not reachable here: nothing runs between the two calls.
-                Err(Refused::Superseded) => ViewingAdmission::CapacityFull,
-            },
-        }
     }
 
     fn grant_is_current(&self, grant: &VerifiedGrant) -> bool {
@@ -1982,7 +1942,7 @@ mod source_tests {
     }
 
     #[tokio::test(flavor = "current_thread")]
-    async fn admit_and_reserve_viewing_is_atomic_across_denied_stale_and_admitted_paths() {
+    async fn reserve_then_commit_is_atomic_across_denied_stale_and_admitted_paths() {
         let dir = tempfile::tempdir().unwrap();
         let owner = std::rc::Rc::new(Runtime::new(crate::Ports::new(
             dir.path().to_owned(),
@@ -2025,7 +1985,7 @@ mod source_tests {
             .await
             .unwrap();
         assert_eq!(
-            owner.admit_and_reserve_viewing(
+            owner.reserve_and_commit_viewing(
                 0,
                 Some((source_id, "chan-a")),
                 true,
@@ -2039,7 +1999,7 @@ mod source_tests {
 
         // Denied tune to chan_b must NOT leave chan_a's unlock.
         assert_eq!(
-            owner.admit_and_reserve_viewing(
+            owner.reserve_and_commit_viewing(
                 0,
                 Some((source_id, "chan-b")),
                 true,
@@ -2060,7 +2020,7 @@ mod source_tests {
             .await
             .unwrap();
         assert_eq!(
-            owner.admit_and_reserve_viewing(
+            owner.reserve_and_commit_viewing(
                 0,
                 Some((source_id, "chan-b")),
                 true,
@@ -2082,7 +2042,7 @@ mod source_tests {
             .await
             .unwrap();
         assert_eq!(
-            owner.admit_and_reserve_viewing(
+            owner.reserve_and_commit_viewing(
                 0,
                 Some((source_id, "chan-b")),
                 true,
@@ -2127,7 +2087,7 @@ mod source_tests {
 
         // The ordinary terminal handover can now consume that same grant.
         assert_eq!(
-            owner.admit_and_reserve_viewing(
+            owner.reserve_and_commit_viewing(
                 0,
                 Some((source_id, "chan-b")),
                 true,
@@ -2152,7 +2112,7 @@ mod source_tests {
             .unwrap();
         owner.parental_lock();
         assert_eq!(
-            owner.admit_and_reserve_viewing(
+            owner.reserve_and_commit_viewing(
                 0,
                 Some((source_id, "chan-a")),
                 true,
@@ -2214,7 +2174,7 @@ mod source_tests {
 
     // Step B0, difference 3a. What an admission does to the parental state
     // besides the PIN check, by surface and by entry point. Live TV's
-    // `admit_and_reserve_viewing` applies "an unblocked channel played" on
+    // `reserve_and_commit_viewing` applies "an unblocked channel played" on
     // every surface, a tile's included; a bare reservation (`reserve_viewing_for`) never does
     // (the app applies it for Sports on the main surface only, in
     // `sports_tune.rs`). A shared commit would change one of them.
@@ -2234,7 +2194,7 @@ mod source_tests {
         // Live TV, main surface: the unblocked channel re-locks the blocked one.
         unlock(&owner).await;
         assert_eq!(
-            owner.admit_and_reserve_viewing(0, None, true, Some(&free), None, None),
+            owner.reserve_and_commit_viewing(0, None, true, Some(&free), None, None),
             ViewingAdmission::Admitted
         );
         assert!(
@@ -2245,7 +2205,7 @@ mod source_tests {
         // Live TV, a tile (surface 1): the same.
         unlock(&owner).await;
         assert_eq!(
-            owner.admit_and_reserve_viewing(1, None, true, Some(&free), None, None),
+            owner.reserve_and_commit_viewing(1, None, true, Some(&free), None, None),
             ViewingAdmission::Admitted
         );
         assert!(
@@ -2256,7 +2216,7 @@ mod source_tests {
         // Live TV, an archive start: no re-lock (the rule is for live).
         unlock(&owner).await;
         assert_eq!(
-            owner.admit_and_reserve_viewing(0, None, false, Some(&free), None, None),
+            owner.reserve_and_commit_viewing(0, None, false, Some(&free), None, None),
             ViewingAdmission::Admitted
         );
         assert!(
@@ -2293,7 +2253,7 @@ mod source_tests {
     // and a second release does not (the revision moved on). The branch where
     // a grant goes stale between the reservation and its activation cannot be
     // reached from here (nothing moves inside the call); it releases the
-    // surface (`admit_and_reserve_viewing`), and a test needs a seam.
+    // surface (`reserve_and_commit_viewing`), and a test needs a seam.
     // Step B0, Sports side of the lease (found by the non-author review of
     // #1121): a refused Sports reservation leaves no lease, whether the PIN
     // check or the stream limit refused it.
@@ -2335,7 +2295,7 @@ mod source_tests {
             .unwrap();
         owner.parental_lock();
         assert_eq!(
-            owner.admit_and_reserve_viewing(
+            owner.reserve_and_commit_viewing(
                 0,
                 Some((source_id, "chan-a")),
                 true,
@@ -2351,7 +2311,7 @@ mod source_tests {
             "a stale grant is refused before anything is reserved"
         );
         assert_eq!(
-            owner.admit_and_reserve_viewing(
+            owner.reserve_and_commit_viewing(
                 0,
                 Some((source_id, "chan-a")),
                 true,
@@ -2372,7 +2332,7 @@ mod source_tests {
             .await
             .unwrap();
         assert_eq!(
-            owner.admit_and_reserve_viewing(
+            owner.reserve_and_commit_viewing(
                 0,
                 Some((source_id, "chan-a")),
                 true,

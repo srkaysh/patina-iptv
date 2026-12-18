@@ -112,6 +112,37 @@ fn launch_inner(
     prepare: impl FnOnce(&std::path::Path, iptv_store_sqlite::SourceId),
     configure: impl FnOnce(&mut nsh_engine::EngineConfig),
 ) -> Fixture {
+    launch_with_import(
+        home, server, archive, xml, locked, false, prepare, configure,
+    )
+}
+
+/// [`launch_prepared`] for a source whose startup refresh runs on app time (a
+/// portal's progress timer): the wait for it moves the app clock.
+pub(super) fn launch_timed_import(
+    home: Home,
+    server: &Server,
+    xml: String,
+    prepare: impl FnOnce(&std::path::Path, iptv_store_sqlite::SourceId),
+    configure: impl FnOnce(&mut nsh_engine::EngineConfig),
+) -> Fixture {
+    wait_for_guide(
+        launch_with_import(home, server, false, xml, false, true, prepare, configure),
+        CURRENT_GUIDE_PROGRAMME,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn launch_with_import(
+    home: Home,
+    server: &Server,
+    archive: bool,
+    xml: String,
+    locked: bool,
+    timed_import: bool,
+    prepare: impl FnOnce(&std::path::Path, iptv_store_sqlite::SourceId),
+    configure: impl FnOnce(&mut nsh_engine::EngineConfig),
+) -> Fixture {
     let guide = home.path().join("sports.xml");
     std::fs::write(&guide, xml).unwrap();
     let catchup = if archive {
@@ -183,11 +214,19 @@ fn launch_inner(
     );
     // The cached channels and even a committed guide can precede the
     // runtime's publication. Each isolated fixture has one source.
-    step(fixture.app.wait_outside(
-        "Sports startup refresh completed",
-        crate::headless::IMPORT,
-        || completed_imports() > before,
-    ));
+    if timed_import {
+        step(fixture.app.run_until(
+            "Sports startup refresh completed",
+            crate::headless::IMPORT,
+            |_| completed_imports() > before,
+        ));
+    } else {
+        step(fixture.app.wait_outside(
+            "Sports startup refresh completed",
+            crate::headless::IMPORT,
+            || completed_imports() > before,
+        ));
+    }
     fixture
 }
 
@@ -1006,6 +1045,7 @@ fn a_committed_guide_change_rejects_a_prepared_sports_stream() {
             .unwrap()
     );
     assert!(has_text(app.screen(), "sports-focused-event", CURRENT_GAME));
+    let rejected = iptv_app::sports_rejections();
     drop(preparation);
     step(
         app.wait_outside("the Sports preparation resolved", WAIT, || {
@@ -1026,6 +1066,23 @@ fn a_committed_guide_change_rejects_a_prepared_sports_stream() {
     assert!(
         publications.iter().all(|url| url == &prior_url),
         "only the original channel may be published after the guide change: {publications:?}"
+    );
+    // The observer above locks the same list on the engine thread: release it
+    // before the engine runs again, or `assert_quiet` waits on it forever.
+    drop(publications);
+    // Step B4b (t-2): the refusal says what Live TV says for a row that moved.
+    // Sports has refused this airing (`sports_rejections`) before the toast is
+    // read, and the read waits on the toast itself (test-stability categories
+    // 1 and 5).
+    step(
+        app.wait_outside("Sports refused the moved airing", WAIT, || {
+            iptv_app::sports_rejections() > rejected
+        }),
+    );
+    wait_text(
+        app,
+        "toast-bubble",
+        "Guide time changed. Choose the program again.",
     );
 }
 

@@ -3,9 +3,10 @@
 //! One start is two steps with the caller's own checks between them: the
 //! first decides the PIN and takes the surface's capacity, the second
 //! activates the grant and does the parental bookkeeping of a start that is
-//! going ahead. Live TV has nothing between the two
-//! (`admit_and_reserve_viewing` calls them back to back). Sports prepares
-//! its source between them and may find it must not go on (`release`).
+//! going ahead. Live TV has little between the two and Sports prepares its
+//! source between them; either may find it must not go on (`release`). Both
+//! callers are in the app (`root/live_tune.rs`, `root/sports_tune.rs`) and call
+//! the pair themselves: the runtime has no one-call form.
 //!
 //! The runtime is the lower layer: it takes facts (a [`ViewingRequest`], a
 //! grant, the target being left) and returns plain data ([`Held`]). It never
@@ -57,9 +58,26 @@ pub enum Reserved {
     CapacityFull,
 }
 
-/// A start whose commit went through.
+/// A start whose commit went through. Only [`Runtime::commit_viewing`] builds
+/// one, so a caller that holds it cannot have carried on from a refusal: the
+/// field is private, and the type has no other constructor outside tests.
+///
+/// ```compile_fail
+/// // No one else can build the proof that a commit went through.
+/// let _committed = iptv_runtime::parental::Committed(());
+/// ```
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Committed;
+pub struct Committed(());
+
+impl Committed {
+    /// A commit that never went through the runtime, for tests that open a
+    /// game without one.
+    #[cfg(feature = "test-support")]
+    #[doc(hidden)]
+    pub fn for_test() -> Self {
+        Self(())
+    }
+}
 
 /// Why [`Runtime::commit_viewing`] did not go through.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -175,7 +193,7 @@ impl Runtime {
         {
             self.parental_unblocked_channel_played();
         }
-        Ok(Committed)
+        Ok(Committed(()))
     }
 
     /// Gives back a reservation the caller's own checks refused. By revision:
@@ -191,5 +209,56 @@ impl Runtime {
     fn grant_admits(&self, target: &Target, grant: Option<&VerifiedGrant>) -> bool {
         grant.is_some_and(|grant| grant.target() == target && self.grant_is_current(grant))
             || self.parental_allowed(target)
+    }
+}
+
+/// The outcome of [`Runtime::reserve_and_commit_viewing`].
+#[cfg(all(test, feature = "native"))]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum ViewingAdmission {
+    Admitted,
+    ParentalRequired(Target),
+    CapacityFull,
+}
+
+#[cfg(all(test, feature = "native"))]
+impl Runtime {
+    /// A start with nothing between the two phases, as the tests of one
+    /// phase's effect on the other need it: reserve, then commit, and the
+    /// caller's release when the commit is refused (what a caller does,
+    /// `iptv-presentation`'s tune and the app's). Test-only: the shipped code
+    /// has no such call.
+    pub(crate) fn reserve_and_commit_viewing(
+        &self,
+        surface: usize,
+        source: Option<(iptv_library::SourceId, &str)>,
+        live: bool,
+        target: Option<&Target>,
+        leaving: Option<&Target>,
+        grant: Option<VerifiedGrant>,
+    ) -> ViewingAdmission {
+        let request = ViewingRequest {
+            surface,
+            source,
+            kind: if live {
+                ViewingKind::Live
+            } else {
+                ViewingKind::Archive
+            },
+            target,
+        };
+        match self.reserve_viewing_for(&request, grant.as_ref()) {
+            Reserved::ParentalRequired(target) => ViewingAdmission::ParentalRequired(target),
+            Reserved::CapacityFull => ViewingAdmission::CapacityFull,
+            Reserved::Held(held) => match self.commit_viewing(held, &request, grant, leaving) {
+                Ok(_) => ViewingAdmission::Admitted,
+                Err(Refused::ParentalRequired(target)) => {
+                    self.release_viewing_reservation(held);
+                    ViewingAdmission::ParentalRequired(target)
+                }
+                // Not reachable here: nothing runs between the two calls.
+                Err(Refused::Superseded) => ViewingAdmission::CapacityFull,
+            },
+        }
     }
 }

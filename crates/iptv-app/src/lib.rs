@@ -88,7 +88,8 @@ pub use test_support::pages::{mount_page_state, page_state_names};
 #[cfg(feature = "test-support")]
 #[doc(hidden)]
 pub use test_support::playback::{
-    PlaybackContinuation, main_tune_requests, watch_playback_continuation,
+    PlaybackContinuation, main_tune_requests, sports_hub_landed, sports_hub_reloaded,
+    sports_rejections, watch_playback_continuation,
 };
 /// Whether the hub has the saved Sports preferences (headless tests).
 #[cfg(feature = "test-support")]

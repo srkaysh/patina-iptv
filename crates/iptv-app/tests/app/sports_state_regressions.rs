@@ -2057,12 +2057,15 @@ fn rejected_same_channel_game_leaves_the_original_game_on_screen() {
             .unwrap()
     );
     step(app.press("id:menu-panel >> role:menuitem[/^Local B/]"));
-    // Rejection can briefly reopen the game panel. The reload after deleting
-    // the guide removes that game and closes the panel before Back can exit Sports.
+    // Rejection reopens the game panel with its notice. The reload after
+    // deleting the guide removes that game from the hub, but the notice stays:
+    // Back closes the panel first, then exits Sports.
     step(app.wait_for_within(
         "id:sports-empty >> text:Sports guide coverage is unavailable",
         WAIT,
     ));
+    step(app.wait_for("id:menu-panel >> text:This airing changed or is unavailable"));
+    step(app.back());
     step(app.wait_for_gone("id:menu-title", WAIT));
     step(app.back());
     step(app.wait_for_gone("id:sports-screen", WAIT));
