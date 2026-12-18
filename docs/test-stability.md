@@ -214,6 +214,11 @@ in the [audit evidence](test-stability-audit.md#follow-up-evidence).
   15-second wait budget.
 - **Historical examples:** `tv_remote_journey.rs`, `rate_match.rs`, `resume_favorites.rs` (#797).
 
+#### The guide-read deadline is off in app scenarios
+- **Symptom:** under load or a boundary delay, OK on a game opens its panel or does nothing: a wait for the player, the watch question or the hub closing times out with the clock paused.
+- **Cause:** a guide read has `QUERY_DEADLINE` (3 s of real time). A reread that exceeds it publishes the hub with no channels, and a tune's recheck that exceeds it rejects the press. A wait before the press cannot help: the read can expire after it.
+- **Fix:** `isolated.rs` starts every scenario with `IPTV_TEST_QUERY_DEADLINE=off`, which lifts that standard deadline only (a shorter `InspectionControl::timeout` still expires). To see the deadline act, export `IPTV_TEST_QUERY_DEADLINE=real` and delay one read past 3 s (`IPTV_TEST_BOUNDARY_DELAY_OPERATION=store_results`, `_PHASE=analyze`, `_OCCURRENCE=<n>`).
+
 ### 4. Stale-state waits & premature baselines (`iptv-app`)
 - **Symptom:** Waiting on a selector already visible before the action (`id:app-update-notice` sitting underneath a PIN modal) or snapshotting a counter (`let detour = opens(3)`) before an in-flight async transition completes.
 - **Preferred:** Wait for the previous overlay/control to disappear (`wait_for_gone("id:parental-layer >> text:Enter parental PIN", ...)`), or wait for the in-flight transition's post-condition before sampling the baseline.

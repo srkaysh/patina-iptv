@@ -799,7 +799,8 @@ impl Runtime {
         let ledger_authorization = authorization.clone();
         let include_fixtures = self.sports_fixtures_enabled();
         let ledger_control = control.clone();
-        let budget = control.timeout.min(crate::inspection::QUERY_DEADLINE);
+        let budget =
+            crate::inspection::query_budget(control.timeout.min(crate::inspection::QUERY_DEADLINE));
         let started = crate::time::Instant::now();
         let deadline = started + budget;
         let fixtures = self.sports_state().fixtures.clone();
