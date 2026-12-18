@@ -72,7 +72,12 @@ impl Prepared for Handoff {
 
     fn allow(mut self: Box<Self>, authorization: &Authorization) -> Task<'_, Admitted> {
         Box::pin(async move {
-            #[cfg(any(target_os = "linux", target_os = "android"))]
+            #[cfg(any(
+                target_os = "linux",
+                target_os = "android",
+                target_os = "macos",
+                windows
+            ))]
             if crate::host::credential_key::vpn::control::protected() {
                 self.provider = None;
             }

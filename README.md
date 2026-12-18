@@ -103,7 +103,7 @@ custom groups and history.
   [background execution depends on the host](#recordings-on-tv-tablet-and-desktop).
 - **Resilient live playback:** streams that the provider cuts, stalls or skips
   HLS segments on reconnect without dropping to an error screen.
-- **App-only VPN (pre-alpha, opt-in):** on supported builds, route Patina's own traffic
+- **App-only VPN (pre-alpha, opt-in):** on Android, Linux, macOS and Windows builds, off by default, route Patina's own traffic
   through a WireGuard, Shadowsocks, SOCKS5/HTTP CONNECT over TLS, VLESS, VMess
   or Hysteria 2 profile (**Settings → General → Network → VPN profile**) from a
   `.conf` file or HTTPS subscription (Clash/Mihomo, v2rayN, sing-box); see

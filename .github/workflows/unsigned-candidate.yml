@@ -76,9 +76,13 @@ jobs:
           stage-release: 'true'
       - name: Build Windows installer
         shell: pwsh
+        env:
+          PATINA_VPN: '1'
         run: ./tools/package-windows.ps1
       - name: Check installation, launch and uninstall
         shell: pwsh
+        env:
+          PATINA_VPN: '1'
         run: ./tools/ci/check-windows-package.ps1
       - name: Describe the bundled Windows media runtime
         shell: pwsh
@@ -283,12 +287,15 @@ jobs:
         env:
           CARGO_TARGET_DIR: ${{ github.workspace }}/target/desktop-cargo
           IPTV_CARGO_TIMINGS: '1'
+          PATINA_VPN: '1'
         # Sparkle goes in only once its public key is committed
         # (tools/ci/macos-sparkle.py fetches the pinned archive itself). No
         # private key enters the candidate build or the app bundle.
         run: bash tools/package-macos.sh
       - name: Check and smoke-test the unsigned macOS DMG
         if: matrix.platform == 'macos'
+        env:
+          PATINA_VPN: '1'
         run: bash tools/ci/package-macos.sh
       # Homebrew libraries the app may still link beside the pinned runtime
       # (normally none, and then there is no archive): publish the sources

@@ -12,12 +12,59 @@ use std::{
     fs::{self, File, OpenOptions},
     io::{Read, Write},
     net::IpAddr,
-    os::unix::fs::OpenOptionsExt,
     path::Path,
 };
 use zeroize::Zeroizing;
 
 const CONTEXT: &[u8] = b"patina/device/wireguard/v1";
+
+/// Never follow a final symlink (on Windows, any reparse point) and never
+/// block opening a FIFO. Profile files are plain files in the app directory.
+fn guarded(options: &mut OpenOptions) -> &mut OpenOptions {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        // FILE_FLAG_OPEN_REPARSE_POINT: open the link itself, not its target.
+        options.custom_flags(0x0020_0000)
+    }
+}
+
+/// Owner-only creation. Windows files inherit the user-profile directory's ACL.
+fn owner_only(options: &mut OpenOptions) -> &mut OpenOptions {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600)
+    }
+    #[cfg(windows)]
+    options
+}
+
+/// Whether `held` is still the file at `path`, without following a link there.
+pub(super) fn is_same_file(held: &File, path: &Path) -> Result<bool> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let held = held.metadata().map_err(|_| Unavailable)?;
+        let current = fs::symlink_metadata(path).map_err(|_| Unavailable)?;
+        Ok((held.dev(), held.ino()) == (current.dev(), current.ino()))
+    }
+    #[cfg(windows)]
+    {
+        let current = guarded(OpenOptions::new().read(true))
+            .open(path)
+            .map_err(|_| Unavailable)?;
+        let held = same_file::Handle::from_file(held.try_clone().map_err(|_| Unavailable)?)
+            .map_err(|_| Unavailable)?;
+        let current = same_file::Handle::from_file(current).map_err(|_| Unavailable)?;
+        Ok(held == current)
+    }
+}
 use iptv_runtime::storage::{VPN_PROFILE as FILE, with_directory_replacement};
 const SALT: usize = 32;
 // Allow cached subscription server lists up to worst-case JSON expansion of MAX_FEED.
@@ -42,16 +89,30 @@ fn root_secret() -> Result<Zeroizing<Vec<u8>>> {
             .map(|bytes| Zeroizing::new(bytes.to_vec()))
             .ok_or(Unavailable)
     }
-    #[cfg(all(target_os = "linux", not(feature = "test-support")))]
+    #[cfg(all(
+        any(target_os = "linux", target_os = "macos", windows),
+        not(feature = "test-support")
+    ))]
     {
         // Deliberately never fall back to a plaintext library file key.
-        let secret = super::catalog_entry()
-            .and_then(|entry| entry.get_secret())
-            .map(Zeroizing::new)
-            .map_err(|_| Unavailable)?;
-        super::decode_key(&secret).map_err(|_| Unavailable)?;
-        Ok(secret)
+        vetted_root(super::catalog_entry().and_then(|entry| entry.get_secret()))
     }
+}
+
+/// The catalog key from the platform credential store (Secret Service, the
+/// macOS Keychain or Windows Credential Manager), or nothing. Only a key the
+/// catalog itself would accept roots the profile key.
+#[cfg(any(
+    test,
+    all(
+        any(target_os = "linux", target_os = "macos", windows),
+        not(feature = "test-support")
+    )
+))]
+fn vetted_root<E>(stored: std::result::Result<Vec<u8>, E>) -> Result<Zeroizing<Vec<u8>>> {
+    let secret = stored.map(Zeroizing::new).map_err(|_| Unavailable)?;
+    super::decode_key(&secret).map_err(|_| Unavailable)?;
+    Ok(secret)
 }
 
 fn key(root: &[u8], salt: &[u8]) -> Result<aead::LessSafeKey> {
@@ -220,9 +281,7 @@ fn raw_profile(dir: &Path, root: &[u8]) -> Result<Zeroizing<Vec<u8>>> {
 
 fn read_record(dir: &Path, root: &[u8]) -> Result<Zeroizing<Vec<u8>>> {
     let mut bytes = Zeroizing::new(Vec::with_capacity(LIMIT + 1));
-    let file = OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+    let file = guarded(OpenOptions::new().read(true))
         .open(dir.join(FILE))
         .map_err(|_| Unavailable)?;
     if !file.metadata().map_err(|_| Unavailable)?.is_file() {
@@ -266,6 +325,13 @@ fn publish(dir: &Path, root: &[u8], raw: &[u8], replace: bool) -> Result<()> {
     load(dir, root).map(drop)
 }
 
+// NTFS cannot open a directory like a file, and has no directory fsync.
+#[cfg(windows)]
+fn sync(_: &Path) -> Result<()> {
+    Ok(())
+}
+
+#[cfg(not(windows))]
 fn sync(dir: &Path) -> Result<()> {
     File::open(dir)
         .and_then(|d| d.sync_all())
@@ -274,15 +340,15 @@ fn sync(dir: &Path) -> Result<()> {
 
 use crate::host::vpn::{CachedNode, Operation, Status, VpnSummary};
 fn profile_lock(dir: &Path) -> Result<File> {
-    let lock = OpenOptions::new()
-        .read(true)
-        .write(true)
-        .create(true)
-        .truncate(false)
-        .mode(0o600)
-        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
-        .open(dir.join(LOCK))
-        .map_err(|_| Unavailable)?;
+    let lock = guarded(owner_only(
+        OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false),
+    ))
+    .open(dir.join(LOCK))
+    .map_err(|_| Unavailable)?;
     lock.try_lock().map_err(|_| Unavailable)?;
     Ok(lock)
 }
@@ -469,16 +535,11 @@ pub(crate) fn reserve(dir: &Path, raw: Zeroizing<Vec<u8>>) -> Result<Reservation
 }
 
 fn commit(dir: &Path, reserved: Reservation) -> Result<Status> {
-    use std::os::unix::fs::MetadataExt;
     let root = root_secret()?;
     // A restore can swap the directory while merging or fetching the key.
     // Keep the identity check and publication in one critical section.
     with_directory_replacement(dir, || {
-        let held = reserved.lock.metadata().map_err(|_| Unavailable)?;
-        let current = fs::symlink_metadata(dir.join(LOCK)).map_err(|_| Unavailable)?;
-        if (held.dev(), held.ino()) != (current.dev(), current.ino())
-            || control::requested_locked(dir)
-        {
+        if !is_same_file(&reserved.lock, &dir.join(LOCK))? || control::requested_locked(dir) {
             return Err(Unavailable);
         }
         save(dir, &root, &reserved.raw)
@@ -593,6 +654,68 @@ pub(crate) fn run(dir: &Path, op: Operation) -> Result<Status> {
 mod tests {
     use super::*;
     use base64::{Engine, engine::general_purpose::STANDARD};
+
+    #[test]
+    fn only_a_catalog_key_from_the_platform_store_roots_the_profile_key() {
+        let stored = "0123456789abcdef".repeat(4).into_bytes();
+        let root = vetted_root::<()>(Ok(stored.clone())).unwrap();
+        assert_eq!(*root, stored);
+        // A missing entry or a locked store is never replaced by a file key.
+        assert_eq!(vetted_root::<()>(Err(())).err(), Some(Unavailable));
+        // A value the catalog would reject cannot root the profile key.
+        for bad in [
+            Vec::new(),
+            b"0123456789abcdef".repeat(2),
+            b"0123456789abcdef".repeat(5),
+            b"0123456789ABCDEF".repeat(4),
+            b"0123456789abcdeg".repeat(4),
+            [7; 32].to_vec(),
+        ] {
+            assert_eq!(vetted_root::<()>(Ok(bad)).err(), Some(Unavailable));
+        }
+    }
+
+    #[test]
+    fn the_lock_identity_changes_when_the_slot_is_replaced() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(LOCK);
+        let lock = profile_lock(dir.path()).unwrap();
+        assert!(is_same_file(&lock, &path).unwrap());
+        // Another process holds the lock while the file is held open.
+        assert!(profile_lock(dir.path()).is_err());
+        fs::rename(&path, dir.path().join("moved")).unwrap();
+        // The slot is gone, then it is a different file.
+        assert!(is_same_file(&lock, &path).is_err());
+        File::create(&path).unwrap();
+        assert!(!is_same_file(&lock, &path).unwrap());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_symlinked_profile_or_lock_is_never_followed() {
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("target");
+        fs::write(&target, [0; 128]).unwrap();
+        std::os::unix::fs::symlink(&target, dir.path().join(FILE)).unwrap();
+        assert!(read_record(dir.path(), &[7; 32]).is_err());
+        std::os::unix::fs::symlink(&target, dir.path().join(LOCK)).unwrap();
+        assert!(profile_lock(dir.path()).is_err());
+    }
+
+    #[test]
+    fn a_vetted_root_seals_and_a_different_one_cannot_open() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = vetted_root::<()>(Ok("ab".repeat(32).into_bytes())).unwrap();
+        let raw = format!(
+            "[Interface]\nAddress=10.0.0.2/32\nPrivateKey={}\nDNS=10.0.0.1\n[Peer]\nEndpoint=192.0.2.1:51820\nPublicKey={}\nAllowedIPs=0.0.0.0/0",
+            STANDARD.encode([3; 32]),
+            STANDARD.encode([4; 32])
+        );
+        save(dir.path(), &root, raw.as_bytes()).unwrap();
+        assert!(load(dir.path(), &root).is_ok());
+        let other = vetted_root::<()>(Ok("cd".repeat(32).into_bytes())).unwrap();
+        assert!(load(dir.path(), &other).is_err());
+    }
     #[test]
     fn ciphertext_round_trip_and_failure_paths() {
         let dir = tempfile::tempdir().unwrap();

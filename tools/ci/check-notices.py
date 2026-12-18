@@ -7,7 +7,9 @@ import sys
 root = Path(sys.argv[1])
 required = ["THIRD-PARTY.html", "components.json", "NSH-RUNNERS.html",
             "runner-components.json", "NOTICE-pyatv.md"]
-if os.environ.get("PATINA_VPN") == "1" or any(root.rglob("libiptv_tunnel.so")):
+# The tunnel engine's BoringSSL and AWS-LC ship with it on every platform.
+ENGINES = ("libiptv_tunnel.so", "libiptv_tunnel.dylib", "iptv_tunnel.dll")
+if os.environ.get("PATINA_VPN") == "1" or any(next(root.rglob(name), None) for name in ENGINES):
     required.extend(["native-crypto/BoringSSL-LICENSE.txt",
                      "native-crypto/AWS-LC-LICENSE.txt"])
 for name in required:

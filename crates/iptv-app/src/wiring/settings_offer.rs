@@ -318,6 +318,8 @@ pub fn offer(device: Device, key: &str) -> Offer {
                 host.platform,
                 iptv_core::capabilities::Platform::Android
                     | iptv_core::capabilities::Platform::Linux
+                    | iptv_core::capabilities::Platform::Macos
+                    | iptv_core::capabilities::Platform::Windows
             )
         {
             return Offer::Hidden;
@@ -525,22 +527,31 @@ mod tests {
     }
 
     #[test]
-    fn vpn_is_limited_to_android_and_linux() {
+    fn vpn_is_offered_on_android_linux_macos_and_windows() {
         use iptv_core::capabilities::Platform;
         let mut device = devices()[0];
-        for platform in [Platform::Android, Platform::Linux] {
-            device.host.platform = platform;
-            assert_eq!(offer(device, "general.vpn"), Offer::Active);
-            assert_eq!(offer(device, "vpn.enter_link"), Offer::Active);
-            assert_eq!(offer(device, "vpn.server"), Offer::Active);
-            assert_eq!(offer(device, "vpn.remove"), Offer::Active);
-        }
         for platform in [
-            Platform::Unknown,
-            Platform::Ipad,
+            Platform::Android,
+            Platform::Linux,
             Platform::Macos,
             Platform::Windows,
         ] {
+            device.host.platform = platform;
+            assert_eq!(offer(device, "general.vpn"), Offer::Active, "{platform:?}");
+            assert_eq!(
+                offer(device, "vpn.enter_link"),
+                Offer::Active,
+                "{platform:?}"
+            );
+            assert_eq!(offer(device, "vpn.server"), Offer::Active, "{platform:?}");
+            assert_eq!(offer(device, "vpn.remove"), Offer::Active, "{platform:?}");
+        }
+        // The QR scanner is for Android phones only, not desktops.
+        for platform in [Platform::Linux, Platform::Macos, Platform::Windows] {
+            device.host.platform = platform;
+            assert_eq!(offer(device, "vpn.scan_qr"), Offer::Hidden, "{platform:?}");
+        }
+        for platform in [Platform::Unknown, Platform::Ipad] {
             device.host.platform = platform;
             assert_eq!(offer(device, "general.vpn"), Offer::Hidden);
             assert_eq!(offer(device, "vpn.enter_link"), Offer::Hidden);

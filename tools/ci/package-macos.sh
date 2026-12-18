@@ -57,6 +57,8 @@ python3 tools/ci/verify-macos-dmg.py --attach "$mount" "$dmg"
 trap 'python3 tools/ci/verify-macos-dmg.py --detach "$dmg" && rmdir "$mount" || exit 1' EXIT
 app="$mount/Patina.app"
 python3 tools/ci/check-notices.py "$app" mpv-runtime/components.json
+# A package without the VPN engine (or with a broken one) fails here, as Linux's does.
+python3 tools/ci/check-macos-engine.py "$app"
 codesign --verify --deep --strict "$app"
 python3 - "$app" <<'PY'
 from pathlib import Path

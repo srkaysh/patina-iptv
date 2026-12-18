@@ -12,7 +12,6 @@ use std::{
 };
 use tokio::{
     io::AsyncReadExt,
-    net::UnixStream,
     sync::{mpsc as queue, watch},
 };
 
@@ -186,12 +185,7 @@ fn persist_locked(dir: &Path, enabled: bool) -> Result<(), Unavailable> {
         // import or deletion must not reset policy on process restart.
         // A previous attempt may have created the marker but failed to
         // sync it. Retrying must neither truncate nor follow a symlink.
-        use std::os::unix::fs::OpenOptionsExt;
-        let marker = fs::File::options()
-            .write(true)
-            .create(true)
-            .truncate(false)
-            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        let marker = super::guarded(fs::File::options().write(true).create(true).truncate(false))
             .open(dir.join(MARKER))
             .map_err(|_| Unavailable)?;
         marker.sync_all().map_err(|_| Unavailable)?;
@@ -349,9 +343,7 @@ async fn refuse_for(route: &Route, delay: Duration) -> io::Result<()> {
 }
 
 async fn monitor(mut handle: engine::Engine, status: &watch::Sender<VpnState>) -> io::Result<()> {
-    let socket = handle.socket.take().unwrap();
-    socket.set_nonblocking(true)?;
-    let mut stream = UnixStream::from_std(socket)?;
+    let mut stream = engine::into_async(handle.socket.take().unwrap())?;
     loop {
         let state = engine::decode(stream.read_u8().await?)?;
         // Reopening the library is not proof of recovery. Keep the outage

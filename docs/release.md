@@ -631,7 +631,8 @@ Every release carries, next to the packages:
   (`tools/ci/sbom.py`).
 - `Patina-<version>-sbom.cdx.json`: a CycloneDX 1.5 SBOM written by
   `tools/ci/sbom.py` (`cargo cyclonedx` 0.5.10). It lists the app and
-  `iptv-tunnel` crates' resolved `Cargo.lock` graphs for all targets (normal
+  `iptv-tunnel` crates' resolved `Cargo.lock` graphs for all targets, so the
+  VPN engine bundled on Android, Linux, macOS and Windows is described (normal
   and build dependencies, with registry checksums) and records the NSH commit. It does not list the
   platform host crates of the generated NSH runners (those are in
   `runner-components.json` inside each package) or the native media libraries
@@ -855,6 +856,22 @@ change directory into NSH. Its patched xtask adds `--locked` to nested runtime
 builds and metadata calls: Cargo resets `CARGO` inside `cargo run`, so relying
 only on a wrapper environment variable would not protect those nested builds.
 
+## macOS app-only VPN engine
+
+macOS releases bundle the opt-in app-only VPN engine as
+`Contents/Frameworks/libiptv_tunnel.dylib`, where `crates/iptv-app` loads it by that
+exact path (an executable outside `Contents/MacOS` has none). `tools/package-macos.sh`
+builds it with `cargo build --locked --release -p iptv-tunnel` unless `PATINA_VPN=0`
+and passes it to `tools/bundle-macos.py --engine`, which gives it an `@rpath` install
+name and signs it with the other dylibs. `tools/ci/notarize-macos.sh` then signs every
+dylib with the hardened runtime and a secure timestamp before the app, so the engine
+passes notarization with the app. `tools/ci/check-macos-engine.py` runs on the app
+and again on the mounted DMG: a package without the library, with a library that
+does not export `patina_tunnel_v1`, with a build-directory install name or a bad
+signature, or (with `PATINA_VPN=0`) with an unexpected library fails. The profile
+key derives from the catalog key in the macOS Keychain, never from a library file key
+alone. Only Apple silicon ships, so there is no x86_64 engine.
+
 ## Windows installer (experimental)
 
 Windows validation follows [the shared tier matrix](ci.md#windows-and-linux-only-checks).
@@ -867,6 +884,17 @@ shortcut, and preserves application data on uninstall. The `windows-sign` job
 signs it when the Azure secrets exist ([Platform signing](#platform-signing)).
 The package smoke check uses synthetic data and verifies the executable and window
 icons, launch, clean exit, and uninstall.
+
+The installer also carries the opt-in app-only VPN engine, `iptv_tunnel.dll`, beside
+`Patina.exe`. `tools/package-windows.ps1` builds it with
+`cargo build --locked --release -p iptv-tunnel` unless `PATINA_VPN=0`, and the
+packaging and candidate jobs set `PATINA_VPN=1`. The app loads it by its full path
+(never the DLL search order) only when **Use VPN** is on, which is off by default.
+`tools/ci/check-windows-package.ps1` fails a package that lacks the DLL or the
+BoringSSL and AWS-LC notices, or whose DLL does not load and export
+`patina_tunnel_v1` from the installed location. The profile key derives from the
+catalog key in Windows Credential Manager (the same entry the library uses), never
+from a library file key alone.
 
 The native runtime comes from the separate, manually dispatched
 `.github/workflows/mpv-runtime.yml` dependency workflow (platform `windows`). It

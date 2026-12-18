@@ -59,7 +59,7 @@ async fn blocked_media(server: &TcpListener, url: &str, stale: &PlaybackRelay, p
 
 #[test]
 fn route_loss_and_locked_restart() {
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     if let Some(dir) = std::env::var_os("PATINA_ROUTE_RESTART_DIR") {
         restart_protected(Path::new(&dir));
         return;
@@ -225,7 +225,7 @@ fn route_loss_and_locked_restart() {
     assert_eq!(restored.set_enabled(false), VpnState::Off);
     assert!(!requested(dir.path()));
     verify_transfer_reservation();
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     if let Some(peer) = std::env::var_os("PATINA_TEST_PEER") {
         runtime.block_on(reconnect(restored, dir.path(), peer));
     }
@@ -276,10 +276,11 @@ fn verify_transfer_reservation() {
 
 // Opt-in network namespace fixture. It keeps the experimental peer and
 // its dependencies out of Patina and runs the packaged library interface.
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 async fn reconnect(control: Control, dir: &Path, peer: std::ffi::OsString) {
     use crate::host::vpn::{Operation, Status};
     use std::process::{Command, Stdio};
+    use tokio::net::UnixStream;
     use zeroize::Zeroizing;
 
     let (local, remote) = std::os::unix::net::UnixStream::pair().unwrap();
@@ -398,7 +399,7 @@ async fn reconnect(control: Control, dir: &Path, peer: std::ffi::OsString) {
     assert!(child.wait().unwrap().success());
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 async fn wait(rx: &mut watch::Receiver<VpnState>, state: VpnState) {
     tokio::time::timeout(Duration::from_secs(30), rx.wait_for(|s| *s == state))
         .await
@@ -406,7 +407,7 @@ async fn wait(rx: &mut watch::Receiver<VpnState>, state: VpnState) {
         .unwrap();
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 fn restart_protected(dir: &Path) {
     assert!(requested(dir));
     crate::host::credential_key::install_test_key([7; 32]);

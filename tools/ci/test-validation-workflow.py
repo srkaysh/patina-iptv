@@ -614,6 +614,22 @@ class Workflows(unittest.TestCase):
         pkg_linux_step = pkg_check.split('- name: Linux package installation and smoke tests', 1)[1].split('\n      - ', 1)[0]
         self.assertIn("PATINA_VPN: '1'", pkg_linux_step)
 
+    def test_vpn_engine_is_enabled_in_windows_and_macos_packaging_and_candidates(self):
+        def step(text, name):
+            return text.split(f'- name: {name}', 1)[1].split('\n      - ', 1)[0]
+        unsigned = (ROOT / '.github/workflows/unsigned-candidate.yml').read_text()
+        for name in ('Build Windows installer', 'Check installation, launch and uninstall',
+                     'Build, bundle and audit the unsigned macOS app', 'Check and smoke-test the unsigned macOS DMG'):
+            self.assertIn("PATINA_VPN: '1'", step(unsigned, name), name)
+        package_check = (ROOT / '.github/workflows/package-check.yml').read_text()
+        for name in ('Build, bundle and audit the macOS app', 'Check macOS DMGs and smoke-test the transferred package'):
+            self.assertIn("PATINA_VPN: '1'", step(package_check, name), name)
+        windows = (ROOT / '.github/workflows/windows-package-check.yml').read_text()
+        self.assertIn("PATINA_VPN: '1'", step(windows, 'Build and exercise the installer'))
+        release = (ROOT / '.github/workflows/release.yml').read_text()
+        self.assertIn("PATINA_VPN: '1'", step(release, 'macOS disk image'))
+        self.assertIn("PATINA_VPN: '1'", step(release, 'Install, launch and uninstall the final Windows artifact'))
+
     def test_candidate_android_assembly_uses_the_native_matrix_result(self):
         expressions = module('test-release-workflow')
         workflow = ROOT / '.github/workflows/unsigned-candidate.yml'

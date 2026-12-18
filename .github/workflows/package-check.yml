@@ -116,9 +116,12 @@ jobs:
           CARGO_TARGET_DIR: ${{ github.workspace }}/target/desktop-cargo
           IPTV_CARGO_TIMINGS: '1'
           IPTV_DENY_ADVISORIES: ${{ inputs.advisories }}
+          PATINA_VPN: '1'
         run: bash tools/package-macos.sh
       - name: Check macOS DMGs and smoke-test the transferred package
         if: matrix.platform == 'macos'
+        env:
+          PATINA_VPN: '1'
         run: |
           IPTV_DMG_PATH="$RUNNER_TEMP/prepare-dmg/Patina-$VERSION-macos-arm64.dmg" \
             bash tools/ci/package-macos.sh

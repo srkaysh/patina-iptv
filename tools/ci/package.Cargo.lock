@@ -3206,6 +3206,7 @@ dependencies = [
  "objc2-foundation",
  "objc2-ui-kit",
  "ring",
+ "same-file",
  "serde_json",
  "sys-locale",
  "tempfile",

@@ -80,8 +80,21 @@ cp "$root/LICENSE" "$out/Patina.app/Contents/Resources/LICENSE"
 cp "$root/crates/iptv-app/fonts/OFL.txt" "$out/Patina.app/Contents/Resources/OFL.txt"
 cp -R "$root/target/notices" "$out/Patina.app/Contents/Resources/notices"
 python3 "$root/tools/ci/macos-sparkle.py" "$out/Patina.app"
-python3 -I "$root/tools/bundle-macos.py" --runtime "$runtime" "$out/Patina.app"
+# macOS releases include the opt-in VPN engine (off by default). It is built
+# as its own library so its BoringSSL never joins SQLCipher's OpenSSL image,
+# and bundle-macos.py puts it in Contents/Frameworks and signs it with the app.
+export PATINA_VPN=${PATINA_VPN:-1}
+bundle=(python3 -I "$root/tools/bundle-macos.py")
+if [[ ${PATINA_VPN:-0} == 1 ]]; then
+  (cd "$root" && CARGO_PROFILE_RELEASE_OPT_LEVEL=s \
+    CARGO_PROFILE_RELEASE_STRIP=symbols \
+    CARGO_PROFILE_RELEASE_LTO=false \
+    "${IPTV_REAL_CARGO:-cargo}" build --locked --release -p iptv-tunnel)
+  bundle+=(--engine "${CARGO_TARGET_DIR:-$root/target}/release/libiptv_tunnel.dylib")
+fi
+"${bundle[@]}" --runtime "$runtime" "$out/Patina.app"
 python3 "$root/tools/ci/check-notices.py" "$out/Patina.app" mpv-runtime/components.json
+python3 "$root/tools/ci/check-macos-engine.py" "$out/Patina.app"
 # Homebrew libraries, if the executable still links any, keep their notices
 # and source records (tools/ci/native-sources.py).
 if [ -d "$out/Patina.app/Contents/Resources/notices/native" ]; then
