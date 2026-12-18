@@ -38,11 +38,21 @@ try {
         $env:CARGO_PROFILE_RELEASE_OPT_LEVEL = 's'
         $env:CARGO_PROFILE_RELEASE_STRIP = 'symbols'
         $env:CARGO_PROFILE_RELEASE_LTO = 'false'
+        # BoringSSL builds with CMake. The cmake crate asks vswhere for the newest Visual
+        # Studio ("Visual Studio 18 2026" on the runner), a generator the runner's CMake
+        # does not have. Ninja needs no generator name; it runs in the MSVC environment
+        # the cc crate finds.
+        $ninja = Get-Command ninja -ErrorAction SilentlyContinue
+        if (!$ninja) { throw 'Ninja is required to build the VPN engine (BoringSSL).' }
+        $hadGenerator = Test-Path Env:CMAKE_GENERATOR
+        $generator = $env:CMAKE_GENERATOR
+        $env:CMAKE_GENERATOR = 'Ninja'
         try {
             & cargo build --locked --release -p iptv-tunnel
             if ($LASTEXITCODE -ne 0) { throw 'VPN engine build failed.' }
         } finally {
             Remove-Item Env:CARGO_PROFILE_RELEASE_OPT_LEVEL, Env:CARGO_PROFILE_RELEASE_STRIP, Env:CARGO_PROFILE_RELEASE_LTO -ErrorAction SilentlyContinue
+            if ($hadGenerator) { $env:CMAKE_GENERATOR = $generator } else { Remove-Item Env:CMAKE_GENERATOR -ErrorAction SilentlyContinue }
         }
         $targetDir = if ($env:CARGO_TARGET_DIR) { $env:CARGO_TARGET_DIR } else { Join-Path $root 'target' }
         Copy-Item -LiteralPath (Join-Path $targetDir 'release/iptv_tunnel.dll') -Destination $stage
